@@ -55,7 +55,9 @@ if quarto and quarto.doc then
   })
 end
 
--- Generate the toggle script (only once per document)
+-- Generate the auto-wrap script (only once per document).
+-- toggleDrawable and initDrawable are defined once, by Pandoc() below, and are
+-- in scope by the time this DOMContentLoaded handler runs.
 local function get_script()
   if script_added then
     return ""
@@ -63,85 +65,6 @@ local function get_script()
   script_added = true
   return [[
 <script>
-function toggleDrawable(id) {
-  var overlay = document.getElementById(id);
-  var btn = overlay.nextElementSibling;
-  var resetBtn = overlay.resetBtn;
-  
-  // Lazy init on first click
-  if (!overlay.dataset.drawableInit) {
-    initDrawable(id);
-  }
-  
-  var isDrawing = overlay.dataset.drawing === 'true';
-  var syncCamera = overlay.dataset.syncCamera === 'true';
-  if (!isDrawing) {
-    // Enable drawing mode
-    overlay.dataset.drawing = 'true';
-    overlay.style.pointerEvents = 'auto';
-    btn.textContent = '✕';
-    if (resetBtn) {
-      resetBtn.style.pointerEvents = 'auto';
-    }
-    // Add drawing-active class after a delay to let TLDraw mount
-    setTimeout(function() {
-      overlay.classList.add('drawing-active');
-    }, 100);
-    Drawable.setDrawingMode(id, true);
-    if (syncCamera) {
-      Drawable.setCameraActive(id, true);
-    }
-  } else {
-    // Disable drawing mode (but keep canvas visible)
-    overlay.dataset.drawing = 'false';
-    overlay.style.pointerEvents = 'none';
-    overlay.classList.remove('drawing-active');
-    btn.textContent = '✏️';
-    if (resetBtn) {
-      resetBtn.style.pointerEvents = 'none';
-    }
-    Drawable.setDrawingMode(id, false);
-    if (syncCamera) {
-      Drawable.setCameraActive(id, false);
-    }
-  }
-}
-
-// Initialize drawable lazily when first clicked
-function initDrawable(id) {
-  var overlay = document.getElementById(id);
-  if (!overlay || overlay.dataset.drawableInit) return;
-  
-  var syncCamera = overlay.dataset.syncCamera === 'true';
-  var isScrolly = overlay.dataset.scrolly === 'true';
-  overlay.dataset.drawableInit = 'true';
-  overlay.dataset.drawing = 'false';
-  
-  // For scrolly, find the image-toggle container
-  var scrollyContainer = null;
-  if (isScrolly) {
-    var figureCol = overlay.closest('.image-toggle-figure');
-    scrollyContainer = figureCol?.querySelector('.image-toggle');
-  }
-  
-  Drawable.mount(overlay, { 
-    persist: overlay.dataset.persist === 'true', 
-    id: id,
-    syncCamera: syncCamera,
-    scrolly: isScrolly,
-    scrollyContainer: scrollyContainer
-  });
-  
-  // Register linked camera group if specified
-  var linkedGroup = overlay.dataset.linkedGroup;
-  if (linkedGroup) {
-    // Small delay to ensure editor is mounted
-    setTimeout(function() {
-      Drawable.registerLinkedCamera(id, linkedGroup);
-    }, 100);
-  }
-}
-
 // Auto-wrap figures on page load
 document.addEventListener('DOMContentLoaded', function() {
   var figCounter = 0;
@@ -216,16 +139,40 @@ local function make_drawable(content, id, height, persist, sync_camera)
 </div>
 %s]], id, persist, sync_camera, height, id, get_script())
 
-  return {
-    pandoc.RawBlock("html", html_before),
-    content,
-    pandoc.RawBlock("html", html_after)
-  }
+  -- `content` is a list of Blocks. Nesting it inside a table is not something
+  -- pandoc accepts ("Block, list of Blocks, or compatible element expected,
+  -- got table"), so splice it into a Blocks list instead.
+  local out = pandoc.Blocks({ pandoc.RawBlock("html", html_before) })
+  out:extend(content)
+  out:insert(pandoc.RawBlock("html", html_after))
+  return out
 end
 
 -- Inject the toggle script at end of document (only for opt-in .drawable elements)
 function Pandoc(doc)
   local script = [[
+<style>
+/* Under revealjs the overlay sits inside `.slides`, which reveal scales with a
+   CSS transform. tldraw takes pointer positions from client coordinates and
+   measures its container with getBoundingClientRect -- both post-transform --
+   but renders shapes in the container's own CSS pixels, which the browser then
+   scales again. The camera zoom cancels out of that round trip, so ink lands
+   displaced by exactly reveal's scale factor, growing with distance from the
+   container's top-left corner.
+
+   Cancelling the ancestor scale on the overlay itself fixes it: lay the overlay
+   out `scale` times larger, then shrink it by the same factor, so its CSS pixel
+   is one screen pixel again while it still covers the figure. reveal keeps
+   `--slide-scale` current on the viewport, including across resize, and the
+   width/height change makes tldraw's own resize observer re-measure. */
+.reveal .drawable-overlay {
+  --drawable-reveal-scale: var(--slide-scale, 1);
+  width: calc(100% * var(--drawable-reveal-scale)) !important;
+  height: calc(100% * var(--drawable-reveal-scale)) !important;
+  transform: scale(calc(1 / var(--drawable-reveal-scale)));
+  transform-origin: 0 0;
+}
+</style>
 <script>
 function toggleDrawable(id) {
   var overlay = document.getElementById(id);
@@ -243,6 +190,10 @@ function toggleDrawable(id) {
     // Enable drawing mode
     overlay.dataset.drawing = 'true';
     overlay.style.pointerEvents = 'auto';
+    // reveal.js walks up from the touch target looking for this attribute and
+    // suppresses swipe navigation when it finds one. Without it a pen stroke
+    // across the figure also changes the slide on a touch device.
+    overlay.setAttribute('data-prevent-swipe', '');
     btn.textContent = '✕';
     if (resetBtn) {
       resetBtn.style.pointerEvents = 'auto';
@@ -259,6 +210,7 @@ function toggleDrawable(id) {
     // Disable drawing mode (but keep canvas visible)
     overlay.dataset.drawing = 'false';
     overlay.style.pointerEvents = 'none';
+    overlay.removeAttribute('data-prevent-swipe');
     overlay.classList.remove('drawing-active');
     btn.textContent = '✏️';
     if (resetBtn) {
