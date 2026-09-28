@@ -32,7 +32,7 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isDocumentPageShape } from '../shapes/document-pages'
 import { documentPageFlowAxis, getDocumentPageBounds } from '../shapes/fleet-layout-context'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
-import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip } from './fleet-hud-anchor-rule'
+import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
 import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate'
 import { SuggestionTip } from '../shapes/FleetChatShape'
@@ -507,6 +507,11 @@ export function FleetHUD({
   }, [])
   const hudAnchorRef = useRef<FleetHudAnchor | null>(null)
   const lastHudFlowAxisRef = useRef<Axis | null>(null)
+  // True once the held anchor is his position (saved restore, adopted stored,
+  // deliberate pan) rather than a derived default. Distinct from userPannedRef,
+  // which arms the heals: a mount-restored anchor must heal (userPanned false)
+  // and must not be re-derived (positioned true).
+  const hudAnchorPositionedRef = useRef(false)
   const hudBaseCameraRef = useRef<{ x: number; y: number; z: number }>(mainEditor.getCamera())
   const [cameraReady, setCameraReady] = useState(isDocumentCameraRestored)
   const [guideActive, setGuideActive] = useState(false)
@@ -804,7 +809,20 @@ export function FleetHUD({
       lastAnchorReadMetricRef.current = signature
       return true
     })
-    if (saved) applyHudAnchor(saved, { syncViewport: false })
+    if (saved) {
+      // Cold mount onto a deck with a chapter-written anchor: the saved values
+      // were derived under the other axis and are not a position here. Adopt
+      // only when written under the live flow; otherwise fall through to the
+      // default below.
+      const anchored = readStoredAnchor(
+        mainEditor.getShape(getMyAnchorId() as TLShapeId)?.meta,
+        documentPageFlowAxis(mainEditor),
+      )
+      if (anchored) {
+        applyHudAnchor(anchored, { syncViewport: false })
+        hudAnchorPositionedRef.current = true
+      }
+    }
   }
   const activeTopPad = TOP_PAD
 
@@ -1116,6 +1134,18 @@ export function FleetHUD({
           }
         }
         const flowAxis = documentPageFlowAxis(mainEditor)
+        // Pre-grab deck tracking: the held anchor is a derived default, not
+        // his position, so re-derive its across-flow component from the live
+        // strip-top projection on every camera update. Base is rebased with
+        // it so the ride delta below doesn't double-apply. His first
+        // deliberate strip pan saves and positions, which stops the tracking.
+        if (shouldTrackDeckTops(hudAnchorPositionedRef.current, flowAxis) && fleetBounds && hudAnchorRef.current) {
+          const fresh = defaultAnchorForBounds(fleetBounds)
+          if (fresh) {
+            hudAnchorRef.current = { ...hudAnchorRef.current, cameraY: fresh.cameraY }
+            hudBaseCameraRef.current = { ...hudBaseCameraRef.current, y: cam.y }
+          }
+        }
         logHudAnchorStateChange('camera-update', flowAxis)
         configureFleetHudOverlayLayer(hudWm, {
           flowAxis,
@@ -1161,6 +1191,7 @@ export function FleetHUD({
             effectiveAnchor: hudCameraAnchor,
           })
           saveAnchorOffsets(mainEditor, persistedAnchor.panOffset, persistedAnchor.cameraY, flowAxis)
+          hudAnchorPositionedRef.current = true
         }
         if (probe.isEnabled('hud')) {
           probe.record('hud', 'hud-pan-camera-change', performance.now() - t0, { dx: cam.x - lastCam.x })
@@ -1188,7 +1219,7 @@ export function FleetHUD({
       if (frame !== null) cancelAnimationFrame(frame)
       window.removeEventListener('camera-restored', onCameraRestored)
     }
-  }, [activeTopPad, docShapesReady, fleetBounds, mainEditor, expanded, hudWm, logHudAnchorStateChange, readHudCameraAnchor, readMaintainedFleetBounds, viewportId])
+  }, [activeTopPad, defaultAnchorForBounds, docShapesReady, fleetBounds, mainEditor, expanded, hudWm, logHudAnchorStateChange, readHudCameraAnchor, readMaintainedFleetBounds, viewportId])
 
   // Adopt the saved anchor when it arrives in the store — even if the WM anchor
   // is already set to a provisional recomputed default. In large multi-machine
@@ -1213,6 +1244,7 @@ export function FleetHUD({
           const hudCameraAnchor = readHudCameraAnchor()
           if (hudCameraAnchor?.panOffset !== saved.panOffset || hudCameraAnchor?.cameraY !== saved.cameraY) {
             applyHudAnchor(saved)
+            hudAnchorPositionedRef.current = true
           }
           break
         }
@@ -1415,6 +1447,7 @@ export function FleetHUD({
       }
       const nextBounds = resetFleetBoundsTracker()
       recenterHudForBounds(nextBounds)
+      hudAnchorPositionedRef.current = false
       setFleetBounds(nextBounds)
     }
     // Toggle: FleetIconPill click dispatches fleet-hud-toggle
@@ -1527,6 +1560,7 @@ export function FleetHUD({
     const anchor = defaultAnchorForBounds(activeFleetBounds)
     if (!anchor) return null
     applyHudAnchor(anchor, { syncViewport: false })
+    hudAnchorPositionedRef.current = false
     // This is a *derived default*, not a user-chosen position. Do NOT persist it:
     // a saved anchor may simply be unsynced (large multi-machine rooms deliver it
     // in a later chunk), and saving the default here would overwrite the real
@@ -1558,6 +1592,7 @@ export function FleetHUD({
       applyHudAnchor(resolved.anchor, { syncViewport: false })
       ignoreSavedAnchorRef.current = !resolved.adopted
       userPannedRef.current = false
+      hudAnchorPositionedRef.current = resolved.adopted
     }
   }
   lastHudFlowAxisRef.current = renderFlowAxis
