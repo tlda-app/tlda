@@ -867,7 +867,7 @@ exits non-zero** — not the step, the script.
 
 **And the sting, which is the part that outlives the bug.** The defect was fixed within
 the hour and landed on `main` as `3ec0ceef1`. **The verb still exited 0**, because
-`/opt/homebrew/bin/tlda-dev` resolves to `/Users/skip/work/tlda/cli/tlda-dev.mjs` — the
+`/opt/homebrew/bin/tlda-dev` resolves to `~/work/tlda/cli/tlda-dev.mjs` — the
 shared checkout, which was sitting on an unrelated branch:
 
 ```

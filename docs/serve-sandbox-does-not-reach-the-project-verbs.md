@@ -29,7 +29,7 @@ Four attempts, in order.
 cd ~/worktrees/build-card-visible-proof
 tlda-dev project link build-card-proof main.tex
   → Created project "build-card-proof".
-  → Viewer: https://tlda-fly.cormorant-matrix.ts.net/?project=build-card-proof
+  → Viewer: https://tlda-fly.example-tailnet.ts.net/?project=build-card-proof
 ```
 
 The sandbox was up at the time. Nothing in the output says which server it
