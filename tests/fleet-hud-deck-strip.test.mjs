@@ -36,6 +36,10 @@ const staleSlide = {
   props: { w: 1290, h: 1000, url: STALE_URL },
   meta: { spatialWorldDocument: true, spatialWorldTitle: 'Expectations', materializedFile: 'app/book/decks/chapter-random-variables-and-moments-slides.html' },
 }
+// The same strip before the deck bridge reports the extent: authored at
+// single-slide size (this is the live room state, 2026-09-28). Flow must not
+// wait for measurement.
+const unmeasuredStrip = { ...strip, props: { ...strip.props, w: 1290 } }
 // A spatial node that is not a deck (part page map node): no _tldaDeck marker.
 const nonDeckSpatial = {
   id: 'shape:qtm285-book-page-30',
@@ -100,6 +104,17 @@ test('a resolved strip flows horizontally under the existing single-box rule', (
   const found = spatialDeckStripInView(editor)
   assert.ok(found)
   // documentFlowAxis with the single resolved shape: 69015 > 3 * 1000.
+  const flow = documentFlowAxis(editor, () => ({ pageShapes: [found.shape] }))
+  assert.equal(flow, 'x')
+})
+
+test('an unmeasured strip flows horizontally by declaration, not aspect', () => {
+  const editor = mockEditor({ shapes: [chapter, unmeasuredStrip], center: [90824 + 645, 500] })
+  const found = spatialDeckStripInView(editor)
+  assert.ok(found)
+  assert.equal(found.shape.id, 'shape:qtm285-book-page-46')
+  // 1290 < 3 * 1000, so the aspect rule alone would read 'y'. The viewed
+  // deck declares 'x'.
   const flow = documentFlowAxis(editor, () => ({ pageShapes: [found.shape] }))
   assert.equal(flow, 'x')
 })

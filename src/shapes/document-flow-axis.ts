@@ -1,4 +1,5 @@
 import type { Editor } from 'tldraw'
+import { spatialDeckStripInView } from './document-pages'
 
 /**
  * The axis a document's pages run along, and the rule that everything about
@@ -60,6 +61,13 @@ export function documentFlowAxis(
   editor: Editor,
   getPageBounds: (editor: Editor) => { pageShapes: any[] } | null,
 ): Axis {
+  // A viewed deck flows horizontally by declaration, not by measurement. The
+  // strip shape is authored at single-slide size and only resizes to the
+  // strip when the deck bridge reports the extent (htmlLoader), so an aspect
+  // test reads 'y' until the bridge speaks and the fix goes inert exactly
+  // when the deck is still loading. Skip, 2026-09-28: the axis is part of
+  // the format. Both callers are HUD-context and want the viewed document.
+  if (spatialDeckStripInView(editor)) return 'x'
   const bounds = getPageBounds(editor)
   if (!bounds || bounds.pageShapes.length === 0) return 'y'
   if (bounds.pageShapes.length < 2) {
