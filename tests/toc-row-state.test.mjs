@@ -102,6 +102,31 @@ test('a row with no stage and nothing current draws nothing', () => {
   assert.equal(rowState(undefined, QUIET), null)
 })
 
+test('an edit nine days old carries its date, not just its clock time', () => {
+  const noon = new Date()
+  noon.setHours(12, 0, 0, 0)
+  const now = new Date(noon.getTime() + 60_000)
+  const state = rowState(
+    { stage: null, why: '', currency: 'unrendered', sourceEditedAt: noon.getTime() - 9 * 24 * 3600_000, renderedAt: null, behindMs: null, flipMs: null },
+    QUIET,
+    now,
+  )
+  assert.match(state.title, /[A-Z][a-z]{2} \d{1,2}/)
+})
+
+test('an edit from today carries no date', () => {
+  const noon = new Date()
+  noon.setHours(12, 0, 0, 0)
+  const now = new Date(noon.getTime() + 60_000)
+  const state = rowState(
+    { stage: null, why: '', currency: 'unrendered', sourceEditedAt: noon.getTime() - 60_000, renderedAt: null, behindMs: null, flipMs: null },
+    QUIET,
+    now,
+  )
+  assert.doesNotMatch(state.title, /[A-Z][a-z]{2} \d{1,2}/)
+  assert.match(state.title, /edited \d{1,2}:\d{2}/)
+})
+
 test('spans read down a column', () => {
   assert.equal(span(5_000), '5s')
   assert.equal(span(61_000), '1m')

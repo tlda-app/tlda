@@ -36,3 +36,8 @@ test('empty and unparseable timestamps render as empty', () => {
   assert.equal(timeShort(null), '')
   assert.equal(timeShort('not a date'), '')
 })
+
+test('the chat import is the shared helper, not a second implementation', async () => {
+  const shared = await import('../shared/time-short.mjs')
+  assert.equal(timeShort, shared.timeShort)
+})

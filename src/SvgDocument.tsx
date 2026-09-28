@@ -68,6 +68,7 @@ import { TextSelectTool } from './tools/TextSelectTool'
 import { FleetChatTool } from './tools/FleetChatTool'
 import { FleetAgentsTool } from './tools/FleetAgentsTool'
 import { hasSourceMapping } from '../shared/document-formats.mjs'
+import { timeShort } from '../shared/time-short.mjs'
 import { fetchDocumentSvgPages } from './svgPageFetchPolicy'
 import { FleetSearchTool } from './tools/FleetSearchTool'
 import { FleetInboxTool } from './tools/FleetInboxTool'
@@ -588,7 +589,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
         // Most recent entry: use buildReadyAt (when SVGs were published) not git commit time
         const ts = i === 0 ? sentinel.buildReadyAt || v.timestamp : v.timestamp
         const hash7 = v.hash.slice(0, 7)
-        const time = new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+        const time = timeShort(ts)
         const isActive = i === activeIdx
         const baseOpacity = isActive ? 0.7 : Math.max(0.08, 0.35 - i * 0.07)
         return (

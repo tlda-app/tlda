@@ -5709,22 +5709,14 @@ app.use('/docs', (req, res, next) => {
     try {
       const project = await readProject(name)
       if (project) {
-        const { listDocumentColumns, listProjectPartColumns, markdownDocumentColumnForOutputFile, markdownProjectRootColumn } = await import('./lib/document-columns.mjs')
+        const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
         const { renderMarkdownColumnHtml } = await import('./lib/build-markdown.mjs')
         // Markdown-format projects: main file + parts (existing behavior).
         // Any other format: its markdown PARTS still render through this same
         // markdown renderer — the parent project's own format only owns its
         // own main document, not its parts.
         const srcDir = join(PROJECTS_DIR, name, 'source')
-        const columns = project.format === 'markdown'
-          ? await listDocumentColumns(name, { project, srcDir })
-          : [
-              ...await listProjectPartColumns(name, { srcDir }),
-              ...(await Promise.all((project.documentRoots || [])
-                .filter(root => root?.format === 'markdown')
-                .map(root => markdownProjectRootColumn(name, root.path, { srcDir }))))
-                .filter(Boolean),
-            ]
+        const columns = await listLazyMarkdownColumns(name, { project, srcDir })
         // Falling through to the project source is what keeps a linked document
         // reachable now that it is no longer one of this document's pages. "Is
         // this a page of the open document" and "can this project render this

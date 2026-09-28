@@ -8,6 +8,7 @@ import {
   useValue,
 } from 'tldraw'
 import { useProvenanceMode } from '../useProvenanceMode'
+import { timeShort } from '../../shared/time-short.mjs'
 
 export type LineStatus = 'approved' | 'understood' | 'presentation' | 'uncertain' | 'rejected' | 'unchecked'
 
@@ -106,7 +107,7 @@ export function formatCheckedAt(ts?: number): string | null {
   if (mins < 60) return `${mins}m ago`
   const hrs = Math.round(mins / 60)
   if (hrs < 24) return `${hrs}h ago`
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return timeShort(ts)
 }
 
 // The who-checked-what-why detail for a vetted span: who vetted it, when, by

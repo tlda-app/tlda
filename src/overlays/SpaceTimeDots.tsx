@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { timeShort } from '../../shared/time-short.mjs'
 
 export interface ChangelogCommit {
   hash: string
@@ -18,13 +19,7 @@ interface SpaceTimeDotsProps {
 export const LOG_AGE_CURVE = 4000
 
 function formatTime(timestamp: number) {
-  return new Date(timestamp).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  })
+  return timeShort(timestamp)
 }
 
 export function SpaceTimeDots({

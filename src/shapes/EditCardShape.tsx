@@ -29,6 +29,7 @@ import { getHumanName, getHumanId } from '../fleet/fleet-data.mjs'
 import './EditCardShape.css'
 
 import { EDIT_CARD_H, EDIT_CARD_W } from '../../shared/edit-card-metrics.mjs'
+import { timeShort } from '../../shared/time-short.mjs'
 import type { BridgeEditor } from '../hooks/editBridgeLayout'
 
 /** What the edit did, as the server summarised it. */
@@ -109,7 +110,7 @@ function relativeTime(ts: number): string {
   if (diffHr < 24) return `${diffHr}h ago`
   const diffDay = Math.floor(diffHr / 24)
   if (diffDay < 7) return `${diffDay}d ago`
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return timeShort(ts)
 }
 
 export class EditCardShapeUtil extends BaseBoxShapeUtil<any> {

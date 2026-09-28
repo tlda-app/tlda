@@ -55,7 +55,7 @@ import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
-import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns } from '../lib/document-columns.mjs'
+import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeOwnerInterval, writePublishedRecording } from '../lib/recording-publication.mjs'
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
 import { isManagedSourcePath, normalizeSourceManifest, referencedRootsFromPaths, sourceManifestContext } from '../../shared/source-manifest.mjs'
@@ -1623,15 +1623,29 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
   // filename of material deliberately withheld from the site, which is why
   // `build-site.py` publishes a count and no paths.
   const outDir = getOutputDir(req.params.name)
-  const currency = comparedRows.map(page => {
-    const renderedAt = mtimeMs(join(outDir, ...String(page.file || '').split('/')))
-    const sourceFile = page.source?.file ? join(getSourceDir(req.params.name), ...String(page.source.file).split('/')) : null
+  const srcDir = getSourceDir(req.params.name)
+  // Which pages the `/docs` route renders from current source on every view.
+  // Those have no build artifact to stat — `output/index.html` stopped being
+  // written when lazy serving landed — so an output-file mtime would read
+  // "never rendered" for a page that renders on every view. The render's
+  // timestamp is the comparison itself: what he is about to see is generated
+  // now, from the source as it stands now. Listed once, not per page.
+  const lazyFiles = new Set((await listLazyMarkdownColumns(req.params.name, { project, srcDir })).map(column => column.file))
+  const comparedAtMs = Date.now()
+  const currency = await Promise.all(comparedRows.map(async page => {
+    // A stale page-info can name a linked document the current page list no
+    // longer contains; the route still serves it through the same fallback.
+    const lazy = lazyFiles.has(page.file)
+      || (project.format === 'markdown' && page.file != null
+        && await markdownDocumentColumnForOutputFile(req.params.name, page.file, { srcDir }) != null)
+    const renderedAt = lazy ? comparedAtMs : mtimeMs(join(outDir, ...String(page.file || '').split('/')))
+    const sourceFile = page.source?.file ? join(srcDir, ...String(page.source.file).split('/')) : null
     const sourceEditedAt = sourceFile ? mtimeMs(sourceFile) : null
     // Both clock times travel with the verdict. A reader asking why a page is
     // marked has to be told what was compared, and a derived span alone —
     // "3h behind" — is the one thing that cannot be checked against anything.
     return { sourceEditedAt, renderedAt, ...pageBuildCurrency({ sourceEditedAt, renderedAt }) }
-  })
+  }))
   res.json({
     marks: marks.map(({ page, source, stage, error, errorAt, why, destinations }, index) => ({ page, source, stage, error, errorAt, why, destinations, ...currency[index] })),
     // Whether the last build of this project succeeded, is running, or did not
@@ -1649,7 +1663,7 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
     },
     publishedBase,
     previewUrl: project.previewUrl || null,
-    comparedAt: new Date().toISOString(),
+    comparedAt: new Date(comparedAtMs).toISOString(),
   })
 })
 

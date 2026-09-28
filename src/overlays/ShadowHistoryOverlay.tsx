@@ -18,12 +18,12 @@
 import { useCallback, useRef, useState } from 'react'
 import type { ShadowVersion, ShadowTimeBounds } from '../historyStore'
 import { SpaceTimeDots, type ChangelogCommit } from './SpaceTimeDots'
+import { timeShort } from '../../shared/time-short.mjs'
 import './ShadowHistoryOverlay.css'
 
 const SLIDER_STEPS = 1000  // resolution of the time-axis slider
 
 function formatTime(ts: number): string {
-  const d = new Date(ts)
   const now = Date.now()
   const diffMs = now - ts
   const diffMin = Math.floor(diffMs / 60_000)
@@ -33,7 +33,7 @@ function formatTime(ts: number): string {
   if (diffHr < 24) return `${diffHr}h ago`
   const diffDay = Math.floor(diffHr / 24)
   if (diffDay < 7) return `${diffDay}d ago`
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return timeShort(ts)
 }
 
 // Map slider integer position (0=oldest, SLIDER_STEPS=current) to a timestamp

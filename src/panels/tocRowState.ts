@@ -10,6 +10,8 @@
  * Pure: no editor, no fetch, tested directly.
  */
 
+import { timeShort } from '../../shared/time-short.mjs'
+
 /**
  * Whether the render of a row is as new as the source it came from. The stage
  * before the publication one: that one is about the class site, this one is
@@ -53,10 +55,6 @@ export const NO_BUILD: TocBuildState = { status: null, lastBuild: null, logModif
 // enough to cover a slow book build, short enough that nothing else lands in it.
 export const FLIP_WINDOW_MS = 10 * 60 * 1000
 
-export function clockTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
 export function span(ms: number): string {
   const seconds = Math.round(ms / 1000)
   if (seconds < 60) return `${seconds}s`
@@ -90,9 +88,9 @@ export type TocRowState = {
  * like is red just timing or a build error; is yellow that deoloy" — so the
  * text answers that question rather than spelling out the colour.
  */
-export function rowState(row: TocTimingRow | undefined, build: TocBuildState): TocRowState | null {
-  const rendered = row?.renderedAt != null ? `rendered ${clockTime(row.renderedAt)}` : 'never rendered'
-  const edited = row?.sourceEditedAt != null ? `edited ${clockTime(row.sourceEditedAt)}` : null
+export function rowState(row: TocTimingRow | undefined, build: TocBuildState, now: Date = new Date()): TocRowState | null {
+  const rendered = row?.renderedAt != null ? `rendered ${timeShort(row.renderedAt, now)}` : 'never rendered'
+  const edited = row?.sourceEditedAt != null ? `edited ${timeShort(row.sourceEditedAt, now)}` : null
 
   if (build.status === 'error') {
     // Not "the build failed": a compile killed by the OS, one stopped for
@@ -103,7 +101,7 @@ export function rowState(row: TocTimingRow | undefined, build: TocBuildState): T
     // state and is deliberately not drawn as this one — a newer revision taking
     // over is not a failure, and the row falls through to what its render
     // actually is.
-    const when = build.logModified ? ` at ${clockTime(new Date(build.logModified).getTime())}` : ''
+    const when = build.logModified ? ` at ${timeShort(build.logModified, now)}` : ''
     return {
       light: 'red',
       caution: true,
@@ -130,7 +128,7 @@ export function rowState(row: TocTimingRow | undefined, build: TocBuildState): T
     }
   }
   if (build.status === 'building') {
-    const since = build.lastBuild ? ` since ${clockTime(new Date(build.lastBuild).getTime())}` : ''
+    const since = build.lastBuild ? ` since ${timeShort(build.lastBuild, now)}` : ''
     return { light: 'yellow', caution: false, title: `A build is running${since}. This page: ${rendered}.`, timing: null }
   }
 

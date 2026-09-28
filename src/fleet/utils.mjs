@@ -72,12 +72,6 @@ export function commitScroll(log, container, opts) {
   // else: user is reading history, don't touch scroll
 }
 
-export function timeShort(ts) {
-  if (!ts) return ''
-  const d = new Date(ts)
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-}
-
 // --- Identity ---
 export function isHumanId(id) {
   const a = (getAgents() || []).find(a => a.id === id)

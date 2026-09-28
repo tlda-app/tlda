@@ -42,7 +42,7 @@ function searchResultMessageDrag(result: any, text: string, ctx: any, agents: an
   const fromId = result.from || result.agentId || result.agent || ''
   const label = fleetSearchResultParticipantLabel(result, fromId, { agents }) || ctx.agentLabel(fromId)
   const ts = result.timestamp || ''
-  const time = ts ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+  const time = timeShort(ts)
   const id = result.id
     ? canonicalSearchReference(result.source === 'session' ? 'session' : 'msg', result.id)
     : null

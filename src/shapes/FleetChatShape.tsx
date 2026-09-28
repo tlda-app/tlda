@@ -17,6 +17,7 @@ import {
   type TLShapeId,
 } from 'tldraw'
 import { fleetChatProps } from '../../shared/shapes/fleet-panel-schema.mjs'
+import { timeShort } from '../../shared/time-short.mjs'
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, useContext, memo, useSyncExternalStore, forwardRef, useImperativeHandle, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -6682,7 +6683,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           const lcTs = chatLine?.dataset.msgTs || ''
           const lcType = lcCard.dataset.lcType || 'delegate'
           const lcNick = names[lcFrom] || lcFrom.replace('fleet:', '')
-          const lcTime = lcTs ? new Date(lcTs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+          const lcTime = timeShort(lcTs)
           const lcTitle = lcCard.querySelector('.lc-title')?.textContent || lcType
           drag = {
             pillId: null, pillType: 'msg', value: eventReference(lcDbId, lcType) || `msg:${lcFrom}:${lcTs}`,
@@ -6728,7 +6729,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           const toolDbId = activityCard?.dataset.msgId || ''
           const toolTs = activityCard?.dataset.ts || ''
           const toolNick = names[activityCard?.dataset.agent || ''] || ''
-          const toolTime = toolTs ? new Date(toolTs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+          const toolTime = timeShort(toolTs)
           drag = {
             pillId: null, pillType: 'tool', value: eventReference(toolDbId, 'activity') || `tool:unknown`,
             displayName: `${toolNick} ${toolTime} ${toolName}`.trim(),
@@ -6748,7 +6749,7 @@ function FleetChatInner({ shape }: { shape: any }) {
           const actDbId = actCard.dataset.msgId || ''
           const text = actCard.textContent?.slice(0, 300)?.trim() || ''
           const nick = names[agentId] || agentId.replace('fleet:', '')
-          const actTime = ts ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+          const actTime = timeShort(ts)
           drag = {
             pillId: null, pillType: 'activity', value: eventReference(actDbId, 'activity') || `activity:${agentId}:${ts}`,
             displayName: `${nick} ${actTime} activity`.trim(),

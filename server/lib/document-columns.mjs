@@ -51,6 +51,26 @@ export async function listMarkdownProjectDocuments(name, { project = null, srcDi
   return documents
 }
 
+// Every markdown page the `/docs` route serves without a build artifact — the
+// markdown project's own columns, plus the markdown parts and markdown roots
+// of a project whose main document is another format. The route resolves a
+// request through this same list (with the linked-document fallback below),
+// and the toc-marks currency probe asks it whether a page is lazily served:
+// a page rendered from current source on every view has no output-file mtime
+// to compare against, and stating a file that was deliberately never written
+// reads as "never rendered". One list, both readers, so serve and probe
+// cannot disagree about what is lazy.
+export async function listLazyMarkdownColumns(name, { project = null, srcDir = getSourceDir(name) } = {}) {
+  project ||= await readProject(name)
+  if (!project) return []
+  if (project.format === 'markdown') return listDocumentColumns(name, { project, srcDir })
+  const roots = (await Promise.all((project.documentRoots || [])
+    .filter(root => root?.format === 'markdown')
+    .map(root => markdownProjectRootColumn(name, root.path, { srcDir }))))
+    .filter(Boolean)
+  return [...await listProjectPartColumns(name, { srcDir }), ...roots]
+}
+
 // An explicitly linked Markdown root is one document, even when its parent
 // project is TeX. Its output identity follows its source path so sibling roots
 // cannot collapse onto a shared index.html.
