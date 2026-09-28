@@ -5384,6 +5384,44 @@ app.get('/static/:project{/*sourcePath}', requireRead, async (req, res) => {
 // real TLDA reader. The corresponding HTML remains in the artifact because the
 // reader loads it into canvas iframes; `_tldaShape` distinguishes those iframe
 // requests from a person entering the app URL directly.
+/**
+ * Active config with same-origin store/database bases for the request's own
+ * entry route. The boot config carries one absolute base, which
+ * mixed-content-blocks the app when it is served through a second origin
+ * (the tailscale https proxy on 8791 in front of direct http on 5191).
+ * Derivation is deliberately narrow: only when the request hostname matches
+ * the configured base's hostname (same machine, different scheme/port — the
+ * proxy case) do the bases follow the request; anything else keeps the boot
+ * config, so split deployments that serve the app away from its store are
+ * untouched. resolveConfig() builds a fresh object per call, so mutating the
+ * result is request-local.
+ */
+function configForRequest(req) {
+  const cfg = resolveConfig()
+  try {
+    const first = v => String(v || '').split(',')[0].trim()
+    const host = first(req.get('x-forwarded-host')) || first(req.get('host'))
+    if (!host) return cfg
+    const proto = (first(req.get('x-forwarded-proto')) || (req.secure ? 'https' : 'http')).toLowerCase()
+    if (proto !== 'http' && proto !== 'https') return cfg
+    const reqHost = host.split(':')[0].toLowerCase()
+    let cfgHost = ''
+    try {
+      cfgHost = new URL(cfg.store.http).hostname.toLowerCase()
+    } catch {
+      return cfg
+    }
+    if (reqHost !== cfgHost) return cfg
+    const base = `${proto}://${host}`.replace(/\/+$/, '')
+    const wsBase = base.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
+    cfg.store = { http: base, ws: wsBase }
+    cfg.database = { http: base, ws: wsBase }
+  } catch {
+    // Any surprise here must not break page serving; boot config stands.
+  }
+  return cfg
+}
+
 app.get('/docs/:project/app{/*coursePath}', requireRead, async (req, res, next) => {
   if (req.query?._tldaShape != null) return next()
   if (req.params.coursePath?.length && !req.path.endsWith('/') && !req.path.endsWith('.html')) return next()
@@ -5397,7 +5435,7 @@ app.get('/docs/:project/app{/*coursePath}', requireRead, async (req, res, next) 
 
   const indexPath = join(__dirname, '..', 'dist', 'index.html')
   if (!existsSync(indexPath)) return res.status(404).send('Viewer not built. Run: npm run build')
-  const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(resolveConfig())}</script>`
+  const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(configForRequest(req))}</script>`
   const rawHtml = readFileSync(indexPath, 'utf8').replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
   const html = rawHtml.includes('<script type="module"')
     ? rawHtml.replace('<script type="module"', `${cfgScript}\n    <script type="module"`)
@@ -6092,7 +6130,7 @@ app.get('/{*path}', async (req, res) => {
     // resolveConfig() is validated at boot (server won't start on a bad config),
     // so this can't throw here; if server.yaml were edited to something invalid
     // while running, the page erroring loud is the correct, predictable behavior.
-    const cfg = resolveConfig()
+    const cfg = configForRequest(req)
     const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(cfg)}</script>`
     const rawHtml = (appTitle
       ? readFileSync(indexPath, 'utf8').replace(/<title>[^<]*<\/title>/, `<title>${escapeHtmlText(appTitle)}</title>`)
