@@ -27,6 +27,7 @@ import {
   getLiveSession, subscribeLiveSession, toggleLiveSession, toggleMute, toggleCamera,
   probeLiveSessionConfig,
 } from '../livekit/liveSession'
+import { voiceControlStrings } from './tocVoiceState'
 import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-utils'
 import { getPref, setPref, subscribePref } from '../preferences'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
@@ -1153,18 +1154,22 @@ export function JoinVoiceVideoToggle() {
     )
   }
 
+  // Label and title share one derivation, so they cannot disagree, and a failed
+  // join renders the error state the controller promises instead of a quiet off.
+  const voice = voiceControlStrings(s)
+
   return (
     <>
       <button
-        className={`toc-diff-hint toc-state-control${s.intent && !s.muteIntent ? ' toc-state-control--active' : ''}`}
+        className={`toc-diff-hint toc-state-control${voice.active ? ' toc-state-control--active' : ''}${voice.failed ? ' toc-state-control--error' : ''}`}
         type="button"
         onClick={s.intent ? toggleMute : toggleLiveSession}
-        title={!s.intent ? 'Join the live voice room' : s.micOn ? 'Mute your voice' : 'Unmute your voice'}
-        aria-label={!s.intent ? 'Join the live voice room' : s.micOn ? 'Mute your voice' : 'Unmute your voice'}
-        aria-pressed={s.intent && !s.muteIntent}
+        title={voice.title}
+        aria-label={voice.title}
+        aria-pressed={voice.active}
       >
         <WhisperIcon />
-        <span className="toc-state-control-label">{s.intent && !s.muteIntent ? 'Voice on' : 'Voice off'}</span>
+        <span className="toc-state-control-label">{voice.label}</span>
       </button>
       <button
         className={`toc-diff-hint toc-state-control${s.cameraIntent || s.cameraOn ? ' toc-state-control--active' : ''}`}

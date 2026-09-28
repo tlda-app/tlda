@@ -589,7 +589,11 @@ export function LiveRoomAudio({ projectName, editor }: LiveRoomAudioProps) {
   // The document is the room; joining is driven by the TOC option (next to
   // "Link cameras"), never by always-on corner chrome.
   useEffect(() => {
-    if (session.intent && status === 'idle' && !roomRef.current) {
+    // A failed join leaves status at 'error', and the TOC's error face offers a
+    // retry tap — which sets a fresh intent against that same 'error'. Connecting
+    // from 'idle' alone strands it: the tap lands, no attempt starts, and the
+    // next tap toggles mute against a room that was never joined.
+    if (session.intent && (status === 'idle' || status === 'error') && !roomRef.current) {
       void connect()
     } else if (!session.intent && roomRef.current) {
       void disconnect()
