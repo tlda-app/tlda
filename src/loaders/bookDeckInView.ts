@@ -1,11 +1,15 @@
 /**
  * Which deck, if any, the viewport is on.
  *
- * A deck inside a book is a book page: it gets the navigator when it is the
- * page in view. The whole-document format check was a proxy for this that
- * stopped being true when decks got embedded in books, so the condition is
- * stated directly — a page whose meta names a materialized deck file, whose
- * slideInfo carries that file's address space, containing the viewport center.
+ * A deck inside a book is a book page: it gets the navigator when any of it
+ * is in view. The whole-document format check was a proxy for this that
+ * stopped being true when decks got embedded in books; a viewport-center
+ * check was the next proxy and it stranded the common framing — strip at the
+ * viewport edge, center on empty canvas — with no navigator at all. In scroll
+ * view Reveal renders no native controls of its own, so the navigator is the
+ * only way to move and the condition is visibility, stated directly: a page
+ * whose meta names a materialized deck file, whose slideInfo carries that
+ * file's address space, intersecting the viewport.
  */
 
 export interface InViewBounds {
@@ -28,7 +32,7 @@ export interface InViewSlideInfo {
 export function deckFileInView(
   pages: InViewPage[],
   slideInfo: InViewSlideInfo[] | undefined,
-  point: { x: number; y: number },
+  viewport: InViewBounds,
 ): string | null {
   if (!slideInfo?.length) return null
   const withAddressSpace = new Set(
@@ -39,7 +43,7 @@ export function deckFileInView(
     const file = page.meta?.materializedFile
     if (typeof file !== 'string' || !withAddressSpace.has(file)) continue
     const b = page.bounds
-    if (point.x >= b.minX && point.x <= b.maxX && point.y >= b.minY && point.y <= b.maxY) {
+    if (viewport.minX <= b.maxX && viewport.maxX >= b.minX && viewport.minY <= b.maxY && viewport.maxY >= b.minY) {
       return file
     }
   }

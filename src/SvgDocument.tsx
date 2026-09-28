@@ -654,11 +654,7 @@ function BookDeckNavWrapper({ document }: { document: SvgDocument }) {
           onThisPage.push(p)
         }
       }
-      return deckFileInView(
-        onThisPage,
-        document.slideInfo,
-        { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 },
-      )
+      return deckFileInView(onThisPage, document.slideInfo, vp)
     },
     [editor, document],
   )
