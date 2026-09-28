@@ -1,6 +1,6 @@
 import type { Editor } from 'tldraw'
 import { getLayoutReadabilityTokens } from '../readabilityProfile'
-import { isCanvasPageShape, isDocumentPageShape } from './document-pages'
+import { isCanvasPageShape, isDocumentPageShape, spatialDeckStripInView } from './document-pages'
 import { CANONICAL_FLOW_LEAD, laneDy, layoutOffset } from './fleet-layout-geometry'
 import { crossAxis, documentFlowAxis, type Axis } from './document-flow-axis'
 import type { FleetLayoutPlanInput, FleetLayoutVariant } from './fleet-layout-plan'
@@ -251,6 +251,21 @@ function boundsForPageShapes(editor: Editor, pageShapes: any[]): DocumentPageBou
 }
 
 function getCurrentVisibleDocumentPlaceBounds(editor: Editor): DocumentPageBounds | null {
+  // A deck strip in view is the viewed document: flow, anchor and placement
+  // follow it the way they already follow a markdown column below. The
+  // markdown rule is overlap-based because columns sit beside the paper; the
+  // strip sits ~90k away, so center containment (inside the picker) is the
+  // stable signal. Chapters keep the classic path underneath, untouched.
+  const strip = spatialDeckStripInView(editor)
+  if (strip) {
+    return {
+      pageShapes: [strip.shape],
+      minLeft: strip.bounds.x,
+      minTop: strip.bounds.y,
+      maxRight: strip.bounds.x + strip.bounds.w,
+      maxBottom: strip.bounds.y + strip.bounds.h,
+    }
+  }
   const viewport = editor.getViewportPageBounds()
   let best: { shape: any; area: number } | null = null
   for (const shape of editor.getCurrentPageShapes().filter(isCanvasPageShape)) {

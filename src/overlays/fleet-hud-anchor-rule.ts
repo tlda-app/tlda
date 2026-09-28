@@ -40,6 +40,32 @@ export interface StoredAnchor {
 }
 
 /**
+ * Which anchor to hold after the flow axis changed under the HUD.
+ *
+ * A chapter flows vertically and a deck horizontally, so moving between them
+ * swaps what the anchor's two numbers mean — pinned and ride trade roles and
+ * the held values are not a position on the new axis. Skip, 2026-09-28: the
+ * axis is part of the format, so a move between formats is a declared axis
+ * change. Adopt the stored anchor when it was written under the new axis,
+ * else re-derive the default. Single record, so only the last-visited axis
+ * keeps a hand position; per-axis records are a follow-up, not this change.
+ */
+export function resolveAnchorAfterFlowFlip({
+  storedMeta,
+  flowAxis,
+  defaultAnchor,
+}: {
+  storedMeta: unknown
+  flowAxis: Axis
+  defaultAnchor: StoredAnchor | null
+}): { anchor: StoredAnchor; adopted: boolean } | null {
+  const stored = readStoredAnchor(storedMeta, flowAxis)
+  if (stored) return { anchor: stored, adopted: true }
+  if (!defaultAnchor) return null
+  return { anchor: defaultAnchor, adopted: false }
+}
+
+/**
  * Read a stored anchor, or `null` if it is not a position any more.
  *
  * Two guards, doing different jobs, and both are needed:

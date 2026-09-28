@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages.ts'
+import { documentFlowAxis } from '../src/shapes/document-flow-axis.ts'
+import { ANCHOR_RULES, resolveAnchorAfterFlowFlip } from '../src/overlays/fleet-hud-anchor-rule.ts'
+
+// Fixtures are the live qtm285-book RV page records (2026-09-28), trimmed to
+// the fields the picker reads: id, type, x/y, props.url, meta. Coordinates,
+// markers and the stale-shape overlap are real, not invented.
+const CHAPTER_URL = 'https://tlda-fly.cormorant-matrix.ts.net/docs/qtm285-book/app/book/chapters/chapter-random-variables-and-moments.html'
+const STRIP_URL = 'https://tlda-fly.cormorant-matrix.ts.net/docs/qtm285-book/app/book/decks/chapter-random-variables-and-moments-slides.html?_tldaDeck=1&view=scroll'
+const STALE_URL = 'https://tlda-fly.cormorant-matrix.ts.net/docs/qtm285-book/app/book/decks/chapter-random-variables-and-moments-slides.html?_tldaH=3&_tldaV=7&_tldaReload=1790235245557'
+const PART_URL = 'https://tlda-fly.cormorant-matrix.ts.net/docs/qtm285-book/app/book/part2-two-sample.html'
+
+const chapter = {
+  id: 'shape:qtm285-book-page-15',
+  type: 'html-page',
+  x: 0, y: 0,
+  props: { w: 800, h: 11808, url: CHAPTER_URL },
+  meta: {},
+}
+const strip = {
+  id: 'shape:qtm285-book-page-46',
+  type: 'html-page',
+  x: 90824, y: 0,
+  props: { w: 69015, h: 1000, url: STRIP_URL },
+  meta: { spatialWorldDocument: true, spatialWorldTitle: 'Random Variables and Moments — Slides', materializedFile: 'app/book/decks/chapter-random-variables-and-moments-slides.html' },
+}
+// One of the 60 stale per-slide shapes. It sits geometrically INSIDE the
+// strip rect, so geometry alone cannot prefer the strip — the URL marker must.
+const staleSlide = {
+  id: 'shape:qtm285-book-page-46-slide-13',
+  type: 'html-page',
+  x: 115979, y: 0,
+  props: { w: 1290, h: 1000, url: STALE_URL },
+  meta: { spatialWorldDocument: true, spatialWorldTitle: 'Expectations', materializedFile: 'app/book/decks/chapter-random-variables-and-moments-slides.html' },
+}
+// A spatial node that is not a deck (part page map node): no _tldaDeck marker.
+const nonDeckSpatial = {
+  id: 'shape:qtm285-book-page-30',
+  type: 'html-page',
+  x: 0, y: 0,
+  props: { w: 800, h: 1000, url: PART_URL },
+  meta: { spatialWorldDocument: true, spatialWorldTitle: 'Calibrating Interval Estimates using the Bootstrap — Slides', materializedFile: 'app/book/decks/chapter-bootstrap-slides.html' },
+}
+
+function mockEditor({ shapes, center }) {
+  const bounds = new Map(shapes.map(s => [s.id, { x: s.x, y: s.y, w: s.props.w, h: s.props.h }]))
+  return {
+    getCurrentPageShapes: () => shapes,
+    getShapePageBounds: (id) => bounds.get(id) ?? null,
+    getViewportPageBounds: () => ({
+      center: { x: center[0], y: center[1] },
+      minX: center[0] - 750, maxX: center[0] + 750,
+      minY: center[1] - 500, maxY: center[1] + 500,
+    }),
+  }
+}
+
+const RV_PAGE = [chapter, strip, staleSlide]
+
+test('viewport center in the strip resolves the strip', () => {
+  const editor = mockEditor({ shapes: RV_PAGE, center: [115979, 500] })
+  const found = spatialDeckStripInView(editor)
+  assert.ok(found, 'strip in view')
+  assert.equal(found.shape.id, 'shape:qtm285-book-page-46')
+  assert.deepEqual(found.bounds, { x: 90824, y: 0, w: 69015, h: 1000 })
+})
+
+test('the stale per-slide shapes never resolve, even centered', () => {
+  // Slide 13's own center: inside the stale rect AND the strip. The marker
+  // decides, so the strip still wins.
+  const editor = mockEditor({ shapes: RV_PAGE, center: [115979 + 645, 500] })
+  const found = spatialDeckStripInView(editor)
+  assert.ok(found)
+  assert.equal(found.shape.id, 'shape:qtm285-book-page-46')
+  // And with the strip gone, stale shapes alone resolve nothing.
+  const staleOnly = mockEditor({ shapes: [chapter, staleSlide], center: [115979 + 645, 500] })
+  assert.equal(spatialDeckStripInView(staleOnly), null)
+})
+
+test('a spatial node without the deck marker never resolves', () => {
+  const editor = mockEditor({ shapes: [nonDeckSpatial], center: [400, 500] })
+  assert.equal(spatialDeckStripInView(editor), null)
+})
+
+test('viewport center on the chapter resolves nothing (chapter path untouched)', () => {
+  const editor = mockEditor({ shapes: RV_PAGE, center: [400, 500] })
+  assert.equal(spatialDeckStripInView(editor), null)
+})
+
+test('viewport center in the gap resolves nothing', () => {
+  const editor = mockEditor({ shapes: RV_PAGE, center: [45000, 500] })
+  assert.equal(spatialDeckStripInView(editor), null)
+})
+
+test('a resolved strip flows horizontally under the existing single-box rule', () => {
+  const editor = mockEditor({ shapes: RV_PAGE, center: [115979, 500] })
+  const found = spatialDeckStripInView(editor)
+  assert.ok(found)
+  // documentFlowAxis with the single resolved shape: 69015 > 3 * 1000.
+  const flow = documentFlowAxis(editor, () => ({ pageShapes: [found.shape] }))
+  assert.equal(flow, 'x')
+})
+
+test('the chapter alone still flows vertically', () => {
+  const editor = mockEditor({ shapes: [chapter], center: [400, 500] })
+  const flow = documentFlowAxis(editor, () => ({ pageShapes: [chapter] }))
+  assert.equal(flow, 'y')
+})
+
+test('the strip stays excluded from classic document-page geometry', () => {
+  // The e7320958d guard survives: the strip must not leak into the
+  // whole-page bounds/flow path. View-following consults it directly instead.
+  assert.equal(isDocumentPageShape(strip), false)
+  assert.equal(isDocumentPageShape(staleSlide), false)
+  assert.equal(isDocumentPageShape(chapter), true)
+})
+
+// --- flip resolution -------------------------------------------------------
+
+test('a flip adopts the stored anchor written under the new axis', () => {
+  const storedMeta = { panOffset: 10, cameraY: 20, rule: ANCHOR_RULES.x, axis: 'x' }
+  const resolved = resolveAnchorAfterFlowFlip({
+    storedMeta,
+    flowAxis: 'x',
+    defaultAnchor: { panOffset: 99, cameraY: 99 },
+  })
+  assert.deepEqual(resolved, { anchor: { panOffset: 10, cameraY: 20 }, adopted: true })
+})
+
+test('a flip re-derives the default when the stored anchor belongs to the old axis', () => {
+  const storedMeta = { panOffset: 10, cameraY: 20, rule: ANCHOR_RULES.y, axis: 'y' }
+  const resolved = resolveAnchorAfterFlowFlip({
+    storedMeta,
+    flowAxis: 'x',
+    defaultAnchor: { panOffset: 99, cameraY: 99 },
+  })
+  assert.deepEqual(resolved, { anchor: { panOffset: 99, cameraY: 99 }, adopted: false })
+})
+
+test('a flip with no stored anchor and no default resolves nothing', () => {
+  assert.equal(
+    resolveAnchorAfterFlowFlip({ storedMeta: null, flowAxis: 'x', defaultAnchor: null }),
+    null,
+  )
+  assert.deepEqual(
+    resolveAnchorAfterFlowFlip({ storedMeta: null, flowAxis: 'y', defaultAnchor: { panOffset: 1, cameraY: 2 } }),
+    { anchor: { panOffset: 1, cameraY: 2 }, adopted: false },
+  )
+})

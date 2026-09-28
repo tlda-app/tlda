@@ -1,4 +1,4 @@
-import type { Editor, TLShapeId } from 'tldraw'
+import type { Editor, TLShape, TLShapeId } from 'tldraw'
 
 type ShapeLike = {
   id?: TLShapeId
@@ -35,6 +35,53 @@ export function isCanvasPageShape(s: unknown): boolean {
     type === 'html-page' ||
     type === 'zoomable-image' ||
     type === 'image'
+}
+
+/**
+ * The book deck strip in view, if any.
+ *
+ * A deck inside a book is reached by panning, not by teleporting, so no wrap
+ * ever re-points HUD geometry at it — while the chapter it sits beside keeps
+ * the geometry (and the flow axis) to itself. The HUD then anchors to a
+ * document edge 90k+ off screen with no recovery. Skip, 2026-09-28: a deck
+ * flows horizontally and a chapter vertically; the axis is part of the format,
+ * so the viewed deck is the geometry when it is viewed.
+ *
+ * Identification is declarative, not geometric: the one-doc strip URL carries
+ * `_tldaDeck=1` (written by the slides/book-deck loaders, read as deckMode by
+ * the injector bridge and by HtmlPageShape), while the stale per-slide shapes
+ * on the same page carry `_tldaH/V`. No aspect test, so a one-slide deck
+ * counts exactly like a thirty-slide one.
+ *
+ * Viewport-center containment, not overlap: the strip sits ~90k from the
+ * chapter, so the center crosses the gap exactly once per visit and the
+ * answer cannot dither.
+ */
+export function spatialDeckStripInView(editor: Editor): {
+  shape: TLShape
+  bounds: { x: number; y: number; w: number; h: number }
+} | null {
+  const viewport = editor.getViewportPageBounds()
+  const cx = viewport.center.x
+  const cy = viewport.center.y
+  let best: {
+    shape: TLShape
+    bounds: { x: number; y: number; w: number; h: number }
+    area: number
+  } | null = null
+  for (const shape of editor.getCurrentPageShapes()) {
+    const like = asShapeLike(shape)
+    if (like.type !== 'html-page' || !like.meta?.spatialWorldDocument) continue
+    const url = String((shape as { props?: { url?: unknown } }).props?.url || '')
+    if (!url.includes('_tldaDeck=1')) continue
+    const b = editor.getShapePageBounds(shape.id as TLShapeId)
+    if (!b) continue
+    if (cx < b.x || cx > b.x + b.w || cy < b.y || cy > b.y + b.h) continue
+    const area = b.w * b.h
+    if (!best || area > best.area) best = { shape, bounds: { x: b.x, y: b.y, w: b.w, h: b.h }, area }
+  }
+  if (!best) return null
+  return { shape: best.shape, bounds: best.bounds }
 }
 
 export function sendCanvasPageShapesToBack(editor: Editor) {

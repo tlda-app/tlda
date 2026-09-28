@@ -32,7 +32,7 @@ import { getLayoutReadabilityTokens } from '../readabilityProfile'
 import { isDocumentPageShape } from '../shapes/document-pages'
 import { documentPageFlowAxis, getDocumentPageBounds } from '../shapes/fleet-layout-context'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
-import { ANCHOR_RULES, readStoredAnchor } from './fleet-hud-anchor-rule'
+import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
 import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate'
 import { SuggestionTip } from '../shapes/FleetChatShape'
@@ -506,6 +506,7 @@ export function FleetHUD({
     }
   }, [])
   const hudAnchorRef = useRef<FleetHudAnchor | null>(null)
+  const lastHudFlowAxisRef = useRef<Axis | null>(null)
   const hudBaseCameraRef = useRef<{ x: number; y: number; z: number }>(mainEditor.getCamera())
   const [cameraReady, setCameraReady] = useState(isDocumentCameraRestored)
   const [guideActive, setGuideActive] = useState(false)
@@ -1057,15 +1058,19 @@ export function FleetHUD({
     // WHAT COUNTS AS A DELIBERATE REPOSITION is the narrower one, and that IS the
     // ride axis: moving along the flow is navigation, not "I put my HUD here", and
     // persisting an anchor for it would save a position nobody chose.
-    const rideAxis = crossAxis(documentPageFlowAxis(mainEditor))
     const cameraMoved = (
       cam: { x: number; y: number },
       last: { x: number; y: number },
     ) => cam.x !== last.x || cam.y !== last.y
+    // The ride axis is read live per update, not captured: flow follows the
+    // viewed document, so a chapter<->deck pan swaps which axis counts as a
+    // deliberate reposition mid-gesture. Capturing it here would classify (and
+    // persist) pans against the axis just left.
     const isDeliberateReposition = (
       cam: { x: number; y: number },
       last: { x: number; y: number },
-    ) => cam[rideAxis] !== last[rideAxis]
+      flowAxis: Axis,
+    ) => cam[crossAxis(flowAxis)] !== last[crossAxis(flowAxis)]
     const initialCamera = mainEditor.getCamera()
     let lastCam: { x: number; y: number; z: number } = {
       x: initialCamera.x,
@@ -1141,13 +1146,13 @@ export function FleetHUD({
             cameraRestored,
             suppressCameraTracking,
             flowAxis,
-            rideAxis,
-            deliberateReposition: cam.z === lastCam.z && isDeliberateReposition(cam, lastCam),
+            rideAxis: crossAxis(flowAxis),
+            deliberateReposition: cam.z === lastCam.z && isDeliberateReposition(cam, lastCam, flowAxis),
             userPanned: userPannedRef.current,
           })
         }
         const hudCameraAnchor = readHudCameraAnchor()
-        if (hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && isDeliberateReposition(cam, lastCam)) {
+        if (hudCameraAnchor && cam.z === lastCam.z && !suppressCameraTracking && isDeliberateReposition(cam, lastCam, flowAxis)) {
           userPannedRef.current = true
           ignoreSavedAnchorRef.current = false
           const persistedAnchor = fleetHudAnchorForPersistence({
@@ -1535,6 +1540,27 @@ export function FleetHUD({
   // Read once for the render pass — it walks every page shape, and this render
   // path needs the same answer twice.
   const renderFlowAxis = documentPageFlowAxis(mainEditor)
+  // Cross-axis move (chapter <-> deck): the held anchor's values were derived
+  // under the other axis and its pinned/ride roles just swapped. Adopt the
+  // stored anchor when it was written under this axis, else re-derive the
+  // default. Either way the pre-flip deliberate position does not survive —
+  // userPanned described the other axis, and leaving it set would both skip
+  // every later heal and persist the stale values as chosen. Render-body
+  // effect, like the two anchor derivations around it.
+  if (lastHudFlowAxisRef.current !== null && lastHudFlowAxisRef.current !== renderFlowAxis) {
+    const storedMeta = mainEditor.getShape(getMyAnchorId() as TLShapeId)?.meta
+    const resolved = resolveAnchorAfterFlowFlip({
+      storedMeta,
+      flowAxis: renderFlowAxis,
+      defaultAnchor: defaultAnchorForBounds(activeFleetBounds),
+    })
+    if (resolved) {
+      applyHudAnchor(resolved.anchor, { syncViewport: false })
+      ignoreSavedAnchorRef.current = !resolved.adopted
+      userPannedRef.current = false
+    }
+  }
+  lastHudFlowAxisRef.current = renderFlowAxis
   configureFleetHudOverlayLayer(hudWm, {
     flowAxis: renderFlowAxis,
     panOffset: baseAnchor.panOffset,
