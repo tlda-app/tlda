@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { type Editor } from 'tldraw'
+import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import type { SvgDocument } from './svgDocumentLoader'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
@@ -43,6 +44,13 @@ function storeSlide(key: string, index: number): void {
 interface SlidesNavigatorProps {
   editor: Editor
   document: SvgDocument
+  /**
+   * The navigator is embedded in a larger document (a deck inside a book)
+   * rather than owning the view. It mounts chrome only: no initial camera
+   * move, no session resume write, no canvas recolor — the reader is already
+   * on the deck, and the deck behaves like every other page around it.
+   */
+  embedded?: boolean
 }
 
 // Fragment state per slide. A deck shares ONE shapeId across every slide, so the
@@ -116,26 +124,11 @@ function getDeckSyncShapeId(document: SvgDocument): string | null {
   return document.pages[0]?.shapeId ?? null
 }
 
-function slideIframe(shapeId: string): HTMLIFrameElement | null {
-  if (!shapeId) return null
-  // The main canvas's copy, not a clip panel's. The same page shape can be
-  // rendered again inside a fleet-docview or an annotation viewer — each is its
-  // own viewport over the same store — and then this shape id matches more than
-  // one iframe. `querySelector` would take whichever came first in document
-  // order, and posting a fragment step into a panel's copy fails silently:
-  // `.fleet-hud-wrap iframe` is `pointer-events: none`, but a `contentWindow` is
-  // still perfectly drivable, so the deck the reader is looking at simply does
-  // not advance.
-  //
-  // A clip panel puts `data-viewport-id` on its container (`CanvasClipPanel`),
-  // so the main canvas is the copy with no such ancestor. Returning null when
-  // only a panel's copy exists is the honest answer: the navigator drives the
-  // deck on the canvas, and there isn't one.
-  const candidates = window.document.querySelectorAll<HTMLIFrameElement>(`[data-shape-id="${shapeId}"] iframe`)
-  for (const el of candidates) {
-    if (!el.closest('[data-viewport-id]')) return el
-  }
-  return null
+/** The slide under a canvas point, for an embedded navigator that takes the slide in view rather than navigating to one. */
+function slideIndexAtPoint(document: SvgDocument, point: { x: number; y: number }): number {
+  const boxes = slideBoxes(document)
+  const i = boxes.findIndex(b => point.x >= b.x && point.x <= b.x + b.width && point.y >= b.y && point.y <= b.y + b.height)
+  return i >= 0 ? i : 0
 }
 
 /** Send fragment step message to the slide's iframe */
@@ -161,7 +154,7 @@ function reconcileFragment(shapeId: string, key: string, targetCurrent: number):
   return sent
 }
 
-export function SlidesNavigator({ editor, document }: SlidesNavigatorProps) {
+export function SlidesNavigator({ editor, document, embedded = false }: SlidesNavigatorProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
   const totalSlides = document.deckLayout?.rects?.length || document.pages.length
@@ -237,27 +230,44 @@ export function SlidesNavigator({ editor, document }: SlidesNavigatorProps) {
         editor.store.update(page.shapeId, (s) => ({ ...s, ...updates }))
       }
     }
-    window.document.body.classList.add('slides-mode')
+    if (!embedded) window.document.body.classList.add('slides-mode')
+    // The handshake: this navigator's presence is what hides the deck's native
+    // controls. Mounting claims the deck; unmounting releases it back to native.
+    const deckShapeId = document.pages[0]?.shapeId ?? ''
+    if (deckShapeId) {
+      setDeckNavActive(deckShapeId, true)
+      postDeckNavActive(deckShapeId, true)
+    }
     const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''} ${totalSlides}`
     if (initialNavKeyRef.current !== navKey) {
       initialNavKeyRef.current = navKey
-      // An explicit ?slide link wins; otherwise resume this tab's last position
-      // so a reload/remount continues the deck instead of resetting to 1.
-      const positionKey = deckPositionKey(document.name)
-      const initial = resolveInitialSlide(
-        new URLSearchParams(window.location.search).get('slide'),
-        readStoredSlide(positionKey),
-        totalSlides,
-      )
-      setCurrentSlide(initial)
-      storeSlide(positionKey, initial)
-      navigateToSlide(editor, document, initial, false)
+      if (embedded) {
+        // The reader is already on the deck — take the slide in view and move nothing.
+        const vp = editor.getViewportPageBounds()
+        setCurrentSlide(slideIndexAtPoint(document, { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 }))
+      } else {
+        // An explicit ?slide link wins; otherwise resume this tab's last position
+        // so a reload/remount continues the deck instead of resetting to 1.
+        const positionKey = deckPositionKey(document.name)
+        const initial = resolveInitialSlide(
+          new URLSearchParams(window.location.search).get('slide'),
+          readStoredSlide(positionKey),
+          totalSlides,
+        )
+        setCurrentSlide(initial)
+        storeSlide(positionKey, initial)
+        navigateToSlide(editor, document, initial, false)
+      }
     }
     return () => {
-      window.document.body.classList.remove('slides-mode')
+      if (!embedded) window.document.body.classList.remove('slides-mode')
       window.document.documentElement.style.removeProperty('--tlda-slide-background')
+      if (deckShapeId) {
+        setDeckNavActive(deckShapeId, false)
+        postDeckNavActive(deckShapeId, false)
+      }
     }
-  }, [editor, document, totalSlides])
+  }, [editor, document, totalSlides, embedded])
 
   const goToSlide = useCallback((index: number, animate = true) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))

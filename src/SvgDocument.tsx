@@ -5,6 +5,7 @@ import {
   Tldraw,
   react,
   useEditor,
+  useValue,
   DefaultColorStyle,
   DefaultSizeStyle,
   defaultShapeUtils,
@@ -101,6 +102,7 @@ import { FormatToolbar } from './toolbar/FormatToolbar'
 import { ProjectContext, PanelContext, BottomPanelsContext, AgentPillContext } from './PanelContext'
 import { NoteDropHandler } from './NoteDropHandler'
 import { presentationDocumentForRoutedDeck, setCurrentDocumentInfo, type SvgDocument } from './svgDocumentLoader'
+import { deckFileInView, type InViewPage } from './loaders/bookDeckInView'
 import { presentationLocationMatchesPage, presentationPath, presentationPathWithCourse, presentationRoute } from './presentationRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { ScrollyOverlay } from './overlays/ScrollyOverlay'
@@ -612,6 +614,60 @@ function VersionStamp({ document }: { document: SvgDocument }) {
 function SlideNavWrapper({ document }: { document: SvgDocument }) {
   const editor = useEditor()
   return <SlidesNavigator editor={editor} document={document} />
+}
+
+/**
+ * Navigator for the deck in view inside a larger document.
+ *
+ * A deck inside a book is a book page: when the viewport is on one, it gets
+ * the same navigator a solo deck has. The whole-document format check was a
+ * proxy for this that stopped being true when decks got embedded in books.
+ */
+function BookDeckNavWrapper({ document }: { document: SvgDocument }) {
+  const editor = useEditor()
+  const deckFile = useValue(
+    `book-deck-in-view-${document.name}`,
+    () => {
+      // Decks sit at the same canvas coordinates on every map page, so the hit
+      // is scoped to the current TLDraw page — otherwise every map's deck
+      // matches at once. The shape record knows where a doc page actually
+      // landed; the loader's tldrawPageId is a pre-map id that does not
+      // survive page mapping and must not be compared against the editor.
+      const pageId = editor.getCurrentPageId()
+      const vp = editor.getViewportPageBounds()
+      const onThisPage: InViewPage[] = []
+      for (const p of document.pages) {
+        const rec = editor.store.get(p.shapeId)
+        if (rec && rec.parentId !== pageId) continue
+        // The loader sizes the authored slide, but the shape resizes itself to
+        // the whole strip at runtime. Testing the loader box would drop the
+        // navigator as soon as the reader moves past slide one — the hit covers
+        // what is actually on screen.
+        const props = (rec?.props ?? {}) as { w?: unknown; h?: unknown }
+        if (rec && typeof rec.x === 'number' && typeof rec.y === 'number'
+          && typeof props.w === 'number' && typeof props.h === 'number') {
+          onThisPage.push({
+            ...p,
+            bounds: { minX: rec.x, minY: rec.y, maxX: rec.x + props.w, maxY: rec.y + props.h },
+          })
+        } else {
+          onThisPage.push(p)
+        }
+      }
+      return deckFileInView(
+        onThisPage,
+        document.slideInfo,
+        { x: (vp.minX + vp.maxX) / 2, y: (vp.minY + vp.maxY) / 2 },
+      )
+    },
+    [editor, document],
+  )
+  const deckDocument = useMemo(
+    () => (deckFile ? presentationDocumentForRoutedDeck(document, deckFile) : null),
+    [document, deckFile],
+  )
+  if (!deckDocument?.deckLayout) return null
+  return <SlidesNavigator editor={editor} document={deckDocument} embedded />
 }
 
 /**
@@ -1923,6 +1979,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
       <DarkModeSync />
       <NoteDropHandler />
       {isPresentation && <SlideNavWrapper document={presentationDocument} />}
+      {!isPresentation && <BookDeckNavWrapper document={document} />}
     </Tldraw>
     </VersionStampContext.Provider>
     </AgentPillContext.Provider>

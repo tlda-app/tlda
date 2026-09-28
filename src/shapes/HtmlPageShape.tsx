@@ -28,6 +28,7 @@ import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout } from '../loaders/deckLayout'
+import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
 import { GestureInterpreter } from '@tldraw/editor'
@@ -1353,7 +1354,15 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         }
         return
       }
-      if (e.data?.type === 'tlda-slide-ready' && e.data.shapeId === shape.id) return
+      if (e.data?.type === 'tlda-slide-ready' && e.data.shapeId === shape.id) {
+        // A (re)loaded deck starts with native controls visible; re-assert the
+        // handshake state so a navigator that is already up hides them again.
+        // This is what keeps a rebuild from stranding the deck bare or native.
+        if (String(shape.props.url || '').includes('_tldaDeck=1')) {
+          postDeckNavActive(shape.id, isDeckNavActive(shape.id))
+        }
+        return
+      }
       if (e.data?.type === 'tlda-slide-background' && e.data.shapeId === shape.id) {
         if (typeof e.data.color === 'string') {
           window.document.documentElement.style.setProperty('--tlda-slide-background', e.data.color)

@@ -1585,6 +1585,76 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
   }
 
+  // ---- tlda navigator handshake -------------------------------------------
+  //
+  // A deck-mode iframe hides Reveal's native controls only once tlda's own
+  // navigator is up to replace them. The default state of a deck is native
+  // controls visible; the parent posts {type:'tlda-nav-active'} on navigator
+  // mount/unmount and whenever the iframe reports ready (which covers rebuilds
+  // and late loads). A page where both are hidden is unnavigable, and that
+  // state is unreachable by construction: no navigator, no hiding.
+  //
+  // Legacy per-slide iframes (!deckMode) are always parent-driven, so they keep
+  // the unconditional hide they always had.
+  var tldaNavHideRules = [
+    '.reveal .controls { display: none !important; }',
+    '.reveal .progress { display: none !important; }',
+    '.reveal .slide-number { display: none !important; }',
+    '.reveal .slide-menu-button { display: none !important; }',
+    '.slide-menu-wrapper { display: none !important; }',
+    '.slide-menu { display: none !important; }',
+    '.slide-menu-overlay { display: none !important; }',
+    '.reveal .slide-chalkboard-buttons { display: none !important; }',
+    '.reveal .footer { display: none !important; }',
+    '.reveal .slide-logo { display: none !important; }',
+  ];
+  var tldaNavStyle = null;
+  var tldaNativeConfig = null;
+  var tldaNavWanted = false;
+
+  function setTldaNavActive(active) {
+    tldaNavWanted = !!active;
+    if (typeof Reveal === 'undefined' || !Reveal.isReady || !Reveal.isReady()) return;
+    if (!deckMode) return;
+    if (tldaNavWanted) {
+      if (!tldaNativeConfig && Reveal.getConfig) {
+        var c = Reveal.getConfig() || {};
+        tldaNativeConfig = {
+          keyboard: c.keyboard, controls: c.controls, touch: c.touch,
+          mouseWheel: c.mouseWheel, embedded: c.embedded, progress: c.progress,
+          slideNumber: c.slideNumber, hash: c.hash, history: c.history,
+          overview: c.overview,
+        };
+      }
+      Reveal.configure({
+        keyboard: false,
+        controls: false,
+        touch: false,
+        mouseWheel: false,
+        embedded: true,
+        progress: false,
+        slideNumber: false,
+        hash: false,
+        history: false,
+        overview: false,
+      });
+      if (!tldaNavStyle) {
+        tldaNavStyle = document.createElement('style');
+        tldaNavStyle.textContent = tldaNavHideRules.join('\\n');
+        document.head.appendChild(tldaNavStyle);
+      }
+    } else {
+      if (tldaNavStyle) { tldaNavStyle.remove(); tldaNavStyle = null; }
+      if (tldaNativeConfig) Reveal.configure(tldaNativeConfig);
+    }
+  }
+
+  // Registered outside init: a handshake arriving before Reveal is ready is
+  // stored, not lost, and init() applies it.
+  window.addEventListener('message', function(e) {
+    if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
+  });
+
   function init() {
     if (typeof Reveal === 'undefined' || !Reveal.isReady || !Reveal.isReady()) {
       setTimeout(init, 100);
@@ -1620,19 +1690,25 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }
     }, 150);
 
-    // Disable reveal's own navigation UI and wheel handling
-    Reveal.configure({
-      keyboard: false,
-      controls: false,
-      touch: false,
-      mouseWheel: false,
-      embedded: true,
-      progress: false,
-      slideNumber: false,
-      hash: false,
-      history: false,
-      overview: false,
-    });
+    // Reveal's own navigation stays on until tlda's navigator claims the deck
+    // (see the handshake above). Legacy per-slide iframes are always
+    // parent-driven, so they take the unconditional hide they always had.
+    if (!deckMode) {
+      Reveal.configure({
+        keyboard: false,
+        controls: false,
+        touch: false,
+        mouseWheel: false,
+        embedded: true,
+        progress: false,
+        slideNumber: false,
+        hash: false,
+        history: false,
+        overview: false,
+      });
+    } else {
+      setTldaNavActive(tldaNavWanted);
+    }
 
     // Prevent reveal from changing slides (lock to this slide)
     Reveal.on('slidechanged', function(ev) {
@@ -1645,22 +1721,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       }
     });
 
-    // Hide non-essential UI elements
-    var style = document.createElement('style');
-    style.textContent = [
-      '.reveal .controls { display: none !important; }',
-      '.reveal .progress { display: none !important; }',
-      '.reveal .slide-number { display: none !important; }',
-      '.reveal .slide-menu-button { display: none !important; }',
-      '.slide-menu-wrapper { display: none !important; }',
-      '.slide-menu { display: none !important; }',
-      '.slide-menu-overlay { display: none !important; }',
-      '.reveal .slide-chalkboard-buttons { display: none !important; }',
-      '.reveal .footer { display: none !important; }',
-      '.reveal .slide-logo { display: none !important; }',
+    // Layout rules apply always; the navigation-hiding rules join them only for
+    // legacy per-slide iframes. Deck-mode hiding arrives via the handshake.
+    var styleRules = [
       'html, body { overflow: visible !important; margin: 0; background: transparent !important; }',
       '.reveal, .reveal .slides, .reveal .slides section { overflow: visible !important; }',
-    ].join('\\n');
+    ];
+    if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
+    var style = document.createElement('style');
+    style.textContent = styleRules.join('\\n');
     document.head.appendChild(style);
 
     function reportSlideHeight() {
