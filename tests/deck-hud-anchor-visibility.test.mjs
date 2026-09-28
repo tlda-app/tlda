@@ -21,10 +21,11 @@ const { computeFleetHudDefaultAnchor } = await import('../src/overlays/fleet-hud
 // THAT IDENTITY IS WHAT app-tester MEASURED. On pic-dev `b3134a531` the deck's
 // top edge sat at screen 0 and four of six panels reported `bottom: -55`. With
 // marginGap 55 the rule predicts -55 exactly. At deck-top 0 there is no visible
-// margin, so that measurement is now the rescue's rationale rather than the
-// placement: the rule would put the band off screen, and the least-move rescue
-// pins its top at the viewport top instead. The model below is therefore
-// checked against the live surface rather than assumed.
+// margin, so the band is off screen — and that is the behaviour, not a defect:
+// "i can swipe up to the hud if i want to see it. that's the point. invisible
+// unless you want it not to be." No clamp, no pin, no rescue, in any direction.
+// The model below is therefore checked against the live surface rather than
+// assumed.
 
 const VIEWPORT_H = 834
 
@@ -40,8 +41,7 @@ const VIEWPORT_H = 834
  *     acrossFlow = docNearScreen - marginGap - farEdge
  *     screen bottom = farEdge + acrossFlow = docNearScreen - marginGap
  *
- * (or the rescue value, band top pinned at 0, when the rule top is off
- * screen). **If that projection ever stops being additive, or the anchor is
+ * **If that projection ever stops being additive, or the anchor is
  * handed different bounds from the ones the band is drawn at, the cancellation
  * breaks and every test in this file stays green.** A test cannot catch that —
  * it is the model itself that would be wrong — so it is written down here
@@ -110,38 +110,34 @@ test('a deck band with room is visible and stays out of the slides', () => {
   assert.ok(bottom < 800, `band bottom ${bottom} must clear the strip top`)
 })
 
-test('no room: the rescue pins the band top at the viewport top', () => {
-  // Deck top at screen 0 — the b3134a531 regime. The unrescued rule predicts
-  // bottom -55 (hardcoded here, not calling the function, so the live
-  // measurement stays checked whatever the code does); the rescue moves the
-  // least amount that brings the band back.
-  const unrescuedBottom = 0 - 55
-  assert.equal(unrescuedBottom, -55, 'app-tester, pic-dev b3134a531: four panels at -55')
+test('no room: the band leaves with the margin, and that is correct', () => {
+  // Deck top at screen 0 — the b3134a531 regime. The rule predicts bottom -55
+  // and the function must agree with the measurement, not rescue against it:
+  // the HUD gets out of the way while he is presenting, and he swipes up to
+  // reach it. Invisible unless he wants it not to be.
   const { top, bottom } = deckAnchor({ docNearScreen: 0 })
-  assert.equal(top, 0, 'band top pinned at the viewport top')
-  assert.equal(bottom, 667, 'whole band back on screen')
+  assert.equal(bottom, -55, 'app-tester, pic-dev b3134a531: four panels at -55')
+  assert.equal(top, -55 - 667, 'whole band above the viewport')
 })
 
-test('the rescue is continuous: no jump at the boundary', () => {
-  // Rule top hits 0 exactly at docNearScreen = marginGap + extent. One px
-  // above the boundary the pure rule applies; one px below, the rescue — and
-  // both put the band top at 0, so tracking across the boundary does not jump.
-  // (The alternative — falling back to inside the slides — teleports ~776px
-  // here, which is why the rescue pins up rather than re-placing down.)
+test('the rule is linear across the viewport edge: no branch, no jump', () => {
+  // Rule top hits 0 exactly at docNearScreen = marginGap + extent. There is no
+  // branch here at all — one px above or below, the same formula — so tracking
+  // across the edge cannot jump by construction.
   const boundsNear = 4000, boundsExtent = 667, marginGap = 55
-  const boundary = marginGap + boundsExtent
-  const above = deckAnchor({ boundsNear, boundsExtent, docNearScreen: boundary, marginGap })
-  assert.equal(above.anchor.cameraY, boundary - marginGap - (boundsNear + boundsExtent), 'pure rule at the boundary')
+  const edge = marginGap + boundsExtent
+  const above = deckAnchor({ boundsNear, boundsExtent, docNearScreen: edge, marginGap })
+  assert.equal(above.anchor.cameraY, edge - marginGap - (boundsNear + boundsExtent))
   assert.equal(above.top, 0)
-  const below = deckAnchor({ boundsNear, boundsExtent, docNearScreen: boundary - 1, marginGap })
-  assert.equal(below.anchor.cameraY, -boundsNear, 'rescue just below the boundary')
-  assert.equal(below.top, 0, 'same screen top — no jump')
+  const below = deckAnchor({ boundsNear, boundsExtent, docNearScreen: edge - 1, marginGap })
+  assert.equal(below.anchor.cameraY, edge - 1 - marginGap - (boundsNear + boundsExtent), 'same formula below the edge')
+  assert.equal(below.top, -1, 'one px of travel moves the band one px')
 })
 
-test('strip scrolled above the viewport: the band stays visible', () => {
+test('strip scrolled above the viewport: the band follows it out', () => {
   const { top, bottom } = deckAnchor({ docNearScreen: -200 })
-  assert.equal(top, 0)
-  assert.ok(bottom > 0 && bottom <= VIEWPORT_H, 'band on screen over the slides')
+  assert.equal(bottom, -200 - 55, 'proportion holds wherever the strip goes')
+  assert.equal(top, -200 - 55 - 667)
 })
 
 test('CONTROL: the paper is untouched — its band still sits in the margin', () => {
