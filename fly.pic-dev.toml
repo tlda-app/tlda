@@ -24,6 +24,15 @@ primary_region = "sjc"
   # too. A dedicated build machine would carry the executor alone.
   TLDA_BUILD_EXECUTOR_ENABLE = "1"
 
+  # The executor's workspace cache MUST live on the volume. The default is
+  # ~/.cache, which is the machine rootfs — ephemeral, wiped by every deploy —
+  # so a post-deploy build always ran cold and rendered the whole book for a
+  # one-line edit (measured 2026-09-28: one-file edits went whole-book twice
+  # in two days; 11 releases in 6.5h that morning). /app/server/persist is
+  # the sync_data volume and survives deploys; the cache warms once and
+  # stays warm.
+  TLDA_BUILD_EXECUTOR_ROOT = "/app/server/persist/executor-cache"
+
   # NO TLDA_BUILD_EXECUTOR_HOST here, deliberately. The entrypoint defaults it to
   # $FLY_PRIVATE_IP, which is resolved on the machine rather than written down:
   # a literal would be a private address in tracked config, and the name that
