@@ -26,6 +26,8 @@ import { isPhoneViewport } from '../phoneViewport'
 import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfile'
 // @ts-ignore — vanilla JS module
 import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
+// @ts-ignore — vanilla JS module
+import { ANCHORED_BOTTOM_TOLERANCE_PX } from './anchoredBottomEps.mjs'
 
 // @ts-ignore — vanilla JS module
 import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature } from '../fleet/chat-render.mjs'
@@ -145,21 +147,20 @@ const ANCHORED_SENSOR_MID = ANCHORED_SENSOR_HEIGHT / 2
 const ANCHORED_SENSOR_EDGE = 1_000_000
 const ANCHORED_ESTIMATED_ROW_HEIGHT = 80
 const ANCHORED_OVERSCAN_PX = 800
-// Base slack for the at-bottom test, before the container's own padding is
-// added. The container carries `padding: 4px 0` as load-bearing slack for
-// `tailTop()` (see fleet-chat.css on `.fleet-chat-log-anchored`) — that
-// padding is subtracted out of viewportHeight below, so it must be added
-// back here or the tail sits permanently `paddingBottom`-px short of
-// `tailTop()` and every scroll-up reads as a follow-off.
-const ANCHORED_TAIL_EPS_BASE = 1
-// A single wheel notch is routinely 20-45px — far past ANCHORED_TAIL_EPS_BASE
-// — so applying that tolerance to the follow-off decision the instant it's
-// exceeded flips every ordinary settle-scroll near the bottom into a real
-// "left the tail" transition, then flips it straight back a fraction of a
-// second later. Reuses the 250ms settle convention already used for
-// explicit-scroll-input elsewhere in this file (explicitScrollInputTimerRef).
-// A genuine departure (he stops to read) easily outlasts this; a settle
-// bounce never does.
+// Base slack for the at-bottom test lives in ./anchoredBottomEps.mjs (one home
+// for the tolerance, with a regression test). It covers one text line plus
+// one trackpad glance: at 1px, Skip's 9/28 telemetry showed follow flipping
+// off on 29-40px excursions during a live exchange — the go-to-bottom button
+// appearing while the last message was fully visible, arrivals stranding
+// until he nudged back to within 5px. Genuine departures (his 300-900px
+// reads) still exceed the tolerance by an order of magnitude.
+// A single wheel notch is routinely 20-45px — inside the tolerance now — so
+// an ordinary settle-scroll near the bottom no longer starts a "left the
+// tail" transition at all. The 250ms settle below remains for excursions
+// past the tolerance: a genuine departure (he stops to read) easily outlasts
+// it; a settle bounce never does. Reuses the 250ms settle convention already
+// used for explicit-scroll-input elsewhere in this file
+// (explicitScrollInputTimerRef).
 const ANCHORED_FOLLOW_OFF_SETTLE_MS = 250
 // Both reads here force synchronous layout — `getComputedStyle` flushes style,
 // `clientHeight` flushes layout — and the caller runs this inside a
@@ -2526,7 +2527,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const heightByKeyRef = useRef<Map<string, number>>(new Map())
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   const modelTopRef = useRef(0)
-  const tailEpsRef = useRef(ANCHORED_TAIL_EPS_BASE)
+  const tailEpsRef = useRef(ANCHORED_BOTTOM_TOLERANCE_PX)
   const sensorTopRef = useRef(ANCHORED_SENSOR_MID)
   const tailModeRef = useRef(true)
   const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
@@ -2705,7 +2706,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       sensorTopRef.current = ANCHORED_SENSOR_MID
       el.scrollTop = ANCHORED_SENSOR_MID
       const { viewportHeight: nextHeight, paddingBottom } = anchoredViewportGeometry(el)
-      tailEpsRef.current = ANCHORED_TAIL_EPS_BASE + paddingBottom
+      tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
       ;(el as HTMLDivElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number) => void }).__tldaNoteWheelIntent = (deltaY, deltaMode) => {
         lastWheelRef.current = { at: Date.now(), deltaY, deltaMode }
@@ -2718,7 +2719,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     if (!el) return
     let paddingCache: AnchoredPaddingCache = null
     const apply = (nextHeight: number, paddingBottom: number) => {
-      tailEpsRef.current = ANCHORED_TAIL_EPS_BASE + paddingBottom
+      tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
       const nextTailTop = tailTop(nextHeight)
       if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = nextTailTop
