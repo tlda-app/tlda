@@ -510,7 +510,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         }
         body.slides-mode .tl-background,
         body.slides-mode .tl-container {
-          background: var(--tlda-slide-background, #fff) !important;
+          background: var(--tlda-slide-background, transparent) !important;
         }
       `}</style>
     </>,

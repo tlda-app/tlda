@@ -1419,6 +1419,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   }
 
   function readSlideBackground() {
+    // Effective color only: the theme var (--r-background-color) names what the
+    // deck would paint opaque, not what shows once the containers go
+    // transparent, and reporting it re-colors the solo canvas away from the
+    // book canvas. Nothing visible means the canvas shows.
     var candidates = [
       document.querySelector('.reveal'),
       document.querySelector('.reveal .slides'),
@@ -1427,11 +1431,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     ].filter(Boolean);
     for (var i = 0; i < candidates.length; i++) {
       var style = getComputedStyle(candidates[i]);
-      var custom = style.getPropertyValue('--r-background-color').trim();
-      if (isVisibleColor(custom)) return custom;
       if (isVisibleColor(style.backgroundColor)) return style.backgroundColor;
     }
-    return '#fff';
+    return 'transparent';
   }
 
   // ---- deck mode: the external coordinate frame ----------------------------
@@ -1723,9 +1725,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     // Layout rules apply always; the navigation-hiding rules join them only for
     // legacy per-slide iframes. Deck-mode hiding arrives via the handshake.
+    // Decks take the chapter background treatment: the reveal containers go
+    // transparent so the canvas shows through in book and solo alike (one path;
+    // his forced-white line and quarto's theme white underneath it both lose to
+    // the !important). Per-slide authored backgrounds on section are left
+    // alone. The hairline defines each slide on the canvas; outline keeps it
+    // out of layout so bridge measurement never sees it.
     var styleRules = [
       'html, body { overflow: visible !important; margin: 0; background: transparent !important; }',
       '.reveal, .reveal .slides, .reveal .slides section { overflow: visible !important; }',
+      '.reveal { background: transparent !important; }',
+      '.scroll-page { outline: 1px solid rgba(15, 23, 42, 0.14); }',
     ];
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
@@ -1773,7 +1783,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       window.parent.postMessage({
         type: 'tlda-slide-background',
         shapeId: shapeId,
-        color: slideBackground || '#fff',
+        color: slideBackground || 'transparent',
       }, '*');
     }
 
