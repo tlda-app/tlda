@@ -67,6 +67,14 @@ test('quarto configuration is the project file, its profiles and its extensions'
   assert.equal(isQuartoConfigFile('chapters/one.qmd'), false)
   assert.equal(isQuartoConfigFile('homework/handouts/a-handout.zip'), false)
   assert.equal(isQuartoConfigFile('_quarto.yml.bak'), false)
+  // Quarto merges a directory's `_metadata.yml` into every document beneath
+  // it, so `decks/_metadata.yml` sets the format for every deck. Before this,
+  // it matched nothing and the build refused the change instead of rendering
+  // the documents it governs.
+  assert.equal(isQuartoConfigFile('decks/_metadata.yml'), true)
+  assert.equal(isQuartoConfigFile('_metadata.yaml'), true)
+  assert.equal(isQuartoConfigFile('decks/_metadata.yml.bak'), false)
+  assert.equal(isQuartoConfigFile('decks/metadata.yml'), false)
 })
 
 function writeLinkIncludeFixture(root) {

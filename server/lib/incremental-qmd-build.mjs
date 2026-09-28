@@ -775,10 +775,19 @@ function qmdDocumentRootSet(outDir) {
  * formats, filters and pre-render hooks for EVERY page, so a change to any of
  * them has book-wide fan-out no dependency closure can bound. That is what
  * makes them scope-widening rather than merely unrenderable.
+ *
+ * `_metadata.yml` is the same mechanism scoped to a directory: Quarto merges it
+ * into every document beneath it, so `decks/_metadata.yml` sets the format for
+ * every deck. Without it here, the one file that configures the decks matched
+ * nothing and the build refused the change outright — measured 2026-09-28,
+ * when a one-line edit to it failed twice with "refusing scope:
+ * decks/_metadata.yml match no chapter, deck, configuration, or referenced
+ * artifact", through both the edit loop and a forced rebuild.
  */
 export function isQuartoConfigFile(rel) {
   const normalized = String(rel || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
   if (/(^|\/)_quarto(-[^/]*)?\.(yml|yaml)$/.test(normalized)) return true
+  if (/(^|\/)_metadata\.(yml|yaml)$/.test(normalized)) return true
   if (normalized === '_extensions' || normalized.startsWith('_extensions/')) return true
   return false
 }
