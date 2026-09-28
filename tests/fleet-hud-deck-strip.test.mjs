@@ -49,12 +49,12 @@ const nonDeckSpatial = {
   meta: { spatialWorldDocument: true, spatialWorldTitle: 'Calibrating Interval Estimates using the Bootstrap — Slides', materializedFile: 'app/book/decks/chapter-bootstrap-slides.html' },
 }
 
-function mockEditor({ shapes, center }) {
+function mockEditor({ shapes, center, viewport }) {
   const bounds = new Map(shapes.map(s => [s.id, { x: s.x, y: s.y, w: s.props.w, h: s.props.h }]))
   return {
     getCurrentPageShapes: () => shapes,
     getShapePageBounds: (id) => bounds.get(id) ?? null,
-    getViewportPageBounds: () => ({
+    getViewportPageBounds: () => viewport ?? ({
       center: { x: center[0], y: center[1] },
       minX: center[0] - 750, maxX: center[0] + 750,
       minY: center[1] - 500, maxY: center[1] + 500,
@@ -97,6 +97,19 @@ test('viewport center on the chapter resolves nothing (chapter path untouched)',
 test('viewport center in the gap resolves nothing', () => {
   const editor = mockEditor({ shapes: RV_PAGE, center: [45000, 500] })
   assert.equal(spatialDeckStripInView(editor), null)
+})
+
+test('his 5:38 framing resolves: center in the void, strip at the frame edge', () => {
+  // The acceptance framing, on the unmeasured strip as it sits live:
+  // viewport x 83000..91500 (center 87250, in the void), overlapping the
+  // 1290-wide strip at 90824..92114 by its right edge. Center containment
+  // answers nothing here; overlap resolves.
+  const viewport = { center: { x: 87250, y: 500 }, minX: 83000, maxX: 91500, minY: -2000, maxY: 2000 }
+  const editor = mockEditor({ shapes: [chapter, unmeasuredStrip], viewport })
+  const found = spatialDeckStripInView(editor)
+  assert.ok(found, 'strip at the frame edge resolves')
+  assert.equal(found.shape.id, 'shape:qtm285-book-page-46')
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [found.shape] })), 'x')
 })
 
 test('a resolved strip flows horizontally under the existing single-box rule', () => {

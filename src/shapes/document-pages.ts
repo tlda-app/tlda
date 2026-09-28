@@ -53,21 +53,22 @@ export function isCanvasPageShape(s: unknown): boolean {
  * on the same page carry `_tldaH/V`. No aspect test, so a one-slide deck
  * counts exactly like a thirty-slide one.
  *
- * Viewport-center containment, not overlap: the strip sits ~90k from the
- * chapter, so the center crosses the gap exactly once per visit and the
- * answer cannot dither.
+ * Any viewport overlap resolves, not center containment: his working framing
+ * parks the viewport center in the void with the strip at the frame edge
+ * (2026-09-28 5:38 PM shot), and center containment answers nothing there.
+ * The strip sits ~90k from the chapter, so overlap cannot dither between
+ * them — the only shared view is fully zoomed out, where resolving the
+ * strip is the acceptable answer and self-corrects on zoom-in.
  */
 export function spatialDeckStripInView(editor: Editor): {
   shape: TLShape
   bounds: { x: number; y: number; w: number; h: number }
 } | null {
   const viewport = editor.getViewportPageBounds()
-  const cx = viewport.center.x
-  const cy = viewport.center.y
   let best: {
     shape: TLShape
     bounds: { x: number; y: number; w: number; h: number }
-    area: number
+    overlap: number
   } | null = null
   for (const shape of editor.getCurrentPageShapes()) {
     const like = asShapeLike(shape)
@@ -76,9 +77,14 @@ export function spatialDeckStripInView(editor: Editor): {
     if (!url.includes('_tldaDeck=1')) continue
     const b = editor.getShapePageBounds(shape.id as TLShapeId)
     if (!b) continue
-    if (cx < b.x || cx > b.x + b.w || cy < b.y || cy > b.y + b.h) continue
-    const area = b.w * b.h
-    if (!best || area > best.area) best = { shape, bounds: { x: b.x, y: b.y, w: b.w, h: b.h }, area }
+    const overlapW = Math.min(viewport.maxX, b.x + b.w) - Math.max(viewport.minX, b.x)
+    if (overlapW <= 0) continue
+    const overlapH = Math.min(viewport.maxY, b.y + b.h) - Math.max(viewport.minY, b.y)
+    if (overlapH <= 0) continue
+    const overlap = overlapW * overlapH
+    if (!best || overlap > best.overlap) {
+      best = { shape, bounds: { x: b.x, y: b.y, w: b.w, h: b.h }, overlap }
+    }
   }
   if (!best) return null
   return { shape: best.shape, bounds: best.bounds }
