@@ -13,7 +13,7 @@ import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
-import { rowState, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
+import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
 import { appendToken, canPresent, subscribeCanPresent } from '../authToken'
 import { getVimMode, toggleVimMode, subscribeVimMode } from '../vimMode'
 import {
@@ -772,7 +772,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // project with no class site, or a comparison that could not be made, looks
   // like.
   function renderCenterButton(h: { title: string; center: () => void; page?: number; source?: string }) {
-    const row = h.page != null ? marks.byPage.get(h.page) : h.source ? marks.bySource.get(h.source) : undefined
+    const row = markForRow(marks, h)
     // The build axis resolves over the publication one: a build that did not
     // succeed, a page never rendered, a page older than its source, or a build
     // still running is the thing standing between what he wrote and the page,
@@ -816,7 +816,7 @@ export function TocTab({ query = '' }: { query?: string }) {
 
   /** The span worth reading on a row: how long the turnaround took, or how far behind it is. */
   function renderRowTiming(h: { page?: number; source?: string }) {
-    const row = h.page != null ? marks.byPage.get(h.page) : h.source ? marks.bySource.get(h.source) : undefined
+    const row = markForRow(marks, h)
     const state = rowState(row, buildState)
     if (!state?.timing) return null
     return <span className={`toc-row-timing${state.caution ? ' toc-row-timing--caution' : ''}`}>{state.timing}</span>
@@ -839,10 +839,12 @@ export function TocTab({ query = '' }: { query?: string }) {
     // The deck beside this row: the section row the build attached after it,
     // carrying `deckOf` naming this row's root. Production import — the same
     // predicate the focused counterexample proves.
-    const deckNav = (() => {
-      const idx = deckNavIndex(items, i)
-      return idx == null ? null : items[idx].nav
-    })()
+    const deckIdx = deckNavIndex(items, i)
+    const deckNav = deckIdx == null ? null : items[deckIdx].nav
+    // The chip wears the deck row's own light — the same mark its bullet
+    // shows, through the same state. Unknown stays unmarked: monochrome, never
+    // green.
+    const deckState = deckIdx == null ? null : rowState(markForRow(marks, items[deckIdx]), buildState)
     return (
       <div key={i} className={`toc-item ${h.level}${isCurrent ? ' toc-item-current' : ''}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}>
         {hasChildren ? (
@@ -870,12 +872,12 @@ export function TocTab({ query = '' }: { query?: string }) {
         )}
         {deckNav && (
           <button
-            className="toc-item-type toc-item-type--deck"
+            className={`toc-item-type toc-item-type--deck${deckState ? ` toc-deck-light--${deckState.light}` : ''}`}
             type="button"
             onClick={(e) => { e.stopPropagation(); deckNav() }}
             title="Open the slide deck for this chapter"
             aria-label="Open the slide deck for this chapter"
-          >{COURSE_ITEM_BADGE.deck}</button>
+          ><DeckIcon /></button>
         )}
         {isHot && <span className="book-tab-hot-dot" title="Active session" />}
       </div>
@@ -1194,6 +1196,22 @@ export function JoinVoiceVideoToggle() {
         <span className="toc-state-control-label">{s.cameraIntent || s.cameraOn ? 'Video on' : 'Video off'}</span>
       </button>
     </>
+  )
+}
+
+/**
+ * Skip's skate deck, traced. One path in `currentColor` throughout, so the
+ * status colour falls out of CSS `color` — no variants, no recolouring. The
+ * frame is the art's own bounding box rather than the file's full viewBox, so
+ * the glyph reads at badge size.
+ */
+function DeckIcon() {
+  return (
+    <span className="toc-deck-glyph-icon" aria-hidden="true">
+      <svg viewBox="234 303 812 647" fill="currentColor" aria-hidden="true">
+        <path fill="currentColor" fillRule="evenodd" d="M 405.00 937.50 L 368.00 935.50 L 344.00 929.50 L 329.00 923.50 L 303.00 908.50 L 277.50 886.00 L 264.50 869.00 L 257.50 856.00 L 246.50 822.00 L 246.50 805.00 L 249.50 795.00 L 254.50 786.00 L 263.00 776.50 L 280.00 764.50 L 319.00 746.50 L 355.00 722.50 L 585.00 547.50 L 770.00 415.50 L 792.00 397.50 L 839.00 350.50 L 868.00 330.50 L 884.00 323.50 L 903.00 318.50 L 933.00 315.50 L 946.00 316.50 L 969.00 321.50 L 985.00 328.50 L 999.00 337.50 L 1012.50 350.00 L 1021.50 362.00 L 1031.50 388.00 L 1033.50 400.00 L 1033.50 429.00 L 1031.50 443.00 L 1022.50 476.00 L 1013.50 496.00 L 998.50 519.00 L 978.00 540.50 L 723.00 727.50 L 586.00 833.50 L 507.00 898.50 L 482.00 914.50 L 459.00 925.50 L 429.00 934.50 L 405.00 937.50 Z M 399.50 898.00 L 432.00 893.50 L 463.00 881.50 L 478.00 872.50 L 692.00 703.50 L 953.00 511.50 L 969.50 495.00 L 984.50 474.00 L 990.50 463.00 L 1001.50 432.00 L 1005.50 409.00 L 1005.50 394.00 L 1002.50 379.00 L 994.50 364.00 L 983.00 352.50 L 974.00 346.50 L 954.00 338.50 L 943.00 336.50 L 920.00 336.50 L 902.00 339.50 L 871.00 352.50 L 846.00 371.50 L 810.00 408.50 L 791.00 424.50 L 617.00 548.50 L 367.00 738.50 L 334.00 760.50 L 285.00 783.50 L 272.50 794.00 L 266.50 805.00 L 266.50 818.00 L 268.50 825.00 L 281.50 844.00 L 302.00 862.50 L 330.00 881.50 L 350.00 890.50 L 372.00 896.50 L 399.50 898.00 Z M 396.50 920.00 L 418.00 918.50 L 441.00 913.50 L 460.00 906.50 L 492.00 888.50 L 596.00 804.50 L 722.00 707.50 L 970.00 525.50 L 984.50 510.00 L 996.50 493.00 L 1010.50 463.00 L 1017.50 431.00 L 1017.50 397.00 L 1013.50 430.00 L 1003.50 463.00 L 987.50 492.00 L 968.00 514.50 L 930.00 544.50 L 725.00 693.50 L 564.00 818.50 L 496.00 874.50 L 478.00 886.50 L 457.00 897.50 L 429.00 906.50 L 409.00 909.50 L 372.00 908.50 L 349.00 902.50 L 324.00 891.50 L 303.00 877.50 L 273.50 853.00 L 287.50 873.00 L 298.00 883.50 L 320.00 899.50 L 338.00 908.50 L 358.00 915.50 L 379.00 919.50 L 396.50 920.00 Z M 846.00 451.50 L 838.00 451.50 L 831.50 446.00 L 831.50 438.00 L 835.00 433.50 L 841.00 430.50 L 849.00 431.50 L 854.50 438.00 L 852.50 447.00 L 846.00 451.50 Z M 894.00 478.50 L 885.00 477.50 L 879.50 470.00 L 880.50 464.00 L 888.00 457.50 L 896.00 457.50 L 900.00 459.50 L 903.50 466.00 L 902.50 472.00 L 894.00 478.50 Z M 804.00 488.50 L 795.00 486.50 L 791.50 481.00 L 793.50 473.00 L 800.00 468.50 L 810.00 470.50 L 813.50 477.00 L 811.50 483.00 L 804.00 488.50 Z M 849.00 516.50 L 841.00 514.50 L 836.50 508.00 L 837.50 502.00 L 846.00 495.50 L 852.00 495.50 L 859.50 502.00 L 858.50 510.00 L 849.00 516.50 Z M 437.00 762.50 L 428.00 760.50 L 423.50 754.00 L 425.50 746.00 L 434.00 740.50 L 442.00 741.50 L 447.50 749.00 L 445.50 757.00 L 437.00 762.50 Z M 487.00 788.50 L 477.00 787.50 L 471.50 780.00 L 473.50 773.00 L 482.00 767.50 L 490.00 768.50 L 495.50 775.00 L 494.50 782.00 L 487.00 788.50 Z M 395.00 799.50 L 387.00 799.50 L 380.50 793.00 L 381.50 785.00 L 391.00 778.50 L 399.00 780.50 L 402.50 785.00 L 401.50 794.00 L 395.00 799.50 Z M 441.00 826.50 L 431.00 825.50 L 426.50 819.00 L 427.50 812.00 L 437.00 805.50 L 446.00 807.50 L 450.50 815.00 L 449.50 820.00 L 441.00 826.50 Z" />
+      </svg>
+    </span>
   )
 }
 

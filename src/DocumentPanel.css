@@ -836,6 +836,56 @@ body.touch-toc-mode select {
   opacity: 0.85;
 }
 
+/* The deck chip's glyph: the skate deck at the badge's own line height, so the
+   button keeps the box the word DECK gave it. */
+.toc-deck-glyph-icon {
+  display: inline-flex;
+  width: 14px;
+  height: 11px;
+  vertical-align: -1px;
+}
+
+.toc-deck-glyph-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* THE DECK CHIP WEARS THE DECK ROW'S LIGHT. The six colours are the target's
+   own tokens (`.toc-row-center--*`): the chip shows exactly what the deck row's
+   bullet shows, so the values must be identical — enforced by
+   tests/toc-deck-light.test.mjs. A marked chip reads at full opacity like a
+   marked target; an unmarked chip keeps the monochrome badge, which is what
+   "we could not compare this" looks like. */
+.toc-deck-light--here-only,
+.toc-deck-light--preview,
+.toc-deck-light--published,
+.toc-deck-light--green,
+.toc-deck-light--yellow,
+.toc-deck-light--red,
+.toc-item:hover .toc-deck-light--here-only,
+.toc-item:hover .toc-deck-light--preview,
+.toc-item:hover .toc-deck-light--published,
+.toc-item:hover .toc-deck-light--green,
+.toc-item:hover .toc-deck-light--yellow,
+.toc-item:hover .toc-deck-light--red {
+  opacity: 1;
+}
+
+.toc-deck-light--here-only { color: #dc2626; }
+.toc-deck-light--preview { color: #f59e0b; }
+.toc-deck-light--published { color: #16a34a; }
+.toc-deck-light--green { color: #15803d; }
+.toc-deck-light--yellow { color: #b45309; }
+.toc-deck-light--red { color: #b91c1c; }
+
+html[data-theme="dark"] .toc-deck-light--here-only { color: #f87171; }
+html[data-theme="dark"] .toc-deck-light--preview { color: #fbbf24; }
+html[data-theme="dark"] .toc-deck-light--published { color: #4ade80; }
+html[data-theme="dark"] .toc-deck-light--green { color: #22c55e; }
+html[data-theme="dark"] .toc-deck-light--yellow { color: #f59e0b; }
+html[data-theme="dark"] .toc-deck-light--red { color: #ef4444; }
+
 .toc-drop-hint {
   color: #0284c7;
   border: 1px dashed #38bdf8;

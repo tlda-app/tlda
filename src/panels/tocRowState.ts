@@ -40,6 +40,21 @@ export type TocTimingRow = {
   flipMs?: number | null
 }
 
+/** The stage, whether something errored, and the server's own sentence. */
+export type TocMarkRow = TocTimingRow & { error: string | null }
+
+/**
+ * The comparison's verdict for one row: by page where there is one, by source
+ * where there is not. The bullet and the deck chip share this, so the two
+ * cannot disagree about what a row is.
+ */
+export function markForRow(
+  marks: { byPage: ReadonlyMap<number, TocMarkRow>; bySource: ReadonlyMap<string, TocMarkRow> },
+  h: { page?: number | null; source?: string | null },
+): TocMarkRow | undefined {
+  return h.page != null ? marks.byPage.get(h.page) : h.source ? marks.bySource.get(h.source) : undefined
+}
+
 /**
  * The last build of the project these rows belong to. Not per page: nothing
  * records that. `lastBuild` is when the build BEGAN — it is rewritten at the
