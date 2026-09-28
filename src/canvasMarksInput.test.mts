@@ -1,0 +1,234 @@
+/**
+ * canvasMarksCore (v1): position is the datum. Pure-function coverage (no
+ * editor): color families, guide-dot pairing, affine calibration fit,
+ * dot-or-not gating, centroid, j assignment/compaction, OJS rows. The live
+ * wiring (store listener → locked-shape meta write) is verified in the
+ * browser against the preview build, not here.
+ */
+
+const {
+  assignJ,
+  centroid,
+  claimColor,
+  compactJ,
+  computeAnnotations,
+  dotMetaKey,
+  dotRows,
+  fitAffine,
+  viewBoxToData,
+  dataToViewBox,
+  isDot,
+  pairGuideDots,
+  snapToLattice,
+  wOfClaim,
+  DOT_MAX_EXTENT_VB,
+} = await import('./canvasMarksCore')
+
+function equal(actual: unknown, expected: unknown, label: string) {
+  if (actual !== expected) {
+    throw new Error(`${label}: expected ${String(expected)}, got ${String(actual)}`)
+  }
+}
+
+function close(actual: number, expected: number, tol: number, label: string) {
+  if (Math.abs(actual - expected) > tol) {
+    throw new Error(`${label}: expected ${expected} ± ${tol}, got ${actual}`)
+  }
+}
+
+function throws(fn: () => void, needle: string, label: string) {
+  try {
+    fn()
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (!msg.includes(needle)) throw new Error(`${label}: wrong error: ${msg}`)
+    return
+  }
+  throw new Error(`${label}: did not throw`)
+}
+
+// claimColor: theme-contrast pairs claim; anything else is ink, not data.
+equal(claimColor('red'), 'red', 'red claims')
+equal(claimColor('light-red'), 'red', 'light-red claims red')
+equal(claimColor('green'), 'green', 'green claims')
+equal(claimColor('light-green'), 'green', 'light-green claims green')
+equal(claimColor('violet'), null, 'violet is ink')
+equal(claimColor('black'), null, 'black is ink')
+equal(claimColor(undefined), null, 'missing is ink')
+equal(wOfClaim('red'), 0, 'red is w=0')
+equal(wOfClaim('green'), 1, 'green is w=1')
+
+// dotMetaKey: one key per datum, keyed on the stable mark identity.
+equal(dotMetaKey('shape:abc'), 'canvasDot_shape:abc', 'dot key')
+
+// pairGuideDots: top row left-to-right is data rows 6,5,4; bottom 3,2,1.
+{
+  const circles = [
+    { cx: 10, cy: 100, r: 3 }, { cx: 20, cy: 100, r: 3 }, { cx: 30, cy: 100, r: 3 },
+    { cx: 10, cy: 10, r: 3 }, { cx: 20, cy: 10, r: 3 }, { cx: 30, cy: 10, r: 3 },
+  ]
+  const pairs = pairGuideDots(circles)
+  // GUIDE_DATA_ROWS rows 6,5,4 = (-0.05,1),(0,1),(0.05,1); rows 3,2,1 = (0.95,0),(1,0),(1.05,0).
+  equal(pairs.map(p => `${p.x},${p.y}`).join(' '), '-0.05,1 0,1 0.05,1 0.95,0 1,0 1.05,0', 'pairing')
+}
+throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count throws')
+
+// fitAffine: exact on synthetic linear data; viewBox<->data round-trip.
+{
+  const pairs = [
+    { cx: 0, cy: 0, x: 1, y: 2 },
+    { cx: 10, cy: 0, x: 3, y: 2 },
+    { cx: 0, cy: 20, x: 1, y: 6 },
+    { cx: 10, cy: 20, x: 3, y: 6 },
+  ]
+  const fit = fitAffine(pairs)
+  close(fit.ax, 0.2, 1e-9, 'ax')
+  close(fit.bx, 1, 1e-9, 'bx')
+  close(fit.ay, 0.2, 1e-9, 'ay')
+  close(fit.by, 2, 1e-9, 'by')
+  const d = viewBoxToData(fit, 5, 10)
+  close(d.x, 2, 1e-9, 'forward x')
+  close(d.y, 4, 1e-9, 'forward y')
+  const v = dataToViewBox(fit, 2, 4)
+  close(v.cx, 5, 1e-9, 'inverse cx')
+  close(v.cy, 10, 1e-9, 'inverse cy')
+}
+
+// centroid + isDot: a compact mark on the plot is a dot; lines, sprawls
+// and off-plot ink are not. viewBox units.
+{
+  const vb = { x: 0, y: 0, w: 504, h: 360 }
+  const c = centroid([{ x: 0, y: 0 }, { x: 10, y: 20 }])
+  equal(c.x, 5, 'centroid x')
+  equal(c.y, 10, 'centroid y')
+  equal(isDot([{ x: 100, y: 100 }], vb), true, 'click is a dot')
+  equal(isDot([{ x: 100, y: 100 }, { x: 108, y: 104 }], vb), true, 'small dab is a dot')
+  equal(isDot([{ x: 100, y: 100 }, { x: 109, y: 100 }], vb), true, 'zero-height dab is a dot')
+  equal(
+    isDot([{ x: 100, y: 100 }, { x: 100 + DOT_MAX_EXTENT_VB + 1, y: 100 }], vb),
+    false,
+    'long line is not',
+  )
+  equal(
+    isDot([{ x: 100, y: 100 }, { x: 130, y: 102 }], vb),
+    false,
+    'thin dash is not',
+  )
+  equal(isDot([{ x: 1000, y: 1000 }], vb), false, 'off-plot is not')
+  equal(isDot([], vb), false, 'empty is not')
+}
+
+// assignJ: keep, gap-fill, append. compactJ: dense stays null, gaps rerank.
+{
+  const m = assignJ(new Map(), ['a', 'b'])
+  equal(m.get('a'), 1, 'first append')
+  equal(m.get('b'), 2, 'second append')
+  const m2 = assignJ(new Map([['a', 1], ['c', 3]]), ['b'])
+  equal(m2.get('b'), 2, 'gap fill')
+  equal(m2.get('c'), 3, 'kept')
+  equal(compactJ(new Map([['a', 1], ['b', 2]])), null, 'dense is null')
+  const comp = compactJ(new Map([['a', 1], ['c', 3]]))
+  equal(comp?.get('a'), 1, 'compact keeps first')
+  equal(comp?.get('c'), 2, 'compact closes gap')
+  const dedup = compactJ(new Map([['a', 1], ['b', 1]]))
+  equal(dedup?.get('a'), 1, 'dedup first')
+  equal(dedup?.get('b'), 2, 'dedup second')
+}
+
+// dotRows: j order, group carried.
+{
+  const rows = dotRows([
+    { id: 'b', x: 1, y: 0, w: 0, j: 2 },
+    { id: 'a', x: 0, y: 1, w: 1, j: 1 },
+  ])
+  equal(rows.map(r => r.j).join(','), '1,2', 'j order')
+  equal(rows[0].w, 1, 'group carried')
+}
+
+// computeAnnotations: solution.grid summaries from live dots. Values are
+// the hand-computed means of the room's own 10 dots (j1..j10 as resolved
+// live), so this block pins the computation to observed data.
+{
+  const live10 = [
+    { x: 0.063, y: 0.994, w: 0 }, { x: 0.04, y: 1.132, w: 1 },
+    { x: 0.058, y: 1.164, w: 0 }, { x: -0.044, y: 1.002, w: 0 },
+    { x: -0.006, y: 1.127, w: 1 }, { x: -0.048, y: 1.165, w: 0 },
+    { x: -0.05, y: 1.165, w: 0 }, { x: 1.041, y: 0.167, w: 0 },
+    { x: 1.015, y: 0.098, w: 1 }, { x: 0.953, y: 0.123, w: 1 },
+  ]
+  const { pointranges, hlines } = computeAnnotations(live10)
+  equal(pointranges.length, 4, 'four cells')
+  const cell = (w: number, x: number) => pointranges.find(p => p.w === w && Math.abs(p.x - x) < 1e-9)!
+  equal(cell(0, -0.02).y.toFixed(4), '1.0980', 'col0 men mean')
+  equal(cell(1, 0.02).y.toFixed(4), '1.1295', 'col0 women mean')
+  equal(cell(0, 0.98).n, 1, 'col1 men singleton')
+  equal(cell(0, 0.98).ymin.toFixed(4), '0.1670', 'singleton: no arms')
+  equal(cell(1, 1.02).y.toFixed(4), '0.1105', 'col1 women mean')
+  equal(cell(0, -0.02).ymax.toFixed(4), '1.1780', 'fixed arms ±.08')
+  equal(hlines.length, 2, 'two overall means')
+  const hline = (w: number) => hlines.find(h => h.w === w)!
+  equal(hline(0).y.toFixed(4), '0.9428', 'overall men')
+  equal(hline(1).y.toFixed(4), '0.6200', 'overall women')
+}
+{
+  const empty = computeAnnotations([])
+  equal(empty.pointranges.length, 0, 'no dots, no pointranges')
+  equal(empty.hlines.length, 0, 'no dots, no hlines')
+  const tie = computeAnnotations([{ x: 0.5, y: 1, w: 0 }])
+  equal(tie.pointranges[0].x.toFixed(2), '0.98', 'x=0.5 reads as dept 1')
+}
+
+// snapToLattice: the datum snaps, the mechanism assumes nothing binary.
+// Room values first: the 1.13 blob reads 1, the 0.19 miss reads 0.
+{
+  const B = [0, 1]
+  equal(snapToLattice(1.132, B), 1, 'blob above reads 1')
+  equal(snapToLattice(0.167, B), 0, 'low miss reads 0')
+  equal(snapToLattice(-0.044, B), 0, 'negative near-zero reads 0')
+  equal(snapToLattice(1.041, B), 1, 'past-one reads 1')
+  equal(snapToLattice(0.5, B), 1, 'exact tie reads up')
+  equal(snapToLattice(0.37, null), 0.37, 'continuous axis is identity')
+  equal(snapToLattice(0.37, []), 0.37, 'empty lattice is identity')
+  equal(snapToLattice(2.7, [0, 1, 2, 3]), 3, 'multi-tick nearest wins')
+}
+// Snapped room, clean fractions: the paradox shows from binary data.
+{
+  const raw10 = [
+    { x: 0.063, y: 0.994, w: 0 }, { x: 0.04, y: 1.132, w: 1 },
+    { x: 0.058, y: 1.164, w: 0 }, { x: -0.044, y: 1.002, w: 0 },
+    { x: -0.006, y: 1.127, w: 1 }, { x: -0.048, y: 1.165, w: 0 },
+    { x: -0.05, y: 1.165, w: 0 }, { x: 1.041, y: 0.167, w: 0 },
+    { x: 1.015, y: 0.098, w: 1 }, { x: 0.953, y: 0.123, w: 1 },
+  ]
+  const B = [0, 1]
+  const snapped = raw10.map(d => ({
+    x: snapToLattice(d.x, B), y: snapToLattice(d.y, B), w: d.w,
+  }))
+  const { pointranges, hlines } = computeAnnotations(snapped)
+  const cell = (w: number, x: number) => pointranges.find(p => p.w === w && Math.abs(p.x - x) < 1e-9)!
+  equal(cell(0, -0.02).y, 1, 'col0 men all ones')
+  equal(cell(1, 1.02).y, 0, 'col1 women all zeros')
+  const hline = (w: number) => hlines.find(h => h.w === w)!
+  equal(hline(0).y.toFixed(4), (5 / 6).toFixed(4), 'overall men 5/6')
+  equal(hline(1).y.toFixed(4), (2 / 4).toFixed(4), 'overall women 1/2')
+}
+
+// Empty rows: erasing nulls the payload and keeps the key. dotRows
+// carries nulls through in j order; the means skip them.
+{
+  const rows = dotRows([
+    { id: 'b', x: 1, y: 0, w: 0, j: 2 },
+    { id: 'a', x: null, y: null, w: null, j: 1 },
+  ])
+  equal(rows.map(r => r.j).join(','), '1,2', 'empty row keeps its j in order')
+  equal(rows[0].x, null, 'empty x stays null')
+  const { pointranges, hlines } = computeAnnotations(rows)
+  equal(pointranges.length, 1, 'empty contributes no cell')
+  equal(hlines.length, 1, 'empty contributes no overall')
+  equal(hlines[0].y, 0, 'mean from the bound dot alone')
+  const none = computeAnnotations([{ x: null, y: null, w: null }])
+  equal(none.pointranges.length, 0, 'all empty, no pointranges')
+  equal(none.hlines.length, 0, 'all empty, no hlines')
+}
+
+console.log('canvasMarksInput.test.mts: ok')

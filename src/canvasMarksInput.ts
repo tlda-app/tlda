@@ -1,0 +1,982 @@
+/**
+ * Canvas marks as OJS input (v1): the Berkeley warm-up exercise.
+ *
+ * Position is the datum. Students draw red/green dots anywhere on the "No
+ * Solution" grid; a dot's (x, y) is read off the plot axes, its group from
+ * the ink color. The six open guide circles are calibration only — a
+ * hint-only affine fit (viewBox → data) with no targets, no claiming, no
+ * radius. A stroke sitting high is a dot at that y, not an error; a wrong
+ * dot is worse than no dot, so a shape gate keeps lines and scribbles out
+ * of the table rather than guessing.
+ *
+ * Storage is one meta key per datum on the document shape, keyed on the
+ * STABLE STROKE ID (never on the display number):
+ *
+ *   canvasDot_<shapeId> = JSON {x, y, w, j}
+ *
+ * The ink itself stays ordinary tldraw-synced strokes: every session sees
+ * everyone else's marks appear with no code here. The meta keys are the
+ * interpreted dataset the computation consumes (exposed as the reactive
+ * `berkeley_marks` OJS value beside the grid).
+ *
+ * WHY META, ONE KEY PER DATUM. Same contention reasoning as rglFigureSync,
+ * whose header is the authority — read it before changing the state shape.
+ * tldraw merges concurrent edits at key granularity: students marking
+ * different dots at once must write different keys, or two clients
+ * read-modify-writing one blob clobber each other. Erasing a stroke
+ * EMPTIES its row (x/y/w nulled, j and raw kept), it does not delete
+ * the key; only compaction drops keys. A stroke removal this session
+ * observed blanks immediately — the blank grace is only for join
+ * hydration, never for the user's own eraser.
+ *
+ * WHY HOST-SIDE AND SAME-ORIGIN. The chapter is served from the same origin
+ * as the app, so this module reaches the figure SVG and the OJS runtime
+ * directly through `iframe.contentDocument` — no postMessage protocol.
+ * (A localhost-vs-tailscale-host mismatch makes the iframe cross-origin
+ * and this attach a silent no-op: the failure mode is zero rows with zero
+ * errors, observed live. Same host on both sides is load-bearing.)
+ *
+ * WHY THE IFRAME OFFSET. The figure `<img>` rect is measured in the
+ * iframe's viewport pixels; `editor.screenToPage` takes top-window screen
+ * pixels. The iframe element's own bounding rect bridges the two, and both
+ * corners go through the live camera, so pans, zooms and reflows are
+ * correct by construction. Omitting the iframe offset shifts every stroke
+ * by the iframe's screen position and the gate rejects the world — again
+ * zero rows, zero errors. Both silent-zero modes now log.
+ *
+ * J LABELS. Each dot gets a small grey index label beside it on the
+ * canvas (Skip's solution.grid(numbered=TRUE) style), a real tldraw text
+ * shape with a deterministic id (`shape:cdl-<strokeId>`) so two sessions
+ * converge on one label instead of racing duplicates. `j` is display
+ * position only: lowest-free gap-fill on arrival, compaction to 1..n
+ * after 60s of mark-write quiet, and a renumber never moves a key.
+ *
+ * HONEST LIMITATIONS (v1):
+ * - The No Solution tab must be visible for a mark to resolve. Strokes made
+ *   while another tab is active are picked up when the tab returns (a tab
+ *   click re-resolves); nothing is lost, it just waits for geometry.
+ * - The dot gate is tuned on one room snapshot. Dot-sized dabs pass on
+ *   extent alone; larger ink must be compact (aspect ≥ 0.2) and on-plot.
+ *   Real student dots will re-tune it.
+ */
+
+import type { Editor, TLShapeId, TLDrawShapeSegment } from 'tldraw'
+import { getPointsFromDrawSegment } from 'tldraw'
+import { log } from './logger'
+import {
+  BERKELEY_WARMUP_LATTICE,
+  GROUP_COLORS,
+  assignJ,
+  centroid,
+  claimColor,
+  compactJ,
+  computeAnnotations,
+  dataToViewBox,
+  dotMetaKey,
+  dotRows,
+  fitAffine,
+  isDot,
+  pairGuideDots,
+  parseFigureSvg,
+  snapToLattice,
+  viewBoxToData,
+  wOfClaim,
+} from './canvasMarksCore'
+import type {
+  AffineFit,
+  DotDatum,
+  DotRow,
+  ParsedFigure,
+  PlacedStroke,
+  VPoint,
+} from './canvasMarksCore'
+
+
+export type StoredDot = DotDatum & { id: string }
+
+/**
+ * Read the dots back from the shape's meta: one `canvasDot_<shapeId>` key
+ * per datum, each a JSON {x, y, xr, yr, w, j} — lattice values plus the
+ * raw position (xr/yr absent on pre-snap keys; resolve backfills them).
+ * Malformed values are reported
+ * rather than swallowed — a half-written datum must never silently
+ * become a wrong row.
+ */
+export function readDots(editor: Editor, shapeId: TLShapeId): StoredDot[] {
+  const shape = editor.store.get(shapeId) as { meta?: Record<string, unknown> } | undefined
+  const out: StoredDot[] = []
+  for (const [key, raw] of Object.entries(shape?.meta ?? {})) {
+    if (!key.startsWith('canvasDot_')) continue
+    const id = key.slice('canvasDot_'.length)
+    try {
+      const v = JSON.parse(String(raw)) as Partial<DotDatum>
+      const coords = [v.x, v.y, v.w]
+      const allNull = coords.every(c => c === null)
+      const allNum = coords.every(c => typeof c === 'number' && Number.isFinite(c))
+      if (typeof v.j !== 'number' || !Number.isFinite(v.j) || (!allNull && !allNum)) {
+        throw new Error('fields must be all-numeric (bound) or all-null (emptied)')
+      }
+      // Validated above: each is number|null (undefined satisfies neither).
+      const [x, y, w] = coords as (number | null)[]
+      for (const k of ['xr', 'yr'] as const) {
+        if (v[k] !== undefined && (typeof v[k] !== 'number' || !Number.isFinite(v[k]))) {
+          throw new Error(`non-numeric raw field ${k}`)
+        }
+      }
+      out.push({ id, x, y, w, j: v.j, xr: v.xr, yr: v.yr })
+    } catch (e) {
+      log.metric('canvas-marks', 'dot datum did not parse', { shapeId, key })
+      console.error('[canvas-marks] dot datum did not parse; skipping', {
+        shapeId,
+        key,
+        error: e instanceof Error ? e.message : String(e),
+      })
+    }
+  }
+  return out
+}
+
+
+/**
+ * Every red/green draw or highlight stroke on the current page, in page
+ * coordinates. Highlight included: it is the tool Skip reaches for, and
+ * its segments share the draw path+dim format. Color families claim;
+ * anything else is ink.
+ */
+function collectStrokes(editor: Editor): PlacedStroke[] {
+  const out: PlacedStroke[] = []
+  for (const shape of editor.getCurrentPageShapes()) {
+    if (shape.type !== 'draw' && shape.type !== 'highlight') continue
+    const props = shape.props as unknown as {
+      color?: unknown
+      segments?: { path?: unknown; points?: { x: number; y: number }[] }[]
+    }
+    const color = claimColor(props.color)
+    if (!color) continue
+    const points: { x: number; y: number }[] = []
+    for (const seg of props.segments ?? []) {
+      // Completed segments carry path+dim (base64 float16s); in-progress
+      // ones still carry points arrays. Decode through tldraw's own
+      // helper — the arity is (path, dim), and a bare decodePoints(path)
+      // misreads the buffer (RangeError, observed live). One corrupt
+      // segment must not kill the resolve, so decode failures skip.
+      let decoded: { x: number; y: number }[] | undefined
+      if (typeof seg.path === 'string') {
+        try {
+          decoded = getPointsFromDrawSegment(seg as TLDrawShapeSegment, 1, 1)
+        } catch {
+          continue
+        }
+      } else {
+        decoded = seg.points
+      }
+      if (!decoded) continue
+      for (const p of decoded) points.push({ x: shape.x + p.x, y: shape.y + p.y })
+    }
+    if (points.length === 0) continue
+    out.push({ id: String(shape.id), color, points })
+  }
+  return out
+}
+
+
+/**
+ * The live population table: Skip's own columns — one row per dot,
+ * `j | x_j | y_j`, the row rendered in the mark's color so the group
+ * stays legible without a fourth column. An erased dot empties its row
+ * in place (j stays, cells blank, row faded) rather than vanishing.
+ * This is the "the marks are data" half of the panel. Plain inline
+ * styles, no framework classes: it renders inside the quarto iframe
+ * and must not depend on the host page's CSS.
+ */
+export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
+  const table = document.createElement('table')
+  table.setAttribute(
+    'style',
+    'border-collapse: collapse; font-size: 0.9em; margin: 0.2em 0 1em; font-variant-numeric: tabular-nums;',
+  )
+  const thead = document.createElement('thead')
+  const headRow = document.createElement('tr')
+  for (const h of ['j', 'x_j', 'y_j']) {
+    const th = document.createElement('th')
+    th.textContent = h
+    th.setAttribute(
+      'style',
+      'text-align: left; padding: 0.15em 1.2em 0.15em 0; border-bottom: 1px solid #999; font-weight: 600;',
+    )
+    headRow.append(th)
+  }
+  thead.append(headRow)
+  table.append(thead)
+  const tbody = document.createElement('tbody')
+  for (const r of rows) {
+    const tr = document.createElement('tr')
+    // An emptied row keeps its j with blank cells, no group color, and
+    // a faded row so the empty slot reads as empty rather than missing.
+    const empty = r.x === null || r.y === null
+    if (empty) tr.setAttribute('style', 'opacity: 0.45;')
+    const color = r.w === 0 || r.w === 1 ? GROUP_COLORS[r.w] : null
+    for (const text of [String(r.j), r.x === null ? '' : r.x.toFixed(2), r.y === null ? '' : r.y.toFixed(2)]) {
+      const td = document.createElement('td')
+      td.textContent = text
+      td.setAttribute('style', `padding: 0.1em 1.2em 0.1em 0;${color ? ` color: ${color};` : ''}`)
+      tr.append(td)
+    }
+    tbody.append(tr)
+  }
+  table.append(tbody)
+  return table
+}
+
+const attached = new WeakMap<HTMLIFrameElement, () => void>()
+
+/**
+ * Bind the warm-up resolver to a chapter iframe. Scopes itself: pages
+ * without the exercise figure get a shared no-op teardown. Returns teardown.
+ */
+export function attachCanvasMarksInput(
+  editor: Editor,
+  shapeId: TLShapeId,
+  iframe: HTMLIFrameElement,
+) {
+  const existing = attached.get(iframe)
+  if (existing) return existing
+  const noop = () => {
+    attached.delete(iframe)
+  }
+
+  const doc = iframe.contentDocument
+  if (!doc?.body) return noop
+  // The No Solution tab's left figure. The chunk label survives only in the
+  // figure filename (the output cell carries no id); layout-ncol:2 puts
+  // exercise.grid(data[1:6,]) left (-1) and a blank plot right (-2).
+  // tagName, NOT instanceof: this element lives in the iframe's window, whose
+  // prototypes are not the host's, so cross-window instanceof is always false.
+  const img = doc.querySelector('img[src*="exercise-grid-no-solution-1"]')
+  if (!img || img.tagName !== 'IMG' || !(img as HTMLImageElement).src) {
+    // Two-tier silence: pages that never held the exercise say nothing, but
+    // a Berkeley page WITHOUT the figure is a selector bug and says so loudly.
+    if (doc.body.textContent?.includes("Berkeley Admissions and Simpson's Paradox")) {
+      log.metric('canvas-marks', 'exercise figure missing on Berkeley page', { shapeId })
+      console.error(
+        '[canvas-marks] Berkeley page has no exercise-grid-no-solution-1 figure; resolver not attached',
+        { shapeId },
+      )
+    }
+    attached.set(iframe, noop)
+    return noop
+  }
+  const figureImg = img as HTMLImageElement
+
+  let disposed = false
+  let removeStoreListener: (() => void) | null = null
+  let removeTabListener: (() => void) | null = null
+  let pendingFrame: number | null = null
+  let figure: ParsedFigure | null = null
+  let fit: AffineFit | null = null
+  let figurePromise: Promise<void> | null = null
+  let figureFailed = false
+  let markWriteTs = 0
+  let compactTimer: ReturnType<typeof setTimeout> | null = null
+  const attachedAt = Date.now()
+  let graceTimer: ReturnType<typeof setTimeout> | null = null
+  // Stroke ids whose removal this session OBSERVED (eraser, delete key,
+  // undo). An observed removal blanks immediately — the user is not a
+  // race — while unobserved absence waits out the blank grace.
+  const confirmedRemovals = new Set<string>()
+  // One-shot v0 sweep: pre-existing canvasMark_unit-* keys are dead
+  // data (nothing reads them) and go on the first resolve that writes.
+  // A v0 key appearing or changing AFTER that proves a stale v0 tab is
+  // still writing, which is alarmed, never swept silently.
+  let v0Swept = false
+  let v0Alarmed = false
+  // Stage 2 bridge handles. pushMarks stays null when the page has no OJS
+  // runtime, in which case the resolver below still runs on its own.
+  let pushMarks: (() => void) | null = null
+  let livePanel: HTMLDivElement | null = null
+  let liveTableVariable: { delete?: () => void } | null = null
+
+  const ensureFigure = (): Promise<void> => {
+    if (figurePromise) return figurePromise
+    figurePromise = (async () => {
+      const res = await fetch(figureImg.src)
+      if (!res.ok) throw new Error(`figure SVG fetch failed: HTTP ${res.status}`)
+      const parsed = parseFigureSvg(await res.text())
+      fit = fitAffine(pairGuideDots(parsed.circles))
+      figure = parsed
+      console.info(
+        `[canvas-marks] attached: ${parsed.circles.length} guide circles, ` +
+          `viewBox ${figure.viewBox.w}x${figure.viewBox.h}`,
+      )
+    })().catch((error: unknown) => {
+      figureFailed = true
+      log.metric('canvas-marks', 'figure calibration unavailable', { shapeId })
+      console.error('[canvas-marks] figure calibration unavailable; marks will not resolve', {
+        shapeId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    })
+    return figurePromise
+  }
+
+  /**
+   * Page coordinates → figure viewBox coordinates, through the live camera.
+   * Both img corners go through `editor.screenToPage`, so pans, zooms and
+   * reflows are correct by construction — the v0 formula mixed viewport
+   * pixels with page units and held only near camera origin, which is why
+   * a zoomed session's well-aimed strokes missed. Null while the figure
+   * has no box (another tab is active).
+   */
+  const pageToViewBox = (x: number, y: number): VPoint | null => {
+    if (!figure) return null
+    const r = figureImg.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) return null
+    // The img rect is in IFRAME viewport pixels; screenToPage takes
+    // top-window screen pixels. The iframe element's own rect is the
+    // bridge — without it every stroke shifts by the iframe's screen
+    // position and the gate rejects the world (observed live: 22/22 out).
+    const f = iframe.getBoundingClientRect()
+    const p0 = editor.screenToPage({ x: r.left + f.left, y: r.top + f.top })
+    const p1 = editor.screenToPage({ x: r.right + f.left, y: r.bottom + f.top })
+    const pw = p1.x - p0.x
+    const ph = p1.y - p0.y
+    if (!(pw > 0) || !(ph > 0)) return null
+    const { viewBox } = figure
+    return {
+      x: viewBox.x + ((x - p0.x) / pw) * viewBox.w,
+      y: viewBox.y + ((y - p0.y) / ph) * viewBox.h,
+    }
+  }
+
+  const scheduleCompaction = () => {
+    if (disposed) return
+    if (compactTimer) clearTimeout(compactTimer)
+    compactTimer = setTimeout(() => {
+      compactTimer = null
+      if (disposed) return
+      // A minute of QUIET: only compact when no mark write landed since.
+      if (Date.now() - markWriteTs < 60_000) return
+      const dots = readDots(editor, shapeId)
+      // Emptied rows still empty after quiet close: drop their keys,
+      // then renumber the bound dots 1..n.
+      const emptyIds = dots.filter(d => d.x === null).map(d => d.id)
+      const boundJs = new Map(dots.filter(d => d.x !== null).map(d => [d.id, d.j]))
+      const compacted = compactJ(boundJs)
+      if (emptyIds.length === 0 && !compacted) return
+      editor.store.update(shapeId, (s: any) => {
+        const meta = { ...(s.meta as Record<string, unknown>) }
+        for (const id of emptyIds) delete meta[dotMetaKey(id)]
+        if (compacted) {
+          for (const [id, j] of compacted) {
+            const key = dotMetaKey(id)
+            try {
+              const v = JSON.parse(String(meta[key]))
+              meta[key] = JSON.stringify({ ...v, j })
+            } catch {
+              // Unparseable datum: readDots already reported it; leave it.
+            }
+          }
+        }
+        return { ...s, meta }
+      })
+      // A full resolve, not just a push: the renumbered js must reach
+      // the on-canvas labels too (pushMarks alone leaves "12" on the
+      // canvas while the table says 11 — observed live). Diff-guarded,
+      // so the meta write above is not repeated.
+      resolve()
+    }, 60_000)
+  }
+
+  const resolve = () => {
+    pendingFrame = null
+    if (disposed || figureFailed) return
+    if (!figure || !fit) {
+      void ensureFigure().then(() => {
+        if (!disposed && figure && fit) resolve()
+      })
+      return
+    }
+    // Stroke → centroid → viewBox → dot gate → data coords. No geometry
+    // (hidden tab): keep the last state, do not zero it.
+    const dots: { id: string; x: number; y: number; xr: number; yr: number; w: number; px: number; py: number }[] = []
+    let geometry = true
+    const strokes = collectStrokes(editor)
+    for (const s of strokes) {
+      const vb = s.points
+        .map(p => pageToViewBox(p.x, p.y))
+        .filter((p): p is VPoint => p !== null)
+      if (vb.length !== s.points.length) {
+        geometry = false
+        break
+      }
+      if (!isDot(vb, figure.viewBox)) continue
+      const c = centroid(vb)
+      const d = viewBoxToData(fit, c.x, c.y)
+      // Position becomes a datum HERE: the lattice value is what the
+      // table shows and the means consume; the raw position rides along
+      // as aim evidence. The ink itself never moves.
+      const xr = Math.round(d.x * 1000) / 1000
+      const yr = Math.round(d.y * 1000) / 1000
+      const pc = centroid(s.points)
+      dots.push({
+        id: s.id,
+        x: snapToLattice(xr, BERKELEY_WARMUP_LATTICE.x),
+        y: snapToLattice(yr, BERKELEY_WARMUP_LATTICE.y),
+        xr,
+        yr,
+        w: wOfClaim(s.color),
+        px: pc.x,
+        py: pc.y,
+      })
+    }
+    if (!geometry) {
+      // Hidden tab: keep the last data state, but never leave the
+      // overlay painted over the wrong panel.
+      repositionOverlay()
+      return
+    }
+    if (strokes.length > 0 && dots.length === 0 && !figureFailed) {
+      // The silent-zero signature: ink exists, nothing gated. Say so —
+      // this is a mapping bug until proven a room full of scribbles.
+      console.info(
+        `[canvas-marks] resolve: ${strokes.length} color-claiming strokes, 0 gated as dots`,
+      )
+    }
+    const stored = readDots(editor, shapeId)
+    const byId = new Map(stored.map(d => [d.id, d]))
+    // Emptied slots read as gaps, so a new dab refills the lowest empty
+    // j instead of appending past it (observed live: j=3 appended with
+    // j=2 sitting empty). A dot reclaiming its own still-empty slot
+    // (undo) keeps its old j rather than taking a lower gap.
+    const boundJs = new Map(stored.filter(s => s.x !== null).map(s => [s.id, s.j]))
+    for (const d of dots) {
+      const prev = byId.get(d.id)
+      if (prev && prev.x === null && ![...boundJs.values()].includes(prev.j)) {
+        boundJs.set(d.id, prev.j)
+      }
+    }
+    const js = assignJ(
+      boundJs,
+      dots.map(d => d.id),
+    )
+    const writes: { key: string; value: string | null }[] = []
+    for (const d of dots) {
+      const key = dotMetaKey(d.id)
+      const value = JSON.stringify({ x: d.x, y: d.y, xr: d.xr, yr: d.yr, w: d.w, j: js.get(d.id) })
+      const prev = byId.get(d.id)
+      const prevJson =
+        prev && JSON.stringify({ x: prev.x, y: prev.y, xr: prev.xr, yr: prev.yr, w: prev.w, j: prev.j })
+      if (prevJson !== value) {
+        writes.push({ key, value })
+      }
+    }
+    // Blank grace: strokes hydrate incrementally, so a fresh attach
+    // briefly sees a subset of the ink. Blanking rows for not-yet-synced
+    // strokes flaps the table (observed live: 4 transient deletes on
+    // join, self-healed but noisy). Defers blanks for 30s after
+    // attach, with a wakeup so an erase inside the window still lands.
+    //
+    // Erasing EMPTIES the row: the key stays with x/y/w nulled (j and
+    // the raw position retained), so the table keeps its shape and the
+    // slot visibly empties. Only compaction drops the key. A removal
+    // this session OBSERVED (eraser, delete, undo-of-draw) blanks
+    // immediately — the user is not a race. The grace is only for keys
+    // whose strokes never arrived, i.e. join hydration.
+    let deferredBlanks = 0
+    for (const s of stored) {
+      if (dots.some(d => d.id === s.id)) continue
+      if (s.x === null) {
+        confirmedRemovals.delete(s.id)
+        continue
+      }
+      if (!confirmedRemovals.has(s.id) && Date.now() - attachedAt < 30_000) {
+        deferredBlanks++
+        continue
+      }
+      confirmedRemovals.delete(s.id)
+      const blank: Record<string, unknown> = { x: null, y: null, w: null, j: s.j }
+      if (Number.isFinite(s.xr)) blank.xr = s.xr
+      if (Number.isFinite(s.yr)) blank.yr = s.yr
+      writes.push({ key: dotMetaKey(s.id), value: JSON.stringify(blank) })
+    }
+    for (const id of confirmedRemovals) {
+      if (!byId.has(id)) confirmedRemovals.delete(id)
+    }
+    // A refilled slot retires its empty: an empty key whose j a bound
+    // dot now holds (under a different id) would otherwise duplicate
+    // the row until compaction. (Undo reclaims its own key in place
+    // through the upsert above, so same-id is never superseded.)
+    const boundJToId = new Map<number, string>()
+    for (const d of dots) {
+      const j = js.get(d.id)
+      if (j !== undefined) boundJToId.set(j, d.id)
+    }
+    for (const s of stored) {
+      if (s.x !== null) continue
+      const holder = boundJToId.get(s.j)
+      if (holder && holder !== s.id) writes.push({ key: dotMetaKey(s.id), value: null })
+    }
+    if (deferredBlanks > 0 && !graceTimer) {
+      graceTimer = setTimeout(
+        () => {
+          graceTimer = null
+          if (!disposed) resolve()
+        },
+        Math.max(0, 30_000 - (Date.now() - attachedAt)) + 500,
+      )
+    }
+    // Dead v0 keys: swept once (pre-existing ones are residue nothing
+    // reads); anything appearing later is a stale v0 tab still writing.
+    const shapeNow = editor.store.get(shapeId) as { meta?: Record<string, unknown> } | undefined
+    const v0Keys = Object.keys(shapeNow?.meta ?? {}).filter(k => k.startsWith('canvasMark_unit-'))
+    if (!v0Swept) {
+      v0Swept = true
+      for (const key of v0Keys) writes.push({ key, value: null })
+      if (v0Keys.length > 0) {
+        console.info(`[canvas-marks] swept ${v0Keys.length} dead v0 keys`)
+      }
+    } else if (v0Keys.length > 0 && !v0Alarmed) {
+      v0Alarmed = true
+      log.metric('canvas-marks', 'stale v0 writer active', { shapeId, keys: v0Keys.length })
+      console.warn(
+        '[canvas-marks] STALE WRITER: v0 keys appeared after the sweep — ' +
+          'a tab is still running the pre-canvasDot resolver. Its marks ' +
+          'never reach the table. Reload that tab.',
+        { shapeId, keys: v0Keys },
+      )
+    }
+    if (writes.length > 0) {
+      // `editor.store.update`, NOT `editor.updateShape`: document shapes are
+      // locked and the editor silently ignores updates to locked shapes (see
+      // rglFigureSync). One write, but per-key merge still holds — tldraw
+      // diffs meta per key, so a peer's different-key write is not clobbered.
+      // A removed stroke EMPTIES its row (nulls, key kept); only the v0
+      // sweep and compaction delete keys (value null).
+      editor.store.update(shapeId, (s: any) => {
+        const meta = { ...s.meta }
+        for (const { key, value } of writes) {
+          if (value === null) delete meta[key]
+          else meta[key] = value
+        }
+        return { ...s, meta }
+      })
+      markWriteTs = Date.now()
+      scheduleCompaction()
+      console.info(
+        `[canvas-marks] resolve: ${dots.length} dots, ${writes.length} meta writes`,
+      )
+    }
+    syncLabels(dots.map(d => ({ id: d.id, j: js.get(d.id) ?? 0, px: d.px, py: d.py })))
+    updateAnnotations(dots)
+    // Every resolve converges OJS, including a no-write one: a late joiner
+    // whose store already matches its meta still needs the push.
+    pushMarks?.()
+  }
+
+  /**
+   * The j labels: one small grey text shape per dot, beside the ink.
+   * Deterministic ids (`shape:cdl-<stroke body>`) so two sessions racing
+   * to label the same new dot converge on one record instead of twins.
+   * Labels are ordinary synced shapes — both sessions see them — and the
+   * store listener ignores text, so this never re-triggers a resolve.
+   */
+  const richTextOf = (j: number) => ({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: String(j) }] }],
+  })
+  const richTextString = (shape: { props: unknown }): string | null => {
+    try {
+      const rt = (shape.props as { richText?: unknown }).richText as {
+        content?: { content?: { text?: unknown }[] }[]
+      }
+      const t = rt?.content?.[0]?.content?.[0]?.text
+      return typeof t === 'string' ? t : null
+    } catch {
+      return null
+    }
+  }
+  const syncLabels = (dots: { id: string; j: number; px: number; py: number }[]) => {
+    if (disposed) return
+    const want = new Map<TLShapeId, { j: number; x: number; y: number }>()
+    for (const d of dots) {
+      const body = d.id.replace(/^shape:/, '')
+      // Golden-angle fan: dots sharing a centroid get labels fanned
+      // around it instead of piled on one offset (observed live: five
+      // labels on one blob, unreadable). Deterministic in j, so every
+      // session places the same label identically.
+      const a = d.j * 2.39996
+      want.set(`shape:cdl-${body}` as TLShapeId, {
+        j: d.j,
+        x: d.px + 15 * Math.cos(a),
+        y: d.py - 6 + 15 * Math.sin(a),
+      })
+    }
+    const stale: TLShapeId[] = []
+    for (const shape of editor.getCurrentPageShapes()) {
+      if (shape.type !== 'text') continue
+      const meta = (shape as { meta?: Record<string, unknown> }).meta
+      if (meta?.['canvasDotLabel'] !== shapeId) continue
+      const id = shape.id as TLShapeId
+      const target = want.get(id)
+      if (!target) {
+        stale.push(id)
+        continue
+      }
+      want.delete(id)
+      // Unlocked by design (locked shapes ignore programmatic updates):
+      // a dragged label self-heals here, and an erased one is recreated.
+      const dx = shape.x - target.x
+      const dy = shape.y - target.y
+      if (richTextString(shape) !== String(target.j) || dx * dx + dy * dy > 4) {
+        try {
+          editor.updateShapes([
+            {
+              id,
+              type: 'text',
+              x: target.x,
+              y: target.y,
+              props: { richText: richTextOf(target.j) },
+            },
+          ])
+        } catch {
+          // A peer deleted it mid-resolve; next pass recreates.
+        }
+      }
+    }
+    if (stale.length > 0) {
+      try {
+        editor.deleteShapes(stale)
+      } catch {
+        // Already gone (peer's delete won); labels converge regardless.
+      }
+    }
+    for (const [id, target] of want) {
+      if (editor.store.get(id)) continue
+      try {
+        editor.createShape({
+          id,
+          type: 'text',
+          x: target.x,
+          y: target.y,
+          opacity: 0.5,
+          meta: { canvasDotLabel: shapeId },
+          props: {
+            richText: richTextOf(target.j),
+            color: 'grey',
+            size: 's',
+            font: 'sans',
+            textAlign: 'start',
+            autoSize: true,
+            scale: 1,
+          },
+        })
+      } catch {
+        // A peer created it first; the store already converges.
+      }
+    }
+  }
+
+  // ---- v1b: the annotations drawn INTO the one plot. A host-side SVG
+  // overlay mirrors the figure img box exactly and shares its viewBox
+  // with meet, so the browser replicates the img's own letterboxing and
+  // dataToViewBox lands annotations on the grid with no pixel math.
+  // Host-side, not OJS: it updates in resolve, so it works even where
+  // the OJS runtime is missing, and it never round-trips.
+  const SVGNS = 'http://www.w3.org/2000/svg'
+  let overlayDiv: HTMLDivElement | null = null
+  let overlaySvg: SVGSVGElement | null = null
+  let overlayResize: ResizeObserver | null = null
+
+  const repositionOverlay = () => {
+    if (!overlayDiv || !figure) return
+    const r = figureImg.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) {
+      // Hidden tab: the overlay must not linger over the wrong panel.
+      overlayDiv.style.display = 'none'
+      return
+    }
+    overlayDiv.style.display = ''
+    const sx = iframe.contentWindow?.scrollX ?? 0
+    const sy = iframe.contentWindow?.scrollY ?? 0
+    overlayDiv.style.left = `${r.left + sx}px`
+    overlayDiv.style.top = `${r.top + sy}px`
+    overlayDiv.style.width = `${r.width}px`
+    overlayDiv.style.height = `${r.height}px`
+  }
+
+  const ensureOverlay = () => {
+    if (overlayDiv || !figure) return
+    const div = doc.createElement('div')
+    div.id = 'canvas-marks-annotations'
+    div.setAttribute('style', 'position:absolute;pointer-events:none;overflow:visible;')
+    const svg = doc.createElementNS(SVGNS, 'svg')
+    const vb = figure.viewBox
+    svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`)
+    svg.setAttribute('width', '100%')
+    svg.setAttribute('height', '100%')
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet')
+    div.append(svg)
+    doc.body.append(div)
+    overlayDiv = div as HTMLDivElement
+    overlaySvg = svg as unknown as SVGSVGElement
+    repositionOverlay()
+    overlayResize = new ResizeObserver(() => {
+      if (!disposed) repositionOverlay()
+    })
+    overlayResize.observe(figureImg)
+  }
+
+  const updateAnnotations = (dots: { x: number; y: number; w: number }[]) => {
+    if (!figure || !fit) return
+    ensureOverlay()
+    if (!overlaySvg || !overlayDiv) return
+    repositionOverlay()
+    const { pointranges, hlines } = computeAnnotations(dots)
+    while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
+    // Mean points take the guides' own radius: same visual weight as
+    // the dots they summarize, measured not assumed.
+    const rs = figure.circles.map(c => c.r).filter(r => Number.isFinite(r) && r > 0)
+    const pr = rs.length > 0 ? rs.reduce((a, r) => a + r, 0) / rs.length : 5
+    const line = (
+      x1: number, y1: number, x2: number, y2: number,
+      color: string, width: number, alpha: number, dash?: string,
+    ) => {
+      const el = doc.createElementNS(SVGNS, 'line')
+      el.setAttribute('x1', String(x1))
+      el.setAttribute('y1', String(y1))
+      el.setAttribute('x2', String(x2))
+      el.setAttribute('y2', String(y2))
+      el.setAttribute('stroke', color)
+      el.setAttribute('stroke-width', String(width))
+      el.setAttribute('opacity', String(alpha))
+      if (dash) el.setAttribute('stroke-dasharray', dash)
+      overlaySvg!.append(el)
+    }
+    const dot = (x: number, y: number, color: string) => {
+      const el = doc.createElementNS(SVGNS, 'circle')
+      el.setAttribute('cx', String(x))
+      el.setAttribute('cy', String(y))
+      el.setAttribute('r', String(pr))
+      el.setAttribute('fill', color)
+      el.setAttribute('opacity', '0.8')
+      overlaySvg!.append(el)
+    }
+    for (const h of hlines) {
+      // Across ggplot's default 5% panel expansion. Approximation: the
+      // true panel edge is a few units either way, negligible for a
+      // dashed alpha-.4 line.
+      const a = dataToViewBox(fit, -0.05, h.y)
+      const b = dataToViewBox(fit, 1.05, h.y)
+      line(a.cx, a.cy, b.cx, b.cy, GROUP_COLORS[h.w] ?? '#888', 1.5, 0.4, '6,4')
+    }
+    for (const p of pointranges) {
+      const c = GROUP_COLORS[p.w] ?? '#888'
+      const top = dataToViewBox(fit, p.x, p.ymax)
+      const bot = dataToViewBox(fit, p.x, p.ymin)
+      const mid = dataToViewBox(fit, p.x, p.y)
+      if (p.n > 1) line(top.cx, top.cy, bot.cx, bot.cy, c, 2, 0.8)
+      dot(mid.cx, mid.cy, c)
+    }
+  }
+
+  const scheduleResolve = () => {
+    if (disposed || pendingFrame !== null) return
+    pendingFrame = requestAnimationFrame(resolve)
+  }
+
+  removeStoreListener = editor.store.listen(
+    ({ changes }) => {
+      if (disposed) return
+      let touched = false
+      const isStroke = (r: { typeName?: unknown; type?: unknown }) =>
+        r.typeName === 'shape' && (r.type === 'draw' || r.type === 'highlight')
+      const strokeIdOf = (r: unknown): string | null => {
+        const id = (r as { id?: unknown }).id
+        return typeof id === 'string' ? id : null
+      }
+      for (const record of Object.values(changes.added)) {
+        if (!isStroke(record as { typeName?: unknown; type?: unknown })) continue
+        touched = true
+        const id = strokeIdOf(record)
+        if (id) confirmedRemovals.delete(id)
+      }
+      for (const pair of Object.values(changes.updated)) {
+        const next = (pair as [unknown, unknown])[1]
+        if (!isStroke(next as { typeName?: unknown; type?: unknown })) continue
+        touched = true
+        const id = strokeIdOf(next)
+        if (id) confirmedRemovals.delete(id)
+      }
+      for (const record of Object.values(changes.removed)) {
+        if (!isStroke(record as { typeName?: unknown; type?: unknown })) continue
+        touched = true
+        const id = strokeIdOf(record)
+        if (id) confirmedRemovals.add(id)
+      }
+      if (touched) scheduleResolve()
+      // Meta changes — ours just now, or a peer's arriving over sync — flow
+      // to OJS. pushMarks diffs, so unrelated store traffic costs one compare.
+      pushMarks?.()
+    },
+    { scope: 'document' },
+  )
+
+  // A tab switch back to No Solution restores geometry: strokes made while
+  // hidden resolve then. setTimeout(0) runs after Bootstrap's own tab flip.
+  const tabset = img.closest('.panel-tabset') ?? doc
+  const onTabClick = () => {
+    setTimeout(() => {
+      if (!disposed) resolve()
+    }, 0)
+  }
+  tabset.addEventListener('click', onTabClick)
+  removeTabListener = () => tabset.removeEventListener('click', onTabClick)
+
+  // ---- Stage 2: OJS bridge. Degrades to resolver-only when the page has no
+  // usable OJS runtime, loudly: a missing live figure must never read as
+  // "no marks" the way a silent no-op would.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mainModule = (iframe.contentWindow as any)?._ojs?.ojsConnector?.mainModule as any
+  if (
+    !mainModule ||
+    typeof mainModule.define !== 'function' ||
+    typeof mainModule.redefine !== 'function' ||
+    typeof mainModule.variable !== 'function'
+  ) {
+    log.metric('canvas-marks', 'OJS runtime missing; live figure disabled', { shapeId })
+    console.error(
+      '[canvas-marks] exercise page has no usable OJS runtime; resolver runs without the live figure',
+      { shapeId },
+    )
+  } else {
+    const panel = doc.createElement('div')
+    panel.id = 'canvas-marks-live'
+    const caption = doc.createElement('div')
+    caption.textContent = 'Live — dab red or green to add a dot:'
+    caption.setAttribute('style', 'font-size: 0.85em; color: #666; margin: 1em 0 0.4em;')
+    const tableSlot = doc.createElement('div')
+    tableSlot.id = 'canvas-marks-live-table'
+    panel.append(caption, tableSlot)
+    const anchor = figureImg.closest('.quarto-layout-panel, .cell') ?? figureImg
+    anchor.after(panel)
+    livePanel = panel as HTMLDivElement
+
+    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId))
+    let lastPushedJson = ''
+    const defineFresh = (value: DotRow[]) => {
+      try {
+        mainModule.define('berkeley_marks', [], () => value)
+      } catch {
+        // A previous attach in this same runtime already defined it.
+        mainModule.redefine('berkeley_marks', value)
+      }
+      lastPushedJson = JSON.stringify(value)
+    }
+    try {
+      defineFresh(currentValue())
+    } catch (error: unknown) {
+      log.metric('canvas-marks', 'berkeley_marks define failed', { shapeId })
+      console.error('[canvas-marks] could not define berkeley_marks; live table disabled', {
+        shapeId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      livePanel = null
+      panel.remove()
+    }
+    if (livePanel) {
+      try {
+        liveTableVariable = mainModule
+          .variable({
+            fulfilled: (table: unknown) => {
+              tableSlot.replaceChildren()
+              if (
+                table &&
+                typeof table === 'object' &&
+                (table as { nodeType?: unknown }).nodeType === 1
+              ) {
+                tableSlot.append(table as unknown as Node)
+              }
+            },
+            rejected: (error: unknown) => {
+              log.metric('canvas-marks', 'live table rejected', { shapeId })
+              console.error('[canvas-marks] live table cell rejected', {
+                shapeId,
+                error: error instanceof Error ? error.message : String(error),
+              })
+            },
+          })
+          .define('berkeley_live_table', ['berkeley_marks'], (marks: DotRow[]) =>
+            buildLiveTable(marks),
+          )
+      } catch (error: unknown) {
+        log.metric('canvas-marks', 'live table define failed', { shapeId })
+        console.error('[canvas-marks] could not define berkeley_live_table; live table disabled', {
+          shapeId,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        liveTableVariable = null
+        livePanel = null
+        panel.remove()
+      }
+    }
+    if (livePanel) {
+      pushMarks = () => {
+        if (disposed) return
+        const value = currentValue()
+        const json = JSON.stringify(value)
+        if (json === lastPushedJson) return
+        lastPushedJson = json
+        try {
+          mainModule.redefine('berkeley_marks', value)
+        } catch {
+          try {
+            defineFresh(value)
+          } catch (error: unknown) {
+            console.error('[canvas-marks] berkeley_marks push failed', {
+              shapeId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
+      }
+    }
+  }
+
+  void ensureFigure().then(() => {
+    if (!disposed && figure) resolve()
+  })
+  // Snapshot hydration does not fire store.listen, so a room state that
+  // lands after attach converges nothing until the next local change. One
+  // delayed pass covers the late joiner; both halves are diff-guarded, so
+  // a converged room pays one compare and no writes.
+  const convergeTimer = setTimeout(() => {
+    if (!disposed) resolve()
+  }, 3000)
+
+  const teardown = () => {
+    disposed = true
+    clearTimeout(convergeTimer)
+    if (compactTimer) clearTimeout(compactTimer)
+    if (graceTimer) clearTimeout(graceTimer)
+    confirmedRemovals.clear()
+    removeStoreListener?.()
+    removeTabListener?.()
+    if (pendingFrame !== null) cancelAnimationFrame(pendingFrame)
+    try {
+      liveTableVariable?.delete?.()
+    } catch {
+      // Best effort; the runtime goes away with the iframe regardless.
+    }
+    livePanel?.remove()
+    livePanel = null
+    liveTableVariable = null
+    overlayResize?.disconnect()
+    overlayResize = null
+    overlayDiv?.remove()
+    overlayDiv = null
+    overlaySvg = null
+    attached.delete(iframe)
+  }
+  attached.set(iframe, teardown)
+  return teardown
+}

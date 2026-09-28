@@ -31,6 +31,7 @@ import { deckLayout } from '../loaders/deckLayout'
 import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
+import { attachCanvasMarksInput } from '../canvasMarksInput'
 import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
 import { filesBasePath } from '../pageSource'
@@ -592,6 +593,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   const markingDocumentWidthRef = useRef<number | null>(null)
 
   const detachRglSyncRef = useRef<(() => void) | null>(null)
+  const detachCanvasMarksRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     measuredGeometryWriterRef.current = createMeasuredGeometryWriter()
@@ -609,6 +611,8 @@ function HtmlPageComponent({ shape }: { shape: any }) {
       htmlIframeElements.delete(shape.id)
       detachRglSyncRef.current?.()
       detachRglSyncRef.current = null
+      detachCanvasMarksRef.current?.()
+      detachCanvasMarksRef.current = null
     }
   }, [shape.id])
 
@@ -794,6 +798,10 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     // return to its render-time orientation mid-session.
     detachRglSyncRef.current?.()
     detachRglSyncRef.current = attachRglFigureSync(editor, shape.id, iframe)
+    // Canvas-marks resolver (Berkeley warm-up): self-scoping, a no-op on any
+    // page without the exercise cell. Same remount rationale as rgl above.
+    detachCanvasMarksRef.current?.()
+    detachCanvasMarksRef.current = attachCanvasMarksInput(editor, shape.id, iframe)
   }, [isDark, shape.id, editor, readPageInert])
 
   // Listen for height reports from iframe content
