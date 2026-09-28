@@ -1472,7 +1472,7 @@ export async function cmdPw(args, repoRoot) {
     // my tab or session. Takes no lock: it only ever SIGTERMs a browser main
     // that re-verified cold past its owner window, and the pool lock governs
     // verbs on shared browsers, which this verb refuses by scope.
-    const { runReapCold, formatReport } = await import('./pw-reap-cold.mjs')
+    const { runReapCold, formatReport, DEFAULT_REAP_LOG } = await import('./pw-reap-cold.mjs')
     const dryRun = rest.includes('--dry-run')
     const stateIdx = rest.indexOf('--state-file')
     const windowIdx = rest.indexOf('--window-minutes')
@@ -1483,6 +1483,7 @@ export async function cmdPw(args, repoRoot) {
     }
     const result = await runReapCold({
       ...(stateIdx === -1 ? {} : { stateFile: rest[stateIdx + 1] }),
+      reapLog: DEFAULT_REAP_LOG,
       dryRun,
       windowMinutes,
     })

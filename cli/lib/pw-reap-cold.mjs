@@ -10,10 +10,16 @@
  * the same cold runs a live schedule would); it only withholds the signal.
  *
  * Cold = whole-tree CPU delta below max(1s, 2% of elapsed) across
- * CONSECUTIVE samples spanning the window: 60 minutes when the owner is
- * alive, 15 when hibernating/dead/unknown. Single-sample cold never trips —
- * the watch showed single cold samples flanked by warm ones, which is what
- * consecutive-runs exist to reject.
+ * CONSECUTIVE samples spanning the window. The window is a three-leg
+ * ladder on owner liveness: 60 minutes when the owner is alive, 15 when
+ * the owner is unknown, 5 when the owner is confirmed dead/hibernating.
+ * The alive leg is caution (a thinking agent may rewarm); the unknown leg
+ * is measured (the 26h watch showed unknown-owner colds never surviving
+ * two consecutive samples); the dead leg is aggressive by construction
+ * (an owner with no process cannot be using the browser, so closing it
+ * cannot interrupt work). Single-sample cold never trips on any leg —
+ * the watch showed single cold samples flanked by warm ones, which is
+ * what consecutive-runs exist to reject.
  *
  * SAFETY INVARIANT — the reaper kills browsers, never servers. Killing a
  * browser main is invisible (the MCP server relaunches it on the next tool
@@ -40,6 +46,14 @@
  * and never when the pid survives (still-alive means a live browser holds
  * the profile).
  *
+ * REAP LOG: every run appends one JSON line to the reap log (default
+ * ~/.config/tlda/pw-reap-cold-reaps.jsonl) with per-verdict counts and the
+ * identity of every reaped tree — including runs that reap nothing, so the
+ * schedule's liveness and the pattern are both legible. If the reaper ever
+ * fires on dozens of trees in one night, that count is the leak upstream
+ * (the pool not releasing on exit), and the log must show it rather than
+ * silently absorb it.
+ *
  * NOT implemented (stated, not silently absent): the no-in-flight-call
  * guard exists as a requirement, not as code — the harness signal for it
  * does not exist yet. Consequence: this reaper covers the cold guard only
@@ -58,8 +72,10 @@ import { profileOf, userDataDirOf, pruneProfileCaches } from './pw-profiles.mjs'
 export { profileOf }
 
 export const DEFAULT_STATE_FILE = path.join(homedir(), '.config', 'tlda', 'pw-reap-cold-state.json')
+export const DEFAULT_REAP_LOG = path.join(homedir(), '.config', 'tlda', 'pw-reap-cold-reaps.jsonl')
 export const ALIVE_WINDOW_MS = 60 * 60 * 1000
-export const IDLE_WINDOW_MS = 15 * 60 * 1000
+export const UNKNOWN_WINDOW_MS = 15 * 60 * 1000
+export const DEAD_WINDOW_MS = 5 * 60 * 1000
 export const STATE_VERSION = 1
 const MIN_PS_LINES = 5
 const KILL_RECHECK_MS = 10 * 1000
@@ -139,10 +155,11 @@ export function coldThresholdS(elapsedS) {
   return Math.max(1, elapsedS * 0.02)
 }
 
-export function windowFor(ownerAwake, { aliveMs = ALIVE_WINDOW_MS, idleMs = IDLE_WINDOW_MS } = {}) {
-  // Unknown liveness takes the long window: failing closed protects a
-  // thinking agent we failed to attribute.
-  return ownerAwake === true ? aliveMs : ownerAwake === false ? idleMs : aliveMs
+export function windowFor(ownerAwake, { aliveMs = ALIVE_WINDOW_MS, unknownMs = UNKNOWN_WINDOW_MS, deadMs = DEAD_WINDOW_MS } = {}) {
+  // Alive: caution. Unknown: the measured value (unknown-owner colds never
+  // went consecutive in 26h). Dead: aggressive — a confirmed-dead owner
+  // cannot be interrupted.
+  return ownerAwake === true ? aliveMs : ownerAwake === false ? deadMs : unknownMs
 }
 
 /**
@@ -228,8 +245,14 @@ export function evaluateTree({ record, now, treeCpu, elapsedS, windowMs }) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+export function appendRunLog(reapLog, entry) {
+  fs.mkdirSync(path.dirname(reapLog), { recursive: true })
+  fs.appendFileSync(reapLog, `${JSON.stringify(entry)}\n`)
+}
+
 export async function runReapCold({
   stateFile = DEFAULT_STATE_FILE,
+  reapLog = null,
   dryRun = false,
   windowMinutes = null,
   now = Date.now(),
@@ -238,8 +261,8 @@ export async function runReapCold({
   recheckMs = KILL_RECHECK_MS,
 } = {}) {
   const windows = windowMinutes != null
-    ? { aliveMs: windowMinutes * 60 * 1000, idleMs: windowMinutes * 60 * 1000, override: true }
-    : { aliveMs: ALIVE_WINDOW_MS, idleMs: IDLE_WINDOW_MS, override: false }
+    ? { aliveMs: windowMinutes * 60 * 1000, unknownMs: windowMinutes * 60 * 1000, deadMs: windowMinutes * 60 * 1000, override: true }
+    : { aliveMs: ALIVE_WINDOW_MS, unknownMs: UNKNOWN_WINDOW_MS, deadMs: DEAD_WINDOW_MS, override: false }
   const before = commCensus(exec('ps', ['-Ao', 'rss,comm'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
   const procs = parsePsTable(exec('ps', ['-Ao', 'pid,ppid,rss,time,command'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
   const awake = awakeSet({ execFileSync: exec })
@@ -328,13 +351,36 @@ export async function runReapCold({
   if (decisions.some((d) => d.verdict === 'reaped')) {
     after = commCensus(exec('ps', ['-Ao', 'rss,comm'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }))
   }
-  return { windows, census: { before, after }, decisions, stateFile, dryRun }
+  const counts = {}
+  for (const d of decisions) counts[d.verdict] = (counts[d.verdict] || 0) + 1
+  const closed = (ds) => ds.map((d) => ({
+    pid: d.pid, profile: d.profile, owner: d.owner, ownerAwake: d.ownerAwake,
+    rssMB: d.rssMB, coldSince: d.detail?.coldSince ?? null, streak: d.detail?.coldStreak ?? null,
+  }))
+  let logError = null
+  if (reapLog) {
+    try {
+      appendRunLog(reapLog, {
+        t: new Date(now).toISOString(),
+        dryRun,
+        windows: { aliveMin: windows.aliveMs / 60000, unknownMin: windows.unknownMs / 60000, deadMin: windows.deadMs / 60000, override: windows.override },
+        browsers: { beforeN: before.browsers.n, beforeMB: before.browsers.rssMB, afterN: after.browsers.n, afterMB: after.browsers.rssMB },
+        counts,
+        reaped: closed(decisions.filter((d) => d.verdict === 'reaped')),
+        stillAlive: closed(decisions.filter((d) => d.verdict === 'still-alive')),
+      })
+    } catch (err) {
+      // The reap already happened; a logging failure is recorded, not thrown.
+      logError = err.message
+    }
+  }
+  return { windows, census: { before, after }, decisions, counts, stateFile, reapLog, dryRun, logError }
 }
 
 export function formatReport(result) {
   const lines = []
   const w = result.windows
-  lines.push(`windows: alive ${w.aliveMs / 60000}min / idle ${w.idleMs / 60000}min${w.override ? ' (OVERRIDE)' : ''}${result.dryRun ? ' --dry-run: nothing killed' : ''}`)
+  lines.push(`windows: alive ${w.aliveMs / 60000}min / unknown ${w.unknownMs / 60000}min / dead ${w.deadMs / 60000}min${w.override ? ' (OVERRIDE)' : ''}${result.dryRun ? ' --dry-run: nothing killed' : ''}`)
   const c = result.census
   lines.push(`census(comm): browsers ${c.before.browsers.n}/${c.before.browsers.rssMB}MB → ${c.after.browsers.n}/${c.after.browsers.rssMB}MB; node ${c.before.node.n}/${c.before.node.rssMB}MB → ${c.after.node.n}/${c.after.node.rssMB}MB`)
   for (const d of result.decisions) {
@@ -349,6 +395,7 @@ export function formatReport(result) {
   }
   if (!result.decisions.length) lines.push('  no browser mains found')
   lines.push(`state: ${result.stateFile}`)
+  if (result.reapLog) lines.push(`log: ${result.reapLog}${result.logError ? ` (WRITE FAILED: ${result.logError})` : ''}`)
   return lines.join('\n')
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -17,7 +17,8 @@ import {
   loadState,
   runReapCold,
   ALIVE_WINDOW_MS,
-  IDLE_WINDOW_MS,
+  UNKNOWN_WINDOW_MS,
+  DEAD_WINDOW_MS,
 } from './pw-reap-cold.mjs'
 
 const MAIN = '/Users/skip/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing --user-data-dir=/tmp/playwright_chromiumdev_profile-abc --no-sandbox'
@@ -95,10 +96,13 @@ test('cold threshold is 2% of elapsed with a 1s floor', () => {
   assert.equal(coldThresholdS(3600), 72)
 })
 
-test('unknown liveness takes the long window (fail closed)', () => {
+test('window ladder: alive 60 / unknown 15 / dead 5', () => {
   assert.equal(windowFor(true), ALIVE_WINDOW_MS)
-  assert.equal(windowFor(false), IDLE_WINDOW_MS)
-  assert.equal(windowFor(null), ALIVE_WINDOW_MS)
+  assert.equal(windowFor(false), DEAD_WINDOW_MS)
+  assert.equal(windowFor(null), UNKNOWN_WINDOW_MS)
+  assert.equal(ALIVE_WINDOW_MS, 60 * 60 * 1000)
+  assert.equal(UNKNOWN_WINDOW_MS, 15 * 60 * 1000)
+  assert.equal(DEAD_WINDOW_MS, 5 * 60 * 1000)
 })
 
 test('commCensus counts browsers and servers without arg leakage', () => {
@@ -260,6 +264,52 @@ test('runReapCold: reaped profile pruned after the confirmed-exit recheck', asyn
   assert.equal(existsSync(join(udd, 'Default', 'Cache')), false)
   assert.equal(existsSync(join(udd, 'Default', 'Code Cache')), false)
   assert.equal(existsSync(join(udd, 'Default', 'Cookies')), true)
+})
+
+test('runReapCold: dead-owner tree trips on the second consecutive cold sample', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reap-cold-dead-'))
+  const stateFile = join(dir, 'state.json')
+  const t0 = 1_000_000
+  const coldRows = () => browserRows({ mainCpu: '1:00', helperCpu: '0:30' })
+  // grammar owns the seat but is hibernating: ownerAwake=false, 5min leg.
+  const deadRoster = 'Local daemon agents (mini:testing): 1 awake · 5 hibernating · 6 total\n  state     agent\n  awake     someone-else\n  hibernating grammar'
+  const exec = fakeExec({
+    tables: [psTable(coldRows()), psTable(coldRows()), psTable(coldRows()), psTable(coldRows()), psTable(filler())],
+    comms: [COMM_EMPTY, COMM_EMPTY, COMM_EMPTY],
+    roster: deadRoster,
+  })
+  const kills = []
+  const opts = { stateFile, reapLog: null, execFileSync: exec, kill: (pid) => kills.push(pid), recheckMs: 0 }
+  const r1 = await runReapCold({ ...opts, now: t0 })
+  assert.equal(r1.decisions[0].verdict, 'baseline')
+  assert.equal(r1.decisions[0].ownerAwake, false)
+  const r2 = await runReapCold({ ...opts, now: t0 + 10 * 60 * 1000 })
+  assert.equal(r2.decisions[0].verdict, 'cold')
+  // 10min of cold run spans the 5min dead leg: trip on run 3, not run 7.
+  const r3 = await runReapCold({ ...opts, now: t0 + 20 * 60 * 1000 })
+  assert.equal(r3.decisions[0].verdict, 'reaped')
+  assert.deepEqual(kills, [5000])
+})
+
+test('runReapCold: every run appends one count line to the reap log', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reap-cold-log-'))
+  const exec = fakeExec({ tables: [psTable(browserRows())], comms: [COMM_EMPTY] })
+  const r = await runReapCold({
+    stateFile: join(dir, 'state.json'),
+    reapLog: join(dir, 'reaps.jsonl'),
+    dryRun: true,
+    now: 1_000_000,
+    execFileSync: exec,
+    kill: () => { throw new Error('dry-run must not kill') },
+  })
+  assert.equal(r.logError, null)
+  const lines = readFileSync(join(dir, 'reaps.jsonl'), 'utf8').trim().split('\n')
+  assert.equal(lines.length, 1)
+  const entry = JSON.parse(lines[0])
+  assert.equal(entry.counts.baseline, 1)
+  assert.deepEqual(entry.reaped, [])
+  assert.equal(entry.windows.deadMin, 5)
+  assert.equal(typeof entry.t, 'string')
 })
 
 test('runReapCold: surviving pid is never pruned', async () => {
