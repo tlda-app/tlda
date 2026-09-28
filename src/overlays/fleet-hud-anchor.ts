@@ -62,7 +62,9 @@ export function translateFleetHudAnchorForDocumentWrap({
  * A paper flows down, so it is screen-fixed vertically and rides in the side
  * margin. A deck flows across, so it is screen-fixed horizontally and rides in
  * the margin above. Both are this function with a different axis; neither is a
- * case, and there is no branch on which kind of document it is.
+ * case, and there is no branch on which kind of document it is. When the margin
+ * itself is off screen — slides filling the viewport — a least-move rescue pins
+ * the band top at the viewport top. That is visibility, not placement.
  *
  * Every term is read off the layout's own bounds, which is what lets it place a
  * layout whose shapes are somewhere unexpected rather than trusting a stored
@@ -102,34 +104,34 @@ export function computeFleetHudDefaultAnchor({
   // Measured on a 13" at 1470x866: every panel 1347px left of where it belongs,
   // which is what Skip saw as "a nice two column layout in the left margin of my
   // document with a hole for my document to go in".
+  const layoutNearEdge = marginAxis === 'x' ? bounds.x : bounds.y
   const layoutFarEdge = marginAxis === 'x' ? bounds.x + bounds.w : bounds.y + bounds.h
   const farEdge = nearMarginFarEdge ?? layoutFarEdge
-  // Beside the document, the layout's FAR edge lands one marginGap BEFORE the
-  // document's near edge — outside it, never over it. That is the rule below and
-  // it is right for a paper, which leaves the width for it.
+  // One rule, both axes: the layout's FAR edge lands one marginGap BEFORE the
+  // document's near edge — beside a paper, above a deck. Skip, 2026-09-28:
+  // "bottom hud edge : top slide edge :: right hud edge : left chapter edge."
+  // The paper case is the reference and this is it rotated.
   //
-  // A deck leaves no such room. It runs across, so the margin across its flow is
-  // above it, and a deck fills the viewport's height — so "far edge one
-  // marginGap before the near edge" puts the whole band off the top. Measured on
-  // pic-dev b3134a531: deck top at screen 0, panels at bottom -55, 0 of 6 on
-  // screen. The rule was satisfied and the layout was invisible.
-  //
-  // So on a deck the NEAR edge lands one marginGap AFTER the document's near
-  // edge: the band begins just inside the top and runs along it. Skip: "having
-  // fleet shapes run along the top of decks like really helps me write decks."
-  //
-  // Note this is the same sentence, transposed — near-for-far and after-for-
-  // before — and not a screen clamp. A clamp is what was tried here before and
-  // it dragged the layout over the middle of the slide; see the note below,
-  // which stands.
-  // `farEdge` and `nearMarginFarEdge` are read on the 'x' branch only, and a
-  // deck is always 'y'. So the near-margin group's far edge cannot affect deck
-  // placement by any input — structurally, not as a case that happens to work
-  // out. Worth stating at that strength: "harmless" invites a re-check later.
-  const layoutNearEdge = marginAxis === 'x' ? bounds.x : bounds.y
-  const acrossFlow = marginAxis === 'x'
-    ? docNearScreen - marginGap - farEdge
-    : docNearScreen + marginGap - layoutNearEdge
+  // This used to except decks: a slide fills the viewport, so above the top
+  // edge was off screen and the band went invisible. Measured on pic-dev
+  // b3134a531: deck top at screen 0, panels at bottom -55, 0 of 6 on screen.
+  // The exception put the band along the top, overlapping the slides — which is
+  // what Skip then read as wrong: "above the deck not on top". So the rule
+  // stands and the exception is gone; what replaces it is not placement but a
+  // visibility rescue, below.
+  let acrossFlow = docNearScreen - marginGap - farEdge
+  if (marginAxis === 'y') {
+    // The proportion presupposes a visible margin — the empty canvas above the
+    // strip. When the slides fill the viewport there is no such band: the rule
+    // puts the layout above the top edge of the screen. Rescue it by the least
+    // move that brings it back — band top to the viewport top — rather than by
+    // re-placing it inside the slides. Continuous at the boundary (rule top 0
+    // meets rescue top 0), so tracking across it does not jump; and it never
+    // drags the band over the middle of a slide, which is what the clamp below
+    // did and why that clamp was removed.
+    const top = layoutNearEdge + acrossFlow
+    if (top < 0) acrossFlow = -layoutNearEdge
+  }
 
   // The margin is where the layout WANTS to be. Being on screen is what it has
   // to be. Skip: "you also make a layout that actually works on a slideshow...
@@ -142,9 +144,11 @@ export function computeFleetHudDefaultAnchor({
   // a layout. So: place by the rule, then move the least amount that brings it
   // back on screen. Same sentence for both, and the margin still wins whenever
   // there is room for it.
-  // No screen clamp. I added one to stop the layout going off screen and it did
-  // the opposite of what it was for: overriding the slide-relative position is
-  // what puts the panels ON the slide. Skip: "what I'm currently experiencing is
+  // No DOWNWARD clamp. I added one to stop the layout going off screen and it
+  // did the opposite of what it was for: pushing the band toward the slide is
+  // what puts the panels ON it. The rescue above is the other direction — the
+  // band top stops at the viewport top and never travels past it toward the
+  // slide middle. Skip: "what I'm currently experiencing is
   // the fucking two chats being almost perfectly overlaid on my fucking slide...
   // it is as if the bottom position of the chat is computed to be slightly above
   // the bottom position of the slide."

@@ -370,7 +370,8 @@ layout with two numbers:
   edge and stays there while you move through the document.
 - **Across the flow:** the layout's far edge sits one `marginGap` before the
   document's near edge, projected to screen — it lives in the margin and moves
-  with the document.
+  with the document. On a deck whose slides fill the viewport the margin is off
+  screen, so a least-move rescue pins the band top at the viewport top instead.
 
 Every term is read off the layout's own current bounds rather than a stored
 number, so it can place a layout whose shapes are somewhere unexpected.

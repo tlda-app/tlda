@@ -24,14 +24,16 @@ import type { Axis } from '../shapes/document-flow-axis'
  *
  * This is the same reasoning `b81326d6a` used when it added the per-anchor
  * `axis` tag rather than bumping: invalidate exactly the anchors whose rule
- * actually changed. A deck's placement moved from above the top edge to along
- * it, so `x` gets a new name and `y` keeps the one it had.
+ * actually changed. A deck's placement moved from along the top edge to above
+ * it (2026-09-28, Skip's proportion), so `x` gets a new name and `y` keeps
+ * the one it had. Anchors written under the along-top rule (`deck-top-1`)
+ * are not positions under the above rule.
  *
  * Bump the name for an axis whenever that axis's placement rule changes.
  */
 export const ANCHOR_RULES: Record<Axis, string> = {
   y: 'flow-axis-1',
-  x: 'deck-top-1',
+  x: 'deck-above-1',
 }
 
 export interface StoredAnchor {
@@ -75,7 +77,7 @@ export function resolveAnchorAfterFlowFlip({
  *   running across; an anchor computed under `y` is not a position under `x`.
  * - **the per-axis rule** rejects one whose placement rule changed while the
  *   document's shape stayed the same. That is this change: decks moved from
- *   above the top edge to along it.
+ *   along the top edge to above it.
  *
  * The rule is checked against the axis the anchor was WRITTEN under, not the
  * document's current one — an anchor carries its own provenance, and one caller
