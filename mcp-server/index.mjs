@@ -47,6 +47,7 @@ import { harnessFromEnv } from './lib/harness-adapters.mjs';
 import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_PORT } from '../shared/config.mjs'
 import { tldaFetch as _tldaFetch } from '../shared/http-client.mjs'
 import { uploadFileToServer } from '../shared/chat-file-processing.mjs'
+import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 
@@ -1955,7 +1956,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
       name: 'screenshot',
-      description: 'Capture an image of part of the document viewer: the current document viewport, an annotation region (via screenshotRef from an annotations result), requested shapes, or explicit canvas bounds. This does not capture the user\'s screen or browser UI.',
+      description: 'Capture an image of part of the document viewer: the current document viewport, an annotation region (via screenshotRef from a chat message attachment), requested shapes, or explicit canvas bounds. This does not capture the user\'s screen or browser UI.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2624,10 +2625,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
         let tmpDir = null;
         let uploaded = null;
+        let shotBytes = null;
         try {
           tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-screenshot-mailbox-'));
           const tmpFile = path.join(tmpDir, `${projectName}-${mailbox.id.replace(/[^a-zA-Z0-9_-]/g, '-')}.png`);
-          fs.writeFileSync(tmpFile, Buffer.from(result.data, 'base64'));
+          shotBytes = Buffer.from(result.data, 'base64');
+          fs.writeFileSync(tmpFile, shotBytes);
           uploaded = await uploadFileToServer(tmpFile, getFleetServerUrl());
         } finally {
           if (tmpDir) {
@@ -2639,6 +2642,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           }
         }
         const kb = Math.round(result.data.length / 1024);
+        // The completion carries the pixels as a typed image attachment (the
+        // photo slot: same shape the chat send path produces), not just a
+        // markdown URL in prose. The markdown stays for browsers; MCP readers
+        // dedupe it against the attachment and deliver the block once.
+        const shotAttachment = {
+          type: 'file',
+          id: 0,
+          name: `${projectName}-screenshot.png`,
+          url: uploaded.url,
+          mimeType: result.mimeType || 'image/png',
+          size: shotBytes.length,
+          sha256: sha256Buffer(shotBytes),
+          caption: `Screenshot${labelTag}`,
+        };
         deliverOperationMailboxCompletion(mailbox, 'completed', {
           label: `${projectName}${labelTag}`,
           doc: projectName,
@@ -2646,6 +2663,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           mimeType: result.mimeType || 'image/png',
           url: uploaded.url,
           message: `Screenshot${labelTag} (${kb}KB)\n\n![screenshot](${uploaded.url})`,
+          attachments: [shotAttachment],
         });
       } catch (e) {
         deliverOperationMailboxCompletion(mailbox, 'failed', {

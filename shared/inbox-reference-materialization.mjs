@@ -7,6 +7,14 @@ export const MATERIALIZATION_MAX_BYTES = 25 * 1024 * 1024
 export const MATERIALIZATION_STATES = new Set(['pending', 'available', 'failed', 'skipped'])
 export const PENDING_ATTACHMENT_FOOTNOTE = '* reference has not materialized on this machine yet.'
 
+// Deterministic retention for the materialization tree (chat file attachments
+// AND image attachments land here via materializeAttachmentBytes, so one
+// predicate covers both). Files older than this are pruned opportunistically
+// by maybePruneInboxRefs — no second cleanup system.
+export const INBOX_REFS_RETENTION_MS = 30 * 24 * 3600 * 1000
+export const INBOX_REFS_PRUNE_INTERVAL_MS = 24 * 3600 * 1000
+const INBOX_REFS_PRUNE_MARKER = '.last-prune'
+
 export function sha256Buffer(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex')
 }
@@ -164,4 +172,93 @@ export async function materializeAttachmentBytes({ bytes, eventId, attachmentId,
   fs.writeFileSync(tmp, buf, { mode: 0o600 })
   fs.renameSync(tmp, dest)
   return { localPath: dest, path: dest, size: buf.length, hash: sha256, sha256, attachment_id: attachmentId }
+}
+
+// Delete materialized files older than `olderThanMs` under the refs root.
+// Returns `{ pruned, bytes }`. Best-effort per file: one unreadable file must
+// not abort the rest. Empty dirs are removed on a second pass, also
+// best-effort. The prune marker itself is never deleted.
+export function pruneInboxRefs({
+  root = inboxRefsRoot(),
+  olderThanMs = INBOX_REFS_RETENTION_MS,
+  now = Date.now(),
+  fsImpl = fs,
+  pathImpl = path,
+} = {}) {
+  let pruned = 0
+  let bytes = 0
+  const dirs = []
+  const walk = (dir) => {
+    let entries = []
+    try {
+      entries = fsImpl.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    dirs.push(dir)
+    for (const entry of entries) {
+      const full = pathImpl.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+      } else if (entry.isFile()) {
+        if (entry.name === INBOX_REFS_PRUNE_MARKER) continue
+        let stat = null
+        try {
+          stat = fsImpl.statSync(full)
+        } catch {
+          continue
+        }
+        if (now - stat.mtimeMs > olderThanMs) {
+          try {
+            fsImpl.unlinkSync(full)
+            pruned += 1
+            bytes += stat.size
+          } catch {}
+        }
+      }
+    }
+  }
+  try {
+    if (!fsImpl.existsSync(root)) return { pruned: 0, bytes: 0 }
+  } catch {
+    return { pruned: 0, bytes: 0 }
+  }
+  walk(root)
+  for (const dir of dirs.reverse()) {
+    if (dir === root) continue
+    try {
+      fsImpl.rmdirSync(dir)
+    } catch {}
+  }
+  return { pruned, bytes }
+}
+
+// Opportunistic retention: prune at most once per PRUNE_INTERVAL, gated by a
+// marker file in the root. Never throws — a prune failure must never fail
+// delivery, so errors resolve to `null` and callers ignore them.
+// Returns the prune result, or `null` when the interval has not elapsed.
+export function maybePruneInboxRefs({
+  root = inboxRefsRoot(),
+  olderThanMs = INBOX_REFS_RETENTION_MS,
+  intervalMs = INBOX_REFS_PRUNE_INTERVAL_MS,
+  now = Date.now(),
+  fsImpl = fs,
+  pathImpl = path,
+} = {}) {
+  try {
+    const marker = pathImpl.join(root, INBOX_REFS_PRUNE_MARKER)
+    let last = 0
+    try {
+      last = Number(fsImpl.readFileSync(marker, 'utf8')) || 0
+    } catch {}
+    if (now - last < intervalMs) return null
+    const result = pruneInboxRefs({ root, olderThanMs, now, fsImpl, pathImpl })
+    try {
+      fsImpl.mkdirSync(root, { recursive: true })
+      fsImpl.writeFileSync(marker, String(now), 'utf8')
+    } catch {}
+    return result
+  } catch {
+    return null
+  }
 }

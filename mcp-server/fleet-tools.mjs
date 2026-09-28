@@ -51,6 +51,14 @@ import {
   pendingAttachmentPlaceholder,
   recipientAttachmentRef,
 } from '../shared/inbox-reference-materialization.mjs';
+import {
+  THREAD_HYDRATE_MAX_IMAGES,
+  describeImageAttachment,
+  extractImageRefAlts,
+  isImageAttachment,
+  resolveEventImages,
+  substituteImageRefs,
+} from '../shared/image-attachments.mjs';
 import { getActiveEnvName } from '../shared/config.mjs';
 import { formatModelOptionWarnings, listModels as listSpawnModels, normalizeSpawnModelKwargs } from '../agent-launch/models.mjs';
 import {
@@ -1456,6 +1464,11 @@ export function deliverOperationMailboxCompletion(mailbox, status, detail = {}) 
       status,
       detail,
     },
+    // Typed attachments ride top-level, where the server files them into
+    // event metadata — the same `inline_attachments` chat carries, so a
+    // mailbox completion with pixels is one photo-slot object, not prose
+    // plus a sidecar. Readers dedupe the markdown URL against it.
+    ...(detail.attachments?.length ? { inline_attachments: detail.attachments } : {}),
   });
 }
 
@@ -2324,7 +2337,7 @@ export function getFleetTools() {
     },
     {
       name: 'thread',
-      description: 'Read a conversation thread. A thread is between you and one other agent: thread(agent: "skip") returns everything the two of you said to each other, in both directions. That is the usual read and the one to reach for whenever you are going back over what someone told YOU. filter: "from:skip" is a different thing and is rarely what you want — it returns that agent talking to everybody, so most of what comes back was addressed to other agents; agents have read those as their own instructions and acted on them. Use filter only when you deliberately want a set that is not between you and one other party. task_id reads one task\'s history, and message_id reads the single message an id names. Returns complete formatted messages in chronological order. This is the PRIMARY tool for reading what was said — do NOT read JSONL files directly, use this instead.',
+      description: 'Read a conversation thread. A thread is between you and one other agent: thread(agent: "skip") returns everything the two of you said to each other, in both directions. That is the usual read and the one to reach for whenever you are going back over what someone told YOU. filter: "from:skip" is a different thing and is rarely what you want — it returns that agent talking to everybody, so most of what comes back was addressed to other agents; agents have read those as their own instructions and acted on them. Use filter only when you deliberately want a set that is not between you and one other party. task_id reads one task\'s history, and message_id reads the single message an id names. Returns complete formatted messages in chronological order. This is the PRIMARY tool for reading what was said — do NOT read JSONL files directly, use this instead. Attached images are described in text (type, caption, durable identity) without loading pixels; pass hydrate: true — or read a single message_id, which hydrates by default — to also receive the image content.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2332,6 +2345,7 @@ export function getFleetTools() {
           filter: { type: 'string', description: 'Explicit unified message filter, for reads that are NOT between you and one other agent. What the shapes mean: "me <> skip" is the conversation between you and Skip, which is what agent: "skip" already gives you; "from:skip" is Skip talking to EVERYONE, most of it to other agents and not to you; "skip <> tabby" is someone else\'s two-party conversation; "from:(chief | tabby) & type:chat" combines terms. If what you want is what someone said to you, use agent instead.' },
           task_id: { type: 'string', description: 'Task ID — returns all messages related to this task.' },
           message_id: { type: ['number', 'string'], description: 'Read ONE message by the id the system already gave you — the number in inbox()\'s `id:2923649`, the id chat() returns, the id approval_id and amend_id take. Accepts the bare number or its canonical form ("chat#2923649"). Use it whenever you have an id and want the message it names; the other arguments read conversations, this one dereferences a single id.' },
+          hydrate: { type: 'boolean', description: 'Deliver attached images as image content alongside the text (default false — history reads describe images without loading pixels). A single message_id read hydrates by default.' },
           since: { type: 'string', description: 'ISO timestamp or relative shorthand — "30s", "20m", "2h", "1d". Only messages after this time. An unreadable value is an error, not an unbounded read; weeks and months are query-only, so write 7d or 90d here.' },
           until: { type: 'string', description: 'ISO timestamp, relative shorthand ("30s", "20m", "2h", "1d"), or the literal "now" — only messages before this time.' },
           include_delegations: { type: 'boolean', description: 'Include task delegations (default true).' },
@@ -2599,14 +2613,21 @@ export async function resolveMarkdownImagesForMcp(text, {
   pathImpl = path,
   now = () => Date.now(),
   tmpDir = os.tmpdir(),
+  // Durable URLs already delivered as typed image attachments (the photo
+  // slot). Skipped here so the same pixels are not delivered twice — once
+  // as a block, once via the legacy markdown fetch. The prose keeps its
+  // markdown (browsers still render it); only the MCP image block dedupes.
+  excludeUrls = [],
 } = {}) {
   if (!text) return { text, images: [] };
   const imgPattern = /!\[([^\]]*)\]\(([^)]+)\)/g;
   const images = [];
   let cleaned = text;
+  const excluded = new Set(excludeUrls || []);
 
   for (const match of [...text.matchAll(imgPattern)]) {
     const [full, alt, url] = match;
+    if (excluded.has(url)) continue;
     let localPath = null;
     let failure = null;
 
@@ -2654,6 +2675,12 @@ export function formatInboxContent({ text, messages = [], fsImpl = fs } = {}) {
           data: image.source.data,
           mimeType: image.source.media_type || image.mimeType || 'image/png',
         });
+        continue;
+      }
+      // Already-delivered blocks from the photo slot (resolveEventImages).
+      // Passed through, not re-read: the bytes were verified at delivery.
+      if (image?.type === 'image' && typeof image.data === 'string') {
+        content.push({ type: 'image', data: image.data, mimeType: image.mimeType || 'image/png' });
         continue;
       }
       if (!image?.path) continue;
@@ -2748,9 +2775,44 @@ export async function resolveInboxMessage(message, resolvers) {
   // attachment refs and delivery against anyone else's id reads somebody else's
   // materialized files and somebody else's delivery decision.
   const readerId = activeAgentId();
+  // ---- typed image attachments (the photo slot) ----
+  // Materialized BEFORE text surgery so each describe line carries the
+  // delivery outcome, and so the legacy markdown pass can skip URLs already
+  // delivered as blocks. Eager here: inbox is the current-read path, and the
+  // receiver must see the image alongside the claim with no second call.
+  const inlineAtts = Array.isArray(message.metadata?.inline_attachments)
+    ? message.metadata.inline_attachments
+    : [];
+  const imageAlts = extractImageRefAlts(chipResolvedText);
+  const eventImages = await resolveEventImages(inlineAtts, {
+    deliver: true,
+    alts: imageAlts,
+    readerId,
+    metadata: message.metadata,
+    eventId: message.id,
+    sourceAgent: message.from,
+    fetcher: fleetFetch,
+    fsImpl: fs,
+  });
+  const imageDescribeById = new Map(eventImages.results.map(r => [String(r.att.id), r.describe]));
+  const describedImageIds = new Set();
+  const imageDescribeFor = (id) => {
+    const d = imageDescribeById.get(String(id));
+    if (d) describedImageIds.add(String(id));
+    return d;
+  };
+  // `![alt](image#N)` refs become their describe line (the alt is the
+  // sender's caption for that image). Anything else stays verbatim.
+  // (Shared with thread via substituteImageRefs — one substitution, not two.)
+  const imageRefSub = substituteImageRefs(chipResolvedText, inlineAtts, imageDescribeById);
+  for (const id of imageRefSub.referencedIds) describedImageIds.add(id);
+  const imageRefResolvedText = imageRefSub.text;
   let renderedPendingPlaceholder = false;
-  const attachmentResolvedText = chipResolvedText.replace(/\{\{att:(\d+)\}\}/g, (token, idx) => {
+  const attachmentResolvedText = imageRefResolvedText.replace(/\{\{att:(\d+)\}\}/g, (token, idx) => {
     const att = message.metadata?.inline_attachments?.[+idx];
+    // Image attachments render as their describe line (identity + delivery
+    // outcome); the pixels ride alongside as image blocks below.
+    if (att && isImageAttachment(att)) return imageDescribeFor(att.id ?? +idx) || token;
     if (att?.local && att.path) return att.path;
     const ref = recipientAttachmentRef(message.metadata, readerId, idx);
     if (ref?.state === 'pending') {
@@ -2772,8 +2834,19 @@ export async function resolveInboxMessage(message, resolvers) {
     return token;
   });
   const refResolvedText = resolvers.resolveTheoremRefs(attachmentResolvedText, ctx?.doc, ctx?.version);
-  const { text: imgResolvedText, images } = await resolvers.resolveImages(refResolvedText);
+  const { text: imgResolvedText, images } = await resolvers.resolveImages(refResolvedText, {
+    excludeUrls: eventImages.materializedUrls,
+  });
   images.push(...chipImages);
+  // Typed blocks pass through formatInboxContent untouched (bytes verified);
+  // failures already ride on their describe lines, so nothing doubles.
+  for (const block of eventImages.blocks) images.push(block);
+  // Images never named in the prose still get their describe line — an
+  // attachment with no mention is evidence the reader would otherwise miss.
+  const unreferencedDescribes = eventImages.results
+    .filter(r => !describedImageIds.has(String(r.att.id)))
+    .map(r => r.describe);
+  const imageBlock = unreferencedDescribes.length ? `\n${unreferencedDescribes.join('\n')}` : '';
   const reminder = message.metadata?.chatReminder ? `\n⚠️ ${message.metadata.chatReminder}` : '';
   const pendingFootnote = renderedPendingPlaceholder || hasPendingAttachmentPlaceholders(message.metadata, readerId)
     ? `\n\n${PENDING_ATTACHMENT_FOOTNOTE}`
@@ -2813,7 +2886,7 @@ export async function resolveInboxMessage(message, resolvers) {
     // a formatter, not a filter (Skip: "show me what you experience, nicely
     // formatted… written in proper markdown"). `\n` renders as a line break
     // (marked `breaks:true`).
-    line: `**${fromLabel}**${idHint}${docHint}  ·  reply \`chat(to: "${message.from}")\`${taskOpenHint}\n${imgResolvedText}${pendingFootnote}${reminder}`,
+    line: `**${fromLabel}**${idHint}${docHint}  ·  reply \`chat(to: "${message.from}")\`${taskOpenHint}\n${imgResolvedText}${imageBlock}${pendingFootnote}${reminder}`,
   };
 }
 
@@ -4677,42 +4750,6 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
   // Resolve «type:label#id» tokens in message text by looking up the referenced
   // content. Handles: msg, activity, tool, annotation, highlight chip types.
   // metadata: optional message metadata (for annotation/highlight ref lookup via attachments)
-  async function resolveChipTokens(text, metadata) {
-    if (!text || !text.includes('«')) return { text, images: [] }
-    const chipPattern = /«(.+?)»/g
-    const chips = [...text.matchAll(chipPattern)]
-    if (chips.length === 0) return { text, images: [] }
-
-    let resolved = text
-    const chipImages = []
-    for (const match of chips) {
-      const inner = match[1]
-      const colonIdx = inner.indexOf(':')
-      if (colonIdx < 0) continue
-      const type = inner.slice(0, colonIdx)
-
-      if (type === 'annotation' || type === 'highlight') {
-        // Token format: «annotation:label#shape:shapeId» or «highlight:label#shape:shapeId»
-        // Ref data is embedded in message metadata.attachments by the sender's chat() call.
-        const token = match[0]
-        const attachments = metadata?.attachments || []
-        const refData = attachments.find(a => a.token === token)
-        if (refData) {
-          const formatted = formatAnnotationRef(refData)
-          if (formatted) resolved = resolved.replace(token, '\n' + formatted + '\n')
-          // Include screenshot for unresolved highlights
-          if (refData.unresolved && refData.screenshotDataUrl) {
-            const base64 = refData.screenshotDataUrl.replace(/^data:image\/png;base64,/, '')
-            chipImages.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64 } })
-          }
-        }
-        // No API fallback — ref data must be in attachments (embedded by sender)
-      }
-
-    }
-    return { text: resolved, images: chipImages }
-  }
-
   async function resolveInboxChipTokens(text, metadata) {
     if (!text || !text.includes('«')) return { text, images: [] }
     let resolved = text
@@ -4728,6 +4765,14 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         if (refData) {
           const formatted = formatAnnotationRef(refData)
           if (formatted) resolved = resolved.replace(match[0], '\n' + formatted + '\n')
+          // Unresolved highlights carry their own pixels (the calibration
+          // failed, so there is no source line to point at instead). Same
+          // treatment the old base variant gave them — this is the only live
+          // chip path, so it lives here now.
+          if (refData.unresolved && refData.screenshotDataUrl) {
+            const base64 = refData.screenshotDataUrl.replace(/^data:image\/png;base64,/, '')
+            chipImages.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: base64 } })
+          }
           continue
         }
       }
@@ -4736,8 +4781,8 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     return { text: resolved, images: chipImages }
   }
 
-  async function resolveInboxImages(text) {
-    return resolveMarkdownImagesForMcp(text)
+  async function resolveInboxImages(text, opts) {
+    return resolveMarkdownImagesForMcp(text, opts)
   }
 
   // ---- inbox ----
@@ -5299,6 +5344,18 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           parts.push(display);
           text = parts.join(' | ');
         }
+        // Retrieval stays lazy: history names the evidence (same describe
+        // line inbox and thread print) without hydrating it. The reader
+        // hydrates through thread(message_id) / hydrate.
+        if (r.type !== 'project_agent') {
+          const md = parseEventMetadata(r.metadata);
+          if (Array.isArray(md.inline_attachments)) {
+            const descs = md.inline_attachments
+              .filter(isImageAttachment)
+              .map(a => describeImageAttachment(a));
+            if (descs.length) text += `\n${descs.join('\n')}`;
+          }
+        }
         return { timestamp: r.timestamp, text };
       } else if (r.source === 'project') {
         // Project document content. It has no role and no agent, so the session
@@ -5632,6 +5689,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     };
 
     let primaryId = null;
+    // A message_id read names one message the caller pointed at, so it
+    // hydrates attached images by default (bounded to one message).
+    let isMessageIdRead = false;
     if (args.message_id !== undefined && args.message_id !== null && args.message_id !== '') {
       // The id is handed out everywhere and accepted nowhere: `id:2923649` in
       // inbox(), the number chat() returns, what approval_id and amend_id take.
@@ -5671,6 +5731,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       }
       filtered.push(toThreadMessage(event));
       primaryId = event.from_id || event.from || null;
+      isMessageIdRead = true;
     } else if (args.task_id) {
       if (!task) {
         return { content: [{ type: 'text', text: `Task ${args.task_id} not found.` }], isError: true };
@@ -5950,6 +6011,48 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
     // but it is not guaranteed, and it is not repaired with a second query.
     // The forward marker on the amend row has no such gap: it always names the
     // id it replaces, so the reader can reach the original from either side.
+    // ---- image attachments (the photo slot): describe always, hydrate on request ----
+    // History defaults to describe lines — type, caption, durable identity —
+    // without paying for pixels. Delivery stops being lazy only when the
+    // caller points at the evidence: `hydrate: true`, or a single
+    // `message_id` read (bounded to one message, so it hydrates by default).
+    // Hydration is capped per call; the pixels are fenced out of the text
+    // byte budget (they ride as content blocks, not prose).
+    const hydrateThreadImages = args.hydrate === true || isMessageIdRead;
+    const threadReaderId = activeAgentId();
+    const threadImageBlocks = [];
+    let threadDescribedImages = 0;
+    let threadUnhydratedImages = 0;
+    for (const m of filtered) {
+      const atts = Array.isArray(m.metadata?.inline_attachments) ? m.metadata.inline_attachments : [];
+      if (!atts.length) continue;
+      const deliver = hydrateThreadImages && threadImageBlocks.length < THREAD_HYDRATE_MAX_IMAGES;
+      const { results, blocks } = await resolveEventImages(atts, {
+        deliver,
+        alts: extractImageRefAlts(m.text),
+        readerId: threadReaderId,
+        metadata: m.metadata,
+        eventId: m.id,
+        sourceAgent: m.from,
+        fetcher: fleetFetch,
+        fsImpl: fs,
+      });
+      if (!results.length) continue;
+      const byId = new Map(results.map(r => [String(r.att.id), r.describe]));
+      const sub = substituteImageRefs(m.text, atts, byId);
+      const rest = results.filter(r => !sub.referencedIds.has(String(r.att.id))).map(r => r.describe);
+      m.text = sub.text + (rest.length ? (sub.text.endsWith('\n') ? '' : '\n') + rest.join('\n') : '');
+      threadDescribedImages += results.length;
+      if (!hydrateThreadImages) continue;
+      for (const b of blocks) {
+        if (threadImageBlocks.length < THREAD_HYDRATE_MAX_IMAGES) threadImageBlocks.push(b);
+        else threadUnhydratedImages += 1;
+      }
+      // Messages skipped for delivery still had their images counted above;
+      // anything past the cap is described, not delivered.
+      if (!deliver) threadUnhydratedImages += results.length;
+    }
+
     const amendsByOriginal = new Map();
     for (const m of filtered) {
       if (m.type !== 'amend') continue;
@@ -6034,7 +6137,15 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       ? `\n${SEP}⚠️ END OF PAGE, NOT END OF RANGE — more messages exist after this one.\n` +
         `\`thread(${nextPageArg}, since: "${newest}"${untilHint})\``
       : '';
-    return { content: [{ type: 'text', text: `${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}` }] };
+    let hydrateNote = '';
+    if (!hydrateThreadImages && threadDescribedImages > 0) {
+      hydrateNote = `\n${SEP}🖼 ${threadDescribedImages} attached image(s) described above — pass \`hydrate: true\` (or read one \`message_id\`) to receive the pixels.`;
+    } else if (threadUnhydratedImages > 0) {
+      hydrateNote = `\n${SEP}🖼 ${threadUnhydratedImages} attached image(s) described but not delivered (cap ${THREAD_HYDRATE_MAX_IMAGES} per call) — read one \`message_id\` for the rest.`;
+    }
+    const content = [{ type: 'text', text: `${header}${provenanceNote}\n\n${lines.join(SEP)}${tail}${hydrateNote}` }];
+    for (const b of threadImageBlocks) content.push({ type: 'image', data: b.data, mimeType: b.mimeType });
+    return { content };
   }
 
   // ==== Labels & Interrupts ====
