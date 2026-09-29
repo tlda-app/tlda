@@ -1476,6 +1476,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // its content straight onto the canvas.
   var deckPageBackground = null;
 
+  // The last slide-goto that arrived before Reveal was ready. Replayed once by
+  // init(), so the deck ends up on the slide the camera is already showing.
+  var pendingSlideGoto = null;
+
   // The pages reveal actually built, in the order it built them.
   //
   // Enumerating .slides section instead is off by the hidden macro-definition
@@ -1675,8 +1679,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
   // Registered outside init: a handshake arriving before Reveal is ready is
   // stored, not lost, and init() applies it.
+  //
+  // The navigator's mount-time goto needs the same treatment. Its handler is
+  // registered inside init(), which waits for Reveal, so a goto posted before
+  // then was simply dropped -- and nothing re-sends it. The camera moved to the
+  // landing slide while reveal stayed on the first one, so that slide never
+  // reported its fragments and the first Next walked straight past them.
+  // Measured on a deep-linked load: navigator on slide 9, reveal on
+  // title-slide at h0, no fragment position in the counter, still true after
+  // 14s -- dropped rather than late.
   window.addEventListener('message', function(e) {
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
+    if (e.data && e.data.type === 'tlda-slide-goto' && deckMode) pendingSlideGoto = e.data;
   });
 
   function init() {
@@ -1711,6 +1725,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           return;
         }
         applyDeckLayout(pendingDeckLayout);
+        // Replay a goto that arrived before this script could act on it. Posted
+        // rather than applied inline so it runs through the one handler that
+        // owns this, registered later in init(); the timeout is what puts it
+        // after that registration.
+        if (pendingSlideGoto) {
+          var replayGoto = pendingSlideGoto;
+          pendingSlideGoto = null;
+          setTimeout(function() { window.postMessage(replayGoto, '*'); }, 0);
+        }
       })();
     }
 
