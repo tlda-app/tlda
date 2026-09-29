@@ -47,6 +47,24 @@ served inventory drops, the bytes are already live — the inventory count
 check itself. The refusal must block the success report (and hence the
 swap), the same way `quartoBookToc` throws on a missing chapter today.
 
+## The build that never reaches the gate
+
+The gate above runs pre-swap, so it catches a build that assembled the
+wrong tree. Measured 2026-09-29: a whole-book render failed mid-build and
+the failure was never recorded at all — the card read `status error,
+phase build` with `errors: None, log length 0`, while the instance holding
+the only copy of the reason was cleaned up. No assembly, no record, no
+trace on either side.
+
+So the assertion needs a companion: **a build that starts and neither
+succeeds nor records a failure is itself a defect.** The lifecycle must be
+able to say, for every accepted build, which terminal state it reached —
+and "accepted but neither published nor failed" has to page someone
+rather than sit as a stale in-flight card. This half is a liveness
+property on the record path, not a content property on the tree, and it
+belongs wherever the lifecycle's terminal states are defined rather than
+in the assembly gate.
+
 ## Precedent in the tree
 
 `quartoBookToc` throws when a declared chapter has no render — chapters
