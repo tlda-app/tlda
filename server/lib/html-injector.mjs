@@ -1464,6 +1464,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   var deckLayoutRetry = null;
   var deckLayoutStyle = null;
 
+  // Quarto's page colour, read before the transparency rules below land on
+  // body. Reveal's scroll view snapshots this same value as its per-page
+  // background fallback, so this is reveal's own choice of colour rather than
+  // a new one -- measured on rvs-deck-solo, the three pages that took the
+  // fallback carry rgb(237,242,245) while the other 33 take reveal's per-slide
+  // branch and get transparent, because quarto authors no .slide-background.
+  // Mixed like that, a slide past the second paints onto bare canvas.
+  var deckPageBackground = null;
+
   // The pages reveal actually built, in the order it built them.
   //
   // Enumerating .slides section instead is off by the hidden macro-definition
@@ -1567,6 +1576,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // We drive navigation from the canvas, so reveal's snapping has nothing
       // to do here. Size them to their page and take them out of hit-testing.
       '.reveal-viewport.reveal-scroll .scroll-snap-point{height:100%!important;pointer-events:none!important}',
+      // The page is the slide's paper. Reveal writes a per-page background
+      // inline from each slide's .slide-background, which quarto leaves
+      // transparent, so without this the strip is 33 void pages and 3 painted
+      // ones. An !important declaration beats reveal's non-important inline
+      // style, so its own values are left alone and any rebuild is covered.
+      // Authored per-slide backgrounds sit inside the page and still paint
+      // over this; the gaps between pages are untouched, so the canvas still
+      // shows through where it did.
+      deckPageBackground
+        ? '.reveal-viewport.reveal-scroll .scroll-page{background:' + deckPageBackground + '!important}'
+        : '',
     ].join('\\n');
 
     var byIndex = {};
@@ -1661,6 +1681,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (typeof Reveal === 'undefined' || !Reveal.isReady || !Reveal.isReady()) {
       setTimeout(init, 100);
       return;
+    }
+
+    // Read BEFORE the style rules further down make body transparent: that is
+    // the same read readSlideBackground() deliberately defers, and the reason
+    // is the same in reverse. The SHAPE must report transparent so the canvas
+    // shows; the PAGES need the colour the deck itself would have painted.
+    if (deckMode && deckPageBackground === null) {
+      var pageBg = getComputedStyle(document.body).backgroundColor;
+      deckPageBackground = isVisibleColor(pageBg) ? pageBg : '';
     }
 
     bindXrefHovers();
