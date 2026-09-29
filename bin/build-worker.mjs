@@ -319,8 +319,20 @@ process.on('message', async (msg) => {
           acceptSeq: msg.acceptSeq,
           changedFiles: relevance?.changedFiles,
           sourceLinks,
+          visibleSources: msg.visibleSources ?? [],
           reporter: getBuildReporter(),
           log: console.log,
+          // Per-unit publish for the qmd render queue: after each document
+          // renders and links, the adapter calls here and the growing
+          // instance publishes immediately — output plus build log, the two
+          // items a mid-queue tree can honestly advance. Freeze, indexes and
+          // source ride the final full publish below. Returning false stops
+          // the queue: a newer revision published first, and draining the
+          // rest would render a book nobody publishes.
+          onUnitPublish: async (unit) => {
+            const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, [], ['output', 'build.log']])
+            return publication?.published !== false
+          },
         })
       }
     }

@@ -14,13 +14,14 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import {
   buildIncrementalQmd,
+  qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
   qmdDocumentRootPaths,
   qmdManifest,
@@ -84,7 +85,74 @@ async function withCoursePublicationGenerator(config, run) {
   }
 }
 
-export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null } = {}) {
+/**
+ * Thrown out of the publication render closure when a per-unit publish
+ * reports superseded: a newer revision published first, so the queue stops
+ * and the end assembly never runs. Caught by `buildQmdDocument`, which
+ * returns `{ disposition: 'superseded' }` instead — the worker's final
+ * publish then meets the same refusal and exits its quiet done. Never a
+ * build failure: the winner's records describe the project.
+ */
+export class QmdBuildSuperseded extends Error {
+  constructor() {
+    super('a newer revision published first; the render queue stopped')
+    this.name = 'QmdBuildSuperseded'
+  }
+}
+
+/**
+ * Copy one rendered unit's file bytes from the render workspace into the
+ * publication tree both surfaces serve from: `_book/<unit>` lands under
+ * `app/book/` and `static/book/`, and a deck's beside-source slides (the
+ * `*-slides.html` glob the site builder copies to top-level `decks/`)
+ * lands under `static/decks/`. Sidecar `_files` directories ride along.
+ *
+ * File bytes only — manifests, index, schedule and links stay end-assembly
+ * work, which rebuilds the whole tree exactly and overwrites everything
+ * this copies. That division is what keeps this function from drifting out
+ * of agreement with the builder: it replicates two pure copies (the
+ * builder's `copytree` of the book dir, the app assembler's copy of the
+ * built dir), and anything subtler waits for the authoritative pass.
+ *
+ * Missing outputs copy nothing and say nothing: a failed deck has no new
+ * bytes (its standing render serves), and a failed chapter's honest failure
+ * page copies like any render.
+ */
+export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind }) {
+  const declared = qmdDeclaredOutputFilesForSource(renderedDir, root)
+  const bookOutputs = declared
+    .map(candidate => `_book/${candidate}`)
+    .filter(rel => existsSync(join(renderedDir, rel)))
+  const copyOne = (fromRel, toRel) => {
+    const from = join(renderedDir, fromRel)
+    const to = join(outputDir, toRel)
+    mkdirSync(dirname(to), { recursive: true })
+    cpSync(from, to)
+    const filesDir = join(dirname(from), `${basename(from, '.html')}_files`)
+    if (existsSync(filesDir)) {
+      cpSync(filesDir, join(dirname(to), `${basename(to, '.html')}_files`), { recursive: true })
+    }
+  }
+  for (const rel of bookOutputs) {
+    const bookRel = rel.replace(/^_book\//, 'book/')
+    copyOne(rel, `app/${bookRel}`)
+    copyOne(rel, `static/${bookRel}`)
+  }
+  // The builder copies beside-source `*-slides.html` into top-level `decks/`
+  // (see build-site.py); the app side has no equivalent — its deck rows
+  // point under `book/decks/`, copied above. Only slides-named decks match,
+  // exactly like the builder's glob.
+  if (kind === 'deck') {
+    for (const candidate of declared) {
+      if (!candidate.endsWith('-slides.html')) continue
+      if (!existsSync(join(renderedDir, candidate))) continue
+      copyOne(candidate, `static/decks/${basename(candidate)}`)
+    }
+  }
+  return bookOutputs.length
+}
+
+export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null, visibleSources = [], onUnitPublish = null } = {}) {
   const reporter = getBuildReporter()
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
@@ -115,25 +183,40 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     const spec = deriveCourseAppSpec(srcDir, indexFile)
     const membership = deriveCourseBookSpec(srcDir)
     return withCoursePublicationGenerator(publicationGenerator, async ({ builder, python }) => {
-      const result = await buildCoursePublication({
-        courseDir: srcDir,
-        indexFile,
-        outputDir: outDir,
-        appSpec: spec,
-        seedRender: renderedDir => seedCoursePublicationRender(outDir, renderedDir),
-        render: (renderedDir, { seeded } = {}) => buildIncrementalQmd({
-          sourceDir: srcDir,
-          outputDir: renderedDir,
-          changedFiles,
-          sourceLinks,
-          seededPriorOutput: seeded ?? null,
-          mainFiles: [...membership.documents, ...membership.decks],
-          name,
-          log: addLog,
-          projectMeta: project,
-          sourceScopeFiles,
-          onProjectUpdate: null,
-        }),
+      let result
+      try {
+        result = await buildCoursePublication({
+          courseDir: srcDir,
+          indexFile,
+          outputDir: outDir,
+          appSpec: spec,
+          seedRender: renderedDir => seedCoursePublicationRender(outDir, renderedDir),
+          render: async (renderedDir, { seeded } = {}) => {
+            const rendered = await buildIncrementalQmd({
+              sourceDir: srcDir,
+              outputDir: renderedDir,
+              changedFiles,
+              sourceLinks,
+              seededPriorOutput: seeded ?? null,
+              mainFiles: [...membership.documents, ...membership.decks],
+              name,
+              log: addLog,
+              projectMeta: project,
+              sourceScopeFiles,
+              onProjectUpdate: null,
+              visibleSources,
+              onUnitComplete: async (unit) => {
+                publishQmdUnitOutputs({ renderedDir, outputDir: outDir, root: unit.root, kind: unit.kind })
+                if (!onUnitPublish) return true
+                return onUnitPublish(unit)
+              },
+            })
+            // The queue stopped itself: a newer revision published first.
+            // Throw past the end assembly, which must not run for a revision
+            // nobody publishes; the catch below returns the disposition.
+            if (rendered?.disposition === 'superseded') throw new QmdBuildSuperseded()
+            return rendered
+          },
         assembleStatic: async ({ renderedDir, outputDir }) => {
           await execFileAsync(python, [
             builder,
@@ -146,7 +229,11 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
             maxBuffer: 16 * 1024 * 1024,
           })
         },
-      })
+        })
+      } catch (error) {
+        if (error instanceof QmdBuildSuperseded) return { disposition: 'superseded' }
+        throw error
+      }
       const pages = result.app.pages.map(page => ({ ...page, file: `app/${page.file}` }))
       writeFileSync(join(outDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
       writeFileSync(join(outDir, 'toc.json'), readFileSync(join(outDir, 'app', 'toc.json')))
@@ -173,6 +260,13 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     projectMeta: project,
     sourceScopeFiles,
     onProjectUpdate: (patch) => reporter.updateProject(name, patch),
+    visibleSources,
+    // The engine writes straight into the instance output here, so a unit
+    // needs no assembly — publishing is the whole per-unit step, and a
+    // superseded queue returns its disposition for the boundary to honor.
+    onUnitComplete: onUnitPublish
+      ? async (unit) => onUnitPublish(unit)
+      : null,
   })
 }
 

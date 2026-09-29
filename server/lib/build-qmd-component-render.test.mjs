@@ -213,7 +213,8 @@ test('a mixed chapter-plus-config edit still rebuilds the chapter', { timeout: 9
   // The acceptance case: chapter + `_quarto.yml` once rendered only index.qmd
   // — the stale-fallback substituting the wrong set — while the chapter edit
   // sat missing from its page and the build reported success. Config widens to
-  // the whole project now, and the widening says which file caused it.
+  // the whole project now, drained as a per-document queue with the edited
+  // chapter first, and the widening says which file caused it.
   // The link in index.qmd is load-bearing: without something stale to
   // substitute, the old code widened too and this passed anyway.
   const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-mixed-scope-'))
@@ -237,7 +238,8 @@ test('a mixed chapter-plus-config edit still rebuilds the chapter', { timeout: 9
       /mixed-scope sentence must appear/,
       'the edited chapter must be republished when config widens the scope',
     )
-    assert.match(log.join('\n'), /^\[qmd\] quarto render\s*$/m, 'config widens to a whole-project render')
+    assert.match(log.join('\n'), /expanded per-document scope: 2 unit\(s\), most-recently-edited first/, 'config widens to a whole-project queue')
+    assert.match(log.join('\n'), /unit 1\/2: lectures\/chapter-calibration-binary\.qmd rendered and linked/, 'the edited chapter drains first')
     assert.match(log.join('\n'), /full-project scope because project configuration changed: _quarto\.yml/)
   } finally {
     await closeProjectStore().catch(() => {})

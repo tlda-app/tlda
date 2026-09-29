@@ -61,13 +61,24 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
       const instanceProject = (message.a || [])[indices[0]]
       if (instanceProject && existsSync(instanceProject) && statSync(instanceProject).isDirectory()) {
         if (message.m === 'publishBuildInstance') {
-          try { onCache?.(instanceProject) } catch (error) {
-            // Swallowed deliberately, and the build is why: this is a CACHE
-            // write standing between a finished render and the publish RPC
-            // that carries it home. (Moved here verbatim from
-            // bin/build-executor.mjs; the marker-written-last argument there
-            // is why a failure here cannot leave a wrong cache behind.)
-            console.error(`[build-executor] ${job.name}: could not cache the produced tree: ${error.message}`)
+          // Per-unit publishes (partial replacedItems, the queue's
+          // `['output', 'build.log']`) skip the cache write: the cache primes
+          // future builds from finished trees, and a mid-queue tree would be
+          // superseded by the final publish minutes later. Copying a gigabyte
+          // tree per unit buys nothing; the final full publish caches as it
+          // always has. The args shape is the RPC's own:
+          // [name, sourceRevision, acceptSeq, instanceProject, reports,
+          // replacedItems].
+          const replacedItems = (message.a || [])[5]
+          if (!Array.isArray(replacedItems)) {
+            try { onCache?.(instanceProject) } catch (error) {
+              // Swallowed deliberately, and the build is why: this is a CACHE
+              // write standing between a finished render and the publish RPC
+              // that carries it home. (Moved here verbatim from
+              // bin/build-executor.mjs; the marker-written-last argument there
+              // is why a failure here cannot leave a wrong cache behind.)
+              console.error(`[build-executor] ${job.name}: could not cache the produced tree: ${error.message}`)
+            }
           }
         }
         if (job.stagePath) {
