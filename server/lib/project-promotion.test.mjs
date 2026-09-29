@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, mkdirSync, truncateSync } from 'node:fs'
 import { constants as bufferConstants } from 'node:buffer'
 import { Readable, Writable } from 'node:stream'
@@ -301,6 +302,30 @@ test('stream export refuses symlink members', async () => {
     symlinkSync('/tmp', join(f.source, 'output', 'outside'))
     const destination = new Writable({ write(_chunk, _encoding, callback) { callback() } })
     await assert.rejects(writeProjectPromotionStream({ name: 'course', revision: f.revision, sourceEnvironment: 'preview', projectRoot: f.source, lifecycleStore: f.lifecycle, serialize: f.serialize, destination }), /refuses symlink/)
+  } finally { rmSync(f.root, { recursive: true, force: true }) }
+})
+
+test('export follows a symlink that stays inside the tree', async () => {
+  const f = await fixture()
+  try {
+    writeFileSync(join(f.source, 'output', 'real.html'), '<h1>real</h1>')
+    symlinkSync('real.html', join(f.source, 'output', 'twin.html'))
+    const artifact = await exportProjectPromotion({ name: 'course', revision: f.revision, sourceEnvironment: 'preview', projectRoot: f.source, lifecycleStore: f.lifecycle, serialize: f.serialize })
+    const twin = artifact.output.find(row => row.path === 'twin.html')
+    assert.equal(Buffer.from(twin.content, 'base64').toString('utf8'), '<h1>real</h1>')
+    const bytes = await promotionStream(f)
+    const { start, end } = headerBounds(bytes)
+    const header = JSON.parse(bytes.subarray(start, end))
+    const member = header.members.find(row => row.path === 'twin.html')
+    assert.equal(member.sha256, createHash('sha256').update('<h1>real</h1>').digest('hex'))
+  } finally { rmSync(f.root, { recursive: true, force: true }) }
+})
+
+test('export refuses a dangling symlink', async () => {
+  const f = await fixture()
+  try {
+    symlinkSync('nowhere.html', join(f.source, 'output', 'dangling.html'))
+    await assert.rejects(exportProjectPromotion({ name: 'course', revision: f.revision, sourceEnvironment: 'preview', projectRoot: f.source, lifecycleStore: f.lifecycle, serialize: f.serialize }), /refuses symlink/)
   } finally { rmSync(f.root, { recursive: true, force: true }) }
 })
 

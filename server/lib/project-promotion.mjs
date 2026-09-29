@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
 import { finished } from 'node:stream/promises'
-import { dirname, join, posix } from 'node:path'
+import { dirname, isAbsolute, join, posix, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { createSourceGitStore, encodeRefComponent } from './source-git-store.mjs'
@@ -48,14 +48,62 @@ function stableJson(value) {
   return JSON.stringify(value)
 }
 
-async function regularFiles(root, prefix = '') {
+/**
+ * A link's target when it stays inside the promoted tree, else null.
+ *
+ * The publication shares its identical static/app files as relative links,
+ * and promoting the tree must carry the bytes those links name — but a link
+ * pointing outside would smuggle foreign bytes into the artifact, and a
+ * dangling link has no bytes at all. So containment is the rule: inside
+ * links are followed, everything else is refused as before.
+ */
+async function symlinkTargetInsideRoot(anchorRoot, linkPath) {
+  let resolved, anchor
+  try {
+    resolved = await realpath(linkPath)
+    anchor = await realpath(anchorRoot)
+  } catch {
+    return null
+  }
+  // Both sides resolved: the anchor itself may sit under a link (`/tmp` on
+  // macOS is one), and comparing a resolved target against an unresolved
+  // anchor refuses every inside link on such a machine.
+  const rel = relative(anchor, resolved)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+  return resolved
+}
+
+async function regularFiles(root, prefix = '', anchor = null, seen = null) {
+  anchor = anchor || root
+  if (!seen) {
+    seen = new Set()
+    try {
+      seen.add(await realpath(anchor))
+    } catch {
+      // The walk below reports the unreadable root itself.
+    }
+  }
   const rows = []
   for (const entry of await readdir(root, { withFileTypes: true })) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name
     validateRelativePath(path)
-    if (entry.isSymbolicLink()) throw new Error(`project promotion refuses symlink: ${path}`)
-    if (entry.isDirectory()) rows.push(...await regularFiles(join(root, entry.name), path))
-    else if (entry.isFile()) rows.push({ path, content: (await readFile(join(root, entry.name))).toString('base64') })
+    const full = join(root, entry.name)
+    if (entry.isSymbolicLink()) {
+      const resolved = await symlinkTargetInsideRoot(anchor, full)
+      if (!resolved) throw new Error(`project promotion refuses symlink: ${path}`)
+      const target = await stat(resolved)
+      if (target.isDirectory()) {
+        if (!seen.has(resolved)) {
+          seen.add(resolved)
+          rows.push(...await regularFiles(resolved, path, anchor, seen))
+        }
+      } else if (target.isFile()) {
+        rows.push({ path, content: (await readFile(resolved)).toString('base64') })
+      } else throw new Error(`project promotion refuses non-file member: ${path}`)
+      continue
+    }
+    if (entry.isDirectory()) rows.push(...await regularFiles(full, path, anchor, seen))
+    else if (entry.isFile()) rows.push({ path, content: (await readFile(full)).toString('base64') })
     else throw new Error(`project promotion refuses non-file member: ${path}`)
   }
   return rows.sort((a, b) => a.path.localeCompare(b.path))
@@ -67,14 +115,36 @@ async function fileDigest(path) {
   return hash.digest('hex')
 }
 
-async function regularFileDescriptors(root, prefix = '') {
+async function regularFileDescriptors(root, prefix = '', anchor = null, seen = null) {
+  anchor = anchor || root
+  if (!seen) {
+    seen = new Set()
+    try {
+      seen.add(await realpath(anchor))
+    } catch {
+      // The walk below reports the unreadable root itself.
+    }
+  }
   const rows = []
   for (const entry of await readdir(root, { withFileTypes: true })) {
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name
     validateRelativePath(relative)
     const path = join(root, entry.name)
-    if (entry.isSymbolicLink()) throw new Error(`project promotion refuses symlink: ${relative}`)
-    if (entry.isDirectory()) rows.push(...await regularFileDescriptors(path, relative))
+    if (entry.isSymbolicLink()) {
+      const resolved = await symlinkTargetInsideRoot(anchor, path)
+      if (!resolved) throw new Error(`project promotion refuses symlink: ${relative}`)
+      const target = await stat(resolved)
+      if (target.isDirectory()) {
+        if (!seen.has(resolved)) {
+          seen.add(resolved)
+          rows.push(...await regularFileDescriptors(resolved, relative, anchor, seen))
+        }
+      } else if (target.isFile()) {
+        rows.push({ kind: 'output', path: relative, size: target.size, sha256: await fileDigest(resolved), source: resolved })
+      } else throw new Error(`project promotion refuses non-file member: ${relative}`)
+      continue
+    }
+    if (entry.isDirectory()) rows.push(...await regularFileDescriptors(path, relative, anchor, seen))
     else if (entry.isFile()) {
       const info = await stat(path)
       rows.push({ kind: 'output', path: relative, size: info.size, sha256: await fileDigest(path), source: path })
