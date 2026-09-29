@@ -1476,9 +1476,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // its content straight onto the canvas.
   var deckPageBackground = null;
 
-  // The last slide-goto that arrived before Reveal was ready. Replayed once by
-  // init(), so the deck ends up on the slide the camera is already showing.
+  // A slide-goto the deck could not act on yet, kept so the deck ends up on the
+  // slide the camera is already showing rather than on its first one.
   var pendingSlideGoto = null;
+  // Set once init()'s message handler exists. Before that there is nothing to
+  // receive a goto, which is the only reason the outside listener stores one.
+  var slideGotoHandlerLive = false;
 
   // The pages reveal actually built, in the order it built them.
   //
@@ -1703,7 +1706,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // 14s -- dropped rather than late.
   window.addEventListener('message', function(e) {
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
-    if (e.data && e.data.type === 'tlda-slide-goto' && deckMode) pendingSlideGoto = e.data;
+    // Only until init()'s own handler is live. After that the handler keeps a
+    // goto it cannot honour itself, so storing here as well would re-store the
+    // replay this listener also sees and the value would never be spent.
+    if (e.data && e.data.type === 'tlda-slide-goto' && deckMode && !slideGotoHandlerLive) {
+      pendingSlideGoto = e.data;
+    }
   });
 
   function init() {
@@ -1997,6 +2005,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     Reveal.on('fragmenthidden', reportSlideHeight);
 
     // Listen for messages from parent (edge tap zones, dark mode)
+    slideGotoHandlerLive = true;
     window.addEventListener('message', function(e) {
       if (!e.data || !e.data.type) return;
       // Step the fragment directly rather than through next()/prev(). In the
