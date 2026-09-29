@@ -226,3 +226,42 @@ test('a per-unit link does not refuse while the queue still drains', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// A legitimate bulk deletion — a whole part of the book removed in one
+// edit — prunes loudly and proceeds. A gate that refused this would be a
+// new way to block his edit loop.
+test('final link prunes a bulk deletion and proceeds', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-assert-bulk-'))
+  try {
+    mkdirSync(join(root, '_book', 'chapters'), { recursive: true })
+    const removed = ['one', 'two', 'three', 'four', 'five'].map(stem => `chapters/cut-${stem}.qmd`)
+    writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n')
+    writeFileSync(join(root, 'index.qmd'), '# Hi\n')
+    writeFileSync(join(root, '_book', 'index.html'), '<html><head><title>Hi</title></head><body>hi</body></html>')
+    const seedPages = [
+      { file: 'index.html', title: 'Hi', source: { type: 'project-source', format: 'qmd', file: 'index.qmd' } },
+    ]
+    for (const source of removed) {
+      const html = source.replace(/\.qmd$/, '.html')
+      writeFileSync(join(root, '_book', html), `<html><head><title>Cut</title></head><body>cut</body></html>`)
+      seedPages.push({ file: html, title: 'Cut', source: { type: 'project-source', format: 'qmd', file: source } })
+    }
+    writeFileSync(join(root, '_book', 'tlda-manifest.json'), JSON.stringify({ version: 1, kind: 'tlda', pages: seedPages }))
+    const log = []
+    const linked = linkNativeQmdOutput({
+      outDir: root, name: 'probe', addLog: (line) => log.push(String(line)), figureStamp: null,
+      projectMeta: {}, sourceScopeFiles: null, componentPages: [], deckPairs: [],
+      freshScope: [], priorDocumentManifest: null, changedFiles: removed,
+      markedFailed: new Set(),
+      processedFresh: new Set(), processedDecks: new Set(), loggedMissing: new Set(), final: true,
+    })
+    assert.deepEqual(linked.nativePageInfo.map(page => page.source.file), ['index.qmd'])
+    const pruneLines = log.filter(line => line.includes('leaves the book'))
+    assert.equal(pruneLines.length, 5)
+    for (const source of removed) {
+      assert.ok(pruneLines.some(line => line.includes(source)), `prune names ${source}`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

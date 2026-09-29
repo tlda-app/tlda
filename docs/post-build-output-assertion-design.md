@@ -17,8 +17,12 @@ source's page persisted stale across builds (measured with a probe), which
 would have made the orphan half refuse the first build after any
 legitimate deletion. The prune removes undeclared rows whose source is
 absent and named in the change set, loudly, before the assertion counts;
-the assertion then throws only on unexplained absence. Tests in
-`server/lib/build-qmd-output-assertion.test.mjs` (12).
+the assertion then throws only on unexplained absence. A null change set
+(whole-project scope from unreported changes) prunes nothing and skips the
+orphan half: with no record of what changed, absence proves nothing either
+way. That is the safe default, stated here because the whole-project path
+is exactly where a future reader would expect pruning to happen. Tests in
+`server/lib/build-qmd-output-assertion.test.mjs` (13).
 
 The `[build]` markers added on missing output (6c1d86f4b) catch the next
 *instance*. This design catches the *class*.
