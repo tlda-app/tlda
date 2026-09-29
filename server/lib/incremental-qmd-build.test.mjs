@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import test from 'node:test'
@@ -12,6 +12,7 @@ import {
   quartoAbsenceDetail,
   qmdIncrementalRenderRoots,
   quartoBookRoots,
+  stampFigureUrls,
   writeSourceScopeFile,
 } from './incremental-qmd-build.mjs'
 
@@ -31,6 +32,76 @@ const hasQuarto = (() => {
 const RENDER_CONTROL_SKIP = process.env.TLDA_QUARTO_RENDER_TESTS === '1'
   ? (!hasQuarto ? 'quarto not on PATH' : (!hasAcceptanceSource ? `acceptance source missing at ${ACCEPTANCE_SOURCE}` : false))
   : 'set TLDA_QUARTO_RENDER_TESTS=1 to run — real Quarto renders of the acceptance book; this control must pass before any build-path change ships'
+
+function aFigureTree() {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-figures-'))
+  mkdirSync(join(root, 'report_files', 'figure-html'), { recursive: true })
+  writeFileSync(join(root, 'report_files', 'figure-html', 'plot-1.svg'), '<svg>plot one</svg>')
+  writeFileSync(join(root, 'report_files', 'figure-html', 'plot-2.svg'), '<svg>plot two</svg>')
+  return root
+}
+
+const FIGURE_HTML = `<html><body><p>Some prose.</p>
+<img src="report_files/figure-html/plot-1.svg">
+<img src="report_files/figure-html/plot-2.svg">
+<script src="site_libs/quarto-html/quarto.js"></script>
+</body></html>`
+
+test('a prose-only re-render leaves figure URLs unchanged, so the reload 304s', () => {
+  const root = aFigureTree()
+  try {
+    const first = stampFigureUrls(FIGURE_HTML, null, root)
+    const second = stampFigureUrls(FIGURE_HTML.replace('Some prose.', 'Edited prose.'), null, root)
+    const urls = html => [...html.matchAll(/figure-html\/[^"?]+\?v=([a-f0-9]+)/g)].map(m => m[0])
+    assert.deepEqual(urls(first), urls(second))
+    assert.equal(new Set(urls(first)).size, 2)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a figure whose bytes change gets a new URL resolving to the new bytes', () => {
+  const root = aFigureTree()
+  try {
+    const before = stampFigureUrls(FIGURE_HTML, null, root)
+    writeFileSync(join(root, 'report_files', 'figure-html', 'plot-1.svg'), '<svg>plot one redrawn</svg>')
+    const after = stampFigureUrls(FIGURE_HTML, null, root)
+    const stampOf = (html, plot) => html.match(new RegExp(`figure-html/${plot}\\.svg\\?v=([a-f0-9]+)`))[1]
+    assert.notEqual(stampOf(after, 'plot-1'), stampOf(before, 'plot-1'))
+    assert.equal(stampOf(after, 'plot-2'), stampOf(before, 'plot-2'))
+    // The stamped URL names the file the bytes live at: strip the query and
+    // the new plot is what the browser fetches.
+    const url = after.match(/src="([^"]*plot-1\.svg)\?v=[a-f0-9]+"/)[1]
+    assert.equal(readFileSync(join(root, url), 'utf8'), '<svg>plot one redrawn</svg>')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('stamping moves nothing but the figure ?v= values', () => {
+  const root = aFigureTree()
+  try {
+    const stamped = stampFigureUrls(FIGURE_HTML, null, root)
+    assert.equal(stamped.replace(/\?v=[a-f0-9]+/g, ''), FIGURE_HTML)
+    assert.match(stamped, /site_libs\/quarto-html\/quarto\.js"/)
+    // An explicit stamp still pins every figure URL for byte-identical tests.
+    assert.match(stampFigureUrls(FIGURE_HTML, 7, root), /plot-1\.svg\?v=7/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an unreadable figure fails naming the file instead of falling back to the time', () => {
+  const root = aFigureTree()
+  try {
+    assert.throws(
+      () => stampFigureUrls('<img src="report_files/figure-html/missing.svg">', null, root),
+      /missing\.svg/,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test('empty destination is the first incremental run: no manifest means whole-project, not a separate path', () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-engine-empty-'))
