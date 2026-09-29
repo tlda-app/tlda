@@ -1846,11 +1846,22 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
       }
       current = total - indices.size;
+      // Address the SLIDE, not the strip position. In deck-strip scroll mode
+      // the goto path calls setCurrentScrollPage(section, pageIndex, 0), so the
+      // argumentless getIndices() answers with that page index as h and 0 as v.
+      // The parent keys fragment state by the address reportDeckExtent sent,
+      // which is Reveal.getIndices(element) -- the slide's real h/v. Reporting
+      // the position instead files every report under a key the navigator never
+      // looks up, so a deck whose slides have verticals loses fragment stepping
+      // entirely and Next walks past a slide's fragments. Measured on one deck:
+      // the two disagreed on 32 of 35 pages, agreeing only where page index
+      // happened to equal h with v = 0.
+      var at = Reveal.getIndices(slide) || {};
       window.parent.postMessage({
         type: 'tlda-fragment-state',
         shapeId: shapeId,
-        indexh: Reveal.getIndices().h,
-        indexv: Reveal.getIndices().v || 0,
+        indexh: at.h,
+        indexv: at.v || 0,
         current: current,
         total: total,
       }, '*');
