@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { createRemoteTransport } from './build-transport.mjs'
 
@@ -41,10 +43,11 @@ function startAgainstWedged({ cancelTimeoutMs, onExit }) {
   const transport = createRemoteTransport({
     executorUrl: 'ws://executor.example:7711',
     token: 'secret',
+    stagingRoot: join(tmpdir(), `tlda-cancel-staging-${process.pid}`),
     expectedRevision: '40eaab617',
     readProject: async () => ({ name: 'course', format: 'qmd' }),
     publishedHead: async () => 'published-revision',
-    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 2, revision: '40eaab617' }), {
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, protocol: 3, revision: '40eaab617', rsync: { port: 7712, module: 'instances' } }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }),

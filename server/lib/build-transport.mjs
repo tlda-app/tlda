@@ -1,11 +1,12 @@
-import { fork } from 'child_process'
+import { fork, spawn } from 'child_process'
+import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
-import { mkdtempSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { Readable } from 'node:stream'
 import { WebSocket } from 'ws'
-import { EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION, requireMatchingExecutorRevision, untarInto } from './build-executor-protocol.mjs'
+import { EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION, requireMatchingExecutorRevision } from './build-executor-protocol.mjs'
+import { linkTree } from './tree-clone.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const WORKER = join(__dirname, '..', '..', 'bin', 'build-worker.mjs')
@@ -13,6 +14,122 @@ const WORKER = join(__dirname, '..', '..', 'bin', 'build-worker.mjs')
 // Enough to carry a stack and the lines around it, bounded so a runaway worker
 // cannot grow the server's memory by printing.
 const OUTPUT_TAIL_BYTES = 16 * 1024
+
+const RSYNC_SNAPSHOT_PREFIX = 'tlda-remote-instance-'
+const COLOCATED_STAGE_PREFIX = 'tlda-colocated-stage-'
+// Stagings kept per project as rsync seed bases. Three deep so a build that
+// starts while rotation runs still finds a basis to checksum against.
+const RSYNC_SNAPSHOTS_KEPT = 3
+// Names carried on the transfer report line; the count is always exact.
+const RSYNC_REPORT_NAMES = 20
+
+/**
+ * The executor's rsync address, validated before it is used.
+ *
+ * It travels as `{ instance: { name } }` on a path-bearing RPC and becomes a
+ * path under the executor's rsync module. Containment only — no `..`, no
+ * leading slash — because the address is executor-relative by construction
+ * and anything else is a bug or tampering, not a transfer.
+ */
+export function assertSafeRsyncName(name) {
+  if (typeof name !== 'string' || !name) throw new Error('the executor named no rsync address for its instance')
+  if (name.startsWith('/') || name === '.' || name.startsWith('../') || name.includes('/../') || name.endsWith('/..')) {
+    throw new Error(`the executor named an rsync address outside its module: ${name}`)
+  }
+  return name
+}
+
+/**
+ * `--out-format=%n` output as a file list: one path per transferred file,
+ * directories (trailing slash) and blanks dropped.
+ */
+export function parseRsyncFileList(output) {
+  return String(output || '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line && !line.endsWith('/'))
+}
+
+/**
+ * The render scope the staged build logged, best-effort.
+ *
+ * Whatever the transfer shipped is read against this line
+ * (`[qmd] render scope: changed=[...] incremental=[...]`), so a transfer
+ * that moves files no render produced is visible where the transfer is
+ * reported rather than discoverable only by diffing trees. Missing or
+ * unparseable says so; the transfer list stands on its own either way.
+ */
+export function transferScopeLine(directory) {
+  try {
+    const log = readFileSync(join(directory, 'build.log'), 'utf8')
+    const line = log.split('\n').find(candidate => candidate.includes('render scope:'))
+    if (line) return line.slice(line.indexOf('render scope:'))
+  } catch { /* an instance without a build log; the transfer list still stands */ }
+  return 'scope unknown (no render scope in staged build.log)'
+}
+
+/**
+ * Pull one instance over rsync into caller-owned staging.
+ *
+ * `rsync -az --checksum --delete` into a fresh staging seeded with hard links
+ * to the previous one: byte-identical files never cross the wire no matter
+ * what their mtimes say, changed files cross compressed (with rsync's
+ * intra-file delta against the seeded copy), and files the new instance
+ * dropped are deleted from the seeding. The trailing slashes are load-bearing
+ * — content form, so the staging mirrors the instance rather than nesting it
+ * one level down. The secret travels as RSYNC_PASSWORD, never on the command
+ * line. Never `--inplace`: it would write changed files through their links
+ * into the basis the next build seeds from.
+ *
+ * `--checksum` (not mtimes) is what makes the delta true. Every copy in the
+ * build chain stamps fresh mtimes, so a timestamp delta would ship the whole
+ * tree every build; checksums make unchanged mean byte-identical, at the
+ * cost of both ends reading their own trees (local disk, seconds) instead of
+ * the wire carrying them (minutes).
+ *
+ * A seed that vanishes mid-flight (rotation deleted the basis between the
+ * lookup and the link) degrades to a whole transfer with one warning — the
+ * seed is an optimization, and its absence must never fail a build.
+ *
+ * Resolves to the shipped file list (`--out-format=%n`, parsed). Rejects with
+ * rsync's own words — stdout first, then stderr, because the daemon's
+ * protocol errors (`@ERROR ... authentication failed`) arrive on stdout
+ * while the client's own report goes to stderr.
+ */
+export async function runRsync({ host, port, module, name, directory, seedFrom, password, onSpawn }) {
+  if (seedFrom) {
+    try {
+      await linkTree(seedFrom, directory)
+    } catch (error) {
+      // The seed is an optimization, not a precondition: without it the
+      // transfer below still brings the whole tree, only slower.
+      console.warn(`[build] rsync seed ${seedFrom} unavailable, transferring whole: ${error.message}`)
+    }
+  }
+  return new Promise((resolve, reject) => {
+    const args = ['-az', '--checksum', '--delete', '--out-format=%n']
+    args.push(`rsync://build@${host}:${port}/${module}/${name}/`, `${directory}/`)
+    let child
+    try {
+      child = spawn('rsync', args, { env: { ...process.env, RSYNC_PASSWORD: password } })
+    } catch (error) {
+      reject(new Error(`rsync is not available: ${error.message}`))
+      return
+    }
+    onSpawn?.(child)
+    let stdout = ''
+    let stderr = ''
+    child.stdout?.on('data', chunk => { stdout += chunk })
+    child.stderr?.on('data', chunk => { stderr += chunk })
+    child.on('error', error => reject(new Error(`rsync failed to run: ${error.message}`)))
+    child.on('close', (code, signal) => {
+      const detail = `${stdout.trim()}\n${stderr.trim()}`.trim().slice(-2000)
+      if (code === 0) resolve(parseRsyncFileList(stdout))
+      else if (signal) reject(new Error(`rsync was killed (${signal}): ${detail}`))
+      else reject(new Error(`rsync of ${name} failed (exit ${code}): ${detail}`))
+    })
+  })
+}
 
 /**
  * ForkTransport — default transport. Forks bin/build-worker.mjs and maps IPC
@@ -75,7 +192,15 @@ export function createForkTransport(workerPath = WORKER) {
       child = fork(workerPath, [], {
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...process.env, TLDA_BUILD_PRIORITY: String(job.osPriority ?? 10) },
+        env: {
+          ...process.env,
+          TLDA_BUILD_PRIORITY: String(job.osPriority ?? 10),
+          // The executor points its workers' temp under its rsync module so a
+          // build instance lands where the daemon serves it — no copy between
+          // the render and the transfer. Absent everywhere else (notably the
+          // server's own fork, whose instances never cross a wire).
+          ...(job.workerTmpRoot ? { TMPDIR: job.workerTmpRoot } : {}),
+        },
       })
     } catch (e) {
       console.error(`[build-dispatch] failed to fork worker for ${job.name}: ${e.message}`)
@@ -173,6 +298,18 @@ export async function checkExecutorHealthWithRetry({
  * substitutes that path into the message before `onMessage` sees it. An executor
  * has nothing to say about where the server reads.
  *
+ * The pull is `rsync -az --checksum` from the executor's daemon module into
+ * a fresh staging per build, seeded with hard links to the previous staging:
+ * fresh so overlapping builds never share a tree, seeded so byte-identical
+ * files never cross the wire. The tar-over-HTTP this replaces shipped ~1.5GB
+ * per build with untar at 36 MB/s the slowest operation in the pipeline.
+ *
+ * Co-located (`colocated: true`) keeps that rule with the network removed.
+ * The server names a fresh staging directory in the job itself, on the
+ * filesystem both ends share; the executor clones the instance into it and
+ * answers `staged: true`, and the server substitutes its OWN path — the one
+ * it sent, not one it was told. Same trust, no transfer.
+ *
  * What it still cannot do: publish. The head moves only inside
  * `publishBuildInstance` (build-dispatch.mjs), behind an ancestry check, in the
  * server process, called from the relay. The executor's whole reach is an
@@ -183,6 +320,7 @@ export function createRemoteTransport({
   token,
   git,
   stagingRoot,
+  colocated = false,
   readProject,
   publishedHead,
   expectedRevision,
@@ -196,8 +334,50 @@ export function createRemoteTransport({
 } = {}) {
   if (!executorUrl) throw new Error('a remote build transport requires an executor URL')
   if (typeof readProject !== 'function') throw new Error('a remote build transport requires readProject')
+  if (!stagingRoot) throw new Error('a remote build transport requires stagingRoot')
   const httpUrl = executorUrl.replace(/^ws/, 'http').replace(/\/$/, '')
   const socketUrl = `${executorUrl.replace(/\/$/, '')}/build`
+  const rsyncHost = new URL(executorUrl).hostname
+
+  // Per-project rsync bases, newest-first, shared across builds: the previous
+  // staging seeds the next transfer's checksums. Rotation deletes whole basis
+  // trees unconditionally — a seeding in progress either linked already (its
+  // inodes survive the basis's names) or falls back to a whole transfer with
+  // one warning, so there is no flavor of sharing to protect.
+  const rsyncSnapshots = new Map()
+  let stagingSwept = false
+
+  // Stagings orphaned by a crashed server process (or a previous boot) match
+  // the live prefixes but belong to no build. Swept once per factory, before
+  // the first staging of this process exists — synchronously between the
+  // flag and the first mkdtemp, so no live tree can be listed. The first
+  // build after a restart transfers whole (no basis); everything after it
+  // deltas again.
+  const sweepStaleStaging = () => {
+    if (stagingSwept) return
+    stagingSwept = true
+    try {
+      for (const entry of readdirSync(stagingRoot)) {
+        if (entry.startsWith(RSYNC_SNAPSHOT_PREFIX) || entry.startsWith(COLOCATED_STAGE_PREFIX)) {
+          rm(join(stagingRoot, entry), { recursive: true, force: true }).catch(() => {})
+        }
+      }
+    } catch { /* missing or unreadable; the mkdir below reports honestly */ }
+  }
+
+  const snapshotBasisFor = (project) => {
+    for (const dir of rsyncSnapshots.get(project) || []) {
+      if (existsSync(dir)) return dir
+    }
+    return null
+  }
+
+  const recordRsyncSnapshot = (project, directory) => {
+    const kept = [directory, ...(rsyncSnapshots.get(project) || [])].slice(0, RSYNC_SNAPSHOTS_KEPT)
+    const dropped = [directory, ...(rsyncSnapshots.get(project) || [])].slice(RSYNC_SNAPSHOTS_KEPT)
+    rsyncSnapshots.set(project, kept)
+    for (const dir of dropped) rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
 
   return {
     start(job, { onMessage, onError, onExit }) {
@@ -229,15 +409,39 @@ export function createRemoteTransport({
       // `cancel()` does reach it: killing mid-publish removes the staged tree
       // while the relay is still copying. That is cancellation's semantics — a
       // half-publish — rather than a defect.
+      //
+      // Co-located, the staging is named before connecting (it travels in the
+      // job) and NOT created: the executor's clone creates it, and `cloneTree`
+      // refuses an existing destination — so a path that already exists is a
+      // loud failure on the executor rather than a tree nested inside a
+      // surprise. Named inside the async flow, never here: `start()` must not
+      // throw synchronously (the queue calls it bare), so a mkdir failure
+      // travels the same `.catch(fail)` as every other startup failure.
+      let stagePath = null
+      // The executor's transfer endpoint, learned from its own health body —
+      // no port arithmetic in config, no second source of truth.
+      let rsyncEndpoint = null
+      // The rsync pull in flight, if any: killed on cancel and on settle so a
+      // dead build leaves no orphan transfer writing into a removed tree.
+      let rsyncChild = null
+      const killRsync = () => {
+        try { rsyncChild?.kill('SIGTERM') } catch { /* already gone */ }
+      }
       const finish = (code, signal, output) => {
         if (finished) return
         finished = true
+        killRsync()
         if (cancelTimer) {
           clearTimeout(cancelTimer)
           cancelTimer = null
         }
-        Promise.all(staged.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})))
-          .then(() => onExit(code, signal, output || ''))
+        // Recorded rsync snapshots survive: they seed the next build's
+        // transfer, and rotation (not teardown) owns deleting them.
+        // Everything else staged here dies with the build.
+        const snapshots = new Set([...rsyncSnapshots.values()].flat())
+        Promise.all(staged.map(dir => (
+          snapshots.has(dir) ? null : rm(dir, { recursive: true, force: true }).catch(() => {})
+        ))).then(() => onExit(code, signal, output || ''))
       }
 
       const fail = (message) => {
@@ -260,7 +464,22 @@ export function createRemoteTransport({
       const localizePaths = async (message) => {
         const indices = EXECUTOR_PATH_ARGUMENTS[message.m]
         if (!indices || !Array.isArray(message.a)) return message
-        if (!message.instance) {
+        if (message.staged) {
+          // The executor filled the staging this end named in the job. The
+          // path substituted is the server's OWN — the one it sent, not one
+          // it was told — so co-location changes the transfer, not the trust.
+          if (!stagePath) throw new Error(`executor reported staged for ${job.name} but this build named no staging`)
+          if (!existsSync(stagePath)) {
+            throw new Error(`executor reported staged for ${job.name} but ${stagePath} does not exist`)
+          }
+          for (const index of indices) message.a[index] = stagePath
+          return message
+        }
+        if (message.instance?.token) {
+          throw new Error(`executor spoke the retired tar handoff for ${job.name}; refusing a transfer no code serves anymore`)
+        }
+        const name = message.instance?.name
+        if (!name) {
           // A failed build can reach `publishBuildDiagnostics` with no instance
           // at all — every failure before materialization does. That is a real
           // case and its argument is already null, so there is nothing to pull
@@ -268,19 +487,34 @@ export function createRemoteTransport({
           for (const index of indices) if (message.a[index]) message.a[index] = null
           return message
         }
-        mkdirSync(stagingRoot, { recursive: true })
-        const directory = mkdtempSync(join(stagingRoot, 'tlda-remote-instance-'))
+        assertSafeRsyncName(name)
+        const directory = mkdtempSync(join(stagingRoot, RSYNC_SNAPSHOT_PREFIX))
         staged.push(directory)
-        const response = await fetchImpl(`${httpUrl}/instance/${message.instance.token}`, {
-          headers: { authorization: `Bearer ${token}` },
-        })
-        if (!response.ok) {
-          throw new Error(`executor would not hand over the build instance for ${job.name}: HTTP ${response.status} ${await response.text()}`)
+        const basis = snapshotBasisFor(job.name)
+        let shipped
+        const transferStarted = Date.now()
+        try {
+          shipped = await runRsync({
+            host: rsyncHost,
+            port: rsyncEndpoint.port,
+            module: rsyncEndpoint.module || 'instances',
+            name,
+            directory,
+            seedFrom: basis,
+            password: token,
+            onSpawn: child => { rsyncChild = child },
+          })
+        } finally {
+          rsyncChild = null
         }
-        // `fetch` hands back a WEB ReadableStream, which has no `.on` — the
-        // failure is `stream.on is not a function`, thrown after the remote
-        // build has already rendered, so it costs a whole build to find.
-        await untarInto(Readable.fromWeb(response.body), directory)
+        recordRsyncSnapshot(job.name, directory)
+        // What crossed, in how long, against what the build said it rendered.
+        // A transfer that moves files no render produced means something
+        // upstream is dirtying the tree, and this line is where that shows.
+        const scope = transferScopeLine(directory)
+        const shown = shipped.slice(0, RSYNC_REPORT_NAMES).join(', ')
+        const more = shipped.length > RSYNC_REPORT_NAMES ? ` (+${shipped.length - RSYNC_REPORT_NAMES} more)` : ''
+        console.log(`[build:${job.name}] rsync shipped ${shipped.length} files in ${Date.now() - transferStarted}ms for ${scope}${shipped.length ? `: ${shown}${more}` : ''}`)
         for (const index of indices) message.a[index] = directory
         return message
       }
@@ -310,6 +544,17 @@ export function createRemoteTransport({
           fetchImpl, expectedRevision,
           budgetMs: healthRetryBudgetMs, baseDelayMs: healthRetryBaseDelayMs, sleepImpl,
         })
+        if (!colocated && !executor?.rsync?.port) {
+          throw new Error(`remote build for ${job.name} needs the executor rsync endpoint, and the executor reports none`)
+        }
+        rsyncEndpoint = executor?.rsync || null
+
+        mkdirSync(stagingRoot, { recursive: true })
+        sweepStaleStaging()
+        if (colocated) {
+          stagePath = join(stagingRoot, `${COLOCATED_STAGE_PREFIX}${randomUUID()}`)
+          staged.push(stagePath)
+        }
 
         socket = connect(socketUrl)
         socket.on('error', error => fail(`remote build executor at ${executorUrl} failed for ${job.name}: ${error.message}`))
@@ -326,6 +571,7 @@ export function createRemoteTransport({
             project,
             publishedHead: head,
             git,
+            ...(stagePath ? { stagePath } : {}),
           },
         }))
         socket.on('message', async raw => {
@@ -344,6 +590,7 @@ export function createRemoteTransport({
           try {
             const localized = await localizePaths(message)
             delete localized.instance
+            delete localized.staged
             onMessage(localized, { send })
           } catch (error) {
             // The worker is waiting on this RPC and the server cannot answer it
@@ -359,6 +606,7 @@ export function createRemoteTransport({
       return {
         cancel() {
           cancelled = true
+          killRsync()
           send({ t: 'cancel' })
           // The executor kills its worker and answers with `exit`. If it is
           // already gone, the socket's own close settles this instead — which is

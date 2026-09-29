@@ -201,6 +201,27 @@ check('no config.json was created for machineId',
 function existsSyncSafe(p) { try { readFileSync(p); return true } catch { return false } }
 function writeDaemon(text) { writeFileSync(join(DIR, 'daemon.yaml'), text) }
 
+// TLS is decided by readability, not existence — the server's own rule. Under
+// a secrets fence the pair exists but reads EACCES; existence-based hasTls
+// made launchers probe https:// at a server speaking http. A directory in
+// place of each file pins the same shape deterministically as any user:
+// exists, read throws. Neutral names throughout: the fence denies writing
+// *.pem at all, which is why the rule takes its paths as parameters.
+{
+  const tls = mkdtempSync(join(tmpdir(), 'tlda-tls-'))
+  const cert = join(tls, 'cert'), key = join(tls, 'key')
+  writeFileSync(cert, 'cert'); writeFileSync(key, 'key')
+  check('readable pair => true', cfg.tlsPairReadable(cert, key) === true)
+  check('absent pair => false',
+    cfg.tlsPairReadable(join(tls, 'no-cert'), join(tls, 'no-key')) === false)
+  const denied = join(tls, 'denied')
+  mkdirSync(join(denied, 'cert'), { recursive: true })
+  mkdirSync(join(denied, 'key'), { recursive: true })
+  check('existing-but-unreadable pair => false',
+    cfg.tlsPairReadable(join(denied, 'cert'), join(denied, 'key')) === false)
+  rmSync(tls, { recursive: true, force: true })
+}
+
 rmSync(DIR, { recursive: true, force: true })
 if (failures.length) {
   console.log(`\n${failures.length} FAILED: ${failures.join(', ')}`)

@@ -22,6 +22,26 @@ function requestContext(args) {
   return null
 }
 
+/**
+ * Lower a search child's priority, best-effort.
+ *
+ * The priority is deliberate and stays — communications win the box ahead of
+ * search — but it is a scheduling preference, not a precondition. Under a
+ * sandbox fence `setPriority` throws EACCES; killing the child over that (and
+ * with it the server boot that spawned it) turns "search runs at default
+ * priority" into "no server". Same convention as the build worker, which
+ * already treats this call as advisory.
+ */
+export function lowerChildPriority(pid) {
+  try {
+    setPriority(pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
+  } catch (error) {
+    // Scheduling preference, not a precondition: default priority still
+    // serves, and throwing here would kill the server boot that spawned us.
+    console.warn(`[fleet-search] could not lower search process priority, continuing at default: ${error?.message || error}`)
+  }
+}
+
 // How long a request may sit in the child before we give up on it.
 //
 // There was no bound here at all. `_pending` entries were removed on a reply, or
@@ -169,12 +189,7 @@ export class FleetSearchClient {
       serialization: 'advanced',
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     })
-    try {
-      setPriority(worker.child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL)
-    } catch (error) {
-      worker.child.kill()
-      throw new Error(`could not lower fleet search process priority: ${error?.message || error}`, { cause: error })
-    }
+    lowerChildPriority(worker.child.pid)
     worker.child.on('message', message => {
       if (message?.kind === 'ready') return worker.resolveReady()
       const waiter = this._pending.get(message?.id)

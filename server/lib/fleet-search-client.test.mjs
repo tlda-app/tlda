@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { FleetSearchClient } from './fleet-search-client.mjs'
+import { FleetSearchClient, lowerChildPriority } from './fleet-search-client.mjs'
 
 // A child that accepts sends and replies only when the test tells it to.
 class StubChild extends EventEmitter {
@@ -308,4 +308,22 @@ test('recycling one worker does not cancel queries on the others', { timeout: 50
   assert.deepEqual(await survivor, ['still here'], 'a recycle is confined to its own worker')
 
   await client.close()
+})
+
+// Priority lowering is advisory. Under a sandbox fence setPriority throws
+// EACCES; the old code killed the just-spawned child and threw, which killed
+// the server boot that spawned it. A bogus pid throws ESRCH the same way the
+// fence throws EACCES — through the same catch — so it pins the behavior
+// without needing the fence.
+test('a priority denial warns and continues rather than killing the boot', () => {
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = message => warnings.push(String(message))
+  try {
+    assert.doesNotThrow(() => lowerChildPriority(-1))
+  } finally {
+    console.warn = originalWarn
+  }
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /could not lower search process priority/)
 })

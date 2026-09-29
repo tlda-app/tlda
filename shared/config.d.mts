@@ -11,4 +11,5 @@ export interface ResolvedTldaConfig {
 }
 
 export const hasTls: boolean
+export function tlsPairReadable(certPath?: string, keyPath?: string): boolean
 export function resolveConfig(config?: unknown): ResolvedTldaConfig

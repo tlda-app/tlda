@@ -127,3 +127,17 @@ test('no buildExecutor at all is the fork path, unchanged', () => {
   const { given } = transportFor({}, {})
   assert.equal(given, null, 'the remote transport was built for a deployment that configured none')
 })
+
+// The co-located trust decision is stated once in server.yaml and reaches the
+// transport verbatim; loopback alone must never imply it, so the default is
+// false even for a 127.0.0.1 executor URL.
+test('the executor colocated flag reaches the transport, defaulting to false', () => {
+  const env = { TLDA_BUILD_EXECUTOR_TOKEN: undefined, TLDA_BUILD_EXECUTOR_GIT_TOKEN: undefined }
+  const loopback = executorConfig()
+  loopback.buildExecutor.url = 'ws://127.0.0.1:7711'
+  assert.equal(transportFor(loopback, env).given?.colocated, false)
+  const flagged = executorConfig()
+  flagged.buildExecutor.url = 'ws://127.0.0.1:7711'
+  flagged.buildExecutor.colocated = true
+  assert.equal(transportFor(flagged, env).given?.colocated, true)
+})

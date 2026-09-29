@@ -41,6 +41,7 @@
  *   TLDA_BUILD_EXECUTOR_ROOT    workspace root (default ~/.cache/tlda-build-executor)
  *   TLDA_BUILD_EXECUTOR_PORT    default 7711
  *   TLDA_BUILD_EXECUTOR_HOST    interface to bind (default: every interface)
+ *   TLDA_BUILD_EXECUTOR_RSYNC_PORT  rsync daemon port (default: PORT + 1)
  *
  * THE BIND ADDRESS IS A DEPLOYMENT PROPERTY, WHICH IS WHY IT IS SETTABLE AND
  * WHY ITS DEFAULT IS THE PERMISSIVE ONE. This process has no transport security
@@ -52,15 +53,16 @@
  * stays open and the deployment narrows it.
  */
 
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { createForkTransport } from '../server/lib/build-transport.mjs'
-import { tarDirectory, EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
+import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
+import { createHandoff } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 
@@ -68,6 +70,12 @@ const TOKEN = process.env.TLDA_BUILD_EXECUTOR_TOKEN || ''
 const ROOT = process.env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', 'tlda-build-executor')
 const PORT = Number(process.env.TLDA_BUILD_EXECUTOR_PORT || 7711)
 const HOST = process.env.TLDA_BUILD_EXECUTOR_HOST || ''
+const RSYNC_PORT = Number(process.env.TLDA_BUILD_EXECUTOR_RSYNC_PORT || (PORT + 1))
+const RSYNC_MODULE = 'instances'
+const RSYNC_PARENT = join(ROOT, 'rsync-instances')
+const RSYNC_CONF = join(ROOT, 'rsyncd.conf')
+const RSYNC_SECRETS = join(ROOT, 'rsyncd.secrets')
+const RSYNC_PIDFILE = join(ROOT, 'rsync-daemon.pid')
 const BUILD_INFO = readBuildInfo(fileURLToPath(new URL('../server/build-info.json', import.meta.url)))
 const REVISION = BUILD_INFO.ok ? BUILD_INFO.buildInfo.gitSha : null
 
@@ -84,7 +92,123 @@ if (!TOKEN) {
 const CACHED_ITEMS = ['output', 'build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']
 const SEED_MARKER = '.executor-seed.json'
 
-const instances = new Map()
+/**
+ * The rsync daemon serving build instances to the server.
+ *
+ * One static module over RSYNC_PARENT; workers' instances land inside it
+ * (their TMPDIR points there), so no copy stands between the render and the
+ * transfer. Auth is the shared executor secret — the same posture as the old
+ * HTTP bearer check: any host may connect, only the secret reads. Read-only,
+ * unlisted, serving nothing but instance trees.
+ *
+ * Supervised, not fire-and-forget. `--no-detach` keeps the daemon our direct
+ * child so its death is observed (a daemon that dies mid-build must fail
+ * transfers loudly, not hang them), and the pidfile reaps a daemon orphaned
+ * by a crashed executor — otherwise the stale one holds the port and every
+ * restart reports healthy with no transfer endpoint.
+ *
+ * A missing rsync binary (or a daemon that will not stay up) is a loud
+ * warning, not a refusal to boot: co-located builds never touch rsync, and
+ * refusing them over a network endpoint they do not use would be the wrong
+ * dependency. `/health` reports `rsync: null`, and network builds fail fast
+ * against that before rendering anything.
+ */
+const rsyncState = { child: null, alive: false }
+
+function rsyncDaemonCommandLine(pid) {
+  try {
+    const probed = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' })
+    return probed.status === 0 ? (probed.stdout || '') : ''
+  } catch {
+    return ''
+  }
+}
+
+function reapStaleRsyncDaemon() {
+  if (!existsSync(RSYNC_PIDFILE)) return
+  let pid = null
+  try { pid = Number(readFileSync(RSYNC_PIDFILE, 'utf8').trim()) } catch { pid = null }
+  rmSync(RSYNC_PIDFILE, { force: true })
+  if (!Number.isInteger(pid) || pid <= 0) return
+  let alive = false
+  try { process.kill(pid, 0); alive = true } catch { alive = false }
+  if (!alive) return
+  if (!rsyncDaemonCommandLine(pid).includes(RSYNC_CONF)) {
+    console.error(`[build-executor] pid ${pid} holds the rsync pidfile but is not our daemon; leaving it alone`)
+    return
+  }
+  console.error(`[build-executor] reaping rsync daemon orphaned by a previous executor (pid ${pid})`)
+  try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
+}
+
+function startRsyncDaemon() {
+  mkdirSync(RSYNC_PARENT, { recursive: true })
+  writeFileSync(RSYNC_CONF, [
+    `[${RSYNC_MODULE}]`,
+    `  path = ${RSYNC_PARENT}`,
+    '  read only = yes',
+    '  list = no',
+    '  auth users = build',
+    `  secrets file = ${RSYNC_SECRETS}`,
+    '  hosts allow = *',
+    '',
+  ].join('\n'))
+  writeFileSync(RSYNC_SECRETS, `build:${TOKEN}\n`, { mode: 0o600 })
+  reapStaleRsyncDaemon()
+  const args = ['--daemon', '--no-detach', `--config=${RSYNC_CONF}`, `--port=${RSYNC_PORT}`]
+  if (HOST) args.push(`--address=${HOST}`)
+  let child
+  try {
+    child = spawn('rsync', args, { stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (error) {
+    console.error(`[build-executor] could not start rsync (network transfers unavailable; co-located builds unaffected): ${error.message}`)
+    return
+  }
+  child.on('error', error => {
+    console.error(`[build-executor] rsync daemon failed (network transfers unavailable; co-located builds unaffected): ${error.message}`)
+    rsyncState.alive = false
+  })
+  const prefix = stream => stream.on('data', chunk => {
+    for (const line of String(chunk).split('\n')) {
+      if (line.trim()) console.error(`[build-executor:rsync] ${line.trim()}`)
+    }
+  })
+  if (child.stdout) prefix(child.stdout)
+  if (child.stderr) prefix(child.stderr)
+  child.on('exit', (code, signal) => {
+    rsyncState.alive = false
+    rsyncState.child = null
+    console.error(`[build-executor] rsync daemon exited (code ${code}, signal ${signal}); network transfers fail until the executor restarts`)
+  })
+  rsyncState.child = child
+  rsyncState.alive = true
+  writeFileSync(RSYNC_PIDFILE, `${child.pid}\n`)
+}
+
+function stopRsyncDaemon() {
+  const child = rsyncState.child
+  rsyncState.child = null
+  rsyncState.alive = false
+  if (child && child.exitCode === null) {
+    try { child.kill('SIGTERM') } catch { /* already gone */ }
+  }
+  rmSync(RSYNC_PIDFILE, { force: true })
+}
+
+// A fatal signal does NOT run 'exit' listeners — the process dies from the
+// signal without unwinding to them (measured: SIGTERM left both the daemon
+// and the pidfile behind). So the signals that routinely stop this process
+// stop the daemon first, then exit with the signal's conventional code, and
+// the 'exit' listener below covers only process.exit() and natural returns.
+// A SIGKILLed executor runs none of this, which is what the pidfile reap
+// above is for.
+for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+  process.on(signal, () => {
+    stopRsyncDaemon()
+    process.exit(code)
+  })
+}
+process.on('exit', stopRsyncDaemon)
 
 function readSeedMarker(projectWorkspace) {
   const path = join(projectWorkspace, SEED_MARKER)
@@ -180,7 +304,6 @@ function handleJob(socket, frame) {
   const send = payload => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload)) }
   const projectWorkspace = join(ROOT, job.name)
   let handle = null
-  const minted = []
 
   const failFast = error => {
     send({ t: 'executor-error', error: error.message })
@@ -201,46 +324,36 @@ function handleJob(socket, frame) {
     console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
     send({ t: 'accepted', warmCache: cache.warm })
 
+    // How this build's instance crosses to the server — cloned into the
+    // server-named staging when co-located, pulled over rsync otherwise.
+    // One function, tested, rather than inline branches that can drift.
+    const handleWorkerMessage = createHandoff({
+      job,
+      send,
+      rsyncParent: RSYNC_PARENT,
+      onCache: instanceProject => cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision),
+    })
     handle = createForkTransport().start(
-      { ...job, projectsDir: ROOT },
+      // The worker's temp sits under the rsync module, so its instance lands
+      // where the daemon serves it. Co-located builds do not need it there —
+      // the clone reads any path — but one location for both keeps the one
+      // handoff honest about where instances live.
+      { ...job, projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
         onMessage(message, channel) {
+          // The channel is this message's own and is needed synchronously
+          // for the reply path; the handoff awaits the clone. Its known
+          // failures already answer the RPC themselves — this catch is for
+          // the bug-shaped remainder, which must still not leave the worker
+          // to its own deadline.
           socket.workerChannel = channel
-          const indices = EXECUTOR_PATH_ARGUMENTS[message.m]
-          if (message.t === 'rpc' && indices) {
-            const instanceProject = (message.a || [])[indices[0]]
-            if (instanceProject && existsSync(instanceProject) && statSync(instanceProject).isDirectory()) {
-              if (message.m === 'publishBuildInstance') {
-                try { cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision) }
-                catch (e) {
-                  // Swallowed deliberately, and the build is why: this is a
-                  // CACHE write standing between a finished render and the
-                  // publish RPC that carries it home. Rethrowing would fail a
-                  // build that succeeded, to report that it will have to
-                  // re-execute next time. A missing cache costs one cold render
-                  // and says so in that build's timings; a lost publish costs
-                  // the render itself.
-                  //
-                  // It cannot leave a WRONG cache behind: the marker is written
-                  // LAST, so any failure in here — a failed copy, or the marker
-                  // write itself — leaves no marker, and no marker is a cold
-                  // build. The next run re-executes rather than thawing a tree
-                  // that was never finished.
-                  console.error(`[build-executor] ${job.name}: could not cache the produced tree: ${e.message}`)
-                }
-              }
-              const instanceToken = randomUUID()
-              instances.set(instanceToken, instanceProject)
-              minted.push(instanceToken)
-              send({ ...message, instance: { token: instanceToken } })
-              return
-            }
-          }
-          send(message)
+          handleWorkerMessage(message, channel).catch(error => {
+            console.error(`[build-executor] ${job.name}: handoff failed: ${error?.message || error}`)
+            send({ t: 'rpc-result', id: message.id, ok: false, error: `executor handoff failed: ${error?.message || error}` })
+          })
         },
         onError(error) { send({ t: 'executor-error', error: error.message }) },
         onExit(code, signal, output) {
-          for (const instanceToken of minted) instances.delete(instanceToken)
           send({ t: 'exit', code, signal, output })
         },
       },
@@ -250,30 +363,17 @@ function handleJob(socket, frame) {
 }
 
 const httpServer = createServer(async (req, res) => {
-  const authorized = (req.headers.authorization || '') === `Bearer ${TOKEN}`
   if (req.url === '/health') {
     res.writeHead(REVISION ? 200 : 503, { 'content-type': 'application/json' })
-    res.end(JSON.stringify({ ok: Boolean(REVISION), protocol: EXECUTOR_PROTOCOL_VERSION, revision: REVISION, root: ROOT }))
-    return
-  }
-  if (!authorized) {
-    res.writeHead(401).end('executor credential required')
-    return
-  }
-  const instanceMatch = (req.url || '').match(/^\/instance\/([0-9a-f-]+)$/)
-  if (instanceMatch) {
-    const directory = instances.get(instanceMatch[1])
-    if (!directory) {
-      res.writeHead(404).end('no such build instance')
-      return
-    }
-    res.writeHead(200, { 'content-type': 'application/x-tar' })
-    const stream = tarDirectory(directory)
-    stream.on('error', error => {
-      console.error(`[build-executor] streaming ${directory} failed: ${error.message}`)
-      res.destroy(error)
-    })
-    stream.pipe(res)
+    // `rsync` is how the server reaches this end transfer endpoint — or null
+    // when there is none, which fails network builds fast, before they render.
+    res.end(JSON.stringify({
+      ok: Boolean(REVISION),
+      protocol: EXECUTOR_PROTOCOL_VERSION,
+      revision: REVISION,
+      root: ROOT,
+      rsync: rsyncState.alive ? { port: RSYNC_PORT, module: RSYNC_MODULE } : null,
+    }))
     return
   }
   res.writeHead(404).end('not found')
@@ -307,7 +407,11 @@ wss.on('connection', socket => {
   })
 })
 
+startRsyncDaemon()
 const listenArgs = HOST ? [PORT, HOST] : [PORT]
 httpServer.listen(...listenArgs, () => {
   console.log(`[build-executor] listening on ${HOST || 'every interface'}:${PORT}, workspace root ${ROOT}`)
+  console.log(rsyncState.alive
+    ? `[build-executor] rsync serving ${RSYNC_PARENT} as ${RSYNC_MODULE} on ${HOST || 'every interface'}:${RSYNC_PORT}`
+    : '[build-executor] rsync unavailable; network transfers will fail fast, co-located builds unaffected')
 })

@@ -22,7 +22,19 @@ export { CONFIG_DIR }
 
 const TLS_CERT_PATH = join(CONFIG_DIR, 'localhost+2.pem')
 const TLS_KEY_PATH  = join(CONFIG_DIR, 'localhost+2-key.pem')
-export const hasTls = existsSync(TLS_CERT_PATH) && existsSync(TLS_KEY_PATH)
+// Readability, not existence, decides TLS — the server's own rule
+// (unified-server.mjs reads the pair and falls back to HTTP when it cannot).
+// Under a secrets fence the pair exists but reads EACCES; existence here made
+// every launcher probe https:// while the server it just started speaks http,
+// so `tlda-dev serve` health-checked the wrong scheme and discarded its rig.
+//
+// Paths are parameters (defaulting to the pair) so the rule is testable
+// without the pair's names: the agent fence denies writing *.pem at all.
+export function tlsPairReadable(certPath = TLS_CERT_PATH, keyPath = TLS_KEY_PATH) {
+  try { readFileSync(certPath); readFileSync(keyPath); return true }
+  catch { return false }
+}
+export const hasTls = tlsPairReadable()
 
 export const TLS_CA_PATH = join(homedir(), 'Library/Application Support/mkcert/rootCA.pem')
 

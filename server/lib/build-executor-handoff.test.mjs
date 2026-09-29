@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict'
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { createHandoff, rsyncInstanceName } from './build-executor-handoff.mjs'
+
+function instanceTree() {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-handoff-test-'))
+  const instance = join(root, 'instance', 'project')
+  mkdirSync(join(instance, 'output'), { recursive: true })
+  writeFileSync(join(instance, 'output', 'page.html'), '<p>rendered</p>')
+  symlinkSync('page.html', join(instance, 'output', 'alias.html'))
+  return { root, instance }
+}
+
+test('a co-located job clones the instance into the server-named staging', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const sent = []
+    const stagePath = join(root, 'staging')
+    const handle = createHandoff({
+      job: { name: 'course', stagePath },
+      send: payload => sent.push(payload),
+      rsyncParent: join(root, 'module'),
+    })
+    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].staged, true)
+    assert.ok(!('instance' in sent[0]), 'no token: the server already knows its own staging path')
+    assert.equal(readFileSync(join(stagePath, 'output', 'page.html'), 'utf8'), '<p>rendered</p>')
+    const link = join(stagePath, 'output', 'alias.html')
+    assert.equal(lstatSync(link).isSymbolicLink(), true)
+    assert.equal(readlinkSync(link), 'page.html')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a failed clone answers the RPC as a failure, never as staged', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const sent = []
+    const handle = createHandoff({
+      job: { name: 'course', stagePath: join(root, 'staging') },
+      send: payload => sent.push(payload),
+      rsyncParent: join(root, 'module'),
+      cloneImpl: () => { throw new Error('disk is full') },
+    })
+    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].t, 'rpc-result')
+    assert.equal(sent[0].id, 7)
+    assert.equal(sent[0].ok, false)
+    assert.match(sent[0].error, /could not stage the build instance: disk is full/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a network job answers the instance rsync address', async () => {
+  const { root } = instanceTree()
+  try {
+    const module = join(root, 'module')
+    const instance = join(module, 'tlda-build-instance-abc', 'course')
+    mkdirSync(join(instance, 'output'), { recursive: true })
+    writeFileSync(join(instance, 'output', 'page.html'), '<p>rendered</p>')
+    const sent = []
+    const handle = createHandoff({
+      job: { name: 'course' },
+      send: payload => sent.push(payload),
+      rsyncParent: module,
+    })
+    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+    assert.equal(sent.length, 1)
+    assert.deepEqual(sent[0].instance, { name: 'tlda-build-instance-abc/course' })
+    assert.equal(sent[0].staged, undefined)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an instance outside the rsync module fails the RPC, never the address', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const sent = []
+    const handle = createHandoff({
+      job: { name: 'course' },
+      send: payload => sent.push(payload),
+      rsyncParent: join(root, 'module'),
+    })
+    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].t, 'rpc-result')
+    assert.equal(sent[0].ok, false)
+    assert.match(sent[0].error, /outside the rsync module/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('rsync addresses are module-relative and escape-free', () => {
+  assert.equal(rsyncInstanceName('/mod', '/mod/a/b'), 'a/b')
+  assert.throws(() => rsyncInstanceName('/mod', '/elsewhere/a'), /outside the rsync module/)
+  assert.throws(() => rsyncInstanceName('/mod', '/mod'), /outside the rsync module/)
+  assert.throws(() => rsyncInstanceName(null, '/mod/a'), /serves no rsync module/)
+})
+
+test('a cache failure does not fail the handoff', async () => {
+  const { root, instance } = instanceTree()
+  try {
+    const sent = []
+    const errors = []
+    const originalError = console.error
+    console.error = message => errors.push(String(message))
+    try {
+      const handle = createHandoff({
+        job: { name: 'course', stagePath: join(root, 'staging') },
+        send: payload => sent.push(payload),
+        rsyncParent: join(root, 'module'),
+        onCache: () => { throw new Error('cache disk gone') },
+      })
+      await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
+    } finally {
+      console.error = originalError
+    }
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].staged, true)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /could not cache the produced tree/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('messages without an instance pass through untouched', async () => {
+  const sent = []
+  const handle = createHandoff({
+    job: { name: 'course', stagePath: '/nonexistent' },
+    send: payload => sent.push(payload),
+    rsyncParent: '/nonexistent-module',
+  })
+  const report = { t: 'report', m: 'buildOutput', a: ['course', 'a line', 0] }
+  await handle(report, 'channel')
+  assert.deepEqual(sent, [report])
+  const nullInstance = { t: 'rpc', id: 3, m: 'publishBuildDiagnostics', a: ['course', null, 'early failure'] }
+  await handle(nullInstance, 'channel')
+  assert.deepEqual(sent[1], nullInstance)
+})

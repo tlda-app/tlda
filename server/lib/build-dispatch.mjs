@@ -14,7 +14,7 @@ import {
 // Everything else here stays sync: `renameSync` is a metadata operation on one
 // filesystem and costs nothing, and turning it async would put yields inside
 // the swap, which is the one part that must not be interleaved.
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,6 +23,7 @@ import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLi
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
+import { cloneTree } from './tree-clone.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
@@ -512,21 +513,30 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
     const transaction = join(liveProject, `.build-publish-${randomUUID()}`)
     mkdirSync(transaction, { recursive: true })
-    // Async, not `cpSync`. The build instance is created under
-    // `mkdtempSync(tmpdir())` while the live project is on the volume, so this
-    // is a cross-filesystem copy of the whole render — 936 MB for the largest
-    // output tree here. Synchronously that blocked the event loop for the
-    // duration: measured at 1,198 ms for a 150 MB tree on a local disk, and a
-    // 101-second whole-server stall in production on 2026-08-25T09:41Z.
+    // Reflink-first, async fallback. A forked worker's instance is created
+    // under `mkdtempSync(tmpdir())` while the live project is on the volume —
+    // cross-filesystem, uncloneable — but a remote build's staging sits next
+    // to the live tree on the same volume, so the clone holds exactly where
+    // the copy is biggest: 936 MB for the largest output tree here.
+    // Synchronously that blocked the event loop for the duration (measured at
+    // 1,198 ms for a 150 MB tree on a local disk, and a 101-second
+    // whole-server stall in production on 2026-08-25T09:41Z), which is why the
+    // fallback is the async copy rather than the sync one: when the clone
+    // fails, this is exactly the copy it always was.
     //
     // Awaiting here is safe because `serializedPublication` chains publications
     // per project, so no second publication of this project can interleave, and
     // the function already awaits git reads inside the same transaction.
+    //
+    // The method is logged per publish so a box that never clones says so.
+    const methods = []
     for (const item of staging) {
-      await cp(join(instanceProject, item), join(transaction, `new-${transactionSlot(item)}`), {
-        recursive: true,
-        verbatimSymlinks: true,
-      })
+      const { method, fallbackReason } = await cloneTree(join(instanceProject, item), join(transaction, `new-${transactionSlot(item)}`))
+      methods.push(method)
+      if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
+    }
+    if (methods.length && methods.every(method => method === 'clone')) {
+      console.log(`[build:${name}] publish staged ${methods.length} items by clone`)
     }
     writeFileSync(join(transaction, 'publication.json'), JSON.stringify({
       version: 1, project: name, expectedHead, sourceRevision,
@@ -809,6 +819,7 @@ export function buildTransportFor(config, makeRemote = createRemoteTransport) {
     token,
     git: executor.git ? { ...executor.git, token: gitToken } : executor.git,
     stagingRoot: join(getProjectsDir(), '.build-instances'),
+    colocated: !!executor.colocated,
     readProject,
     publishedHead: async name => (await (await sourceLifecycleStore(name)).gitRepository()).head(name),
     expectedRevision,

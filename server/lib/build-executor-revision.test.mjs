@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { requireMatchingExecutorRevision } from './build-executor-protocol.mjs'
 import { createRemoteTransport } from './build-transport.mjs'
@@ -22,6 +24,7 @@ test('remote transport refuses a stale executor before opening the build socket'
     createRemoteTransport({
       executorUrl: 'ws://executor.example:7711',
       token: 'secret',
+      stagingRoot: join(tmpdir(), `tlda-revision-staging-${process.pid}`),
       expectedRevision: '40eaab617',
       // No retry here: this test asserts refusal, not the retry loop (which
       // would otherwise spend the whole health budget re-probing a stale host).

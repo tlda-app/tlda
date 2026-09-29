@@ -1,0 +1,99 @@
+import { existsSync, statSync } from 'node:fs'
+import { relative, sep } from 'node:path'
+
+import { EXECUTOR_PATH_ARGUMENTS } from './build-executor-protocol.mjs'
+import { cloneTree } from './tree-clone.mjs'
+
+/**
+ * The instance's address on the executor's rsync module.
+ *
+ * The worker's instance lands under the module (the executor points its temp
+ * there), so the address is the module-relative path in rsync's own
+ * separators. Anything else — an absolute path, a `..` escape, an instance
+ * the worker put somewhere the daemon does not serve — is refused rather
+ * than sent: the server would rsync the wrong tree, or no tree, and publish
+ * the confusion.
+ */
+export function rsyncInstanceName(rsyncParent, instanceProject) {
+  if (!rsyncParent) throw new Error('the executor serves no rsync module, so this instance has no address')
+  const name = relative(rsyncParent, instanceProject).split(sep).join('/')
+  if (!name || name === '.' || name.startsWith('../') || name.includes('/../') || name.startsWith('/')) {
+    throw new Error(`build instance is outside the rsync module: ${instanceProject}`)
+  }
+  return name
+}
+
+/**
+ * The executor's side of a path-bearing worker RPC.
+ *
+ * The worker names paths on the executor's filesystem; the server cannot read
+ * them — or, co-located, must not be told them. This is the one place that
+ * decides how a build instance crosses to the server, so adding a transfer is
+ * a change HERE rather than a second handoff that can drift from the first.
+ *
+ * Two cases:
+ *
+ * - `job.stagePath` (co-located): the server named a staging directory in the
+ *   job, on the filesystem both ends share. The executor clones the instance
+ *   into it and forwards the message with `staged: true`. The server
+ *   substitutes its OWN stagePath — the executor never names a path the
+ *   server reads, so the machine-boundary trust rule survives co-location
+ *   unchanged.
+ * - otherwise (network): the executor answers the instance's rsync address
+ *   and the server pulls it with `rsync -az` into its own staging.
+ * - no instance at all: a failed build before materialization. Forwarded
+ *   unchanged; the server nulls the path arguments itself.
+ *
+ * A failed clone answers the RPC as the failure it is, directly. The worker
+ * is blocked awaiting this RPC; leaving it to its own deadline would report a
+ * timeout for what was a disk error, and forwarding the message as staged
+ * would publish a half-filled tree.
+ */
+export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, onCache }) {
+  // Async because the clone is: the executor's loop relays heartbeats and
+  // RPCs while a staging runs, and a synchronous tree copy there is the same
+  // stall the server's sync guard refuses. Messages without an instance pass
+  // through before the first await, so the common path neither waits nor
+  // reorders.
+  return async function handleWorkerMessage(message, channel) {
+    const indices = EXECUTOR_PATH_ARGUMENTS[message.m]
+    if (message.t === 'rpc' && indices) {
+      const instanceProject = (message.a || [])[indices[0]]
+      if (instanceProject && existsSync(instanceProject) && statSync(instanceProject).isDirectory()) {
+        if (message.m === 'publishBuildInstance') {
+          try { onCache?.(instanceProject) } catch (error) {
+            // Swallowed deliberately, and the build is why: this is a CACHE
+            // write standing between a finished render and the publish RPC
+            // that carries it home. (Moved here verbatim from
+            // bin/build-executor.mjs; the marker-written-last argument there
+            // is why a failure here cannot leave a wrong cache behind.)
+            console.error(`[build-executor] ${job.name}: could not cache the produced tree: ${error.message}`)
+          }
+        }
+        if (job.stagePath) {
+          try {
+            const started = Date.now()
+            const { method } = await cloneImpl(instanceProject, job.stagePath)
+            console.log(`[build-executor] ${job.name}: staged the instance in ${Date.now() - started}ms (${method})`)
+          } catch (error) {
+            send({ t: 'rpc-result', id: message.id, ok: false, error: `executor could not stage the build instance: ${error.message}` })
+            return { workerChannel: channel }
+          }
+          send({ ...message, staged: true })
+          return { workerChannel: channel }
+        }
+        let name
+        try {
+          name = rsyncInstanceName(rsyncParent, instanceProject)
+        } catch (error) {
+          send({ t: 'rpc-result', id: message.id, ok: false, error: error.message })
+          return { workerChannel: channel }
+        }
+        send({ ...message, instance: { name } })
+        return { workerChannel: channel }
+      }
+    }
+    send(message)
+    return { workerChannel: channel }
+  }
+}
