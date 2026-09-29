@@ -15,6 +15,7 @@ const execAsync = (cmd, opts = {}) => _execAsyncRaw(cmd, { maxBuffer: 50 * 1024 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, copyFileSync, renameSync, cpSync, rmSync, symlinkSync, lstatSync, statSync } from 'fs'
 import { readdir as readdirAsync, rm as rmAsync, cp as cpAsync } from 'fs/promises'
 import { join, relative, basename, dirname, resolve } from 'path'
+import lockfile from 'proper-lockfile'
 
 // The ref the daemon maintains in the working copy and bundles on a move: the
 // tip of that project's mirrored version history.
@@ -189,10 +190,16 @@ export async function ensureShadowRepo(name, { gitDir = null, gitRef = null, pro
   writeShadowGuardFiles(repoDir, name)
 
   // A repo with no commit has no HEAD, and callers read HEAD. Only the
-  // no-origin case needs this; a clone already has history.
+  // no-origin case needs this; a clone already has history. Two builders can
+  // arrive together on a fresh cache: both add, one commits, the other's
+  // commit lands on nothing — which is fine if and only if HEAD exists
+  // afterwards, so the empty-commit failure is tolerated and verified
+  // rather than thrown.
   const { stdout: head } = await execAsync('git rev-parse --verify HEAD 2>/dev/null || true', { cwd: repoDir, timeout: 5000 })
   if (!head.trim()) {
-    await execAsync('git add .gitignore CLAUDE.md && git commit -m "init"', { cwd: repoDir, timeout: 10000 })
+    await execAsync('git add .gitignore CLAUDE.md && (git commit -m "init" || true)', { cwd: repoDir, timeout: 10000 })
+    const { stdout: headAfter } = await execAsync('git rev-parse --verify HEAD 2>/dev/null || true', { cwd: repoDir, timeout: 5000 })
+    if (!headAfter.trim()) throw new Error(`Could not create the shadow initial commit in ${repoDir}`)
   }
 
   installShadowCommitGuard(repoDir)
@@ -412,54 +419,111 @@ export async function commitSnapshot(name, sourceRevision = null) {
   }
 
   const project = await readProject(name)
-  if (project?.format === 'markdown') {
-    const { stdout } = await execAsync('git ls-tree -rz --name-only HEAD', { cwd: repoDir, timeout: 10000 })
-    const previousFiles = stdout.split('\0').filter(rel => rel && rel !== '.gitignore' && rel !== 'CLAUDE.md')
-    const mainFile = project.mainFile || 'index.md'
-    const previousProjection = await markdownVersionTriggerProjection({ root: repoDir, mainFile, files: previousFiles })
-    const currentProjection = await markdownVersionTriggerProjection({ root: srcDir, mainFile, files: scope })
-    if (
-      previousProjection.length > 0 &&
-      JSON.stringify(previousProjection) === JSON.stringify(currentProjection)
-    ) {
-      return { status: 'volatile-only' }
+  return withSnapshotLock(repoDir, async () => {
+    if (project?.format === 'markdown') {
+      const { stdout } = await execAsync('git ls-tree -rz --name-only HEAD', { cwd: repoDir, timeout: 10000 })
+      const previousFiles = stdout.split('\0').filter(rel => rel && rel !== '.gitignore' && rel !== 'CLAUDE.md')
+      const mainFile = project.mainFile || 'index.md'
+      const previousProjection = await markdownVersionTriggerProjection({ root: repoDir, mainFile, files: previousFiles })
+      const currentProjection = await markdownVersionTriggerProjection({ root: srcDir, mainFile, files: scope })
+      if (
+        previousProjection.length > 0 &&
+        JSON.stringify(previousProjection) === JSON.stringify(currentProjection)
+      ) {
+        return { status: 'volatile-only' }
+      }
+    }
+
+    // Clear existing non-.git, non-.gitignore content from the shadow repo.
+    // We rebuild from scope to handle removals, renames, etc. uniformly.
+    // Async fs avoids blocking the event loop on large source trees.
+    const repoEntries = await readdirAsync(repoDir)
+    await Promise.all(
+      repoEntries
+        .filter((entry) => entry !== '.git' && entry !== '.gitignore')
+        .map((entry) => rmAsync(join(repoDir, entry), { recursive: true, force: true })),
+    )
+
+    // Copy each versioned file from src into the shadow repo, preserving
+    // directory structure. mkdir each dirname first since cp is per-file.
+    await Promise.all(
+      scope.map(async (rel) => {
+        const from = join(srcDir, rel)
+        const to = join(repoDir, rel)
+        mkdirSync(dirname(to), { recursive: true })
+        await cpAsync(from, to, { recursive: true, verbatimSymlinks: true })
+      }),
+    )
+
+    // Step 3: stage all changes (additions, modifications, deletions).
+    await execAsync('git add -A', { cwd: repoDir, timeout: 10000 })
+
+    // Nothing changed? Don't make an empty commit.
+    const { stdout: status } = await execAsync('git status --porcelain', { cwd: repoDir, timeout: 5000 })
+    if (!status.trim()) return { status: 'unchanged' }
+
+    const timestamp = new Date().toISOString()
+    const message = `Build at ${timestamp}`
+    await execAsync(`git commit -m "${message}"`, { cwd: repoDir, timeout: 15000 })
+
+    const { stdout: hash } = await execAsync('git rev-parse HEAD', { cwd: repoDir, timeout: 5000 })
+    return { status: 'committed', hash: hash.trim(), timestamp }
+  })
+}
+
+/**
+ * Serialize one shadow repo's clear-to-commit section across processes.
+ *
+ * WHY THIS EXISTS. Two builds of the same project can reach the snapshot
+ * together — nothing serializes same-project builds, the executor forks a
+ * worker per job, and a superseded build still snapshots before it learns
+ * it lost. Two clear-and-copy loops on one worktree collide three ways,
+ * measured 2026-09-29 when a three-commit burst killed the course build
+ * four times: `cp` creates each destination non-atomically, so two copies
+ * to one directory race `EEXIST mkdir` (the only directory-valued
+ * destinations are materialized links-to-directories, which is why the
+ * error always named `figs` or `chapters/data`); the clear's `rm` races
+ * the other's copy into `ENOTEMPTY`; and a `git add` interleaved with the
+ * other's clear commits a torn tree with no error at all. One writer at a
+ * time removes all three.
+ *
+ * The lock is a directory under the shadow `.git`, so the clear preserves
+ * it (it only removes non-`.git` entries) and git never stages it.
+ * `stale` bounds a killed holder: a worker cancelled mid-snapshot leaves
+ * its lock, the next waiter reclaims it, and the clear that opens every
+ * holder's section discards whatever the dead one left behind. A holder
+ * whose lock is stolen while it still runs throws rather than committing
+ * a tree it no longer owns.
+ */
+async function withSnapshotLock(repoDir, fn) {
+  let release = null
+  let compromisedError = null
+  try {
+    release = await lockfile.lock(join(repoDir, '.git', 'snapshot'), {
+      realpath: false,
+      stale: 120000,
+      update: 15000,
+      retries: { retries: 80, minTimeout: 250, maxTimeout: 2000 },
+      onCompromised: (err) => { compromisedError = err },
+    })
+  } catch (e) {
+    throw new Error(`Could not acquire the shadow snapshot lock for ${repoDir}: ${e.message}`)
+  }
+  try {
+    const result = await fn()
+    if (compromisedError) throw compromisedError
+    return result
+  } finally {
+    if (release) {
+      try {
+        await release()
+      } catch {
+        // The lock already went — stolen or removed under us. The stale
+        // window reclaims it; failing a committed snapshot over lock
+        // hygiene would be the worse outcome.
+      }
     }
   }
-
-  // Clear existing non-.git, non-.gitignore content from the shadow repo.
-  // We rebuild from scope to handle removals, renames, etc. uniformly.
-  // Async fs avoids blocking the event loop on large source trees.
-  const repoEntries = await readdirAsync(repoDir)
-  await Promise.all(
-    repoEntries
-      .filter((entry) => entry !== '.git' && entry !== '.gitignore')
-      .map((entry) => rmAsync(join(repoDir, entry), { recursive: true, force: true })),
-  )
-
-  // Copy each versioned file from src into the shadow repo, preserving
-  // directory structure. mkdir each dirname first since cp is per-file.
-  await Promise.all(
-    scope.map(async (rel) => {
-      const from = join(srcDir, rel)
-      const to = join(repoDir, rel)
-      mkdirSync(dirname(to), { recursive: true })
-      await cpAsync(from, to, { recursive: true, verbatimSymlinks: true })
-    }),
-  )
-
-  // Step 3: stage all changes (additions, modifications, deletions).
-  await execAsync('git add -A', { cwd: repoDir, timeout: 10000 })
-
-  // Nothing changed? Don't make an empty commit.
-  const { stdout: status } = await execAsync('git status --porcelain', { cwd: repoDir, timeout: 5000 })
-  if (!status.trim()) return { status: 'unchanged' }
-
-  const timestamp = new Date().toISOString()
-  const message = `Build at ${timestamp}`
-  await execAsync(`git commit -m "${message}"`, { cwd: repoDir, timeout: 15000 })
-
-  const { stdout: hash } = await execAsync('git rev-parse HEAD', { cwd: repoDir, timeout: 5000 })
-  return { status: 'committed', hash: hash.trim(), timestamp }
 }
 
 /**
