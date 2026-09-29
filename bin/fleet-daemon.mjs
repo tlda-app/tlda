@@ -164,6 +164,7 @@ import {
   readProjectWorlds as readProjectSourceEnvironmentOwners,
 } from '../shared/project-worlds.mjs'
 import { NO_CAP, agentCapFromConfig, agentCapRefusal, countAwakeLocalAgents, isBotLaunch } from '../daemon/agent-cap.mjs'
+import { loadLocallyBoundProjects as loadBoundProjectMetadata } from '../daemon/locally-bound-projects.mjs'
 const log = createLogger('daemon')
 
 // Refuse a launch that would put this box over its awake-agent cap.
@@ -664,6 +665,14 @@ const sourceSync = createGitSyncManager({
   server: SERVER,
   token: TOKEN,
   log,
+  // Worlds ownership, read fresh per check: sync() starts every locally-bound
+  // record, and this is the gate that keeps another environment's checkouts
+  // stopped. Unmapped directories belong everywhere, as before.
+  ownsSourceDir: sourceDir => projectBelongsToEnvironment(
+    { sourceDir },
+    ACTIVE_ENV,
+    readProjectSourceEnvironmentOwners(PROJECT_WORLDS_FILE),
+  ),
   // Commit-time actor stamp: the same `resolveProposalEditor` lookup the
   // admission message uses, run where the revision is written so the answer
   // is recorded on the commit instead of living only in a chat message.
@@ -838,22 +847,12 @@ function refreshBoundDocumentRoots(project) {
 }
 
 async function loadLocallyBoundProjects() {
-  const loaded = []
-  for (const name of sourceSync.boundProjectNames()) {
-    try {
-      const encodedName = encodeURIComponent(name)
-      loaded.push(await daemonApi('GET', `/api/projects/${encodedName}`))
-    } catch (error) {
-      sendMsg({
-        type: 'daemon-warning',
-        warning: 'linked-project-metadata-unavailable',
-        severity: 'error',
-        project: name,
-        message: `Linked project metadata is unavailable for ${name}: ${error.message}`,
-      })
-    }
-  }
-  return loaded
+  return loadBoundProjectMetadata({
+    boundProjectNames: () => sourceSync.boundProjectNames(),
+    fetchProject: name => daemonApi('GET', `/api/projects/${encodeURIComponent(name)}`),
+    sendWarning: sendMsg,
+    log,
+  })
 }
 
 // Linking is a clone, so the history goes with it. This working copy has been
@@ -997,7 +996,10 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     throw new Error(`${project} was not linked: its source binding could not be registered (${error.message})`)
   }
   serverProjects = [...serverProjects.filter(item => item.name !== project), projectMetadata]
-  if (!sourceOwner) await sourceSync.sync([projectMetadata])
+  // The full list, not just the new link: sync() starts every locally-bound
+  // record now, and warns for whatever the passed list omits. Passing only the
+  // new project would cry missing-metadata for every other binding on the box.
+  if (!sourceOwner) await sourceSync.sync(serverProjects)
   // Stand the checkout on its work branch, BEFORE the first submit.
   //
   // Nothing did this, and it is the whole reason linking produced a checkout
@@ -2329,6 +2331,7 @@ function startLocalLifecycleRpc() {
           spawn: agentLauncher.handlers.spawn,
           'project-source-link': rpcLinkProjectSource,
           'project-source-unlink': rpcUnlinkProjectSource,
+          'project-source-status': () => sourceSync.watchedProjects(),
           'project-rebuild': rpcRebuildProject,
           'project-publish-revision': rpcPublishProjectRevision,
           'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),

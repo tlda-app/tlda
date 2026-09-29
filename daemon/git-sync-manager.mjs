@@ -27,7 +27,7 @@ function bindingId(project, sourceDir) {
   return Buffer.from(`${project}\0${path.resolve(sourceDir)}`).toString('base64url')
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -444,10 +444,23 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const failures = []
     for (const item of records()) {
       if (item.sourceOwner) continue
+      // Worlds ownership still gates: a checkout mapped to another environment
+      // is that daemon's, not ours. What no longer gates is presence in the
+      // server's project list: a loader GET failure must not silently unwatch
+      // a binding. Measured 2026-09-29: qtm285-book was omitted from every
+      // welcome's list for 28 minutes and this `continue` left it with no
+      // runtime, no watcher, and no line anywhere.
+      if (typeof ownsSourceDir === 'function' && !ownsSourceDir(item.sourceDir)) continue
       const project = byName.get(item.project)
-      if (!project) continue
+      // The burst path (headChanged) already starts from the bindings file with
+      // no server-membership check; sync() does the same now. Server metadata
+      // only enriches: a binding without it starts from its local record, with
+      // the record's own mainFile (if any) standing in for the server's.
+      if (!project) {
+        log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
+      }
       try {
-        await start({ ...item, mainFile: project.mainFile || null })
+        await start({ ...item, mainFile: project?.mainFile || item.mainFile || null })
       } catch (error) {
         failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
       }
@@ -716,6 +729,11 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     },
     bindingRecords: records,
     boundProjectNames: () => records().map(item => item.project),
+    // Live answer to "does this binding have a runtime" — the read that did
+    // not exist during the 2026-09-29 outage, when a skipped binding was
+    // indistinguishable from a settled one in every surface. Backs the local
+    // `project-source-status` RPC op; read-only, no settle, no push.
+    watchedProjects: () => [...runtimes.values()].map(runtime => ({ project: runtime.item.project, sourceDir: runtime.item.sourceDir })),
     closeAll,
   }
 }

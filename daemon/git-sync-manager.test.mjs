@@ -423,3 +423,119 @@ test('a rejected start clears its reservation so a later call can retry', async 
   assert.equal(watchers, 1)
   await manager.closeAll()
 })
+
+test('a binding missing from server metadata still starts, settles, and proposes', async () => {
+  // 2026-09-29: qtm285-book was omitted from every welcome's project list
+  // (loader GETs failing against a sick server) and sync() skipped it with no
+  // line anywhere — no runtime, no watcher, 28 minutes of silence. sync()
+  // starts from the local binding record now; server metadata only enriches.
+  const warnings = []
+  const root = mkdtempSync(join(tmpdir(), 'tlda-git-sync-missing-meta-'))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'paper.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), 'base\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  await git(checkout, ['push', remote, `${base}:refs/tlda/source/paper`])
+  // Dirt the startup settle must commit: the deck fix sitting uncommitted.
+  writeFileSync(join(checkout, 'main.tex'), 'settled\n')
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-a', server: 'http://unused.test',
+    remoteUrlFor: () => remote, quietMs: 10, watch: testWatcher().watch,
+    log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
+  })
+  // No mainFile in the record: the runtime starts with mainFile null, and the
+  // settle below proves nothing downstream misbehaves because of it.
+  manager.bindSource('paper', checkout)
+  assert.deepEqual(manager.watchedProjects(), [])
+  await manager.sync([])
+  // The direct oracle: did it start. The proposal below is the side effect;
+  // this is the read the outage proved missing.
+  assert.deepEqual(manager.watchedProjects(), [{ project: 'paper', sourceDir: checkout }])
+  const refs = (await git(remote, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/tlda/proposals/daemon-a'])).stdout.trim()
+  assert.match(refs, /^refs\/tlda\/proposals\/daemon-a\/main\/[0-9a-f]{40} [0-9a-f]{40}$/m, warnings.join('\n'))
+  const revision = refs.split(' ')[1]
+  assert.notEqual(revision, base)
+  const published = (await git(remote, ['show', `${revision}:main.tex`])).stdout
+  assert.equal(published, 'settled\n')
+  assert.match(warnings.join('\n'), /paper: no server metadata in the project list — starting from the local binding/)
+  await manager.closeAll()
+})
+
+test('a binding owned by another environment stays stopped', async () => {
+  // The gate that stays: worlds ownership. Removing the server-membership
+  // gate must not start checkouts another daemon owns.
+  const warnings = []
+  const root = mkdtempSync(join(tmpdir(), 'tlda-git-sync-foreign-'))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'paper.git')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  writeFileSync(join(checkout, 'main.tex'), 'base\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  writeFileSync(join(checkout, 'main.tex'), 'settled\n')
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-a', server: 'http://unused.test',
+    remoteUrlFor: () => remote, quietMs: 10, watch: testWatcher().watch,
+    ownsSourceDir: () => false,
+    log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
+  })
+  manager.bindSource('paper', checkout)
+  await manager.sync([])
+  assert.deepEqual(manager.watchedProjects(), [])
+  const refs = (await git(remote, ['for-each-ref', '--format=%(refname)', 'refs/tlda/proposals/daemon-a'])).stdout.trim()
+  assert.equal(refs, '')
+  assert.doesNotMatch(warnings.join('\n'), /starting from the local binding/)
+  await manager.closeAll()
+})
+
+test('a remote-backed binding with null mainFile merges without throwing', async () => {
+  // The only daemon-side read of a binding's mainFile notes the remote-settled
+  // path into the edit cluster; null must fall back safely, not throw.
+  const warnings = []
+  const root = mkdtempSync(join(tmpdir(), 'tlda-git-sync-remote-null-'))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'paper.git')
+  const peerRepo = join(root, 'peer.git')
+  const peer = join(root, 'peer')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '--bare', peerRepo])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'origin', peerRepo])
+  writeFileSync(join(checkout, 'main.tex'), 'one\n')
+  await git(checkout, ['add', 'main.tex'])
+  await git(checkout, ['commit', '-m', 'one'])
+  await git(checkout, ['push', 'origin', 'HEAD:main'])
+  await git(checkout, ['checkout', '-b', 'tlda/paper'])
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'), daemonId: 'daemon-a', server: 'http://unused.test',
+    remoteUrlFor: () => remote, quietMs: 10, watch: testWatcher().watch,
+    log: { info() {}, warn(value) { warnings.push(String(value)) }, error(value) { warnings.push(String(value)) } },
+  })
+  manager.bindSource('paper', checkout, { remote: 'origin', branch: 'main' })
+  await manager.sync([])
+  await git(root, ['clone', '-b', 'main', peerRepo, peer])
+  await git(peer, ['config', 'user.name', 'peer'])
+  await git(peer, ['config', 'user.email', 'peer@example.test'])
+  writeFileSync(join(peer, 'other.tex'), 'remote\n')
+  await git(peer, ['add', 'other.tex'])
+  await git(peer, ['commit', '-m', 'remote'])
+  await git(peer, ['push', 'origin', 'HEAD:main'])
+  // 'merged' means onRemoteSettled ran with mainFile null and did not throw.
+  assert.equal((await manager.pollRemote('paper')).status, 'merged')
+  const submitted = await manager.submit('paper')
+  assert.equal(submitted.status, 'SubmittedToBuildQueue')
+  await manager.closeAll()
+})
