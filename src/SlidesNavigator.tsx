@@ -425,7 +425,35 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       }
     }
     window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
+    // Also listen inside the deck, because a click on the slide focuses the
+    // iframe and key events then go to its document instead of this one.
+    // Measured: with ambient focus ArrowRight steps (0/7) -> (1/7); after a
+    // click on the canvas, focus reads IFRAME and the same key does nothing,
+    // while the buttons keep working because a click is routed by hit-testing
+    // rather than focus. The deck itself runs with Reveal keyboard:false in
+    // deck mode, so nothing there handles the key either -- it lands in a
+    // document told to ignore it while the only handler sits in a document
+    // that no longer has focus.
+    //
+    // The deck is same-origin, so this is the same handler on a second
+    // document rather than a forwarding protocol: no new message type, and no
+    // key does anything it did not already do.
+    const deckDocument = (() => {
+      const shapeId = document.pages[0]?.shapeId
+      if (!shapeId) return null
+      try {
+        return slideIframe(shapeId)?.contentDocument ?? null
+      } catch {
+        // A cross-origin deck cannot be reached, and does not need to be: its
+        // keys were never this navigator's to handle.
+        return null
+      }
+    })()
+    deckDocument?.addEventListener('keydown', handler)
+    return () => {
+      window.removeEventListener('keydown', handler)
+      deckDocument?.removeEventListener('keydown', handler)
+    }
   }, [handleNext, handlePrev, document, currentSlide, goToSlide])
 
   const containerStyle: React.CSSProperties = {
