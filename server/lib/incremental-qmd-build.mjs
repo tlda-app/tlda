@@ -83,7 +83,10 @@ export function streamChildOutput(child, name, { intervalMs = 1000, now = Date.n
   const onData = chunk => {
     // Keep the last NON-EMPTY line: TeX pads its output with blank lines and a
     // blank final line would report the build as silent while it is working.
-    const lines = String(chunk).split('\n').map(l => l.trimEnd()).filter(Boolean)
+    // Stripped of ANSI: quarto's progress lines carry SGR colour and `\r`, and
+    // this line reaches the server log and the progress pill verbatim — neither
+    // is a terminal, so the codes would render as garbage around the text.
+    const lines = String(chunk).split('\n').map(l => stripAnsiForLog(l)).filter(l => l.trim())
     if (!lines.length) return
     if (lastLine) dropped += 1
     dropped += lines.length - 1
@@ -96,6 +99,111 @@ export function streamChildOutput(child, name, { intervalMs = 1000, now = Date.n
     flush(true)
     child.stdout?.off?.('data', onData)
     child.stderr?.off?.('data', onData)
+  }
+}
+
+/**
+ * Quarto's output as a reader can read it: no ANSI colour, no carriage returns.
+ *
+ * Quarto narrates with SGR colour and `\r`-prefixed progress lines (`\r[1/3]
+ * index.qmd`). Those bytes are control codes for a terminal, and every surface
+ * this log reaches — build.log, the server log, the build card, the progress
+ * pill — is not one. Logged raw they render as escape garbage around the one
+ * fact they carry, which document a line belongs to.
+ *
+ * Trailing whitespace goes. Leading whitespace stays for the live stream,
+ * where the line is shown as-is; the attributed logger trims it, since a
+ * `doc: ` prefix already says where the line sits and canonical spacing is
+ * what makes the log greppable.
+ */
+const ANSI_ESCAPE_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g
+export function stripAnsiForLog(line) {
+  return String(line ?? '').replace(ANSI_ESCAPE_PATTERN, '').replace(/\r/g, '').trimEnd()
+}
+
+/**
+ * Quarto's per-document progress marker: `[2/3] chapters/foo.qmd`.
+ *
+ * This is the ONLY attribution signal in a whole-book render. Quarto emits one
+ * per document, in render order, and every line after it — warnings, engine
+ * chatter, the error that kills the build — belongs to that document until the
+ * next marker. The `.qmd` requirement is what keeps engine progress (`2/3
+ * [unnamed-chunk-1]`) from promoting a chunk to a document.
+ *
+ * Returns `{ index, total, doc }` or null. Takes the cleaned line.
+ */
+export function parseQuartoDocMarker(cleanLine) {
+  const match = /^\[(\d+)\/(\d+)\]\s+(\S+\.qmd)\s*$/.exec(String(cleanLine || '').trim())
+  if (!match) return null
+  return { index: Number(match[1]), total: Number(match[2]), doc: match[3] }
+}
+
+/**
+ * Which document a failed whole-book render died in, from quarto's own markers.
+ *
+ * A whole-book render is one process for many documents, so the error object
+ * names no document — and the old message named the entry point instead, which
+ * is a guess wearing a filename. Measured 2026-09-28: a build killed by an R
+ * error in `chapters/chapter-estimating-ipw-weights.qmd` reported `quarto
+ * render failed for index.qmd`. The marker stream is the evidence; the last
+ * marker before quarto died is the document it died in.
+ *
+ * Null when no marker is present — and null must stay null, because "not
+ * identified" is the honest answer and any fallback file would be the same
+ * guess again.
+ */
+export function quartoFailingDocFromOutput(error) {
+  for (const stream of [error?.stderr, error?.stdout]) {
+    const markers = String(stream || '')
+      .split('\n')
+      .map(parseQuartoDocMarkerAfterClean)
+      .filter(Boolean)
+    if (markers.length > 0) return markers[markers.length - 1].doc
+  }
+  return null
+}
+
+function parseQuartoDocMarkerAfterClean(rawLine) {
+  return parseQuartoDocMarker(stripAnsiForLog(rawLine))
+}
+
+/**
+ * Log a render's captured output with every line attributed to its document.
+ *
+ * A single-file render's document is its target — exact, since the process
+ * rendered nothing else. A whole-book render's is whatever the last progress
+ * marker named — until the sequence ends. `[3/3]` says the per-document part
+ * is over, so what follows it (`Running script ...`, `Output created: ...`)
+ * is book-level output, not chapter 3's, and is marked unattributed rather
+ * than hung on the last chapter quarto happened to name.
+ *
+ * A line with no document says so and names the render it came from instead
+ * of borrowing a filename: an unattributed book-level line is a fact about
+ * the render, and labelling it with a chapter would be the misattribution
+ * this exists to end.
+ */
+export function logAttributedQuartoOutput(result, addLog, { wholeProject = false, mainFile = '' } = {}) {
+  const unattributedScope = wholeProject ? `whole-book render via ${mainFile}` : `render of ${mainFile}`
+  for (const stream of [result?.stdout, result?.stderr]) {
+    // Per stream, not across them: execFile buffers stdout and stderr
+    // separately and their relative order is lost, so a marker in one stream
+    // is not evidence about a line in the other. Carrying it across would be
+    // the guess the unattributed marker exists to refuse.
+    let current = wholeProject ? null : mainFile
+    let sequenceComplete = false
+    for (const raw of String(stream || '').split('\n')) {
+      const text = stripAnsiForLog(raw).trim()
+      if (!text) continue
+      const marker = parseQuartoDocMarker(text)
+      if (marker) {
+        current = marker.doc
+        sequenceComplete = wholeProject && marker.total > 0 && marker.index >= marker.total
+        addLog(`[qmd] ${marker.doc}: [${marker.index}/${marker.total}]`)
+        continue
+      }
+      if (current && !sequenceComplete) addLog(`[qmd] ${current}: ${text}`)
+      else addLog(`[qmd] unattributed (${unattributedScope}): ${text}`)
+    }
   }
 }
 
@@ -165,8 +273,11 @@ export function childFailureDetail(error, { maxOutputChars = 4000 } = {}) {
   // Splitting the window rather than concatenating and trimming: a long stderr
   // must not be able to crowd out a short stdout, which is the same
   // one-stream-wins defect in a slower form. The total stays what it was.
+  // Stripped of ANSI before the budget is measured: quarto and R colour their
+  // errors, and the codes would both inflate the window and render as garbage
+  // on the card, where no terminal interprets them.
   const streams = [['stderr', error?.stderr], ['stdout', error?.stdout]]
-    .map(([label, value]) => [label, String(value || '').trim()])
+    .map(([label, value]) => [label, stripAnsiForLog(value).trim()])
     .filter(([, value]) => value)
   if (streams.length === 0) return `${how}, and printed nothing`
 
@@ -524,13 +635,16 @@ async function renderInOutput(quarto, outDir, mainFile, addLog, { wholeProject =
     // then presents the last progress line as the cause — which is how a deck
     // failed four times on 2026-09-12 naming no reason anyone could act on.
     // How it ended leads; what it printed follows, labelled as output.
-    throw new Error(`quarto render failed for ${mainFile}: ${childFailureDetail(e)}`)
+    //
+    // A single-file render names its target; a whole-book render names the
+    // document its markers say it died in. Naming the entry point instead is
+    // how a build killed in chapter 2 of 3 reported `failed for index.qmd`.
+    const failingDoc = wholeProject ? quartoFailingDocFromOutput(e) : mainFile
+    const subject = failingDoc
+      || `whole-book render via ${mainFile} (failing document not identified in quarto's output)`
+    throw new Error(`quarto render failed for ${subject}: ${childFailureDetail(e)}`)
   }
-  for (const stream of [result.stdout, result.stderr]) {
-    for (const line of String(stream || '').split('\n')) {
-      if (line.trim()) addLog(`[qmd] ${line}`)
-    }
-  }
+  logAttributedQuartoOutput(result, addLog, { wholeProject, mainFile })
 }
 
 /**
@@ -1877,7 +1991,12 @@ export async function buildIncrementalQmd({
         componentPages.push(successfulChapterPage(outDir, root))
       } catch (error) {
         const message = error?.message || String(error)
-        addLog(`[qmd] ${root}: failed independently: ${message}`)
+        // `[build] `, not `[qmd] `: the build/errors endpoint and the card
+        // read failures out of build.log by that marker, and a failure only
+        // in the progress log reaches no one. The deck pass already marks its
+        // independent failures this way; a chapter's is the same shape — the
+        // build stands while this document's last good render keeps serving.
+        addLog(`[build] ${root}: failed independently: ${message}`)
         componentPages.push(failedChapterPage(outDir, root, message))
       }
     }

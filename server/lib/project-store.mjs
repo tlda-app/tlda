@@ -1032,11 +1032,33 @@ export async function extractPipelineWarningsAsync(name) {
  */
 const BUILD_LOG_MARKER = /^\[[A-Za-z0-9][A-Za-z0-9-]*\] /
 const MAX_CONTINUATION_LINES = 40
+const BUILD_LOG_ANSI_PATTERN = /\u001b\[[0-9;?]*[a-zA-Z]/g
+
+/**
+ * A quarto warning line, with the document it belongs to.
+ *
+ * The attributed log writes `[qmd] chapters/foo.qmd: WARN: ...`; logs from
+ * before attribution write `[qmd] WARN: ...` (possibly with quarto's own ANSI
+ * colour still on). Both are warnings; only the first names a file, and the
+ * second must not borrow one. Null for anything that is not a warning line.
+ */
+export function parseQmdWarnLine(line) {
+  if (!String(line || '').startsWith('[qmd] ')) return null
+  const clean = String(line).slice('[qmd] '.length).replace(BUILD_LOG_ANSI_PATTERN, '').replace(/\r/g, '').trim()
+  const attributed = /^(\S+\.qmd): WARN: ([\s\S]*)$/.exec(clean)
+  if (attributed) return { message: `${attributed[1]}: WARN: ${attributed[2]}`.trim(), file: attributed[1], line: null }
+  const bare = /^WARN: ([\s\S]*)$/.exec(clean)
+  if (bare) return { message: `WARN: ${bare[1]}`.trim(), file: null, line: null }
+  const unattributed = /^unattributed \(([^)]*)\): WARN: ([\s\S]*)$/.exec(clean)
+  if (unattributed) return { message: `unattributed (${unattributed[1]}): WARN: ${unattributed[2]}`.trim(), file: null, line: null }
+  return null
+}
 
 async function buildLogErrors(name) {
   const logText = await readTextOrNull(join(projectDir(name), 'build.log'))
   if (logText === null) return { errors: [], warnings: [], logMissing: true }
   const errors = []
+  const warnings = []
   let open = null
   for (const line of logText.split('\n')) {
     if (line.startsWith('[build] ')) {
@@ -1044,6 +1066,15 @@ async function buildLogErrors(name) {
       // Only an entry that announces output collects any; see above.
       open = message.endsWith(':') ? { message, tail: [] } : null
       errors.push(open || { message, tail: [] })
+      continue
+    }
+    // A warning is a tagged line like any other: it closes an open error
+    // entry rather than being swallowed into it, and it is collected with
+    // the document the log attributes it to.
+    const warn = parseQmdWarnLine(line)
+    if (warn) {
+      open = null
+      if (warn.message) warnings.push(warn)
       continue
     }
     if (BUILD_LOG_MARKER.test(line)) {
@@ -1060,7 +1091,7 @@ async function buildLogErrors(name) {
     errors: errors
       .map((error) => ({ message: [error.message, ...error.tail].join('\n').trim() }))
       .filter((error) => error.message),
-    warnings: [],
+    warnings,
     logMissing: false,
   }
 }
