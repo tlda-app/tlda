@@ -49,6 +49,35 @@ export function rsyncInstanceName(rsyncParent, instanceProject) {
  * timeout for what was a disk error, and forwarding the message as staged
  * would publish a half-filled tree.
  */
+/**
+ * The rsync daemon module config, as text. Pure so the suite can assert on
+ * the lines that matter rather than on a daemon only production runs as root
+ * (the executor boots a server on import, so the assertion lives here).
+ *
+ * `uid`/`gid` are load-bearing, not hygiene: the daemon runs as root, and
+ * without them transfers run as nobody, which cannot enter the workers'
+ * 0700 instance directories — every remote publish fails with
+ * `change_dir … failed: Permission denied`. Measured on pic-dev 2026-09-29
+ * with a scratch daemon and its own secret: 0700 refused (exit 23, the
+ * production signature), 0755 served, and 0700 served once these two lines
+ * were added. The module stays read-only and secret-gated; root only reads
+ * instance trees back out.
+ */
+export function rsyncDaemonModuleConfig({ module, path, secretsFile }) {
+  return [
+    `[${module}]`,
+    `  path = ${path}`,
+    '  read only = yes',
+    '  list = no',
+    '  auth users = build',
+    `  secrets file = ${secretsFile}`,
+    '  hosts allow = *',
+    '  uid = root',
+    '  gid = root',
+    '',
+  ].join('\n')
+}
+
 export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, onCache }) {
   // Async because the clone is: the executor's loop relays heartbeats and
   // RPCs while a staging runs, and a synchronous tree copy there is the same

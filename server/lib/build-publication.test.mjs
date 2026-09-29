@@ -380,3 +380,68 @@ test('publication marks a trailerless revision as predating recording', async ()
     for (const dir of [root, instanceRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// The qmd render queue publishes each unit before the next renders: the same
+// growing instance, published N times for one revision with the partial item
+// set `['output', 'build.log']`, then once more in full at the end. Three
+// properties have to hold or the queue cannot work: a repeated publication of
+// the revision the head already points at must succeed (a commit is its own
+// ancestor — if the ancestor check ever reads self-ancestry as stale, every
+// unit after the first refuses and the queue stops after one page); served
+// bytes must progress with each publication; and a publication for a revision
+// the head has moved past must refuse, which is the signal the queue uses to
+// stop draining a book nobody publishes.
+test('per-unit partial publications progress one revision and refuse once superseded', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-per-unit-'))
+  const growingRoot = mkdtempSync(join(tmpdir(), 'tlda-build-per-unit-growing-'))
+  const winnerRoot = mkdtempSync(join(tmpdir(), 'tlda-build-per-unit-winner-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const base = await git.acceptRevision({
+      project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base',
+    })
+    await publishBuildInstance(name, base, 1, instance(growingRoot, name, 'base'), [])
+
+    const queued = await git.acceptRevision({
+      project: name, parent: base, files: [{ path: 'main.md', content: 'queued' }], message: 'queued',
+    })
+    const growing = join(growingRoot, name)
+    // Unit one lands in the instance; the first partial publication serves it
+    // and advances the head to the queued revision.
+    writeFileSync(join(growing, 'output', 'unit-one.html'), 'unit one')
+    const first = await publishBuildInstance(name, queued, 2, growing, [], ['output', 'build.log'])
+    assert.equal(first.published, true)
+    assert.equal(await git.head(name), queued)
+    assert.equal(readFileSync(join(root, name, 'output', 'unit-one.html'), 'utf8'), 'unit one')
+    assert.equal(readFileSync(join(root, name, 'source', 'main.md'), 'utf8'), 'base source',
+      'a partial publication must not advance source mid-queue')
+
+    // Unit two joins the same instance; the repeat publication for the SAME
+    // revision must succeed — this is the load-bearing assertion, the one the
+    // whole queue stands on.
+    writeFileSync(join(growing, 'output', 'unit-two.html'), 'unit two')
+    const second = await publishBuildInstance(name, queued, 2, growing, [], ['output', 'build.log'])
+    assert.equal(second.published, true, 'repeating the head revision must publish, not refuse as stale')
+    assert.equal(readFileSync(join(root, name, 'output', 'unit-two.html'), 'utf8'), 'unit two')
+    assert.equal(readFileSync(join(root, name, 'output', 'unit-one.html'), 'utf8'), 'unit one',
+      'an earlier unit must survive a later unit publishing over it')
+
+    // A newer revision wins the race with a full publication; the queued
+    // revision's next unit then refuses, and the queue stops on that refusal.
+    const winner = await git.acceptRevision({
+      project: name, parent: queued, files: [{ path: 'main.md', content: 'winner' }], message: 'winner',
+    })
+    await publishBuildInstance(name, winner, 3, instance(winnerRoot, name, 'winner'), [])
+    assert.equal(await git.head(name), winner)
+    writeFileSync(join(growing, 'output', 'unit-three.html'), 'unit three')
+    const stale = await publishBuildInstance(name, queued, 2, growing, [], ['output', 'build.log'])
+    assert.equal(stale.published, false, 'a revision the head moved past must refuse so the queue stops')
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, growingRoot, winnerRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})

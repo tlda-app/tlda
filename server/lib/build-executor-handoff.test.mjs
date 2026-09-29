@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { createHandoff, rsyncInstanceName } from './build-executor-handoff.mjs'
+import { createHandoff, rsyncDaemonModuleConfig, rsyncInstanceName } from './build-executor-handoff.mjs'
 
 function instanceTree() {
   const root = mkdtempSync(join(tmpdir(), 'tlda-handoff-test-'))
@@ -147,4 +147,20 @@ test('messages without an instance pass through untouched', async () => {
   const nullInstance = { t: 'rpc', id: 3, m: 'publishBuildDiagnostics', a: ['course', null, 'early failure'] }
   await handle(nullInstance, 'channel')
   assert.deepEqual(sent[1], nullInstance)
+})
+
+test('the rsync module transfers as root against 0700 instance dirs', () => {
+  const conf = rsyncDaemonModuleConfig({ module: 'instances', path: '/srv/instances', secretsFile: '/srv/rsyncd.secrets' })
+  assert.match(conf, /^\[instances\]$/m)
+  assert.match(conf, /^  path = \/srv\/instances$/m)
+  // Load-bearing: without these the root-run daemon transfers as nobody and
+  // every remote publish fails with change_dir permission-denied (measured
+  // on pic-dev 2026-09-29; the suite cannot run a daemon as root, so the
+  // lines themselves are the assertion).
+  assert.match(conf, /^  uid = root$/m)
+  assert.match(conf, /^  gid = root$/m)
+  // And the module stays read-only and secret-gated: root reads instance
+  // trees back out, nothing more.
+  assert.match(conf, /^  read only = yes$/m)
+  assert.match(conf, /^  auth users = build$/m)
 })

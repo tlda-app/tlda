@@ -62,7 +62,7 @@ import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { createForkTransport } from '../server/lib/build-transport.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
-import { createHandoff } from '../server/lib/build-executor-handoff.mjs'
+import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 
@@ -143,16 +143,7 @@ function reapStaleRsyncDaemon() {
 
 function startRsyncDaemon() {
   mkdirSync(RSYNC_PARENT, { recursive: true })
-  writeFileSync(RSYNC_CONF, [
-    `[${RSYNC_MODULE}]`,
-    `  path = ${RSYNC_PARENT}`,
-    '  read only = yes',
-    '  list = no',
-    '  auth users = build',
-    `  secrets file = ${RSYNC_SECRETS}`,
-    '  hosts allow = *',
-    '',
-  ].join('\n'))
+  writeFileSync(RSYNC_CONF, rsyncDaemonModuleConfig({ module: RSYNC_MODULE, path: RSYNC_PARENT, secretsFile: RSYNC_SECRETS }))
   writeFileSync(RSYNC_SECRETS, `build:${TOKEN}\n`, { mode: 0o600 })
   reapStaleRsyncDaemon()
   const args = ['--daemon', '--no-detach', `--config=${RSYNC_CONF}`, `--port=${RSYNC_PORT}`]
