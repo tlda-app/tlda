@@ -1467,10 +1467,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // Quarto's page colour, read before the transparency rules below land on
   // body. Reveal's scroll view snapshots this same value as its per-page
   // background fallback, so this is reveal's own choice of colour rather than
-  // a new one -- measured on rvs-deck-solo, the three pages that took the
-  // fallback carry rgb(237,242,245) while the other 33 take reveal's per-slide
-  // branch and get transparent, because quarto authors no .slide-background.
-  // Mixed like that, a slide past the second paints onto bare canvas.
+  // a new one.
+  //
+  // The fallback is not what most pages get. Reveal prefers each slide's own
+  // .slide-background, and quarto authors none, so that branch hands back
+  // transparent while the few pages that reach the fallback get real paper.
+  // A deck mixed that way paints its first slides and then puts the rest of
+  // its content straight onto the canvas.
   var deckPageBackground = null;
 
   // The pages reveal actually built, in the order it built them.
@@ -1576,11 +1579,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // We drive navigation from the canvas, so reveal's snapping has nothing
       // to do here. Size them to their page and take them out of hit-testing.
       '.reveal-viewport.reveal-scroll .scroll-snap-point{height:100%!important;pointer-events:none!important}',
-      // The page is the slide's paper. Reveal writes a per-page background
-      // inline from each slide's .slide-background, which quarto leaves
-      // transparent, so without this the strip is 33 void pages and 3 painted
-      // ones. An !important declaration beats reveal's non-important inline
-      // style, so its own values are left alone and any rebuild is covered.
+      // The page is the slide's paper. Without this the strip is mostly void
+      // pages and a few painted ones, for the reason recorded above.
+      // An !important declaration beats reveal's non-important inline style,
+      // so its own values are left alone and any rebuild is covered.
       // Authored per-slide backgrounds sit inside the page and still paint
       // over this; the gaps between pages are untouched, so the canvas still
       // shows through where it did.
