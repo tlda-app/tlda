@@ -1491,6 +1491,42 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return page.querySelector('section');
   }
 
+  // The page whose slide carries a given reveal address.
+  function deckPageAtAddress(h, v) {
+    var pages = document.querySelectorAll('.scroll-page');
+    for (var i = 0; i < pages.length; i++) {
+      var section = deckSectionOf(pages[i]);
+      if (!section) continue;
+      var at = Reveal.getIndices(section);
+      if (at && at.h === h && (at.v || 0) === (v || 0)) return { section: section, index: i };
+    }
+    return null;
+  }
+
+  // Point reveal at the slide a fragment command names, so the step lands on
+  // the slide the reader is looking at.
+  //
+  // Reveal's scroll view takes its active page from
+  // scrollTop / (scrollHeight - offsetHeight). The deck strip never scrolls, so
+  // that ratio is structurally 0 and always resolves to page 0 -- and it is
+  // recomputed from layout(), not only from onScroll, so any layout pass puts
+  // the active slide back to the first one however the address was set.
+  // Addressing the slide when the command arrives wins that race by not
+  // entering it; making the address stick does not. The same sync drives lazy
+  // loading, which is why it is left alone rather than suppressed.
+  //
+  // Only when the slide is not already current: setCurrentScrollPage's third
+  // argument is the fragment index, so re-asserting a slide that is already
+  // current rewinds its fragments to 0 -- measured, it pinned the deck on the
+  // second fragment forever.
+  function addressFragmentTarget(data) {
+    if (!data || data.indexh === undefined || data.indexh === null) return;
+    if (!Reveal.isScrollView || !Reveal.isScrollView() || !Reveal.setCurrentScrollPage) return;
+    var found = deckPageAtAddress(data.indexh, data.indexv || 0);
+    if (!found || Reveal.getCurrentSlide() === found.section) return;
+    Reveal.setCurrentScrollPage(found.section, found.index, 0);
+  }
+
   // The extent is enumerated per slide. Reveal's own getHorizontalSlides() and
   // getVerticalSlides() disagree with the slides themselves -- measured on one
   // deck in one call, they answered 2 and 0 against 4 real columns and verticals
@@ -1980,6 +2016,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // fragments without navigating, and availableFragments() above already
       // guarantees there is one to step.
       if (e.data.type === 'tlda-fragment-next') {
+        addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.next) {
           if (Reveal.nextFragment) Reveal.nextFragment(); else Reveal.next();
@@ -1987,6 +2024,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
       }
       if (e.data.type === 'tlda-fragment-prev') {
+        addressFragmentTarget(e.data);
         var avail = Reveal.availableFragments();
         if (avail && avail.prev) {
           if (Reveal.prevFragment) Reveal.prevFragment(); else Reveal.prev();
@@ -1994,6 +2032,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
       }
       if (e.data.type === 'tlda-fragment-goto') {
+        addressFragmentTarget(e.data);
         goToVisibleFragmentCount(parseInt(e.data.current || '0', 10) || 0);
         setTimeout(reportFragmentState, 50);
         setTimeout(reportSlideHeight, 50);

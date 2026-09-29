@@ -131,14 +131,38 @@ function slideIndexAtPoint(document: SvgDocument, point: { x: number; y: number 
   return i >= 0 ? i : 0
 }
 
-/** Send fragment step message to the slide's iframe */
-function stepFragment(shapeId: string, direction: 'next' | 'prev'): boolean {
+/**
+ * Send fragment step message to the slide's iframe.
+ *
+ * The address travels with the command. In a deck strip reveal derives its
+ * active page from scroll position, which is structurally 0 because nothing
+ * scrolls, so `getCurrentSlide()` reverts to the first slide after any layout
+ * pass. A command that means "this slide's next fragment" therefore has to say
+ * which slide it means; the deck cannot be relied on to still know.
+ */
+function stepFragment(
+  shapeId: string,
+  direction: 'next' | 'prev',
+  at?: { indexh?: number; indexv?: number },
+): boolean {
   const el = slideIframe(shapeId)
   if (!el?.contentWindow) return false
   el.contentWindow.postMessage({
     type: direction === 'next' ? 'tlda-fragment-next' : 'tlda-fragment-prev',
+    indexh: at?.indexh,
+    indexv: at?.indexv ?? 0,
   }, '*')
   return true
+}
+
+/** The address a fragment key carries, for keys of the form `shapeId#h,v`. */
+function addressFromKey(key: string): { indexh?: number; indexv?: number } | undefined {
+  const hash = key.lastIndexOf('#')
+  if (hash < 0) return undefined
+  const [h, v] = key.slice(hash + 1).split(',')
+  const indexh = Number.parseInt(h, 10)
+  if (!Number.isFinite(indexh)) return undefined
+  return { indexh, indexv: Number.parseInt(v, 10) || 0 }
 }
 
 function reconcileFragment(shapeId: string, key: string, targetCurrent: number): boolean {
@@ -147,9 +171,12 @@ function reconcileFragment(shapeId: string, key: string, targetCurrent: number):
   const delta = targetCurrent - fs.current
   if (delta === 0) return true
   const direction = delta > 0 ? 'next' : 'prev'
+  // Reconciliation steps the slide the key names, for the same reason the
+  // controls do: the deck's own idea of "current" does not survive a layout.
+  const at = addressFromKey(key)
   let sent = false
   for (let i = 0; i < Math.abs(delta); i++) {
-    sent = stepFragment(shapeId, direction) || sent
+    sent = stepFragment(shapeId, direction, at) || sent
   }
   return sent
 }
@@ -345,7 +372,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // fragments must never hold the camera back.
     const action = nextSlideAction(fragmentState, fragmentKeyForBox(box), currentSlide, totalSlides)
     if (action === 'step-fragment') {
-      stepFragment(box.shapeId, 'next')
+      stepFragment(box.shapeId, 'next', box)
       return
     }
     // No more fragments — go to next slide
@@ -360,7 +387,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // Try going back a fragment first — this slide's own only
     const action = prevSlideAction(fragmentState, fragmentKeyForBox(box), currentSlide)
     if (action === 'step-fragment') {
-      stepFragment(box.shapeId, 'prev')
+      stepFragment(box.shapeId, 'prev', box)
       return
     }
     // No more fragments back — go to prev slide
