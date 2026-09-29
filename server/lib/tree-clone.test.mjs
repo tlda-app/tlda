@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { cloneTree, linkTree } from './tree-clone.mjs'
+import { cloneTree, copyTreeFallback, linkTree } from './tree-clone.mjs'
 
 // A publication-shaped tree: a real file, a relative symlink to a twin (the
 // static/app de-dupe shape), and a nested directory. The link must arrive as
@@ -44,6 +44,44 @@ test('cloneTree refuses an existing destination rather than nesting inside it', 
     const dest = join(root, 'dest')
     mkdirSync(dest)
     await assert.rejects(() => cloneTree(src, dest), /refuses to copy over an existing path/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// Production, 2026-09-29: a thin staging held `output/static/page-info.json`
+// as a link to an app twin that end assembly never wrote, and the clone
+// died dereferencing it — three dead recovery builds. The fallback tier is
+// pinned directly because the suite cannot run the Node that threw (Node
+// 24's `cp` stats link targets where Node 26's does not, same flags); the
+// contract below has no version surface for that to hide behind.
+test('copyTreeFallback copies content and carries links — including dangling ones — verbatim', async () => {
+  const { root, src } = fixture()
+  try {
+    const dangling = join(src, 'static', 'page-info.json')
+    symlinkSync('../app/page-info.json', dangling)
+    const dest = join(root, 'dest')
+    const result = await copyTreeFallback(src, dest)
+    assert.equal(result, undefined)
+    assert.equal(readFileSync(join(dest, 'top.txt'), 'utf8'), 'top')
+    const carried = join(dest, 'static', 'page-info.json')
+    assert.equal(lstatSync(carried).isSymbolicLink(), true, 'the dangling link must arrive as a link')
+    assert.equal(readlinkSync(carried), '../app/page-info.json')
+    assert.equal(lstatSync(join(dest, 'static', 'book', 'page.html')).isSymbolicLink(), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('cloneTree preserves a dangling link without dereferencing it', async () => {
+  const { root, src } = fixture()
+  try {
+    symlinkSync('../app/page-info.json', join(src, 'static', 'page-info.json'))
+    const dest = join(root, 'dest')
+    await cloneTree(src, dest)
+    const carried = join(dest, 'static', 'page-info.json')
+    assert.equal(lstatSync(carried).isSymbolicLink(), true)
+    assert.equal(readlinkSync(carried), '../app/page-info.json')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

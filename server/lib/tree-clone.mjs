@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { cp, link, lstat, mkdir, readdir, readlink, symlink } from 'node:fs/promises'
+import { chmod, copyFile, link, lstat, mkdir, readdir, readlink, rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 
@@ -21,10 +21,21 @@ import { spawn } from 'node:child_process'
  * exists to refuse. The attempt resolves in milliseconds whether it holds or
  * fails; only the fallback costs time, and it costs it off-loop.
  *
- * Semantics match `cp(src, dest, { recursive: true, verbatimSymlinks: true })`
- * on every path, including the fallback: symlinks arrive as links, never
- * dereferenced. A qmd publication's static tree is links to its app twins;
+ * Semantics are links-verbatim on every tier: symlinks arrive as links, never
+ * dereferenced — including DANGLING links, whose targets are never even
+ * stat-ed. A qmd publication's static tree is links to its app twins;
  * following them would both inflate the copy and change what gets published.
+ * And a thin tree can hold a link whose twin was never written (seen
+ * 2026-09-29: `output/static/page-info.json` pointing at an absent app twin
+ * after a failed end assembly); the clone carries it like any link, and the
+ * reader that needs the target fails honestly — one file, not the build.
+ *
+ * No tier uses `node:fs/promises` `cp`, deliberately. Its symlink handling
+ * is Node-version-dependent: with identical flags (`recursive,
+ * verbatimSymlinks`) it preserves a dangling link on Node 26 and throws
+ * `ENOENT stat` on the target on Node 24 (production stack, three dead
+ * recovery builds). `cp -RP` and the manual copy below have no such version
+ * surface: `lstat` never follows, `symlink` never resolves.
  *
  * `dest` must not exist. Both callers name a fresh path by construction, so an
  * existing `dest` is a caller bug — and `cp -R` answers one by nesting the
@@ -35,38 +46,81 @@ import { spawn } from 'node:child_process'
  * `copy` when it fell back, with the reason so a box that never clones says
  * so rather than silently paying full price.
  */
-export function cloneTree(src, dest) {
-  return new Promise((resolve, reject) => {
-    if (existsSync(dest)) {
-      reject(new Error(`cloneTree refuses to copy over an existing path: ${dest}`))
-      return
-    }
-    const [command, args] = process.platform === 'darwin'
-      ? ['cp', ['-cRP', src, dest]]
-      : ['cp', ['--reflink=always', '-RP', src, dest]]
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+function runCp(args) {
+  return new Promise(resolve => {
+    const child = spawn('cp', args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let stderr = ''
     child.stderr?.on('data', chunk => { stderr += chunk })
-    child.on('error', async error => {
-      try {
-        await cp(src, dest, { recursive: true, verbatimSymlinks: true })
-        resolve({ method: 'copy', fallbackReason: `${command} could not run: ${error.message}` })
-      } catch (copyError) { reject(copyError) }
-    })
-    child.on('close', async status => {
-      if (status === 0 && existsSync(dest)) {
-        resolve({ method: 'clone', fallbackReason: null })
-        return
-      }
-      try {
-        await cp(src, dest, { recursive: true, verbatimSymlinks: true })
-        resolve({
-          method: 'copy',
-          fallbackReason: `${command} ${args.join(' ')} exited ${status}: ${stderr.trim()}`,
-        })
-      } catch (copyError) { reject(copyError) }
-    })
+    child.on('error', error => resolve({ ok: false, reason: `cp could not run: ${error.message}` }))
+    child.on('close', status => resolve(status === 0
+      ? { ok: true, reason: null }
+      : { ok: false, reason: `cp ${args.join(' ')} exited ${status}: ${stderr.trim()}` }))
   })
+}
+
+export async function cloneTree(src, dest) {
+  if (existsSync(dest)) {
+    throw new Error(`cloneTree refuses to copy over an existing path: ${dest}`)
+  }
+  // Tier 1: the reflink attempt. `-P` on every `cp` tier: links are data,
+  // never followed.
+  const attemptArgs = process.platform === 'darwin'
+    ? ['-cRP', src, dest]
+    : ['--reflink=always', '-RP', src, dest]
+  const attempt = await runCp(attemptArgs)
+  if (attempt.ok && existsSync(dest)) return { method: 'clone', fallbackReason: null }
+  // A failed tier can leave a partial `dest`, and the next `cp -RP` answers
+  // an existing destination by nesting inside it — the silent wrong tree the
+  // top-of-function refusal exists to prevent. Clear it between tiers.
+  await rm(dest, { recursive: true, force: true }).catch(() => {})
+  // Tier 2: a plain byte copy at C speed. This is the tier Fly always takes
+  // (overlayfs cannot reflink); it preserves links, modes, and dangling
+  // links alike, with no Node version anywhere in it.
+  const plain = await runCp(['-RP', src, dest])
+  if (plain.ok && existsSync(dest)) {
+    return { method: 'copy', fallbackReason: attempt.reason }
+  }
+  await rm(dest, { recursive: true, force: true }).catch(() => {})
+  // Tier 3: no `cp` binary at all (or one that refuses). Fully manual, fully
+  // async, `lstat`-driven: a symlink's target is never touched, so a
+  // dangling link copies like any other.
+  try {
+    await copyTreeFallback(src, dest)
+  } catch (error) {
+    await rm(dest, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  return { method: 'copy', fallbackReason: `${attempt.reason}; then ${plain.reason}` }
+}
+
+/**
+ * Copy a tree file by file, creating `dest` (which must not exist).
+ *
+ * The last tier of `cloneTree`, exported so the suite can pin its contract
+ * directly: links verbatim, dangling links harmless, modes preserved. A
+ * half-copied `dest` is removed on failure, so a retry never meets the
+ * existing-destination refusal over a corpse.
+ */
+export async function copyTreeFallback(src, dest) {
+  const stat = await lstat(src)
+  if (stat.isSymbolicLink()) {
+    await symlink(await readlink(src), dest)
+    return
+  }
+  if (stat.isDirectory()) {
+    await mkdir(dest)
+    for (const entry of await readdir(src)) {
+      await copyTreeFallback(join(src, entry), join(dest, entry))
+    }
+    await chmod(dest, stat.mode).catch(() => {})
+    return
+  }
+  if (stat.isFile()) {
+    await copyFile(src, dest)
+    await chmod(dest, stat.mode).catch(() => {})
+    return
+  }
+  throw new Error(`copyTreeFallback refuses to copy non-file ${src}`)
 }
 
 /**
