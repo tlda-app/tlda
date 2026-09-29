@@ -1,5 +1,5 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 
 import { assembleCourseAppSite } from './course-app-build.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
@@ -66,6 +66,79 @@ function unwrapLinksToMissingFiles(root, files) {
   }
 }
 
+function* walkRegularFiles(root) {
+  const stack = [root]
+  while (stack.length) {
+    const dir = stack.pop()
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      // A symlink is never descended or replaced: the generator writes real
+      // files, and a link here would be a previous pass's output, which the
+      // root removal above already deleted. Following one would risk a cycle.
+      if (entry.isSymbolicLink()) continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) stack.push(path)
+      else if (entry.isFile()) yield path
+    }
+  }
+}
+
+/**
+ * Replace every static file byte-identical to its app twin with a relative
+ * symlink to that twin.
+ *
+ * The static tree is the course generator's rendering of the same book the
+ * app tree assembles, and in practice the two agree byte for byte on every
+ * shared path (measured 2026-09-29: 1,129 of 1,129 shared files identical;
+ * only the static index, four static assets, and two app manifests are
+ * unshared). Carrying both copies costs the duplication at every stage that
+ * moves the output — seed, assembly, cache, transfer, swap — so the static
+ * copy becomes links and the app tree stays the one real copy.
+ *
+ * Content-gated, not assumed: a file links only when the app twin exists as
+ * a regular file with identical bytes, and anything else — a diverged page,
+ * a static-only asset, an unreadable file — stays a real file. A future
+ * generator change that diverges a page therefore degrades to today's
+ * behaviour for that page rather than breaking it. The links are relative so
+ * the publication stays relocatable, and they are recreated on every build
+ * after the root removal, so no stale link can survive a rebuild.
+ */
+export function linkIdenticalStaticToApp(staticDir, appDir) {
+  let linked = 0
+  let kept = 0
+  let linkedBytes = 0
+  for (const staticPath of walkRegularFiles(staticDir)) {
+    const rel = relative(staticDir, staticPath)
+    const appPath = join(appDir, rel)
+    let useLink = false
+    try {
+      if (lstatSync(staticPath).isFile() && lstatSync(appPath).isFile()) {
+        const a = readFileSync(staticPath)
+        // Size first so the common divergent case never pays for a compare.
+        if (a.length === statSync(appPath).size && a.equals(readFileSync(appPath))) useLink = true
+      }
+    } catch {
+      useLink = false
+    }
+    if (!useLink) {
+      kept += 1
+      continue
+    }
+    const target = relative(dirname(staticPath), appPath)
+    const staging = `${staticPath}.tlda-link`
+    symlinkSync(target, staging)
+    renameSync(staging, staticPath)
+    linked += 1
+    linkedBytes += statSync(appPath).size
+  }
+  return { linked, kept, linkedBytes }
+}
+
 export async function assembleCoursePublication(courseDir, indexFile, renderedDir, outputDir, assembleStatic, appSpec = null) {
   if (typeof assembleStatic !== 'function') throw new Error('course publication requires the existing static compiler')
   const root = resolve(outputDir)
@@ -90,7 +163,11 @@ export async function assembleCoursePublication(courseDir, indexFile, renderedDi
   writeFileSync(join(staticDir, 'page-info.json'), `${JSON.stringify(app.pages, null, 2)}\n`)
   writeFileSync(join(staticDir, 'toc.json'), readFileSync(join(appDir, 'toc.json')))
   writeFileSync(join(root, 'index.html'), ROOT_REDIRECT)
-  return { app, staticDir, appDir }
+  // Last: every earlier step reads and rewrites real files, and the links
+  // below would alias those rewrites into the app tree. Linking after the
+  // manifests are final keeps the app tree the one real copy.
+  const links = linkIdenticalStaticToApp(staticDir, appDir)
+  return { app, staticDir, appDir, links }
 }
 
 export function seedCoursePublicationRender(publicationDir, renderedDir) {

@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
-import { assembleCoursePublication, buildCoursePublication, publicationMetadata, seedCoursePublicationRender } from './course-publication-build.mjs'
+import { assembleCoursePublication, buildCoursePublication, linkIdenticalStaticToApp, publicationMetadata, seedCoursePublicationRender } from './course-publication-build.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { deriveCourseAppSpec } from './course-app-build.mjs'
 
@@ -250,6 +250,69 @@ test('real qtm285 publication preserves app chrome and merges all current schedu
   assert.match(appIndexHtml, /href=["']decks\/chapter-sampling-slides\.html["']/)
   assert.match(appIndexHtml, /\[solutions\]/)
   assert.doesNotMatch(appIndexHtml, /href=["']homework\/homework-calibration-solutions\.html["']/)
+})
+
+test('static files identical to their app twins become relative links to them', async () => {
+  const { course, output } = fixture()
+  const result = await buildCoursePublication({
+    courseDir: course,
+    indexFile: 'index.md',
+    outputDir: output,
+    render: async renderedDir => writeRender(renderedDir),
+    assembleStatic,
+  })
+  const linkedPage = join(output, 'static/book/chapters/one.html')
+  assert.equal(lstatSync(linkedPage).isSymbolicLink(), true)
+  // Relative, so the publication stays relocatable, and resolving to the twin.
+  assert.equal(resolve(dirname(linkedPage), readlinkSync(linkedPage)), join(output, 'app/book/chapters/one.html'))
+  assert.equal(readFileSync(linkedPage, 'utf8'), readFileSync(join(output, 'app/book/chapters/one.html'), 'utf8'))
+  assert.equal(lstatSync(join(output, 'static/page-info.json')).isSymbolicLink(), true)
+  assert.equal(lstatSync(join(output, 'static/toc.json')).isSymbolicLink(), true)
+  // The generator's own index has no app twin and stays a real file.
+  assert.equal(lstatSync(join(output, 'static/index.html')).isSymbolicLink(), false)
+  // The app tree stays the one real copy: nothing in it may be a link.
+  assert.equal(lstatSync(join(output, 'app/book/chapters/one.html')).isSymbolicLink(), false)
+  assert.equal(result.links.linked > 0, true)
+  assert.equal(result.links.kept > 0, true)
+})
+
+test('a static page the generator renders differently stays a real file', async () => {
+  const { course, output } = fixture()
+  const assembleDivergedStatic = async args => {
+    await assembleStatic(args)
+    writeFileSync(join(args.outputDir, 'book/chapters/one.html'), '<h1>The generator disagrees</h1>')
+  }
+  const result = await buildCoursePublication({
+    courseDir: course,
+    indexFile: 'index.md',
+    outputDir: output,
+    render: async renderedDir => writeRender(renderedDir),
+    assembleStatic: assembleDivergedStatic,
+  })
+  const diverged = join(output, 'static/book/chapters/one.html')
+  assert.equal(lstatSync(diverged).isSymbolicLink(), false)
+  assert.match(readFileSync(diverged, 'utf8'), /The generator disagrees/)
+  // Its identical siblings still link.
+  assert.equal(lstatSync(join(output, 'static/book/homework/hw.html')).isSymbolicLink(), true)
+  assert.equal(result.links.kept >= 2, true)
+})
+
+test('linking twice over an assembled publication changes nothing', async () => {
+  const { course, output } = fixture()
+  await buildCoursePublication({
+    courseDir: course,
+    indexFile: 'index.md',
+    outputDir: output,
+    render: async renderedDir => writeRender(renderedDir),
+    assembleStatic,
+  })
+  // Links are skipped, never chained or descended: a second pass links zero.
+  const again = linkIdenticalStaticToApp(join(output, 'static'), join(output, 'app'))
+  assert.equal(again.linked, 0)
+  assert.equal(
+    resolve(join(output, 'static/book/chapters'), readlinkSync(join(output, 'static/book/chapters/one.html'))),
+    join(output, 'app/book/chapters/one.html'),
+  )
 })
 
 test('the render learns whether the prior output seeded it', async () => {

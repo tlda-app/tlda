@@ -171,7 +171,13 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
   }
   await rm(into, { recursive: true, force: true })
   await mkdir(dirname(into), { recursive: true })
-  await cp(outputDir, into, { recursive: true })
+  // Dereferenced, because the patch below REWRITES the staged static twins
+  // (the App switch link) and the static tree shares its identical files
+  // with the app tree as symlinks. Staging the links would make that write
+  // follow the link and inject the static page's switch into the app page —
+  // corrupting the canvas copy while reporting success. A tree with no links
+  // copies identically either way.
+  await cp(outputDir, into, { recursive: true, dereference: true })
   return patchStagedTreeForDestination({ staging: into, distDir, configDir, document })
 }
 

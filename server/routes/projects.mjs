@@ -53,6 +53,7 @@ import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outli
 import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
+import { inventoryPublicationHalves } from '../lib/publication-inventory.mjs'
 import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
@@ -1416,21 +1417,7 @@ router.get('/:name/published-tree', requireRead, async (req, res) => {
       lastBuild: project.lastBuild || null,
     })
   }
-  const files = []
-  const walk = (dir, prefix) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = prefix ? `${prefix}/${entry.name}` : entry.name
-      if (entry.isDirectory()) walk(join(dir, entry.name), path)
-      else if (entry.isFile()) {
-        files.push({ path, size: statSync(join(dir, entry.name)).size, sha256: createHash('sha256').update(readFileSync(join(dir, entry.name))).digest('hex') })
-      }
-    }
-  }
-  // One half keeps the paths it always had, so the class site publish sees the
-  // same inventory it has always seen. Asking for more than one prefixes every
-  // path, because two halves in one list with unprefixed paths is two files at
-  // one name.
-  for (const half of present) walk(join(output, half), present.length > 1 ? half : '')
+  const files = inventoryPublicationHalves(output, present)
   // The preview publish fetches the canvas pages themselves rather than
   // copying their static twins, which needs the app route's publish-raw
   // bypass; a surface without it answers the reader shell, so the publish

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -87,6 +87,22 @@ test('no build output is refused, and the copy that is serving is left alone', a
     /no build output/,
   )
   assert.ok(existsSync(join(staticDir, 'book', 'index.html')), 'the previous copy must keep serving')
+})
+
+test('a linked static twin stages as a real file, so the switch lands on it and not the canvas page', async () => {
+  const outputDir = anOutputDir()
+  rmSync(join(outputDir, 'static', 'book', 'index.html'))
+  symlinkSync('../../app/book/index.html', join(outputDir, 'static', 'book', 'index.html'))
+  const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-served-')), 'site')
+  const document = { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } }
+  await copyBuildOutputToPreview({ outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CONFIG, document })
+
+  const stagedTwin = join(staticDir, 'static', 'book', 'index.html')
+  assert.equal(lstatSync(stagedTwin).isSymbolicLink(), false)
+  assert.match(readFileSync(stagedTwin, 'utf8'), /presentation-mode-switch/)
+  // Without dereferenced staging the twin write follows the link and the
+  // canvas page carries the static page's switch instead of its bridge.
+  assert.doesNotMatch(readFileSync(join(staticDir, 'app', 'book', 'index.html'), 'utf8'), /presentation-mode-switch/)
 })
 
 test('a canvas page with no static twin fails the copy instead of dropping its switch link', async () => {

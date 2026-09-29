@@ -156,7 +156,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
         renderedFormat: 'html',
         lastBuild: new Date().toISOString(),
       })
-      addLog(`[qmd] ${name}: published one course render as static/ and app/ (${membership.documents.length} documents, ${membership.decks.length} decks)`)
+      addLog(`[qmd] ${name}: published one course render as static/ and app/ (${membership.documents.length} documents, ${membership.decks.length} decks; static links ${result.links?.linked ?? 0} identical files to app/, keeps ${result.links?.kept ?? 0})`)
       return { manifest: qmdManifest(project, pages, 'html'), regenerateBookTocs: true }
     })
   }
