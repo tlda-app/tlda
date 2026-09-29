@@ -24,6 +24,7 @@
  */
 
 import { copyFileSync, existsSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, cpSync, readdirSync, renameSync, rmSync, symlinkSync, lstatSync } from 'fs'
+import { createHash } from 'crypto'
 import { basename, dirname, join, posix, relative, resolve } from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -574,15 +575,45 @@ function titleFromRenderedHtml(html, fallback) {
  * URL returned new bytes, and the picture was old. Stamping the reference is
  * what makes the reload reach the figure.
  *
+ * The stamp is derived from the figure's bytes, so it changes if and only if
+ * the figure does. The previous stamp was the render time, which busted every
+ * figure on every render of its page — a prose-only edit re-downloaded
+ * byte-identical plots in full, because a changed URL never gets a 304. A
+ * content stamp makes the prose-only reload free and the changed plot
+ * reachable, and staleness is impossible by construction: identical bytes
+ * always stamp identically.
+ *
  * Only figure directories are stamped. `site_libs` and the OJS runtime are
  * byte-identical across renders, so busting them would re-download ~900KB on
  * every build to fix nothing.
+ *
+ * An explicit `stamp` pins every figure URL to one value; tests and the CLI
+ * `--figure-stamp` flag use that for byte-identical comparisons. Production
+ * passes null and hashes. There is deliberately no fallback between the two:
+ * a figure that cannot be read throws naming the file, because quietly
+ * stamping it with the time would reintroduce this function's old defect
+ * invisibly in exactly the case where something is already wrong.
  */
-function stampFigureUrls(html, stamp = Date.now()) {
+export function stampFigureUrls(html, stamp = null, baseDir = null) {
   return html.replace(
     /(\ssrc=")([^"]*_files\/figure-[^"?]+)(")/g,
-    (_m, before, url, after) => `${before}${url}?v=${stamp}${after}`,
+    (_m, before, url, after) => `${before}${url}?v=${figureStampFor(url, stamp, baseDir)}${after}`,
   )
+}
+
+function figureStampFor(url, stamp, baseDir) {
+  if (stamp !== null && stamp !== undefined) return String(stamp)
+  if (!baseDir) {
+    throw new Error(`[qmd] cannot stamp figure URL ${url}: no directory to read the figure from, and falling back to the time would bust its cache on every render`)
+  }
+  const resolved = resolve(baseDir, url)
+  let bytes
+  try {
+    bytes = readFileSync(resolved)
+  } catch (error) {
+    throw new Error(`[qmd] cannot stamp figure URL ${url} (resolved to ${resolved}): ${error.message}`)
+  }
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16)
 }
 
 /**
@@ -1824,8 +1855,10 @@ export function retainNativeTldaRender(outDir, manifestPath) {
  * suffices). `sourceScopeFiles`, when provided, is written as
  * relevant-files.json; null skips it. `onProjectUpdate` receives the
  * build-status patch the service adapter records on the project; the CLI
- * passes null. `figureStamp` busts figure URLs; it defaults to now, and tests
- * pass a fixed value for byte-identical comparisons.
+ * passes null. `figureStamp` pins every figure URL to one value; tests and
+ * the CLI `--figure-stamp` flag use that for byte-identical comparisons.
+ * Production passes null (the default) and each figure URL is stamped with a
+ * hash of the figure's bytes.
  *
  * Returns `{ manifest, regenerateBookTocs: true }`, the same shape the
  * service adapter has always returned.
@@ -1916,7 +1949,7 @@ export async function buildIncrementalQmd({
   mainFiles,
   name = 'qmd',
   log: addLog = console.log,
-  figureStamp = Date.now(),
+  figureStamp = null,
   projectMeta = {},
   sourceScopeFiles = null,
   onProjectUpdate = null,
@@ -2206,7 +2239,7 @@ export async function buildIncrementalQmd({
       const sourceFile = page.source.file
       const source = readFileSync(join(outDir, sourceFile), 'utf8')
       const withProvenance = injectQuartoOutputProvenance(html, source, sourceFile)
-      writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp))
+      writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp, dirname(path)))
     }
     // Every deck the profile declares that HAS a render — the ones built just
     // now, and the ones the seeded output already carried. Deriving the set
@@ -2246,7 +2279,7 @@ export async function buildIncrementalQmd({
         readFileSync(path, 'utf8'),
         readFileSync(join(outDir, deck), 'utf8'),
         deck,
-      ), figureStamp)
+      ), figureStamp, dirname(path))
       writeFileSync(path, html)
       const info = deckPageInfo(html, prefix ? `${prefix}/${rendered}` : rendered)
       if (info.slides.length === 0) {
@@ -2328,7 +2361,7 @@ export async function buildIncrementalQmd({
       const rendered = stampFigureUrls(markQuartoSourceLines(
         injectQuartoOutputProvenance(readFileSync(renderedPath, 'utf8'), rootSource, root),
         rootSource,
-      ), figureStamp)
+      ), figureStamp, dirname(renderedPath))
       writeFileSync(renderedPath, rendered)
 
       const isDeck = isRevealDeck(rendered)
