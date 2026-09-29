@@ -1476,13 +1476,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // its content straight onto the canvas.
   var deckPageBackground = null;
 
-  // A slide-goto the deck could not act on yet, kept so the deck ends up on the
-  // slide the camera is already showing rather than on its first one.
-  var pendingSlideGoto = null;
-  // Set once init()'s message handler exists. Before that there is nothing to
-  // receive a goto, which is the only reason the outside listener stores one.
-  var slideGotoHandlerLive = false;
-
   // The pages reveal actually built, in the order it built them.
   //
   // Enumerating .slides section instead is off by the hidden macro-definition
@@ -1614,19 +1607,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-height', rect.height + 'px');
       pages[p].style.setProperty('--slide-scale', '1');
     }
-
-    // The strip exists now, so a goto that could not be honoured before it did
-    // can be. This is the moment that changes, and this function is already the
-    // one that waits for it -- hence no separate timer or retry of its own.
-    //
-    // Replaying the LATEST stored goto is safe precisely because it is the
-    // latest: it is the reader's current intent, so if they have since
-    // navigated it is where they already are and this is a no-op.
-    if (pendingSlideGoto) {
-      var deferredGoto = pendingSlideGoto;
-      pendingSlideGoto = null;
-      setTimeout(function() { window.postMessage(deferredGoto, '*'); }, 0);
-    }
   }
 
   // ---- tlda navigator handshake -------------------------------------------
@@ -1695,23 +1675,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
   // Registered outside init: a handshake arriving before Reveal is ready is
   // stored, not lost, and init() applies it.
-  //
-  // The navigator's mount-time goto needs the same treatment. Its handler is
-  // registered inside init(), which waits for Reveal, so a goto posted before
-  // then was simply dropped -- and nothing re-sends it. The camera moved to the
-  // landing slide while reveal stayed on the first one, so that slide never
-  // reported its fragments and the first Next walked straight past them.
-  // Measured on a deep-linked load: navigator on slide 9, reveal on
-  // title-slide at h0, no fragment position in the counter, still true after
-  // 14s -- dropped rather than late.
   window.addEventListener('message', function(e) {
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
-    // Only until init()'s own handler is live. After that the handler keeps a
-    // goto it cannot honour itself, so storing here as well would re-store the
-    // replay this listener also sees and the value would never be spent.
-    if (e.data && e.data.type === 'tlda-slide-goto' && deckMode && !slideGotoHandlerLive) {
-      pendingSlideGoto = e.data;
-    }
   });
 
   function init() {
@@ -2005,7 +1970,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     Reveal.on('fragmenthidden', reportSlideHeight);
 
     // Listen for messages from parent (edge tap zones, dark mode)
-    slideGotoHandlerLive = true;
     window.addEventListener('message', function(e) {
       if (!e.data || !e.data.type) return;
       // Step the fragment directly rather than through next()/prev(). In the
@@ -2062,20 +2026,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             }
           }
         }
-        if (!movedByScrollPage) {
-          if (Reveal.isScrollView && Reveal.isScrollView()) {
-            // Scroll view with nothing to match means the strip is not built
-            // yet -- measured on a fresh load, the navigator's goto arrives at
-            // ~440ms, before the extent has even been answered. Reveal.slide()
-            // is inert here, so calling it drops the request without saying so,
-            // and the deck stays on its first slide while the camera sits on
-            // the one the reader asked for. Keep it for applyDeckLayout, which
-            // runs when the strip is ready.
-            pendingSlideGoto = e.data;
-          } else {
-            Reveal.slide(gotoH, gotoV, 0);
-          }
-        }
+        if (!movedByScrollPage) Reveal.slide(gotoH, gotoV, 0);
         setTimeout(reportFragmentState, 50);
         setTimeout(reportSlideHeight, 50);
       }

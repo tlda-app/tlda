@@ -168,6 +168,41 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const here = slideBoxes(document)[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
   }, [document, currentSlide])
+  // Re-assert the selected address once the deck can hear it.
+  //
+  // The mount-time goto cannot land: measured on a fresh load, it reaches the
+  // deck frame while `Reveal` is undefined and `.slides` still has no sections,
+  // so no listener exists to receive it. Nothing re-sends it — `navKey` only
+  // changes with `totalSlides`, and `deckLayout` is already present at mount —
+  // so the camera sits on the selected slide while the deck stays on its first.
+  // That slide then never reports its fragments, and Next walks past them.
+  //
+  // `tlda-deck-extent` is emitted by the wrapper-aware path, so its arrival
+  // proves both that the strip exists and that the frame's handler is live.
+  // (`tlda-slide-ready` is a 150ms timer and proves neither.) It is sent once
+  // per frame load, from the announce retry that stops on success, so this
+  // cannot fire during ordinary navigation and cannot disturb fragment state.
+  //
+  // Address only: the camera is already where the reader asked for it.
+  useEffect(() => {
+    const onDeckExtent = (e: MessageEvent) => {
+      if (e.data?.type !== 'tlda-deck-extent') return
+      const box = slideBoxes(document)[currentSlide]
+      if (!box || box.indexh === undefined) return
+      if (e.data.shapeId !== box.shapeId) return
+      // The same shape can be rendered in a clip panel over the same store, and
+      // both copies report the same shapeId. Take the extent only from the frame
+      // the navigator drives, so another copy's load cannot steer the canvas.
+      const frame = slideIframe(box.shapeId)
+      if (!frame?.contentWindow || e.source !== frame.contentWindow) return
+      frame.contentWindow.postMessage(
+        { type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv ?? 0 }, '*',
+      )
+    }
+    window.addEventListener('message', onDeckExtent)
+    return () => window.removeEventListener('message', onDeckExtent)
+  }, [document, currentSlide])
+
   // Listen for fragment state reports from iframes
   useEffect(() => {
     const handler = (e: MessageEvent) => {
