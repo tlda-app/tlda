@@ -184,6 +184,8 @@ function reconcileFragment(shapeId: string, key: string, targetCurrent: number):
 export function SlidesNavigator({ editor, document, embedded = false }: SlidesNavigatorProps) {
   const [currentSlide, setCurrentSlide] = useState(0)
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
+  /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
+  const [deckLoads, setDeckLoads] = useState(0)
   const totalSlides = document.deckLayout?.rects?.length || document.pages.length
   const pendingRemoteFragmentsRef = useRef(new Map<string, number>())
   const applyingRemoteFragmentRef = useRef(false)
@@ -225,6 +227,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       frame.contentWindow.postMessage(
         { type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv ?? 0 }, '*',
       )
+      // This frame is newly up, so anything holding a reference to its document
+      // is holding the previous one.
+      setDeckLoads(n => n + 1)
     }
     window.addEventListener('message', onDeckExtent)
     return () => window.removeEventListener('message', onDeckExtent)
@@ -438,23 +443,21 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // The deck is same-origin, so this is the same handler on a second
     // document rather than a forwarding protocol: no new message type, and no
     // key does anything it did not already do.
-    const deckDocument = (() => {
-      const shapeId = document.pages[0]?.shapeId
-      if (!shapeId) return null
-      try {
-        return slideIframe(shapeId)?.contentDocument ?? null
-      } catch {
-        // A cross-origin deck cannot be reached, and does not need to be: its
-        // keys were never this navigator's to handle.
-        return null
-      }
-    })()
+    // Taken from the same box the fragment commands are sent to, so the
+    // document listened to is the deck those keys would drive.
+    //
+    // Re-attached on every deck announcement: a reloaded frame carries a NEW
+    // document, and a listener on the old one is attached to nothing. The
+    // extent is emitted once per frame load, so `deckLoads` changes exactly
+    // when the document this needs to hold does — no slide-change gesture
+    // required to pick it up, and no polling.
+    const deckDocument = slideIframe(slideBoxes(document)[currentSlide]?.shapeId ?? '')?.contentDocument ?? null
     deckDocument?.addEventListener('keydown', handler)
     return () => {
       window.removeEventListener('keydown', handler)
       deckDocument?.removeEventListener('keydown', handler)
     }
-  }, [handleNext, handlePrev, document, currentSlide, goToSlide])
+  }, [handleNext, handlePrev, document, currentSlide, goToSlide, deckLoads])
 
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
