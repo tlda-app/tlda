@@ -849,7 +849,7 @@ function refreshBoundDocumentRoots(project) {
 async function loadLocallyBoundProjects() {
   return loadBoundProjectMetadata({
     boundProjectNames: () => sourceSync.boundProjectNames(),
-    fetchProject: name => daemonApi('GET', `/api/projects/${encodeURIComponent(name)}`),
+    fetchProject: (name, { signal } = {}) => daemonApi('GET', `/api/projects/${encodeURIComponent(name)}`, null, { signal }),
     sendWarning: sendMsg,
     log,
   })
@@ -2450,7 +2450,7 @@ function sendMsgWithReply(obj, { timeoutMs = 15000 } = {}) {
   return machineRpc.requestWithReply(obj, { timeoutMs })
 }
 
-async function daemonApi(method, route, body = null) {
+async function daemonApi(method, route, body = null, { signal = null } = {}) {
   const response = await fetch(`${SERVER}${route}`, {
     method,
     headers: {
@@ -2458,6 +2458,7 @@ async function daemonApi(method, route, body = null) {
       ...(body ? { 'content-type': 'application/json' } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
+    ...(signal ? { signal } : {}),
   })
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) {
