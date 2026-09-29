@@ -842,7 +842,7 @@ body.touch-toc-mode select {
   display: inline-flex;
   width: 14px;
   height: 11px;
-  vertical-align: -1px;
+  vertical-align: middle;
 }
 
 .toc-deck-glyph-icon svg {
@@ -856,19 +856,21 @@ body.touch-toc-mode select {
    bullet shows, so the values must be identical — enforced by
    tests/toc-deck-light.test.mjs. A marked chip reads at full opacity like a
    marked target; an unmarked chip keeps the monochrome badge, which is what
-   "we could not compare this" looks like. */
-.toc-deck-light--here-only,
-.toc-deck-light--preview,
-.toc-deck-light--published,
-.toc-deck-light--green,
-.toc-deck-light--yellow,
-.toc-deck-light--red,
-.toc-item:hover .toc-deck-light--here-only,
-.toc-item:hover .toc-deck-light--preview,
-.toc-item:hover .toc-deck-light--published,
-.toc-item:hover .toc-deck-light--green,
-.toc-item:hover .toc-deck-light--yellow,
-.toc-item:hover .toc-deck-light--red {
+   "we could not compare this" looks like. The opacity selectors carry
+   `.toc-item-type` because this file holds that block twice and a bare class
+   loses to the later copy. */
+.toc-item-type.toc-deck-light--here-only,
+.toc-item-type.toc-deck-light--preview,
+.toc-item-type.toc-deck-light--published,
+.toc-item-type.toc-deck-light--green,
+.toc-item-type.toc-deck-light--yellow,
+.toc-item-type.toc-deck-light--red,
+.toc-item:hover .toc-item-type.toc-deck-light--here-only,
+.toc-item:hover .toc-item-type.toc-deck-light--preview,
+.toc-item:hover .toc-item-type.toc-deck-light--published,
+.toc-item:hover .toc-item-type.toc-deck-light--green,
+.toc-item:hover .toc-item-type.toc-deck-light--yellow,
+.toc-item:hover .toc-item-type.toc-deck-light--red {
   opacity: 1;
 }
 

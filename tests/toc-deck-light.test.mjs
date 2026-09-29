@@ -24,6 +24,12 @@ for (const light of LIGHTS) {
   test(`the deck chip's ${light} is the target's ${light}`, () => {
     assert.equal(colorOf(`\\.toc-deck-light--${light}`), colorOf(`\\.toc-row-center--${light}`))
   })
+  // The full-opacity rule must beat the duplicated `.toc-item-type` blocks, so
+  // its selectors carry that class. A bare `.toc-deck-light--*` opacity rule
+  // loses to the later copy and marked chips render muted.
+  test(`the deck chip's ${light} opacity selector is qualified`, () => {
+    assert.ok(css.includes(`.toc-item-type.toc-deck-light--${light}`), `expected a qualified opacity selector for ${light}`)
+  })
   test(`the deck chip's ${light} is the target's ${light} in dark mode`, () => {
     assert.equal(
       colorOf(`html\\[data-theme="dark"\\] \\.toc-deck-light--${light}`),
