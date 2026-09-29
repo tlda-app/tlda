@@ -1663,8 +1663,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       return;
     }
 
-    slideBackground = slideBackground || readSlideBackground();
-
     bindXrefHovers();
     bindSplitXrefNavigation();
 
@@ -1741,6 +1739,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var style = document.createElement('style');
     style.textContent = styleRules.join('\\n');
     document.head.appendChild(style);
+
+    // Read AFTER the rules above apply: reading earlier sees quarto's own
+    // body background and caches it, and the +50ms report then posts that
+    // stale color forever (measured: solo canvas gray against book white).
+    slideBackground = slideBackground || readSlideBackground();
 
     function reportSlideHeight() {
       if (window.parent === window) return;

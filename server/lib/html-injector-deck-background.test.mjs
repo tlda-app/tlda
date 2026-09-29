@@ -120,6 +120,23 @@ test('a visible container color still reports', () => {
   assert.equal(runReadSlideBackground({ reveal: 'rgb(10, 20, 30)' }), 'rgb(10, 20, 30)')
 })
 
+test('background is read after the transparent rules apply, not before', () => {
+  // The +50ms report posts whatever the single init-time read cached. Reading
+  // before the style element appends sees quarto's own body background and
+  // that stale color sticks forever (measured live: solo gray vs book white).
+  const bridge = extractBridge()
+  const appendAt = bridge.indexOf('document.head.appendChild(style);')
+  assert.notEqual(appendAt, -1, 'style append is gone from the bridge')
+  const readAt = bridge.indexOf('slideBackground = slideBackground || readSlideBackground();')
+  assert.notEqual(readAt, -1, 'background read is gone from the bridge')
+  assert.ok(readAt > appendAt, 'background read must come after the style append')
+  assert.equal(
+    bridge.indexOf('slideBackground = slideBackground || readSlideBackground();'),
+    bridge.lastIndexOf('slideBackground = slideBackground || readSlideBackground();'),
+    'exactly one init-time read (no pre-rule second read)',
+  )
+})
+
 test('report and paint fallbacks are transparent, not #fff', () => {
   const bridge = extractBridge()
   assert.ok(
