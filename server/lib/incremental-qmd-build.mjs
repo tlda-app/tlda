@@ -24,6 +24,7 @@
  */
 
 import { copyFileSync, existsSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, cpSync, readdirSync, renameSync, rmSync, symlinkSync, lstatSync } from 'fs'
+import { createHash } from 'crypto'
 import { basename, dirname, join, posix, relative, resolve } from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -574,15 +575,45 @@ function titleFromRenderedHtml(html, fallback) {
  * URL returned new bytes, and the picture was old. Stamping the reference is
  * what makes the reload reach the figure.
  *
+ * The stamp is derived from the figure's bytes, so it changes if and only if
+ * the figure does. The previous stamp was the render time, which busted every
+ * figure on every render of its page — a prose-only edit re-downloaded
+ * byte-identical plots in full, because a changed URL never gets a 304. A
+ * content stamp makes the prose-only reload free and the changed plot
+ * reachable, and staleness is impossible by construction: identical bytes
+ * always stamp identically.
+ *
  * Only figure directories are stamped. `site_libs` and the OJS runtime are
  * byte-identical across renders, so busting them would re-download ~900KB on
  * every build to fix nothing.
+ *
+ * An explicit `stamp` pins every figure URL to one value; tests and the CLI
+ * `--figure-stamp` flag use that for byte-identical comparisons. Production
+ * passes null and hashes. There is deliberately no fallback between the two:
+ * a figure that cannot be read throws naming the file, because quietly
+ * stamping it with the time would reintroduce this function's old defect
+ * invisibly in exactly the case where something is already wrong.
  */
-function stampFigureUrls(html, stamp = Date.now()) {
+export function stampFigureUrls(html, stamp = null, baseDir = null) {
   return html.replace(
     /(\ssrc=")([^"]*_files\/figure-[^"?]+)(")/g,
-    (_m, before, url, after) => `${before}${url}?v=${stamp}${after}`,
+    (_m, before, url, after) => `${before}${url}?v=${figureStampFor(url, stamp, baseDir)}${after}`,
   )
+}
+
+function figureStampFor(url, stamp, baseDir) {
+  if (stamp !== null && stamp !== undefined) return String(stamp)
+  if (!baseDir) {
+    throw new Error(`[qmd] cannot stamp figure URL ${url}: no directory to read the figure from, and falling back to the time would bust its cache on every render`)
+  }
+  const resolved = resolve(baseDir, url)
+  let bytes
+  try {
+    bytes = readFileSync(resolved)
+  } catch (error) {
+    throw new Error(`[qmd] cannot stamp figure URL ${url} (resolved to ${resolved}): ${error.message}`)
+  }
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16)
 }
 
 /**
@@ -596,13 +627,19 @@ function stampFigureUrls(html, stamp = Date.now()) {
 // `project` is carried only to label the output stream. It is separate from
 // `mainFile` on purpose: a project renders several roots, and a stream labelled
 // by the root would report the same build under changing names.
-async function renderInOutput(quarto, outDir, mainFile, addLog, { wholeProject = false, project = null, profile = null } = {}) {
+async function renderInOutput(quarto, outDir, mainFile, addLog, { wholeProject = false, project = null, profile = null, to = null } = {}) {
   const target = wholeProject ? [] : [mainFile]
   // A Quarto profile is `_quarto-<profile>.yml` merged over `_quarto.yml`. The
   // deck pass needs one because the decks are built as a plain project (`book:
   // null`), which is a different project type from the book they belong to.
   const profileArgs = profile ? ['--profile', profile] : []
-  addLog(`[qmd] quarto render${wholeProject ? '' : ` ${mainFile}`}${profile ? ` --profile ${profile}` : ''}`)
+  // `--to` overrides the document's own `format:`, which is why this function
+  // otherwise never passes it. The linear pass is the one caller that wants
+  // the override: deck sources pin live-revealjs in front matter, which beats
+  // the linear profile's format block, so without `--to` the profile renders
+  // reveal a second time (measured).
+  const toArgs = to ? ['--to', to] : []
+  addLog(`[qmd] quarto render${wholeProject ? '' : ` ${mainFile}`}${profile ? ` --profile ${profile}` : ''}${to ? ` --to ${to}` : ''}`)
   let result
   try {
     // No `--to`. The document's own `format:` decides what it renders to, and
@@ -620,7 +657,7 @@ async function renderInOutput(quarto, outDir, mainFile, addLog, { wholeProject =
     // can retain its slot while the worker keeps heartbeating.
     const running = execFileAsync(
       quarto,
-      ['render', ...target, ...profileArgs],
+      ['render', ...target, ...profileArgs, ...toArgs],
       { cwd: outDir, maxBuffer: 32 * 1024 * 1024 },
     )
     const detachOutput = streamChildOutput(running.child, project || mainFile)
@@ -1339,6 +1376,18 @@ function successfulChapterPage(outDir, root) {
 // the same fact and cannot drift apart.
 const DECK_PROFILE = 'slides'
 
+// The linear profile renders each deck as a scrolling HTML document instead
+// of a reveal deck. Same naming rule: `_quarto-linear.yml` activates with
+// `--profile linear`.
+const LINEAR_PROFILE = 'linear'
+
+// Deck sources pin `format: r-wasm/live-revealjs` in their own front matter,
+// which beats the linear profile's format block (measured: without forcing,
+// `--profile linear` renders reveal a second time). The linear pass forces
+// with `--to`: the same live extension, html base, so webr cells and the
+// OJS runtime keep working and only the presentation changes.
+const LINEAR_FORMAT = 'r-wasm/live-html'
+
 /**
  * One `project.render` entry of the deck profile, as deck sources.
  *
@@ -1554,6 +1603,102 @@ export async function renderDeckSet(quarto, outDir, decks, addLog, { project = n
 }
 
 /**
+ * The decks whose linear form this build renders.
+ *
+ * Full builds only, never incremental: a linear render re-renders its deck,
+ * and running it on the incremental path would add tens of seconds to the
+ * author's keystroke-to-deck loop (measured deck renders: 27.9s, 36.2s).
+ * The acceptance test is that the incremental path executes zero linear
+ * renders, and this gate is the whole of that property — the linear pass
+ * below renders exactly this set.
+ *
+ * The profile file gates projects, not people: a project without
+ * `_quarto-linear.yml` renders no linear forms and the pass is a no-op, so
+ * projects that never heard of the profile cannot break on it.
+ */
+export function qmdLinearRenderRoots(outDir, { deckPairs = [], incrementalRoots = null, scopedNativeProject = false } = {}) {
+  if (scopedNativeProject) return []
+  if (incrementalRoots !== null) return []
+  const profile = [`_quarto-${LINEAR_PROFILE}.yml`, `_quarto-${LINEAR_PROFILE}.yaml`]
+    .some((name) => existsSync(join(outDir, name)))
+  if (!profile) return []
+  return deckPairs.map(({ deck }) => deck)
+}
+
+/**
+ * Render each deck's linear form, and let a linear render that fails fail
+ * alone.
+ *
+ * Same failure contract as the deck pass: the failure is recorded with the
+ * `[build] ` marker, and what stays published is the last good linear
+ * render — never the half-written output of the render that just failed.
+ * A linear render is independent of its deck's: it is attempted whether or
+ * not the deck rendered, because a reveal-specific failure must not take
+ * down the scrolling form.
+ *
+ * No freeze clear: the deck pass just executed these documents, and the
+ * linear render reuses their frozen chunks where chunk options match
+ * (same knitr engine, same svglite device) instead of re-executing. A
+ * chunk it cannot reuse it executes itself; either way the cost lands on
+ * full builds only, which is where this pass runs.
+ */
+export async function renderLinearSet(quarto, outDir, decks, addLog, { project = null } = {}) {
+  // Same manifest sweep as the deck pass: a profile render that counts as
+  // rendering everything writes a manifest the book must not see.
+  const before = new Set(findTldaManifests(outDir))
+  const failed = new Set()
+  for (const deck of decks) {
+    try {
+      const renderStart = process.hrtime.bigint()
+      await renderInOutput(quarto, outDir, deck, addLog, { project, profile: LINEAR_PROFILE, to: LINEAR_FORMAT })
+      const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
+      addLog(`[qmd] ${deck}: linear rendered in ${renderMs}ms`)
+      getBuildOutputSink()?.(project || 'qmd', `${deck}: linear rendered in ${renderMs}ms`, 0)
+    } catch (e) {
+      failed.add(deck)
+      addLog(`[build] linear ${deck} failed to render; its last good render is still being served: ${e?.message || e}`)
+    }
+  }
+  for (const path of findTldaManifests(outDir)) {
+    if (before.has(path)) continue
+    addLog(`[qmd] linear profile: discarding the manifest its render wrote at ${relative(outDir, path)}`)
+    rmSync(path, { force: true })
+  }
+  return failed
+}
+
+/**
+ * Publish a linear render beside its deck.
+ *
+ * The linear profile writes `_linear/<deck>.html` (output dir mirroring the
+ * source tree, measured); the published name is `<stem>-linear.html` next to
+ * the deck's own page, with its `_files` sidecar renamed alongside. Returns
+ * false when the render produced nothing, same as the deck half.
+ */
+export function publishLinearIntoBook(outDir, bookDir, deck) {
+  const rendered = join('_linear', deck).replace(/\.qmd$/i, '.html')
+  const source = join(outDir, rendered)
+  if (!existsSync(source)) return false
+  const target = join(bookDir, deck.replace(/\.qmd$/i, '-linear.html'))
+  mkdirSync(dirname(target), { recursive: true })
+  cpSync(source, target)
+  // The sidecar cannot keep its name: the deck publishes `<stem>_files`
+  // beside the same page, so sharing the name would delete the deck's
+  // assets. Rename it and repoint the page's references, which all share
+  // the `<stem>_files/` prefix quarto writes. The string is a build
+  // artifact path no deck content names, so the rewrite cannot hit prose.
+  const stem = basename(deck).replace(/\.qmd$/i, '')
+  const sourceFiles = join(outDir, rendered.replace(/\.html$/i, '_files'))
+  if (existsSync(sourceFiles)) {
+    const targetFiles = join(bookDir, deck.replace(/\.qmd$/i, '-linear_files'))
+    rmSync(targetFiles, { recursive: true, force: true })
+    cpSync(sourceFiles, targetFiles, { recursive: true })
+    writeFileSync(target, readFileSync(target, 'utf8').replaceAll(`${stem}_files/`, `${stem}-linear_files/`))
+  }
+  return true
+}
+
+/**
  * Record the source scope a build read, for the relevance filter that decides
  * whether the next revision needs a render. The file list is an explicit
  * input — the service adapter derives it from the project manifest — so this
@@ -1710,8 +1855,10 @@ export function retainNativeTldaRender(outDir, manifestPath) {
  * suffices). `sourceScopeFiles`, when provided, is written as
  * relevant-files.json; null skips it. `onProjectUpdate` receives the
  * build-status patch the service adapter records on the project; the CLI
- * passes null. `figureStamp` busts figure URLs; it defaults to now, and tests
- * pass a fixed value for byte-identical comparisons.
+ * passes null. `figureStamp` pins every figure URL to one value; tests and
+ * the CLI `--figure-stamp` flag use that for byte-identical comparisons.
+ * Production passes null (the default) and each figure URL is stamped with a
+ * hash of the figure's bytes.
  *
  * Returns `{ manifest, regenerateBookTocs: true }`, the same shape the
  * service adapter has always returned.
@@ -1802,7 +1949,7 @@ export async function buildIncrementalQmd({
   mainFiles,
   name = 'qmd',
   log: addLog = console.log,
-  figureStamp = Date.now(),
+  figureStamp = null,
   projectMeta = {},
   sourceScopeFiles = null,
   onProjectUpdate = null,
@@ -2046,6 +2193,12 @@ export async function buildIncrementalQmd({
       ? deckPairs.filter(({ deck }) => incrementalDecks.includes(deck))
       : deckPairs
   const failedDecks = await renderDeckSet(quarto, outDir, decksToRender.map(({ deck }) => deck), addLog, { project: name })
+  // The linear forms, full builds only: qmdLinearRenderRoots is [] on every
+  // incremental build, so this pass costs the author's edit loop nothing.
+  // It runs after the deck pass so it can reuse the deck renders' frozen
+  // chunks instead of re-executing them.
+  const linearDecks = qmdLinearRenderRoots(outDir, { deckPairs, incrementalRoots, scopedNativeProject })
+  const failedLinear = await renderLinearSet(quarto, outDir, linearDecks, addLog, { project: name })
 
   if (nativeTldaProject && !scopedNativeProject) {
     const renderedProject = readTldaManifest(outDir)
@@ -2086,7 +2239,7 @@ export async function buildIncrementalQmd({
       const sourceFile = page.source.file
       const source = readFileSync(join(outDir, sourceFile), 'utf8')
       const withProvenance = injectQuartoOutputProvenance(html, source, sourceFile)
-      writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp))
+      writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp, dirname(path)))
     }
     // Every deck the profile declares that HAS a render — the ones built just
     // now, and the ones the seeded output already carried. Deriving the set
@@ -2101,6 +2254,10 @@ export async function buildIncrementalQmd({
     for (const { deck } of decksToRender) {
       if (failedDecks.has(deck)) continue
       publishDeckIntoBook(outDir, bookDir, deck)
+    }
+    for (const deck of linearDecks) {
+      if (failedLinear.has(deck)) continue
+      publishLinearIntoBook(outDir, bookDir, deck)
     }
     const deckPages = []
     // Declared decks that produced nothing. A render failure removes the deck's
@@ -2122,7 +2279,7 @@ export async function buildIncrementalQmd({
         readFileSync(path, 'utf8'),
         readFileSync(join(outDir, deck), 'utf8'),
         deck,
-      ), figureStamp)
+      ), figureStamp, dirname(path))
       writeFileSync(path, html)
       const info = deckPageInfo(html, prefix ? `${prefix}/${rendered}` : rendered)
       if (info.slides.length === 0) {
@@ -2204,7 +2361,7 @@ export async function buildIncrementalQmd({
       const rendered = stampFigureUrls(markQuartoSourceLines(
         injectQuartoOutputProvenance(readFileSync(renderedPath, 'utf8'), rootSource, root),
         rootSource,
-      ), figureStamp)
+      ), figureStamp, dirname(renderedPath))
       writeFileSync(renderedPath, rendered)
 
       const isDeck = isRevealDeck(rendered)
