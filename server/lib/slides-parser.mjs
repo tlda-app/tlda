@@ -86,7 +86,15 @@ export function parseRevealSlides(html) {
       const idMatch = attrs.match(/\bid\s*=\s*["']([^"']*)["']/i)
       const cls = classMatch ? classMatch[1] : ''
       const id = idMatch ? idMatch[1] : ''
-      const isSlide = cls.includes('slide') || cls.includes('quarto-title-block')
+      // Quarto's end-of-document footnotes page carries no `slide` class
+      // ("footnotes footnotes-end-of-document smaller scrollable"), so the walk below
+      // read it as a horizontal WRAPPER and emitted no entry: reveal's scroll view gave
+      // the page a box at runtime, the address space did not, and the navigator's total
+      // came up one short with Next stopping on the slide before it. Named for the same
+      // reason quarto-title-block is -- Quarto generates it and does not class it as a
+      // slide. Exact class token rather than a substring, so `no-footnotes` cannot match.
+      const isSlide = cls.includes('slide') || cls.includes('quarto-title-block') ||
+        cls.split(/\s+/).includes('footnotes')
 
       if (depth === 1) {
         if (isSlide) {
