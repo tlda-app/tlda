@@ -29,11 +29,18 @@ globalThis.window = {
 }
 globalThis.location = globalThis.window.location
 globalThis.localStorage = { getItem: () => null }
+// The store graph starts polling intervals at import that would keep the
+// test process alive after the verdicts; neuter them (same as
+// tests/chat-optimistic-rekey.test.mjs). The test drives stores
+// synchronously and depends on no timer.
+const realSetInterval = globalThis.setInterval
+globalThis.setInterval = () => ({})
 const {
   applyFilterEvents,
   getFilteredFleetEvents,
   noteRenameFilterRewrite,
 } = await import('../src/fleet/fleet-data.ts')
+globalThis.setInterval = realSetInterval
 
 const matchesAnything = () => true
 const rows = [
