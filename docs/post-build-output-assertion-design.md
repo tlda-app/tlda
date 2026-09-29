@@ -1,0 +1,55 @@
+# Post-build output assertion (design, not built)
+
+Date: 2026-09-29. Context: the linear-deck incident. A build published 42
+pages where 49 were expected, reported success with errors 0 — and did it
+to the deck he teaches from. The mechanism underneath: re-rendering a deck
+input under the linear profile deleted its beside-source outputs (quarto
+stale-output cleanup), the deck publish ran afterwards, found nothing, and
+returned false silently, and the missing-deck path logged one quiet `[qmd]`
+line and dropped the pages. Two stacked silences, success reported.
+
+The `[build]` markers added on missing output (6c1d86f4b) catch the next
+*instance*. This design catches the *class*.
+
+## What this check is not
+
+It is not the served-inventory count. Seven `/decks/` entries in `pageFiles`
+is the cheap observable of check 1 below — but by the time the inventory
+drops, the bytes are already live. An implementation that watches served
+state is the easy wrong version: it detects the damage after publication.
+The gate must run on the assembled tree pre-swap and refuse success there.
+
+## Rule
+
+Extend the scope-totality rule to outputs: **no silent drops, no silent
+orphans.** At the end of the build, after assembly, before success is
+reported or the tree swaps:
+
+1. Every declared source (Quarto book roots + deck pairs) has a published
+   page in the assembled tree, or a `[build]`-marked failure was logged for
+   it during this build. Otherwise refuse success loudly.
+2. No published page lost its source unless the change set contains that
+   source's deletion. Otherwise refuse success loudly.
+
+## Why deletion-aware
+
+A deleted chapter must still succeed; that is legitimate shrinkage and the
+assertion must not fire on it. The check needs the change set (which the
+build already has): expected pages = prior manifest pages − deleted sources
++ added sources, and every missing page must trace to either a deletion or
+a marked failure.
+
+## Where the gate runs
+
+On the assembled tree pre-swap, not on served state. By the time the
+served inventory drops, the bytes are already live — the inventory count
+(seven `/decks/` entries) is the cheap observable of check 1, not the
+check itself. The refusal must block the success report (and hence the
+swap), the same way `quartoBookToc` throws on a missing chapter today.
+
+## Precedent in the tree
+
+`quartoBookToc` throws when a declared chapter has no render — chapters
+already fail loudly. Decks were the gap ("a missing deck was silent"),
+and the general form covers every artifact the pipeline produces, not
+just decks.
