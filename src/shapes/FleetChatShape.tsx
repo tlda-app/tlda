@@ -4977,6 +4977,22 @@ function FleetChatInner({ shape }: { shape: any }) {
   const explicitScrollInputTimerRef = useRef(0)
   const followInvariantTimerRef = useRef(0)
   const goToTailRunRef = useRef(0)
+  // Telemetry for the go-to-tail loop: which runs fight his hand. The loop
+  // pins to the tail every frame while alive, so a scroll gesture landing
+  // inside a run gets re-yanked until the loop ends. Each run logs one
+  // summary line; the first fight event in a run logs immediately so a
+  // superseded run still leaves a trace. Behavior-neutral by construction —
+  // these refs are write/record only, never read for control flow.
+  const goToTailActiveRef = useRef<{
+    run: number
+    reason: string
+    panelId: string
+    filterKey: string | null
+    startedAtTail: boolean
+    frames: number
+    fightEvents: number
+    fightPeakPx: number
+  } | null>(null)
   const panelPointerIdsRef = useRef<Set<number>>(new Set())
   const deferredGeometryReconcileRef = useRef(false)
   const [atBottom, setAtBottom] = useState(true)
@@ -5104,14 +5120,59 @@ function FleetChatInner({ shape }: { shape: any }) {
     return () => clearFleetEventsLiveTailPinned(shape.id, chatEventBufferKey)
   }, [shape.id, chatEventBufferKey])
 
-  const goToTail = useCallback((reason: string) => {
+  const goToTail = useCallback((reason: string, detail?: { filterKey?: string }) => {
+    const prev = goToTailActiveRef.current
+    if (prev) {
+      // A new run supersedes the old one mid-flight; the old step aborts
+      // silently at its next frame check. If it fought his hand, leave the
+      // trace here — it will never reach its own end.
+      goToTailActiveRef.current = null
+      if (prev.fightEvents > 0) {
+        log.metric('chat-scroll', 'go-to-tail run', {
+          panelId: String(shape.id),
+          reason: prev.reason,
+          filterKey: prev.filterKey,
+          outcome: 'superseded',
+          frames: prev.frames,
+          fightEvents: prev.fightEvents,
+          fightPeakPx: Math.round(prev.fightPeakPx),
+          startedAtTail: prev.startedAtTail,
+        })
+      }
+    }
     const run = ++goToTailRunRef.current
     userScrolledUpRef.current = false
     viewportAnchorRef.current = null
     setFleetEventsLiveTailPinned(shape.id, true, chatEventBufferKey)
+    goToTailActiveRef.current = {
+      run,
+      reason,
+      panelId: String(shape.id),
+      filterKey: detail?.filterKey ?? null,
+      startedAtTail: anchoredListRef.current?.isAtTail() ?? false,
+      frames: 0,
+      fightEvents: 0,
+      fightPeakPx: 0,
+    }
     let frame = 0
     let stableBottomFrames = 0
     let lastHeight = -1
+
+    const endRun = (outcome: 'stable' | 'timeout', extra?: Record<string, unknown>) => {
+      const active = goToTailActiveRef.current
+      if (active && active.run === run) goToTailActiveRef.current = null
+      log.metric('chat-scroll', 'go-to-tail run', {
+        panelId: String(shape.id),
+        reason,
+        filterKey: active?.filterKey ?? detail?.filterKey ?? null,
+        outcome,
+        frames: frame,
+        fightEvents: active?.fightEvents ?? 0,
+        fightPeakPx: Math.round(active?.fightPeakPx ?? 0),
+        startedAtTail: active?.startedAtTail ?? false,
+        ...extra,
+      })
+    }
 
     const step = () => {
       if (goToTailRunRef.current !== run) return
@@ -5133,7 +5194,11 @@ function FleetChatInner({ shape }: { shape: any }) {
         stableBottomFrames = modelAtTail && height === lastHeight ? stableBottomFrames + 1 : 0
         lastHeight = height
 
+        const active = goToTailActiveRef.current
+        if (active && active.run === run) active.frames = frame + 1
+
         if (stableBottomFrames >= 1) {
+          endRun('stable', { modelAtTail, height })
           return
         }
 
@@ -5146,7 +5211,10 @@ function FleetChatInner({ shape }: { shape: any }) {
             reason,
             modelAtTail,
             height,
+            fightEvents: active?.fightEvents ?? 0,
+            fightPeakPx: Math.round(active?.fightPeakPx ?? 0),
           })
+          endRun('timeout', { modelAtTail, height })
         }
       })
     }
@@ -5162,6 +5230,23 @@ function FleetChatInner({ shape }: { shape: any }) {
     const el = chatLogEl
     if (!el) return
     const handleAnchoredScroll = () => {
+      // Fight detection for the go-to-tail loop above. The loop's own writes
+      // land exactly on ANCHORED_SENSOR_MID (recenter); anything else moving
+      // the native scroller mid-run is his hand or its momentum, and the
+      // loop's next frame will re-yank it. Record-only.
+      const active = goToTailActiveRef.current
+      if (active && Math.abs(el.scrollTop - ANCHORED_SENSOR_MID) > 1) {
+        active.fightEvents += 1
+        active.fightPeakPx = Math.max(active.fightPeakPx, Math.abs(el.scrollTop - ANCHORED_SENSOR_MID))
+        if (active.fightEvents === 1) {
+          log.metric('chat-scroll', 'go-to-tail fight', {
+            panelId: active.panelId,
+            reason: active.reason,
+            run: active.run,
+            frame: active.frames,
+          })
+        }
+      }
       explicitScrollInputRef.current = true
       if (explicitScrollInputTimerRef.current) clearTimeout(explicitScrollInputTimerRef.current)
       explicitScrollInputTimerRef.current = window.setTimeout(() => {
@@ -5188,7 +5273,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       filterKey,
       bufferKey: chatEventBufferKey,
     })
-    goToTail('filter-change')
+    goToTail('filter-change', { filterKey })
   }, [filterKey, shape.id, goToTail, chatEventBufferKey])
 
   // Terminal card hover — mouseover on .lc-terminal-card shows the terminal overlay.
