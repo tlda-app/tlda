@@ -28,7 +28,7 @@ import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfi
 // @ts-ignore — vanilla JS module
 import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
 // @ts-ignore — vanilla JS module
-import { ANCHORED_BOTTOM_TOLERANCE_PX } from './anchoredBottomEps.mjs'
+import { ANCHORED_BOTTOM_TOLERANCE_PX, ANCHORED_FOLLOW_OFF_TOLERANCE_PX } from './anchoredBottomEps.mjs'
 
 // @ts-ignore — vanilla JS module
 import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature } from '../fleet/chat-render.mjs'
@@ -148,19 +148,22 @@ const ANCHORED_SENSOR_MID = ANCHORED_SENSOR_HEIGHT / 2
 const ANCHORED_SENSOR_EDGE = 1_000_000
 const ANCHORED_ESTIMATED_ROW_HEIGHT = 80
 const ANCHORED_OVERSCAN_PX = 800
-// Base slack for the at-bottom test lives in ./anchoredBottomEps.mjs (one home
-// for the tolerance, with a regression test). It covers one text line plus
-// one trackpad glance: at 1px, Skip's 9/28 telemetry showed follow flipping
-// off on 29-40px excursions during a live exchange — the go-to-bottom button
-// appearing while the last message was fully visible, arrivals stranding
-// until he nudged back to within 5px. Genuine departures (his 300-900px
-// reads) still exceed the tolerance by an order of magnitude.
-// A single wheel notch is routinely 20-45px — inside the tolerance now — so
-// an ordinary settle-scroll near the bottom no longer starts a "left the
-// tail" transition at all. The 250ms settle below remains for excursions
-// past the tolerance: a genuine departure (he stops to read) easily outlasts
-// it; a settle bounce never does. Reuses the 250ms settle convention already
-// used for explicit-scroll-input elsewhere in this file
+// Follow intent is direction-driven, with two radii from
+// ./anchoredBottomEps.mjs. The TIGHT radius arms and commits departures: any
+// deliberate upward scroll past it leaves follow, so a 30px read is a
+// departure no matter how close to the tail it sits. The WIDE radius is
+// cosmetics only — the go-to-bottom button — and never moves anything.
+// One radius could not serve both: at 1px for everything, Skip's 9/28
+// telemetry showed follow flipping off on 29-40px excursions during a live
+// exchange, stranding arrivals until he nudged back to within 5px; at 40px
+// for everything, his deliberate 30px scrolls up still read as "at the
+// bottom" and the next arrival yanked him back — 9/29: "someone made the
+// snapping to bottom radius bigger." His design, same day: direction of
+// motion decides, not distance.
+// The 250ms settle below gives an ordinary bounce a chance to return on its
+// own before a departure commits: a genuine departure (he stops to read)
+// easily outlasts it; a settle bounce never does. Reuses the 250ms settle
+// convention already used for explicit-scroll-input elsewhere in this file
 // (explicitScrollInputTimerRef).
 const ANCHORED_FOLLOW_OFF_SETTLE_MS = 250
 // Both reads here force synchronous layout — `getComputedStyle` flushes style,
@@ -2529,6 +2532,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
   const modelTopRef = useRef(0)
   const tailEpsRef = useRef(ANCHORED_BOTTOM_TOLERANCE_PX)
+  const departEpsRef = useRef(ANCHORED_FOLLOW_OFF_TOLERANCE_PX)
   const sensorTopRef = useRef(ANCHORED_SENSOR_MID)
   const tailModeRef = useRef(true)
   const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
@@ -2619,31 +2623,54 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     onTailModeChange?.(next, getDetail())
   }, [onTailModeChange])
 
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean }) => {
+  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean }) => {
+    const prevTop = modelTopRef.current
     const top = clampTop(nextTop)
     modelTopRef.current = top
-    const atBottom = Math.abs(top - tailTop()) <= tailEpsRef.current
+    // One tail read for the whole decision, so the direction below compares
+    // like with like even while content grows underneath the gesture.
+    const tail = tailTop()
+    // Signed distances above the tail. Negative is past the bottom, which is
+    // still the bottom — the tests treat it as arrived, never departed.
+    const prevBottom = tail - prevTop
+    const newBottom = tail - top
+    // WIDE: the go-to-bottom button only. It never moves anything, so it
+    // fires for list-driven moves too.
+    const atBottom = Math.abs(top - tail) <= tailEpsRef.current
     const getDetail = () => scrollSnapshot(nextTop, top)
-    if (opts?.forceTail || atBottom) {
+    if (opts?.forceTail) {
       if (followOffSettleTimerRef.current) {
         window.clearTimeout(followOffSettleTimerRef.current)
         followOffSettleTimerRef.current = 0
       }
       pendingDepartureRef.current = false
       setTailMode(true, getDetail)
-    } else if (tailModeRef.current && !followOffSettleTimerRef.current) {
-      // Still following as of the last committed transition — give an
-      // ordinary settle-scroll bounce a chance to return on its own before
-      // it counts as leaving the tail. clampTop/atBottom already moved the
-      // rendered position; only the follow-off transition itself waits.
-      pendingDepartureRef.current = true
-      followOffSettleTimerRef.current = window.setTimeout(() => {
-        followOffSettleTimerRef.current = 0
+    } else if (opts?.fromGesture) {
+      // Direction of motion decides follow intent, not distance — Skip, 9/29.
+      // List-driven moves (arrival anchors, measurement, restore) preserve
+      // intent; only his hand changes it, plus the explicit jump above.
+      if (newBottom <= departEpsRef.current && newBottom < prevBottom) {
+        // Moving down and actually arrived: re-engage. A momentum glide
+        // that stops short of the tail is not an arrival and stays off.
+        if (followOffSettleTimerRef.current) {
+          window.clearTimeout(followOffSettleTimerRef.current)
+          followOffSettleTimerRef.current = 0
+        }
         pendingDepartureRef.current = false
-        if (!tailModeRef.current) return
-        const stillAway = Math.abs(modelTopRef.current - tailTop()) > tailEpsRef.current
-        if (stillAway) setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
-      }, ANCHORED_FOLLOW_OFF_SETTLE_MS)
+        setTailMode(true, getDetail)
+      } else if (newBottom > departEpsRef.current && newBottom > prevBottom && tailModeRef.current && !followOffSettleTimerRef.current) {
+        // Moving up past the tight radius while following: arm a departure.
+        // The settle gives an ordinary bounce a chance to return on its own
+        // before it counts as leaving; only staying away commits.
+        pendingDepartureRef.current = true
+        followOffSettleTimerRef.current = window.setTimeout(() => {
+          followOffSettleTimerRef.current = 0
+          pendingDepartureRef.current = false
+          if (!tailModeRef.current) return
+          const stillAway = tailTop() - modelTopRef.current > departEpsRef.current
+          if (stillAway) setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
+        }, ANCHORED_FOLLOW_OFF_SETTLE_MS)
+      }
     }
     onAtBottomChange?.(atBottom)
     // Keep one rendered viewport ahead of the reader. Event count cannot tell
@@ -2709,6 +2736,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       el.scrollTop = ANCHORED_SENSOR_MID
       const { viewportHeight: nextHeight, paddingBottom } = anchoredViewportGeometry(el)
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
+      departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
       ;(el as HTMLDivElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number) => void }).__tldaNoteWheelIntent = (deltaY, deltaMode) => {
         lastWheelRef.current = { at: Date.now(), deltaY, deltaMode }
@@ -2722,6 +2750,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     let paddingCache: AnchoredPaddingCache = null
     const apply = (nextHeight: number, paddingBottom: number) => {
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
+      departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
       const nextTailTop = tailTop(nextHeight)
       if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = nextTailTop
@@ -2996,7 +3025,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     if (Math.abs(delta) > 0.5) {
       const previousTop = modelTopRef.current
       const nextTop = clampTop(previousTop + delta)
-      if (Math.abs(nextTop - previousTop) > 0.5) setModelTop(nextTop)
+      // Native scroll movement is his hand (wheel, trackpad, touch, and the
+      // momentum glides that continue them) — the one caller besides the
+      // explicit jump that may change follow intent.
+      if (Math.abs(nextTop - previousTop) > 0.5) setModelTop(nextTop, { fromGesture: true })
       else if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
     }
     if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)

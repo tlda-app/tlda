@@ -16,6 +16,9 @@
  * real item appends through it: an arrival inside the window holds position
  * and follow-off still commits; a bounce back to the bottom keeps following
  * with no transition; an arrival while sitting at the tail still follows.
+ * Direction decides, not distance (Skip, 9/29): a 30px scroll up is a
+ * departure even inside the wide radius, and a downward glide stopping
+ * short of the tail does not re-engage.
  *
  * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
  * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
@@ -167,7 +170,7 @@ test('an arrival inside the follow-off settle window holds position', async () =
   const list = await mountList()
   try {
     assert.equal(list.listRef.current.isAtTail(), true, 'mount starts following the tail')
-    await list.scrollBy(-100) // past the 40px tolerance: departure armed, uncommitted
+    await list.scrollBy(-100) // past the tight follow radius: departure armed, uncommitted
     assert.equal(list.listRef.current.isAtTail(), false)
     const beforeArrival = list.readModelTop()
     await sleep(50) // inside the 250ms settle window
@@ -214,6 +217,55 @@ test('an arrival while sitting at the tail still follows', async () => {
     assert.equal(list.listRef.current.isAtTail(), true, 'sitting at the tail follows new arrivals')
     assert.ok(list.readModelTop() > beforeArrival, 'the tail advances past the new row')
     assert.equal(list.transitions.length, 0, 'staying at the tail is not a transition')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a 30px scroll up is a departure: the arrival holds even inside the wide radius', async () => {
+  const list = await mountList()
+  try {
+    await list.scrollBy(-30) // inside the 40px wide radius, past the tight one
+    assert.equal(
+      list.listRef.current.isAtTail(), true,
+      'positionally still at the bottom (wide radius is cosmetic)',
+    )
+    const beforeArrival = list.readModelTop()
+    await sleep(50) // inside the 250ms settle window
+    await list.appendRow('m50-near-arrival')
+    assert.equal(list.readModelTop(), beforeArrival, 'a near-tail scroll must not snap back on arrival')
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'staying 30px up commits follow-off: direction decides, not distance',
+    )
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a downward glide stopping short of the tail does not re-engage follow', async () => {
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(list.transitions.map(t => t.following), [false], 'starts committed off-follow')
+    await list.scrollBy(70) // downward, but stopping 30px short of the tail
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'momentum stopping short is not an arrival and must not re-follow',
+    )
+    const beforeArrival = list.readModelTop()
+    await list.appendRow('m50-glide-arrival')
+    assert.equal(list.readModelTop(), beforeArrival, 'arrivals hold while off-follow')
+    await list.scrollBy(130) // down to the actual tail (which grew 100px mid-test)
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false, true],
+      'actually reaching the tail re-engages follow',
+    )
+    const beforeFollow = list.readModelTop()
+    await list.appendRow('m51-following-again')
+    assert.ok(list.readModelTop() > beforeFollow, 'arrivals follow again once re-engaged')
   } finally {
     await list.unmount()
   }
