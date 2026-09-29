@@ -102,6 +102,7 @@ import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
 import { actionForSymptom, notificationIsStale, performNotificationSymptomAction, suggestRestartDue } from '../daemon/notification-symptom-action.mjs'
+import { clearChannelGap, noteChannelGapNoOp } from '../daemon/channel-unreachable.mjs'
 import {
   createJsonlProcessBindingReconciler,
   jsonlProcessBindingSignature,
@@ -1130,7 +1131,12 @@ async function rpcCheckAlive(args) {
 // design: a daemon restart clears it, and one extra notice per agent after a
 // restart is the bounded worst case.
 const lastSuggestRestartByAgent = new Map()
-async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail }) {
+// Consecutive no-op remedies for channel-gap symptoms per agent id (see
+// daemon/channel-unreachable.mjs). In-memory by design, same as the suggest
+// cooldown above: a daemon restart clears it, and the bounded worst case is
+// a continuing gap re-firing after two more symptoms.
+const channelGapByAgent = new Map()
+async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail, trace_id }) {
   if (!agent_id) throw new Error('missing agent_id')
   if (!symptom) throw new Error('missing symptom')
   log.warn(`[notification-symptom] ${agent_id}: ${symptom}` +
@@ -1142,6 +1148,10 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail }
   // answered, so nothing on this machine is wrong) or a symptom this daemon does
   // not recognise, which must never be guessed into a restart.
   if (!actionForSymptom(symptom)) {
+    // A refusal is the MCP answering, so whatever gap was counted is over.
+    // An unrecognised symptom is not evidence either way and leaves the
+    // count alone.
+    if (symptom === 'channel-refused') clearChannelGap(channelGapByAgent, agent_id)
     return { ok: true, agent_id, symptom, recorded: true, acted: false, action: null }
   }
 
@@ -1192,6 +1202,31 @@ async function rpcNotificationSymptom({ agent_id, symptom, observed_at, detail }
     if (performed) {
       log.warn(`[notification-symptom] ${agent_id}: ${symptom} -> ${performed}`
         + (performed === 'wake' ? ` (${wakeResult?.alreadyAlive ? 'no-op: process already alive' : 'started a process'})` : ''))
+      if (performed === 'wake' && wakeResult?.alreadyAlive) {
+        // The gap signature: a live process with no usable channel, and the
+        // notification that prompted this report went nowhere. A lone one is
+        // a reconnect window; a repeat is emitted so the silence ends here.
+        // The remedy is unchanged — still a no-op, correctly — only the
+        // visibility is new.
+        const gap = noteChannelGapNoOp(channelGapByAgent, agent_id, Date.now())
+        if (gap.emit) {
+          const since = new Date(gap.sinceMs).toISOString()
+          log.warn(`[notification-symptom] ${agent_id}: ${symptom} sustained: live process, no channel (${gap.count} consecutive since ${since})`)
+          sendMsg({
+            type: 'channel-unreachable',
+            agent_id,
+            symptom,
+            consecutive: gap.count,
+            since,
+            observed_at: observed_at || null,
+            trace_id: trace_id || null,
+          })
+        }
+      } else {
+        // A started process, or a socket that exists (suggest-restart runs
+        // only for channel-silent), ends any counted gap.
+        clearChannelGap(channelGapByAgent, agent_id)
+      }
     }
     return { ok: true, agent_id, symptom, recorded: true, acted: true, action: performed, already_alive: wakeResult?.alreadyAlive ?? null }
   } catch (e) {

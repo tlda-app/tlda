@@ -357,6 +357,33 @@ reads like a daemon ignoring the report rather than one whose remedy did not
 apply. The daemon now says which of the two it did. Whether it should do
 something *else* is open point 7.
 
+## Errata: the heartbeat is one-sided, so a dead channel can look alive forever
+
+**Measured 2026-09-29, still the standing condition.** The server pings every
+30s and terminates sockets that miss pong; the MCP answers pongs but probes
+nothing itself — `ResilientWS`'s heartbeat timer is log-only, and no code on
+the MCP sends anything periodically. So when the server-side socket dies
+without a client-visible close (a path blackhole the 60s grace does not
+survive, a `terminate()` whose FIN never arrives), the client's TCP stays
+`ESTABLISHED` indefinitely: no close, no error, no send, no reconnect, and —
+for an idle agent that makes no tool calls — nothing that ever heals it.
+
+Observed live that morning on `fleet:598e251f`: harness alive, MCP alive,
+TCP `ESTABLISHED` to the server, last accepted login 85 minutes earlier,
+server reporting `no-open-mcp-socket`. An active agent self-heals on its
+next send (RST → reconnect → login), which is why lone `no-channel`
+singletons clear on their own; an idle one sits in the gap until its process
+dies and a fresh wake rebuilds everything. Overnight count: 204 `no-channel`
+observations in ten hours across 10+ agents (68 in the 08Z hour alone); in
+the 08–09Z window 34 of 43 remedies no-op'd.
+
+**What changed here is visibility, not remedy.** The daemon counts
+consecutive no-op remedies per agent and, from the second one on, emits
+`channel-unreachable` (consecutive count, run start, echoed trace id) on the
+daemon→server wire; the server relays it as a broadcast plus a
+control-plane trace and keeps no memory of its own. Open point 7 — what the
+daemon should DO about a live process with no channel — is still open.
+
 ## What is not settled
 
 These are open, and they are Skip's or an owner's to settle rather than an

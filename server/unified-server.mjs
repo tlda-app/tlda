@@ -7258,6 +7258,10 @@ async function reportNotificationSymptom(agent, mcpDelivery, traceId = null) {
       agent_id: agent.id,
       symptom,
       observed_at: observedAt,
+      // The daemon echoes this on its `channel-unreachable` emission so the
+      // sustained-gap signal lands on the trace of the wake that produced it.
+      // Reporting-only: the daemon decides nothing from it.
+      trace_id: traceId || null,
       detail: { channel: 'mcp', reason: mcpDelivery?.reason || null, deadline_ms: WAKE_MCP_ACK_DEADLINE_MS },
     }, wakeRpcOptions())
     // What the daemon DID, recorded where the investigation happens.
@@ -11138,6 +11142,42 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       broadcastState([agent_id])
     } catch (e) {
       await reportDaemonEventFailure(msg, 'process-liveness-write', e)
+      throw e
+    }
+    return
+  }
+
+  // ---- channel-unreachable ----
+  // The daemon's sustained-gap signal: consecutive no-channel/channel-closed
+  // symptoms for an agent whose process is alive. Same contract as
+  // process-liveness — the daemon counted, the server writes down what it is
+  // told — except there is no roster verdict to flip (the agent IS awake;
+  // that is the point), so this is broadcast as observed and traced. The
+  // server keeps no memory of its own: repeats and reminders are the
+  // daemon's counting, relayed verbatim.
+  if (type === 'channel-unreachable') {
+    if (!fleetStore) return
+    const { agent_id } = msg
+    if (!agent_id || typeof agent_id !== 'string') return
+    try {
+      const unreachableTraceId = msg.trace_id || createTraceId('unreach')
+      const detail = {
+        agent: agent_id,
+        symptom: msg.symptom || null,
+        consecutive: msg.consecutive ?? null,
+        since: msg.since || null,
+        daemon: ws._daemonKey || msg.daemon_key || null,
+      }
+      controlPlaneTraces.append({
+        trace_id: unreachableTraceId,
+        component: 'server',
+        operation: 'channel.unreachable',
+        status: 'reported',
+        detail,
+      })
+      broadcastEvent('channel-unreachable', { ...detail, observed_at: msg.observed_at || null, trace_id: unreachableTraceId })
+    } catch (e) {
+      await reportDaemonEventFailure(msg, 'channel-unreachable-write', e)
       throw e
     }
     return

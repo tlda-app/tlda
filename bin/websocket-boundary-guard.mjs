@@ -212,6 +212,11 @@ const ALLOWED = {
     category: 'tooling',
     reason: 'A refusal has to be distinguishable from silence, and that distinction exists only as a state the server reaches after a frame crosses the socket. Drives /ws/fleet as the recipient MCP and answers the notice three ways — ack, nack, nothing — asserting three distinct server states. Endpoint: /ws/fleet.',
   },
+  'server/lib/channel-unreachable-wire.test.mjs': {
+    count: 2,
+    category: 'tooling',
+    reason: 'The sustained-gap signal IS a broadcast frame: a daemon verdict admitted over /ws/fleet-daemon must arrive on a /ws/fleet subscriber as {event: channel-unreachable}. Asserting the handler was called would prove the handler; the wire joining the two sockets is the thing under test. Endpoints: /ws/fleet-daemon, /ws/fleet.',
+  },
   'server/lib/chat-recipient-full-roster-wire.test.mjs': {
     count: 1,
     category: 'tooling',
