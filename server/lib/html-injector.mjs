@@ -1611,6 +1611,19 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-height', rect.height + 'px');
       pages[p].style.setProperty('--slide-scale', '1');
     }
+
+    // The strip exists now, so a goto that could not be honoured before it did
+    // can be. This is the moment that changes, and this function is already the
+    // one that waits for it -- hence no separate timer or retry of its own.
+    //
+    // Replaying the LATEST stored goto is safe precisely because it is the
+    // latest: it is the reader's current intent, so if they have since
+    // navigated it is where they already are and this is a no-op.
+    if (pendingSlideGoto) {
+      var deferredGoto = pendingSlideGoto;
+      pendingSlideGoto = null;
+      setTimeout(function() { window.postMessage(deferredGoto, '*'); }, 0);
+    }
   }
 
   // ---- tlda navigator handshake -------------------------------------------
@@ -1725,15 +1738,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           return;
         }
         applyDeckLayout(pendingDeckLayout);
-        // Replay a goto that arrived before this script could act on it. Posted
-        // rather than applied inline so it runs through the one handler that
-        // owns this, registered later in init(); the timeout is what puts it
-        // after that registration.
-        if (pendingSlideGoto) {
-          var replayGoto = pendingSlideGoto;
-          pendingSlideGoto = null;
-          setTimeout(function() { window.postMessage(replayGoto, '*'); }, 0);
-        }
       })();
     }
 
@@ -2049,7 +2053,20 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             }
           }
         }
-        if (!movedByScrollPage) Reveal.slide(gotoH, gotoV, 0);
+        if (!movedByScrollPage) {
+          if (Reveal.isScrollView && Reveal.isScrollView()) {
+            // Scroll view with nothing to match means the strip is not built
+            // yet -- measured on a fresh load, the navigator's goto arrives at
+            // ~440ms, before the extent has even been answered. Reveal.slide()
+            // is inert here, so calling it drops the request without saying so,
+            // and the deck stays on its first slide while the camera sits on
+            // the one the reader asked for. Keep it for applyDeckLayout, which
+            // runs when the strip is ready.
+            pendingSlideGoto = e.data;
+          } else {
+            Reveal.slide(gotoH, gotoV, 0);
+          }
+        }
         setTimeout(reportFragmentState, 50);
         setTimeout(reportSlideHeight, 50);
       }
