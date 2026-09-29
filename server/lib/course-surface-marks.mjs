@@ -256,6 +256,40 @@ export function publishedBaseFromCourse(courseRelease) {
   return `${url.replace(/\/$/, '')}/static`
 }
 
+/**
+ * Where the course publishes, when it was recorded the old way.
+ *
+ * `classSiteUrl` is the field `publication.url` replaced: the project record
+ * carries it directly, already pointing at the publication's `static/` tree
+ * rather than at the site root, so it is used as-is and not extended. That is
+ * the convention both fields shared while both were read — the marks used
+ * `project.classSiteUrl` verbatim as the published base, exactly as
+ * `previewUrl` is still used verbatim as the preview base.
+ *
+ * This exists because the record the marks read is not the record his course
+ * has. His book carries `classSiteUrl` and no `course-release.json` in its
+ * source, so without this the published half of the indicator is dead: every
+ * row caps at preview and the stage expression cannot return `published` at
+ * all. The dedup reasoning above still stands — a course that names its
+ * publication in `course-release.json` is read from there, first — but a
+ * destination recorded one way must not read as no destination because the
+ * code only looks the other way.
+ */
+export function publishedBaseFromClassSiteUrl(classSiteUrl) {
+  if (typeof classSiteUrl !== 'string' || !classSiteUrl) return null
+  return classSiteUrl.replace(/\/$/, '') || null
+}
+
+/**
+ * Where to compare against: the course's own record first, the legacy project
+ * field when the record names nothing. The precedence is what keeps this from
+ * being two facts that must agree — when both exist the record wins outright
+ * and the legacy field is ignored, so nothing has to match.
+ */
+export function resolvePublishedBase(courseRelease, project) {
+  return publishedBaseFromCourse(courseRelease) || publishedBaseFromClassSiteUrl(project?.classSiteUrl)
+}
+
 export function publishedUrlForPage(file, publishedBase) {
   if (!publishedBase) return null
   return `${publishedBase.replace(/\/$/, '')}/${publicationPathForPage(file)}`

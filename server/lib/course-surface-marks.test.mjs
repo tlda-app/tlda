@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { compareCourseSurfaces, documentTextFingerprint, markForRow, marksForRows, pageBuildCurrency, publicationPathForPage, publishedBaseFromCourse, publishedUrlForPage } from './course-surface-marks.mjs'
+import { compareCourseSurfaces, documentTextFingerprint, markForRow, marksForRows, pageBuildCurrency, publicationPathForPage, publishedBaseFromClassSiteUrl, publishedBaseFromCourse, publishedUrlForPage, resolvePublishedBase } from './course-surface-marks.mjs'
 
 // The real difference between the same chapter on the app's `static/` tree and
 // on GitHub Pages, reduced to one paragraph. Every one of these is chrome the
@@ -262,6 +262,80 @@ test('a course naming no publication has no published base, rather than a guesse
   assert.equal(publishedBaseFromCourse({}), null)
   assert.equal(publishedBaseFromCourse({ publication: {} }), null)
   assert.equal(publishedUrlForPage('app/book/index.html', null), null)
+})
+
+// The legacy field is a full published base already — it points at the
+// publication's `static/` tree, exactly as `previewUrl` points at the
+// preview's — so it is used verbatim, never extended with another `/static`.
+test('a legacy class-site address is already the published base', () => {
+  assert.equal(
+    publishedBaseFromClassSiteUrl('https://qtm285.github.io/static'),
+    'https://qtm285.github.io/static',
+  )
+  assert.equal(
+    publishedBaseFromClassSiteUrl('https://qtm285.github.io/static/'),
+    'https://qtm285.github.io/static',
+  )
+  assert.equal(publishedBaseFromClassSiteUrl(null), null)
+  assert.equal(publishedBaseFromClassSiteUrl(undefined), null)
+  assert.equal(publishedBaseFromClassSiteUrl(''), null)
+  assert.equal(publishedBaseFromClassSiteUrl(42), null)
+})
+
+// His book: the project carries `classSiteUrl` and no `course-release.json`,
+// and reading only the record capped all 49 rows at preview — the stage
+// expression cannot return `published` with a null base. The record still
+// wins when it names something, so the two never have to agree.
+test('the published base falls back to the legacy field only when the record names nothing', () => {
+  assert.equal(
+    resolvePublishedBase(null, { classSiteUrl: 'https://qtm285.github.io/static' }),
+    'https://qtm285.github.io/static',
+  )
+  assert.equal(
+    resolvePublishedBase({ publication: {} }, { classSiteUrl: 'https://qtm285.github.io/static' }),
+    'https://qtm285.github.io/static',
+  )
+  assert.equal(
+    resolvePublishedBase(
+      { publication: { url: 'https://qtm285.github.io/pages-topology-test/' } },
+      { classSiteUrl: 'https://qtm285.github.io/static' },
+    ),
+    'https://qtm285.github.io/pages-topology-test/static',
+  )
+  assert.equal(resolvePublishedBase(null, {}), null)
+  assert.equal(resolvePublishedBase(null, null), null)
+})
+
+// The fallback must not weaken the verdict: green still means the live bytes
+// were fetched and match, and a live surface that answers differently — or
+// not at all — never reads as published.
+test('a legacy base still only reports published on a verified match', async () => {
+  const base = { publishedBase: resolvePublishedBase(null, { classSiteUrl: 'https://site.example/static' }) }
+  assert.equal(base.publishedBase, 'https://site.example/static')
+  const pages = [PAGE('app/book/chapters/one.html')]
+  const match = await compareCourseSurfaces(pages, {
+    ...base,
+    readApp: async () => '<main><p>same prose</p></main>',
+    readPreview: async () => '<main><p>same prose</p></main>',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '<main><p>same prose</p></main>' }),
+  })
+  assert.equal(match[0].stage, 'published')
+  const behind = await compareCourseSurfaces(pages, {
+    ...base,
+    readApp: async () => '<main><p>same prose</p></main>',
+    readPreview: async () => '<main><p>same prose</p></main>',
+    fetchImpl: async () => ({ ok: true, status: 200, text: async () => '<main><p>older prose</p></main>' }),
+  })
+  assert.equal(behind[0].stage, 'preview')
+  assert.equal(behind[0].error, null)
+  const unreached = await compareCourseSurfaces(pages, {
+    ...base,
+    readApp: async () => '<main><p>same prose</p></main>',
+    readPreview: async () => '<main><p>same prose</p></main>',
+    fetchImpl: async () => Promise.reject(new Error('ENOTFOUND')),
+  })
+  assert.equal(unreached[0].stage, null)
+  assert.match(unreached[0].error, /could not be asked/)
 })
 
 // The build side of the same question. A wrong verdict here is the failure this

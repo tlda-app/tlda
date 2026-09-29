@@ -46,7 +46,7 @@ import { deleteProjectAndBuildSubmissions, serializedPublication } from '../lib/
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
 import { changedTextRegions } from '../lib/changed-text-regions.mjs'
-import { compareCourseSurfaces, pageBuildCurrency, publishedBaseFromCourse } from '../lib/course-surface-marks.mjs'
+import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '../lib/course-surface-marks.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { emitSourceEditEvent } from '../lib/source-edit-event.mjs'
 import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outline/outline.mjs'
@@ -1456,13 +1456,15 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
     return res.json({ marks: [], why: `${req.params.name} has no built pages to compare` })
   }
   const pages = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
-  // Where this course publishes, from the course. Absent means nobody has said,
-  // and then every row reports that the class site could not be asked — which
-  // is true, and is the state that used to draw nothing at all.
+  // Where this course publishes: its own `course-release.json` first, the legacy
+  // `classSiteUrl` on the project when the record names nothing. His book has
+  // the field and no record, so reading only the record capped every row at
+  // preview — the stage expression cannot return `published` with a null base.
+  // Absent both, the chain ends at preview and says so quietly.
   const courseRelease = await readSourceFileAsync(req.params.name, 'course-release.json')
     .then(text => JSON.parse(typeof text === 'string' ? text : String(text)))
     .catch(() => null)
-  const publishedBase = publishedBaseFromCourse(courseRelease)
+  const publishedBase = resolvePublishedBase(courseRelease, project)
   // Declared rows that produced nothing, from the contents rather than from the
   // pages: a render failure deletes the page, and a row keyed only to a page
   // disappears with it. `writeTocJson` now keeps them with `page: null`.
