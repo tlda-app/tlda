@@ -76,3 +76,40 @@ test('missing outputs copy nothing and say nothing', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+// A unit that failed to render must not replace a previously published good
+// version of itself: failing to render a page is not the page ceasing to
+// exist. Measured 2026-09-29: a disk-full whole-book rebuild published a
+// failure stub over every chapter and gutted the served book while reporting
+// success. A failed unit's bytes copy only where nothing stands.
+test('a failed unit never overwrites a standing page', () => {
+  const { root, renderedDir, outputDir } = fixture()
+  try {
+    writeFileSync(join(renderedDir, CHAPTER_HTML), '<html>stub: this chapter did not build</html>')
+    mkdirSync(join(outputDir, 'app', 'book', 'chapters'), { recursive: true })
+    mkdirSync(join(outputDir, 'static', 'book', 'chapters'), { recursive: true })
+    writeFileSync(join(outputDir, 'app', 'book', 'chapters', 'one.html'), '<html>the last good chapter</html>')
+    writeFileSync(join(outputDir, 'static', 'book', 'chapters', 'one.html'), '<html>the last good chapter</html>')
+
+    publishQmdUnitOutputs({ renderedDir, outputDir, root: CHAPTER, kind: 'chapter', ok: false })
+
+    assert.equal(readFileSync(join(outputDir, 'app', 'book', 'chapters', 'one.html'), 'utf8'), '<html>the last good chapter</html>')
+    assert.equal(readFileSync(join(outputDir, 'static', 'book', 'chapters', 'one.html'), 'utf8'), '<html>the last good chapter</html>')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a failed unit still publishes its stub where nothing stands', () => {
+  const { root, renderedDir, outputDir } = fixture()
+  try {
+    writeFileSync(join(renderedDir, CHAPTER_HTML), '<html>stub: this chapter did not build</html>')
+
+    publishQmdUnitOutputs({ renderedDir, outputDir, root: CHAPTER, kind: 'chapter', ok: false })
+
+    assert.equal(readFileSync(join(outputDir, 'app', 'book', 'chapters', 'one.html'), 'utf8'), '<html>stub: this chapter did not build</html>')
+    assert.equal(readFileSync(join(outputDir, 'static', 'book', 'chapters', 'one.html'), 'utf8'), '<html>stub: this chapter did not build</html>')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

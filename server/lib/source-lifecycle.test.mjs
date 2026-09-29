@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createSourceLifecycleStore } from './source-lifecycle.mjs'
+import { createSourceLifecycleStore, projectRevisionStatus } from './source-lifecycle.mjs'
 
 function payload(overrides = {}) {
   return {
@@ -96,4 +96,17 @@ test('delivery id is an immutable direct index into the canonical request fate',
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// A build whose queue drained with failed units is neither success nor error:
+// it published what rendered and left the rest standing. The served
+// buildStatus overlays this, so an unmapped state would read success — the
+// fallthrough below — which is how a fully-stubbed book reported green.
+test('a partial build phase reads partial, never success', () => {
+  const journal = [{
+    sourceRevision: 'rev', acceptSeq: 1,
+    build: { state: 'partial', result: { ok: false, failedUnits: ['chapters/one.qmd'] } },
+  }]
+  assert.equal(projectRevisionStatus(journal).status, 'partial')
+  assert.equal(projectRevisionStatus([]).status, 'unknown')
 })

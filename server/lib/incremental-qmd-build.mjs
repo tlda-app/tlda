@@ -1397,6 +1397,24 @@ function failedChapterPage(outDir, root, error) {
   }
 }
 
+// The manifest row for a chapter whose render failed but whose page stands:
+// the file is the last good render, already in the tree, and `working` is
+// false so the build reads partial and the page reads stale. Writes no
+// bytes — the tree is the standing page.
+function standingChapterPage(outDir, root, error) {
+  const rendered = `_book/${qmdDeclaredOutputFilesForSource(outDir, root)[0]}`
+  let title
+  try {
+    title = manifestTitleFromHtml(readFileSync(join(outDir, rendered), 'utf8'), rendered) || sourceTitle(outDir, root)
+  } catch {
+    title = sourceTitle(outDir, root)
+  }
+  return {
+    file: rendered, width: 800, height: 1200, title, format: 'qmd', working: false, error,
+    source: { type: 'project-source', format: 'qmd', file: root },
+  }
+}
+
 function successfulChapterPage(outDir, root) {
   const rendered = qmdRenderedOutputFilesForSource(outDir, root).find(file => file.startsWith('_book/'))
   if (!rendered) throw new Error(`[qmd] ${root}: component render produced no book page`)
@@ -1682,6 +1700,69 @@ export async function renderDeckSet(quarto, outDir, decks, addLog, { project = n
     if (!await renderOneDeck(quarto, outDir, deck, addLog, { project })) failed.add(deck)
   }
   return failed
+}
+
+/**
+ * Render one chapter as a queue unit. Returns `{ ok, page, keptStanding }`.
+ *
+ * A chapter that fails keeps serving its last good render: the standing
+ * outputs are snapshotted before quarto runs and restored when it dies, so
+ * a render that fails mid-write cannot take the published page with it.
+ * Only a chapter that never rendered gets the honest stub — the same rule
+ * the decks follow, extended to the case where something stands. Measured
+ * 2026-09-29: without this, a disk-full rebuild wrote a failure stub over
+ * every standing chapter and published the stubs.
+ *
+ * Sidecars are deliberately not snapshotted: quarto writes them beside a
+ * successful render and deletes nothing on failure, so the prior ones
+ * stand. The snapshot is the declared page bytes only.
+ */
+export async function renderOneChapter(quarto, outDir, root, addLog, { project = null, clearFreeze = true } = {}) {
+  if (clearFreeze) clearQmdFreeze(outDir, root)
+  const declared = qmdDeclaredOutputFilesForSource(outDir, root).map(candidate => `_book/${candidate}`)
+  const standing = new Map()
+  for (const rel of declared) {
+    if (!existsSync(join(outDir, rel))) continue
+    try { standing.set(rel, readFileSync(join(outDir, rel))) } catch { /* unreadable is unstanding */ }
+  }
+  try {
+    // Quarto renders a book component AS PART OF ITS PROJECT: this writes
+    // `_book/<component>.html` over the seeded output and leaves nothing
+    // beside the .qmd. Nothing is copied afterwards -- a copy from beside the
+    // source is a copy of a file that a project render never writes, and the
+    // check guarding it failed every component build on a render that had
+    // already published the page.
+    const renderStart = process.hrtime.bigint()
+    await renderInOutput(quarto, outDir, root, addLog, { project })
+    const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
+    // Measured, per document, on both channels: this duration is a fact
+    // about this render, safe for any surface to show.
+    addLog(`[qmd] ${root}: rendered in ${renderMs}ms`)
+    getBuildOutputSink()?.(project || 'qmd', `${root}: rendered in ${renderMs}ms`, 0)
+    publishIncrementalQmdOutput(outDir, root)
+    return { ok: true, page: successfulChapterPage(outDir, root), keptStanding: false }
+  } catch (error) {
+    const message = error?.message || String(error)
+    // `[build] `, not `[qmd] `: the build/errors endpoint and the card
+    // read failures out of build.log by that marker, and a failure only
+    // in the progress log reaches no one.
+    let restored = standing.size > 0
+    for (const [rel, bytes] of standing) {
+      try {
+        mkdirSync(dirname(join(outDir, rel)), { recursive: true })
+        writeFileSync(join(outDir, rel), bytes)
+      } catch (restoreError) {
+        restored = false
+        addLog(`[build] ${root}: failed to render, and its standing page could not be restored: ${restoreError?.message || restoreError}`)
+      }
+    }
+    if (restored) {
+      addLog(`[build] ${root}: failed to render; its last good render is still being served: ${message}`)
+      return { ok: false, page: standingChapterPage(outDir, root, message), keptStanding: true }
+    }
+    addLog(`[build] ${root}: failed to render; nothing of it was published before, so its page names the failure: ${message}`)
+    return { ok: false, page: failedChapterPage(outDir, root, message), keptStanding: false }
+  }
 }
 
 /**
@@ -2456,39 +2537,23 @@ export async function buildIncrementalQmd({
         // Reusing it after a direct source edit can complete successfully while
         // publishing the old prose. This is the private build instance, so
         // invalidate only the changed component's freeze before rendering it.
-        if (clearFreezeRoots.has(key)) clearQmdFreeze(outDir, root)
-        // Quarto renders a book component AS PART OF ITS PROJECT: this writes
-        // `_book/<component>.html` over the seeded output and leaves nothing
-        // beside the .qmd. Nothing is copied afterwards -- a copy from beside the
-        // source is a copy of a file that a project render never writes, and the
-        // check guarding it failed every component build on a render that had
-        // already published the page.
-        try {
-          const renderStart = process.hrtime.bigint()
-          await renderInOutput(quarto, outDir, root, addLog, { project: name })
-          const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
-          // Measured, per document, on both channels: this duration is a fact
-          // about this render, safe for any surface to show.
-          addLog(`[qmd] ${root}: rendered in ${renderMs}ms`)
-          getBuildOutputSink()?.(name, `${root}: rendered in ${renderMs}ms`, 0)
-          publishIncrementalQmdOutput(outDir, root)
-          componentPages.push(successfulChapterPage(outDir, root))
-        } catch (error) {
-          const message = error?.message || String(error)
-          // `[build] `, not `[qmd] `: the build/errors endpoint and the card
-          // read failures out of build.log by that marker, and a failure only
-          // in the progress log reaches no one. The deck units mark their
-          // independent failures this way; a chapter's is the same shape —
-          // the build stands while this document serves an honest failure
-          // page naming what went wrong.
-          ok = false
-          addLog(`[build] ${root}: failed independently: ${message}`)
-          componentPages.push(failedChapterPage(outDir, root, message))
+        const rendered = await renderOneChapter(quarto, outDir, root, addLog, {
+          project: name,
+          clearFreeze: clearFreezeRoots.has(key),
+        })
+        ok = rendered.ok
+        componentPages.push(rendered.page)
+        if (rendered.ok || !rendered.keptStanding) {
+          // New bytes either way — a render or an honest failure page — so the
+          // link step processes this unit even over a placeholder it wrote on
+          // an earlier pass.
+          linkState.processedFresh.delete(key)
+        } else {
+          // The standing page rode in on the seed, already injected, marked
+          // and stamped by the build that rendered it — reprocessing it would
+          // accrete attributes onto bytes that did not change.
+          linkState.processedFresh.add(key)
         }
-        // New bytes either way — a render or an honest failure page — so the
-        // link step processes this unit even over a placeholder it wrote on
-        // an earlier pass.
-        linkState.processedFresh.delete(key)
       } else {
         // Publish-before-linear, deliberately: the linear pass deletes
         // beside-source deck outputs, so each deck moves into the book tree

@@ -115,10 +115,18 @@ export class QmdBuildSuperseded extends Error {
  * built dir), and anything subtler waits for the authoritative pass.
  *
  * Missing outputs copy nothing and say nothing: a failed deck has no new
- * bytes (its standing render serves), and a failed chapter's honest failure
- * page copies like any render.
+ * bytes (its standing render serves).
+ *
+ * A failed unit's bytes copy only where nothing stands: failing to render a
+ * page is not the page ceasing to exist, so a failure stub must never
+ * overwrite a previously published good page. The engine normally resolves
+ * this upstream — a failed chapter stages its standing page, not a stub —
+ * and this is the backstop for the states it cannot see: a standing page
+ * the render clobbered past restoring, a tree seeded on one side only.
+ * Measured 2026-09-29: a disk-full rebuild published a stub over every
+ * chapter and reported success.
  */
-export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind }) {
+export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok = true }) {
   const declared = qmdDeclaredOutputFilesForSource(renderedDir, root)
   const bookOutputs = declared
     .map(candidate => `_book/${candidate}`)
@@ -126,6 +134,7 @@ export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind }) {
   const copyOne = (fromRel, toRel) => {
     const from = join(renderedDir, fromRel)
     const to = join(outputDir, toRel)
+    if (ok === false && existsSync(to)) return
     mkdirSync(dirname(to), { recursive: true })
     cpSync(from, to)
     const filesDir = join(dirname(from), `${basename(from, '.html')}_files`)
@@ -184,6 +193,11 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     const membership = deriveCourseBookSpec(srcDir)
     return withCoursePublicationGenerator(publicationGenerator, async ({ builder, python }) => {
       let result
+      // The queue reports each unit below; the roots that failed decide the
+      // recorded status. A drained queue with failures is `partial`, never
+      // `success` — a build that published stubs over every chapter and
+      // reported green is how a downed book stayed invisible on 2026-09-29.
+      const failedUnits = []
       try {
         result = await buildCoursePublication({
           courseDir: srcDir,
@@ -206,7 +220,8 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
               onProjectUpdate: null,
               visibleSources,
               onUnitComplete: async (unit) => {
-                publishQmdUnitOutputs({ renderedDir, outputDir: outDir, root: unit.root, kind: unit.kind })
+                if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
+                publishQmdUnitOutputs({ renderedDir, outputDir: outDir, root: unit.root, kind: unit.kind, ok: unit.ok })
                 if (!onUnitPublish) return true
                 return onUnitPublish(unit)
               },
@@ -239,7 +254,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
       writeFileSync(join(outDir, 'toc.json'), readFileSync(join(outDir, 'app', 'toc.json')))
       writeFileSync(join(outDir, 'relevant-files.json'), `${JSON.stringify({ generated_at: new Date().toISOString(), files: sourceScopeFiles }, null, 2)}\n`)
       await reporter.updateProject(name, {
-        buildStatus: 'success',
+        buildStatus: failedUnits.length > 0 ? 'partial' : 'success',
         pages: pages.length,
         renderedFormat: 'html',
         lastBuild: new Date().toISOString(),
