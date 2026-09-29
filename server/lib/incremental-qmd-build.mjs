@@ -1699,6 +1699,15 @@ export async function renderDeckSet(quarto, outDir, decks, addLog, { project = n
  * projects that never heard of the profile cannot break on it.
  */
 export function qmdLinearRenderRoots(outDir, { deckPairs = [], incrementalRoots = null, scopedNativeProject = false } = {}) {
+  // BACKOUT 2026-09-29: the linear pass is gated off entirely. Its ~150MB of
+  // duplicated sidecars per full build pushed a 95%-full executor volume over,
+  // and the whole-book render started failing after deck outputs began
+  // surviving alongside them. Gating here removes the sidecars AND restores
+  // normal deck output (the linear cleanup is what deleted it). Re-land by
+  // deleting this return once sidecar sharing lands and the volume has room.
+  // The `_quarto-linear.yml` profile stays in course source; only this pass
+  // reads this gate, so manual `--profile linear` renders keep working.
+  return []
   if (scopedNativeProject) return []
   if (incrementalRoots !== null) return []
   const profile = [`_quarto-${LINEAR_PROFILE}.yml`, `_quarto-${LINEAR_PROFILE}.yaml`]

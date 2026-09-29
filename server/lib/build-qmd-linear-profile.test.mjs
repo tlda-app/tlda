@@ -17,12 +17,15 @@ function linearProject({ profile = true } = {}) {
   return root
 }
 
-test('a full build with the profile renders every declared deck linear', () => {
+test('BACKOUT 2026-09-29: a full build with the profile renders no linear forms while the gate holds', () => {
   const root = linearProject()
   try {
+    // The gate in qmdLinearRenderRoots returns [] unconditionally until
+    // sidecar sharing lands and the executor volume has room. Re-land
+    // restores the every-declared-deck expectation alongside the code.
     assert.deepEqual(
       qmdLinearRenderRoots(root, { deckPairs: PAIRS, incrementalRoots: null, scopedNativeProject: false }),
-      ['decks/chapter-sampling-slides.qmd', 'decks/chapter-bootstrap-slides.qmd'],
+      [],
     )
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
