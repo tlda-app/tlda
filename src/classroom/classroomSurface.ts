@@ -1,3 +1,5 @@
+import { isClassroomDocumentWorkspace } from './classroomDocumentWorkspace'
+
 /**
  * Is this page the classroom?
  *
@@ -18,6 +20,28 @@
  */
 export function isClassroomSurface(): boolean {
   return !!new URLSearchParams(window.location.search).get('course')
+}
+
+/**
+ * Classroom routes where the fleet onboarding guide must not run.
+ *
+ * The guide's whole subject is fleet layout and agent chat — "drag left on
+ * the ship button", "in Agents, find the person you want" — and the classroom
+ * has no agent chat, so there the prompts point at capabilities that do not
+ * exist. Skip, 2026-09-28: gone or targeted to this use, and there is nothing
+ * on this surface to target to.
+ *
+ * `?course=` alone does not name these routes. The standalone classroom
+ * workspaces and the marking canvas mount a document editor without it — the
+ * gradebook's "Open your work" link deletes `course`, TocTab's
+ * returned-homework link never carries it, and the marking canvas carries
+ * `markingCourse` instead — so the guide auto-starts there for every fresh
+ * identity. This names all three shapes.
+ */
+export function shouldSuppressFleetGuide(search = window.location.search): boolean {
+  const params = new URLSearchParams(search)
+  if (params.get('course') || params.get('markingCourse')) return true
+  return isClassroomDocumentWorkspace(search)
 }
 
 export function shouldResolveDocumentLayerIdentity(params: URLSearchParams): boolean {

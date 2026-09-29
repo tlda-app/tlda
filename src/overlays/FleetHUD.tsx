@@ -36,6 +36,7 @@ import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrack
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
 import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate'
 import { SuggestionTip } from '../shapes/FleetChatShape'
+import { shouldSuppressFleetGuide } from '../classroom/classroomSurface'
 import { log } from '../logger'
 import { computeFleetBoundsFromShapes, createFleetBoundsTracker, type FleetBoundsResult } from './fleet-bounds'
 import { computeFleetHudDefaultAnchor, fleetHudAnchorForPersistence, translateFleetHudAnchorForDocumentWrap, type FleetHudDefaultAnchor } from './fleet-hud-anchor'
@@ -523,6 +524,14 @@ export function FleetHUD({
 
   useEffect(() => {
     if (!identityId || !guideDeviceId) {
+      setGuideActive(false)
+      return
+    }
+    // The classroom has no agent chat, so the fleet onboarding guide — whose
+    // whole subject is fleet layout and agent chat — never runs on a classroom
+    // route. Read, not written back: suppressing here must not mark the same
+    // identity's workshop guide 'done'.
+    if (shouldSuppressFleetGuide()) {
       setGuideActive(false)
       return
     }
