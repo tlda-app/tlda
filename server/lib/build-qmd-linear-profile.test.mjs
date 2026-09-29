@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { publishLinearIntoBook, qmdLinearRenderRoots } from './build-qmd.mjs'
+import { publishDeckIntoBook, publishLinearIntoBook, qmdLinearRenderRoots } from './build-qmd.mjs'
 
 const PAIRS = [
   { deck: 'decks/chapter-sampling-slides.qmd', chapter: 'lectures/chapter-sampling.qmd' },
@@ -107,5 +107,34 @@ test('a deck with no linear render publishes nothing and says so', () => {
   try {
     mkdirSync(join(root, '_book', 'decks'), { recursive: true })
     assert.equal(publishLinearIntoBook(root, join(root, '_book'), 'decks/chapter-sampling-slides.qmd'), false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+// Regression: a render that succeeded but whose output is missing at publish
+// time once returned false silently, and seven decks left the book on a
+// success build. The miss now carries the [build] marker.
+test('a deck render missing at publish time logs loudly', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-deck-publish-miss-'))
+  try {
+    mkdirSync(join(root, '_book', 'decks'), { recursive: true })
+    const lines = []
+    assert.equal(
+      publishDeckIntoBook(root, join(root, '_book'), 'decks/chapter-sampling-slides.qmd', (line) => lines.push(line)),
+      false,
+    )
+    assert.match(lines.join('\n'), /\[build\].*missing beside the source/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a linear render missing at publish time logs loudly', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-linear-publish-miss-loud-'))
+  try {
+    mkdirSync(join(root, '_book', 'decks'), { recursive: true })
+    const lines = []
+    assert.equal(
+      publishLinearIntoBook(root, join(root, '_book'), 'decks/chapter-sampling-slides.qmd', (line) => lines.push(line)),
+      false,
+    )
+    assert.match(lines.join('\n'), /\[build\].*is missing/)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

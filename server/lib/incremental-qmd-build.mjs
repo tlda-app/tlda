@@ -1531,10 +1531,13 @@ export function qmdDeckChapterPairs(outDir, addLog = () => {}) {
  * HTML is. The book tree is also all that survives `retainNativeTldaRender`,
  * so a deck left outside it is a deck that never reaches a reader.
  */
-export function publishDeckIntoBook(outDir, bookDir, deck) {
+export function publishDeckIntoBook(outDir, bookDir, deck, addLog = () => {}) {
   const rendered = deck.replace(/\.qmd$/i, '.html')
   const source = join(outDir, rendered)
-  if (!existsSync(source)) return false
+  if (!existsSync(source)) {
+    addLog(`[build] ${deck}: render succeeded but ${rendered} is missing beside the source — publishing skipped, last good keeps serving`)
+    return false
+  }
   const target = join(bookDir, rendered)
   mkdirSync(dirname(target), { recursive: true })
   cpSync(source, target)
@@ -1675,10 +1678,13 @@ export async function renderLinearSet(quarto, outDir, decks, addLog, { project =
  * the deck's own page, with its `_files` sidecar renamed alongside. Returns
  * false when the render produced nothing, same as the deck half.
  */
-export function publishLinearIntoBook(outDir, bookDir, deck) {
+export function publishLinearIntoBook(outDir, bookDir, deck, addLog = () => {}) {
   const rendered = join('_linear', deck).replace(/\.qmd$/i, '.html')
   const source = join(outDir, rendered)
-  if (!existsSync(source)) return false
+  if (!existsSync(source)) {
+    addLog(`[build] ${deck}: linear render succeeded but ${rendered} is missing — publishing skipped, last good keeps serving`)
+    return false
+  }
   const target = join(bookDir, deck.replace(/\.qmd$/i, '-linear.html'))
   mkdirSync(dirname(target), { recursive: true })
   cpSync(source, target)
@@ -2193,6 +2199,20 @@ export async function buildIncrementalQmd({
       ? deckPairs.filter(({ deck }) => incrementalDecks.includes(deck))
       : deckPairs
   const failedDecks = await renderDeckSet(quarto, outDir, decksToRender.map(({ deck }) => deck), addLog, { project: name })
+  // Publish decks BEFORE the linear pass: re-rendering a deck input under
+  // the linear profile deletes its beside-source outputs (measured: quarto
+  // treats them as stale once the same input renders to another output dir),
+  // so anything published after renderLinearSet finds nothing. Publishing
+  // here moves the intact renders into the book tree; what the linear pass
+  // deletes afterwards is expendable intermediates.
+  if (nativeTldaProject && !scopedNativeProject) {
+    const earlyProject = readTldaManifest(outDir)
+    const earlyBookDir = earlyProject ? dirname(earlyProject.path) : join(outDir, '_book')
+    for (const { deck } of decksToRender) {
+      if (failedDecks.has(deck)) continue
+      publishDeckIntoBook(outDir, earlyBookDir, deck, addLog)
+    }
+  }
   // The linear forms, full builds only: qmdLinearRenderRoots is [] on every
   // incremental build, so this pass costs the author's edit loop nothing.
   // It runs after the deck pass so it can reuse the deck renders' frozen
@@ -2251,13 +2271,11 @@ export async function buildIncrementalQmd({
     // the output before rendering, so a `<deck>.html` committed beside its .qmd
     // would otherwise be copied over a good render — the same beside-the-source
     // publication that took a prose chapter, arriving by the other door.
-    for (const { deck } of decksToRender) {
-      if (failedDecks.has(deck)) continue
-      publishDeckIntoBook(outDir, bookDir, deck)
-    }
+    // Decks publish right after their render, above: the linear pass deletes
+    // their beside-source outputs, so publishing here would find nothing.
     for (const deck of linearDecks) {
       if (failedLinear.has(deck)) continue
-      publishLinearIntoBook(outDir, bookDir, deck)
+      publishLinearIntoBook(outDir, bookDir, deck, addLog)
     }
     const deckPages = []
     // Declared decks that produced nothing. A render failure removes the deck's
