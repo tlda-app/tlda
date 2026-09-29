@@ -84,7 +84,7 @@ async function withCoursePublicationGenerator(config, run) {
   }
 }
 
-export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [] } = {}) {
+export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null } = {}) {
   const reporter = getBuildReporter()
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
@@ -125,6 +125,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
           sourceDir: srcDir,
           outputDir: renderedDir,
           changedFiles,
+          sourceLinks,
           seededPriorOutput: seeded ?? null,
           mainFiles: [...membership.documents, ...membership.decks],
           name,
@@ -165,6 +166,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     sourceDir: srcDir,
     outputDir: outDir,
     changedFiles,
+    sourceLinks,
     mainFiles,
     name,
     log: addLog,

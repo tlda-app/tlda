@@ -24,7 +24,7 @@
  */
 
 import { copyFileSync, existsSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, cpSync, readdirSync, renameSync, rmSync, symlinkSync, lstatSync } from 'fs'
-import { basename, dirname, join, relative, resolve } from 'path'
+import { basename, dirname, join, posix, relative, resolve } from 'path'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { parse as parseYaml } from 'yaml'
@@ -793,6 +793,93 @@ export function isQuartoConfigFile(rel) {
 }
 
 /**
+ * A project-relative path with its symlink hops followed, for comparing a
+ * dependency edge against a changed file.
+ *
+ * WHY THIS EXISTS. Documents write `{{< include shared-code.qmd >}}`, which
+ * resolves relative to the including file — so the dependency graph records
+ * `chapters/shared-code.qmd`. The change set reports the real path,
+ * `shared/shared-code.qmd`. The two strings never match, so the scope
+ * decision finds nothing and refuses the change — measured 2026-09-29, when
+ * an edit to the course's shared code failed twice with "refusing scope"
+ * while 39 documents include it. The bug is the comparison, not the file:
+ * any symlinked include hits it.
+ *
+ * `sourceLinks` is the revision's link table — link path to raw target, both
+ * project-relative — threaded down from the worker, which reads it out of
+ * git modes. It has to be an input rather than a filesystem read because by
+ * the time the build sees the tree the links are gone: link materialization
+ * follows mode-120000 entries and writes regular files, so `realpath` on
+ * the executor would find nothing to resolve and the fix would pass locally
+ * and do nothing where it matters. The map wins over the disk at every hop,
+ * so a caller that knows the revision's modes is never second-guessed by a
+ * stale checkout; paths the map does not name still consult the filesystem,
+ * which is what covers the standalone adapter and any checkout with real
+ * links. Null means the filesystem alone.
+ *
+ * Resolution is lexical and segment-wise, so links to directories resolve
+ * along with links to files, and chains follow to their end. Three stops,
+ * each returning the ORIGINAL path — today's comparison, never a throw:
+ *
+ * - OUTSIDE THE PROJECT. A target that escapes the root (or is absolute,
+ *   which escapes by construction) resolves to the path itself. Containment
+ *   is the rule, as in promotion: an outside link must not silently pull a
+ *   foreign file into the closure.
+ * - A CYCLE. An already-expanded link returns the original rather than
+ *   looping; the seen set bounds the walk by the link count.
+ * - DANGLING. There is deliberately no existence check: the hop is followed
+ *   lexically whether or not the target exists, and the result matches no
+ *   edge, because the scanner records no edge for an include it cannot
+ *   read. Same scope as today.
+ */
+export function qmdLinkCanonicalizer(outDir, sourceLinks = null) {
+  const links = new Map()
+  const entries = sourceLinks instanceof Map
+    ? sourceLinks.entries()
+    : (sourceLinks && typeof sourceLinks === 'object' ? Object.entries(sourceLinks) : [])
+  for (const [link, target] of entries) {
+    if (typeof target !== 'string') continue
+    links.set(normalizeChangedPath(link), target.replace(/\\/g, '/'))
+  }
+  const filesystemTarget = prefix => {
+    if (!outDir) return null
+    try {
+      if (!lstatSync(join(outDir, prefix)).isSymbolicLink()) return null
+      return String(readlinkSync(join(outDir, prefix))).replace(/\\/g, '/')
+    } catch {
+      return null
+    }
+  }
+  const lookup = prefix => (links.has(prefix) ? links.get(prefix) : filesystemTarget(prefix))
+  return function canonical(rel) {
+    const original = normalizeChangedPath(rel)
+    if (!original) return original
+    const expanded = new Set()
+    let segments = original.split('/')
+    let resolved = []
+    let index = 0
+    while (index < segments.length) {
+      const prefix = [...resolved, segments[index]].join('/')
+      const raw = lookup(prefix)
+      if (raw == null || raw === '') {
+        resolved.push(segments[index])
+        index += 1
+        continue
+      }
+      if (expanded.has(prefix)) return original
+      expanded.add(prefix)
+      if (!raw || raw.startsWith('/') || /^[a-zA-Z]:\//.test(raw) || raw.startsWith('~/')) return original
+      const spliced = posix.normalize([...resolved, ...raw.split('/')].join('/'))
+      if (!spliced || spliced === '.' || spliced === '..' || spliced.startsWith('../')) return original
+      segments = [...spliced.split('/'), ...segments.slice(index + 1)]
+      resolved = []
+      index = 0
+    }
+    return resolved.join('/')
+  }
+}
+
+/**
  * Every document root with the files its render reads, by the narrowed
  * build-dependency closure plus `source(...)` edges. Computed once per scope
  * decision; staleness and orphan detection both read it.
@@ -802,16 +889,22 @@ export function isQuartoConfigFile(rel) {
  * closure, not just the root: a chapter reaches a script one hop away through
  * an `{{< include >}}`, and scanning only the root leaves the script with no
  * dependents. `markdown` contains the root, so this subsumes scanning it.
+ *
+ * Edges are link-canonical (see `qmdLinkCanonicalizer`): an include written
+ * through a link compares by the target it reads, so a change to the target
+ * finds the documents that inline it.
  */
-function qmdDocumentDependencyMap(outDir) {
+function qmdDocumentDependencyMap(outDir, sourceLinks = null) {
+  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
   const map = new Map()
   for (const document of qmdDocumentRootSet(outDir)) {
     const { files, markdown } = scanMarkdownDependencyClosure(document, outDir, { includeNavigationLinks: false })
-    const dependencies = new Set(files)
+    const dependencies = new Set(files.map(file => canonical(file)))
     for (const included of markdown) {
-      for (const sourced of chunkSourcedFiles(included, outDir)) dependencies.add(sourced)
+      for (const sourced of chunkSourcedFiles(included, outDir)) dependencies.add(canonical(sourced))
     }
     dependencies.delete(document)
+    dependencies.delete(canonical(document))
     map.set(document, dependencies)
   }
   return map
@@ -824,15 +917,19 @@ function qmdDocumentDependencyMap(outDir) {
  * Returned so the caller can sync and name them; silently dropping them would
  * be the same green-missing-an-edit failure as dropping a chapter.
  */
-export function qmdUnplacedChangedFiles(outDir, changedFiles = []) {
+export function qmdUnplacedChangedFiles(outDir, changedFiles = [], sourceLinks = null) {
   const documentRoots = qmdDocumentRootSet(outDir)
   const changed = [...new Set((changedFiles || []).map(normalizeChangedPath))]
   const candidates = changed.filter(file => !documentRoots.has(file) && !isQuartoConfigFile(file))
   if (candidates.length === 0) return []
-  const dependencyMap = qmdDocumentDependencyMap(outDir)
+  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
+  const dependencyMap = qmdDocumentDependencyMap(outDir, sourceLinks)
+  // Compared canonical, returned literal: the caller syncs by path, and the
+  // file exists at the literal path in the materialized tree.
   return candidates.filter(file => {
+    const target = canonical(file)
     for (const dependencies of dependencyMap.values()) {
-      if (dependencies.has(file)) return false
+      if (dependencies.has(target)) return false
     }
     return true
   })
@@ -847,7 +944,8 @@ export function qmdUnplacedChangedFiles(outDir, changedFiles = []) {
  * artifact to sync and a render to run. Computed lazily — only change sets
  * with unplaced files need it, and those are rare.
  */
-export function qmdFilesReferencedByDocuments(outDir) {
+export function qmdFilesReferencedByDocuments(outDir, sourceLinks = null) {
+  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
   const referenced = new Set()
   const seen = new Set()
   const queue = [...qmdDocumentRootSet(outDir)]
@@ -865,6 +963,11 @@ export function qmdFilesReferencedByDocuments(outDir) {
       const targetRel = relative(outDir, resolve(dirname(abs), ref)).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../')) continue
       referenced.add(targetRel)
+      // Both forms: the orphan under test is a literal changed path, and a
+      // changed target reached only through a link must still count as read.
+      // The queue below stays literal — traversal reads bytes, and the
+      // materialized tree holds them at the literal path.
+      referenced.add(canonical(targetRel))
     }
     // Recurse through includes only: a link names a page, an include inlines a
     // file whose own references arrive with it.
@@ -931,14 +1034,14 @@ export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, a
  * widens to the whole project (its fan-out is every page), but the widening is
  * announced with the files that caused it rather than failing over silently.
  */
-export function qmdIncrementalRenderRoots(outDir, changedFiles = []) {
+export function qmdIncrementalRenderRoots(outDir, changedFiles = [], sourceLinks = null) {
   const documentRoots = qmdDocumentRootSet(outDir)
   const changed = [...new Set((changedFiles || []).map(normalizeChangedPath))]
   if (changed.length === 0) return null
   const direct = changed.filter(file => documentRoots.has(file))
   const nonRoots = changed.filter(file => !documentRoots.has(file))
   if (nonRoots.some(isQuartoConfigFile)) return null
-  const stale = qmdDocumentsStaleByDependency(outDir, nonRoots)
+  const stale = qmdDocumentsStaleByDependency(outDir, nonRoots, sourceLinks)
   return [...new Set([...direct, ...stale])]
 }
 
@@ -1025,9 +1128,10 @@ function chunkSourcedFiles(documentPath, projectDir) {
  * The document whose own bytes changed is not in this list. Quarto's hash
  * already catches that one, and it is the only case it catches.
  */
-export function qmdDocumentsStaleByDependency(outDir, changedFiles = []) {
+export function qmdDocumentsStaleByDependency(outDir, changedFiles = [], sourceLinks = null) {
+  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
   const changed = new Set(
-    (changedFiles || []).map(normalizeChangedPath),
+    (changedFiles || []).map(file => canonical(normalizeChangedPath(file))),
   )
   if (changed.size === 0) return []
 
@@ -1039,8 +1143,11 @@ export function qmdDocumentsStaleByDependency(outDir, changedFiles = []) {
   // for it. Includes, images and `source(...)` edges stay: those genuinely
   // change the depending page.
   const stale = []
-  for (const [document, dependencies] of qmdDocumentDependencyMap(outDir)) {
-    if (changed.has(document)) continue
+  for (const [document, dependencies] of qmdDocumentDependencyMap(outDir, sourceLinks)) {
+    // Both forms: a changed target whose bytes a link-root materializes is
+    // still the changed document itself, and Quarto's own hash catches it
+    // off the materialized bytes.
+    if (changed.has(document) || changed.has(canonical(document))) continue
     if ([...dependencies].some(dependency => changed.has(dependency))) stale.push(document)
   }
   return stale
@@ -1479,6 +1586,9 @@ export function retainNativeTldaRender(outDir, manifestPath) {
  * FIRST incremental run and takes the whole-project branch of this same
  * engine. `changedFiles` are project-relative paths (forward slashes); null
  * or empty means unknown and also takes the whole-project branch.
+ * `sourceLinks` is the revision's link table for scope comparison — link
+ * path to raw target, project-relative — or null for the filesystem alone
+ * (see `qmdLinkCanonicalizer`).
  *
  * `mainFiles` are the document roots for non-book projects (the service
  * adapter derives them from the project record). `projectMeta` is the plain
@@ -1573,6 +1683,7 @@ export async function buildIncrementalQmd({
   sourceDir: srcDir,
   outputDir: outDir,
   changedFiles = null,
+  sourceLinks = null,
   seededPriorOutput = null,
   mainFiles,
   name = 'qmd',
@@ -1653,7 +1764,7 @@ export async function buildIncrementalQmd({
   // reach the page, and it is the only thing that does.
   let staleByDependency = []
   if (nativeTldaProject) {
-    staleByDependency = qmdDocumentsStaleByDependency(outDir, changedFiles)
+    staleByDependency = qmdDocumentsStaleByDependency(outDir, changedFiles, sourceLinks)
     for (const document of staleByDependency) clearQmdFreeze(outDir, document)
     if (staleByDependency.length > 0) {
       // Dropping, not re-executing: these records are gone and the documents
@@ -1685,7 +1796,7 @@ export async function buildIncrementalQmd({
   // substitution is deleted, not repaired: no fallback may narrow past a file
   // it cannot place.
   const incrementalRoots = nativeTldaProject && !scopedNativeProject
-    ? qmdIncrementalRenderRoots(outDir, effectiveChangedFiles)
+    ? qmdIncrementalRenderRoots(outDir, effectiveChangedFiles, sourceLinks)
     : null
   addLog(`[qmd] render scope: changed=${JSON.stringify(effectiveChangedFiles)} incremental=${JSON.stringify(incrementalRoots)}`)
   if (scopedNativeProject) {
@@ -1727,7 +1838,7 @@ export async function buildIncrementalQmd({
   // republish every artifact themselves — and only when the scope resolved
   // narrow, since a widened scope has no unplaced files by construction.
   const unplacedChangedFiles = nativeTldaProject && !scopedNativeProject && incrementalRoots !== null
-    ? qmdUnplacedChangedFiles(outDir, effectiveChangedFiles)
+    ? qmdUnplacedChangedFiles(outDir, effectiveChangedFiles, sourceLinks)
     : []
   // A direct edit to a declared book component re-renders that component over
   // a private copy of the last complete output. Publication still swaps a
@@ -1783,7 +1894,7 @@ export async function buildIncrementalQmd({
   if (unplacedChangedFiles.length > 0) {
     const renderedManifest = readTldaManifest(outDir)
     const bookDir = renderedManifest ? dirname(renderedManifest.path) : join(outDir, '_book')
-    const referenced = qmdFilesReferencedByDocuments(outDir)
+    const referenced = qmdFilesReferencedByDocuments(outDir, sourceLinks)
     const synced = syncUnplacedChangedFiles(outDir, bookDir, unplacedChangedFiles, referenced, addLog)
     // The refusal: a change set with renderable scope never reaches it (its
     // roots render above), so arriving here with nothing synced means nothing

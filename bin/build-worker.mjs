@@ -144,6 +144,44 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
+/**
+ * The revision's link table for qmd scope comparison: link path to raw
+ * target, project-relative, out of git modes.
+ *
+ * The qmd scope decision compares dependency edges against changed files,
+ * and an include written through a link records the link path while the
+ * change set names the target. The engine cannot resolve that itself: link
+ * materialization has already followed the mode-120000 entries and written
+ * regular files by the time the build sees the tree. So the table is read
+ * here, from the revision being built, and threaded through `buildDocument`
+ * as `sourceLinks`.
+ *
+ * Null when there is nothing to resolve (no links, no changes) or when the
+ * read fails: the engine then compares against the filesystem alone, which
+ * is today's behavior rather than a new failure. Two spawns — the manifest
+ * and one batched blob read — on the qmd path only.
+ */
+export async function sourceLinksForRevision(name, lifecycle, revision) {
+  try {
+    const manifest = await lifecycle.readRevision(revision)
+    const linkPaths = (manifest?.files || [])
+      .filter(entry => entry?.mode === '120000' && typeof entry?.path === 'string')
+      .map(entry => entry.path)
+    if (linkPaths.length === 0) return null
+    const blobs = await lifecycle.readRevisionFiles(revision, linkPaths)
+    const links = {}
+    for (const path of linkPaths) {
+      const bytes = blobs.get(path)
+      if (!bytes) continue
+      links[path] = bytes.toString('utf8')
+    }
+    return Object.keys(links).length > 0 ? links : null
+  } catch (e) {
+    console.log(`[build-worker] ${name}: could not read the revision link table; scope falls back to the filesystem: ${e?.message || e}`)
+    return null
+  }
+}
+
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -266,11 +304,21 @@ process.on('message', async (msg) => {
         // ever moves inside publishBuildInstance.
         console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, publishing source without rendering`)
       } else {
+        // Beside the relevance it serves: the qmd scope decision compares
+        // dependency edges against these changed files, and edges written
+        // through a link need the revision's link table to meet them. Read
+        // only when a comparison will run — a change set on the qmd path —
+        // and null otherwise, which is the engine's filesystem fallback.
+        const sourceLinks = acceptedProject?.format === 'qmd'
+          && Array.isArray(relevance?.changedFiles) && relevance.changedFiles.length > 0
+          ? await sourceLinksForRevision(msg.name, lifecycle, msg.sourceRevision)
+          : null
         await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
           changedFiles: relevance?.changedFiles,
+          sourceLinks,
           reporter: getBuildReporter(),
           log: console.log,
         })

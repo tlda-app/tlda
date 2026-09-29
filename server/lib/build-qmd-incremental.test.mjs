@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { changedFilesWithSeedFallback, clearQmdFreeze, publishIncrementalQmdOutput, qmdIncrementalRenderRoots } from './build-qmd.mjs'
-import { isQuartoConfigFile, qmdDocumentsStaleByDependency, qmdFreshPageSources, qmdUnplacedChangedFiles } from './incremental-qmd-build.mjs'
+import { isQuartoConfigFile, qmdDocumentsStaleByDependency, qmdFreshPageSources, qmdLinkCanonicalizer, qmdUnplacedChangedFiles } from './incremental-qmd-build.mjs'
 
 test('a direct book-component edit selects only that component', () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-incremental-test-'))
@@ -79,13 +79,38 @@ test('quarto configuration is the project file, its profiles and its extensions'
 
 function writeLinkIncludeFixture(root) {
   mkdirSync(join(root, 'chapters'), { recursive: true })
-  writeFileSync(join(root, '_quarto.yml'), `project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - chapters/one.qmd\n`)
+  writeFileSync(join(root, '_quarto.yml'), `project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - chapters/one.qmd\n    - chapters/two.qmd\n`)
   // The link is load-bearing: index links the chapter the way the course
   // schedule page links every chapter. A link is navigation, not a build
   // dependency, so it must not mark index stale.
   writeFileSync(join(root, 'index.qmd'), '# Index\n\nRead [chapter one](chapters/one.qmd).\n')
   writeFileSync(join(root, 'chapters', 'one.qmd'), '# One\n\n{{< include ../shared.qmd >}}\n')
   writeFileSync(join(root, 'shared.qmd'), 'Shared prose.\n')
+  // The symlinked include: `chapters/two.qmd` writes `{{< include
+  // shared2.qmd >}}`, which resolves relative to the chapter — while the
+  // change set names the real path, `shared2.qmd`. The two strings never
+  // match, so without link resolution the edit maps to nothing. Modelled on
+  // the course's `chapters/shared-code.qmd -> ../shared/shared-code.qmd`.
+  writeFileSync(join(root, 'shared2.qmd'), 'More shared prose.\n')
+  symlinkSync('../shared2.qmd', join(root, 'chapters', 'shared2.qmd'))
+  writeFileSync(join(root, 'chapters', 'two.qmd'), '# Two\n\n{{< include shared2.qmd >}}\n')
+}
+
+// The executor's materialized tree: `materializeAcceptedRevision` follows
+// mode-120000 entries and writes regular files, so by the time the build
+// sees the tree the links are gone — `chapters/shared-code.qmd` is a
+// regular file holding the target's bytes. The link map is the revision's
+// git modes, threaded in as `sourceLinks`; the filesystem alone cannot
+// answer "this path is a link" here.
+function writeMaterializedLinkIncludeFixture(root) {
+  mkdirSync(join(root, 'chapters'), { recursive: true })
+  mkdirSync(join(root, 'shared'), { recursive: true })
+  writeFileSync(join(root, '_quarto.yml'), `project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - chapters/one.qmd\n`)
+  writeFileSync(join(root, 'index.qmd'), '# Index\n')
+  writeFileSync(join(root, 'shared', 'shared-code.qmd'), 'Shared code.\n')
+  writeFileSync(join(root, 'chapters', 'shared-code.qmd'), 'Shared code.\n')
+  writeFileSync(join(root, 'chapters', 'one.qmd'), '# One\n\n{{< include shared-code.qmd >}}\n')
+  return { 'chapters/shared-code.qmd': '../shared/shared-code.qmd' }
 }
 
 test('a chapter edit does not stale the page that links it', () => {
@@ -106,6 +131,144 @@ test('a shared-input edit renders the documents that include it', () => {
     assert.deepEqual(qmdDocumentsStaleByDependency(root, ['shared.qmd']), ['chapters/one.qmd'])
     assert.deepEqual(qmdIncrementalRenderRoots(root, ['shared.qmd']), ['chapters/one.qmd'])
     assert.deepEqual(qmdUnplacedChangedFiles(root, ['shared.qmd', 'notes.txt']), ['notes.txt'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a shared-input edit behind a filesystem symlink renders the documents that include it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-stale-symlink-'))
+  try {
+    writeLinkIncludeFixture(root)
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['shared2.qmd']), ['chapters/two.qmd'])
+    assert.deepEqual(qmdIncrementalRenderRoots(root, ['shared2.qmd']), ['chapters/two.qmd'])
+    assert.deepEqual(qmdUnplacedChangedFiles(root, ['shared2.qmd', 'notes.txt']), ['notes.txt'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a shared-input edit behind a materialized link resolves through the revision link map', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-stale-matlink-'))
+  try {
+    const sourceLinks = writeMaterializedLinkIncludeFixture(root)
+    assert.deepEqual(
+      qmdDocumentsStaleByDependency(root, ['shared/shared-code.qmd'], sourceLinks),
+      ['chapters/one.qmd'],
+    )
+    assert.deepEqual(
+      qmdIncrementalRenderRoots(root, ['shared/shared-code.qmd'], sourceLinks),
+      ['chapters/one.qmd'],
+    )
+    assert.deepEqual(
+      qmdUnplacedChangedFiles(root, ['shared/shared-code.qmd', 'notes.txt'], sourceLinks),
+      ['notes.txt'],
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('without the link map a materialized link behaves as it does today', () => {
+  // The control for the previous test: no map, no symlinks on disk, so
+  // nothing resolves and the scope misses exactly as the executor did
+  // before the fix. This pair is what proves the previous test measures
+  // the map rather than the filesystem.
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-stale-matlink-ctrl-'))
+  try {
+    writeMaterializedLinkIncludeFixture(root)
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['shared/shared-code.qmd']), [])
+    assert.deepEqual(qmdIncrementalRenderRoots(root, ['shared/shared-code.qmd']), [])
+    assert.deepEqual(
+      qmdUnplacedChangedFiles(root, ['shared/shared-code.qmd', 'notes.txt']),
+      ['shared/shared-code.qmd', 'notes.txt'],
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('link canonicalization follows chains, links to directories, and map-before-filesystem', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-link-canon-'))
+  try {
+    // A real link the map disagrees with: the explicit map wins, so a caller
+    // that knows the revision's modes is never second-guessed by the disk.
+    mkdirSync(join(root, 'chapters'), { recursive: true })
+    writeFileSync(join(root, 'chapters', 'filesystem-target.qmd'), 'stale bytes\n')
+    symlinkSync('filesystem-target.qmd', join(root, 'chapters', 'alias.qmd'))
+    const canonical = qmdLinkCanonicalizer(root, {
+      'chapters/alias.qmd': 'real.qmd',
+      'chapters/chain.qmd': 'alias.qmd',
+      assets: 'shared-assets',
+    })
+    assert.equal(canonical('chapters/alias.qmd'), 'chapters/real.qmd')
+    assert.equal(canonical('chapters/chain.qmd'), 'chapters/real.qmd')
+    assert.equal(canonical('assets/figure.svg'), 'shared-assets/figure.svg')
+    assert.equal(canonical('chapters/plain.qmd'), 'chapters/plain.qmd')
+    assert.equal(canonical('shared/shared-code.qmd'), 'shared/shared-code.qmd')
+    // A Map works the same as a plain object.
+    const viaMap = qmdLinkCanonicalizer(root, new Map([['chapters/alias.qmd', 'real.qmd']]))
+    assert.equal(viaMap('chapters/alias.qmd'), 'chapters/real.qmd')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('link canonicalization stops at the project boundary instead of escaping it', () => {
+  // A link pointing outside the project root must not pull an outside file
+  // into the closure: resolution stops and the path compares as itself,
+  // exactly as it does today. Decided, not merely handled.
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-link-escape-'))
+  try {
+    mkdirSync(join(root, 'chapters'), { recursive: true })
+    writeFileSync(join(root, '_quarto.yml'), `project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - chapters/d.qmd\n`)
+    writeFileSync(join(root, 'index.qmd'), '# Index\n')
+    writeFileSync(join(root, 'chapters', 'd.qmd'), '# D\n\n{{< include evil.qmd >}}\n')
+    const sourceLinks = {
+      'chapters/evil.qmd': '../../outside.qmd',
+      'chapters/abs.qmd': '/etc/hostname',
+    }
+    const canonical = qmdLinkCanonicalizer(root, sourceLinks)
+    assert.equal(canonical('chapters/evil.qmd'), 'chapters/evil.qmd')
+    assert.equal(canonical('chapters/abs.qmd'), 'chapters/abs.qmd')
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['outside.qmd'], sourceLinks), [])
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['chapters/evil.qmd'], sourceLinks), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a dangling link resolves lexically, matches nothing, and never throws', () => {
+  // No existence check: the hop is followed lexically whether or not the
+  // target exists, and the result matches no edge — the scanner records no
+  // edge for an include it cannot read. Same scope as today, no throw.
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-link-dangle-'))
+  try {
+    mkdirSync(join(root, 'chapters'), { recursive: true })
+    writeFileSync(join(root, '_quarto.yml'), `project:\n  type: tlda\nbook:\n  chapters:\n    - index.qmd\n    - chapters/d.qmd\n`)
+    writeFileSync(join(root, 'index.qmd'), '# Index\n')
+    writeFileSync(join(root, 'chapters', 'd.qmd'), '# D\n\n{{< include ghost.qmd >}}\n')
+    symlinkSync('../missing.qmd', join(root, 'chapters', 'ghost.qmd'))
+    const viaMap = qmdLinkCanonicalizer(root, { 'chapters/ghost.qmd': '../missing.qmd' })
+    assert.equal(viaMap('chapters/ghost.qmd'), 'missing.qmd')
+    // And via the filesystem fallback, with no map at all.
+    const viaFilesystem = qmdLinkCanonicalizer(root, null)
+    assert.equal(viaFilesystem('chapters/ghost.qmd'), 'missing.qmd')
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['missing.qmd']), [])
+    assert.deepEqual(qmdDocumentsStaleByDependency(root, ['chapters/ghost.qmd']), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('link canonicalization refuses a cycle without hanging', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-link-cycle-'))
+  try {
+    const canonical = qmdLinkCanonicalizer(root, { a: 'b', b: 'a' })
+    assert.equal(canonical('a'), 'a')
+    assert.equal(canonical('b'), 'b')
+    const self = qmdLinkCanonicalizer(root, { loop: 'loop' })
+    assert.equal(self('loop'), 'loop')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
