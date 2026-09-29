@@ -2145,6 +2145,103 @@ export function copySourceTreeOverSeed(src, out) {
 }
 
 /**
+ * Drop the manifest rows whose source was deleted in this build's change set.
+ *
+ * Measured 2026-09-29: a seeded page for a deleted chapter persists in the
+ * manifest across builds — the seed join only adds, nothing removes, so a
+ * deleted source's page serves stale forever. That persistence is also what
+ * the orphan half of the output assertion would otherwise trip on: without
+ * this prune, the first build after any legitimate deletion would refuse
+ * success over the page the deletion left behind.
+ *
+ * A row is pruned only when all three hold: its source file is absent from
+ * the render tree, the change set names the source, and the source is not
+ * declared. Absent without a change-set entry is unexplained loss, not a
+ * deletion, and the assertion throws on it rather than pruning it. Declared
+ * but absent keeps its row — a stale book entry for a deleted file is an
+ * authoring error the failure placeholder already names, and pruning the
+ * row would delete the place it is named.
+ *
+ * A null change set (whole-project scope from unreported changes) prunes
+ * nothing: with no record of what changed, absence proves nothing either
+ * way. Comparison is by normalized book source on both sides, so `./x.qmd`
+ * and `x.handout.qmd` meet their rows.
+ *
+ * Returns `{ pages, pruned }`; the input array is not mutated. Each pruned
+ * row is logged, because a build that alters the book silently is the
+ * failure this guards against, not one to commit.
+ */
+export function prunePagesForDeletedSources(pages, { outDir, declaredSources = [], changedFiles = null, addLog = () => {} } = {}) {
+  if (!Array.isArray(pages) || pages.length === 0) return { pages: pages || [], pruned: [] }
+  if (!Array.isArray(changedFiles)) return { pages, pruned: [] }
+  const changed = new Set(changedFiles.map(normalizedBookSource))
+  const declared = new Set((declaredSources || []).map(normalizedBookSource))
+  const kept = []
+  const pruned = []
+  for (const page of pages) {
+    const source = normalizedBookSource(page?.source?.file)
+    if (source && !existsSync(join(outDir, source)) && changed.has(source) && !declared.has(source)) {
+      pruned.push(page)
+      continue
+    }
+    kept.push(page)
+  }
+  for (const page of pruned) {
+    addLog(`[qmd] ${page.source.file}: source deleted in this change set — its page leaves the book`)
+  }
+  return { pages: kept, pruned }
+}
+
+/**
+ * No silent drops, no silent orphans — the pre-swap output assertion.
+ *
+ * The `[build]` markers on missing output catch the next instance of a
+ * render that produced nothing. This catches the class: at the end of the
+ * build, after assembly, before success is reported or the tree swaps, every
+ * declared source (book roots plus deck pairs) must have a published page
+ * or a `[build]`-marked failure from this build, and no published page may
+ * have lost its source without a deletion in the change set. Otherwise
+ * success is refused loudly, the same way `quartoBookToc` throws on a
+ * missing chapter today.
+ *
+ * The marked-failure excuse is what keeps a loud failure from becoming a
+ * refused build: a deck whose render died already named itself on the
+ * errors endpoint, so the build may report over its absence. What it may
+ * not do is report success over an absence nothing named — that was the
+ * linear-deck incident, 42 pages where 49 were expected, errors 0.
+ *
+ * Deletion-aware by the change set: a page whose source is absent but named
+ * in the change set is legitimate shrinkage (and `prunePagesForDeletedSources`
+ * removes it first, so the assertion never sees it). Absent and unnamed is
+ * unexplained loss — seed corruption, a tree that lost a file outside the
+ * diff — and refuses. A null change set skips the orphan half: unreported
+ * changes prove nothing either way. The drop half always runs.
+ */
+export function assertNativeQmdOutputsComplete({ declaredSources = [], pages = [], markedFailed = null, outDir = null, changedFiles = null } = {}) {
+  const published = new Set((pages || []).map(page => normalizedBookSource(page?.source?.file)))
+  const marked = new Set([...(markedFailed || [])].map(normalizedBookSource))
+  const dropped = (declaredSources || []).map(String).filter(source => {
+    const key = normalizedBookSource(source)
+    return key && !published.has(key) && !marked.has(key)
+  })
+  if (dropped.length > 0) {
+    throw new Error(`[build] refusing success: ${dropped.length} declared source(s) produced no page and logged no [build] failure: ${dropped.join(', ')} — re-render the named source(s), or cold-rebuild if the gap predates this build`)
+  }
+  if (outDir && Array.isArray(changedFiles)) {
+    const changed = new Set(changedFiles.map(normalizedBookSource))
+    const orphaned = (pages || [])
+      .filter(page => {
+        const source = normalizedBookSource(page?.source?.file)
+        return source && !existsSync(join(outDir, source)) && !changed.has(source)
+      })
+      .map(page => page.source.file)
+    if (orphaned.length > 0) {
+      throw new Error(`[build] refusing success: ${orphaned.length} published page(s) lost their source with no deletion in the change set: ${orphaned.join(', ')} — cold-rebuild if the seed carried them`)
+    }
+  }
+}
+
+/**
  * Link one render state of a native tlda book: merge fresh pages over the
  * seed, process fresh pages, derive deck rows, rewrite page-info.json and
  * toc.json. Runs after every queued unit — and must therefore be idempotent
@@ -2182,13 +2279,14 @@ export function linkNativeQmdOutput(state) {
     outDir, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
     componentPages, deckPairs, freshScope, priorDocumentManifest,
     processedFresh, processedDecks, loggedMissing, final = false,
+    markedFailed = null, changedFiles = null,
   } = state
   const renderedProject = readTldaManifest(outDir)
   const seededPageList = renderedProject
     ? resolveQuartoBookPageSources(outDir, renderedProject.pageInfo)
     : (priorDocumentManifest?.pages || []).filter(page => quartoBookRoots(outDir).includes(normalizedBookSource(page.source?.file)))
   const seededSources = new Set(seededPageList.map(page => normalizedBookSource(page.source?.file)))
-  const renderedPageInfo = renderedProject
+  let renderedPageInfo = renderedProject
     ? joinRenderedButUnmanifestedChapters(outDir, seededPageList, dirname(renderedProject.path), addLog)
     : seededPageList
   for (const page of componentPages) {
@@ -2196,7 +2294,11 @@ export function linkNativeQmdOutput(state) {
     if (index === -1) renderedPageInfo.push(page)
     else renderedPageInfo[index] = page
   }
-  for (const root of quartoBookRoots(outDir)) {
+  const declaredBookRoots = quartoBookRoots(outDir)
+  // The gate's declared set: every book root plus every deck pair. Computed
+  // once — the placeholder loop below and both final blocks read it.
+  const declaredSources = [...declaredBookRoots, ...(deckPairs || []).map(({ deck }) => deck)]
+  for (const root of declaredBookRoots) {
     if (renderedPageInfo.some(page => normalizedBookSource(page.source?.file) === normalizedBookSource(root))) continue
     renderedPageInfo.push(failedChapterPage(outDir, root, 'This chapter has not built successfully yet.'))
   }
@@ -2231,7 +2333,7 @@ export function linkNativeQmdOutput(state) {
   // a component build's output tree complete.
   const bookDir = renderedProject ? dirname(renderedProject.path) : join(outDir, '_book')
   const prefix = relative(outDir, bookDir).replace(/\\/g, '/')
-  const deckPages = []
+  let deckPages = []
   // Declared decks that produced nothing. A render failure removes the deck's
   // page, and a deck with no page had no row, so the ONE state most worth
   // seeing -- this deck is broken -- was the state that deleted the place it
@@ -2288,6 +2390,15 @@ export function linkNativeQmdOutput(state) {
   // `toc.json` numbers entries by position and the panel turns that number
   // straight back into `pages[n - 1]`, so a reorder here sends the ToC to the
   // wrong document without looking broken.
+  if (final) {
+    // Final link only: per-unit links run with the queue still draining, so
+    // unrendered units are expected there. Prune before the ToC build, which
+    // numbers by position — a prune after it would shift titles onto the
+    // wrong pages. Only undeclared rows prune, so the ToC's declared check
+    // below still sees every source it must.
+    renderedPageInfo = prunePagesForDeletedSources(renderedPageInfo, { outDir, declaredSources, changedFiles, addLog }).pages
+    deckPages = prunePagesForDeletedSources(deckPages, { outDir, declaredSources, changedFiles, addLog }).pages
+  }
   const bookToc = quartoBookToc(outDir, renderedPageInfo)
   if (!bookToc) throw new Error('[toc] tlda book rendered without book.chapters in _quarto.yml')
   const bookTitleByPage = new Map(bookToc.map(entry => [entry.page, entry.title]))
@@ -2300,6 +2411,14 @@ export function linkNativeQmdOutput(state) {
     })),
     ...deckPages.map(page => ({ ...page, title: `${page.title} — Slides` })),
   ]
+  if (final) {
+    // The pre-swap output assertion: no silent drops, no silent orphans.
+    // Throws, so a gated build records build_failed and publishes nothing —
+    // the last good tree keeps serving. After the ToC throw by design: a
+    // missing chapter keeps its existing [toc] error, and only decks and
+    // orphans reach this one.
+    assertNativeQmdOutputsComplete({ declaredSources, pages: nativePageInfo, markedFailed, outDir, changedFiles })
+  }
   writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(nativePageInfo, null, 2))
   const toc = assembleQuartoBookToc(bookToc, renderedPageInfo, deckPages, missingDecks)
   writeFileSync(join(outDir, 'toc.json'), JSON.stringify(toc, null, 2))
@@ -2523,9 +2642,11 @@ export async function buildIncrementalQmd({
       componentPages, deckPairs,
       freshScope: expandedScope ? [...renderQueue] : incrementalRoots,
       priorDocumentManifest,
+      changedFiles: effectiveChangedFiles,
       processedFresh: new Set(),
       processedDecks: new Set(),
       loggedMissing: new Set(),
+      markedFailed: new Set(),
     }
     const total = renderQueue.length
     for (const [index, root] of renderQueue.entries()) {
@@ -2542,6 +2663,11 @@ export async function buildIncrementalQmd({
           clearFreeze: clearFreezeRoots.has(key),
         })
         ok = rendered.ok
+        // ok:false exactly when the render logged [build]: every catch path
+        // marks, the success path returns ok:true. The final link's output
+        // assertion excuses marked sources — a failure that named itself is
+        // loud already, and must not refuse the build.
+        if (!rendered.ok) linkState.markedFailed.add(key)
         componentPages.push(rendered.page)
         if (rendered.ok || !rendered.keptStanding) {
           // New bytes either way — a render or an honest failure page — so the
@@ -2566,10 +2692,18 @@ export async function buildIncrementalQmd({
           clearFreeze: clearFreezeRoots.has(key),
         })
         ok = rendered
+        // False exactly when the render logged [build]: the catch marks and
+        // returns false, success returns true. Same excuse as chapters.
+        if (!rendered) linkState.markedFailed.add(key)
         if (rendered) {
           const unitProject = readTldaManifest(outDir)
           const unitBookDir = unitProject ? dirname(unitProject.path) : join(outDir, '_book')
-          publishDeckIntoBook(outDir, unitBookDir, root, addLog)
+          // False exactly when the publish logged [build] for missing output
+          // — the render-succeeded-but-nothing-beside-the-source case. A deck
+          // that fails here has no page, so without this mark the final
+          // link's assertion would refuse a build whose failure already
+          // named itself on the errors endpoint.
+          if (!publishDeckIntoBook(outDir, unitBookDir, root, addLog)) linkState.markedFailed.add(key)
           linkState.processedDecks.delete(key)
         }
       }

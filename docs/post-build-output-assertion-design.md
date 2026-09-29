@@ -1,4 +1,4 @@
-# Post-build output assertion (design, not built)
+# Post-build output assertion (built 2026-09-29)
 
 Date: 2026-09-29. Context: the linear-deck incident. A build published 42
 pages where 49 were expected, reported success with errors 0 — and did it
@@ -7,6 +7,18 @@ input under the linear profile deleted its beside-source outputs (quarto
 stale-output cleanup), the deck publish ran afterwards, found nothing, and
 returned false silently, and the missing-deck path logged one quiet `[qmd]`
 line and dropped the pages. Two stacked silences, success reported.
+
+Built the same day as `assertNativeQmdOutputsComplete` plus
+`prunePagesForDeletedSources` in `server/lib/incremental-qmd-build.mjs`,
+wired into the final `linkNativeQmdOutput` only (per-unit links run with
+the queue draining, so unrendered units are expected there). One addition
+the design did not anticipate: the seed join only adds, so a deleted
+source's page persisted stale across builds (measured with a probe), which
+would have made the orphan half refuse the first build after any
+legitimate deletion. The prune removes undeclared rows whose source is
+absent and named in the change set, loudly, before the assertion counts;
+the assertion then throws only on unexplained absence. Tests in
+`server/lib/build-qmd-output-assertion.test.mjs` (12).
 
 The `[build]` markers added on missing output (6c1d86f4b) catch the next
 *instance*. This design catches the *class*.
