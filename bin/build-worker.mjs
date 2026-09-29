@@ -182,6 +182,22 @@ export async function sourceLinksForRevision(name, lifecycle, revision) {
   }
 }
 
+/**
+ * What the worker records for a build that drained. A queue that finished
+ * with failed units published what rendered and left the rest standing —
+ * that is `partial`, with the failed roots named. Recording `built` for it
+ * reads success on the served surface, which is how a fully-stubbed book
+ * reported green on 2026-09-29.
+ */
+export function buildCompletionForUnits(failedUnits) {
+  if (!failedUnits || failedUnits.length === 0) return { state: 'built', result: { ok: true } }
+  const roots = [...failedUnits]
+  return {
+    state: 'partial',
+    result: { ok: false, failedUnits: roots, reason: `failed to render: ${roots.join(', ')}` },
+  }
+}
+
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -248,6 +264,10 @@ process.on('message', async (msg) => {
       )
     }
     setProjectPathOverride(msg.name, instanceProject)
+    // The qmd queue reports each unit through onUnitPublish below; the roots
+    // that failed decide the recorded completion. A drained queue with
+    // failures is `partial`, never `built` — see buildCompletionForUnits.
+    const failedUnits = []
     if (msg.kind === 'parts') {
       await buildProjectPartsView(msg.name)
     } else {
@@ -330,6 +350,7 @@ process.on('message', async (msg) => {
           // the queue: a newer revision published first, and draining the
           // rest would render a book nobody publishes.
           onUnitPublish: async (unit) => {
+            if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
             const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, [], ['output', 'build.log']])
             return publication?.published !== false
           },
@@ -338,6 +359,11 @@ process.on('message', async (msg) => {
     }
     const replacedItems = relevance?.skip ? ['source'] : null
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
+    // Refused is failed, not superseded: the tree this build produced was
+    // judged unpublishable (a thin final over a manifested live tree), so
+    // throwing takes the catch below — diagnostics out, nothing published,
+    // `build_failed` recorded — instead of the quiet superseded exit.
+    if (publication.refused) throw new Error(`publish refused: ${publication.reason || 'the staged tree failed the publish boundary'}`)
     if (!publication.published) {
       // Superseded, not failed: a newer revision published first, and the
       // refusal is already recorded as superseded, with its reason. No
@@ -350,7 +376,10 @@ process.on('message', async (msg) => {
       setImmediate(() => process.exit(0))
       return
     }
-    await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, relevance?.skip ? 'not_required' : 'built', { ok: true }])
+    const completion = relevance?.skip
+      ? { state: 'not_required', result: { ok: true } }
+      : buildCompletionForUnits(failedUnits)
+    await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
   } catch (e) {

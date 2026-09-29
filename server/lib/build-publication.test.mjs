@@ -14,6 +14,10 @@ function instance(root, name, text) {
   mkdirSync(join(project, 'output'), { recursive: true })
   writeFileSync(join(project, 'source', 'main.md'), `${text} source`)
   writeFileSync(join(project, 'output', 'artifact.txt'), text)
+  // The end-assembly marker: every full publish below claims a complete
+  // render, so the fixture carries what a complete render writes. Tests for
+  // marker-less trees remove it explicitly.
+  writeFileSync(join(project, 'output', 'page-info.json'), JSON.stringify([{ file: 'artifact.txt' }]))
   writeFileSync(join(project, 'build.log'), `${text} log`)
   return project
 }
@@ -119,9 +123,12 @@ test('a source-only publication advances the head without touching the published
     assert.equal(lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === notes)?.build?.state,
       'not_required', 'a revision that did not render must not record itself as built')
 
-    // Counterfactual: the same publication with the default item set is exactly
-    // the bug, and it must still be reachable — otherwise the assertion above
-    // proves nothing about which argument saved the render.
+    // Counterfactual, closed 2026-09-29: the same publication with the default
+    // item set used to wipe the live render — an empty staged output swapped
+    // wholesale over it. The end-assembly-marker refusal now stops exactly
+    // that: staged lacks page-info.json while live has it, so it refuses and
+    // the render survives. The ['source'] argument above is still what saves
+    // the render for the skip path; this half pins the backstop behind it.
     const wiped = join(wipeRoot, name)
     mkdirSync(join(wiped, 'source'), { recursive: true })
     mkdirSync(join(wiped, 'output'), { recursive: true })
@@ -129,9 +136,11 @@ test('a source-only publication advances the head without touching the published
     const after = await git.acceptRevision({
       project: name, parent: notes, files: [{ path: 'main.md', content: 'rendered source' }], message: 'default set',
     })
-    await publishBuildInstance(name, after, 3, wiped, [])
-    assert.equal(existsSync(join(root, name, 'output', 'artifact.txt')), false,
-      'the default item set replaces output wholesale — if this stops being true the test above is vacuous')
+    const refused = await publishBuildInstance(name, after, 3, wiped, [])
+    assert.equal(refused.published, false)
+    assert.equal(refused.refused, true)
+    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'the render',
+      'a marker-less full publish must refuse rather than wipe the live render')
   } finally {
     await closeProjectStore()
     for (const dir of [root, builtRoot, skippedRoot, wipeRoot]) rmSync(dir, { recursive: true, force: true })
@@ -443,5 +452,112 @@ test('per-unit partial publications progress one revision and refuse once supers
   } finally {
     await closeProjectStore()
     for (const dir of [root, growingRoot, winnerRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 2026-09-29: a full publish whose staged tree never reached end assembly
+// swapped over a manifested live tree and gutted the book in one move.
+// `output/page-info.json` is written only by terminal assembly, so live
+// having it while staged lacks it is a regression, and it refuses.
+test('a full publish that would remove the end-assembly marker refuses and leaves live untouched', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-thin-refuse-'))
+  const goodRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-thin-good-'))
+  const thinRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-thin-thin-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
+    const good = await publishBuildInstance(name, base, 1, instance(goodRoot, name, 'good'), [])
+    assert.equal(good.published, true)
+    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'good')
+
+    const thinRev = await git.acceptRevision({ project: name, parent: base, files: [{ path: 'main.md', content: 'thin' }], message: 'thin' })
+    const thin = join(thinRoot, name)
+    instance(thinRoot, name, 'thin')
+    unlinkSync(join(thin, 'output', 'page-info.json'))
+    const refused = await publishBuildInstance(name, thinRev, 2, thin, [])
+    assert.equal(refused.published, false)
+    assert.equal(refused.refused, true)
+    assert.match(refused.reason, /never reached end assembly/)
+    assert.equal(await git.head(name), base, 'a refused publish must not advance the head')
+    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'good', 'a refused publish must not touch live')
+    assert.ok(existsSync(join(root, name, 'output', 'page-info.json')), 'the live marker must survive the refusal')
+
+    const row = lifecycle.listRevisionLifecycles(name).find(r => r.sourceRevision === thinRev)
+    assert.equal(row.build.state, 'build_failed')
+    assert.equal(row.build.result.ok, false)
+    assert.equal(row.build.result.refused, true)
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, goodRoot, thinRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The exemption the rule above must not swallow: unit publishes carry no
+// manifests by design (end-assembly work), and the queue stands on them
+// succeeding. A marker-less unit tree publishes.
+test('a unit publish without the marker still succeeds', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-unit-exempt-'))
+  const unitRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-unit-unit-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
+    await git.advanceHead(name, base, null)
+    const queued = await git.acceptRevision({ project: name, parent: base, files: [{ path: 'main.md', content: 'queued' }], message: 'queued' })
+    const unit = join(unitRoot, name)
+    instance(unitRoot, name, 'unit')
+    unlinkSync(join(unit, 'output', 'page-info.json'))
+    const first = await publishBuildInstance(name, queued, 2, unit, [], ['output', 'build.log'])
+    assert.equal(first.published, true, 'units carry file bytes, not manifests; refusing them stops every queue at unit one')
+    assert.equal(await git.head(name), queued)
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, unitRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// 2026-09-29: unit publishes swapped `output` wholesale, so unit one replaced
+// the whole book with a one-document tree — stubs over chapters, decks/,
+// figs/, manifests gone. A unit publish overlays: its bytes land, the
+// live-only remainder stands. The unit tree here holds ONLY the new file —
+// harsher than reality, where the instance accumulates — to pin the property
+// under the weakest input.
+test('a unit publish overlays its document and leaves live-only files standing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-unit-overlay-'))
+  const baseRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-unit-base-'))
+  const unitRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-unit-one-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const base = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'base' }], message: 'base' })
+    const published = await publishBuildInstance(name, base, 1, instance(baseRoot, name, 'base'), [])
+    assert.equal(published.published, true)
+
+    const queued = await git.acceptRevision({ project: name, parent: base, files: [{ path: 'main.md', content: 'queued' }], message: 'queued' })
+    const unit = join(unitRoot, name)
+    mkdirSync(join(unit, 'output'), { recursive: true })
+    writeFileSync(join(unit, 'output', 'unit-new.html'), 'unit new')
+    writeFileSync(join(unit, 'build.log'), 'unit log')
+    const first = await publishBuildInstance(name, queued, 2, unit, [], ['output', 'build.log'])
+    assert.equal(first.published, true)
+    assert.equal(await git.head(name), queued)
+    assert.equal(readFileSync(join(root, name, 'output', 'unit-new.html'), 'utf8'), 'unit new')
+    assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'base',
+      'a unit publish must not delete live files its tree does not hold')
+    assert.ok(existsSync(join(root, name, 'output', 'page-info.json')),
+      'a unit publish must not remove the live marker')
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, baseRoot, unitRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })

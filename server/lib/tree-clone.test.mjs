@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { cloneTree, copyTreeFallback, linkTree } from './tree-clone.mjs'
+import { cloneTree, copyTreeFallback, linkTree, overlayTree } from './tree-clone.mjs'
 
 // A publication-shaped tree: a real file, a relative symlink to a twin (the
 // static/app de-dupe shape), and a nested directory. The link must arrive as
@@ -82,6 +82,35 @@ test('cloneTree preserves a dangling link without dereferencing it', async () =>
     const carried = join(dest, 'static', 'page-info.json')
     assert.equal(lstatSync(carried).isSymbolicLink(), true)
     assert.equal(readlinkSync(carried), '../app/page-info.json')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// The unit-publish merge: one document's bytes land on the live tree and
+// the live-only remainder — manifests, decks, other units — stands.
+// 2026-09-29 wholesale-per-unit deleted whole directories this way.
+test('overlayTree merges staged bytes and leaves live-only paths standing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-overlay-test-'))
+  try {
+    const live = join(root, 'live')
+    const staged = join(root, 'staged')
+    mkdirSync(join(live, 'book'), { recursive: true })
+    mkdirSync(join(live, 'decks'), { recursive: true })
+    mkdirSync(join(staged, 'book'), { recursive: true })
+    writeFileSync(join(live, 'book', 'unit-one.html'), 'unit one')
+    writeFileSync(join(live, 'page-info.json'), '[{"file":"unit-one"}]')
+    writeFileSync(join(live, 'decks', 'talk.html'), 'talk')
+    writeFileSync(join(staged, 'book', 'unit-two.html'), 'unit two')
+    writeFileSync(join(staged, 'book', 'unit-one.html'), 'unit one revised')
+    symlinkSync('../app/page-info.json', join(staged, 'dangling.json'))
+    await overlayTree(staged, live)
+    assert.equal(readFileSync(join(live, 'book', 'unit-two.html'), 'utf8'), 'unit two')
+    assert.equal(readFileSync(join(live, 'book', 'unit-one.html'), 'utf8'), 'unit one revised')
+    assert.equal(readFileSync(join(live, 'page-info.json'), 'utf8'), '[{"file":"unit-one"}]')
+    assert.equal(readFileSync(join(live, 'decks', 'talk.html'), 'utf8'), 'talk')
+    assert.equal(lstatSync(join(live, 'dangling.json')).isSymbolicLink(), true)
+    assert.equal(readlinkSync(join(live, 'dangling.json')), '../app/page-info.json')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

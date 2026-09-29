@@ -23,7 +23,7 @@ import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLi
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
-import { cloneTree } from './tree-clone.mjs'
+import { cloneTree, overlayTree } from './tree-clone.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
@@ -255,10 +255,19 @@ function restoreAside(live, held) {
 // reconstruct from a call site: a failed build must never replace a working
 // render, so `source`, `output` and `build-cache` are absent by construction
 // and cannot be added by editing a caller.
-// The items publishing REPLACES wholesale: each is renamed aside and swapped
-// for the build instance's copy. Anything living inside one of these does not
-// survive a build unless the revision named it. Exported so the containment
-// test reads this list rather than a second copy of it that can drift.
+// The items a FULL publication REPLACES wholesale: each is renamed aside and
+// swapped for the build instance's copy. Anything living inside one of these
+// does not survive a build unless the revision named it. Exported so the
+// containment test reads this list rather than a second copy of it that can
+// drift.
+//
+// Full only. A UNIT publication (replaced set without `source`: the worker's
+// per-document queue) OVERLAYS `output` instead — its bytes land on the live
+// tree and the live-only remainder stands. Wholesale-per-unit was the
+// 2026-09-29 outage: every unit swapped the whole book for one document's
+// tree, so a failed queue left stubs where chapters stood and deleted whole
+// directories that no unit's tree held. Units advance bytes; finals settle
+// truth, including deletions.
 //
 // The `.quarto/*` entries are Quarto's project state, and they are here rather
 // than as a whole `.quarto` because that directory is 450 MB in the real course
@@ -511,6 +520,32 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         throw new Error(`build instance for ${name} has no ${item} to publish`)
       }
     }
+    // A full publication that would remove the tree's end-assembly marker
+    // refuses instead of swapping. `output/page-info.json` is written only
+    // by terminal assembly (qmd, markdown, slides/html builders); a staged
+    // tree without it proves the render never finished, and swapping that
+    // over a live tree that has one is how a whole book loses its manifests
+    // (2026-09-29: every page gutted in one 11:40Z publish).
+    //
+    // The comparison is against the LIVE tree, not an absolute requirement:
+    // formats whose builders never write the marker (latex, pdf) keep
+    // publishing exactly as today, and a first build has no live tree to
+    // regress. What refuses is a REGRESSION — live has the marker, staged
+    // lacks it. `existsSync` follows links, so a dangling marker counts as
+    // absent, which is what it is.
+    //
+    // Unit publishes (['output', 'build.log'], worker per-unit queue) are
+    // exempt: manifests are end-assembly work by design, so a mid-queue tree
+    // legitimately lacks them. Only a publish that replaces `source` — a
+    // full publish claiming a complete build — answers for the marker.
+    if (replacedItems.includes('source')
+      && staging.includes('output')
+      && existsSync(join(liveProject, 'output', 'page-info.json'))
+      && !existsSync(join(instanceProject, 'output', 'page-info.json'))) {
+      const reason = 'the staged output has no page-info.json, so this render never reached end assembly; refusing to swap it over a live tree that has one'
+      await recordNotPublished('build_failed', { refused: true, reason, stage: 'before-swap' })
+      return { published: false, refused: true, reason, sourceRevision }
+    }
     const transaction = join(liveProject, `.build-publish-${randomUUID()}`)
     mkdirSync(transaction, { recursive: true })
     // Reflink-first, async fallback. A forked worker's instance is created
@@ -529,9 +564,24 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // the function already awaits git reads inside the same transaction.
     //
     // The method is logged per publish so a box that never clones says so.
+    // A publish that does not replace `source` is incremental (the worker's
+    // per-unit queue): its `output` overlays the live tree rather than
+    // replacing it, so one document's bytes land and the live-only remainder
+    // — manifests, decks, other units — stands. The merge assembles inside
+    // the transaction (live cloned, staged overlaid), so the swap below stays
+    // one atomic rename with the same crash semantics as a wholesale item.
+    const incremental = !replacedItems.includes('source')
     const methods = []
     for (const item of staging) {
-      const { method, fallbackReason } = await cloneTree(join(instanceProject, item), join(transaction, `new-${transactionSlot(item)}`))
+      const slot = join(transaction, `new-${transactionSlot(item)}`)
+      if (incremental && item === 'output' && existsSync(join(liveProject, item))) {
+        const { method, fallbackReason } = await cloneTree(join(liveProject, item), slot)
+        await overlayTree(join(instanceProject, item), slot)
+        methods.push(method)
+        if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
+        continue
+      }
+      const { method, fallbackReason } = await cloneTree(join(instanceProject, item), slot)
       methods.push(method)
       if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
     }

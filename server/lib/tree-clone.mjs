@@ -124,6 +124,41 @@ export async function copyTreeFallback(src, dest) {
 }
 
 /**
+ * Merge `src`'s tree into `dest` (an existing directory), overwriting paths
+ * `src` holds and leaving everything else standing.
+ *
+ * This is the unit-publish half of the swap: a unit carries one document's
+ * bytes, and they land on the live tree without disturbing the live-only
+ * remainder — manifests, decks, other units. Deletions are not its job: a
+ * removed source's page lingers until the build's final full swap, which
+ * replaces wholesale. Links land verbatim (targets never touched, dangling
+ * harmless); files carry their modes; a file/link over a directory of the
+ * same name replaces it.
+ */
+export async function overlayTree(src, dest) {
+  for (const entry of await readdir(src)) {
+    const from = join(src, entry)
+    const to = join(dest, entry)
+    const stat = await lstat(from)
+    if (stat.isSymbolicLink()) {
+      await rm(to, { recursive: true, force: true })
+      await symlink(await readlink(from), to)
+    } else if (stat.isFile()) {
+      await rm(to, { recursive: true, force: true })
+      await copyFile(from, to)
+      await chmod(to, stat.mode).catch(() => {})
+    } else if (stat.isDirectory()) {
+      const there = await lstat(to).catch(() => null)
+      if (there && !there.isDirectory()) await rm(to, { recursive: true, force: true })
+      await mkdir(to, { recursive: true })
+      await overlayTree(from, to)
+    } else {
+      throw new Error(`overlayTree refuses to overlay non-file ${from}`)
+    }
+  }
+}
+
+/**
  * Seed `dest` (an existing, empty directory) with hard links to `src`'s tree.
  *
  * This is the rsync delta's basis: the next transfer checksums against these
