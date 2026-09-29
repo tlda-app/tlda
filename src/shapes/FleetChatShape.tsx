@@ -2534,10 +2534,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
   const followOffSettleTimerRef = useRef(0)
   // True while a departure is armed but not yet committed. The geometry/
-  // resize effects below re-sync modelTopRef to tailTop() whenever they think
-  // we're still following — correct once a departure is real, but during the
-  // settle window it would erase the very position the timer needs to see and
-  // silently cancel every debounced follow-off before it can fire.
+  // resize effects and the new-content effect below re-sync modelTopRef to
+  // tailTop() whenever they think we're still following — correct once a
+  // departure is real, but during the settle window it would erase the very
+  // position the timer needs to see and silently cancel every debounced
+  // follow-off before it can fire.
   const pendingDepartureRef = useRef(false)
   const didStartReachRef = useRef(false)
   const persistThrottleRef = useRef(0)
@@ -2791,7 +2792,17 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       }
       pendingScrollRestoreRef.current = null
     }
-    if (wasReset || previousKeys.length === 0 || tailModeRef.current) {
+    // An armed-but-uncommitted departure (the follow-off settle window) is NOT
+    // following for this purpose. The reader has moved and the rendered
+    // position already reflects it; scrollToTail here would yank them back to
+    // the tail and silently cancel the departure, so under a steady stream of
+    // arrivals follow-off can never commit and scrolling up feels like
+    // fighting the list. The resize and reconcile paths already respect
+    // pendingDepartureRef for exactly this reason. Take the anchor path
+    // instead so arrivals hold the reader's content still; the settle timer
+    // commits follow-off if they stay away, and a return to the bottom
+    // re-engages follow through setModelTop.
+    if (wasReset || previousKeys.length === 0 || (tailModeRef.current && !pendingDepartureRef.current)) {
       scrollToTail()
       return
     }

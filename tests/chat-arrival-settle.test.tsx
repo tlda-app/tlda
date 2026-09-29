@@ -1,0 +1,220 @@
+/**
+ * Arrivals inside the follow-off settle window must hold the reader still.
+ *
+ * Skip, 2026-09-29, while working: "someone made the fucking snap to bottom
+ * super aggressive so its hard to scroll up. really awful feeling."
+ *
+ * The anchored list gives a departure past the bottom tolerance a 250ms settle
+ * window before committing follow-off, so an ordinary wheel-notch bounce can
+ * return on its own. The resize and row-reconcile paths already respect that
+ * window (pendingDepartureRef) — but the new-content path did not: any message
+ * arriving inside the window called scrollToTail, yanking the reader back and
+ * silently cancelling the departure. Under a steady stream of arrivals
+ * follow-off could never commit, so scrolling up felt like fighting the list.
+ *
+ * Renders the real AnchoredChatList in jsdom and drives real scroll events and
+ * real item appends through it: an arrival inside the window holds position
+ * and follow-off still commits; a bounce back to the bottom keeps following
+ * with no transition; an arrival while sitting at the tail still follows.
+ *
+ * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
+ * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
+ * suite runner does not discover: importing FleetChatShape's module graph
+ * leaves sockets and message ports open that keep the test process alive after
+ * the assertions pass, so a suite run would hang to timeout. The assertions
+ * print before the hang; read the ✔/✖ lines rather than the exit.
+ */
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+
+// The component imports its stylesheet the way the bundler expects. Node has
+// no loader for that, so stand one in: the test is about scroll behaviour,
+// not styling, and without this the import fails before any assertion.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    // AnchoredChatList never touches the terminal; its module graph imports
+    // xterm, whose node subpath exports nothing usable here. Stand in a stub
+    // so the import succeeds and the list under test is the real one.
+    if (specifier === 'xterm') {
+      return {
+        url: 'data:text/javascript,export class Terminal {}',
+        shortCircuit: true,
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {}' }
+    return nextLoad(url, context)
+  },
+})
+
+const ROW_H = 100
+const VIEWPORT_H = 600
+const SETTLE_MS = 250 // ANCHORED_FOLLOW_OFF_SETTLE_MS
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function mountList({ rowCount = 50 } = {}) {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://tlda.test/', pretendToBeVisual: true })
+  dom.window.__TLDA_CONFIG__ = {
+    name: 'testing',
+    database: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    store: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
+    licenseKey: '',
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    location: dom.window.location,
+    Event: dom.window.Event,
+    Blob: dom.window.Blob,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true },
+  })
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: dom.window.localStorage })
+  // The component's module graph starts polling intervals; without this the
+  // test process never drains its event loop after the assertions pass.
+  const realSetInterval = globalThis.setInterval
+  globalThis.setInterval = ((...args) => {
+    const timer = realSetInterval(...args)
+    timer.unref?.()
+    return timer
+  })
+
+  let items = Array.from({ length: rowCount }, (_, i) => ({ key: `m${i}` }))
+  const indexOf = (key) => items.findIndex(item => item.key === key)
+  // jsdom does no layout: report the scripted truth per row.
+  Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', {
+    configurable: true,
+    value() {
+      const h = indexOf(this.getAttribute?.('data-chat-item-key') ?? '') >= 0 ? ROW_H : 0
+      return { x: 0, y: 0, top: 0, left: 0, bottom: h, right: 400, width: 400, height: h, toJSON: () => ({}) }
+    },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get() { return this.classList?.contains('fleet-chat-log-anchored') ? VIEWPORT_H : 0 },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get() { return indexOf(this.getAttribute?.('data-chat-item-key') ?? '') >= 0 ? ROW_H : 0 },
+  })
+  Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetTop', {
+    configurable: true,
+    get() {
+      const at = indexOf(this.getAttribute?.('data-chat-item-key') ?? '')
+      return at < 0 ? 0 : at * ROW_H
+    },
+  })
+
+  const React = await import('react')
+  globalThis.React = React
+  const { act, createElement, createRef } = React
+  const { createRoot } = await import('react-dom/client')
+  const { AnchoredChatList } = await import('../src/shapes/FleetChatShape.tsx')
+
+  const listRef = createRef()
+  const transitions = []
+  const root = createRoot(document.getElementById('root'))
+  const renderList = () => createElement(AnchoredChatList, {
+    ref: listRef,
+    items,
+    resetKey: 'arrival-settle-test',
+    renderItem: (item) => createElement('div', { className: 'test-row-body' }, item.key),
+    onStartReached: () => false,
+    initialHistoryWindow: 5,
+    onTailModeChange: (following, detail) => transitions.push({ following, detail }),
+  })
+  await act(async () => { root.render(renderList()) })
+
+  const scroller = () => document.querySelector('.fleet-chat-log-anchored')
+  // modelTop is sensorTop minus the slice translation the component renders.
+  const readModelTop = () => {
+    const transform = document.querySelector('.fleet-chat-anchored-slice').style.transform
+    const match = /translateY\((-?[\d.]+)px\)/.exec(transform || '')
+    return scroller().scrollTop - (match ? Number(match[1]) : NaN)
+  }
+  const scrollBy = async (delta) => {
+    await act(async () => {
+      const el = scroller()
+      el.scrollTop = el.scrollTop + delta
+      el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
+    })
+  }
+  const appendRow = async (key) => {
+    items = [...items, { key }]
+    await act(async () => { root.render(renderList()) })
+  }
+  const quiet = async (ms) => { await act(async () => { await sleep(ms) }) }
+  const unmount = async () => {
+    await act(async () => root.unmount())
+    dom.window.close()
+  }
+  return { listRef, transitions, readModelTop, scrollBy, appendRow, quiet, unmount }
+}
+
+test('an arrival inside the follow-off settle window holds position', async () => {
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true, 'mount starts following the tail')
+    await list.scrollBy(-100) // past the 40px tolerance: departure armed, uncommitted
+    assert.equal(list.listRef.current.isAtTail(), false)
+    const beforeArrival = list.readModelTop()
+    await sleep(50) // inside the 250ms settle window
+    await list.appendRow('m50-settle-arrival')
+    assert.equal(
+      list.listRef.current.isAtTail(), false,
+      'an arrival inside the settle window must not yank back to the tail',
+    )
+    assert.equal(list.readModelTop(), beforeArrival, 'the reader content must not move')
+    assert.equal(list.transitions.length, 0, 'no follow transition fires while the departure is uncommitted')
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'follow-off still commits once the reader stays away past the window',
+    )
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a bounce back to the bottom inside the window keeps following silently', async () => {
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.appendRow('m50-bounce-arrival') // the tail grows 100px mid-bounce
+    assert.equal(list.listRef.current.isAtTail(), false, 'the arrival holds the reader, it does not yank')
+    await list.scrollBy(200) // back to the NEW tail, inside the window
+    assert.equal(list.listRef.current.isAtTail(), true, 'returning to the bottom re-engages follow')
+    await list.quiet(SETTLE_MS + 100)
+    assert.equal(list.transitions.length, 0, 'a forgiven bounce produces no follow-off/follow-on activity')
+    await list.appendRow('m51-still-following')
+    assert.equal(list.listRef.current.isAtTail(), true, 'arrivals keep following after the bounce')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('an arrival while sitting at the tail still follows', async () => {
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true)
+    const beforeArrival = list.readModelTop()
+    await list.appendRow('m50-tail-arrival')
+    assert.equal(list.listRef.current.isAtTail(), true, 'sitting at the tail follows new arrivals')
+    assert.ok(list.readModelTop() > beforeArrival, 'the tail advances past the new row')
+    assert.equal(list.transitions.length, 0, 'staying at the tail is not a transition')
+  } finally {
+    await list.unmount()
+  }
+})
