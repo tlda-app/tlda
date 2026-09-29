@@ -296,7 +296,9 @@ const OPTIONALLY_ABSENT_PUBLISHED_ITEMS = new Set([
   '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites',
 ])
 
-const BUILD_DIAGNOSTIC_FILES = ['build.log', 'latex.log']
+// `quarto-failure.*.log` are written by renderInOutput's catch
+// (incremental-qmd-build.mjs), which see for the bound and the naming.
+const BUILD_DIAGNOSTIC_FILES = ['build.log', 'latex.log', 'quarto-failure.stdout.log', 'quarto-failure.stderr.log']
 
 // Where a failed instance's freeze can be, and both cases are real. The success
 // path moves it beside `output/` just before the publication sweep; a render

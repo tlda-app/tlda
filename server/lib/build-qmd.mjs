@@ -26,12 +26,13 @@ import {
   qmdDocumentRootPaths,
   qmdManifest,
   quartoBookRoots,
+  setQuartoFailureDir,
 } from './incremental-qmd-build.mjs'
 import { buildCoursePublication, seedCoursePublicationRender } from './course-publication-build.mjs'
 import { deriveCourseAppSpec } from './course-app-build.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { getBuildReporter } from './build-runner.mjs'
-import { readProject, sourceDir as getSourceDir, outputDir as getOutputDir, readClientSourceManifest } from './project-store.mjs'
+import { projectDir, readProject, sourceDir as getSourceDir, outputDir as getOutputDir, readClientSourceManifest } from './project-store.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -156,6 +157,9 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
   const reporter = getBuildReporter()
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
+  // The instance root under the worker's override: failed renders persist
+  // their full output here for the diagnostics carry-out.
+  setQuartoFailureDir(projectDir(name))
 
   const project = await readProject(name)
   const mainFiles = qmdDocumentRootPaths(project)

@@ -56,6 +56,24 @@ export function setBuildOutputSink(fn) { _outputSink = typeof fn === 'function' 
 export function getBuildOutputSink() { return _outputSink }
 
 /**
+ * Where a failed quarto render's full output lands, for the carry-out.
+ *
+ * `childFailureDetail` caps the message at 4000 chars, which is right for a
+ * card and wrong for a diagnosis: on 2026-09-29 a whole-book render failed
+ * and the real error sat above the truncation, then the instance holding the
+ * only copy was removed. So a failing render also writes its streams here —
+ * the build instance root, set by the qmd builder entry from
+ * `projectDir(name)` — and `BUILD_DIAGNOSTIC_FILES` carries them out beside
+ * `build.log`. A module global for the same reason as the sink: one set call
+ * covers every render without threading a path through each one. The worker
+ * runs one build per process, so no clearing is needed; unset (plain tests,
+ * direct calls) persists nothing and the throw is unchanged.
+ */
+let _quartoFailureDir = null
+export function setQuartoFailureDir(dir) { _quartoFailureDir = dir || null }
+export function getQuartoFailureDir() { return _quartoFailureDir }
+
+/**
  * Feed a command's output to the sink at most once a second.
  *
  * Throttled because a large render emits a great deal of text and the fix for
@@ -292,6 +310,28 @@ export function childFailureDetail(error, { maxOutputChars = 4000 } = {}) {
     .map(([label, value]) => `${label}:\n${value.length > budget ? `…\n${value.slice(-budget)}` : value}`)
     .join('\n')
   return `${how}. Its last output was:\n${printed}`
+}
+
+// Full output, bounded. Quarto says what went wrong at the end, so the files
+// keep the tail; 256KB per stream is 64x the message window for 1MB total,
+// against a 32MB exec buffer whose full persistence would itself threaten a
+// nearly-full volume. Fixed names: failures write in run order and the fatal
+// one writes last, so last-writer-wins keeps the one that killed the build.
+export const QUARTO_FAILURE_STREAM_BYTES = 256 * 1024
+export const QUARTO_FAILURE_FILES = ['quarto-failure.stdout.log', 'quarto-failure.stderr.log']
+
+function persistQuartoFailureOutput(dir, subject, error) {
+  const how = describeChildFailure(error)
+  for (const [stream, value] of [['stdout', error?.stdout], ['stderr', error?.stderr]]) {
+    const text = stripAnsiForLog(value).trim()
+    const kept = text.length > QUARTO_FAILURE_STREAM_BYTES
+      ? `…\n${text.slice(-QUARTO_FAILURE_STREAM_BYTES)}`
+      : text
+    const body = text
+      ? `# quarto ${subject}: ${how}\n${kept}\n`
+      : `# quarto ${subject}: ${how}, and printed nothing on ${stream}\n`
+    writeFileSync(join(dir, `quarto-failure.${stream}.log`), body)
+  }
 }
 
 // The fifteen-minute limit remains for package restoration.
@@ -679,6 +719,15 @@ async function renderInOutput(quarto, outDir, mainFile, addLog, { wholeProject =
     const failingDoc = wholeProject ? quartoFailingDocFromOutput(e) : mainFile
     const subject = failingDoc
       || `whole-book render via ${mainFile} (failing document not identified in quarto's output)`
+    if (_quartoFailureDir) {
+      try {
+        persistQuartoFailureOutput(_quartoFailureDir, subject, e)
+        addLog(`[qmd] full quarto output for the failed render saved to ${QUARTO_FAILURE_FILES.join(' and ')} in the build diagnostics`)
+      } catch (persistError) {
+        // Diagnostics must never replace the failure they describe.
+        addLog(`[qmd] could not persist full quarto output: ${persistError?.message || persistError}`)
+      }
+    }
     throw new Error(`quarto render failed for ${subject}: ${childFailureDetail(e)}`)
   }
   logAttributedQuartoOutput(result, addLog, { wholeProject, mainFile })
