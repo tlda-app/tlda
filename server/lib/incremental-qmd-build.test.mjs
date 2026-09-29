@@ -33,6 +33,13 @@ const RENDER_CONTROL_SKIP = process.env.TLDA_QUARTO_RENDER_TESTS === '1'
   ? (!hasQuarto ? 'quarto not on PATH' : (!hasAcceptanceSource ? `acceptance source missing at ${ACCEPTANCE_SOURCE}` : false))
   : 'set TLDA_QUARTO_RENDER_TESTS=1 to run — real Quarto renders of the acceptance book; this control must pass before any build-path change ships'
 
+// Same gate, smaller book: the ordering regression below needs real quarto
+// (stub renders cannot prove which unit the queue ran first) but not the
+// 24-document acceptance book — three minimal chapters decide it.
+const ORDER_CONTROL_SKIP = process.env.TLDA_QUARTO_RENDER_TESTS === '1'
+  ? (!hasQuarto ? 'quarto not on PATH' : false)
+  : 'set TLDA_QUARTO_RENDER_TESTS=1 to run — real Quarto renders proving queue order on a cold seed'
+
 function aFigureTree() {
   const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-figures-'))
   mkdirSync(join(root, 'report_files', 'figure-html'), { recursive: true })
@@ -253,5 +260,49 @@ test('a missing quarto says which absence it is, so the remedy fits the machine'
     assert.doesNotMatch(absent, /installed at/, 'must not claim an install it did not find')
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// A cold seed correctly widens scope to the whole book — and the changed
+// document still renders first. Measured 2026-09-29: a one-file poisson edit
+// on a seedless executor rendered 57 documents in plain book order with the
+// edit last (~25 minutes in), because the queue ordered by the nulled change
+// set instead of the raw one. The scope line pins the widening (so the test
+// cannot pass via narrow scope); the unit line pins the order.
+test('a cold seed widens scope but the changed document still renders first', { timeout: 3_600_000, skip: ORDER_CONTROL_SKIP }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-engine-order-'))
+  const src = join(root, 'src')
+  const out = join(root, 'out')
+  const EDITED = 'chapters/b-second.qmd'
+  try {
+    mkdirSync(join(src, 'chapters'), { recursive: true })
+    mkdirSync(join(src, '_extensions'), { recursive: true })
+    cpSync(
+      fileURLToPath(new URL('../../extensions/tlda/_extensions/tlda', import.meta.url)),
+      join(src, '_extensions', 'tlda'),
+      { recursive: true },
+    )
+    writeFileSync(join(src, '_quarto.yml'), [
+      'project:', '  type: tlda', 'book:', '  title: "Order"',
+      '  chapters:', '    - index.qmd', '    - chapters/a-first.qmd', `    - ${EDITED}`, '',
+    ].join('\n'))
+    writeFileSync(join(src, 'index.qmd'), '# Introduction\n')
+    writeFileSync(join(src, 'chapters/a-first.qmd'), '# First\n')
+    writeFileSync(join(src, EDITED), '# Second\n')
+    const log = []
+    await buildIncrementalQmd({
+      sourceDir: src, outputDir: out, changedFiles: [EDITED], seededPriorOutput: false,
+      mainFiles: quartoBookRoots(src), name: 'order-cold-seed', log: line => log.push(String(line)),
+      figureStamp: 7, projectMeta: { format: 'qmd', mainFile: 'index.qmd' },
+      sourceScopeFiles: null, onProjectUpdate: null,
+    })
+    assert.ok(
+      log.some(line => line.includes('expanded per-document scope: 3 unit(s)')),
+      `cold seed must widen scope; log:\n${log.join('\n')}`,
+    )
+    const first = log.find(line => /unit 1\/3/.test(line))
+    assert.ok(first?.includes(EDITED), `changed document renders first, got: ${first}`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

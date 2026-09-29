@@ -2570,12 +2570,18 @@ export async function buildIncrementalQmd({
   // config changes and unreported change sets.
   const expandedScope = nativeTldaProject && !scopedNativeProject && incrementalRoots === null
   const bookOrder = [...bookRoots, ...deckPairs.map(({ deck }) => deck)]
+  // The queue orders by the RAW change set, not the seed-fallback-nulled one:
+  // a cold seed correctly widens the scope to the whole book, but the build
+  // still knows what changed and the changed document still renders first.
+  // Ordering by the nulled set emptied the change tier, so a one-file edit on
+  // a cold seed rendered in plain book order with the edit last — measured
+  // 2026-09-29: poisson ~last at 14:40:53Z, ~25 minutes after the first unit.
   const renderQueue = nativeTldaProject && !scopedNativeProject
     ? orderQmdRenderQueue(
       expandedScope
         ? bookOrder
         : bookOrder.filter(root => (incrementalRoots || []).some(scope => normalizedBookSource(scope) === normalizedBookSource(root))),
-      { changedFiles: effectiveChangedFiles, staleByDependency, visibleSources },
+      { changedFiles, staleByDependency, visibleSources },
     )
     : null
   if (expandedScope) {
