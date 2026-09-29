@@ -158,6 +158,19 @@ function isServerFedBufferKey(bufferKey: string): boolean {
   return bufferKey.startsWith('chat:')
 }
 
+// Rename-only filter rewrites preserve the conversation (same agents, new
+// labels), so the buffer must keep its rows: wiping would empty the panel
+// and refill it a network round-trip later, collapsing scroll for zero
+// semantic change. The rewrite's author records each rewrite here; the wipe
+// below consumes the record instead of clearing. Keyed by buffer and the
+// exact from→to text, consumed on check whether or not it matches, so a
+// record can never suppress a wipe it was not written for.
+const renameRewriteRecords = new Map<string, { from: string; to: string }>()
+
+export function noteRenameFilterRewrite(bufferKey: string, fromFilterKey: string, toFilterKey: string): void {
+  renameRewriteRecords.set(bufferKey, { from: fromFilterKey, to: toFilterKey })
+}
+
 function eventBuffer(
   bufferKey: string,
   filter: FleetEventFilter | null,
@@ -188,12 +201,24 @@ function eventBuffer(
   // re-answered, and clearing it makes the list empty and refill, which drops
   // the reader wherever the scroller lands — Skip was at the bottom of his chat
   // and got thrown to the top by a reconnect. Merging by id leaves his position
-  // alone and converges to the same contents.
-  const filterChanged = JSON.stringify(buffer.filter ?? null) !== JSON.stringify(filter ?? null)
+  // alone and converges to the same contents. A rename-only rewrite is the
+  // same shape — same question, new labels — so it takes the same path.
+  const prevKey = JSON.stringify(buffer.filter ?? null)
+  const nextKey = JSON.stringify(filter ?? null)
+  const filterChanged = prevKey !== nextKey
   buffer.filter = filter
   buffer.matchesFilter = matchesFilter
   if (!buffer.serverFed) reconcileEventBuffer(buffer)
-  else if (filterChanged) buffer.store.bulk(store => { for (const e of store.all()) store.remove(e.id) })
+  else if (filterChanged) {
+    const record = renameRewriteRecords.get(bufferKey)
+    renameRewriteRecords.delete(bufferKey)
+    if (record && record.from === prevKey && record.to === nextKey) {
+      // Rename-only: every row still belongs. The resubscription's history
+      // page merges by id over the kept rows and converges without the wipe.
+    } else {
+      buffer.store.bulk(store => { for (const e of store.all()) store.remove(e.id) })
+    }
+  }
   return buffer
 }
 

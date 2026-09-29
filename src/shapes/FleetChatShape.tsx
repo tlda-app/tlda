@@ -43,7 +43,7 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getHumanId, getHumanName, getDeviceId, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent } from '../fleet/fleet-data.mjs'
+import { getHumanId, getHumanName, getDeviceId, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
@@ -3321,6 +3321,11 @@ function FleetChatInner({ shape }: { shape: any }) {
   // Keep a ref to the current filter so the rename effect can read it without a stale closure
   const filterRef = useRef(filter)
   filterRef.current = filter
+  // The filter key the rename effect last rewrote to. A rename-only rewrite
+  // preserves the conversation, so the filter-change effect below skips the
+  // new-view treatment (transition note + tail jump) when it sees its own
+  // key come through. Consumed on match: any other change is genuine.
+  const renameRewriteKeyRef = useRef<string | null>(null)
 
   // Track previous agent friendly names to detect renames (populated after agents is declared below)
   const prevAgentNamesRef = useRef<Record<string, string>>({})
@@ -3395,6 +3400,15 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     prevAgentNamesRef.current = curr
     if (changed) {
+      // Rename-only: same conversation, new labels. Record the rewrite so
+      // the filter-change treatment below stands down (no jump) and the
+      // event buffer keeps its rows (no wipe-and-refill). The server
+      // subscription still updates to the new text — that is what keeps
+      // future traffic matching, the May feature itself.
+      const fromKey = JSON.stringify(currentFilter)
+      const toKey = JSON.stringify(newFilter)
+      renameRewriteKeyRef.current = toKey
+      noteRenameFilterRewrite(`chat:${shape.id}`, fromKey, toKey)
       editor.updateShape({ id: shape.id, type: 'fleet-chat' as any, props: { filter: newFilter } })
     }
   }, [agents])
@@ -5267,8 +5281,15 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
   }, [chatLogEl, flushDeferredGeometry])
 
-  // A committed filter change is a new conversation view and starts following.
+  // A committed filter change is a new conversation view and starts following —
+  // unless it is the rename effect's own rewrite coming through, in which
+  // case the conversation is unchanged and the view must not move.
   useEffect(() => {
+    if (renameRewriteKeyRef.current !== null && renameRewriteKeyRef.current === filterKey) {
+      renameRewriteKeyRef.current = null
+      return
+    }
+    renameRewriteKeyRef.current = null
     noteFollowTransition(String(shape.id), 'filter-reset', {
       filterKey,
       bufferKey: chatEventBufferKey,

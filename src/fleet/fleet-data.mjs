@@ -19,6 +19,7 @@ export { convertChatEvent } from './convert-chat-event.mjs'
 // The panel's paging boundary. Read from the buffer at the moment it is
 // needed rather than stored beside it — see the accessor for why.
 export { oldestBufferedEventTimestamp } from './fleet-data.ts'
+export { noteRenameFilterRewrite } from './fleet-data.ts'
 import { matchesFleetFilter, resolveFleetFilter } from '../../shared/filter-semantics.mjs'
 import { makeEventStore } from './event-store.mjs'
 import { shouldForceReconnectForSilence } from './ws-liveness.mjs'
