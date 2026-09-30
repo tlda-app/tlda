@@ -65,6 +65,7 @@ import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
+import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
 const TOKEN = process.env.TLDA_BUILD_EXECUTOR_TOKEN || ''
 const ROOT = process.env.TLDA_BUILD_EXECUTOR_ROOT || join(homedir(), '.cache', 'tlda-build-executor')
@@ -83,6 +84,11 @@ if (!TOKEN) {
   console.error('[build-executor] TLDA_BUILD_EXECUTOR_TOKEN is required; refusing to run an unauthenticated executor')
   process.exit(1)
 }
+
+const continuousProfiler = createContinuousProfiler({ dir: join(ROOT, 'profiles', 'executor') })
+continuousProfiler.start().catch(error => {
+  console.error(`[profiler] build executor profiler failed to start: ${error?.message || error}`)
+})
 
 // What the workspace cache holds, and what the previous build wrote it for.
 // The items are exactly the ones `materializeBuildInstance` seeds from, so this
