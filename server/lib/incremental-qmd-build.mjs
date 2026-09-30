@@ -1059,7 +1059,7 @@ function qmdDocumentDependencyMap(outDir, sourceLinks = null) {
     const { files, markdown } = scanMarkdownDependencyClosure(document, outDir, { includeNavigationLinks: false })
     const dependencies = new Set(files.map(file => canonical(file)))
     for (const included of markdown) {
-      for (const sourced of chunkSourcedFiles(included, outDir)) dependencies.add(canonical(sourced))
+      for (const sourced of qmdChunkSourcedFiles(included, outDir)) dependencies.add(canonical(sourced))
     }
     dependencies.delete(document)
     dependencies.delete(canonical(document))
@@ -1305,7 +1305,7 @@ export function clearQmdFreeze(outDir, root) {
 // generality it does not have is how the next person stops checking.
 const CHUNK_SOURCE_CALL = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"]+)\1/g
 
-function chunkSourcedFiles(documentPath, projectDir) {
+export function qmdChunkSourcedFiles(documentPath, projectDir) {
   const abs = join(projectDir, documentPath)
   if (!existsSync(abs)) return []
   const found = []

@@ -117,7 +117,7 @@ test('clearing a stale document removes the record that would have been thawed',
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-// The route the first fix missed. `chunkSourcedFiles` was applied to the root
+// The route the first fix missed. `qmdChunkSourcedFiles` was applied to the root
 // document only, so a `source(...)` written inside an included file was
 // invisible and the script had no dependents at all. Measured on the real
 // course before this was written: shared-code/income.R marked 0 chapters stale

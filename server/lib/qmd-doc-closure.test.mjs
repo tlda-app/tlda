@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { DocClosureError, computeDocClosure, materializeDocClosure } from './qmd-doc-closure.mjs'
+
+function write(root, rel, content) {
+  const abs = join(root, rel)
+  mkdirSync(join(abs, '..'), { recursive: true })
+  writeFileSync(abs, content)
+}
+
+// A miniature course with one chapter: book config, includes through links,
+// chunk data literals, and every extension layout.
+function fixtureChapterCourse() {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-closure-'))
+  write(root, '_quarto_book.yml', [
+    'project:',
+    '  type: tlda',
+    '  pre-render:',
+    '    - bin/handouts.py',
+    'filters:',
+    '  - image-toggle',
+    'book:',
+    '  title: Course',
+    '  chapters:',
+    '    - index.qmd',
+    '    - chapters/talk.qmd',
+    'format:',
+    '  live-html:',
+    '    theme: ["class.scss"]',
+    '    filters:',
+    '      - image-toggle',
+    '      - _extensions/drawable-tldraw/drawable.lua',
+    '      - homework/note.lua',
+    '    html-math-method:',
+    '      method: katex',
+    '      url: katex-assets/dist/',
+    'knitr:',
+    '  opts_chunk:',
+    '    dev: svglite',
+    'execute:',
+    '  echo: false',
+    '  freeze: auto',
+    '',
+  ].join('\n'))
+  symlinkSync('_quarto_book.yml', join(root, '_quarto.yml'))
+  write(root, 'index.qmd', '# Index\n')
+  write(root, 'chapters/talk.qmd', [
+    '---',
+    'title: Talk',
+    '---',
+    '',
+    '{{< include shared-code.qmd >}}',
+    '',
+    '[syllabus](../index.qmd)',
+    '',
+    '[data](talk-data.zip)',
+    '',
+    '```{r}',
+    'rows = read.csv("data/rows.csv")',
+    'maybe = read.csv("data/guarded.csv")',
+    '```',
+    '',
+  ].join('\n'))
+  write(root, 'shared/shared-code.qmd', 'setup include\n')
+  symlinkSync('../shared/shared-code.qmd', join(root, 'chapters', 'shared-code.qmd'))
+  write(root, 'chapters/talk-data.zip', 'fake-zip-bytes')
+  mkdirSync(join(root, 'data'), { recursive: true })
+  write(root, 'data/rows.csv', 'a,b\n1,2\n')
+  symlinkSync('../data', join(root, 'chapters', 'data'))
+  write(root, 'class.scss', 'body { color: red; }\n')
+  write(root, 'homework/note.lua', '-- note filter\n')
+  write(root, 'katex-assets/dist/katex.min.css', '/* css */\n')
+  mkdirSync(join(root, '_extensions', 'image-toggle'), { recursive: true })
+  write(root, '_extensions/image-toggle/_extension.yml', 'title: image-toggle\n')
+  write(root, '_extensions/image-toggle/image-toggle.lua', '-- toggle\n')
+  mkdirSync(join(root, '_extensions', 'drawable-tldraw'), { recursive: true })
+  write(root, '_extensions/drawable-tldraw/_extension.yml', 'title: drawable\n')
+  write(root, '_extensions/drawable-tldraw/drawable.lua', '-- uses "drawable.js"\n')
+  write(root, '_extensions/drawable-tldraw/drawable.js', '// runtime\n')
+  mkdirSync(join(root, '_extensions', 'r-wasm', 'live'), { recursive: true })
+  write(root, '_extensions/r-wasm/live/_extension.yml', 'title: live\n')
+  write(root, '_extensions/r-wasm/live/live.lua', '-- live filter\n')
+  write(root, 'chapters/talk.html', '<!-- stale render -->\n')
+  mkdirSync(join(root, 'chapters', 'talk_files'), { recursive: true })
+  write(root, 'chapters/talk_files/plot.png', 'stale\n')
+  return root
+}
+
+test('chapter closure follows content, book config, and extensions', () => {
+  const root = fixtureChapterCourse()
+  try {
+    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    assert.equal(closure.kind, 'chapter')
+    assert.deepEqual(closure.files, [
+      '_extensions/drawable-tldraw/_extension.yml',
+      '_extensions/drawable-tldraw/drawable.js',
+      '_extensions/drawable-tldraw/drawable.lua',
+      '_extensions/image-toggle/_extension.yml',
+      '_extensions/image-toggle/image-toggle.lua',
+      '_extensions/r-wasm/live/_extension.yml',
+      '_extensions/r-wasm/live/live.lua',
+      'chapters/data/rows.csv',
+      'chapters/shared-code.qmd',
+      'chapters/talk-data.zip',
+      'chapters/talk.qmd',
+      'class.scss',
+      'homework/note.lua',
+      'katex-assets/dist/katex.min.css',
+    ])
+    // The linked chapter is not part of a standalone document.
+    assert.ok(!closure.files.includes('index.qmd'))
+    // Render output never travels.
+    for (const file of closure.files) {
+      assert.ok(!file.endsWith('.html'), file)
+      assert.ok(!file.includes('_files'), file)
+    }
+    // A path filter inside an extension pulls the whole extension directory.
+    assert.ok(closure.files.includes('_extensions/drawable-tldraw/drawable.js'))
+    // The guarded-missing chunk literal warns instead of failing.
+    assert.equal(closure.warnings.length, 1)
+    assert.match(closure.warnings[0], /guarded\.csv/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('chapter standalone config carries render inputs, not the book list', () => {
+  const root = fixtureChapterCourse()
+  try {
+    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    assert.equal(closure.quartoYml.mode, 'generated')
+    const text = closure.quartoYml.text
+    assert.match(text, /type: default/)
+    assert.match(text, /live-html:/)
+    assert.match(text, /image-toggle/)
+    assert.match(text, /freeze: auto/)
+    assert.doesNotMatch(text, /pre-render/)
+    assert.doesNotMatch(text, /book:/)
+    assert.doesNotMatch(text, /type: tlda/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function fixtureDeckCourse() {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-closure-'))
+  write(root, '_quarto-slides.yml', [
+    'project:',
+    '  type: default',
+    '  render:',
+    '    - decks/talk-slides.qmd',
+    'format:',
+    '  acme/live-revealjs:',
+    '    html-math-method: katex',
+    '',
+  ].join('\n'))
+  write(root, 'decks/_metadata.yml', [
+    'format:',
+    '  acme/live-revealjs:',
+    '    theme: [default, "../class.scss"]',
+    '    filters:',
+    '      - svgzoom',
+    '      - ../homework/custom-callout.lua',
+    '    html-math-method:',
+    '      method: katex',
+    '      url: ../katex-assets/dist/',
+    '',
+  ].join('\n'))
+  write(root, 'decks/talk-slides.qmd', [
+    '---',
+    'title: Talk',
+    'format: acme/live-revealjs',
+    '---',
+    '',
+    '{{< include ../shared/setup.qmd >}}',
+    '',
+    '![plot](fig-plot.png)',
+    '',
+    '```{r}',
+    '#| label: load',
+    'source("../shared/load.R")',
+    '```',
+    '',
+  ].join('\n'))
+  write(root, 'shared/setup.qmd', 'setup include\n')
+  write(root, 'shared/load.R', 'x <- 1\n')
+  write(root, 'decks/fig-plot.png', 'fake-png-bytes')
+  write(root, 'class.scss', '@use "tokens";\nbody { color: red; }\n')
+  write(root, '_tokens.scss', '$ink: black;\n')
+  write(root, 'homework/solution-callout.lua', '-- filter bytes\n')
+  symlinkSync('solution-callout.lua', join(root, 'homework', 'custom-callout.lua'))
+  write(root, 'katex-assets/dist/katex.min.css', '/* css */\n')
+  mkdirSync(join(root, '_extensions', 'acme', 'live'), { recursive: true })
+  write(root, '_extensions/acme/live/_extension.yml', 'title: live\n')
+  mkdirSync(join(root, 'decks', '_extensions', 'acme', 'svgzoom'), { recursive: true })
+  write(root, 'decks/_extensions/acme/svgzoom/_extension.yml', 'title: svgzoom\n')
+  write(root, 'decks/_extensions/acme/svgzoom/svg-zoom.js', '// zoom\n')
+  write(root, 'decks/talk-slides.html', '<!-- stale render -->\n')
+  return root
+}
+
+test('deck closure keeps working: profile verbatim, metadata, extensions', () => {
+  const root = fixtureDeckCourse()
+  try {
+    const closure = computeDocClosure(root, 'decks/talk-slides.qmd')
+    assert.equal(closure.kind, 'deck')
+    assert.equal(closure.quartoYml.mode, 'verbatim')
+    assert.ok(closure.quartoYml.rel.endsWith('_quarto-slides.yml'))
+    assert.deepEqual(closure.files, [
+      '_extensions/acme/live/_extension.yml',
+      '_tokens.scss',
+      'class.scss',
+      'decks/_extensions/acme/svgzoom/_extension.yml',
+      'decks/_extensions/acme/svgzoom/svg-zoom.js',
+      'decks/_metadata.yml',
+      'decks/fig-plot.png',
+      'decks/talk-slides.qmd',
+      'homework/custom-callout.lua',
+      'katex-assets/dist/katex.min.css',
+      'shared/load.R',
+      'shared/setup.qmd',
+    ])
+    // The linked filter resolves to the target's bytes at the written path.
+    assert.equal(
+      readFileSync(closure.sources['homework/custom-callout.lua'], 'utf8'),
+      '-- filter bytes\n',
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a missing markdown reference fails naming the referrer', () => {
+  const root = fixtureChapterCourse()
+  try {
+    write(root, 'chapters/talk.qmd',
+      `${readFileSync(join(root, 'chapters', 'talk.qmd'), 'utf8')}\n![gone](no-such.png)\n`)
+    assert.throws(
+      () => computeDocClosure(root, 'chapters/talk.qmd'),
+      error => error instanceof DocClosureError
+        && /incomplete closure/.test(error.message)
+        && /chapters\/talk\.qmd → no-such\.png/.test(error.message),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a reference escaping the course root fails rather than pulling a foreign file', () => {
+  const root = fixtureDeckCourse()
+  try {
+    write(root, 'decks/talk-slides.qmd',
+      `${readFileSync(join(root, 'decks', 'talk-slides.qmd'), 'utf8')}\n![evil](../../../../etc/hostname)\n`)
+    assert.throws(
+      () => computeDocClosure(root, 'decks/talk-slides.qmd'),
+      error => error instanceof DocClosureError && /escapes the course root/.test(error.message),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a file that is neither chapter nor deck is refused', () => {
+  const root = fixtureChapterCourse()
+  try {
+    assert.throws(
+      () => computeDocClosure(root, 'shared/shared-code.qmd'),
+      error => error instanceof DocClosureError && /neither a declared book chapter nor a declared deck/.test(error.message),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('materialize writes the tree plus standalone config with no symlinks', () => {
+  const root = fixtureChapterCourse()
+  const out = mkdtempSync(join(tmpdir(), 'tlda-doc-materialize-'))
+  try {
+    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    const result = materializeDocClosure(closure, out)
+    assert.equal(result.files, closure.files.length + 1)
+    assert.ok(existsSync(join(out, 'chapters', 'talk.qmd')))
+    assert.ok(existsSync(join(out, '_quarto.yml')))
+    assert.match(readFileSync(join(out, '_quarto.yml'), 'utf8'), /type: default/)
+    // The linked include arrives as a real file with the target's bytes.
+    const linked = join(out, 'chapters', 'shared-code.qmd')
+    assert.equal(lstatSync(linked).isSymbolicLink(), false)
+    assert.equal(readFileSync(linked, 'utf8'), 'setup include\n')
+    assert.ok(!existsSync(join(out, 'chapters', 'talk.html')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('materialize refresh keeps .git and clears everything else', () => {
+  const root = fixtureChapterCourse()
+  const out = mkdtempSync(join(tmpdir(), 'tlda-doc-materialize-'))
+  try {
+    mkdirSync(join(out, '.git'), { recursive: true })
+    writeFileSync(join(out, '.git', 'marker'), 'keep\n')
+    writeFileSync(join(out, 'stale.txt'), 'drop\n')
+    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    materializeDocClosure(closure, out)
+    assert.equal(readFileSync(join(out, '.git', 'marker'), 'utf8'), 'keep\n')
+    assert.ok(!existsSync(join(out, 'stale.txt')))
+    assert.ok(existsSync(join(out, 'chapters', 'talk.qmd')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(out, { recursive: true, force: true })
+  }
+})
