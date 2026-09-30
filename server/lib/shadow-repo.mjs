@@ -158,7 +158,13 @@ export async function ensureShadowRepo(name, { gitDir = null, gitRef = null, pro
   if (gitDir && gitRef) {
     if (!existsSync(gitDir)) throw new Error(`Git repository not found: ${gitDir}`)
     await execAsync('git init', { cwd: repoDir, timeout: 10000 })
-    await execAsync(`git fetch "${gitDir}" "${gitRef}:refs/heads/main"`, { cwd: repoDir, timeout: 120000 })
+    // Fetching directly into `refs/heads/main` is refused when this machine's
+    // Git defaults a new repository's unborn HEAD to main: Git treats it as the
+    // checked-out branch even before the first commit. Land the immutable seed
+    // under a private ref first, then move main locally after the fetch ends.
+    const seedRef = 'refs/tlda/adopted/HEAD'
+    await execAsync(`git fetch "${gitDir}" "${gitRef}:${seedRef}"`, { cwd: repoDir, timeout: 120000 })
+    await execAsync(`git update-ref refs/heads/main "${seedRef}"`, { cwd: repoDir, timeout: 5000 })
     await execAsync('git symbolic-ref HEAD refs/heads/main', { cwd: repoDir, timeout: 5000 })
     await execAsync('git reset --hard', { cwd: repoDir, timeout: 30000 })
   } else if (projectRepoPath) {
