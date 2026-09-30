@@ -295,6 +295,19 @@ function handleJob(socket, frame) {
   const send = payload => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload)) }
   const projectWorkspace = join(ROOT, job.name)
   let handle = null
+  // A promotion that lands before the worker spawns (fetch, cache reconcile)
+  // applies AT spawn instead of being lost: the queue attempts only on a
+  // viewed flip, so a dropped attempt would stick at the admission level.
+  let pendingPriority = null
+  socket.setBuildPriority = value => {
+    if (handle?.setPriority) {
+      const outcome = handle.setPriority(value)
+      console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${outcome?.ok === true ? 'ok' : JSON.stringify(outcome)}`)
+      return outcome
+    }
+    pendingPriority = value
+    return { ok: true, remote: 'pending-spawn' }
+  }
 
   const failFast = error => {
     send({ t: 'executor-error', error: error.message })
@@ -329,7 +342,7 @@ function handleJob(socket, frame) {
       // where the daemon serves it. Co-located builds do not need it there —
       // the clone reads any path — but one location for both keeps the one
       // handoff honest about where instances live.
-      { ...job, projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
+      { ...job, ...(pendingPriority != null ? { osPriority: pendingPriority } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
         onMessage(message, channel) {
           // The channel is this message's own and is needed synchronously
@@ -386,6 +399,11 @@ wss.on('connection', socket => {
     try { frame = JSON.parse(raw.toString('utf8')) } catch { return }
     if (frame.t === 'job') return handleJob(socket, frame)
     if (frame.t === 'cancel') return socket.buildHandle?.cancel?.()
+    if (frame.t === 'setPriority') {
+      const outcome = socket.setBuildPriority?.(frame.value) || { ok: false, reason: 'no-build-handle' }
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'priority-result', id: frame.id, outcome }))
+      return
+    }
     // Everything else is the server answering the worker, and it goes straight
     // through: this end is a wire, not a participant in the protocol.
     socket.workerChannel?.send?.(frame)

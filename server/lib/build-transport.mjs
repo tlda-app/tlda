@@ -1,4 +1,5 @@
-import { fork, spawn } from 'child_process'
+import { execFileSync, fork, spawn } from 'child_process'
+import { platform, setPriority as osSetPriority } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
@@ -194,7 +195,6 @@ export function createForkTransport(workerPath = WORKER) {
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         env: {
           ...process.env,
-          TLDA_BUILD_PRIORITY: String(job.osPriority ?? 10),
           // The executor points its workers' temp under its rsync module so a
           // build instance lands where the daemon serves it — no copy between
           // the render and the transfer. Absent everywhere else (notably the
@@ -218,6 +218,61 @@ export function createForkTransport(workerPath = WORKER) {
     child.on('message', msg => onMessage(msg, { send: payload => child.send(payload) }))
     child.on('error', onError)
     child.on('exit', (code, signal) => onExit(code, signal, Buffer.concat(tail).toString('utf8')))
+    const setPriority = value => {
+      const background = Number(value) > 0
+      if (platform() !== 'darwin') {
+        try {
+          osSetPriority(child.pid, value)
+          return { ok: true, mechanism: 'nice', mode: background ? 'background' : 'foreground' }
+        } catch (error) {
+          return { ok: false, mechanism: 'nice', mode: background ? 'background' : 'foreground', reason: error?.code || error?.message || String(error) }
+        }
+      }
+
+      const flag = background ? '-b' : '-B'
+      const failures = []
+      const applied = []
+      const apply = pid => {
+        try {
+          execFileSync('taskpolicy', [flag, '-p', String(pid)], { stdio: ['ignore', 'pipe', 'pipe'] })
+          applied.push(pid)
+        } catch (error) {
+          const words = Buffer.isBuffer(error?.stderr) ? error.stderr.toString('utf8').trim().split('\n')[0] : ''
+          failures.push({ pid, reason: words || error?.status || error?.code || error?.message || String(error) })
+        }
+      }
+
+      // Switch the group leader first. Any child spawned while the rest of the
+      // group is walked inherits the target class instead of the old one.
+      apply(child.pid)
+      try {
+        const rows = execFileSync('ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' })
+        const pids = rows.split('\n').map(line => line.trim().split(/\s+/).map(Number))
+          .filter(([pid, pgid]) => Number.isInteger(pid) && pgid === child.pid && pid !== child.pid)
+          .map(([pid]) => pid)
+        for (const pid of pids) apply(pid)
+      } catch (error) {
+        failures.push({ pid: 'group-scan', reason: error?.code || error?.message || String(error) })
+      }
+      return {
+        ok: failures.length === 0,
+        mechanism: 'taskpolicy',
+        mode: background ? 'background' : 'foreground',
+        applied,
+        failures,
+      }
+    }
+
+    // Set the initial background class before the build message can start a
+    // render. Foreground workers begin in the inherited normal class.
+    const initialPriority = Number(job.osPriority ?? 0)
+    const initialPriorityOutcome = initialPriority > 0
+      ? setPriority(initialPriority)
+      : { ok: true, mechanism: 'inherited', mode: 'foreground' }
+    if (initialPriorityOutcome.ok === false) {
+      console.error(`[build-dispatch] failed to set initial scheduling class for ${job.name}: ${JSON.stringify(initialPriorityOutcome)}`)
+    }
+
     child.send({
       t: 'build',
       name: job.name,
@@ -229,12 +284,15 @@ export function createForkTransport(workerPath = WORKER) {
     })
 
     return {
+      pid: child.pid,
       cancel() {
         try { process.kill(-child.pid, 'SIGTERM') }
         catch (error) {
           if (error?.code !== 'ESRCH') throw error
         }
       },
+      setPriority,
+      initialPriorityOutcome,
     }
   },
   }
@@ -386,6 +444,8 @@ export function createRemoteTransport({
       let cancelled = false
       let finished = false
       let cancelTimer = null
+      let nextPriorityRequestId = 1
+      const priorityRequests = new Map()
       const staged = []
 
       // One exit, whatever killed the build. A transport that can fail while
@@ -436,6 +496,11 @@ export function createRemoteTransport({
           clearTimeout(cancelTimer)
           cancelTimer = null
         }
+        for (const { resolve, timer } of priorityRequests.values()) {
+          clearTimeout(timer)
+          resolve({ ok: false, reason: 'executor-connection-ended' })
+        }
+        priorityRequests.clear()
         // Recorded rsync snapshots survive: they seed the next build's
         // transfer, and rotation (not teardown) owns deleting them.
         // Everything else staged here dies with the build.
@@ -580,6 +645,14 @@ export function createRemoteTransport({
           let message
           try { message = JSON.parse(raw.toString('utf8')) } catch { return }
           if (message.t === 'accepted') return
+          if (message.t === 'priority-result') {
+            const pending = priorityRequests.get(message.id)
+            if (!pending) return
+            priorityRequests.delete(message.id)
+            clearTimeout(pending.timer)
+            pending.resolve(message.outcome)
+            return
+          }
           if (message.t === 'exit') {
             finish(message.code ?? null, message.signal ?? null, message.output || '')
             try { socket.close() } catch { /* already closing */ }
@@ -631,6 +704,23 @@ export function createRemoteTransport({
             finish(null, 'SIGTERM', `remote build for ${job.name} left its cancel unanswered for ${Math.round(cancelTimeoutMs / 1000)}s; settling locally and releasing its slot`)
           }, Math.max(1, cancelTimeoutMs))
           cancelTimer.unref?.()
+        },
+        // The executor owns the process group, so it applies the scheduling
+        // class and answers with the observed outcome. A transport acceptance
+        // is not enough here: the queue must not record a promotion that the
+        // executor failed to perform.
+        setPriority(value) {
+          if (socket?.readyState !== WebSocket.OPEN) return { ok: false, reason: 'no-executor-connection' }
+          const id = nextPriorityRequestId++
+          return new Promise(resolve => {
+            const timer = setTimeout(() => {
+              priorityRequests.delete(id)
+              resolve({ ok: false, reason: 'executor-priority-timeout' })
+            }, 5_000)
+            timer.unref?.()
+            priorityRequests.set(id, { resolve, timer })
+            send({ t: 'setPriority', id, value })
+          })
         },
         get cancelled() { return cancelled },
       }

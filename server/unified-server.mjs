@@ -89,7 +89,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, initBuildDispatcher, killAllDispatchedBuilds, recoverBuildPublications, recoverProposalBuilds, setBuildHeadNotifier, setBuildVisibleSourcesProvider, visibleSourcesFromViewing } from './lib/build-dispatch.mjs'
+import { admitProposal, initBuildDispatcher, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, setBuildHeadNotifier, setBuildIsViewedProvider, setBuildVisibleSourcesProvider, visibleSourcesFromViewing } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -572,6 +572,7 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
 // browsers report. `_viewingContext` is declared below; this closure only
 // runs at build time, long after module init.
 setBuildVisibleSourcesProvider(project => visibleSourcesFromViewing(_viewingContext, project))
+setBuildIsViewedProvider(project => isViewedFromViewing(_viewingContext, project))
 
 /**
  * Deliver a published revision to the environment that mirrors it.
@@ -9398,6 +9399,9 @@ async function dispatchFleetWsMessage(ws, msg) {
   if (type === 'viewing') {
     const { agent, context } = msg
     if (agent && context) _viewingContext.set(agent, { ...context, updatedAt: Date.now() })
+    // Promotion, without delaying the reply: a background build the user just
+    // opened changes scheduling class in place. Never throws; failure keeps it running.
+    void notifyBuildViewingChanged().catch(() => {})
     reply({ ok: true })
     return
   }

@@ -16,9 +16,12 @@
  *                                  executor to clone the instance into.
  *   { t: 'rpc-result', ... }     verbatim, straight to the worker
  *   { t: 'cancel' }              kill the worker's process group
+ *   { t: 'setPriority', id, value } switch the worker process group between
+ *                                  foreground and background scheduling class
  *
  * Executor -> server:
  *   { t: 'accepted' }            the job was understood; the worker is starting
+ *   { t: 'priority-result', id, outcome } observed scheduling-class result
  *   <worker envelope>            verbatim, straight to onMessage — except the
  *                                  two path-bearing RPCs, which the executor
  *                                  annotates before forwarding:

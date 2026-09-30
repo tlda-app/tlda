@@ -214,6 +214,28 @@ export function setBuildVisibleSourcesProvider(provider) {
   visibleSourcesProvider = typeof provider === 'function' ? provider : null
 }
 
+/**
+ * Whether a project is viewed right now: any live viewing context names it.
+ * Pure over the entries like `visibleSourcesFromViewing`, for the same
+ * reason — the scheduling decision is testable without the server. A context
+ * with no source files still counts: the page is open, so its build is
+ * foreground even when no source anchor resolved.
+ */
+export function isViewedFromViewing(viewingEntries, project) {
+  for (const [, context] of viewingEntries || []) {
+    if (context && context.doc === project) return true
+  }
+  return false
+}
+
+let isViewedProvider = null
+
+// Same injection shape as the visible-sources hint above: the server owns
+// presence, the dispatcher reads viewed-ness through this.
+export function setBuildIsViewedProvider(provider) {
+  isViewedProvider = typeof provider === 'function' ? provider : null
+}
+
 function assertRpcBelongsToJob(message, job) {
   const bound = JOB_BOUND_RPC_ARGUMENTS[message?.m]
   if (!bound) return
@@ -748,12 +770,28 @@ export function relayBuildOutputToRoom(project, line, skipped = 0) {
   }
 }
 
+function describePriorityOutcome(outcome) {
+  if (!outcome || outcome.ok === true) return ''
+  if (outcome.remote) return ` — scheduling ${outcome.remote}`
+  return ` — scheduling change failed (${outcome.reason || JSON.stringify(outcome.failures || []) || 'unknown'}), build runs on at its current class`
+}
+
+function logPriorityChanges(changes) {
+  for (const change of changes || []) {
+    console.log(`[build:${change.name}] ${change.viewed ? 'promoted to viewed' : 'demoted to background'}`
+      + ` (${change.previous} → ${change.osPriority})${describePriorityOutcome(change.outcome)}`)
+  }
+}
+
 export function createDispatcherWithOptions(transport, options = {}) {
   const sinks = { ...SINKS, ...(options.sinks || {}) }
   // The viewer hint for ordering and re-ranks: an explicit option in tests,
   // the server-injected presence reader in production.
   const visibleSourcesForJob = options.visibleSourcesForJob
     || (async (project) => visibleSourcesProvider?.(project) ?? [])
+  // Viewed-ness for queue precedence and OS priority: same two sources.
+  const isViewedForJob = options.isViewedForJob
+    || (async (project) => isViewedProvider?.(project) ?? false)
   // What the queue display names as the build's executor: forked workers are
   // local, remote ones carry the executor's short host. The revision is the
   // server's own — the transport refuses a remote build whose executor
@@ -782,6 +820,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
     transport,
     getProjectsDir,
     getVisibleSources: visibleSourcesForJob,
+    getIsViewed: isViewedForJob,
     store: options.store || new BuildQueueStore(options.storePath || ':memory:'),
     // Admission never waits on the publication chain. A publication op that
     // never settles (hung copy, hung git check, unreaped worker) used to hold
@@ -838,25 +877,25 @@ export function createDispatcherWithOptions(transport, options = {}) {
         return lifecycle.recordRevisionPhase(name, sourceRevision, 'build', state, result)
       }
       if (message.m === 'checkUnitBoundary') {
-        // A drain asking, at a unit boundary, whether to start another unit.
-        // A newer non-terminal row for this project — pending or already
-        // running — stops it: the visible revision's build carries the
-        // remaining scope, so draining on would render a book nobody
-        // publishes while the viewed document waits. The server's own
-        // acceptSeq decides, not the wire's (see the publish branch below).
-        // A fresh visible hint rides on EVERY answer, so a drain that
-        // continues still re-ranks toward the viewer at the next unit.
-        const newer = queue.store.list()
-          .filter(row => row.project === job.name && ['pending', 'running'].includes(row.state))
-          .filter(row => (row.id ?? 0) > (job.acceptSeq ?? 0))
-          .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
+        // A drain asking, at a unit boundary, for the current viewer hint.
+        // v2 never stops a drain here: a newer revision's build runs
+        // CONCURRENTLY in its own slot instead of preempting this one, and
+        // long chapter builds are never cancelled, frozen, or restarted for
+        // another revision. The drain re-ranks its remaining units toward
+        // whoever is viewing NOW and renders on; publication order still
+        // settles by head ancestry at the swap, as before.
+        //
+        // The boundary also re-asserts OS priorities, so a background drain
+        // the user has navigated to is promoted in place (scheduling-class
+        // restart) even if the viewing notification never arrived.
         const freshVisible = await visibleSourcesForJob(job.name).catch(error => {
           console.error(`[build:${job.name}] unit-boundary hint lookup failed: ${error?.message || error}`)
           return null
         })
-        if (newer.length > 0) {
-          return { proceed: false, preemptedBy: { revision: newer[0].revision, acceptSeq: newer[0].id }, visibleSources: freshVisible }
-        }
+        await queue.reprioritizeRunning().then(
+          changes => logPriorityChanges(changes),
+          () => {},
+        )
         return { proceed: true, visibleSources: freshVisible }
       }
       if (message.m === 'publishBuildDiagnostics') {
@@ -910,6 +949,25 @@ let activeDispatcher = null
 
 export function setBuildHeadNotifier(notifier) {
   headNotifier = typeof notifier === 'function' ? notifier : null
+}
+
+/**
+ * The viewing-presence hook for promotion: call after the presence map moves
+ * (the server's `viewing` handler). Re-asserts every running build's OS
+ * priority against current viewing and logs each flip. Never throws and never
+ * delays its caller — a presence storm must not reach the build slots, and a
+ * lookup failure keeps current priorities rather than wedging anything.
+ */
+export async function notifyBuildViewingChanged() {
+  if (!activeDispatcher) return []
+  try {
+    const changes = await activeDispatcher.reprioritizeRunning()
+    logPriorityChanges(changes)
+    return changes
+  } catch (error) {
+    console.error(`[build] viewing reprioritization failed: ${error?.message || error}`)
+    return []
+  }
 }
 
 /**

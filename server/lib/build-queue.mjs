@@ -1,4 +1,5 @@
 import { BuildQueueStore } from './build-queue-store.mjs'
+import { osPriorityForViewed } from './build-priority.mjs'
 
 export function failedBuildRpcResult(id, error) {
   return {
@@ -28,9 +29,12 @@ export function createBuildQueue({
   serializeProject = async (_project, operation) => operation(),
   logError = (name, error) => console.error(`[build-queue] worker error for ${name}: ${error.message}`),
   getVisibleSources = null,
+  getIsViewed = null,
 }, options = {}) {
   const configured = Number(options.maxConcurrency)
   const maxConcurrency = Number.isFinite(configured) && configured >= 1 ? configured : 2
+  const maxViewedConcurrency = Math.max(1, Number(options.maxViewedConcurrency) || 1)
+  const maxBackgroundConcurrency = Math.max(1, Number(options.maxBackgroundConcurrency) || 1)
   const buildPriority = Number.isFinite(Number(options.priority)) ? Number(options.priority) : 10
   // How long a build may say NOTHING before its slot is taken back.
   //
@@ -133,11 +137,44 @@ export function createBuildQueue({
     }
   }
 
+  // Whether a project is viewed right now: any live viewing context naming it.
+  // Resolved per drain iteration like the visible-sources hint, and failing
+  // the same way — open, to unordered-by-viewed — so a presence outage
+  // restores today's priority order rather than wedging the queue. `null`
+  // means unknown (no provider, or the lookup failed), never background.
+  async function isViewedForStart(project) {
+    if (typeof getIsViewed !== 'function') return null
+    try {
+      return (await getIsViewed(project)) === true
+    } catch (error) {
+      logError(project, new Error(`viewed lookup failed, ordering without it: ${error?.message || error}`))
+      return null
+    }
+  }
+
+  // Pick from two bounded lanes: one viewed build and one background build.
+  // Viewed work wins admission, while an idle foreground lane never causes a
+  // second background render to consume its memory. Within each lane, the
+  // durable store order remains unchanged.
+  async function nextPending(pending) {
+    if (typeof getIsViewed !== 'function') return pending[0] ? { row: pending[0], isViewed: false } : null
+    const classified = []
+    for (const row of pending) classified.push({ row, isViewed: (await isViewedForStart(row.project)) === true })
+    classified.sort((a, b) => Number(b.isViewed) - Number(a.isViewed))
+    const viewedRunning = [...running.values()].filter(job => job.viewed).length
+    const backgroundRunning = running.size - viewedRunning
+    return classified.find(candidate => candidate.isViewed
+      ? viewedRunning < maxViewedConcurrency
+      : backgroundRunning < maxBackgroundConcurrency) || null
+  }
+
   async function drain() {
     while (activeCount < maxConcurrency) {
       const pending = store.list('pending')
       if (!pending.length) break
-      const candidate = pending[0]
+      const selected = await nextPending(pending)
+      if (!selected) break
+      const { row: candidate, isViewed } = selected
       // Re-validated at START, not just at admission. The head may have moved
       // while this job waited — or across a restart, which re-queues running
       // rows as pending — and starting a build the publication must refuse burns
@@ -151,12 +188,19 @@ export function createBuildQueue({
       }
       const row = store.start(candidate.id)
       if (!row) continue
-      start(row, { visibleSources: await visibleSourcesForStart(candidate.project) })
+      start(row, {
+        visibleSources: await visibleSourcesForStart(candidate.project),
+        isViewed,
+      })
     }
   }
 
-  function start(row, { visibleSources = [] } = {}) {
+  function start(row, { visibleSources = [], isViewed = false } = {}) {
     const job = jobFromRow(row)
+    // One legacy behavior is preserved exactly: without a viewed provider the
+    // queue cannot classify, so every build carries the configured priority —
+    // today's value, today's level. With a provider the ladder decides per job.
+    const osPriority = typeof getIsViewed === 'function' ? osPriorityForViewed(isViewed) : buildPriority
     let workerFailure = null
     let cancelled = false
     let budgetExceeded = false
@@ -288,11 +332,13 @@ export function createBuildQueue({
       ...job,
       visibleSources,
       projectsDir: getProjectsDir(),
-      osPriority: buildPriority,
+      osPriority,
     }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
     running.set(row.id, {
       ...job,
       visibleSources,
+      viewed: isViewed,
+      osPriority,
       handle,
       cancel(reason = 'cancelled') {
         cancelled = true
@@ -300,6 +346,44 @@ export function createBuildQueue({
         handle.cancel()
       },
     })
+  }
+
+  // Re-assert every running build's OS priority against CURRENT viewing — the
+  // promotion path. A background build that became viewed changes scheduling
+  // class in place:
+  // same process, same slot, same rendered units, no cancel, no restart, no
+  // freeze. A viewed build left behind is demoted. Steady state costs one
+  // presence scan per running job; a failed change remains mismatched and is
+  // retried on the next viewing notification or unit boundary.
+  //
+  // Each outcome is returned for the caller to log; failure leaves the build
+  // running in its current class and is never substituted with a restart.
+  async function reprioritizeRunning() {
+    if (typeof getIsViewed !== 'function') return []
+    const changes = []
+    for (const [id, job] of running) {
+      let isViewed
+      try {
+        isViewed = (await getIsViewed(job.name)) === true
+      } catch (error) {
+        logError(job.name, new Error(`viewed lookup failed, keeping build priority: ${error?.message || error}`))
+        continue
+      }
+      const osPriority = osPriorityForViewed(isViewed)
+      if (job.viewed === isViewed && job.osPriority === osPriority) continue
+      job.viewed = isViewed
+      const previous = job.osPriority
+      let outcome
+      try {
+        outcome = await job.handle?.setPriority?.(osPriority) ?? { ok: false, reason: 'transport-cannot-change-scheduling-class' }
+      } catch (error) {
+        outcome = { ok: false, reason: error?.message || String(error) }
+      }
+      if (outcome?.ok !== false) job.osPriority = osPriority
+      changes.push({ id, name: job.name, sourceRevision: job.sourceRevision, viewed: isViewed, previous, osPriority, outcome })
+    }
+    if (changes.length > 0) await transition(drain)
+    return changes
   }
 
   function admitBuild(project, { revision, daemonId, branch = 'main', kind = 'build' }, { retryTerminal = false } = {}) {
@@ -400,7 +484,15 @@ export function createBuildQueue({
   ))
   const inspect = () => ({
     pending: store.list('pending').map(jobFromRow),
-    running: store.list('running').map(jobFromRow),
+    running: store.list('running').map(row => {
+      const job = jobFromRow(row)
+      const live = running.get(row.id)
+      if (live) {
+        job.viewed = live.viewed
+        job.osPriority = live.osPriority
+      }
+      return job
+    }),
     ring: store.ring(),
     all: store.list().map(jobFromRow),
   })
@@ -408,6 +500,7 @@ export function createBuildQueue({
   return {
     admitBuild,
     publishedHeadChanged,
+    reprioritizeRunning,
     recover,
     killBuild,
     killAllDispatchedBuilds,
