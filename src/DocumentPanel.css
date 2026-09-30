@@ -1067,8 +1067,9 @@ html[data-theme="dark"] .toc-row-error { color: #fbbf24; }
    consumed on the way — so Skip had thirty-three marks in front of him and
    could not read the sentence behind a single one. The `why` is the most
    useful part, because it turns a colour into a reason, so it is rendered in
-   the DOM rather than asked of the browser. The `title` attribute stays for the
-   accessibility tree and for anywhere this panel is not inside a canvas. */
+   the DOM rather than asked of the browser. No native `title` on these
+   elements: it fired a second tooltip saying the same thing (2026-09-30), so
+   `aria-label` keeps the accessible name and this rule is the one tooltip. */
 .toc-row-center[data-why],
 .toc-row-error[data-why] {
   position: relative;
@@ -1240,9 +1241,9 @@ html[data-theme="dark"] .toc-row-center--alarm { color: #a855f7; }
    consumed on the way — so Skip had thirty-three coloured marks in front of him
    and could not read the sentence behind a single one. The `why` is the most
    useful part of the mark, because it turns a colour into a reason, so it is
-   rendered in the DOM rather than asked of the browser. The `title` attribute
-   stays for the accessibility tree and for anywhere this panel is not inside a
-   canvas. */
+   rendered in the DOM rather than asked of the browser. No native `title` on
+   this element: it fired a second tooltip saying the same thing (2026-09-30),
+   so `aria-label` keeps the accessible name and this rule is the one tooltip. */
 .toc-row-center[data-why] {
   position: relative;
 }

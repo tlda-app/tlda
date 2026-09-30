@@ -767,7 +767,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // The bullet every row already has, in the colour of what that row is. Skip,
   // 2026-09-19: "just like an icon that can have varying color? the like,
   // bullet or whatever on the ToC can be the colored thing." So this gains a
-  // class and a title and nothing else — no badge, no column, no added glyph.
+  // class and a tooltip and nothing else — no badge, no column, no added glyph.
   // An unmarked row keeps exactly the bullet it has now, which is what a
   // project with no class site, or a comparison that could not be made, looks
   // like.
@@ -786,13 +786,14 @@ export function TocTab({ query = '' }: { query?: string }) {
           className={`toc-row-center${state ? ` toc-row-center--${state.light}` : ''}${state?.caution ? ' toc-row-center--caution' : ''}`}
           type="button"
           onClick={() => { h.center() }}
-          title={text ? `${text} — click to centre this heading` : 'Center this heading'}
           aria-label={text ? `${text}. Center this heading` : 'Center this heading'}
-          // The reason, drawn by the panel rather than by the browser. A native
-          // `title` never appears here: the table of contents lives inside the
-          // canvas, and the hover that would raise a tooltip is consumed on the
-          // way. Skip had every mark in front of him and could not read one.
-          data-why={text ?? undefined}
+          // The reason, drawn by the panel rather than by the browser — and the
+          // ONLY tooltip here. This button used to carry a native `title` too,
+          // on the theory that it never fires inside the canvas; it does, so a
+          // marked row showed two tooltips saying the same thing (Skip live,
+          // 2026-09-30). The title's sentence moved into `data-why`, including
+          // the unmarked fallback, so every row keeps exactly one tooltip.
+          data-why={text ? `${text} — click to centre this heading` : 'Center this heading'}
         >
           {/* Skip, 2026-09-19: "perhaps the bullet shape could be replaced with a
               caution shape in the bad cases." The bullet everywhere else. */}
@@ -805,7 +806,6 @@ export function TocTab({ query = '' }: { query?: string }) {
         {failed && (
           <span
             className="toc-row-error"
-            title={failed}
             aria-label={failed}
             data-why={failed}
           >{'\u26A0'}</span>
