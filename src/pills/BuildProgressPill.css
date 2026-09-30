@@ -6,6 +6,67 @@
   white-space: nowrap;
 }
 
+.build-progress-text.clickable {
+  pointer-events: all;
+  cursor: pointer;
+}
+
 html[data-theme="dark"] .build-progress-text {
   color: rgba(255, 255, 255, 0.15);
+}
+
+/* Structured queue panel: same placement and weight as the warning list. */
+.build-queue-panel {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  max-width: min(600px, calc(100vw - 48px));
+  max-height: 300px;
+  overflow-y: auto;
+  background: #fafafa;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  padding: 4px 0;
+  pointer-events: all;
+  z-index: 10;
+}
+
+.build-queue-section {
+  padding: 6px 10px 2px;
+  font-size: 10px;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  color: rgba(0, 0, 0, 0.4);
+}
+
+.build-queue-item {
+  padding: 1px 10px 1px 18px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #555;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.build-queue-item.diagnostic {
+  color: rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] .build-queue-panel {
+  background: #1e1e1e;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+html[data-theme="dark"] .build-queue-section {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+html[data-theme="dark"] .build-queue-item {
+  color: #999;
+}
+
+html[data-theme="dark"] .build-queue-item.diagnostic {
+  color: rgba(255, 255, 255, 0.3);
 }

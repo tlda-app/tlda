@@ -204,6 +204,44 @@ const buildProgressHandle = bus.register<BuildProgressSignal>({
 })
 export const onBuildProgressSignal = buildProgressHandle.on
 
+// Structured build-queue state. Emitted per unit start/completion and at
+// build end; the queue display's only input. Deliberately a separate key
+// from signal:build-progress: the TOC tab and version stamp refetch on
+// every progress signal (~1Hz during builds), and queue updates must not
+// join that subscription.
+export type BuildQueueUnit = {
+  root: string
+  key: string  // engine-normalized root; compare against the open page source
+  kind: string // 'chapter' | 'deck'
+  index: number
+  total: number
+}
+export type BuildQueueSignal = {
+  project: string
+  revision: string
+  acceptSeq: number
+  stage: 'started' | 'completed' | 'terminal'
+  unit: BuildQueueUnit | null
+  reason: 'changed' | 'visible' | 'stale' | 'queued' | null
+  remainder: string[]
+  remainderTotal: number
+  visible: string[]
+  ok?: boolean
+  stopped?: boolean
+  disposition?: 'built' | 'partial' | 'failed' | 'superseded'
+  failedUnits?: string[]
+  preemptedBy?: { revision?: string; acceptSeq?: number } | null
+  executor?: { label: string; revision?: string | null } | null
+  pendingJobs?: Array<{ revision: string; acceptSeq: number }>
+  pendingCount?: number
+  timestamp: number
+}
+const buildQueueHandle = bus.register<BuildQueueSignal>({
+  key: 'signal:build-queue',
+  ...replayConfig('signal:build-queue'),
+})
+export const onBuildQueueSignal = buildQueueHandle.on
+
 // Compare: side-by-side version viewer signal. initBehavior: 'none' —
 // do NOT fire cached signal on reconnect. The compare shapes persist in
 // the Yjs store; re-firing would delete them (clearCompareShapes) and

@@ -8,6 +8,10 @@ export const SIGNAL_REPLAY_WINDOWS = {
   // Ephemeral build chrome. Durable build errors/warnings live on doc-version.
   'signal:build-status': 600_000,
   'signal:build-progress': 300_000,
+  // Structured build-queue state (Now/Next/Last). Same lifetime as the raw
+  // progress line it sits beside: a reconnecting viewer re-reads the latest
+  // queue snapshot rather than a stale one.
+  'signal:build-queue': 300_000,
   // Presence/navigation hints. Missing one self-corrects on the next heartbeat
   // or user interaction.
   'signal:agent-heartbeat': 30_000,
