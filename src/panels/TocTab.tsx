@@ -780,12 +780,24 @@ export function TocTab({ query = '' }: { query?: string }) {
     const state = rowState(row, buildState)
     const failed = row?.error ?? null
     const text = state?.title ?? row?.why ?? null
+    // The pill renders above the bullet — unless there is no room. Near the
+    // top of the scrollport the pill escapes `.doc-panel-content` and its
+    // `overflow-y: auto` clips all but a sliver, so the pill flips below the
+    // bullet instead. Measured per hover because scrolling moves the edge; 56px
+    // clears a three-line pill plus the gap, erring toward the flip.
+    const flipPillIfCramped = (el: HTMLElement) => {
+      const content = el.closest('.doc-panel-content')
+      if (!content) return
+      const room = el.getBoundingClientRect().top - content.getBoundingClientRect().top
+      el.classList.toggle('toc-pill-below', room < 56)
+    }
     return (
       <>
         <button
           className={`toc-row-center${state ? ` toc-row-center--${state.light}` : ''}${state?.caution ? ' toc-row-center--caution' : ''}`}
           type="button"
           onClick={() => { h.center() }}
+          onMouseEnter={(e) => { flipPillIfCramped(e.currentTarget) }}
           aria-label={text ? `${text}. Center this heading` : 'Center this heading'}
           // The reason, drawn by the panel rather than by the browser — and the
           // ONLY tooltip here. This button used to carry a native `title` too,
@@ -806,6 +818,7 @@ export function TocTab({ query = '' }: { query?: string }) {
         {failed && (
           <span
             className="toc-row-error"
+            onMouseEnter={(e) => { flipPillIfCramped(e.currentTarget) }}
             aria-label={failed}
             data-why={failed}
           >{'\u26A0'}</span>

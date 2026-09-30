@@ -1291,6 +1291,17 @@ html[data-theme="dark"] .toc-row-center--alarm { color: #a855f7; }
   pointer-events: none;
 }
 
+/* The flip: near the top of the scrollport the above-pill escapes
+   `.doc-panel-content` and its `overflow-y: auto` clips all but a sliver, so
+   the hover handler sets `.toc-pill-below` and the pill hangs under the
+   bullet instead. One more class than either above-rule, so it wins by
+   specificity wherever it sits. */
+.toc-row-center[data-why].toc-pill-below:hover::after,
+.toc-row-error[data-why].toc-pill-below:hover::after {
+  bottom: auto;
+  top: calc(100% + 4px);
+}
+
 .toc-title {
   min-width: 0;
 }
