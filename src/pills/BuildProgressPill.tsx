@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
+import { getSignalReplayMs } from '../../shared/signals.ts'
 import type { SvgDocument } from '../svgDocumentLoader'
 import { buildProgressLabel } from './build-progress-label.mjs'
 import { sourceActivityFromEvents } from './source-activity-from-events'
@@ -146,7 +147,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
     fetch(`/api/projects/${document.name}/signal/${encodeURIComponent('signal:build-queue')}`)
       .then(response => (response.ok ? response.json() : null))
       .then(cached => {
-        if (cached) setQueue(previous => applyQueueSeed(previous, cached))
+        if (cached) setQueue(previous => applyQueueSeed(previous, cached, getSignalReplayMs('signal:build-queue') ?? 0))
       })
       .catch(() => {})
     return onBuildQueueSignal((signal) => {

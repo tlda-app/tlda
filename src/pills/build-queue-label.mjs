@@ -13,10 +13,14 @@ export function initialQueueState() {
 
 // A seed from the server's cached last value (mount recovery). Live events
 // arrive bus-ordered; only the seed can be stale, so it applies only when
-// newer than everything already reduced.
-export function applyQueueSeed(state, cached) {
+// newer than everything already reduced — and only inside the signal's
+// replay window, the same ephemerality the room replay honors. A seed older
+// than that is a build nobody is running anymore, not state to restore.
+export function applyQueueSeed(state, cached, maxAgeMs = 0) {
   if (!cached || typeof cached !== 'object') return state
-  if ((cached.timestamp || 0) <= (state.lastTs || 0)) return state
+  const ts = cached.timestamp || 0
+  if (ts <= (state.lastTs || 0)) return state
+  if (!(ts > 0 && Date.now() - ts < maxAgeMs)) return state
   return reduceQueueSignal(state, cached)
 }
 
