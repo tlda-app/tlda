@@ -83,8 +83,12 @@ export function resolveModelSpec(model, { config = {} } = {}) {
 // `effort: undefined`, the seat request sent no effort, and launchMintProcess
 // emitted a command with no --effort. Resolve through here wherever the
 // resolved alias feeds a launch, so the configured default survives.
-export function resolveLaunchModelSpec(model, { config = {}, allowDefaultModel = true } = {}) {
-  const normalized = normalizeSpawnModelKwargs({ model }, { config, allowDefaultModel })
+export function resolveLaunchModelSpec(model, { config = {}, allowDefaultModel = true, modelOptions = {}, effort } = {}) {
+  const normalized = normalizeSpawnModelKwargs({
+    ...(modelOptions && typeof modelOptions === 'object' && !Array.isArray(modelOptions) ? modelOptions : {}),
+    ...(effort != null && effort !== '' ? { effort } : {}),
+    model,
+  }, { config, allowDefaultModel })
   return {
     ...normalized.spec,
     normalizedOptions: normalized.options,

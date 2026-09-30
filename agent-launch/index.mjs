@@ -302,6 +302,7 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
       tmuxSession,
       model,
       modelProvider,
+      effort,
       name,
       cwd,
       api,

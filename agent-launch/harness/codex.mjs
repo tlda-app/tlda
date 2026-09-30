@@ -219,6 +219,7 @@ export function buildCmd({
   localAgentId,
   tmuxSession,
   model,
+  effort,
   name,
   cwd,
   api,
@@ -280,6 +281,7 @@ export function buildCmd({
     parts.push(cenv('TLDA_NODE_DNS_ALIAS_ADDR', dnsAlias.address))
   }
   if (model) parts.push(`-m ${sq(model)}`)
+  if (effort) parts.push(`-c ${sq(`model_reasoning_effort=${tomlBasicString(effort)}`)}`)
   if (cwd) parts.push(`-C ${sq(cwd)}`)
   // The code decides no sandbox/permission argument. Every launch flag — including
   // the sandbox setting — comes from the daemon config (harnessOptions) and is

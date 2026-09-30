@@ -1984,7 +1984,11 @@ async function rpcMint(params = {}) {
   const explicitKind = String(params.kind || '').trim().toLowerCase()
   const modelSpec = explicitKind === 'bot'
     ? BOT_MODEL_SPEC
-    : resolveLaunchModelSpec(params.model, { config: spawnConfig })
+    : resolveLaunchModelSpec(params.model, {
+        config: spawnConfig,
+        modelOptions: params.modelOptions,
+        effort: params.effort,
+      })
   const requester = params.requester || { id: 'localhost', human: true }
   const spawnerGrant = permissionLedger.get(requester.id) || permissionLedger.grantFor(requester)
   const defaultProfile = daemonConfig?.default || null
