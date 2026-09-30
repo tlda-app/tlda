@@ -753,7 +753,7 @@ async function validateSpawnRequest(opts = {}) {
 function spawnModelOptionsFromArgs(opts = {}) {
   const reserved = new Set([
     'agent', 'fresh', 'refresh', 'respawn', 'name', 'model', 'cwd', 'permission',
-    'permissions', 'policy', 'iLikeToLiveDangerously', 'mode', 'kind',
+    'permissions', 'policy', 'permissionRequest', 'iLikeToLiveDangerously', 'mode', 'kind',
   ]);
   const out = { ...(opts.modelOptions && typeof opts.modelOptions === 'object' && !Array.isArray(opts.modelOptions) ? opts.modelOptions : {}) };
   for (const [key, value] of Object.entries(opts)) {
