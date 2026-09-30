@@ -170,7 +170,8 @@ body.fog-light-mode [data-shape-type="fleet-chat"] textarea {
 
 body.fog-light-mode { --text-bright: #0a2530; }
 body.fog-light-mode .fleet-chat-shape,
-body.fog-light-mode .fleet-agents-shape {
+body.fog-light-mode .fleet-agents-shape,
+body.fog-light-mode .fleet-search-shape {
   --bg: #d2dfe3;
   --surface: #e8eef0;
   --text: #1a3540;
@@ -314,6 +315,7 @@ body.warm-light-mode .svg-page-background { background: transparent; }
 body.warm-light-mode { --text-bright: #211f1c; }
 body.warm-light-mode .fleet-chat-shape,
 body.warm-light-mode .fleet-agents-shape,
+body.warm-light-mode .fleet-search-shape,
 body.warm-light-mode .fleet-inbox-shape {
   --bg: #f1ece4; --surface: #fbf8f2; --text: #34312d; --text-dim: #6f6962;
   --border: #ded7cc; --accent: #806a94; --purple: #806a94;
@@ -376,6 +378,7 @@ body.power-light-mode .svg-page-background { background: transparent; }
 body.power-light-mode { --text-bright: #000000; }
 body.power-light-mode .fleet-chat-shape,
 body.power-light-mode .fleet-agents-shape,
+body.power-light-mode .fleet-search-shape,
 body.power-light-mode .fleet-inbox-shape {
   --bg: #ffffff; --surface: #f4f4f4; --text: #131516; --text-dim: #4e5153;
   --border: #d8d8d8; --accent: #d100d1;
@@ -440,7 +443,8 @@ body.mono-light-mode .tl-background { background: #e4e4e4 !important; }
 body.mono-light-mode .svg-page-background { background: transparent; }
 body.mono-light-mode { --text-bright: #202020; }
 body.mono-light-mode .fleet-chat-shape,
-body.mono-light-mode .fleet-agents-shape { --bg: #e4e4e4; --surface: #f0f0f0; --text: #303030; --text-dim: #606060; --border: #d0d0d0; --accent: #555; }
+body.mono-light-mode .fleet-agents-shape,
+body.mono-light-mode .fleet-search-shape { --bg: #e4e4e4; --surface: #f0f0f0; --text: #303030; --text-dim: #606060; --border: #d0d0d0; --accent: #555; }
 body.mono-light-mode .cluster-shape { --bg: #e4e4e4; --surface: #f0f0f0; --text: #303030; --text-dim: #606060; --text-bright: #202020; --border: #d0d0d0; }
 body.mono-light-mode .scrolly-figure-wrap { background: #e4e4e4; }
 body.mono-light-mode { --pill-icon-color: #303030; --pill-icon-color-hover: #303030; }
@@ -476,7 +480,8 @@ body.blue-light-mode .tl-background { background: #d5e1ec !important; }
 body.blue-light-mode .svg-page-background { background: transparent; }
 body.blue-light-mode { --text-bright: #172a37; }
 body.blue-light-mode .fleet-chat-shape,
-body.blue-light-mode .fleet-agents-shape { --bg: #d5e1ec; --surface: #e7eff6; --text: #263947; --text-dim: #4f6778; --border: #c7d4df; --accent: #427b9d; }
+body.blue-light-mode .fleet-agents-shape,
+body.blue-light-mode .fleet-search-shape { --bg: #d5e1ec; --surface: #e7eff6; --text: #263947; --text-dim: #4f6778; --border: #c7d4df; --accent: #427b9d; }
 body.blue-light-mode .cluster-shape { --bg: #d5e1ec; --surface: #e7eff6; --text: #263947; --text-dim: #4f6778; --text-bright: #172a37; --border: #c7d4df; }
 body.blue-light-mode .scrolly-figure-wrap { background: #d5e1ec; }
 body.blue-light-mode { --pill-icon-color: #263947; --pill-icon-color-hover: #263947; }
@@ -667,7 +672,8 @@ body.lilac-light-mode [data-shape-type="fleet-chat"] textarea {
 
 body.lilac-light-mode { --text-bright: #272332; }
 body.lilac-light-mode .fleet-chat-shape,
-body.lilac-light-mode .fleet-agents-shape {
+body.lilac-light-mode .fleet-agents-shape,
+body.lilac-light-mode .fleet-search-shape {
   --bg: #dcd9e3;
   --surface: #eae8ef;
   --text: #3a3646;
@@ -793,3 +799,18 @@ body.lilac-light-mode .book-tab--active {
   color: #272332;
   box-shadow: none;
 }
+
+/* The search autocomplete keeps its near-black panel in every theme (Skip's
+   open question — he hasn't decided whether he likes the black), so in light
+   themes its text wears the dark sibling's --text and the dropdown looks
+   exactly as it does in the dark. Without this the portal wrapper's
+   .fleet-chat-shape class pulls the light --text in and the dropdown reads
+   dark-on-dark. Dark themes are untouched: they already wear their own
+   --text. Values must equal the dark --text above — enforced by
+   test/fleet-search-light-theme.test.mjs. */
+body.fog-light-mode .fleet-search-autocomplete { color: #a0b8bc; }
+body.warm-light-mode .fleet-search-autocomplete { color: #d6d0c7; }
+body.power-light-mode .fleet-search-autocomplete { color: #eeeeee; }
+body.mono-light-mode .fleet-search-autocomplete { color: #c7c7c7; }
+body.blue-light-mode .fleet-search-autocomplete { color: #b5c6d2; }
+body.lilac-light-mode .fleet-search-autocomplete { color: #a6a1af; }
