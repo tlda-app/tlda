@@ -1282,10 +1282,22 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
   const viewport = mainEd.getViewportPageBounds()
   const visiblePages: number[] = []
   const viewportEdges: { page: number; topY: number; bottomY: number }[] = []
+  // Multi-map book docs lay each chapter out on its own tldraw page in
+  // per-map-local coordinates, so unscoped bounds coincide near the origin
+  // and every chapter matches any viewport there. Scope the hit test to the
+  // viewed page via each shape record's parentId (BookDeckNavWrapper's
+  // pattern: the loader's tldrawPageId is a pre-map id that must not be
+  // compared against the editor). Entries without a shape record keep the
+  // bounds-only behavior.
+  const currentPageId = mainEd.getCurrentPageId?.() ?? null
   if (doc.pages && viewport) {
     doc.pages.forEach((page: any, i: number) => {
       const b = page.bounds
       if (!b) return
+      if (currentPageId && page.shapeId) {
+        const rec = mainEd.store?.get?.(page.shapeId)
+        if (rec && rec.parentId !== currentPageId) return
+      }
       const bw = b.w ?? b.width ?? 0
       const bh = b.h ?? b.height ?? 0
       if (b.x + bw > viewport.minX && b.x < viewport.maxX &&
