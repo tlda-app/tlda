@@ -8990,7 +8990,15 @@ async function dispatchFleetWsMessage(ws, msg) {
     // refused: death stops delivery, not addressing, and the receipt below
     // states the message will not be delivered. Filter expressions keep
     // excluding dead; only the direct-name fallback reaches them.
-    const recipients = await fleetStore.resolveChatRecipients(filterAst, { from, filter: rawTo })
+    let recipients = await fleetStore.resolveChatRecipients(filterAst, { from, filter: rawTo })
+    // Mailbox completions (screenshot) are addressed owner→owner: the caller
+    // is the only one waiting on the result, and the sender exclusion above
+    // resolves that address to nobody. Retry admitting exactly the solo
+    // sender — group fan-out is unchanged (a non-empty first resolve never
+    // retries, and the flag admits no sender into a group).
+    if (recipients.length === 0 && metadata?.type === 'mailbox_complete') {
+      recipients = await fleetStore.resolveChatRecipients(filterAst, { from, filter: rawTo, includeSelf: true })
+    }
     // Server-owner pseudo-recipient: not in the roster, so evaluate the filter
     // against its literal id/name label set. An empty filter (null) does NOT
     // fan out to the owner.

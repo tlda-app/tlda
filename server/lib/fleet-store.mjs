@@ -3009,7 +3009,7 @@ export class FleetStore {
     }
   }
 
-  resolveChatRecipients(filterAst, { from = null, filter = '', runtimeProjections = {} } = {}) {
+  resolveChatRecipients(filterAst, { from = null, filter = '', runtimeProjections = {}, includeSelf = false } = {}) {
     const runtimeById = new Map(this._runtimeStatusByAgent || [])
     for (const [id, status] of Object.entries(runtimeProjections || {})) runtimeById.set(id, status)
     const runtimeProjection = id => runtimeById.get(id) || null
@@ -3022,6 +3022,20 @@ export class FleetStore {
     const hydrateCandidates = rows => rows
       .map(row => this.projectAgentDaemonRoute(this._hydrateAgent(row)))
       .filter(isFleetRosterAgent)
+    // Self-delivery escape hatch for mailbox completions (screenshot): the
+    // completion is addressed owner→owner and the sender exclusion would
+    // resolve it to nobody. Admissible only when the sender is the SOLE
+    // member — a group fan-out never gains its sender through this flag,
+    // with or without it.
+    const finalizeRecipients = (list) => {
+      const projected = list.map(project)
+      const others = projected.filter(a => a.id !== from)
+      if (others.length > 0 || !includeSelf) {
+        return others.sort(compareAgentsForRoster).map(a => a.id)
+      }
+      const self = projected.find(a => a.id === from)
+      return self ? [self.id] : []
+    }
     const candidatesForLiteral = (label) => {
       if (PSEUDO_LABELS.includes(label)) {
         const ids = [...runtimeById.keys()]
@@ -3077,11 +3091,7 @@ export class FleetStore {
     if (literal) {
       const cachedMembers = this._resolvedSetGet(filterAst)
       if (cachedMembers) {
-        return cachedMembers
-          .map(project)
-          .filter(a => a.id !== from)
-          .sort(compareAgentsForRoster)
-          .map(a => a.id);
+        return finalizeRecipients(cachedMembers);
       }
       const found = new Map();
       for (const agent of candidatesForLiteral(literal)) {
@@ -3118,11 +3128,7 @@ export class FleetStore {
       }
       const literalMembers = [...found.values()];
       this._resolvedSetSet(filterAst, literalMembers);
-      return literalMembers
-        .map(project)
-        .filter(a => a.id !== from)
-        .sort(compareAgentsForRoster)
-        .map(a => a.id);
+      return finalizeRecipients(literalMembers);
     }
 
     // Membership and the caller's view of it are two different operations, and
@@ -3146,11 +3152,7 @@ export class FleetStore {
       this._resolvedSetSet(filterAst, members)
     }
 
-    return members
-      .map(project)
-      .filter(agent => agent.id !== from)
-      .sort(compareAgentsForRoster)
-      .map(agent => agent.id);
+    return finalizeRecipients(members);
   }
 
   // ---- Agent state management ----
