@@ -1982,11 +1982,21 @@ async function rpcMint(params = {}) {
   const daemonConfig = readDaemonConfigForCwd(cwd)
   const spawnConfig = withDaemonModelAliases(loadDaemonLaunchConfig(), daemonConfig)
   const explicitKind = String(params.kind || '').trim().toLowerCase()
+  const {
+    permissionRequest: _permissionRequest,
+    delegate: _delegate,
+    operation_id: _operationId,
+    fleet_operation: _fleetOperation,
+    id: _transportId,
+    ...requestedModelOptions
+  } = params.modelOptions && typeof params.modelOptions === 'object' && !Array.isArray(params.modelOptions)
+    ? params.modelOptions
+    : {}
   const modelSpec = explicitKind === 'bot'
     ? BOT_MODEL_SPEC
     : resolveLaunchModelSpec(params.model, {
         config: spawnConfig,
-        modelOptions: params.modelOptions,
+        modelOptions: requestedModelOptions,
         effort: params.effort,
       })
   const requester = params.requester || { id: 'localhost', human: true }
