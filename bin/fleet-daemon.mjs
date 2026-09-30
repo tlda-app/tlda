@@ -1000,7 +1000,8 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // The full list, not just the new link: sync() starts every locally-bound
   // record now, and warns for whatever the passed list omits. Passing only the
   // new project would cry missing-metadata for every other binding on the box.
-  if (!sourceOwner) await sourceSync.sync(serverProjects)
+  if (!sourceOwner) void sourceSync.sync(serverProjects)
+    .catch(error => log.error(`project Git sync failed (local-source-link): ${error.message}`))
   // Stand the checkout on its work branch, BEFORE the first submit.
   //
   // Nothing did this, and it is the whole reason linking produced a checkout
