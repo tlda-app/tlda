@@ -635,6 +635,14 @@ body.phone-mode .fleet-chat-shape:has(.fleet-filter-mode) .fleet-btn-group .flee
 .fleet-chat-log-anchored {
   position: relative;
   overflow-y: auto;
+  /* The sensor owns positioning: native scrollTop stays pinned at MID and the
+     slice transform carries modelTop. Browser scroll anchoring would "help" by
+     adjusting scrollTop on every layout shift above the viewport (spacer
+     changes on arrival/reconcile, images and cards settling) — and onScroll
+     reads EVERY delta as his hand, so each adjustment becomes a phantom
+     gesture that moves the model and flips follow intent: hands-free
+     down-up-down forever (Skip, 9/30: "it thrashes all the time"). Off. */
+  overflow-anchor: none;
   /* This padding is slack, and the slack is load-bearing. It counts toward
      scrollHeight and toward none of the at-bottom terms, so it absorbs the
      fractional gap between the summed row heights and the real scroll height.
