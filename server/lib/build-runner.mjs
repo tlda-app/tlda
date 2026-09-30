@@ -673,7 +673,10 @@ export function killAllBuilds() {
 // the build outright with "Cannot determine size of graphic". The sidecars come
 // from generateRasterBoundingBoxes; a figure with no readable box gets no
 // sidecar and fails exactly as it does today.
-const PRETEX = '\\PassOptionsToPackage{draft}{graphics}\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{hypertex,hidelinks}{hyperref}\\AddToHook{begindocument/before}{\\RequirePackage{hyperref}}\\AddToHook{package/graphicx/after}{\\DeclareGraphicsRule{.pdf}{eps}{.bb}{}\\DeclareGraphicsRule{.png}{eps}{.bb}{}\\DeclareGraphicsRule{.jpg}{eps}{.bb}{}\\DeclareGraphicsRule{.jpeg}{eps}{.bb}{}}'
+// Rules live in the general begindocument hook, not package/graphicx/after:
+// TL2021-era kernels predate file hooks, so the package hook never fires
+// there. The \ifcsname guard keeps graphics-less documents compiling.
+const PRETEX = '\\PassOptionsToPackage{draft}{graphics}\\PassOptionsToPackage{draft}{graphicx}\\PassOptionsToPackage{hypertex,hidelinks}{hyperref}\\AddToHook{begindocument/before}{\\RequirePackage{hyperref}}\\AddToHook{begindocument}{\\ifcsname DeclareGraphicsRule\\endcsname\\DeclareGraphicsRule{.pdf}{eps}{.bb}{}\\DeclareGraphicsRule{.png}{eps}{.bb}{}\\DeclareGraphicsRule{.jpg}{eps}{.bb}{}\\DeclareGraphicsRule{.jpeg}{eps}{.bb}{}\\fi}'
 
 /**
  * Extract preamble from a .tex file (everything before \begin{document}).
