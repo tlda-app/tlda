@@ -6887,6 +6887,9 @@ server.on('upgrade', async (req, socket, head) => {
         // disarmed every subscription whose row was still in the table.
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
+          if (_viewingContext.delete(ws._tldaAgentId)) {
+            void notifyBuildViewingChanged().catch(() => {})
+          }
         }
       })
       ws.on('error', () => {
@@ -6895,6 +6898,9 @@ server.on('upgrade', async (req, socket, head) => {
         humanPresence.detach(ws)
         if (ws._tldaAgentId && agentFleetConnections.get(ws._tldaAgentId) === ws) {
           agentFleetConnections.delete(ws._tldaAgentId)
+          if (_viewingContext.delete(ws._tldaAgentId)) {
+            void notifyBuildViewingChanged().catch(() => {})
+          }
         }
       })
     })
