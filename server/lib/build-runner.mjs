@@ -1949,6 +1949,7 @@ export async function recordBuildVersion({
   buildWarnSnapshot,
   sourceRevision,
   acceptSeq,
+  forceEmpty = false,
 } = {}) {
   const project = await readProject(name)
   const pages = expectedPages ?? project?.pages ?? 0
@@ -1961,7 +1962,7 @@ export async function recordBuildVersion({
     warnings = warnings ?? extracted.warnings
   }
 
-  const result = await commitSnapshot(name, sourceRevision)
+  const result = await commitSnapshot(name, sourceRevision, { forceEmpty })
   if (result.status !== 'committed') {
     // 'unchanged' and 'volatile-only' are correct and quiet — either the source
     // is identical, or the only edits are inside explicitly volatile Markdown.
@@ -2047,9 +2048,10 @@ export async function finalizeBuildVersion({
   sourceRevision,
   acceptSeq,
   lastBuildSuccess,
+  forceEmpty = false,
 }) {
   const recorded = await recordBuildVersion({
-    name, ctx, expectedPages, svgsReadyAt, buildErrSnapshot, buildWarnSnapshot, sourceRevision, acceptSeq,
+    name, ctx, expectedPages, svgsReadyAt, buildErrSnapshot, buildWarnSnapshot, sourceRevision, acceptSeq, forceEmpty,
   })
   if (!recorded.hash) {
     return recorded

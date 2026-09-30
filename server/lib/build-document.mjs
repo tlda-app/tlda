@@ -65,6 +65,12 @@ export async function buildDocument(project, context, services = {}) {
     sourceRevision: context.sourceRevision,
     acceptSeq: context.acceptSeq,
     ...(result.version || {}),
+    // An early-published build committed its source mid-queue, so the end
+    // snapshot would report unchanged and the sentinel rewrite would be a
+    // same-hash no-op — leaving the viewer on the intermediate state while
+    // the background drain lands behind it. The forced end commit marks the
+    // drain completing so the viewer advances a second time.
+    ...(result.earlyPublished === true ? { forceEmpty: true } : {}),
   })
   await finalizer(context.name, { ...result, recordLastBuildSuccess: true }, context.reporter)
   completer(context.name, result.completion || {

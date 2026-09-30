@@ -387,8 +387,14 @@ export async function readShadowSourceScope(name) {
  * build that versioned nothing was indistinguishable from one that had nothing
  * to version. That is how shadow commits froze for weeks after the 2026-06-14
  * persist-symlink migration without a single log line. Callers must report it.
+ *
+ * `forceEmpty` commits even when the tree is unchanged, with a message that
+ * says the background drain completed. Only the end of a two-phase qmd
+ * publication passes it: the visible unit's mid-queue commit already recorded
+ * this source, and without the forced commit the end sentinel rewrite is a
+ * same-hash no-op that strands the viewer on the intermediate state.
  */
-export async function commitSnapshot(name, sourceRevision = null) {
+export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
   // The two halves are rooted DIFFERENTLY and that is deliberate, so nobody
   // "corrects" one to match the other:
   //
@@ -458,16 +464,21 @@ export async function commitSnapshot(name, sourceRevision = null) {
     // Step 3: stage all changes (additions, modifications, deletions).
     await execAsync('git add -A', { cwd: repoDir, timeout: 10000 })
 
-    // Nothing changed? Don't make an empty commit.
+    // Nothing changed? Don't make an empty commit — unless the caller is
+    // closing a two-phase publication (see forceEmpty above), in which case
+    // the empty commit is the record of the drain completing.
     const { stdout: status } = await execAsync('git status --porcelain', { cwd: repoDir, timeout: 5000 })
-    if (!status.trim()) return { status: 'unchanged' }
+    const empty = !status.trim()
+    if (empty && !forceEmpty) return { status: 'unchanged' }
 
     const timestamp = new Date().toISOString()
-    const message = `Build at ${timestamp}`
-    await execAsync(`git commit -m "${message}"`, { cwd: repoDir, timeout: 15000 })
+    const message = empty
+      ? `Build at ${timestamp} (background drain complete)`
+      : `Build at ${timestamp}`
+    await execAsync(`git commit ${empty ? '--allow-empty ' : ''}-m "${message}"`, { cwd: repoDir, timeout: 15000 })
 
     const { stdout: hash } = await execAsync('git rev-parse HEAD', { cwd: repoDir, timeout: 5000 })
-    return { status: 'committed', hash: hash.trim(), timestamp }
+    return { status: 'committed', hash: hash.trim(), timestamp, ...(empty ? { empty: true } : {}) }
   })
 }
 

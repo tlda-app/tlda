@@ -214,6 +214,19 @@ export function buildCompletionForUnits(failedUnits) {
   }
 }
 
+/**
+ * Which staged reports a unit's publication carries: everything staged, but
+ * only for the one unit the adapter early-published. Nothing stages during
+ * the queue except that unit's mid-queue version (the sentinel write that
+ * advances the open viewer), so the drain is exactly the mid bundle — and
+ * any other unit ships nothing, leaving the staged reports for the final
+ * publish exactly as today.
+ */
+export function stagedReportsForUnitPublish(unit, stagedReports) {
+  if (unit?.earlyPublished !== true) return []
+  return stagedReports.splice(0)
+}
+
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -425,7 +438,7 @@ process.on('message', async (msg) => {
               }])
               return false
             }
-            const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, [], ['output', 'build.log']])
+            const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReportsForUnitPublish(unit, stagedReports), ['output', 'build.log']])
             const stopped = publication?.published === false
             sendReport('buildQueue', [{
               ...queueEventBase(),

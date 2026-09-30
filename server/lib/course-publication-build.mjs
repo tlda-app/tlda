@@ -1,7 +1,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 
-import { assembleCourseAppSite, builtFileToAppFile } from './course-app-build.mjs'
+import { assembleCourseAppSite } from './course-app-build.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 
 const ROOT_REDIRECT = '<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0; url=/static/">\n<link rel="canonical" href="/static/">\n'
@@ -24,7 +24,7 @@ function moveAppBook(appDir, app) {
     mkdirSync(dirname(destination), { recursive: true })
     renameSync(source, destination)
   }
-  app.pages = app.pages.map(page => ({ ...page, file: builtFileToAppFile(page.file) }))
+  app.pages = app.pages.map(page => ({ ...page, file: page.file.replace(/^_book\//, 'book/') }))
   writeFileSync(join(appDir, 'page-info.json'), `${JSON.stringify(app.pages, null, 2)}\n`)
 }
 
