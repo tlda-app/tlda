@@ -832,9 +832,16 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     const editor = editorRef.current
     if (!editor) return
     reportDocviewViewing(editor, document)
-    return editor.store.listen(() => {
+    const stopListening = editor.store.listen(() => {
       reportDocviewViewing(editorRef.current, document)
     }, { scope: 'session', source: 'all' })
+    const heartbeat = window.setInterval(() => {
+      reportDocviewViewing(editorRef.current, document)
+    }, 6000)
+    return () => {
+      stopListening()
+      window.clearInterval(heartbeat)
+    }
   }, [document, editorMounted])
 
   useMarkedExerciseHtmlAlignment(editorRef, document, editorMounted)

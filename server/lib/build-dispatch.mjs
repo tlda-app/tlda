@@ -181,6 +181,15 @@ const JOB_BOUND_RPC_ARGUMENTS = Object.freeze({
   checkUnitBoundary: { name: 0, revision: 1 },
 })
 
+const VIEWING_PRESENCE_MAX_AGE_MS = 15_000
+
+function isLiveViewingContext(context, now = Date.now()) {
+  return context
+    && Number.isFinite(context.updatedAt)
+    && now - context.updatedAt >= 0
+    && now - context.updatedAt <= VIEWING_PRESENCE_MAX_AGE_MS
+}
+
 /**
  * The viewer hint for one project's next build, read off the server's live
  * viewing presence: every context naming this project contributes its
@@ -191,8 +200,9 @@ const JOB_BOUND_RPC_ARGUMENTS = Object.freeze({
  */
 export function visibleSourcesFromViewing(viewingEntries, project) {
   const sources = []
+  const now = Date.now()
   for (const [, context] of viewingEntries || []) {
-    if (!context || context.doc !== project) continue
+    if (!isLiveViewingContext(context, now) || context.doc !== project) continue
     if (Array.isArray(context.sourceFiles)) {
       for (const file of context.sourceFiles) {
         if (typeof file === 'string' && file) sources.push(file)
@@ -222,8 +232,9 @@ export function setBuildVisibleSourcesProvider(provider) {
  * foreground even when no source anchor resolved.
  */
 export function isViewedFromViewing(viewingEntries, project) {
+  const now = Date.now()
   for (const [, context] of viewingEntries || []) {
-    if (context && context.doc === project) return true
+    if (isLiveViewingContext(context, now) && context.doc === project) return true
   }
   return false
 }
