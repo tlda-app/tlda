@@ -1313,7 +1313,10 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     if (typeof deck === 'string' && deck) openSources.push(deck)
   }
   const ctx: any = {
-    doc: doc.projectName || null,
+    // The docview's project identity is `name` (`projectName` is never set on
+    // book docs); without the fallback every book view reports doc:null and
+    // server-side presence matching drops it.
+    doc: doc.projectName || doc.name || null,
     version: version || null,
     compareRef,
     page: visiblePages.length === 1 ? visiblePages[0] : visiblePages.length > 1 ? visiblePages : null,
