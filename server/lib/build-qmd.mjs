@@ -329,10 +329,14 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     if (merged.refused) return disable(merged.reason)
     writeFileSync(join(outDir, 'page-info.json'), `${JSON.stringify(merged.pages, null, 2)}\n`)
     addLog(`[qmd] ${name}: visible unit ${unit.root} published its page manifest early (${merged.pages.length} pages)`)
-    // The sentinel advance the open viewer reloads on. A versioning failure
-    // throws like the end-of-build version it mirrors — viewer-visible
-    // version state is not a best-effort side effect.
-    await recordBuildVersion({ name, ctx: { addLog }, sourceRevision, acceptSeq })
+    // The sentinel advance the open viewer reloads on.
+    const recorded = await recordBuildVersion({ name, ctx: { addLog }, sourceRevision, acceptSeq })
+    // `unchanged` and `volatile-only` are viewer-convergent — the served
+    // version already holds these bytes. `no-scope` recorded nothing, so
+    // there is nothing published early; refuse and let end assembly own it.
+    if (recorded.committed === false && recorded.status === 'no-scope') {
+      return disable('no version was recorded for the early publication')
+    }
     unit.earlyPublished = true
     early.done = true
   }

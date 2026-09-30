@@ -1994,7 +1994,7 @@ export async function recordBuildVersion({
         })
       }
     }
-    return { hash: current?.hash || null, committed: false }
+    return { hash: current?.hash || null, committed: false, status: result.status }
   }
 
   // Say so when a version IS recorded. Only the failure was ever audible, so a
