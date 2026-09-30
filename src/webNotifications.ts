@@ -33,9 +33,14 @@ export type NotificationCtor = new (
   // Event) stays assignable; we only ever assign to it, never call it.
 ) => { onclick?: unknown; close?: () => void }
 
-/** Placement wins over kind: hud/list panels collect attention, chat does not. */
-export function shouldNotifyForItem(item: Pick<NotifiableItem, 'present'> | null | undefined): boolean {
-  return item?.present?.hud === true || item?.present?.list === true
+/**
+ * Placement wins, except suggest chips never notify: they render inline in
+ * the chat they belong to, so an OS notification for each one is pure alarm
+ * fatigue (Skip, 9/30: todd's "hand off" / "get qa" chips buzzing the iMac).
+ */
+export function shouldNotifyForItem(item: Pick<NotifiableItem, 'present' | 'kind'> | null | undefined): boolean {
+  if (!item || item.kind === 'suggest') return false
+  return item.present?.hud === true || item.present?.list === true
 }
 
 export function notificationContentFor(item: Pick<NotifiableItem, 'title' | 'body' | 'text'>): {

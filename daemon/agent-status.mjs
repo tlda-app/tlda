@@ -44,6 +44,11 @@ export function createAgentStatus({
   statusScanMs,
   statusLingerMs = 30_000,
   idleConfirmScans = 2,
+  // Backstop for a lost transcript turn-close (stale-dropped when the
+  // ingestor runs behind, or never emitted): a pane that reads idle while a
+  // turn is open for longer than this force-closes the turn instead of
+  // holding forever. A real turn paints its spinner within a scan or two.
+  turnHoldTimeoutMs = 5000,
   setIntervalFn = setInterval,
   capturePane = (tmuxSession) => execFileP('tmux',
     [...(tmuxArgs || []), 'capture-pane', '-t', exactTmuxWindowTarget(tmuxSession), '-p', '-S', `-${THINKING_SCAN_LINES}`],
@@ -70,6 +75,7 @@ export function createAgentStatus({
   // reasoning phases show no pane spinner at all, so the pane would
   // otherwise flip a mid-turn verdict idle within two scans.
   const openTurn = new Set()
+  const heldIdleSince = new Map()
 
   function isArmed(agentId) {
     return armedSince.has(agentId)
@@ -97,6 +103,7 @@ export function createAgentStatus({
     prevActivity.delete(agentId)
     latestTool.delete(agentId)
     openTurn.delete(agentId)
+    heldIdleSince.delete(agentId)
   }
 
   // Close an open turn without voting. Called on confirmed process death
@@ -105,6 +112,7 @@ export function createAgentStatus({
   // Idempotent; closing a turn that was never opened is a no-op.
   function closeTurn(agentId) {
     if (agentId) openTurn.delete(agentId)
+    heldIdleSince.delete(agentId)
   }
 
   function emitActivityEdge(agentId, next) {
@@ -141,12 +149,26 @@ export function createAgentStatus({
       noteToolActivity(agentId, meta?.tool)
       return false
     }
-    if (meta?.source === 'transcript' && activity === STATUS.THINKING) openTurn.add(agentId)
-    if (meta?.source === 'transcript' && activity === STATUS.IDLE) openTurn.delete(agentId)
+    if (meta?.source === 'transcript' && activity === STATUS.THINKING) {
+      openTurn.add(agentId)
+      heldIdleSince.delete(agentId)
+    }
+    if (meta?.source === 'transcript' && activity === STATUS.IDLE) closeTurn(agentId)
     if (meta?.source === 'pane-scrape' && openTurn.has(agentId)
       && (activity === STATUS.IDLE || activity === STATUS.UNKNOWN)) {
-      return true
+      const heldSince = heldIdleSince.get(agentId)
+      if (heldSince == null) {
+        heldIdleSince.set(agentId, Date.now())
+        return true
+      }
+      if (Date.now() - heldSince < turnHoldTimeoutMs) return true
+      // The turn-close edge was lost (stale-dropped or never emitted) while
+      // the pane sits idle: release the hold and let this vote through, or
+      // thinking pins until the next cleanly-closed turn (Skip, 9/30: idle
+      // codex agents "listed as thinking forever").
+      closeTurn(agentId)
     }
+    if (LIVE.has(activity)) heldIdleSince.delete(agentId)
     const effective = emitActivityEdge(agentId, activity)
     return LIVE.has(activity) || LIVE.has(effective)
   }

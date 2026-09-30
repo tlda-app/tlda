@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
 
-function scanner({ panes }) {
+function scanner({ panes, turnHoldTimeoutMs }) {
   const sent = []
   const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', sessionKind: 'claude' }]
   const status = createAgentStatus({
@@ -18,6 +18,7 @@ function scanner({ panes }) {
     statusScanMs: 1000,
     setIntervalFn: () => ({ unref() {} }),
     capturePane: async () => ({ stdout: panes.shift() || '' }),
+    ...(turnHoldTimeoutMs == null ? {} : { turnHoldTimeoutMs }),
   })
   const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
   return { status, admit, sent }
@@ -124,6 +125,40 @@ test('closeTurn releases the hold without voting', async () => {
   await status.scanStatus()
 
   assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
+})
+
+test('a lost turn-close releases after the hold timeout; pane idle resolves', async () => {
+  // turnHoldTimeoutMs 0 compresses the 5s backstop: the first held scan arms
+  // the clock, the second finds it elapsed and force-closes. Same code path
+  // as production, no sleeping.
+  const { status, admit, sent } = scanner({
+    panes: ['done\n❯ ', 'done\n❯ ', 'done\n❯ '],
+    turnHoldTimeoutMs: 0,
+  })
+
+  admit({ ...TRANSCRIPT_THINKING })
+  status.armAgent('fleet:a')
+  await status.scanStatus()
+  await status.scanStatus()
+  await status.scanStatus()
+
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
+})
+
+test('pane thinking mid-hold resets the hold clock', async () => {
+  const { status, admit, sent } = scanner({
+    panes: ['done\n❯ ', 'Working…\nEsc to interrupt', 'done\n❯ ', 'done\n❯ '],
+    turnHoldTimeoutMs: 0,
+  })
+
+  admit({ ...TRANSCRIPT_THINKING })
+  status.armAgent('fleet:a')
+  await status.scanStatus()
+  await status.scanStatus()
+  await status.scanStatus()
+  await status.scanStatus()
+
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking'])
 })
 
 test('non-transcript thinking does not open a turn', async () => {

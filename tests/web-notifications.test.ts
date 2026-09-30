@@ -19,13 +19,19 @@ function item(overrides: Record<string, unknown> = {}) {
   }
 }
 
-test('hud and list items notify; chat-only and suggest items do not', () => {
+test('hud and list items notify; chat-only items do not', () => {
   assert.equal(shouldNotifyForItem(item({ present: { chat: true, hud: true } })), true)
   assert.equal(shouldNotifyForItem(item({ present: { chat: true, list: true } })), true)
   assert.equal(shouldNotifyForItem(item({ present: { chat: true } })), false)
+})
+
+test('suggest chips never notify, wherever they present', () => {
+  // Contract changed 2026-09-30 at Skip's direction: suggest chips render
+  // inline in their chat, and flagging them hud/list spammed OS notifications
+  // (todd's "hand off" / "get qa" chips buzzing the iMac). Kind wins here.
   assert.equal(shouldNotifyForItem(item({ kind: 'suggest', present: { chat: true } })), false)
-  // A suggest chip forced into the hud still notifies: placement wins over kind.
-  assert.equal(shouldNotifyForItem(item({ kind: 'suggest', present: { chat: true, hud: true } })), true)
+  assert.equal(shouldNotifyForItem(item({ kind: 'suggest', present: { chat: true, hud: true } })), false)
+  assert.equal(shouldNotifyForItem(item({ kind: 'suggest', present: { chat: true, list: true } })), false)
 })
 
 test('content falls back to a titled notification rather than an empty one', () => {
