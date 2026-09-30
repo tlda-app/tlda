@@ -123,7 +123,17 @@ export function shortRoot(root) {
   return base.replace(/\.qmd$/i, '') || String(root || '')
 }
 
+// The wire carries the precise executor identity (a full hostname); the
+// one-line pill shows the short form. Panel detail keeps the full label.
+export function shortExecutorLabel(label) {
+  return String(label || '').replace(/\.internal$/, '').replace(/^tlda-/, '')
+}
+
 function executorWord(executor) {
+  return shortExecutorLabel(executor?.label) || null
+}
+
+function executorFull(executor) {
   return executor?.label || null
 }
 
@@ -177,7 +187,7 @@ export function queueDetailSections({ current, last, viewedSourceFile }) {
     lines: [
       `${current.unit.index + 1}/${current.unit.total} ${current.unit.root} (${current.unit.kind})`,
       `reason: ${reasonWord(current.reason)}${isViewedUnit(current.unit, viewedSourceFile) ? ' · this is the open document' : ''}`,
-      `revision: ${shortRevision(current.revision) || current.revision}${current.executor?.label ? ` · ${current.executor.label}` : ''}`,
+      `revision: ${shortRevision(current.revision) || current.revision}${executorFull(current.executor) ? ` · ${executorFull(current.executor)}` : ''}`,
     ],
   }
   const nextLines = []
@@ -195,7 +205,7 @@ export function queueDetailSections({ current, last, viewedSourceFile }) {
   const lastLines = []
   if (last) {
     const when = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(last.timestamp)
-    lastLines.push(`${last.disposition} · ${shortRevision(last.revision) || last.revision} · ${when}${last.executor?.label ? ` · ${last.executor.label}` : ''}`)
+    lastLines.push(`${last.disposition} · ${shortRevision(last.revision) || last.revision} · ${when}${executorFull(last.executor) ? ` · ${executorFull(last.executor)}` : ''}`)
     if (last.failedUnits.length > 0) lastLines.push(`failed: ${last.failedUnits.join(', ')}`)
     if (last.preemptedBy) {
       const by = last.preemptedBy.revision
