@@ -42,6 +42,9 @@ test('the three-line button toggles the hover-type panel, not a separate modal',
   assert.match(documentPanelSource, /window\.dispatchEvent\(new CustomEvent\('toc-button-toggle'\)\)/)
   assert.match(documentPanelSource, /window\.addEventListener\('toc-toggle', onTocToggle\)/)
   assert.match(documentPanelSource, /window\.addEventListener\('toc-open-change', onTocOpenChange\)/)
+  // No ✕ state: dismissal is click-off, so the toggle renders only while closed.
+  assert.match(documentPanelSource, /\{!menuOpen && \(/)
+  assert.doesNotMatch(documentPanelSource, /menuOpen \? '✕'/)
   assert.doesNotMatch(documentPanelSource, /phone-toc-modal/)
   assert.doesNotMatch(documentPanelCss, /phone-toc-modal/)
   assert.doesNotMatch(documentPanelCss, /phone-toc-backdrop/)
@@ -53,9 +56,17 @@ test('closed TOC visibility follows its selected entry mode', () => {
 })
 
 test('TOC keeps its established control order and can compact the state controls', () => {
-  assert.match(tocTabSource, /toc-bottom-controls.*toc-bottom-controls--compact[\s\S]*<PlaceStackNav \/>[\s\S]*<CameraLinkToggle \/>[\s\S]*<JoinVoiceVideoToggle \/>[\s\S]*onToggleWholeDocumentDiff[\s\S]*<AirplaneIcon \/>/)
+  // Airplane then download, download rightmost (Skip, 2026-09-29). The history
+  // anchor is onHandOffCleanup: onToggleWholeDocumentDiff moved to
+  // ShadowHistoryOverlay and no longer sits in this row.
+  assert.match(tocTabSource, /toc-bottom-controls.*toc-bottom-controls--compact[\s\S]*<PlaceStackNav \/>[\s\S]*<CameraLinkToggle \/>[\s\S]*<JoinVoiceVideoToggle \/>[\s\S]*onHandOffCleanup[\s\S]*<AirplaneIcon \/>[\s\S]*<DownloadPdfIcon \/>/)
   assert.match(documentPanelCss, /\.toc-bottom-controls--compact \.toc-state-control \{[\s\S]*width: 22px;[\s\S]*height: 22px/)
   assert.match(documentPanelCss, /\.toc-bottom-controls--compact \.toc-state-control-label \{[\s\S]*display: none/)
+})
+
+test('Airplane control renders a touch smaller than its neighbours', () => {
+  assert.match(tocTabSource, /toc-airplane-control/)
+  assert.match(documentPanelCss, /\.toc-airplane-control \.toc-live-glyph-icon \{[^}]*width: 15px;/s)
 })
 
 test('corner controls retain their dormant resting opacity without hover', () => {

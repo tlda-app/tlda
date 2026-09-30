@@ -206,15 +206,15 @@ export function DocumentPanel() {
     return () => window.removeEventListener('toc-toggle', onTocToggle)
   }, [])
 
-  // Report closes the button did not initiate so its glyph stays in sync.
+  // Report closes the button did not initiate so it renders again.
   // Mounted alongside the close-on-outside-touch effect above so both observe
   // the same pointerdown stream; this one only reports, never sets state.
   useEffect(() => {
     function onPointerDown(e: PointerEvent) {
       // Same two rules as the effect above, for the same reasons: every pointer
       // kind dismisses, and the toggle button is not outside. If these two
-      // disagree about what closed the panel, the glyph and the panel disagree
-      // — which is the state this listener exists to prevent.
+      // disagree about what closed the panel, the button stays hidden while the
+      // panel is closed — which is the state this listener exists to prevent.
       if ((e.target as Element)?.closest?.('.phone-toc-btn')) return
       if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
         window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: false } }))
@@ -750,8 +750,8 @@ export function PhoneOverlay() {
   // than owning its state — the panel keeps touch-tap and drag opens, and the
   // button is the entry path in button mode (hover is gated off; see
   // .doc-panel--button-mode). Same shape as toc-drop-hover. The panel reports
-  // back via toc-open-change so the glyph stays in sync with closes the
-  // button did not initiate (outside tap, hover handling).
+  // back via toc-open-change so the button comes back on closes it did not
+  // initiate (outside tap, hover handling) — it only renders while closed.
   useEffect(() => {
     if (!showTocButton) return
     function toggleToc() {
@@ -776,18 +776,23 @@ export function PhoneOverlay() {
 
   return (
     <>
-      {/* Menu toggle — top right: opens the hover-type panel + shows toolbar */}
-      <button
-        className="phone-toc-btn"
-        aria-label={menuOpen ? 'Close table of contents' : 'Open table of contents'}
-        onClick={() => window.dispatchEvent(new CustomEvent('toc-button-toggle'))}
-        onPointerDown={stopEventPropagation}
-        onPointerUp={stopEventPropagation}
-        onTouchStart={stopEventPropagation}
-        onTouchEnd={stopEventPropagation}
-      >
-        {menuOpen ? '✕' : '☰'}
-      </button>
+      {/* Menu toggle — top right, rendered only while the panel is closed.
+          There is no ✕ state: dismissal is click-off (see the
+          close-on-outside effect in DocumentPanel), so a close glyph would
+          only sit on top of the tab bar it just opened. Skip, 2026-09-29. */}
+      {!menuOpen && (
+        <button
+          className="phone-toc-btn"
+          aria-label="Open table of contents"
+          onClick={() => window.dispatchEvent(new CustomEvent('toc-button-toggle'))}
+          onPointerDown={stopEventPropagation}
+          onPointerUp={stopEventPropagation}
+          onTouchStart={stopEventPropagation}
+          onTouchEnd={stopEventPropagation}
+        >
+          ☰
+        </button>
+      )}
 
       {/* The bottom-right controls follow the control SCHEME, not the viewport
           width. showTocButton is already the condition for "this surface is

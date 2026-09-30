@@ -2112,6 +2112,13 @@ html[data-theme="dark"] .history-compare-btn.active {
   border-color: #b42318 !important;
 }
 
+/* Airplane mode sits a touch smaller than its neighbours — Skip, 2026-09-29:
+   "maybe make airplane mode ever so slightly smaller or like lighter idk". */
+.toc-airplane-control .toc-live-glyph-icon {
+  width: 15px;
+  height: 15px;
+}
+
 .doc-panel:hover .toc-diff-hint,
 .doc-panel-open .toc-diff-hint {
   opacity: var(--ui-tone-dormant);
