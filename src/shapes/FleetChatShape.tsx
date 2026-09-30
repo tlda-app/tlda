@@ -1298,11 +1298,26 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     })
   }
   const compareRef = (window as any).__tlda_compare_ref__ || null
+  // The open SOURCE files, for build scheduling: the client already resolved
+  // its laid-out pages to sources, so it reports them rather than making the
+  // server re-derive page → source (which also breaks in one-doc deck mode,
+  // where pages are slides, not page-info entries — there the deck behind
+  // slideInfo is the open document).
+  const openSources: string[] = []
+  for (const pageNumber of visiblePages) {
+    const file = doc.pages?.[pageNumber - 1]?.source?.file
+    if (typeof file === 'string' && file) openSources.push(file)
+  }
+  if (openSources.length === 0 && Array.isArray((doc as any).slideInfo)) {
+    const deck = (doc as any).slideInfo[0]?.source?.file
+    if (typeof deck === 'string' && deck) openSources.push(deck)
+  }
   const ctx: any = {
     doc: doc.projectName || null,
     version: version || null,
     compareRef,
     page: visiblePages.length === 1 ? visiblePages[0] : visiblePages.length > 1 ? visiblePages : null,
+    sourceFiles: [...new Set(openSources)],
     camera: { x: Math.round(camera.x), y: Math.round(camera.y), z: Math.round(camera.z * 100) / 100 },
     chatShapeId: chatShapeId || undefined,
     browser: /Chrome/.test(navigator.userAgent) ? 'chrome' : /Safari/.test(navigator.userAgent) ? 'safari' : /Firefox/.test(navigator.userAgent) ? 'firefox' : 'unknown',
@@ -1312,6 +1327,14 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
   if (stale) ctx.stale = stale
   sendViewingContext(ctx)
   return ctx
+}
+
+// Scheduler-facing viewing report: the docview calls this on camera and
+// document changes so viewing presence exists even when nobody is chatting
+// (chat used to be the only reporter). Sends throttle to one per 5s inside.
+export function reportDocviewViewing(editor: any, doc: any) {
+  if (!editor || !doc) return
+  gatherViewerContext(editor, doc, undefined, currentDocVersion(null, editor) ?? undefined)
 }
 
 /**

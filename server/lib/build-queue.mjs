@@ -27,6 +27,7 @@ export function createBuildQueue({
   store = new BuildQueueStore(),
   serializeProject = async (_project, operation) => operation(),
   logError = (name, error) => console.error(`[build-queue] worker error for ${name}: ${error.message}`),
+  getVisibleSources = null,
 }, options = {}) {
   const configured = Number(options.maxConcurrency)
   const maxConcurrency = Number.isFinite(configured) && configured >= 1 ? configured : 2
@@ -116,6 +117,22 @@ export function createBuildQueue({
     }
   }
 
+  // The viewer hint, resolved at START rather than at admission: a job can
+  // wait behind a drain while the user navigates, and the order must reflect
+  // what is open when the render begins, not when the revision landed.
+  async function visibleSourcesForStart(project) {
+    if (typeof getVisibleSources !== 'function') return []
+    try {
+      const sources = await getVisibleSources(project)
+      return Array.isArray(sources) ? sources.filter(source => typeof source === 'string' && source) : []
+    } catch (error) {
+      // Fail OPEN: a presence read that errors must not wedge the queue.
+      // The build runs unordered-by-visible — today's behavior — and says so.
+      logError(project, new Error(`visible-source lookup failed, building without the hint: ${error?.message || error}`))
+      return []
+    }
+  }
+
   async function drain() {
     while (activeCount < maxConcurrency) {
       const pending = store.list('pending')
@@ -134,11 +151,11 @@ export function createBuildQueue({
       }
       const row = store.start(candidate.id)
       if (!row) continue
-      start(row)
+      start(row, { visibleSources: await visibleSourcesForStart(candidate.project) })
     }
   }
 
-  function start(row) {
+  function start(row, { visibleSources = [] } = {}) {
     const job = jobFromRow(row)
     let workerFailure = null
     let cancelled = false
@@ -269,11 +286,13 @@ export function createBuildQueue({
 
     const handle = transport.start({
       ...job,
+      visibleSources,
       projectsDir: getProjectsDir(),
       osPriority: buildPriority,
     }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
     running.set(row.id, {
       ...job,
+      visibleSources,
       handle,
       cancel(reason = 'cancelled') {
         cancelled = true

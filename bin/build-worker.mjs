@@ -123,13 +123,29 @@ async function renderRelevance(msg, lifecycle) {
   try {
     const project = await readProject(msg.name)
     const git = await lifecycle.gitRepository()
-    const published = lifecycle.listRevisionLifecycles(msg.name)
+    const prior = lifecycle.listRevisionLifecycles(msg.name)
       .filter(row => (row.acceptSeq ?? 0) < (msg.acceptSeq ?? Number.MAX_SAFE_INTEGER))
       .filter(row => row.sourceRevision && row.sourceRevision !== msg.sourceRevision)
-      .at(-1)
+    const published = prior.at(-1)
     const publishedHead = published?.sourceRevision || null
     const { changed, deleted } = await git.diffRevisions(publishedHead, msg.sourceRevision)
     const changedFiles = [...changed, ...deleted]
+    // SCOPE CARRY. The order set above diffs against the previously ADMITTED
+    // revision — this revision's own change, which alone decides tier 0. The
+    // scope set diffs against the last revision that actually BUILT: a
+    // preempted or failed drain leaves its scope unrendered, and diffing
+    // against it would narrow past files nobody rendered, serving them stale
+    // under a green build. Skipped phases (superseded, build_failed, and
+    // anything still pending) contribute nothing. No built revision at all
+    // diffs against null — the whole tree, correctly slow.
+    const built = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)
+    const scopeHead = built?.sourceRevision || null
+    let scopeChangedFiles = changedFiles
+    if (scopeHead !== publishedHead) {
+      const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
+      scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
+      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from ${scopeHead ? scopeHead.slice(0, 12) : 'the empty tree'} (last built), order stays ${changedFiles.length} own change(s)`)
+    }
     const decision = shouldBuildOnPush(project, msg.name, {
       changedFiles,
       anyChanged: changedFiles.length > 0,
@@ -138,7 +154,7 @@ async function renderRelevance(msg, lifecycle) {
     // several questions and only this one is settled here; keying on the boolean
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
-    return { skip: decision.build === false && decision.reason === 'outside-tree', reason: decision.reason, changedFiles }
+    return { skip: decision.build === false && decision.reason === 'outside-tree', reason: decision.reason, changedFiles, scopeChangedFiles }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)
   }
@@ -333,15 +349,41 @@ process.on('message', async (msg) => {
           && Array.isArray(relevance?.changedFiles) && relevance.changedFiles.length > 0
           ? await sourceLinksForRevision(msg.name, lifecycle, msg.sourceRevision)
           : null
-        await buildDocument(project, {
+        // Set when the boundary check stops this drain: a newer revision is
+        // admitted, so the remaining background units belong to its carried
+        // scope. Distinguishes a preemption stop (skip the final publish —
+        // head never moved, so it would succeed and mark a partial tree
+        // built) from a publish-race loss (attempt it; the refusal is the
+        // quiet exit).
+        let preemptedBy = null
+        const queueEventBase = () => ({ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq })
+        const queueUnitFields = unit => unit
+          ? { root: unit.root, key: unit.key ?? null, kind: unit.kind ?? null, index: unit.index, total: unit.total }
+          : null
+        const buildResult = await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
           changedFiles: relevance?.changedFiles,
+          scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
           sourceLinks,
           visibleSources: msg.visibleSources ?? [],
           reporter: getBuildReporter(),
           log: console.log,
+          // Unit start, for the structured queue display: the engine reports
+          // what is about to render, why it has priority, and what remains.
+          onUnitStart: async (unit) => {
+            sendReport('buildQueue', [{
+              ...queueEventBase(),
+              stage: 'started',
+              unit: queueUnitFields(unit),
+              reason: unit?.reason ?? 'queued',
+              remainder: unit?.remainder ?? [],
+              remainderTotal: unit?.remainderTotal ?? 0,
+              visible: msg.visibleSources ?? [],
+            }])
+            return true
+          },
           // Per-unit publish for the qmd render queue: after each document
           // renders and links, the adapter calls here and the growing
           // instance publishes immediately — output plus build log, the two
@@ -349,12 +391,75 @@ process.on('message', async (msg) => {
           // source ride the final full publish below. Returning false stops
           // the queue: a newer revision published first, and draining the
           // rest would render a book nobody publishes.
+          //
+          // BEFORE the publish, the boundary check: when a newer revision is
+          // already admitted, this drain stops at the boundary instead of
+          // starting another background unit. The completed unit's bytes
+          // still publish — reports empty, so no staged bundle drains — and
+          // the newer build carries the remaining scope. A check that errors
+          // fails OPEN to today's drain-on behavior, loudly.
           onUnitPublish: async (unit) => {
             if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
+            const boundary = await callParent('checkUnitBoundary', [msg.name, msg.sourceRevision, msg.acceptSeq]).catch(error => {
+              console.log(`[build-worker] ${msg.name}: unit-boundary check failed, draining on: ${error?.message || error}`)
+              return { proceed: true, visibleSources: null }
+            })
+            if (boundary?.proceed === false) {
+              preemptedBy = boundary.preemptedBy ?? null
+              const winner = preemptedBy?.revision ? preemptedBy.revision.slice(0, 12) : (preemptedBy?.acceptSeq ?? 'a newer revision')
+              console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} preempted by ${winner} after unit ${(unit?.index ?? 0) + 1}/${unit?.total ?? '?'}; remaining scope carries to the newer revision`)
+              try {
+                await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, [], ['output', 'build.log']])
+              } catch {
+                // A refusal just agrees: the newer revision already published.
+              }
+              sendReport('buildQueue', [{
+                ...queueEventBase(),
+                stage: 'completed',
+                unit: queueUnitFields(unit),
+                ok: unit?.ok !== false,
+                remainder: [],
+                remainderTotal: 0,
+                stopped: true,
+                preemptedBy,
+              }])
+              return false
+            }
             const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, [], ['output', 'build.log']])
-            return publication?.published !== false
+            const stopped = publication?.published === false
+            sendReport('buildQueue', [{
+              ...queueEventBase(),
+              stage: 'completed',
+              unit: queueUnitFields(unit),
+              ok: unit?.ok !== false,
+              remainder: stopped ? [] : (unit?.remainder ?? []),
+              remainderTotal: stopped ? 0 : (unit?.remainderTotal ?? 0),
+              stopped,
+            }])
+            if (stopped) return false
+            // A fresh visible hint re-ranks the remaining units; anything
+            // else continues the order the build started with.
+            if (Array.isArray(boundary?.visibleSources)) return { visibleSources: boundary.visibleSources }
+            return true
           },
         })
+        if (buildResult?.disposition === 'superseded' && preemptedBy) {
+          // Preempted at a boundary, and the head never moved: the final
+          // publish below is SKIPPED, because it would succeed and record a
+          // partial drain as built. The superseded record — with its cause —
+          // is the disposition, and the newer revision's carried scope
+          // renders what remains. Same quiet exit shape as a race loss.
+          const winner = preemptedBy.revision || `#${preemptedBy.acceptSeq}`
+          await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'superseded', {
+            ok: false,
+            reason: `preempted by ${winner}: a newer revision was admitted while this drain ran, so the remaining background units belong to its carried scope`,
+            preemptedBy,
+          }])
+          sendReport('buildQueue', [{ ...queueEventBase(), stage: 'terminal', disposition: 'superseded', failedUnits: [...failedUnits], preemptedBy }])
+          process.send?.({ t: 'done', ok: true })
+          setImmediate(() => process.exit(0))
+          return
+        }
       }
     }
     const replacedItems = relevance?.skip ? ['source'] : null
@@ -372,6 +477,7 @@ process.on('message', async (msg) => {
       // report, no card -- a quiet done. The winner's records describe the
       // project; the staged reports were already dropped with the refusal.
       console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} superseded, not publishing`)
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'superseded', failedUnits: [...failedUnits] }])
       process.send?.({ t: 'done', ok: true })
       setImmediate(() => process.exit(0))
       return
@@ -380,6 +486,11 @@ process.on('message', async (msg) => {
       ? { state: 'not_required', result: { ok: true } }
       : buildCompletionForUnits(failedUnits)
     await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
+    // No terminal event for a source-only publish: no unit ran, so there is
+    // no queue activity to report and Last result keeps its previous drain.
+    if (!relevance?.skip) {
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state, failedUnits: [...failedUnits] }])
+    }
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
   } catch (e) {
@@ -412,6 +523,12 @@ process.on('message', async (msg) => {
       await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e) }])
     } catch (recordError) {
       e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
+    }
+    try {
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: [] }])
+    } catch {
+      // Best-effort like every report: the failure records above are the
+      // disposition, and a display event must never replace them.
     }
     process.send?.({
       t: 'done', ok: false,

@@ -178,7 +178,41 @@ const JOB_BOUND_RPC_ARGUMENTS = Object.freeze({
   publishBuildDiagnostics: { name: 0 },
   recordBuildResult: { name: 0, revision: 1 },
   reportBuildFailure: { name: 0, revision: 2 },
+  checkUnitBoundary: { name: 0, revision: 1 },
 })
+
+/**
+ * The viewer hint for one project's next build, read off the server's live
+ * viewing presence: every context naming this project contributes its
+ * reported source files (preferred — the client already resolved them
+ * against its laid-out pages) or its source-line anchor (the LaTeX path).
+ * Pure over the entries so the scheduling decision is testable without the
+ * server; the live map is injected below, never imported.
+ */
+export function visibleSourcesFromViewing(viewingEntries, project) {
+  const sources = []
+  for (const [, context] of viewingEntries || []) {
+    if (!context || context.doc !== project) continue
+    if (Array.isArray(context.sourceFiles)) {
+      for (const file of context.sourceFiles) {
+        if (typeof file === 'string' && file) sources.push(file)
+      }
+    }
+    for (const file of [context.sourceLine?.file, context.sourceLine?.endFile]) {
+      if (typeof file === 'string' && file) sources.push(file)
+    }
+  }
+  return [...new Set(sources)]
+}
+
+let visibleSourcesProvider = null
+
+// Injected by the server, which owns viewing presence (see setBuildHeadNotifier
+// for the same shape): the dispatcher reads the hint through this rather than
+// importing the server's presence map and coupling the modules.
+export function setBuildVisibleSourcesProvider(provider) {
+  visibleSourcesProvider = typeof provider === 'function' ? provider : null
+}
 
 function assertRpcBelongsToJob(message, job) {
   const bound = JOB_BOUND_RPC_ARGUMENTS[message?.m]
@@ -716,10 +750,38 @@ export function relayBuildOutputToRoom(project, line, skipped = 0) {
 
 export function createDispatcherWithOptions(transport, options = {}) {
   const sinks = { ...SINKS, ...(options.sinks || {}) }
+  // The viewer hint for ordering and re-ranks: an explicit option in tests,
+  // the server-injected presence reader in production.
+  const visibleSourcesForJob = options.visibleSourcesForJob
+    || (async (project) => visibleSourcesProvider?.(project) ?? [])
+  // What the queue display names as the build's executor: forked workers are
+  // local, remote ones carry the executor's short host. The revision is the
+  // server's own — the transport refuses a remote build whose executor
+  // reports anything else, so by the time a unit runs the two agree.
+  const executorInfo = options.executorInfo || { label: 'local', revision: null }
+  // A structured queue event, fanned out to whoever is watching the
+  // document under its OWN signal key. `signal:build-progress` stays the raw
+  // line stream exactly as it was: the TOC tab refetches on every one of
+  // those, and queue state at unit frequency must never join that
+  // subscription. Signal failures propagate so the build cannot report a
+  // queue state it failed to publish.
+  const relayBuildQueueToRoom = (project, event) => {
+    const pending = queue.inspect().pending
+      .filter(row => row.name === project)
+      .map(row => ({ revision: row.sourceRevision, acceptSeq: row.acceptSeq }))
+    sinks.broadcastSignal(`doc-${project}`, 'signal:build-queue', {
+      ...(event && typeof event === 'object' ? event : {}),
+      executor: executorInfo,
+      pendingJobs: pending.slice(0, 5),
+      pendingCount: pending.length,
+      timestamp: Date.now(),
+    })
+  }
   let queue
   queue = createBuildQueue({
     transport,
     getProjectsDir,
+    getVisibleSources: visibleSourcesForJob,
     store: options.store || new BuildQueueStore(options.storePath || ':memory:'),
     // Admission never waits on the publication chain. A publication op that
     // never settles (hung copy, hung git check, unreaped worker) used to hold
@@ -742,7 +804,8 @@ export function createDispatcherWithOptions(transport, options = {}) {
     async relayMessage(name, message, job) {
       if (message?.t === 'report') {
         // Build output, streamed while the build runs. Everything else arriving
-        // as `t: 'report'` is still discarded here, as it always was.
+        // as `t: 'report'` is still discarded here, as it always was — except
+        // the structured queue event, which fans out below.
         if (message.m === 'buildOutput') {
           const [project, line, skipped] = message.a || []
           console.log(`[build:${project}] ${line}${skipped ? `  (+${skipped} lines)` : ''}`)
@@ -752,6 +815,15 @@ export function createDispatcherWithOptions(transport, options = {}) {
           // person with the book open sees nothing until the build lands.
           // Completion already reloads watchers; this covers the middle.
           relayBuildOutputToRoom(project, line, skipped)
+        }
+        if (message.m === 'buildQueue') {
+          const [event] = message.a || []
+          const unit = event?.unit
+          console.log(`[build:${name}] queue ${event?.stage || 'event'}`
+            + (unit?.root ? ` ${unit.root}${unit.index != null && unit.total != null ? ` ${unit.index + 1}/${unit.total}` : ''}` : '')
+            + (event?.reason ? ` (${event.reason})` : '')
+            + (event?.disposition ? ` ${event.disposition}` : ''))
+          relayBuildQueueToRoom(name, event)
         }
         return null
       }
@@ -764,6 +836,28 @@ export function createDispatcherWithOptions(transport, options = {}) {
         const [name, sourceRevision, _acceptSeq, state, result] = message.a || []
         const lifecycle = await sourceLifecycleStore(name)
         return lifecycle.recordRevisionPhase(name, sourceRevision, 'build', state, result)
+      }
+      if (message.m === 'checkUnitBoundary') {
+        // A drain asking, at a unit boundary, whether to start another unit.
+        // A newer non-terminal row for this project — pending or already
+        // running — stops it: the visible revision's build carries the
+        // remaining scope, so draining on would render a book nobody
+        // publishes while the viewed document waits. The server's own
+        // acceptSeq decides, not the wire's (see the publish branch below).
+        // A fresh visible hint rides on EVERY answer, so a drain that
+        // continues still re-ranks toward the viewer at the next unit.
+        const newer = queue.store.list()
+          .filter(row => row.project === job.name && ['pending', 'running'].includes(row.state))
+          .filter(row => (row.id ?? 0) > (job.acceptSeq ?? 0))
+          .sort((a, b) => (b.id ?? 0) - (a.id ?? 0))
+        const freshVisible = await visibleSourcesForJob(job.name).catch(error => {
+          console.error(`[build:${job.name}] unit-boundary hint lookup failed: ${error?.message || error}`)
+          return null
+        })
+        if (newer.length > 0) {
+          return { proceed: false, preemptedBy: { revision: newer[0].revision, acceptSeq: newer[0].id }, visibleSources: freshVisible }
+        }
+        return { proceed: true, visibleSources: freshVisible }
       }
       if (message.m === 'publishBuildDiagnostics') {
         // Deliberately not routed through `sinks`: this runs on the failure
@@ -879,6 +973,16 @@ export function buildTransportFor(config, makeRemote = createRemoteTransport) {
 export function initBuildDispatcher() {
   if (activeDispatcher) return activeDispatcher
   const config = loadServerConfig()
+  const executorUrl = config.buildExecutor?.url || null
+  let executorLabel = 'local'
+  if (executorUrl) {
+    try {
+      executorLabel = new URL(executorUrl).hostname || executorUrl
+    } catch {
+      executorLabel = executorUrl
+    }
+  }
+  const buildInfo = readBuildInfo(join(dirname(fileURLToPath(import.meta.url)), '..', 'build-info.json'))
   activeDispatcher = createDispatcherWithOptions(buildTransportFor(config), {
     maxConcurrency: config.buildMaxConcurrency,
     priority: config.buildPriority,
@@ -886,6 +990,7 @@ export function initBuildDispatcher() {
     timeBudgetMs: config.buildTimeBudgetMs,
     storePath: join(getProjectsDir(), '.build-queue.sqlite'),
     notifyHeadChanged: (...args) => headNotifier?.(...args),
+    executorInfo: { label: executorLabel, revision: buildInfo.ok ? buildInfo.buildInfo.gitSha : null },
   })
   return activeDispatcher
 }

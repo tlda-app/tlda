@@ -6213,6 +6213,9 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const sl = data.sourceLine
         parts.push(`Source: ${sl.file}:${sl.startLine}${sl.endLine && sl.endLine !== sl.startLine ? '-' + sl.endLine : ''}`)
       }
+      if (Array.isArray(data.sourceFiles) && data.sourceFiles.length > 0) {
+        parts.push(`Open sources: ${data.sourceFiles.join(', ')}`)
+      }
       if (data.updatedAt) parts.push(`Updated: ${Math.round((Date.now() - data.updatedAt) / 1000)}s ago`)
       return { content: [{ type: 'text', text: parts.join('\n') }] }
     } catch (e) {

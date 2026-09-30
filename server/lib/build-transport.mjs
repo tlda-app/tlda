@@ -224,6 +224,7 @@ export function createForkTransport(workerPath = WORKER) {
       kind: job.kind,
       sourceRevision: job.sourceRevision,
       acceptSeq: job.acceptSeq,
+      visibleSources: job.visibleSources ?? [],
       projectsDir: job.projectsDir,
     })
 
@@ -567,6 +568,7 @@ export function createRemoteTransport({
             kind: job.kind,
             sourceRevision: job.sourceRevision,
             acceptSeq: job.acceptSeq,
+            visibleSources: job.visibleSources ?? [],
             osPriority: job.osPriority,
             project,
             publishedHead: head,

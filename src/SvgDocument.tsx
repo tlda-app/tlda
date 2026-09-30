@@ -29,7 +29,7 @@ import { UnderstandingLineShapeUtil } from './shapes/UnderstandingLineShape'
 import { TimelineOverlayShapeUtil } from './shapes/TimelineOverlayShape'
 import { ZoomableImageShapeUtil } from './shapes/ZoomableImageShape'
 // DotAnnotationShape removed — math-note dots replace it
-import { FleetChatShapeUtil } from './shapes/FleetChatShape'
+import { FleetChatShapeUtil, reportDocviewViewing } from './shapes/FleetChatShape'
 import { FleetAgentsShapeUtil } from './shapes/FleetAgentsShape'
 import { FleetDocViewShapeUtil } from './shapes/FleetDocViewShape'
 import { DocClipShapeUtil } from './shapes/DocClipShape'
@@ -820,6 +820,21 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
       x: page.bounds.x + page.bounds.w / 2,
       y: page.bounds.y + page.bounds.h / 2,
     })
+  }, [document, editorMounted])
+
+  // Viewer presence for build scheduling: report which source files are open
+  // whenever the camera settles or the document changes, so the build queue
+  // can prioritize the viewed document. Without this, viewing without
+  // chatting leaves no presence (chat was the only reporter) and the
+  // scheduler orders blind. Reports throttle to one per 5s inside.
+  useEffect(() => {
+    if (editorMounted === 0) return
+    const editor = editorRef.current
+    if (!editor) return
+    reportDocviewViewing(editor, document)
+    return editor.store.listen(() => {
+      reportDocviewViewing(editorRef.current, document)
+    }, { scope: 'session', source: 'all' })
   }, [document, editorMounted])
 
   useMarkedExerciseHtmlAlignment(editorRef, document, editorMounted)

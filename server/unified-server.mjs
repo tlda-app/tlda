@@ -89,7 +89,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, initBuildDispatcher, killAllDispatchedBuilds, recoverBuildPublications, recoverProposalBuilds, setBuildHeadNotifier } from './lib/build-dispatch.mjs'
+import { admitProposal, initBuildDispatcher, killAllDispatchedBuilds, recoverBuildPublications, recoverProposalBuilds, setBuildHeadNotifier, setBuildVisibleSourcesProvider, visibleSourcesFromViewing } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -567,6 +567,11 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
     }
   }
 })
+// The build scheduler reads the viewer hint through this: which source files
+// are open in `project` right now, off the live viewing presence the
+// browsers report. `_viewingContext` is declared below; this closure only
+// runs at build time, long after module init.
+setBuildVisibleSourcesProvider(project => visibleSourcesFromViewing(_viewingContext, project))
 
 /**
  * Deliver a published revision to the environment that mirrors it.

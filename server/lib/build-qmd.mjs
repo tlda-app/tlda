@@ -161,7 +161,7 @@ export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok =
   return bookOutputs.length
 }
 
-export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null, visibleSources = [], onUnitPublish = null } = {}) {
+export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null, visibleSources = [], scopeChangedFiles = null, onUnitStart = null, onUnitPublish = null } = {}) {
   const reporter = getBuildReporter()
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
@@ -219,6 +219,8 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
               sourceScopeFiles,
               onProjectUpdate: null,
               visibleSources,
+              scopeChangedFiles,
+              onUnitStart,
               onUnitComplete: async (unit) => {
                 if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
                 publishQmdUnitOutputs({ renderedDir, outputDir: outDir, root: unit.root, kind: unit.kind, ok: unit.ok })
@@ -276,6 +278,8 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     sourceScopeFiles,
     onProjectUpdate: (patch) => reporter.updateProject(name, patch),
     visibleSources,
+    scopeChangedFiles,
+    onUnitStart,
     // The engine writes straight into the instance output here, so a unit
     // needs no assembly — publishing is the whole per-unit step, and a
     // superseded queue returns its disposition for the boundary to honor.
