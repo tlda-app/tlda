@@ -21,6 +21,7 @@ import { promisify } from 'node:util'
 
 import {
   buildIncrementalQmd,
+  normalizedBookSource,
   qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
   qmdDocumentRootPaths,
@@ -28,9 +29,9 @@ import {
   quartoBookRoots,
 } from './incremental-qmd-build.mjs'
 import { buildCoursePublication, seedCoursePublicationRender } from './course-publication-build.mjs'
-import { deriveCourseAppSpec } from './course-app-build.mjs'
+import { builtFileToAppFile, deriveCourseAppSpec, selectCourseAppPages } from './course-app-build.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
-import { getBuildReporter } from './build-runner.mjs'
+import { getBuildReporter, recordBuildVersion } from './build-runner.mjs'
 import { readProject, sourceDir as getSourceDir, outputDir as getOutputDir, readClientSourceManifest } from './project-store.mjs'
 
 const execFileAsync = promisify(execFile)

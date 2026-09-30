@@ -289,6 +289,50 @@ function mergeAppIndexSchedule(outputDir, indexFile, spec) {
   return { augmented }
 }
 
+/**
+ * A built-tree file to its app-tree path: the app compiler's `_book/` becomes
+ * the publication's `book/`. Anything else passes through — selection, not
+ * this map, decides which files publish.
+ */
+export function builtFileToAppFile(file) {
+  return String(file).replace(/^_book\//, 'book/')
+}
+
+/**
+ * Which built pages the course app publishes, in publication order.
+ *
+ * Pure over the inputs: membership (declared documents and decks), the
+ * supplied render spec when one drove the build, and the built page list.
+ * Wanted sources absent from the build are REPORTED, not thrown — the
+ * end-assembly caller throws on them (a declared input with no render is a
+ * failed build), while the early-publication caller treats a missing wanted
+ * source as a unit that has not rendered yet. One selection, two verdicts.
+ */
+export function selectCourseAppPages({ membership, suppliedSpec = null, allPages }) {
+  // One declared source can generate several pages (a master homework's
+  // `output-file:` solutions render shares its master's source.file), so the
+  // index is source → every page from that source, never source → one page.
+  const pagesBySource = new Map()
+  for (const page of allPages || []) {
+    const source = page?.source?.file
+    if (!source) continue
+    if (!pagesBySource.has(source)) pagesBySource.set(source, [])
+    pagesBySource.get(source).push(page)
+  }
+  const membershipSources = new Set([...(membership?.documents || []), ...(membership?.decks || [])])
+  const membershipPages = values => values.flatMap(source =>
+    membershipSources.has(source) && pagesBySource.has(source) ? pagesBySource.get(source) : [])
+  const renderedSourcePages = values => suppliedSpec
+    ? values.flatMap(source => pagesBySource.has(source) ? pagesBySource.get(source) : [])
+    : []
+  const documents = [...new Set([...membershipPages(membership?.documents || []), ...renderedSourcePages(suppliedSpec?.documents || [])].map(page => page.source.file))]
+  const decks = [...new Set([...membershipPages(membership?.decks || []), ...renderedSourcePages(suppliedSpec?.decks || [])].map(page => page.source.file))]
+  const wantedSources = [...documents, ...decks]
+  const missing = wantedSources.filter(source => !pagesBySource.has(source))
+  const pages = wantedSources.flatMap(source => pagesBySource.get(source))
+  return { documents, decks, wantedSources, missing, pages }
+}
+
 /** Explicitly linked downloads are publication artifacts, not Quarto pages. */
 export function copyCourseAppAssets(courseDir, outputDir, spec) {
   for (const rel of spec.assets) {
@@ -311,28 +355,15 @@ export function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir,
   const pageInfoPath = join(builtDir, 'page-info.json')
   if (!existsSync(pageInfoPath)) throw new Error(`built TLDA output has no page-info.json: ${builtDir}`)
   const allPages = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
-  // One declared source can generate several pages (a master homework's
-  // `output-file:` solutions render shares its master's source.file), so the
-  // index is source → every page from that source, never source → one page.
-  const pagesBySource = new Map()
-  for (const page of allPages) {
-    const source = page?.source?.file
-    if (!source) continue
-    if (!pagesBySource.has(source)) pagesBySource.set(source, [])
-    pagesBySource.get(source).push(page)
-  }
   const membership = deriveCourseBookSpec(courseDir)
   const announcementSpec = deriveCourseAppSpec(courseDir, indexFile)
-  const membershipSources = new Set([...membership.documents, ...membership.decks])
-  const membershipPages = values => values.flatMap(source =>
-    membershipSources.has(source) && pagesBySource.has(source) ? pagesBySource.get(source) : [])
-  const renderedSourcePages = values => suppliedSpec
-    ? values.flatMap(source => pagesBySource.has(source) ? pagesBySource.get(source) : [])
-    : []
+  const selected = selectCourseAppPages({ membership, suppliedSpec, allPages })
+  if (selected.missing.length) throw new Error(`declared course input is absent from the TLDA build: ${selected.missing.join(', ')}`)
+  const pages = selected.pages
   const spec = {
     ...announcementSpec,
-    documents: [...new Set([...membershipPages(membership.documents), ...(suppliedSpec ? renderedSourcePages(suppliedSpec.documents) : [])].map(page => page.source.file))],
-    decks: [...new Set([...membershipPages(membership.decks), ...(suppliedSpec ? renderedSourcePages(suppliedSpec.decks) : [])].map(page => page.source.file))],
+    documents: selected.documents,
+    decks: selected.decks,
     assets: suppliedSpec
       ? [...new Set([...announcementSpec.assets, ...suppliedSpec.assets])]
       : announcementSpec.assets,
@@ -340,10 +371,6 @@ export function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir,
       ? [...new Set([...announcementSpec.links, ...suppliedSpec.links])]
       : announcementSpec.links,
   }
-  const wantedSources = [...spec.documents, ...spec.decks]
-  const missing = wantedSources.filter(source => !pagesBySource.has(source))
-  if (missing.length) throw new Error(`declared course input is absent from the TLDA build: ${missing.join(', ')}`)
-  const pages = wantedSources.flatMap(source => pagesBySource.get(source))
 
   rmSync(outputDir, { recursive: true, force: true })
   mkdirSync(dirname(outputDir), { recursive: true })
