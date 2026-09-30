@@ -8,11 +8,14 @@
 // radius bigger"). So leaving follow is tight and direction-driven, while
 // the cosmetic cases keep the wide radius:
 //
-// - TIGHT (1px): follow intent. Scrolling UP past this arms a departure;
-//   scrolling DOWN to within this re-engages. Direction of motion decides,
-//   not distance — Skip, 9/29: "make it direction of motion sensitive."
-// - WIDE (40px): cosmetics that must not take control away from him — the
-//   go-to-bottom button, the goToTail settle, the persisted tail record.
+// - TIGHT (1px): departures. Scrolling UP past this arms a departure.
+//   Direction of motion decides, not distance — Skip, 9/29: "make it
+//   direction of motion sensitive."
+// - WIDE (40px): arrivals and the cosmetics that must not take control away
+//   from him — a downward gesture reaching this is bottom-bound and
+//   re-engages (9/30: a 5px arrival landing stranded every glide that
+//   stopped 6px short), plus the go-to-bottom button, the goToTail settle,
+//   the persisted tail record.
 //
 // A single home for both so the tests in FleetChatShape cannot drift
 // apart, and so the split has a regression test. See

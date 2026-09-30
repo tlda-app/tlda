@@ -17,8 +17,11 @@
  * and follow-off still commits; a bounce back to the bottom keeps following
  * with no transition; an arrival while sitting at the tail still follows.
  * Direction decides, not distance (Skip, 9/29): a 30px scroll up is a
- * departure even inside the wide radius, and a downward glide stopping
- * short of the tail does not re-engage.
+ * departure even inside the wide radius, and a downward glide that reaches
+ * the wide region re-engages even stopping short of the exact tail (Skip,
+ * 9/30 — demanding a 5px landing stranded every glide that stopped 6px
+ * short). A downward glide stopping short OUTSIDE the region still stays
+ * off: reaching the region is what makes a glide bottom-bound.
  *
  * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
  * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
@@ -244,28 +247,47 @@ test('a 30px scroll up is a departure: the arrival holds even inside the wide ra
   }
 })
 
-test('a downward glide stopping short of the tail does not re-engage follow', async () => {
+test('a downward glide stopping short outside the bottom region stays off-follow', async () => {
   const list = await mountList()
   try {
     await list.scrollBy(-100)
     await list.quiet(SETTLE_MS + 100)
     assert.deepEqual(list.transitions.map(t => t.following), [false], 'starts committed off-follow')
-    await list.scrollBy(70) // downward, but stopping 30px short of the tail
+    await list.scrollBy(40) // downward, stopping 60px short — outside the wide region
     assert.deepEqual(
       list.transitions.map(t => t.following), [false],
-      'momentum stopping short is not an arrival and must not re-follow',
+      'momentum stopping short outside the region is not an arrival and must not re-follow',
     )
     const beforeArrival = list.readModelTop()
     await list.appendRow('m50-glide-arrival')
     assert.equal(list.readModelTop(), beforeArrival, 'arrivals hold while off-follow')
-    await list.scrollBy(130) // down to the actual tail (which grew 100px mid-test)
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a downward glide that reaches the bottom region re-engages follow', async () => {
+  // Skip, 2026-09-30: "i scroll down and i cant like hit the bottom, like i
+  // have to scroll back up and scroll down again." Re-engage used to demand
+  // landing within 5px of the tail, so a glide stopping 6px short stranded
+  // follow off with the jump button hidden. A downward gesture that reaches
+  // the wide region is bottom-bound and re-engages, even stopping short of
+  // the exact tail. The 9/29 yank cannot regress through this: only his hand
+  // re-engages, and a dwelling reader sits still.
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(list.transitions.map(t => t.following), [false], 'starts committed off-follow')
+    await list.scrollBy(70) // downward, stopping 30px short of the tail
     assert.deepEqual(
       list.transitions.map(t => t.following), [false, true],
-      'actually reaching the tail re-engages follow',
+      'reaching the bottom region on a downward glide re-engages follow',
     )
     const beforeFollow = list.readModelTop()
-    await list.appendRow('m51-following-again')
+    await list.appendRow('m50-following-again')
     assert.ok(list.readModelTop() > beforeFollow, 'arrivals follow again once re-engaged')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-engaged at the tail')
   } finally {
     await list.unmount()
   }

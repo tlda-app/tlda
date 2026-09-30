@@ -151,15 +151,21 @@ const ANCHORED_OVERSCAN_PX = 800
 // Follow intent is direction-driven, with two radii from
 // ./anchoredBottomEps.mjs. The TIGHT radius arms and commits departures: any
 // deliberate upward scroll past it leaves follow, so a 30px read is a
-// departure no matter how close to the tail it sits. The WIDE radius is
-// cosmetics only — the go-to-bottom button — and never moves anything.
+// departure no matter how close to the tail it sits. The WIDE radius serves
+// arrivals — a downward gesture reaching it is bottom-bound and re-engages —
+// plus the go-to-bottom button. Arrival used to take the tight radius too
+// (9/29), which stranded every downward glide that stopped 6px short with
+// follow off and the button hidden, until he scrolled up and down again —
+// 9/30: "i scroll down and i cant like hit the bottom."
 // One radius could not serve both: at 1px for everything, Skip's 9/28
 // telemetry showed follow flipping off on 29-40px excursions during a live
 // exchange, stranding arrivals until he nudged back to within 5px; at 40px
 // for everything, his deliberate 30px scrolls up still read as "at the
 // bottom" and the next arrival yanked him back — 9/29: "someone made the
 // snapping to bottom radius bigger." His design, same day: direction of
-// motion decides, not distance.
+// motion decides, not distance. The 9/29 yank was list-driven re-engage,
+// which no longer exists — only his hand re-engages now, so the wide
+// arrival radius cannot yank a dwelling reader (see setModelTop).
 // The 250ms settle below gives an ordinary bounce a chance to return on its
 // own before a departure commits: a genuine departure (he stops to read)
 // easily outlasts it; a settle bounce never does. Reuses the 250ms settle
@@ -2687,9 +2693,23 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // Direction of motion decides follow intent, not distance — Skip, 9/29.
       // List-driven moves (arrival anchors, measurement, restore) preserve
       // intent; only his hand changes it, plus the explicit jump above.
-      if (newBottom <= departEpsRef.current && newBottom < prevBottom) {
-        // Moving down and actually arrived: re-engage. A momentum glide
-        // that stops short of the tail is not an arrival and stays off.
+      //
+      // Arrival and departure take different radii. A downward gesture that
+      // reaches the WIDE region is bottom-bound and re-engages: making the
+      // reader land within 5px (9/29) stranded every glide that stopped 6px
+      // short — follow off, jump button hidden inside the wide radius,
+      // arrivals piling below an unmoving viewport — and the only recovery
+      // was his 9/30 report verbatim, "scroll back up and scroll down again".
+      // The 9/29 yank this tightness was protecting against cannot come back
+      // through here: that yank was LIST-DRIVEN re-engage (any anchor or
+      // reconcile move inside 40px silently re-followed a dwelling reader),
+      // and no list-driven move reaches this branch. A reader parked 30px up
+      // sits still, so no gesture arrives and no arrival yanks him; only his
+      // own downward hand re-engages.
+      if (newBottom <= tailEpsRef.current && newBottom < prevBottom) {
+        // Moving down into the bottom region: re-engage. A momentum glide
+        // that stops short OUTSIDE the region is not an arrival and stays
+        // off; one that reaches it was bottom-bound.
         if (followOffSettleTimerRef.current) {
           window.clearTimeout(followOffSettleTimerRef.current)
           followOffSettleTimerRef.current = 0
@@ -2952,6 +2972,26 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (!tailModeRef.current && rowTop + previousHeight <= modelTop + 0.5) {
         topAdjustment += nextHeight - previousHeight
       }
+      // Telemetry for the jump-while-reading report (Skip, 9/30: "jumpy
+      // sometimes" while scrolled up). A row entirely above the viewport is
+      // absorbed above; a row on screen may move what is under it. The hole
+      // is the row STRADDLING the viewport's top edge: it is neither, so its
+      // growth shifts the whole screen by the delta with no absorption. This
+      // line sizes that hole on his surface — frequency, deltas, and how much
+      // of the row sat above the viewport — so the fix (absorb fully,
+      // fractionally, or by sliver majority) is picked from data, not from a
+      // guess about where his eyes are. Behavior-neutral: record-only, never
+      // read for control flow.
+      if (!tailModeRef.current && rowTop < modelTop - 0.5 && modelTop < rowTop + previousHeight - 0.5) {
+        log.metric('chat-scroll', 'straddling-row growth', {
+          panelId: persistKey ?? 'unknown',
+          deltaPx: Math.round((nextHeight - previousHeight) * 10) / 10,
+          abovePx: Math.round((modelTop - rowTop) * 10) / 10,
+          rowPx: Math.round(previousHeight * 10) / 10,
+          modelTop: Math.round(modelTop * 10) / 10,
+          tailGapPx: Math.round((tailTop() - modelTop) * 10) / 10,
+        })
+      }
       heightByKeyRef.current.set(key, nextHeight)
       changed = true
     }
@@ -3007,7 +3047,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     setGeometryVersion(version => version + 1)
     // clampTop is deliberately no longer a dependency: this path no longer
     // clamps. It is still the right thing on scroll and on viewport resize.
-  }, [geometry.starts, tailTop])
+    // persistKey labels the straddle-growth telemetry line above; it is the
+    // panel's id and never changes mid-mount, so this adds no real churn.
+  }, [geometry.starts, tailTop, persistKey])
 
   useLayoutEffect(() => {
     reconcileRowHeights()
