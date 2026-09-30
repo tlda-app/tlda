@@ -2534,7 +2534,9 @@ async function failServerMintShell(agentId, reason) {
     send: (daemonKey, op, params) => sendDaemonDurable(daemonKey, op, params, launchRpcOptions()),
     log: console,
   }, agentId, reason)
-  broadcastState()
+  // The id is the point: a no-arg broadcast queues nothing, so no agents-delta
+  // ever carries this death and browsers render the shell's stale status forever.
+  broadcastState(agentId)
 }
 
 // The delegate operation, callable from somewhere other than the WS case that
@@ -7692,7 +7694,9 @@ async function dispatchFleetWsMessage(ws, msg) {
         serverOwnerId: SERVER_OWNER_ID,
       })
       clearEphemeralState(agentId)
-      broadcastState()
+      // Pass the id — a no-arg broadcast queues nothing and the death never
+      // reaches browsers (ghost rows; see failServerMintShell).
+      broadcastState(agentId)
       reply({ ok: true })
     } catch (e) {
       error(e)
@@ -9885,7 +9889,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       // it, with provenance.
       const killEvent = { type: 'kill-session', from: SERVER_OWNER_ID, to: agent.id, text: `Killed ${agent.friendly_name || agent.id}` }
       await fleetStore.share(killEvent)
-      broadcastState()
+      // Pass the id, like the HTTP kill-session path — a no-arg broadcast
+      // queues nothing and the death never reaches browsers.
+      broadcastState(agent.id)
       reply({ ok: true, agent: agent.friendly_name || agent.id, ...result })
     } catch (e) { error(e.message) }
     return
