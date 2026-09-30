@@ -142,8 +142,17 @@ async function renderRelevance(msg, lifecycle) {
     const scopeHead = built?.sourceRevision || null
     let scopeChangedFiles = changedFiles
     if (scopeHead !== publishedHead) {
-      const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
-      scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
+      if (scopeHead) {
+        const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
+        scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
+      } else {
+        // Nothing ever built: the scope is the whole tree. NOT diffRevisions'
+        // null base — its `--root` lists the tree only for a root commit, and
+        // on a non-root head it diffs against the parent, silently dropping
+        // files nobody ever rendered. The manifest names every path
+        // unconditionally.
+        scopeChangedFiles = (await git.readManifest(msg.sourceRevision)).map(entry => entry.path)
+      }
       console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from ${scopeHead ? scopeHead.slice(0, 12) : 'the empty tree'} (last built), order stays ${changedFiles.length} own change(s)`)
     }
     const decision = shouldBuildOnPush(project, msg.name, {
