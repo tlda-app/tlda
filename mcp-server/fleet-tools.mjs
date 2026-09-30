@@ -2160,7 +2160,11 @@ export function getFleetTools() {
               name: { type: 'string', description: 'Agent name (auto-generated if omitted)' },
               cwd: { type: 'string', description: 'Working directory (inherits from caller if omitted)' },
               model: { type: 'string', description: 'Configured daemon model alias.' },
-              effort: { type: 'string', description: 'Effort level: low|medium|high|xhigh|max (default: inherit global config)' },
+              effort: {
+                type: 'string',
+                enum: ['low', 'medium', 'high', 'xhigh', 'max'],
+                description: 'Effort level (default: inherit global config). The selected model must support the chosen value.',
+              },
               permissionRequest: { type: 'string', ...(spawnPermissionText.profileNames.length ? { enum: spawnPermissionText.profileNames } : {}), description: spawnPermissionText.permissionRequest },
             },
 	          },
