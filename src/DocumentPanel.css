@@ -836,8 +836,29 @@ body.touch-toc-mode select {
   opacity: 0.85;
 }
 
-/* The deck chip's glyph: the skate deck at the badge's own line height, so the
-   button keeps the box the word DECK gave it. */
+/* The deck chip is an icon, not a badge: no border, no box, and none of the
+   native button gray — the skate glyph alone, wearing the deck row's light
+   through `color`. Opacity follows the badge it replaces (dim unmarked, full
+   marked, brightening with the row on hover). */
+.toc-deck-chip {
+  margin-left: auto;
+  align-self: center;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.55;
+}
+
+.toc-item:hover .toc-deck-chip {
+  opacity: 0.85;
+}
+
+/* The deck chip's glyph: the skate deck at its own small size. */
 .toc-deck-glyph-icon {
   display: inline-flex;
   width: 14px;
@@ -855,22 +876,22 @@ body.touch-toc-mode select {
    own tokens (`.toc-row-center--*`): the chip shows exactly what the deck row's
    bullet shows, so the values must be identical — enforced by
    tests/toc-deck-light.test.mjs. A marked chip reads at full opacity like a
-   marked target; an unmarked chip keeps the monochrome badge, which is what
-   "we could not compare this" looks like. The opacity selectors carry
-   `.toc-item-type` because this file holds that block twice and a bare class
-   loses to the later copy. */
-.toc-item-type.toc-deck-light--here-only,
-.toc-item-type.toc-deck-light--preview,
-.toc-item-type.toc-deck-light--published,
-.toc-item-type.toc-deck-light--green,
-.toc-item-type.toc-deck-light--yellow,
-.toc-item-type.toc-deck-light--red,
-.toc-item:hover .toc-item-type.toc-deck-light--here-only,
-.toc-item:hover .toc-item-type.toc-deck-light--preview,
-.toc-item:hover .toc-item-type.toc-deck-light--published,
-.toc-item:hover .toc-item-type.toc-deck-light--green,
-.toc-item:hover .toc-item-type.toc-deck-light--yellow,
-.toc-item:hover .toc-item-type.toc-deck-light--red {
+   marked target; an unmarked chip keeps the monochrome icon, which is what
+   "we could not compare this" looks like. The opacity selectors chain the
+   chip class so marked always wins over the chip's own rest and hover
+   opacities. */
+.toc-deck-chip.toc-deck-light--here-only,
+.toc-deck-chip.toc-deck-light--preview,
+.toc-deck-chip.toc-deck-light--published,
+.toc-deck-chip.toc-deck-light--green,
+.toc-deck-chip.toc-deck-light--yellow,
+.toc-deck-chip.toc-deck-light--red,
+.toc-item:hover .toc-deck-chip.toc-deck-light--here-only,
+.toc-item:hover .toc-deck-chip.toc-deck-light--preview,
+.toc-item:hover .toc-deck-chip.toc-deck-light--published,
+.toc-item:hover .toc-deck-chip.toc-deck-light--green,
+.toc-item:hover .toc-deck-chip.toc-deck-light--yellow,
+.toc-item:hover .toc-deck-chip.toc-deck-light--red {
   opacity: 1;
 }
 

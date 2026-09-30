@@ -24,11 +24,11 @@ for (const light of LIGHTS) {
   test(`the deck chip's ${light} is the target's ${light}`, () => {
     assert.equal(colorOf(`\\.toc-deck-light--${light}`), colorOf(`\\.toc-row-center--${light}`))
   })
-  // The full-opacity rule must beat the duplicated `.toc-item-type` blocks, so
-  // its selectors carry that class. A bare `.toc-deck-light--*` opacity rule
-  // loses to the later copy and marked chips render muted.
+  // The full-opacity rule must beat the chip's own rest and hover opacities,
+  // so its selectors chain the chip class. A bare `.toc-deck-light--*`
+  // opacity rule loses and marked chips render muted.
   test(`the deck chip's ${light} opacity selector is qualified`, () => {
-    assert.ok(css.includes(`.toc-item-type.toc-deck-light--${light}`), `expected a qualified opacity selector for ${light}`)
+    assert.ok(css.includes(`.toc-deck-chip.toc-deck-light--${light}`), `expected a qualified opacity selector for ${light}`)
   })
   test(`the deck chip's ${light} is the target's ${light} in dark mode`, () => {
     assert.equal(
@@ -66,4 +66,22 @@ test('a row with no mark resolves to nothing — never to a default', () => {
   assert.equal(markForRow(marks, { page: 999 }), undefined)
   assert.equal(markForRow(marks, { page: null, source: 'decks/nothing.qmd' }), undefined)
   assert.equal(markForRow(marks, {}), undefined)
+})
+
+// The chip is a bare icon, not a badge: no box behind the glyph. Skip,
+// 2026-09-30: "supposed to be styled like our other icons; minimal." If the
+// bordered badge — or the native button gray it sat on — returns, this fails.
+test('the deck chip carries no background or border', () => {
+  const rule = css.match(/\.toc-deck-chip\s*\{[^}]*\}/s)
+  assert.ok(rule, 'expected a .toc-deck-chip rule')
+  assert.match(rule[0], /background:\s*none/)
+  assert.match(rule[0], /border:\s*none/)
+})
+
+// The deck button wears the bare-chip class, so the rule above is the one
+// that styles it — not the word badge the DECK button used to be.
+test('the deck button wears the bare-chip class', () => {
+  const tsx = readFileSync(join(ROOT, 'src/panels/TocTab.tsx'), 'utf8')
+  assert.match(tsx, /toc-deck-chip/)
+  assert.doesNotMatch(tsx, /toc-item-type toc-item-type--deck/)
 })

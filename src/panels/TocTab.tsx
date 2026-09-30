@@ -872,7 +872,7 @@ export function TocTab({ query = '' }: { query?: string }) {
         )}
         {deckNav && (
           <button
-            className={`toc-item-type toc-item-type--deck${deckState ? ` toc-deck-light--${deckState.light}` : ''}`}
+            className={`toc-deck-chip${deckState ? ` toc-deck-light--${deckState.light}` : ''}`}
             type="button"
             onClick={(e) => { e.stopPropagation(); deckNav() }}
             title="Open the slide deck for this chapter"
