@@ -778,10 +778,11 @@ export function normalizedBookSource(file) {
     .replace(/\.handout\.qmd$/i, '.qmd')
 }
 
-export function qmdMissingSeedRoots(declaredRoots, priorDocumentManifest) {
+export function qmdMissingSeedRoots(declaredRoots, priorDocumentManifest, outDir = null) {
   if (!priorDocumentManifest) return []
   const seeded = new Set(
     (priorDocumentManifest.pages || [])
+      .filter(page => !outDir || (page?.file && existsSync(join(outDir, page.file))))
       .map(page => normalizedBookSource(page?.source?.file))
       .filter(Boolean),
   )
@@ -2662,7 +2663,7 @@ export async function buildIncrementalQmd({
   const expandedScope = nativeTldaProject && !scopedNativeProject && incrementalRoots === null
   const bookOrder = [...bookRoots, ...deckPairs.map(({ deck }) => deck)]
   const missingSeedRoots = nativeTldaProject && !scopedNativeProject
-    ? qmdMissingSeedRoots(bookOrder, priorDocumentManifest)
+    ? qmdMissingSeedRoots(bookOrder, priorDocumentManifest, outDir)
     : []
   const renderRoots = incrementalRoots === null
     ? null

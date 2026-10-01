@@ -8,6 +8,7 @@ import {
   assertNativeQmdOutputsComplete,
   linkNativeQmdOutput,
   prunePagesForDeletedSources,
+  qmdMissingSeedRoots,
 } from './incremental-qmd-build.mjs'
 
 const DECK = 'decks/chapter-sampling-slides.qmd'
@@ -16,6 +17,25 @@ const CHAPTER = 'chapters/chapter-sampling.qmd'
 function pageFor(source, file = 'x.html') {
   return { file, title: 'X', format: 'qmd', source: { type: 'project-source', format: 'qmd', file: source } }
 }
+
+test('a manifest row whose seeded page bytes are absent is re-rendered', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-missing-seed-'))
+  try {
+    mkdirSync(join(root, '_book', 'decks'), { recursive: true })
+    const present = 'decks/present.qmd'
+    const absent = 'decks/absent.qmd'
+    writeFileSync(join(root, '_book', 'decks', 'present.html'), '<html></html>')
+    const manifest = {
+      pages: [
+        pageFor(present, '_book/decks/present.html'),
+        pageFor(absent, '_book/decks/absent.html'),
+      ],
+    }
+    assert.deepEqual(qmdMissingSeedRoots([present, absent], manifest, root), [absent])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 // A declared source with no page and no marked failure refuses success, and
 // names the source: the linear-deck incident reported 42 pages where 49 were
