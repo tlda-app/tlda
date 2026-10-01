@@ -27,7 +27,7 @@ function bindingId(project, sourceDir) {
   return Buffer.from(`${project}\0${path.resolve(sourceDir)}`).toString('base64url')
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -45,6 +45,61 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
 
   const runtimes = new Map()
   const starts = new Map()
+
+  // Live-viewing predicate, mirroring isLiveViewingContext/isViewedFromViewing
+  // (server/lib/build-dispatch.mjs) without importing the server's dispatcher
+  // into the daemon: a context names the project it saw, and counts while its
+  // heartbeat is fresh. The constant is duplicated deliberately so the two
+  // stay greppable; change both together.
+  const VIEWING_LIVE_MS = 15_000
+  function liveViewedDocs(viewing, now = Date.now()) {
+    const docs = new Set()
+    for (const context of Object.values(viewing || {})) {
+      if (!context || typeof context.doc !== 'string' || !Number.isFinite(context.updatedAt)) continue
+      const age = now - context.updatedAt
+      if (age >= 0 && age <= VIEWING_LIVE_MS) docs.add(context.doc)
+    }
+    return docs
+  }
+
+  // Missed-watch recovery: fs.watch delivery is best-effort, and a dropped
+  // event has no other trigger on a local binding, so the edit sits silent
+  // until the next event — measured at 112-119s on testing 2026-10-01. One
+  // manager-level sweep re-derives dirt only for locally-bound projects with
+  // live viewing presence, and feeds the ordinary debounce path only when
+  // tracked content actually differs, so the fast path is untouched and an
+  // unviewed tree costs nothing. Detection lands within one sweep period plus
+  // the debounce quiet window (1.75s at defaults).
+  //
+  // Steady state is one viewing fetch per period plus one git status per
+  // bound viewed project per period — zero subprocesses when nothing bound is
+  // viewed. A failed fetch logs and skips the round: fs.watch behavior is
+  // unchanged, and the sweep never broadens to all bindings as a fallback.
+  let recoverySweepInFlight = false
+  async function recoverySweep() {
+    if (recoverySweepInFlight || !fetchViewing) return
+    recoverySweepInFlight = true
+    try {
+      const viewed = liveViewedDocs(await fetchViewing())
+      for (const project of viewed) {
+        const runtime = runtimes.get(project)
+        if (!runtime || runtime.item.remote) continue
+        const dirty = await runtime.sync.dirtyTrackedMembers().catch(error => {
+          log.warn(`${project}: recovery sweep failed: ${error.message}`)
+          return []
+        })
+        if (dirty.length) runtime.cluster.note(path.join(runtime.item.sourceDir, dirty[0]), 'recovery')
+      }
+    } catch (error) {
+      // Best-effort liveness probe: a failed round must neither crash the
+      // daemon nor wedge the timer, so log and let the next round retry.
+      log.warn(`recovery sweep failed: ${error.message}`)
+    } finally {
+      recoverySweepInFlight = false
+    }
+  }
+  const recoveryTimer = fetchViewing ? setInterval(() => { void recoverySweep() }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
+  recoveryTimer?.unref?.()
 
   function load() { try { return JSON.parse(fs.readFileSync(bindingsFile, 'utf8')) || {} } catch { return {} } }
   function save(value) {
@@ -324,21 +379,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Math.max(15, Number(item.pollSeconds) || 60) * 1000,
     ) : null
     remoteTimer?.unref?.()
-    // Missed-watch recovery: fs.watch delivery is best-effort, and a dropped
-    // event has no other trigger on a local binding, so the edit sits silent
-    // until the next event — measured at 112-119s on testing 2026-10-01. The
-    // sweep re-derives dirt from the working tree on a bounded cadence and
-    // feeds the ordinary debounce path only when tracked content actually
-    // differs, so the fast path is untouched and a clean tree costs one git
-    // status that reports nothing. Detection lands within one sweep period
-    // plus the debounce quiet window (1.75s at defaults).
-    const recoveryTimer = !item.remote ? setInterval(() => {
-      sync.dirtyTrackedMembers().then(dirty => {
-        if (dirty.length) cluster.note(path.join(item.sourceDir, dirty[0]), 'recovery')
-      }).catch(error => log.warn(`${item.project}: recovery sweep failed: ${error.message}`))
-    }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
-    recoveryTimer?.unref?.()
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, recoveryTimer, refreshWatchedMembers }
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers }
     runtimes.set(item.project, runtime)
     await sync.recover()
     await refreshWatchedMembers()
@@ -449,7 +490,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     runtime?.cluster.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
-    if (runtime?.recoveryTimer) clearInterval(runtime.recoveryTimer)
     runtimes.delete(project)
     delete all[project]
     save(all)
@@ -712,10 +752,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   }
 
   async function closeAll() {
+    if (recoveryTimer) clearInterval(recoveryTimer)
     for (const runtime of runtimes.values()) {
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
-      if (runtime.recoveryTimer) clearInterval(runtime.recoveryTimer)
       await runtime.watcher.close()
     }
     runtimes.clear()

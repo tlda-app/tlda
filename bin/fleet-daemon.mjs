@@ -674,6 +674,10 @@ const sourceSync = createGitSyncManager({
     ACTIVE_ENV,
     readProjectSourceEnvironmentOwners(PROJECT_WORLDS_FILE),
   ),
+  // Missed-watch recovery scoping: the live viewing map, read over the
+  // existing authenticated daemon API, so the sweep only stats trees someone
+  // is looking at instead of polling every binding.
+  fetchViewing: () => daemonApi('GET', '/api/fleet/viewing'),
   // Commit-time actor stamp: the same `resolveProposalEditor` lookup the
   // admission message uses, run where the revision is written so the answer
   // is recorded on the commit instead of living only in a chat message.
