@@ -21,7 +21,11 @@
  * the wide region re-engages even stopping short of the exact tail (Skip,
  * 9/30 — demanding a 5px landing stranded every glide that stopped 6px
  * short). A downward glide stopping short OUTSIDE the region still stays
- * off: reaching the region is what makes a glide bottom-bound.
+ * off: reaching the region is what makes a glide bottom-bound. And the
+ * follow pin is one-sided (Skip, 9/30 night — "new rows appear then bounce
+ * down and back up"): a tail shrink while following (thinking line
+ * clearing, row settling shorter) holds position instead of snapping back
+ * up, and the gap closes on the next arrival.
  *
  * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
  * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
@@ -70,6 +74,12 @@ async function mountList({ rowCount = 50 } = {}) {
     store: { http: 'https://tlda.test', ws: 'wss://tlda.test' },
     licenseKey: '',
   }
+  // Row-size observer callbacks, captured so resizeRowAndFlush can drive the
+  // same-items-resize path the browser takes when a row settles (thinking
+  // line clearing, card collapsing). Identified by what they observe: only
+  // the row observer watches [data-chat-item-key] elements (the viewport
+  // observer watches the scroller, card hooks watch card innards).
+  const rowObserverCbs = new Set()
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
@@ -78,7 +88,12 @@ async function mountList({ rowCount = 50 } = {}) {
     Blob: dom.window.Blob,
     MutationObserver: dom.window.MutationObserver,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    ResizeObserver: class {
+      constructor(cb) { this._cb = cb }
+      observe(el) { if (el?.hasAttribute?.('data-chat-item-key')) rowObserverCbs.add(this._cb) }
+      unobserve() {}
+      disconnect() {}
+    },
     requestAnimationFrame: (callback) => setTimeout(() => callback(Date.now()), 0),
     cancelAnimationFrame: (id) => clearTimeout(id),
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -99,11 +114,14 @@ async function mountList({ rowCount = 50 } = {}) {
 
   let items = Array.from({ length: rowCount }, (_, i) => ({ key: `m${i}` }))
   const indexOf = (key) => items.findIndex(item => item.key === key)
+  // Per-row scripted heights (default ROW_H); resizeRowAndFlush overrides one.
+  const heights = new Map()
+  const heightOf = (key) => heights.has(key) ? heights.get(key) : (indexOf(key) >= 0 ? ROW_H : 0)
   // jsdom does no layout: report the scripted truth per row.
   Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', {
     configurable: true,
     value() {
-      const h = indexOf(this.getAttribute?.('data-chat-item-key') ?? '') >= 0 ? ROW_H : 0
+      const h = heightOf(this.getAttribute?.('data-chat-item-key') ?? '')
       return { x: 0, y: 0, top: 0, left: 0, bottom: h, right: 400, width: 400, height: h, toJSON: () => ({}) }
     },
   })
@@ -113,13 +131,17 @@ async function mountList({ rowCount = 50 } = {}) {
   })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
-    get() { return indexOf(this.getAttribute?.('data-chat-item-key') ?? '') >= 0 ? ROW_H : 0 },
+    get() { return heightOf(this.getAttribute?.('data-chat-item-key') ?? '') },
   })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetTop', {
     configurable: true,
     get() {
-      const at = indexOf(this.getAttribute?.('data-chat-item-key') ?? '')
-      return at < 0 ? 0 : at * ROW_H
+      const key = this.getAttribute?.('data-chat-item-key') ?? ''
+      const at = indexOf(key)
+      if (at < 0) return 0
+      let top = 0
+      for (let i = 0; i < at; i++) top += heightOf(items[i].key)
+      return top
     },
   })
 
@@ -161,12 +183,23 @@ async function mountList({ rowCount = 50 } = {}) {
     items = [...items, { key }]
     await act(async () => { root.render(renderList()) })
   }
+  // Same-items resize through the row observer (no render of ours): the row
+  // settles to a new height and the observer reports it, exactly as the
+  // browser does when a thinking line clears or a card collapses. The
+  // observer coalesces onto rAF (setTimeout 0 here); the sleep flushes it.
+  const resizeRowAndFlush = async (key, h) => {
+    heights.set(key, h)
+    await act(async () => {
+      for (const cb of rowObserverCbs) cb()
+      await sleep(10)
+    })
+  }
   const quiet = async (ms) => { await act(async () => { await sleep(ms) }) }
   const unmount = async () => {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readModelTop, scrollBy, appendRow, quiet, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, appendRow, resizeRowAndFlush, quiet, unmount }
 }
 
 test('an arrival inside the follow-off settle window holds position', async () => {
@@ -288,6 +321,32 @@ test('a downward glide that reaches the bottom region re-engages follow', async 
     await list.appendRow('m50-following-again')
     assert.ok(list.readModelTop() > beforeFollow, 'arrivals follow again once re-engaged')
     assert.equal(list.listRef.current.isAtTail(), true, 're-engaged at the tail')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a tail shrink while following holds instead of snapping back up', async () => {
+  // Skip, 2026-09-30 night: "new rows appear then bounce down and back up."
+  // Caught live: a thinking line clearing shrank the tail 25px and the
+  // follow pin snapped modelTop up with it, right after arrivals carried it
+  // down. The pin is one-sided now — the tail may pull the reader down,
+  // never push him up — so the shrink leaves a transient gap that the next
+  // arrival closes. Gap-over-jump is his standing rule.
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+    await list.appendRow('m50-arrival')
+    const afterArrival = list.readModelTop()
+    // The last row settles shorter with no items change — the row observer
+    // reports it, as the browser does when a thinking line clears.
+    await list.resizeRowAndFlush('m50-arrival', 40)
+    assert.equal(list.readModelTop(), afterArrival, 'follow holds on a tail shrink; no up-snap')
+    assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
+    // The gap closes on the next arrival — following resumes at the true tail.
+    await list.appendRow('m51-next')
+    assert.ok(list.readModelTop() > afterArrival, 'the next arrival advances down the true tail')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
   } finally {
     await list.unmount()
   }

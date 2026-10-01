@@ -2811,7 +2811,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
       setViewportHeight(nextHeight)
       const nextTailTop = tailTop(nextHeight)
-      if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = nextTailTop
+      // One-sided here too: this apply() runs not only on viewport resizes
+      // but whenever tailTop()'s identity changes — i.e. after any row
+      // measuring — so a direct pin would reintroduce the same up-snap the
+      // reconcile pin just refused (verified: the reconcile held and this
+      // overwrote it). Same rule, same gap, same closers.
+      if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = Math.max(modelTopRef.current, nextTailTop)
       else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       setGeometryVersion(version => version + 1)
     }
@@ -3006,7 +3011,17 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // Nothing here writes `scrollTop`. It moves the MODEL, which the slice
     // transform follows on the next render, so it cannot fight a momentum
     // glide and is not a claimant in the re-entrancy map.
-    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = tailTop()
+    // One-sided follow pin: the tail may pull the reader down, never push
+    // him up. tailTop() shrinks whenever auxiliary content clears — a
+    // thinking line stopping, a settling row measuring shorter — and
+    // pinning to it then snaps the list back UP right after an arrival
+    // carried it down: "new rows appear then bounce down and back up"
+    // (Skip, 9/30; caught live as a 25px up-snap on a thinking-clear, and
+    // +40/-16 in the jsdom status-churn probe). Holding leaves a transient
+    // gap below the tail instead, which the next arrival's scrollToTail —
+    // or his next scroll or resize — closes. Gap-over-jump is his standing
+    // rule (see the no-clamp note below); this extends it to following.
+    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = Math.max(modelTopRef.current, tailTop())
     // No tail ceiling on this path, and that is the whole fix.
     //
     // clampTop bounds the result by tailTop(), which is `geometry.total -
