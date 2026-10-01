@@ -678,7 +678,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // Unified render for both TeX and HTML TOC entries
   type TocItem = { level: TocLevel; title: string; nav: () => void; center: () => void; targetFile?: string; page?: number; source?: string; unbuilt?: boolean; anchor?: string; variant?: 'slides'; chapterRoot?: string; deckOf?: string }
   let items: TocItem[] = useHtml
-    ? tocItems!.map(h => ({
+    ? tocItems!.map((h, index) => ({
         level: h.level,
         // `aggregateBookToc` titles a chapter after its member's own top
         // heading, and falls back to the member's KEY when it has none — a
@@ -688,8 +688,12 @@ export function TocTab({ query = '' }: { query?: string }) {
         title: h.level === 'chapter' && h.targetFile && h.title === h.targetFile
           ? (book?.members.find(m => m.key === h.targetFile)?.name || h.title)
           : h.title,
-        nav: () => handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
-        center: () => handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+        nav: () => doc?.format === 'slides'
+          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index }, '*')
+          : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
+        center: () => doc?.format === 'slides'
+          ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index }, '*')
+          : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
         targetFile: h.targetFile,
         page: h.page,
         // Carried so a row with no page can still find its mark. A declared
