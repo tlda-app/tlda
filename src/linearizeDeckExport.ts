@@ -86,15 +86,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 }
 
 /**
- * The clone URL: the live deck's iframe src in deck mode but NOT scroll view.
- * Scroll view lays the strip out for the canvas camera; the clone wants plain
- * slide view, where Reveal.slide() addresses slides natively. A distinct shape
- * id keeps the clone's reports out of the live navigator's fragment keys.
+ * The clone URL: the live deck's iframe src in deck mode AND scroll view.
+ * Scroll view is not optional — Reveal only builds the .scroll-page wrappers
+ * the extent enumerates when the URL carries view=scroll at initialize, so a
+ * plain-slide-view clone never announces tlda-deck-extent and the export dies
+ * at the 60s readiness timeout on every deck. Navigation still works: the
+ * bridge's goto handler addresses scroll pages via setCurrentScrollPage, the
+ * same live path the reader's own navigator drives. A distinct shape id keeps
+ * the clone's reports out of the live navigator's fragment keys.
  */
 export function linearizeCloneUrl(deckSrc: string, shapeId: string): string {
   const url = new URL(deckSrc, window.location.href)
   url.searchParams.set('_tldaDeck', '1')
-  url.searchParams.delete('view')
+  url.searchParams.set('view', 'scroll')
   url.searchParams.set('_tldaShape', shapeId)
   return url.toString()
 }
