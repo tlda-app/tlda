@@ -448,7 +448,18 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
 
   function tldaSerializeFigures() {
     var doc = document;
-    var slide = doc.querySelector('.reveal .slides section.present')
+    // Same addressing as measurement: after a scroll-view goto,
+    // section.present stays on the title slide while the address moves;
+    // getCurrentSlide() reads the addressed slide.
+    var addressed = null;
+    try {
+      if (typeof Reveal !== 'undefined' && Reveal.getCurrentSlide) {
+        var current = Reveal.getCurrentSlide();
+        if (current && current.tagName === 'SECTION') addressed = current;
+      }
+    } catch (e) { /* pre-init Reveal: fall through to present */ }
+    var slide = addressed
+      || doc.querySelector('.reveal .slides section.present')
       || doc.querySelector('.reveal .slides section');
     var found = slide ? slide.querySelectorAll('svg, canvas') : [];
     var nodes = Array.prototype.slice.call(found);
