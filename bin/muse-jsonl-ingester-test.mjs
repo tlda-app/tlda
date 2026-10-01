@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { MUSE_HISTORY_YIELD_EVERY_RECORDS, collectMuseHistoricalSessions, extractRecordOutputs, museHistoryOperationStamper } from './fleet-jsonl-ingester.mjs'
+import { MUSE_HISTORY_EVENT_CHUNK, MUSE_HISTORY_YIELD_EVERY_RECORDS, collectMuseHistoricalSessions, extractRecordOutputs, museHistoryOperationStamper, readMuseJsonlRecords, walkMuseHistoricalSessions } from './fleet-jsonl-ingester.mjs'
 import { activityEventMessage } from '../agent-runtime/activity-send.mjs'
 import { sessionIdForJsonlPath } from '../daemon/jsonl-ingestor.mjs'
 
@@ -344,6 +344,118 @@ test('the muse history walk yields to the event loop instead of wedging the chil
     const { census } = await pending
     assert.equal(census.sessionsWalked, 1)
     assert.ok(ticked, 'a setImmediate scheduled mid-walk must run before the walk finishes')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('muse history streams a large session in bounded chunks without changing events', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'muse-history-chunks-'))
+  const marker = 'TLDA_LOGIN_MARKER {"type":"tlda-login-marker","version":1,"fleet_id":"fleet:chunked","harness_kind":"muse"}'
+  try {
+    const dir = join(root, '2026', '09', '13', LIVE_SESSION_ID)
+    mkdirSync(dir, { recursive: true })
+    const lines = [museRecord('chunk-marker', 'runtime.session', {
+      kind: 'run', event: { kind: 'tool_result_batch_committed', results: [{ text: marker }] },
+    })]
+    for (let i = 0; i < 250; i += 1) {
+      lines.push(museRecord(`chunk-commit-${i}`, 'runtime.session', {
+        kind: 'run',
+        event: {
+          kind: 'assistant_tool_calls_committed',
+          tool_calls: [{ call_id: `chunk-call-${i}`, name: 'bash', args: '{"command":"echo chunk"}' }],
+        },
+      }))
+      lines.push(museRecord(`chunk-terminal-${i}`, 'tool_batch.effect.terminal', {
+        record: { call_id: `chunk-call-${i}`, tool_name: 'bash', outcome: { kind: 'completed' } },
+      }))
+    }
+    writeFileSync(join(dir, 'session.jsonl'), `${lines.join('\n')}\n`)
+    const items = []
+    for await (const item of walkMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })) items.push(item)
+    const batches = items.filter(item => item.type === 'batch')
+    assert.ok(batches.length > 1, `expected one session to stream as several chunks, got ${batches.length}`)
+    assert.ok(batches.every(item => item.events.length <= MUSE_HISTORY_EVENT_CHUNK))
+    const streamed = batches.flatMap(item => item.events)
+    assert.equal(streamed.length, 250)
+    const { census, batches: merged } = await collectMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })
+    assert.equal(merged.length, 1)
+    assert.deepEqual(merged[0].events, streamed)
+    assert.equal(census.ingested, 1)
+    assert.equal(census.activityEvents, 250)
+    const again = await collectMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })
+    assert.deepEqual(again.batches[0].events, streamed)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a late login marker still attributes the session and ordinals still key identity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'muse-history-ordinal-'))
+  const marker = 'TLDA_LOGIN_MARKER {"type":"tlda-login-marker","version":1,"fleet_id":"fleet:ordinal","harness_kind":"muse"}'
+  try {
+    const dir = join(root, '2026', '09', '13', LIVE_SESSION_ID)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'session.jsonl'), [
+      museRecord(undefined, 'runtime.session', {
+        kind: 'run',
+        event: {
+          kind: 'assistant_tool_calls_committed',
+          tool_calls: [{ call_id: 'ordinal-call', name: 'bash', args: '{"command":"echo ordinal"}' }],
+        },
+      }),
+      '{not json',
+      '',
+      museRecord(undefined, 'tool_batch.effect.terminal', {
+        record: { call_id: 'ordinal-call', tool_name: 'bash', outcome: { kind: 'completed' } },
+      }),
+      museRecord('late-marker', 'runtime.session', {
+        kind: 'run', event: { kind: 'tool_result_batch_committed', results: [{ text: marker }] },
+      }),
+    ].join('\n') + '\n')
+    const { batches } = await collectMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })
+    assert.equal(batches.length, 1)
+    assert.equal(batches[0].events.length, 1)
+    // commit=1, terminal=2, marker=3: blank and unparsable lines are not
+    // records, and the id-less terminal keys on its ordinal.
+    assert.equal(batches[0].events[0].operationId, `muse-history:${LIVE_SESSION_ID}:2:0`)
+    const again = await collectMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })
+    assert.equal(again.batches[0].events[0].operationId, batches[0].events[0].operationId)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an attributed session with no activity still counts as ingested', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'muse-history-empty-'))
+  const marker = 'TLDA_LOGIN_MARKER {"type":"tlda-login-marker","version":1,"fleet_id":"fleet:quiet","harness_kind":"muse"}'
+  try {
+    const dir = join(root, '2026', '09', '13', LIVE_SESSION_ID)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'session.jsonl'), `${museRecord('quiet-marker', 'runtime.session', {
+      kind: 'run', event: { kind: 'tool_result_batch_committed', results: [{ text: marker }] },
+    })}\n`)
+    const { census, batches } = await collectMuseHistoricalSessions({ sessionsRoot: root, sessionIndexPath: null })
+    assert.equal(batches.length, 1)
+    assert.equal(batches[0].events.length, 0)
+    assert.equal(census.ingested, 1)
+    assert.equal(census.activityEvents, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('muse history surfaces an unreadable session file instead of skipping it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'muse-history-unreadable-'))
+  try {
+    await assert.rejects(
+      async () => {
+        for await (const record of readMuseJsonlRecords(join(root, 'missing', 'session.jsonl'))) {
+          void record
+        }
+      },
+      /ENOENT/,
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

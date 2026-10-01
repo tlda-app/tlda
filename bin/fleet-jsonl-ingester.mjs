@@ -416,20 +416,45 @@ export function classifyUnattributedMuseSession({ promptCount = 0, firstPrompt =
 export const MUSE_HISTORY_YIELD_EVERY_RECORDS = 500
 const yieldToEventLoop = () => new Promise(resolve => setImmediate(resolve))
 
-async function collectMuseSessionFile(jsonlPath) {
-  const sessionId = path.basename(path.dirname(jsonlPath))
-  const parse = createMuseRecordParser()
-  const events = []
+// One line at a time, never the whole file: this walk used to readFileSync and
+// split every session log, so a 303MB log sat in memory twice (string plus
+// split array) to yield kilobyte summaries, and RSS grew ~440MB/min across a
+// full walk. Both passes below hold one line plus one event chunk.
+export async function *readMuseJsonlRecords(filePath) {
+  const input = fs.createReadStream(filePath, { encoding: 'utf8' })
+  const rl = createInterface({ input, crlfDelay: Infinity })
+  // readline's async iterator ends when its input is destroyed; without this
+  // the open/read failure it ends on would be silent, and an 'error' with no
+  // listener would throw uncaught instead. Either way the job must fail
+  // visibly, as it did when this was a readFileSync.
+  let inputError = null
+  input.on('error', e => { inputError ??= e })
+  try {
+    for await (const line of rl) {
+      if (inputError) throw inputError
+      if (!line.trim()) continue
+      let record
+      try { record = JSON.parse(line) } catch { continue }
+      yield record
+    }
+  } finally {
+    rl.close()
+    input.destroy()
+  }
+  if (inputError) throw inputError
+}
+
+async function collectMuseSessionAttribution(jsonlPath) {
   let marker = null
   let observedPromptCount = 0
   let observedFirstPrompt = ''
-  let recordOrdinal = 0
-  for (const line of fs.readFileSync(jsonlPath, 'utf8').split('\n')) {
-    if (!line.trim()) continue
-    let record
-    try { record = JSON.parse(line) } catch { continue }
-    recordOrdinal += 1
+  let records = 0
+  for await (const record of readMuseJsonlRecords(jsonlPath)) {
     marker ||= museLoginMarkerFromRecord(record)
+    // Attribution decided: prompt counts only classify the unattributed, so
+    // this pass has nothing left to learn. The event pass re-reads the file,
+    // so a read failure still surfaces there.
+    if (marker?.fleet_id) break
     if (record?.payload_type === 'runtime.user_intent.accepted') {
       const prompt = (record.payload?.refill_blocks || [])
         .filter(block => block?.kind === 'text')
@@ -440,21 +465,43 @@ async function collectMuseSessionFile(jsonlPath) {
         observedFirstPrompt ||= prompt
       }
     }
-    const parsed = parse(record)
-    if (!parsed) continue
-    const extracted = defaultActivityExtractor.extractActivityEvents([parsed],
-      museHistoryOperationStamper({
-        harnessKind: 'muse',
-        jsonlPath,
-        recordKey: record.id || record.sequence || recordOrdinal,
-      }))
-    events.push(...extracted)
-    if (recordOrdinal % MUSE_HISTORY_YIELD_EVERY_RECORDS === 0) await yieldToEventLoop()
+    records += 1
+    if (records % MUSE_HISTORY_YIELD_EVERY_RECORDS === 0) await yieldToEventLoop()
   }
-  return { sessionId, jsonlPath, marker, events, observedPromptCount, observedFirstPrompt }
+  return { marker, observedPromptCount, observedFirstPrompt }
 }
 
-async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPath, indexRows = null } = {}) {
+// Events per history-walk batch item. One item per session held every
+// extracted event — with full edit contents — for the whole file; chunked
+// items keep the walk's live set to one line plus one chunk.
+export const MUSE_HISTORY_EVENT_CHUNK = 100
+
+export async function *streamMuseSessionEvents(jsonlPath) {
+  const parse = createMuseRecordParser()
+  let recordOrdinal = 0
+  let chunk = []
+  for await (const record of readMuseJsonlRecords(jsonlPath)) {
+    recordOrdinal += 1
+    const parsed = parse(record)
+    if (parsed) {
+      const extracted = defaultActivityExtractor.extractActivityEvents([parsed],
+        museHistoryOperationStamper({
+          harnessKind: 'muse',
+          jsonlPath,
+          recordKey: record.id || record.sequence || recordOrdinal,
+        }))
+      chunk.push(...extracted)
+      if (chunk.length >= MUSE_HISTORY_EVENT_CHUNK) {
+        yield chunk
+        chunk = []
+      }
+    }
+    if (recordOrdinal % MUSE_HISTORY_YIELD_EVERY_RECORDS === 0) await yieldToEventLoop()
+  }
+  if (chunk.length > 0) yield chunk
+}
+
+export async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPath, indexRows = null } = {}) {
   const files = museSessionFiles(sessionsRoot)
   const indexed = new Map((indexRows || museIndexRows(sessionIndexPath)).map(row => [row.session_id, row]))
   yield { type: 'walked', count: files.length }
@@ -463,12 +510,24 @@ async function *walkMuseHistoricalSessions({ sessionsRoot, sessionIndexPath, ind
       yield { type: 'skipped', reason: 'subagent' }
       continue
     }
-    const found = await collectMuseSessionFile(jsonlPath)
+    const sessionId = path.basename(path.dirname(jsonlPath))
+    // Attribution first: most sessions are unattributed probes, and they cost
+    // one cheap scan instead of a full parse-and-extract that would be thrown
+    // away. Only attributed sessions pay for the event pass.
+    const found = await collectMuseSessionAttribution(jsonlPath)
     if (found.marker?.fleet_id) {
-      yield { type: 'batch', agentId: found.marker.fleet_id, sessionId: found.sessionId, jsonlPath, events: found.events }
+      // An attributed session with no activity still yields one empty batch:
+      // ingested counts sessions, and the old per-file item existed even when
+      // its events array was empty.
+      let yielded = false
+      for await (const events of streamMuseSessionEvents(jsonlPath)) {
+        yielded = true
+        yield { type: 'batch', agentId: found.marker.fleet_id, sessionId, jsonlPath, events }
+      }
+      if (!yielded) yield { type: 'batch', agentId: found.marker.fleet_id, sessionId, jsonlPath, events: [] }
       continue
     }
-    const indexRow = indexed.get(found.sessionId)
+    const indexRow = indexed.get(sessionId)
     yield {
       type: 'skipped',
       reason: classifyUnattributedMuseSession({
@@ -504,9 +563,15 @@ export async function collectMuseHistoricalSessions(opts = {}) {
   for await (const item of walkMuseHistoricalSessions(opts)) {
     if (item.type === 'walked') census.sessionsWalked = item.count
     else if (item.type === 'batch') {
-      census.ingested += 1
       census.activityEvents += item.events.length
-      batches.push({ agentId: item.agentId, sessionId: item.sessionId, jsonlPath: item.jsonlPath, events: item.events })
+      // The walk streams one session as consecutive chunk items; collect
+      // merges them so callers keep seeing one batch per session.
+      const last = batches[batches.length - 1]
+      if (last && last.sessionId === item.sessionId) last.events.push(...item.events)
+      else {
+        census.ingested += 1
+        batches.push({ agentId: item.agentId, sessionId: item.sessionId, jsonlPath: item.jsonlPath, events: [...item.events] })
+      }
     }
     else countMuseHistorySkipped(census, item.reason)
   }
@@ -515,11 +580,15 @@ export async function collectMuseHistoricalSessions(opts = {}) {
 
 export async function runMuseHistoryBackfillJob(job) {
   const census = emptyMuseHistoryCensus()
+  const ingestedSessions = new Set()
   for await (const item of walkMuseHistoricalSessions(job)) {
     if (item.type === 'walked') census.sessionsWalked = item.count
     else if (item.type === 'skipped') countMuseHistorySkipped(census, item.reason)
     else {
-      census.ingested += 1
+      if (!ingestedSessions.has(item.sessionId)) {
+        ingestedSessions.add(item.sessionId)
+        census.ingested += 1
+      }
       census.activityEvents += item.events.length
       for (let i = 0; i < item.events.length; i += 100) {
         await sendJobBatch(job, {
