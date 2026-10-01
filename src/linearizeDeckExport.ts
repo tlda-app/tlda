@@ -105,14 +105,20 @@ export function linearizeCloneUrl(deckSrc: string, shapeId: string): string {
 
 function createHiddenClone(src: string): HTMLIFrameElement {
   const frame = document.createElement('iframe')
-  // Offscreen with real dimensions — display:none lays nothing out and
-  // getClientRects would measure zero boxes.
+  // On-screen with real dimensions but fully transparent — and NOT offscreen,
+  // and NOT visibility:hidden. Measured in the served topology: Chrome pauses
+  // rAF for offscreen CROSS-origin iframes (0 frames vs 78 on-screen over 8s),
+  // and the measure bridge gates its reply on rAF, so an offscreen clone never
+  // answers. visibility:hidden is inherited into the clone document, which
+  // would make the bridge skip every block. opacity:0 with pointer-events:none
+  // is invisible and non-interactive while keeping frames, boxes, and styles.
   frame.style.position = 'fixed'
-  frame.style.left = '-10000px'
+  frame.style.left = '0'
   frame.style.top = '0'
   frame.style.width = '1290px'
   frame.style.height = '1000px'
-  frame.style.visibility = 'hidden'
+  frame.style.opacity = '0'
+  frame.style.pointerEvents = 'none'
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
   frame.src = src
