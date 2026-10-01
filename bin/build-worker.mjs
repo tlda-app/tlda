@@ -128,19 +128,23 @@ async function renderRelevance(msg, lifecycle) {
     const built = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)
     const scopeHead = built?.sourceRevision || null
     let scopeChangedFiles = changedFiles
-    if (scopeHead !== publishedHead) {
-      if (scopeHead) {
-        const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
-        scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
-      } else {
-        // Nothing ever built: the scope is the whole tree. NOT diffRevisions'
-        // null base — its `--root` lists the tree only for a root commit, and
-        // on a non-root head it diffs against the parent, silently dropping
-        // files nobody ever rendered. The manifest names every path
-        // unconditionally.
-        scopeChangedFiles = (await git.readManifest(msg.sourceRevision)).map(entry => entry.path)
-      }
-      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from ${scopeHead ? scopeHead.slice(0, 12) : 'the empty tree'} (last built), order stays ${changedFiles.length} own change(s)`)
+    // Nothing ever built means the scope is the whole tree — including when
+    // this revision is also the first admitted and both heads are null. The
+    // old `scopeHead !== publishedHead` guard skipped the manifest fallback
+    // exactly then, leaving a fresh linked book scoped to its tip commit's
+    // parent diff: it rendered nothing and failed the output gate with every
+    // deck missing (measured 2026-10-01, two independent probes).
+    if (!scopeHead) {
+      // NOT diffRevisions' null base — its `--root` lists the tree only for a
+      // root commit, and on a non-root head it diffs against the parent,
+      // silently dropping files nobody ever rendered. The manifest names every
+      // path unconditionally.
+      scopeChangedFiles = (await git.readManifest(msg.sourceRevision)).map(entry => entry.path)
+      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from the empty tree (last built), order stays ${changedFiles.length} own change(s)`)
+    } else if (scopeHead !== publishedHead) {
+      const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
+      scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
+      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from ${scopeHead.slice(0, 12)} (last built), order stays ${changedFiles.length} own change(s)`)
     }
     const decision = shouldBuildOnPush(project, msg.name, {
       changedFiles,
