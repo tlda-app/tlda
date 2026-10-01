@@ -436,12 +436,8 @@ function DocumentApp() {
         ? config.basePath
         : joinServedBase(import.meta.env.BASE_URL, config.basePath)
 
-      let manifest
-      try {
-        manifest = await fetchDocumentManifest(fullBasePath, signal)
-      } catch (error) {
-        if (workingPages.length === 0) throw error
-        manifest = {
+      const manifest = workingPages.length > 0
+        ? {
           source: {
             format: config.sourceFormat || config.format || 'qmd',
             renderer: config.renderer || 'quarto',
@@ -457,7 +453,7 @@ function DocumentApp() {
             },
           },
         }
-      }
+        : await fetchDocumentManifest(fullBasePath, signal)
       const targets = config.targets?.map(t => ({
         name: t.texBase,
         title: t.texBase.replace(/_/g, ' '),
