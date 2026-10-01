@@ -244,7 +244,12 @@ export function createBuildQueue({
   }
 
   // Pick from two bounded lanes: one viewed build and one background build.
-  // Viewed work wins admission, while an idle foreground lane never causes a
+  // Viewed work wins admission: a viewed job may take any free worker, so a
+  // viewed revision never waits on a full viewed lane while a background slot
+  // serves lower-priority work (measured 2026-10-01: qtm285-book row 31757
+  // pending on the viewed slot its promoted predecessor 31755 held, while the
+  // background lane churned failing rvs rows). Background work still takes
+  // only the background lane, so an idle foreground lane never causes a
   // second background render to consume its memory. Within each lane, the
   // durable store order remains unchanged.
   async function nextPending(pending) {
@@ -254,8 +259,13 @@ export function createBuildQueue({
     classified.sort((a, b) => Number(b.isViewed) - Number(a.isViewed))
     const viewedRunning = [...running.values()].filter(job => job.viewed).length
     const backgroundRunning = running.size - viewedRunning
+    // The overflow disjunct is eligibility, not preemption: nothing running is
+    // touched, and the job still starts in its own viewed class. Same-project
+    // concurrency is safe — each job renders in its own mkdtemp instance and
+    // publication serializes per project with head-ancestry refusal — so a
+    // viewed revision racing its promoted predecessor converges at the swap.
     return classified.find(candidate => candidate.isViewed
-      ? viewedRunning < maxViewedConcurrency
+      ? viewedRunning < maxViewedConcurrency || backgroundRunning < maxBackgroundConcurrency
       : backgroundRunning < maxBackgroundConcurrency) || null
   }
 
