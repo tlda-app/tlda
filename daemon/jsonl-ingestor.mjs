@@ -14,6 +14,7 @@ import {
   ACTIVITY_HEALTH_UNAVAILABLE,
   ACTIVITY_HEALTH_UNKNOWN,
 } from '../shared/activity-health.mjs'
+import { OUTBOX_BACKPRESSURE_PAUSE_AT, OUTBOX_BACKPRESSURE_RESUME_AT } from './outbox.mjs'
 
 const DEFAULT_DISPLAY_REPLAY_MAX_BYTES = 256 * 1024
 const CODEX_SEARCH_BACKFILL_VERSION = 'codex-normalized-text-v1'
@@ -398,6 +399,15 @@ export function createJsonlIngestor({
   museSessionsRoot = path.join(os.homedir(), '.local', 'share', 'muse', 'sessions'),
   museSessionIndexPath = path.join(os.homedir(), '.local', 'share', 'muse', 'session-index.db'),
   getAdmit = null,
+  // Walk backpressure: the child is stop-and-wait (one job-batch per job-ack),
+  // so delaying the ack pauses the history walk without any child change. When
+  // set, batches carrying activities wait for the outbox to drain before they
+  // are acked. Null disables the gate (previous behavior).
+  getOutboxDepth = null,
+  outboxBackpressurePauseAt = OUTBOX_BACKPRESSURE_PAUSE_AT,
+  outboxBackpressureResumeAt = OUTBOX_BACKPRESSURE_RESUME_AT,
+  backpressurePollMs = 1000,
+  backpressureSleep = (ms) => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
   // ---------- cursor persistence ----------
 
@@ -1408,6 +1418,33 @@ export function createJsonlIngestor({
     pw.catchupSuppressed = {}
   }
 
+  // The ack is the walk's pacing signal: the child sends one job-batch and
+  // waits, so holding the ack holds the walk. Never ack ok:false for
+  // backpressure -- a negative ack fails the job and burns one of its three
+  // attempts; a delayed ok:true ack just slows it down.
+  async function waitForOutboxCapacity(jobId) {
+    if (typeof getOutboxDepth !== 'function') return
+    let depth
+    try {
+      depth = getOutboxDepth()
+    } catch {
+      return
+    }
+    if (!(depth >= outboxBackpressurePauseAt)) return
+    log.warn(`pausing ${jobId} backfill: daemon outbox depth ${depth} >= ${outboxBackpressurePauseAt}; walk resumes below ${outboxBackpressureResumeAt} (live rows flush first meanwhile)`)
+    for (;;) {
+      await backpressureSleep(backpressurePollMs)
+      if (_shuttingDown) return
+      try {
+        depth = getOutboxDepth()
+      } catch {
+        return
+      }
+      if (depth <= outboxBackpressureResumeAt) break
+    }
+    log.info(`resuming ${jobId} backfill: daemon outbox depth ${depth} <= ${outboxBackpressureResumeAt}`)
+  }
+
   async function handleJsonlBackfillBatch(msg) {
     let delivered = true
     for (const activity of msg.activities || []) {
@@ -1421,6 +1458,11 @@ export function createJsonlIngestor({
         log.warn(`JSONL backfill batch delivery failed for ${msg.jobId}: ${e?.message || e}`)
         delivered = false
       }
+    }
+    // Only batches carrying activities fill the durable outbox (search entries
+    // go by direct request/response), so only they wait for capacity.
+    if ((msg.activities?.length || 0) > 0) {
+      await waitForOutboxCapacity(msg.jobId)
     }
     try {
       sendJsonlIngesterMessage({ type: 'job-ack', jobId: msg.jobId, seq: msg.seq, ok: delivered })

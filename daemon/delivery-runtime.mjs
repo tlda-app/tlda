@@ -6,6 +6,7 @@ import {
   daemonDeliveryPolicy,
 } from './delivery-policy.mjs'
 import { DAEMON_OUTBOX_ID_FIELD } from '../shared/daemon-delivery.mjs'
+import { OUTBOX_BACKPRESSURE_PAUSE_AT, OUTBOX_BACKPRESSURE_RESUME_AT } from './outbox.mjs'
 
 export class DaemonDeliveryRuntime {
   constructor({
@@ -22,6 +23,8 @@ export class DaemonDeliveryRuntime {
     flushByteBudget,
     now = () => Date.now(),
     maxInflightPerLane = 100,
+    outboxDepthWarnAt = OUTBOX_BACKPRESSURE_PAUSE_AT,
+    outboxDepthWarnClearAt = OUTBOX_BACKPRESSURE_RESUME_AT,
   }) {
     if (!Number.isFinite(inflightDeadlineMs) || inflightDeadlineMs <= 0) {
       throw new Error(`DaemonDeliveryRuntime requires a positive inflightDeadlineMs (got ${JSON.stringify(inflightDeadlineMs)})`)
@@ -54,6 +57,10 @@ export class DaemonDeliveryRuntime {
     this.activityDeliveryCounters = activityDeliveryCounters
     this.beforeSend = beforeSend
     this.onDeadLetter = onDeadLetter
+    this.outboxDepthWarnAt = outboxDepthWarnAt
+    this.outboxDepthWarnClearAt = outboxDepthWarnClearAt
+    this._depthWarned = false
+    this._depthWarnCheckedAt = 0
   }
 
   send(message) {
@@ -66,6 +73,7 @@ export class DaemonDeliveryRuntime {
       const explicitId = message?.[DAEMON_OUTBOX_ID_FIELD] || durableId
       this.outbox.enqueue(message, explicitId ? { id: explicitId } : undefined)
       this.recordActivityDelivery('daemonQueued', message)
+      this.maybeWarnOutboxDepth()
       this.scheduleFlush()
       return true
     }
@@ -219,7 +227,21 @@ export class DaemonDeliveryRuntime {
       }
 
       const claimLimit = budget + this.inflight.size
-      const stop = drain(this.outbox.pendingRefs(claimLimit))
+      // Live jumps the queue: the live lane drains first every tick and the
+      // historical lane gets the remainder, so a 60k backfill cannot delay a
+      // live row by more than one tick. FIFO holds within each lane. Outboxes
+      // without the lane queries (older doubles) keep the single window.
+      const canLane = typeof this.outbox.pendingLiveRefs === 'function'
+        && typeof this.outbox.pendingHistoricalRefs === 'function'
+      let stop
+      if (canLane) {
+        stop = drain(this.outbox.pendingLiveRefs(claimLimit))
+        if (!stop && sent < budget) {
+          stop = drain(this.outbox.pendingHistoricalRefs(budget - sent + this.inflight.size))
+        }
+      } else {
+        stop = drain(this.outbox.pendingRefs(claimLimit))
+      }
       // Once an ordered stream is blocked, re-ask for rows it is not holding up.
       if (!stop && sent < budget && blocked.size && this.inflight.size < this.maxInflightPerLane) {
         drain(this.outbox.pendingRefsExcludingTypes([...blocked], budget - sent))
@@ -232,6 +254,42 @@ export class DaemonDeliveryRuntime {
     // schedule a tick. Only on the budget: rescheduling when the window is
     // fully in flight would rebuild the busy loop this removes.
     if (stoppedOnBudget) this.scheduleFlush()
+  }
+
+  // Depth alerting for the outbox nobody watched: on 2026-10-01 a 60k backlog
+  // sat for 11 minutes before Skip noticed missing chat. Checked on the
+  // enqueue path (not the flush path) so it also fires while the socket is
+  // down -- exactly when the queue grows fastest. Throttled to one probe per
+  // second and edge-triggered, so a sustained backlog warns once and clears
+  // once. Outboxes without a depth probe skip silently.
+  maybeWarnOutboxDepth() {
+    const outbox = this.outbox
+    const probe = typeof outbox?.outboxDepth === 'function'
+      ? () => outbox.outboxDepth()
+      : typeof outbox?.pendingCount === 'function'
+        ? () => ({ pending: outbox.pendingCount() })
+        : null
+    if (!probe) return
+    const now = this.now()
+    if (now - this._depthWarnCheckedAt < 1000) return
+    this._depthWarnCheckedAt = now
+    let depth
+    try {
+      depth = probe()
+    } catch {
+      return
+    }
+    const pending = depth?.pending ?? 0
+    if (!this._depthWarned && Number.isFinite(this.outboxDepthWarnAt) && pending >= this.outboxDepthWarnAt) {
+      this._depthWarned = true
+      const lanes = depth?.byType
+        ? ` live=${depth.live ?? '?'} historical=${depth.historical ?? '?'} byType=${JSON.stringify(depth.byType)}`
+        : ''
+      this.log?.warn?.(`daemon outbox depth ${pending} crossed warn threshold ${this.outboxDepthWarnAt} (history-walk backfill pauses above this line);${lanes} live rows still flush first`)
+    } else if (this._depthWarned && Number.isFinite(this.outboxDepthWarnClearAt) && pending <= this.outboxDepthWarnClearAt) {
+      this._depthWarned = false
+      this.log?.info?.(`daemon outbox depth ${pending} back under ${this.outboxDepthWarnClearAt}; history-walk backfill resumed`)
+    }
   }
 
   dispose() {

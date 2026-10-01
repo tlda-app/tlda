@@ -126,7 +126,7 @@ import { ACTIVITY_NOISE } from '../shared/activity-tool-classification.mjs'
 import { createHarnessRuntime } from '../daemon/harness-runtime.mjs'
 import { createShadowMirror, seedAndConfirmHistory } from '../daemon/shadow-mirror.mjs'
 import { DaemonDeliveryRuntime } from '../daemon/delivery-runtime.mjs'
-import { DaemonOutbox, defaultOutboxPath } from '../daemon/outbox.mjs'
+import { DaemonOutbox, OUTBOX_BACKPRESSURE_PAUSE_AT, defaultOutboxPath } from '../daemon/outbox.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
@@ -454,13 +454,25 @@ function scheduleActivityDeliveryMetrics() {
 
 function sendActivityDeliveryMetrics(reason = 'snapshot') {
   if (!_rws?.connected) return false
+  // Outbox depth rides inside metrics: the server stores metrics opaquely per
+  // daemon and /api/diagnostics/live-perf serves it back, so no server change
+  // is needed for the on-call to see pending + by-type + the warn line.
+  let outbox = null
+  try {
+    outbox = { ...daemonOutbox.outboxDepth(), warnAt: OUTBOX_BACKPRESSURE_PAUSE_AT }
+  } catch {
+    outbox = null
+  }
   return _rws.send({
     type: 'activity-delivery-metrics',
     reason,
     machine_id: MACHINE_ID,
     env_name: ACTIVE_ENV,
     boot_id: BOOT_ID,
-    metrics: daemonActivityDeliveryCounters.snapshot(),
+    metrics: {
+      ...daemonActivityDeliveryCounters.snapshot(),
+      ...(outbox ? { outbox } : {}),
+    },
   })
 }
 
@@ -571,6 +583,9 @@ jsonlIngestor = createJsonlIngestor({
   bufferActivity,
   getAdmit: () => admitEvidence,
   bufferHistoricalActivity,
+  // Evaluated per backfill batch, long after module evaluation -- the closure
+  // over daemonOutbox (declared below) is safe for the same reason sendMsg is.
+  getOutboxDepth: () => daemonOutbox.pendingCount(),
   extractActivityEvents: harnessRuntime.extractActivityEvents,
   activityDeliveryCounters: daemonActivityDeliveryCounters,
   editOperationStore,
