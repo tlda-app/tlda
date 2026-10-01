@@ -778,6 +778,16 @@ export function normalizedBookSource(file) {
     .replace(/\.handout\.qmd$/i, '.qmd')
 }
 
+export function qmdMissingSeedRoots(declaredRoots, priorDocumentManifest) {
+  if (!priorDocumentManifest) return []
+  const seeded = new Set(
+    (priorDocumentManifest.pages || [])
+      .map(page => normalizedBookSource(page?.source?.file))
+      .filter(Boolean),
+  )
+  return (declaredRoots || []).filter(root => !seeded.has(normalizedBookSource(root)))
+}
+
 /**
  * Quarto's tlda manifest derives a source name from the rendered HTML name.
  * A document with `output-file:` therefore names a .qmd that does not exist.
@@ -2630,7 +2640,6 @@ export async function buildIncrementalQmd({
   const incrementalRoots = nativeTldaProject && !scopedNativeProject
     ? qmdIncrementalRenderRoots(outDir, effectiveChangedFiles, sourceLinks)
     : null
-  addLog(`[qmd] render scope: changed=${JSON.stringify(effectiveChangedFiles)} incremental=${JSON.stringify(incrementalRoots)} order=${JSON.stringify(changedFiles)}`)
   if (scopedNativeProject) {
     // The null above reads as whole-project and is not: a scoped project view
     // renders its one configured root. Said here so the next scope diagnosis
@@ -2652,6 +2661,16 @@ export async function buildIncrementalQmd({
   // config changes and unreported change sets.
   const expandedScope = nativeTldaProject && !scopedNativeProject && incrementalRoots === null
   const bookOrder = [...bookRoots, ...deckPairs.map(({ deck }) => deck)]
+  const missingSeedRoots = nativeTldaProject && !scopedNativeProject
+    ? qmdMissingSeedRoots(bookOrder, priorDocumentManifest)
+    : []
+  const renderRoots = incrementalRoots === null
+    ? null
+    : [...new Set([...incrementalRoots, ...missingSeedRoots])]
+  if (missingSeedRoots.length > 0) {
+    addLog(`[qmd] seeded output is missing ${missingSeedRoots.length} declared source(s); adding them to render scope: ${missingSeedRoots.join(', ')}`)
+  }
+  addLog(`[qmd] render scope: changed=${JSON.stringify(effectiveChangedFiles)} incremental=${JSON.stringify(renderRoots)} order=${JSON.stringify(changedFiles)}`)
   // The queue orders by the RAW change set, not the seed-fallback-nulled one:
   // a cold seed correctly widens the scope to the whole book, but the build
   // still knows what changed and the changed document still renders first.
@@ -2665,7 +2684,7 @@ export async function buildIncrementalQmd({
     ? orderQmdRenderQueue(
       expandedScope
         ? bookOrder
-        : bookOrder.filter(root => (incrementalRoots || []).some(scope => normalizedBookSource(scope) === normalizedBookSource(root))),
+        : bookOrder.filter(root => (renderRoots || []).some(scope => normalizedBookSource(scope) === normalizedBookSource(root))),
       { changedFiles, staleByDependency, visibleSources },
     )
     : null
@@ -2735,7 +2754,7 @@ export async function buildIncrementalQmd({
     linkState = {
       outDir, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
       componentPages, deckPairs,
-      freshScope: expandedScope ? [...renderQueue] : incrementalRoots,
+      freshScope: expandedScope ? [...renderQueue] : renderRoots,
       priorDocumentManifest,
       changedFiles: effectiveChangedFiles,
       processedFresh: new Set(),
