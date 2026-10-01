@@ -10,8 +10,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { type Editor } from 'tldraw'
+import { stopEventPropagation, type Editor } from 'tldraw'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import type { SvgDocument } from './svgDocumentLoader'
@@ -518,6 +517,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const isLast = currentSlide === totalSlides - 1 && !hasNextFragment
   const isLastSlide = currentSlide === totalSlides - 1
 
+  // Buttons stop pointer/touch propagation (the chrome convention —
+  // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
+  // targets, so without this an arrow tap under the pen tool would start a
+  // pen mark. The container itself is pointer-events none.
   const nav = (
     <div
       style={containerStyle}
@@ -527,6 +530,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         className="slides-nav-button slides-nav-button--prev"
         style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
         onClick={handlePrev}
+        onPointerDown={stopEventPropagation}
+        onPointerUp={stopEventPropagation}
+        onTouchStart={stopEventPropagation}
+        onTouchEnd={stopEventPropagation}
         disabled={isFirst}
         aria-label="Previous"
       >
@@ -546,6 +553,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         className="slides-nav-button slides-nav-button--next"
         style={{ ...(isLast ? disabledBtnStyle : btnStyle), right: 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
         onClick={handleNext}
+        onPointerDown={stopEventPropagation}
+        onPointerUp={stopEventPropagation}
+        onTouchStart={stopEventPropagation}
+        onTouchEnd={stopEventPropagation}
         disabled={isLast}
         aria-label={hasNextFragment ? 'Next fragment' : 'Next slide'}
       >
@@ -557,6 +568,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         className="slides-nav-button slides-nav-button--next-slide"
         style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), right: 'max(12px, calc(env(safe-area-inset-right) + 12px))' }}
         onClick={handleNextSlide}
+        onPointerDown={stopEventPropagation}
+        onPointerUp={stopEventPropagation}
+        onTouchStart={stopEventPropagation}
+        onTouchEnd={stopEventPropagation}
         disabled={isLastSlide}
         aria-label="Next slide"
       >
@@ -568,7 +583,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     </div>
   )
 
-  return createPortal(
+  // Rendered directly: this mounts inside tldraw's InFrontOfTheCanvas chrome
+  // (SlideNavSlot), where the layering and event handling are correct. A
+  // document.body portal does not work in tldraw — Skip's repair.
+  return (
     <>
       {nav}
       <style>{`
@@ -620,7 +638,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           background: var(--tlda-slide-background, transparent) !important;
         }
       `}</style>
-    </>,
-    window.document.body,
+    </>
   )
 }

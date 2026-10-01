@@ -207,6 +207,14 @@ function VersionStampSlot() {
   return <>{content}</>
 }
 
+// Slide navigator slot: solo/routed and embedded-book navigators mount in
+// chrome, never through a body portal (Skip: portals do not work in tldraw).
+const SlideNavContext = createContext<React.ReactNode>(null)
+function SlideNavSlot() {
+  const content = useContext(SlideNavContext)
+  return <>{content}</>
+}
+
 
 // Error boundary for individual shape renders — catches throws in a shape's component()
 // and shows a small error placeholder instead of crashing the entire app.
@@ -1054,6 +1062,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
         {!USES_DOCUMENT_ROUTE_CONTROLS && <AgentAttentionCanvas />}
         <RecognizeButton />
         <BottomPanelsSlot /><AgentPillSlot /><HighlighterSlider /><ToolNameHud />
+        <SlideNavSlot />
         {!USES_DOCUMENT_ROUTE_CONTROLS && <VersionStampSlot />}
         {!USES_DOCUMENT_ROUTE_CONTROLS && <FleetToolGhost />}
         {!USES_DOCUMENT_ROUTE_CONTROLS && <FleetNudgeGuides />}
@@ -1544,6 +1553,18 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
 
   const versionStampContent = <VersionStamp document={document} />
 
+  // The navigator element rendered by SlideNavSlot in chrome. Memoized on
+  // its true inputs so ambient parent renders do not even reconcile the
+  // navigator; the element renders inside the Tldraw tree, so the wrappers'
+  // useEditor/useValue resolve there. Same mount conditions as before this
+  // move (solo/routed vs embedded book).
+  const slideNavContent = useMemo(
+    () => (isPresentation
+      ? <SlideNavWrapper document={presentationDocument} />
+      : <BookDeckNavWrapper document={document} />),
+    [isPresentation, presentationDocument, document],
+  )
+
   // HTML books use one TLDraw page per chapter or tab group. TLDraw's default
   // cap is lower than some books, which otherwise leaves later chapter shapes
   // without pages and makes their TOC targets inert.
@@ -1559,6 +1580,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     <BottomPanelsContext.Provider value={bottomPanelsContent}>
     <AgentPillContext.Provider value={agentPillContent}>
     <VersionStampContext.Provider value={versionStampContent}>
+    <SlideNavContext.Provider value={slideNavContent}>
     <SyncBlockedOverlay
       key={storeWithStatus.status === 'synced-remote' ? 'synced' : 'unsynced'}
       status={storeWithStatus.status}
@@ -1996,9 +2018,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     >
       <DarkModeSync />
       <NoteDropHandler />
-      {isPresentation && <SlideNavWrapper document={presentationDocument} />}
-      {!isPresentation && <BookDeckNavWrapper document={document} />}
     </Tldraw>
+    </SlideNavContext.Provider>
     </VersionStampContext.Provider>
     </AgentPillContext.Provider>
     </BottomPanelsContext.Provider>
