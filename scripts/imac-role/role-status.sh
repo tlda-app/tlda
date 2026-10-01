@@ -1,0 +1,29 @@
+#!/bin/sh
+# role-status.sh — what the iMac role is doing right now.
+#
+# Versioned at scripts/imac-role/role-status.sh; installed to ~/apps/tlda/bin/
+# by copying. Edit in the repo and reinstall, never fork on the box.
+set -u
+ROLE="$HOME/apps/tlda"
+for name in testing preview static executor; do
+  if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(cat "$ROLE/run/$name.pid")" 2>/dev/null; then
+    loop="loop live"
+  else
+    loop="loop DEAD"
+  fi
+  if [ -f "$ROLE/run/$name.child.pid" ] && kill -0 "$(cat "$ROLE/run/$name.child.pid")" 2>/dev/null; then
+    child="child live"
+  else
+    child="child DEAD"
+  fi
+  echo "$name: $loop, $child"
+done
+echo "---"
+for target in "testing:5176:/api/health" "preview:5179:/api/health" "static:5180:/" "executor:7711:/health"; do
+  name="${target%%:*}"; rest="${target#*:}"; port="${rest%%:*}"; path="${rest#*:}"
+  if out=$(curl -fsS -m 5 "http://127.0.0.1:${port}${path}" 2>&1); then
+    echo "$name : up — $(echo "$out" | head -c 120)"
+  else
+    echo "$name : DOWN ($(echo "$out" | head -c 150))"
+  fi
+done

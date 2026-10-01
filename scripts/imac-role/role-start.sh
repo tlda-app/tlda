@@ -1,0 +1,95 @@
+#!/bin/sh
+# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor).
+# checkout is the config authority: committed imac-*.yaml are installed over the
+# migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
+# Supervision is one restart loop per process (nohup + pidfiles); there is no
+# tmux or launchd on this box by design (see docs/imac-machine-role.md).
+#
+# Versioned at scripts/imac-role/role-start.sh; installed to ~/apps/tlda/bin/
+# by copying. Edit in the repo and reinstall, never fork on the box.
+set -u
+
+ROLE="$HOME/apps/tlda"
+CHECKOUT="$ROLE/checkout"
+DATA="$ROLE/data"
+
+if [ ! -f "$ROLE/config/imac.env" ]; then
+  echo "role-start: $ROLE/config/imac.env is missing" >&2
+  exit 1
+fi
+# shellcheck disable=SC1091
+set -a
+. "$ROLE/config/imac.env"
+set +a
+export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export NODE_ENV=production
+export HOST=127.0.0.1
+export TLDA_PROMOTION_SOURCE_URL="https://pic-preview.cormorant-matrix.ts.net"
+
+. "$ROLE/bin/role-ports.sh" || { echo "role-start: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
+
+for d in tlda-config preview-store/config preview-store/projects preview-store/uploads \
+    uploads static-site executor-cache fleet-task-doc; do
+  mkdir -p "$DATA/$d"
+done
+mkdir -p "$ROLE/run"
+
+for f in server.yaml daemon.yaml; do
+  for dep in "imac-testing:$DATA/tlda-config" "imac-preview:$DATA/preview-store/config"; do
+    src="$CHECKOUT/config/deployments/${dep%%:*}/$f"
+    if [ ! -f "$src" ]; then
+      echo "role-start: FATAL: $src is missing" >&2
+      exit 1
+    fi
+    cp "$src" "${dep##*:}/$f"
+  done
+done
+echo "role-start: installed imac-testing + imac-preview configs"
+
+cd "$CHECKOUT" || exit 1
+node scripts/install-private-environment-url.mjs \
+  "$DATA/tlda-config/daemon.yaml" "$DATA/tlda-config/server.yaml" || exit 1
+
+for pidfile in "$ROLE"/run/*.pid; do
+  [ -e "$pidfile" ] || continue
+  if kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    echo "role-start: $pidfile is live; run role-stop.sh first" >&2
+    exit 1
+  fi
+  rm -f "$pidfile"
+done
+
+# Pidfiles alone cannot see an orphaned listener, and a second server booted
+# onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
+# every role port is free (5181 is the copy receiver inside testing).
+require_ports_free 5176 5179 5180 5181 7711 || exit 1
+
+launch() {
+  name="$1"; child="$2"; cmd="$3"; port="$4"
+  # child.pid is the LISTENER's pid: every $cmd below execs node, so the
+  # background job replaces itself with the server and killing the pidfile
+  # kills the listener instead of orphaning it on its port. The pkill
+  # patterns in role-stop.sh are the backstop for a stale pidfile.
+  # The loop re-sources role-ports.sh because it runs in a fresh shell; if
+  # the lib ever goes missing mid-run, respawns continue without the port
+  # wait and say so, rather than wedging the role silent.
+  nohup sh -c ". \"$ROLE/bin/role-ports.sh\" 2>/dev/null || wait_for_ports_free() { echo \"[role] $name: role-ports.sh missing; respawning without port wait\" >>\"$ROLE/log/$name.log\"; return 0; }; while true; do $cmd >>\"$ROLE/log/$name.log\" 2>&1 & echo \$! >\"$ROLE/run/$name.child.pid\"; wait \$!; echo \"[role] $name exited with status \$?; waiting for port $port\" >>\"$ROLE/log/$name.log\"; wait_for_ports_free 30 $port >>\"$ROLE/log/$name.log\" 2>&1 || echo \"[role] $name: port $port still held after 30s; respawning anyway\" >>\"$ROLE/log/$name.log\"; sleep 2; done" \
+    >/dev/null 2>&1 &
+  echo $! >"$ROLE/run/$name.pid"
+  echo "role-start: $name launched ($child)"
+}
+
+launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
+  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_PROJECT=qtm285-book TLDA_PREVIEW_DESTINATION='$CHECKOUT/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  5176
+launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
+  "cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_DB='$DATA/tlda-config/classroom.db' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  5179
+launch static "serve-static-dir.mjs" \
+  "cd '$CHECKOUT/server' && PORT=5180 TLDA_STATIC_DIR='$DATA/static-site' exec node serve-static-dir.mjs" \
+  5180
+launch executor "bin/build-executor.mjs" \
+  "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 QUARTO_R=/usr/local/bin/R exec node bin/build-executor.mjs" \
+  7711
+
+echo "role-start: all four loops running; publish with role-serve.sh, check with role-status.sh"
