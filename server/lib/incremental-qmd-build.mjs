@@ -2929,6 +2929,18 @@ export async function buildIncrementalQmd({
     // The sweep deleted the manifests the link just wrote (it keeps only the
     // rendered root), so they are rewritten here, after it. Same order as the
     // old tail: sweep first, manifests after.
+    const nativeManifestPages = endLinked.nativePageInfo
+      .filter(page => page.format !== 'slides')
+      .map(page => ({
+        file: relative(endLinked.bookDir, join(outDir, page.file)).replace(/\\/g, '/'),
+        title: page.title,
+        source: page.source,
+      }))
+    writeFileSync(join(endLinked.bookDir, 'tlda-manifest.json'), `${JSON.stringify({
+      version: 1,
+      kind: 'tlda',
+      pages: nativeManifestPages,
+    }, null, 2)}\n`)
     writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(endLinked.nativePageInfo, null, 2))
     writeFileSync(join(outDir, 'toc.json'), JSON.stringify(endLinked.toc, null, 2))
     writeSourceScopeFile(outDir, sourceScopeFiles)
