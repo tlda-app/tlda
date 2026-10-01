@@ -234,7 +234,7 @@ export function createForkTransport(workerPath = WORKER) {
       const applied = []
       const apply = pid => {
         try {
-          execFileSync('taskpolicy', [flag, '-p', String(pid)], { stdio: ['ignore', 'pipe', 'pipe'] })
+          execFileSync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)], { stdio: ['ignore', 'pipe', 'pipe'] })
           applied.push(pid)
         } catch (error) {
           const words = Buffer.isBuffer(error?.stderr) ? error.stderr.toString('utf8').trim().split('\n')[0] : ''
