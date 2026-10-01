@@ -584,6 +584,18 @@ function HtmlPageBackground({ shape: _shape }: { shape: any }) {
   return null
 }
 
+function applyIframeDarkMode(iframe: HTMLIFrameElement, dark: boolean) {
+  // Rendered documents are same-origin in the supported app route. Apply the
+  // class directly so an iframe cannot miss its initial theme while its bridge
+  // script is still starting; keep the message for later embedded runtimes.
+  try {
+    iframe.contentDocument?.documentElement.classList.toggle('tlda-dark', dark)
+  } catch {
+    // Cross-origin documents can only receive the bridge message below.
+  }
+  iframe.contentWindow?.postMessage({ type: 'tlda-dark-mode', dark }, '*')
+}
+
 function HtmlPageComponent({ shape }: { shape: any }) {
   const editor = useEditor()
   const [isDark, setIsDark] = useState(
@@ -789,8 +801,8 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   // Send dark mode state to iframe content (semantic dark mode, no CSS invert)
   useEffect(() => {
     const iframe = iframeRef.current
-    if (!iframe?.contentWindow) return
-    iframe.contentWindow.postMessage({ type: 'tlda-dark-mode', dark: isDark }, '*')
+    if (!iframe) return
+    applyIframeDarkMode(iframe, isDark)
   }, [isDark])
 
   // Also send on iframe load
@@ -802,7 +814,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     // some load happened.
     noteHtmlIframeLoaded(shape.id, iframe)
     readPageInert(iframe)
-    iframe.contentWindow.postMessage({ type: 'tlda-dark-mode', dark: isDark }, '*')
+    applyIframeDarkMode(iframe, isDark)
     // Bind any rgl WebGL figures in this deck to the shared orientation props.
     // Runs on every load, including the remount that follows the viewport-gated
     // teardown below — that remount is why a figure would otherwise silently
