@@ -2573,6 +2573,66 @@ function liveBotPid(paths) {
   }
 }
 
+// A live pid is not a healthy bot. dev:testing proved it: alive, 0% CPU, no
+// heartbeat for 14h, while the loop below asked nothing past the pidfile and
+// left it alone. So a live pid earns a second question — when did this bot
+// last beat? — answered by heartbeat-file mtime, which every beating bot
+// updates and which needs no knowledge of the file's format.
+//
+// Three deliberate non-restarts. A missing heartbeat file is not staleness:
+// some declared bots have no heartbeat instrument, and a bot that never beat
+// cannot be told from one that only just started. A freshly written pidfile
+// is the just-started grace — bots rewrite it on every start, and the stale
+// file a wedged predecessor left behind must not kill its replacement before
+// its first beat. And CPU is not consulted at all: a healthy idle bot reads
+// 0% between probes, and a spinning wedged one reads high.
+const BOT_HEARTBEAT_STALE_MS = parseInt(process.env.TLDA_BOT_HEARTBEAT_STALE_MS, 10) || 15 * 60 * 1000
+
+function fileAgeMs(pathname) {
+  try {
+    return Date.now() - statSync(pathname).mtimeMs
+  } catch {
+    return null
+  }
+}
+
+// label -> { attempts, notBeforeMs }. Consecutive heartbeat restarts the
+// heartbeat does not answer back off instead of looping: the Nth restart
+// waits 2^(N-2) stale windows (15m, 30m, 1h at the default), capped at 8
+// windows. A fresh beat clears the entry. In-memory like the code state: a
+// manager restart forgets the count, which only costs one prompt restart.
+const botHeartbeatState = new Map()
+
+// The stale-heartbeat door out of a live pid. Stops the bot and does nothing
+// else, exactly like the code-change door above: the next pass takes the
+// ordinary start path. A repeat stop says restart N on its log line, which is
+// the manager's visible side of the failure; Todd's bot-watch keeps flagging
+// the quiet heartbeat itself, so the fleet-visible alert needs nothing new.
+function stopBotIfHeartbeatStale(unit, pid) {
+  const heartbeatAgeMs = fileAgeMs(unit.paths.heartbeatFile)
+  if (heartbeatAgeMs === null || heartbeatAgeMs <= BOT_HEARTBEAT_STALE_MS) {
+    if (heartbeatAgeMs !== null) botHeartbeatState.delete(unit.label)
+    return
+  }
+  const pidAgeMs = fileAgeMs(unit.paths.pidFile)
+  if (pidAgeMs !== null && pidAgeMs < BOT_HEARTBEAT_STALE_MS) return
+  const state = botHeartbeatState.get(unit.label) || { attempts: 0, notBeforeMs: 0 }
+  if (Date.now() < state.notBeforeMs) return
+  state.attempts += 1
+  state.notBeforeMs = Date.now() + Math.min(2 ** (state.attempts - 1), 8) * BOT_HEARTBEAT_STALE_MS
+  botHeartbeatState.set(unit.label, state)
+  if (state.attempts === 1) {
+    botManagerLog(`${unit.label}: heartbeat stale ${Math.round(heartbeatAgeMs / 1000)}s — stopping pid ${pid}; the next pass starts it`)
+  } else {
+    botManagerLog(`${unit.label}: heartbeat still stale (restart ${state.attempts}) — stopping pid ${pid}; backing off, next restart no earlier than ${new Date(state.notBeforeMs).toISOString()}`)
+  }
+  try {
+    process.kill(pid, 'SIGTERM')
+  } catch (error) {
+    if (error?.code !== 'ESRCH') botManagerLog(`${unit.label}: could not stop pid ${pid}: ${error.message}`)
+  }
+}
+
 function botManagerLog(message) {
   console.log(`${new Date().toISOString()} bot-manager: ${message}`)
 }
@@ -2812,6 +2872,8 @@ async function runBotManager() {
           } catch (error) {
             if (error?.code !== 'ESRCH') botManagerLog(`${unit.label}: could not stop pid ${pid}: ${error.message}`)
           }
+        } else {
+          stopBotIfHeartbeatStale(unit, pid)
         }
         continue
       }
