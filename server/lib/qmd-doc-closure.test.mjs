@@ -135,6 +135,7 @@ test('chapter standalone config carries render inputs, not the book list', () =>
     assert.equal(closure.quartoYml.mode, 'generated')
     const text = closure.quartoYml.text
     assert.match(text, /type: default/)
+    assert.match(text, /render:\n\s+- chapters\/talk\.qmd/)
     assert.match(text, /live-html:/)
     assert.match(text, /image-toggle/)
     assert.match(text, /freeze: auto/)
