@@ -23,7 +23,7 @@
  * unchanged, only the inputs are explicit.
  */
 
-import { copyFileSync, existsSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, cpSync, readdirSync, renameSync, rmSync, symlinkSync, lstatSync } from 'fs'
+import { copyFileSync, existsSync, readFileSync, readlinkSync, writeFileSync, mkdirSync, cpSync, readdirSync, renameSync, rmSync, symlinkSync, lstatSync, statSync } from 'fs'
 import { createHash } from 'crypto'
 import { basename, dirname, join, posix, relative, resolve } from 'path'
 import { execFile } from 'child_process'
@@ -1164,6 +1164,15 @@ export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, a
       } else {
         addLog(`[qmd] ${rel}: deleted from source and never published — nothing to sync`)
       }
+      continue
+    }
+    // A directory in the set (course `figs` is a symlink-to-directory the
+    // materializer dereferences) is not a file to copy: its contents arrive
+    // as their own file entries. Named, not copied — cpSync without
+    // recursive would throw on it, and recursive copying would duplicate
+    // the per-file syncs below.
+    if (statSync(from).isDirectory()) {
+      addLog(`[qmd] ${rel}: directory artifact — contents sync as files, nothing to copy`)
       continue
     }
     if (!referenced.has(rel) && !existsSync(to)) {
