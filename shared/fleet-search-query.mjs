@@ -4,19 +4,25 @@ import { JuxtapositionError, parseAgentSelector as parseUnifiedAgentSelector, pa
  * The caller's own tokens with `&` written in at the junctions they left bare,
  * as segments that say which operators the editor supplied. The UI renders the
  * supplied ones ghosted, so the parse is legible without having been typed.
+ *
+ * Tokens that arrived quoted are re-quoted: the suggestion is a query the
+ * caller pastes back, and pasting it must parse. Without this,
+ * `involving:skip "voice box" since:2d` suggested the de-quoted
+ * `involving:skip voice box & since:2d` — which parses here, but a quoted
+ * near-miss would come back refused as a typo.
  */
-function explicitConjunctionSegments(parts, junctions) {
+function explicitConjunctionSegments(parts, junctions, quotedAt = null) {
   const at = new Set(junctions)
   const segments = []
   parts.forEach((token, i) => {
     if (at.has(i)) segments.push({ text: '&', implied: true })
-    segments.push({ text: token, implied: false })
+    segments.push({ text: quotedAt?.has(i) ? `"${token}"` : token, implied: false })
   })
   return segments
 }
 
-function withExplicitConjunctions(parts, junctions) {
-  return explicitConjunctionSegments(parts, junctions).map(s => s.text).join(' ')
+function withExplicitConjunctions(parts, junctions, quotedAt = null) {
+  return explicitConjunctionSegments(parts, junctions, quotedAt).map(s => s.text).join(' ')
 }
 
 const FILTER_KEYS = new Set(['from', 'to', 'involving', 'agent', 'project', 'since', 'after', 'before', 'type', 'role', 'id', 'model'])
@@ -50,6 +56,47 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
   // rather than from the expression assembled here.
   const impliedConjunctionAt = []
   let lastEmittedWasFilterTerm = false
+  // Text is matched alongside the filters at the wire, so an `&` beside a text
+  // term is a redundant cross-channel join and is dropped — the same way
+  // `role:` drops the `&` beside it, and the way `alpha & beta` already drops
+  // it when no filter is present. But a `&` the caller wrote across a text gap
+  // between two filter terms is still the conjunction they wrote: exactly one
+  // `&` is honoured for the gap, so `A & text & B` keeps one, not two or zero.
+  let gapAmpWritten = false
+  // Whether text was emitted since the filter channel last moved. Derived from
+  // lengths rather than set at each push, so a `<>` popping a text term back
+  // out of the query restores the no-gap state instead of leaving it stale.
+  let queryPartsLengthAtLastFilterEmit = 0
+  const gapHasText = () => queryParts.length > queryPartsLengthAtLastFilterEmit
+  const syncFilterEmit = (endsWithOperand) => {
+    lastEmittedWasFilterTerm = endsWithOperand
+    gapAmpWritten = false
+    queryPartsLengthAtLastFilterEmit = queryParts.length
+  }
+  // A filter operand is starting at token `i`: a term, a group holding a
+  // filter, or a `!` negating one. After a complete filter operand it needs a
+  // written `&` — `(` and `!` included, not just terms, or `from:skip
+  // (from:chief)` sails past this check and dies quoting the internal string.
+  // A `&` written anywhere in the gap counts as that conjunction.
+  const noteFilterOperandStart = (i) => {
+    if (!lastEmittedWasFilterTerm) return
+    if (gapAmpWritten) {
+      filterParts.push('&')
+      syncFilterEmit(false)
+      return
+    }
+    impliedConjunctionAt.push(i)
+    if (autoConjoin) filterParts.push('&')
+  }
+  // Indices consumed as filter values or skipped joins. The `|` lookbehind
+  // walks past them: `from: X | beta` looks leftward past the consumed `X` to
+  // the filter, not to something that reads as text.
+  const consumed = new Set()
+  // Inside a parenthesised group with no filter term, every token is text —
+  // the free-text side understands `|`, `!` and parens (that is what a query
+  // with no filter term at all already relies on), so `from:skip (VIP)` is
+  // the filter plus the text `(VIP)`, not a broken filter group.
+  let textParenDepth = 0
 
   for (let i = 0; i < parts.length; i++) {
     const token = parts[i]
@@ -83,7 +130,14 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
       }
       filters.role = token.slice(5)
       if (prev === '&') filterParts.pop()
-      else if (next === '&') i++
+      else if (next === '&') {
+        // The skipped `&` still counts as the conjunction it was written as:
+        // `A role:user & B` honours it for the gap, the way a dropped `&`
+        // beside text does.
+        consumed.add(i + 1)
+        if (lastEmittedWasFilterTerm) gapAmpWritten = true
+        i++
+      }
       continue
     }
     if (key === 'type') filters.type = token.slice(5)
@@ -96,26 +150,21 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
       // it. The value is resolved to an absolute timestamp here because the
       // evaluator compares it against `row.timestamp` as a string.
       if (key === 'since' || key === 'after' || key === 'before') {
-        if (lastEmittedWasFilterTerm) {
-        impliedConjunctionAt.push(i)
-        if (autoConjoin) filterParts.push('&')
-      }
+        noteFilterOperandStart(i)
         const raw = token.slice(token.indexOf(':') + 1)
         const resolved = resolveTimeFilter(raw)
         if (!resolved) throw new Error(`"${token}" is not a time I can read. Use an ISO timestamp, "now", "today", "yesterday", or a relative span like 30s, 30m, 2h, 3d, 1w, 3mo.`)
         filterParts.push(`${key === 'after' ? 'since' : key}:${resolved}`)
-        lastEmittedWasFilterTerm = true
+        syncFilterEmit(true)
         continue
       }
-      if (lastEmittedWasFilterTerm) {
-        impliedConjunctionAt.push(i)
-        if (autoConjoin) filterParts.push('&')
-      }
+      noteFilterOperandStart(i)
       const collected = collectFilterValue(parts, i)
+      for (let j = i + 1; j <= collected.nextIndex; j++) consumed.add(j)
       i = collected.nextIndex
       const normalized = normalizeSearchFilterToken(key, collected.valueTokens)
       filterParts.push(...normalized.filterTokens)
-      lastEmittedWasFilterTerm = true
+      syncFilterEmit(true)
       if (key === 'from') filters.from = normalized.value
       else if (key === 'to') filters.to = normalized.value
       else if (key === 'agent') filters.agent = normalized.value
@@ -126,42 +175,112 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
       continue
     }
 
-    if (hasFilterTerm && FILTER_OPERATORS.has(token)) {
-      // An operator belongs to the filter expression only when it actually joins
-      // filter terms. If either side is a bare word, the caller has written
-      // something the language cannot mean — most often a mistyped key, like
-      // `sinse:30m & to:me` — and saying so is the whole point. Dropping the
-      // operator instead would quietly turn their `|` into an `&`.
-      if (token !== ')' && token !== '(' && token !== '!') {
-        const orphan = !lastEmittedWasFilterTerm
-          ? queryParts[queryParts.length - 1]
-          : (nextFilterishToken(parts, i) ? null : parts[i + 1])
-        if (orphan != null) {
-          throw new Error(`"${orphan}" is not a filter term, so "${token}" has nothing to join in "${raw}". Filter keys are ${[...FILTER_KEYS].map(k => `${k}:`).join(', ')} — or quote the term to search it as text.`)
-        }
-      }
-      filterParts.push(token)
-      // `)` closes a term; every other operator joins or negates one, so what
-      // follows is not an abutting term.
-      lastEmittedWasFilterTerm = token === ')'
+    if (textParenDepth > 0) {
+      // A group already established as text-only: every token in it is text,
+      // including nested parens and operators — the outer lookahead scanned
+      // the whole group, so there is no filter term at any depth in here.
+      if (token === '(') textParenDepth++
+      else if (token === ')') textParenDepth--
+      queryParts.push(token)
       continue
     }
+    if (hasFilterTerm && FILTER_OPERATORS.has(token)) {
+      if (token === '(') {
+        if (!groupHasFilterToken(parts, i)) {
+          textParenDepth = 1
+          queryParts.push(token)
+          continue
+        }
+        noteFilterOperandStart(i)
+        filterParts.push(token)
+        syncFilterEmit(false)
+        continue
+      }
+      if (token === ')') {
+        filterParts.push(token)
+        syncFilterEmit(true)
+        continue
+      }
+      if (token === '!') {
+        // `!` negates the next operand in whichever channel holds it: before
+        // text it is the free-text NOT (`alpha ! beta` already works with no
+        // filter present), before a filter it joins the expression.
+        if (!rightAtomIsFilter(parts, i)) {
+          queryParts.push(token)
+          continue
+        }
+        noteFilterOperandStart(i)
+        filterParts.push(token)
+        syncFilterEmit(false)
+        continue
+      }
+      if (token === '&') {
+        // Joins two filter operands, possibly across a text gap, as in
+        // `A text & B`. Any other `&` is redundant: beside text it repeats
+        // the cross-channel conjunction the wire already applies, and
+        // dangling or doubled it can only ever have meant conjunction.
+        if (lastEmittedWasFilterTerm && rightAtomIsFilter(parts, i)) {
+          filterParts.push(token)
+          syncFilterEmit(false)
+        } else if (lastEmittedWasFilterTerm) {
+          gapAmpWritten = true
+        }
+        continue
+      }
+      // `|`, then. It joins two filter operands with no text in the gap, or
+      // two adjacent text terms — the free-text OR in `alpha | beta`, which a
+      // filter elsewhere in the query must not take away. A `|` between text
+      // and a filter can mean nothing: text is matched alongside the filters,
+      // not ORed against them, the way `role:` refuses `|` for the same
+      // reason. Unlike `&` a dangling `|` is refused rather than dropped —
+      // dropping it would answer a different question.
+      if (lastEmittedWasFilterTerm && !gapHasText() && rightAtomIsFilter(parts, i)) {
+        filterParts.push(token)
+        syncFilterEmit(false)
+        continue
+      }
+      if (immediateTextTokenOn(parts, consumed, i, -1) != null && immediateTextTokenOn(parts, consumed, i, 1) != null) {
+        queryParts.push(token)
+        continue
+      }
+      const textSide = rightTextToken(parts, i) ?? leftTextToken(parts, consumed, i)
+        ?? [...queryParts].reverse().find(t => isOperandToken(t) && !filterKey(t)) ?? null
+      if (textSide != null) {
+        throw new Error(`"${textSide}" is search text, so "|" cannot join it with a filter in "${raw}". "|" joins two filter terms (or two text terms); text beside filters is matched alongside them — drop the "|".`)
+      }
+      throw new Error(`"|" has nothing to join in "${raw}" — it joins two filter terms (or two text terms).`)
+    }
     if (token === '&') continue
-    if (token === '<>' && queryParts.length > 0 && parts[i + 1]) {
+    if (token === '<>' && queryParts.length > 0 && parts[i + 1] != null
+        && (isOperandToken(parts[i + 1]) || parts[i + 1] === '(')) {
+      // `A <> B` reads messages between two parties, and the parties are bare
+      // names — text terms, not filter terms. The left one is popped back out
+      // of the query here. A group or a filter term on the right is parsed as
+      // itself rather than swallowed as a name, with the expression awaiting
+      // the right operand: `alpha <> (from:x)` reads as between alpha and the
+      // group, the way it already parses.
       const left = queryParts.pop()
+      if (parts[i + 1] === '(' || filterKey(parts[i + 1])) {
+        filterParts.push(left, '<>')
+        syncFilterEmit(false)
+        continue
+      }
       filterParts.push(left, '<>', parts[++i])
+      consumed.add(i)
+      syncFilterEmit(true)
       continue
     }
     if (token.includes('<>')) {
       filterParts.push(token)
+      syncFilterEmit(false)
       continue
     }
     // A token one keystroke off a filter key is a dropped constraint, and the
     // quietest kind: `sinse:2h build` searched for the literal text "sinse:2h"
     // and answered "No results" with no indication that the time bound had been
     // read as a word. The caller gets a confident, well-formed, wrong answer —
-    // and `from:X & build` is REFUSED for juxtaposition in the same breath, so
-    // the strictness was landing on the correct query and not the typo.
+    // and juxtaposition strictness used to land on the correct query
+    // (`from:X & build` was refused) while the typo sailed through as text.
     //
     // Only near misses, and only unquoted: `https://…` and ordinary prose
     // colons must still be searchable as text, and `"sinse:2h"` in quotes is an
@@ -180,7 +299,7 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
   }
 
   const explicitQuery = impliedConjunctionAt.length > 0
-    ? withExplicitConjunctions(parts, impliedConjunctionAt)
+    ? withExplicitConjunctions(parts, impliedConjunctionAt, quotedAt)
     : raw
   if (impliedConjunctionAt.length > 0 && !autoConjoin) {
     throw new JuxtapositionError(raw, impliedConjunctionAt[0], explicitQuery)
@@ -193,7 +312,25 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
 
   if (filterParts.length > 0) {
     const expression = filterParts.join(' ')
-    const ast = parseUnifiedFilter(expression, { sort: 'message' })
+    let ast
+    try {
+      ast = parseUnifiedFilter(expression, { sort: 'message' })
+    } catch (e) {
+      // The expression is assembled here, so its errors quote the assembly —
+      // `from:skip )` died on `trailing ")" in "from: skip )"`, and a
+      // juxtaposition inside a consumed value group suggested the internal
+      // tokens back. The caller can only act on what they typed, so the
+      // internal input is stripped and the raw query quoted instead. An
+      // internal juxtaposition keeps its telemetry reason but carries no
+      // suggestion it cannot honour.
+      if (e instanceof JuxtapositionError || e?.reason === 'juxtaposition') {
+        const refused = new Error(`"${raw}" is not a valid search query: two filter terms with nothing between them — join them with "&".`)
+        refused.reason = 'juxtaposition'
+        throw refused
+      }
+      const detail = String(e?.message ?? e).replace(/ at position \d+/, '').replace(/ (in|of) "[^"]*"$/, '')
+      throw new Error(`"${raw}" is not a valid search query: ${detail}`)
+    }
     filters.filterExpression = expression
     // The ids the query names outright. A caller renders those rows whole:
     // `id:` is a dereference, and a snippet of a message you asked for by name
@@ -221,7 +358,7 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
     query: queryParts.join(' ').trim(),
     filters,
     explicitQuery,
-    explicitSegments: explicitConjunctionSegments(parts, impliedConjunctionAt),
+    explicitSegments: explicitConjunctionSegments(parts, impliedConjunctionAt, quotedAt),
   }
 }
 
@@ -366,13 +503,98 @@ function splitSearchTokens(raw, quotedAt) {
   })
 }
 
-/** The next real operand after `i`, skipping `!` and `(` — or null if it is not a filter term. */
-function nextFilterishToken(parts, i) {
-  for (let j = i + 1; j < parts.length; j++) {
-    if (parts[j] === '!' || parts[j] === '(') continue
-    return filterKey(parts[j]) ? parts[j] : null
+/** An operand position: not an operator and not the between token. */
+function isOperandToken(token) {
+  return token != null && !FILTER_OPERATORS.has(token) && token !== '<>' && !token.includes('<>')
+}
+
+/** Whether the group opened at `openIndex` holds a filter term at any depth. */
+function groupHasFilterToken(parts, openIndex) {
+  let depth = 0
+  for (let j = openIndex + 1; j < parts.length; j++) {
+    const token = parts[j]
+    if (token === '(') depth++
+    else if (token === ')') {
+      if (depth === 0) return false
+      depth--
+    } else if (filterKey(token)) return true
+  }
+  return false
+}
+
+/**
+ * Whether the operand to the right of `i` lives in the filter channel: a
+ * filter term, or a group holding one. `!` prefixes the operand, so those are
+ * skipped; a group is only a filter operand when it holds a filter.
+ */
+function rightAtomIsFilter(parts, i) {
+  let j = i + 1
+  while (parts[j] === '!') j++
+  if (parts[j] === '(') return groupHasFilterToken(parts, j)
+  return filterKey(parts[j] ?? '') != null
+}
+
+/**
+ * The text token immediately beside the operator at `i`, or null. On the left
+ * the scan walks past indices consumed as filter values, so `from: X | beta`
+ * sees the filter rather than the consumed `X`.
+ */
+function immediateTextTokenOn(parts, consumed, i, direction) {
+  let j = i + direction
+  if (direction < 0) while (j >= 0 && consumed.has(j)) j--
+  const token = parts[j]
+  if (!isOperandToken(token) || filterKey(token)) return null
+  return token
+}
+
+/** The text term a refused `|` touches on its right, looking inside a group for it. */
+function rightTextToken(parts, i) {
+  const direct = immediateTextTokenOn(parts, new Set(), i, 1)
+  if (direct != null) return direct
+  if (parts[i + 1] === '(') return firstTextTokenInGroup(parts, i + 1)
+  return null
+}
+
+/** The text term a refused `|` touches on its left, looking inside a group for it. */
+function leftTextToken(parts, consumed, i) {
+  let j = i - 1
+  while (j >= 0 && consumed.has(j)) j--
+  const token = parts[j]
+  if (isOperandToken(token) && !filterKey(token)) return token
+  if (token === ')') return lastTextTokenInGroup(parts, j)
+  return null
+}
+
+function firstTextTokenInGroup(parts, openIndex) {
+  let depth = 0
+  for (let j = openIndex + 1; j < parts.length; j++) {
+    const token = parts[j]
+    if (token === '(') depth++
+    else if (token === ')') {
+      if (depth === 0) return null
+      depth--
+    } else if (isOperandToken(token) && !filterKey(token)) return token
   }
   return null
+}
+
+function lastTextTokenInGroup(parts, closeIndex) {
+  let depth = 0
+  let openIndex = -1
+  for (let j = closeIndex - 1; j >= 0; j--) {
+    if (parts[j] === ')') depth++
+    else if (parts[j] === '(') {
+      if (depth === 0) { openIndex = j; break }
+      depth--
+    }
+  }
+  if (openIndex < 0) return null
+  let found = null
+  for (let j = openIndex + 1; j < closeIndex; j++) {
+    const token = parts[j]
+    if (isOperandToken(token) && !filterKey(token)) found = token
+  }
+  return found
 }
 
 function filterKey(token) {
