@@ -29,8 +29,9 @@ test('a co-located job clones the instance into the server-named staging', async
     assert.equal(sent.length, 1)
     assert.equal(sent[0].staged, true)
     assert.ok(!('instance' in sent[0]), 'no token: the server already knows its own staging path')
-    assert.equal(readFileSync(join(stagePath, 'output', 'page.html'), 'utf8'), '<p>rendered</p>')
-    const link = join(stagePath, 'output', 'alias.html')
+    const publishStagePath = `${stagePath}-7`
+    assert.equal(readFileSync(join(publishStagePath, 'output', 'page.html'), 'utf8'), '<p>rendered</p>')
+    const link = join(publishStagePath, 'output', 'alias.html')
     assert.equal(lstatSync(link).isSymbolicLink(), true)
     assert.equal(readlinkSync(link), 'page.html')
   } finally {
@@ -42,18 +43,32 @@ test('a failed clone answers the RPC as a failure, never as staged', async () =>
   const { root, instance } = instanceTree()
   try {
     const sent = []
-    const handle = createHandoff({
-      job: { name: 'course', stagePath: join(root, 'staging') },
-      send: payload => sent.push(payload),
-      rsyncParent: join(root, 'module'),
-      cloneImpl: () => { throw new Error('disk is full') },
-    })
-    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
-    assert.equal(sent.length, 1)
-    assert.equal(sent[0].t, 'rpc-result')
-    assert.equal(sent[0].id, 7)
-    assert.equal(sent[0].ok, false)
-    assert.match(sent[0].error, /could not stage the build instance: disk is full/)
+    const workerReplies = []
+    const errors = []
+    const originalError = console.error
+    console.error = message => errors.push(String(message))
+    try {
+      const handle = createHandoff({
+        job: { name: 'course', stagePath: join(root, 'staging') },
+        send: payload => sent.push(payload),
+        rsyncParent: join(root, 'module'),
+        cloneImpl: () => { throw new Error('disk is full') },
+      })
+      await handle(
+        { t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] },
+        { send: payload => workerReplies.push(payload) },
+      )
+    } finally {
+      console.error = originalError
+    }
+    assert.equal(sent.length, 0, 'nothing goes to the server socket: the relay drops executor-sent rpc-results')
+    assert.equal(workerReplies.length, 1)
+    assert.equal(workerReplies[0].t, 'rpc-result')
+    assert.equal(workerReplies[0].id, 7)
+    assert.equal(workerReplies[0].ok, false)
+    assert.match(workerReplies[0].error, /could not stage the build instance: disk is full/)
+    assert.equal(errors.length, 1, 'the failure is loud on the executor too')
+    assert.match(errors[0], /could not stage the build instance: disk is full/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -85,16 +100,30 @@ test('an instance outside the rsync module fails the RPC, never the address', as
   const { root, instance } = instanceTree()
   try {
     const sent = []
-    const handle = createHandoff({
-      job: { name: 'course' },
-      send: payload => sent.push(payload),
-      rsyncParent: join(root, 'module'),
-    })
-    await handle({ t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] }, 'channel')
-    assert.equal(sent.length, 1)
-    assert.equal(sent[0].t, 'rpc-result')
-    assert.equal(sent[0].ok, false)
-    assert.match(sent[0].error, /outside the rsync module/)
+    const workerReplies = []
+    const errors = []
+    const originalError = console.error
+    console.error = message => errors.push(String(message))
+    try {
+      const handle = createHandoff({
+        job: { name: 'course' },
+        send: payload => sent.push(payload),
+        rsyncParent: join(root, 'module'),
+      })
+      await handle(
+        { t: 'rpc', id: 7, m: 'publishBuildInstance', a: ['course', 'rev', 1, instance, []] },
+        { send: payload => workerReplies.push(payload) },
+      )
+    } finally {
+      console.error = originalError
+    }
+    assert.equal(sent.length, 0, 'nothing goes to the server socket: the relay drops executor-sent rpc-results')
+    assert.equal(workerReplies.length, 1)
+    assert.equal(workerReplies[0].t, 'rpc-result')
+    assert.equal(workerReplies[0].ok, false)
+    assert.match(workerReplies[0].error, /outside the rsync module/)
+    assert.equal(errors.length, 1, 'the failure is loud on the executor too')
+    assert.match(errors[0], /could not address the build instance/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

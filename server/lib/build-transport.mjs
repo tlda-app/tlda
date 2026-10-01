@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url'
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { WebSocket } from 'ws'
-import { EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION, requireMatchingExecutorRevision } from './build-executor-protocol.mjs'
+import { EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION, colocatedPublishStagePath, requireMatchingExecutorRevision } from './build-executor-protocol.mjs'
 import { linkTree } from './tree-clone.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -377,10 +377,11 @@ export async function checkExecutorHealthWithRetry({
  * per build with untar at 36 MB/s the slowest operation in the pipeline.
  *
  * Co-located (`colocated: true`) keeps that rule with the network removed.
- * The server names a fresh staging directory in the job itself, on the
- * filesystem both ends share; the executor clones the instance into it and
- * answers `staged: true`, and the server substitutes its OWN path — the one
- * it sent, not one it was told. Same trust, no transfer.
+ * The server names a fresh staging base in the job itself, on the
+ * filesystem both ends share; for each publish RPC the executor clones the
+ * instance into the directory both ends derive from that base and the RPC
+ * id, and answers `staged: true`, and the server substitutes its OWN
+ * derived path — never one it was told. Same trust, no transfer.
  *
  * What it still cannot do: publish. The head moves only inside
  * `publishBuildInstance` (build-dispatch.mjs), behind an ancestry check, in the
@@ -544,14 +545,18 @@ export function createRemoteTransport({
         const indices = EXECUTOR_PATH_ARGUMENTS[message.m]
         if (!indices || !Array.isArray(message.a)) return message
         if (message.staged) {
-          // The executor filled the staging this end named in the job. The
-          // path substituted is the server's OWN — the one it sent, not one
-          // it was told — so co-location changes the transfer, not the trust.
+          // The executor filled the per-publish staging both ends derive
+          // from the base this end named in the job. The path substituted is
+          // the server's OWN derivation — never one it was told — so
+          // co-location changes the transfer, not the trust. Each publish
+          // lands in its own directory and each is torn down with the build.
           if (!stagePath) throw new Error(`executor reported staged for ${job.name} but this build named no staging`)
-          if (!existsSync(stagePath)) {
-            throw new Error(`executor reported staged for ${job.name} but ${stagePath} does not exist`)
+          const publishStagePath = colocatedPublishStagePath(stagePath, message.id)
+          if (!existsSync(publishStagePath)) {
+            throw new Error(`executor reported staged for ${job.name} but ${publishStagePath} does not exist`)
           }
-          for (const index of indices) message.a[index] = stagePath
+          staged.push(publishStagePath)
+          for (const index of indices) message.a[index] = publishStagePath
           return message
         }
         if (message.instance?.token) {
@@ -631,8 +636,10 @@ export function createRemoteTransport({
         mkdirSync(stagingRoot, { recursive: true })
         sweepStaleStaging()
         if (colocated) {
+          // The base only: per-publish directories derive from it in
+          // `localizePaths` and are pushed to `staged` there, so teardown
+          // sees exactly the directories that exist.
           stagePath = join(stagingRoot, `${COLOCATED_STAGE_PREFIX}${randomUUID()}`)
-          staged.push(stagePath)
         }
 
         socket = connect(socketUrl)

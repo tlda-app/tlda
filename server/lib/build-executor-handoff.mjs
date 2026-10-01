@@ -1,7 +1,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { relative, sep } from 'node:path'
 
-import { EXECUTOR_PATH_ARGUMENTS } from './build-executor-protocol.mjs'
+import { EXECUTOR_PATH_ARGUMENTS, colocatedPublishStagePath } from './build-executor-protocol.mjs'
 import { cloneTree } from './tree-clone.mjs'
 
 /**
@@ -33,21 +33,23 @@ export function rsyncInstanceName(rsyncParent, instanceProject) {
  *
  * Two cases:
  *
- * - `job.stagePath` (co-located): the server named a staging directory in the
+ * - `job.stagePath` (co-located): the server named a staging base in the
  *   job, on the filesystem both ends share. The executor clones the instance
- *   into it and forwards the message with `staged: true`. The server
- *   substitutes its OWN stagePath — the executor never names a path the
- *   server reads, so the machine-boundary trust rule survives co-location
- *   unchanged.
+ *   into the per-publish directory derived from it and the RPC id, and
+ *   forwards the message with `staged: true`. The server substitutes its OWN
+ *   derived path — the executor never names a path the server reads, so the
+ *   machine-boundary trust rule survives co-location unchanged.
  * - otherwise (network): the executor answers the instance's rsync address
  *   and the server pulls it with `rsync -az` into its own staging.
  * - no instance at all: a failed build before materialization. Forwarded
  *   unchanged; the server nulls the path arguments itself.
  *
- * A failed clone answers the RPC as the failure it is, directly. The worker
- * is blocked awaiting this RPC; leaving it to its own deadline would report a
- * timeout for what was a disk error, and forwarding the message as staged
- * would publish a half-filled tree.
+ * A failed clone answers the RPC as the failure it is, directly on the
+ * worker's own channel. The worker is blocked awaiting this RPC; leaving it
+ * to its own deadline would report a timeout for what was a disk error,
+ * answering over the server socket would be dropped by the relay for the
+ * same silence, and forwarding the message as staged would publish a
+ * half-filled tree.
  */
 /**
  * The rsync daemon module config, as text. Pure so the suite can assert on
@@ -113,10 +115,16 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
         if (job.stagePath) {
           try {
             const started = Date.now()
-            const { method } = await cloneImpl(instanceProject, job.stagePath)
+            const publishStagePath = colocatedPublishStagePath(job.stagePath, message.id)
+            const { method } = await cloneImpl(instanceProject, publishStagePath)
             console.log(`[build-executor] ${job.name}: staged the instance in ${Date.now() - started}ms (${method})`)
           } catch (error) {
-            send({ t: 'rpc-result', id: message.id, ok: false, error: `executor could not stage the build instance: ${error.message}` })
+            // Answered on the worker's OWN channel, not the server socket:
+            // the server relays worker envelopes, it never answers them, so
+            // an rpc-result sent there is dropped and the worker sits out
+            // its 240s deadline for what was a disk error.
+            console.error(`[build-executor] ${job.name}: could not stage the build instance: ${error.message}`)
+            channel.send({ t: 'rpc-result', id: message.id, ok: false, error: `executor could not stage the build instance: ${error.message}` })
             return { workerChannel: channel }
           }
           send({ ...message, staged: true })
@@ -126,7 +134,10 @@ export function createHandoff({ job, send, cloneImpl = cloneTree, rsyncParent, o
         try {
           name = rsyncInstanceName(rsyncParent, instanceProject)
         } catch (error) {
-          send({ t: 'rpc-result', id: message.id, ok: false, error: error.message })
+          // Same direction as the clone failure above: the worker's channel,
+          // never the server socket, and loud on this end too.
+          console.error(`[build-executor] ${job.name}: could not address the build instance: ${error.message}`)
+          channel.send({ t: 'rpc-result', id: message.id, ok: false, error: error.message })
           return { workerChannel: channel }
         }
         send({ ...message, instance: { name } })

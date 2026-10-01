@@ -358,8 +358,23 @@ function handleJob(socket, frame) {
           // to its own deadline.
           socket.workerChannel = channel
           handleWorkerMessage(message, channel).catch(error => {
+            // Answered on this message's own worker channel, like the
+            // handoff's known failures: the server drops executor-sent
+            // rpc-results, so the socket is a black hole with a 240s
+            // timer. Guarded, because a dead worker must not turn its own
+            // failure reply into an unhandled rejection in this loop.
             console.error(`[build-executor] ${job.name}: handoff failed: ${error?.message || error}`)
-            send({ t: 'rpc-result', id: message.id, ok: false, error: `executor handoff failed: ${error?.message || error}` })
+            try {
+              channel.send({ t: 'rpc-result', id: message.id, ok: false, error: `executor handoff failed: ${error?.message || error}` })
+            } catch (sendError) {
+              // Only a dead reply channel is tolerated: the worker is
+              // already gone, the handoff error above is the record, and
+              // there is no one left to answer. Anything else is a real bug
+              // and keeps propagating instead of dying quietly in a reply
+              // path.
+              if (sendError?.code !== 'ERR_IPC_CHANNEL_CLOSED') throw sendError
+              console.error(`[build-executor] ${job.name}: worker was already gone; handoff failure above went unanswered`)
+            }
           })
         },
         onError(error) { send({ t: 'executor-error', error: error.message }) },

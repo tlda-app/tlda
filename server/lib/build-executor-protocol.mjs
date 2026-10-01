@@ -10,10 +10,10 @@
  *
  * Server -> executor:
  *   { t: 'job', job }            the first frame; nothing else precedes it.
- *                                  `job.stagePath` (co-located only) is a
- *                                  staging directory the SERVER named, on the
- *                                  filesystem both ends share, for the
- *                                  executor to clone the instance into.
+ *                                  `job.stagePath` (co-located only) is the
+ *                                  staging base the SERVER named, on the
+ *                                  filesystem both ends share; each publish
+ *                                  derives its own directory from it (below).
  *   { t: 'rpc-result', ... }     verbatim, straight to the worker
  *   { t: 'cancel' }              kill the worker's process group
  *   { t: 'setPriority', id, value } switch the worker process group between
@@ -26,8 +26,11 @@
  *                                  two path-bearing RPCs, which the executor
  *                                  annotates before forwarding:
  *     staged: true               co-located: the instance is cloned into the
- *                                  job's stagePath; the server substitutes its
- *                                  OWN path, never one it was told.
+ *                                  per-publish directory both ends derive
+ *                                  from the job's stagePath and the RPC id
+ *                                  (`colocatedPublishStagePath`); the server
+ *                                  substitutes its OWN derived path, never
+ *                                  one it was told.
  *     instance: { name }         network: the instance's path relative to the
  *                                  executor's rsync module; the server pulls
  *                                  it with `rsync -az` into its own staging.
@@ -66,3 +69,24 @@ export const EXECUTOR_PATH_ARGUMENTS = Object.freeze({
   publishBuildInstance: [3],
   publishBuildDiagnostics: [1],
 })
+
+/**
+ * The staging directory for ONE co-located publish RPC.
+ *
+ * A book build issues dozens of publishBuildInstance RPCs (per-unit plus
+ * final) and each needs its own destination: cloning every publish into the
+ * job's single stagePath collides on the second one, because `cloneTree`
+ * refuses an existing destination. Both ends derive this path
+ * deterministically from the server-named base and the worker RPC's id, so
+ * no new frame crosses the wire and the executor still never names a path
+ * the server reads.
+ *
+ * The id is validated, not trusted: the worker's ids are `nextRpcId++`
+ * integers, and anything else here is a bug or tampering, not a publish.
+ */
+export function colocatedPublishStagePath(stagePath, rpcId) {
+  if (!Number.isInteger(rpcId)) {
+    throw new Error(`co-located publish RPC carries no integer id to stage under: ${JSON.stringify(rpcId)}`)
+  }
+  return `${stagePath}-${rpcId}`
+}

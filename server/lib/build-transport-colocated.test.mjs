@@ -86,9 +86,11 @@ test('a staged RPC substitutes the server own path and strips the marker', async
   const { sockets, stagingRoot } = startColocated({ onMessage: message => received.push(message) })
   try {
     const frame = await openedJob(sockets)
-    // The executor's clone, simulated: content appears at the named staging.
-    mkdirSync(join(frame.job.stagePath, 'output'), { recursive: true })
-    writeFileSync(join(frame.job.stagePath, 'output', 'page.html'), '<p>rendered</p>')
+    // The executor's clone, simulated: content appears at the per-publish
+    // staging both ends derive from the base and the RPC id.
+    const publishStagePath = `${frame.job.stagePath}-11`
+    mkdirSync(join(publishStagePath, 'output'), { recursive: true })
+    writeFileSync(join(publishStagePath, 'output', 'page.html'), '<p>rendered</p>')
     sockets[0].emit('message', Buffer.from(JSON.stringify({
       t: 'rpc', id: 11, m: 'publishBuildInstance',
       a: ['course', 'rev', 1, '/executor/claims/this', []],
@@ -97,7 +99,7 @@ test('a staged RPC substitutes the server own path and strips the marker', async
     for (let i = 0; i < 100 && received.length === 0; i++) await new Promise(r => setTimeout(r, 10))
     assert.equal(received.length, 1)
     // The executor's string is discarded, not validated — same rule as the pull.
-    assert.equal(received[0].a[3], frame.job.stagePath)
+    assert.equal(received[0].a[3], publishStagePath)
     assert.ok(!('staged' in received[0]), 'the relay never sees the transport marker')
     assert.ok(!('instance' in received[0]))
   } finally {
@@ -132,18 +134,32 @@ test('a staged RPC for staging that never arrived fails the RPC, not the build',
   }
 })
 
-test('co-located staging is removed when the build settles', async () => {
+test('every per-publish staging is removed when the build settles', async () => {
+  const received = []
   let resolveExit
   const exited = new Promise(resolve => { resolveExit = resolve })
-  const started = startColocated({ onExit: (...args) => resolveExit(args) })
+  const started = startColocated({
+    onMessage: message => received.push(message),
+    onExit: (...args) => resolveExit(args),
+  })
   const frame = await openedJob(started.sockets)
-  const stagePath = frame.job.stagePath
-  mkdirSync(stagePath, { recursive: true })
+  for (const id of [11, 12]) {
+    mkdirSync(join(`${frame.job.stagePath}-${id}`, 'output'), { recursive: true })
+    started.sockets[0].emit('message', Buffer.from(JSON.stringify({
+      t: 'rpc', id, m: 'publishBuildInstance',
+      a: ['course', 'rev', 1, '/executor/claims/this', []],
+      staged: true,
+    })))
+  }
+  for (let i = 0; i < 100 && received.length < 2; i++) await new Promise(r => setTimeout(r, 10))
+  assert.equal(received.length, 2)
+  assert.equal(existsSync(frame.job.stagePath), false, 'the base itself is never created')
   started.sockets[0].emit('message', Buffer.from(JSON.stringify({ t: 'exit', code: 0, signal: null, output: '' })))
   // onExit fires after the staged trees are removed, so awaiting it first is
   // deterministic rather than a poll.
   await exited
-  assert.equal(existsSync(stagePath), false)
+  assert.equal(existsSync(`${frame.job.stagePath}-11`), false)
+  assert.equal(existsSync(`${frame.job.stagePath}-12`), false)
   rmSync(started.stagingRoot, { recursive: true, force: true })
 })
 
