@@ -54,6 +54,7 @@ import { requestEarlierChatHistory, subscribeChat } from '../fleet/chat-subscrip
 import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
 // @ts-ignore — vanilla JS module
 import { anchorChatScrollPosition, anchoredTailTop, chatScrollStartOf, chatScrollStoreKey, collapseLandingScrollTop, decideScrollRestore, isReaderInputInFlight, nextEarlierChatHistoryWindow, readChatScrollState, shouldPrefetchEarlierChatHistory, writeChatScrollState, CHAT_SCROLL_STORE_VERSION } from './chatViewportAnchor.mjs'
+import { createReversalDetector, createEngageWatcher } from './chatScrollDetectors.mjs'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 // @ts-ignore — vanilla JS module
 import {
@@ -2588,6 +2589,26 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // position the timer needs to see and silently cancel every debounced
   // follow-off before it can fire.
   const pendingDepartureRef = useRef(false)
+  // The two scroll-failure detectors (Skip, 10/1: the tab must name the bug
+  // itself). useState initializers hold the pure step machines from
+  // chatScrollDetectors.mjs — stable per mount, never set, never rendered;
+  // the machinery below feeds them write-only and the sampling effect emits.
+  // Record-only: nothing here is read for control flow.
+  const [reversalDetector] = useState(() => createReversalDetector())
+  const [engageWatcher] = useState(() => createEngageWatcher())
+  // useCallback on the stable persistKey so setModelTop can name it without
+  // churning identity (persistKey never changes mid-mount).
+  const emitChatScrollDetector = useCallback((msg: string, data: Record<string, unknown>) => {
+    const rounded: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(data)) {
+      rounded[key] = typeof value === 'number' ? Math.round(value * 10) / 10 : value
+    }
+    const payload = { panelId: persistKey ?? 'unknown', ...rounded }
+    log.metric('chat-scroll', msg, payload)
+    // Until chat-scroll metrics are remotely readable, anomaly events also
+    // go to the console so any Playwright/console read sees them.
+    console.warn(`[chat-scroll] ${msg}`, payload)
+  }, [persistKey])
   const didStartReachRef = useRef(false)
   const persistThrottleRef = useRef(0)
   const pendingPersistRef = useRef<Record<string, unknown> | null>(null)
@@ -2667,9 +2688,13 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     onTailModeChange?.(next, getDetail())
   }, [onTailModeChange])
 
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean }) => {
+  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, pinDown?: boolean }) => {
     const prevTop = modelTopRef.current
-    const top = clampTop(nextTop)
+    // pinDown is the commit-effect's one-sided arrival pin (see there): the
+    // position may move down-list toward the tail, never up-list away from
+    // it. The clamp still floors at 0 and still ceilings a down-move at the
+    // tail; the max only refuses the up-move a shrink-commit would pin.
+    const top = opts?.pinDown ? Math.max(prevTop, clampTop(nextTop)) : clampTop(nextTop)
     modelTopRef.current = top
     // One tail read for the whole decision, so the direction below compares
     // like with like even while content grows underneath the gesture.
@@ -2689,7 +2714,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       }
       pendingDepartureRef.current = false
       setTailMode(true, getDetail)
+      engageWatcher.reset()
     } else if (opts?.fromGesture) {
+      reversalDetector.noteGesture()
       // Direction of motion decides follow intent, not distance — Skip, 9/29.
       // List-driven moves (arrival anchors, measurement, restore) preserve
       // intent; only his hand changes it, plus the explicit jump above.
@@ -2729,6 +2756,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
           if (stillAway) setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
         }, ANCHORED_FOLLOW_OFF_SETTLE_MS)
       }
+      // After the re-engage decision above, so a re-engaging sample resets
+      // the dwell instead of feeding it.
+      const engageEvt = engageWatcher.noteGestureSample({
+        inRegion: newBottom <= tailEpsRef.current,
+        following: tailModeRef.current,
+        newBottom,
+      })
+      if (engageEvt) emitChatScrollDetector('tail-engage-failure', { ...engageEvt, tailEpsPx: tailEpsRef.current })
     }
     onAtBottomChange?.(atBottom)
     // Keep one rendered viewport ahead of the reader. Event count cannot tell
@@ -2750,7 +2785,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       }
     }
     setGeometryVersion(version => version + 1)
-  }, [clampTop, initialHistoryWindow, onAtBottomChange, onStartReached, scrollSnapshot, setTailMode, tailTop, viewportHeight])
+  }, [clampTop, emitChatScrollDetector, engageWatcher, initialHistoryWindow, onAtBottomChange, onStartReached, reversalDetector, scrollSnapshot, setTailMode, tailTop, viewportHeight])
 
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
@@ -2894,8 +2929,24 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // instead so arrivals hold the reader's content still; the settle timer
     // commits follow-off if they stay away, and a return to the bottom
     // re-engages follow through setModelTop.
-    if (wasReset || previousKeys.length === 0 || (tailModeRef.current && !pendingDepartureRef.current)) {
+    if (wasReset || previousKeys.length === 0) {
       scrollToTail()
+      return
+    }
+    // One-sided on arrival commits too — the third follow pin. scrollToTail
+    // hard-pins to the new tail, which is right when the commit grew it and
+    // an up-snap when the commit shrank it (a thinking line clearing
+    // outweighs the message landing: +40/-16 in the jsdom status-churn
+    // probe). pinDown keeps the follow-engage and the down-move and refuses
+    // only the up-move, same rule and same transient gap as the other two
+    // pins. Mount/reset above keep the hard pin: a fresh view starts at the
+    // tail. The jump button and go-to-tail loop keep scrollToTail: an
+    // explicit gesture means the tail, not a hold.
+    if (tailModeRef.current && !pendingDepartureRef.current) {
+      reversalDetector.noteCommit('arrival', tailTop() - modelTopRef.current)
+      setModelTop(tailTop(), { forceTail: true, pinDown: true })
+      const commitScroller = scrollerRef.current
+      if (commitScroller) recenterSensor(commitScroller)
       return
     }
     const oldTop = modelTopRef.current
@@ -2913,6 +2964,17 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
     const newAnchorTop = anchorKey ? geometry.starts.get(anchorKey) : undefined
     setModelTop((newAnchorTop ?? modelTopRef.current) + anchorOffset)
+    // Hands-off strand check: an arrival that finds the reader in the bottom
+    // region but off follow means arrivals piling below an unmoving
+    // viewport. The pending-departure gate inside keeps an armed departure
+    // from reporting as a failure.
+    const pileEvt = engageWatcher.noteArrivalWhileOff({
+      bottomDistance: tailTop() - modelTopRef.current,
+      eps: tailEpsRef.current,
+      pendingDeparture: pendingDepartureRef.current,
+      commitKind: 'arrival',
+    })
+    if (pileEvt) emitChatScrollDetector('tail-engage-failure', { ...pileEvt, tailEpsPx: tailEpsRef.current })
   }, [itemKeySignature, resetKey, persistKey])
 
   // Persist the reader's anchor so a reload lands where they were. Runs after
@@ -3069,6 +3131,22 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   useLayoutEffect(() => {
     reconcileRowHeights()
   }, [reconcileRowHeights])
+
+  // Reversal-detector sampling. geometryVersion moves on every setModelTop,
+  // viewport apply, and reconcile, so this sees the settled modelTop after
+  // every move whatever path made it — including the direct ref writes that
+  // bypass setModelTop. Declared after the commit and reconcile effects so
+  // one flush samples once, post-pin. Record-only.
+  useLayoutEffect(() => {
+    const evt = reversalDetector.noteSample({
+      top: modelTopRef.current,
+      tail: tailTop(),
+      following: tailModeRef.current,
+    })
+    if (evt) emitChatScrollDetector('arrival-reversal', evt)
+    // tailTop's identity churns on every re-measure; extra runs re-sample an
+    // unmoved top and no-op inside noteSample, so this adds no real churn.
+  }, [geometryVersion, emitChatScrollDetector, reversalDetector, tailTop])
 
   // One observer over the ROWS, not over the list.
   //

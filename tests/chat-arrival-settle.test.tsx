@@ -179,8 +179,16 @@ async function mountList({ rowCount = 50 } = {}) {
       el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
     })
   }
-  const appendRow = async (key) => {
+  const appendRow = async (key, h = ROW_H) => {
     items = [...items, { key }]
+    heights.set(key, h)
+    await act(async () => { root.render(renderList()) })
+  }
+  // One commit replacing the whole key list (message lands AND status clears
+  // together), with scripted heights for the incoming keys.
+  const setItems = async (nextKeys, hmap = {}) => {
+    items = nextKeys.map(key => ({ key }))
+    for (const [k, h] of Object.entries(hmap)) heights.set(k, h)
     await act(async () => { root.render(renderList()) })
   }
   // Same-items resize through the row observer (no render of ours): the row
@@ -199,7 +207,7 @@ async function mountList({ rowCount = 50 } = {}) {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readModelTop, scrollBy, appendRow, resizeRowAndFlush, quiet, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, appendRow, setItems, resizeRowAndFlush, quiet, unmount }
 }
 
 test('an arrival inside the follow-off settle window holds position', async () => {
@@ -346,6 +354,31 @@ test('a tail shrink while following holds instead of snapping back up', async ()
     // The gap closes on the next arrival — following resumes at the true tail.
     await list.appendRow('m51-next')
     assert.ok(list.readModelTop() > afterArrival, 'the next arrival advances down the true tail')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a shrink-commit while following holds instead of snapping back up', async () => {
+  // The commit path's own one-sided pin (10/1): the message landing and the
+  // thinking line clearing in ONE commit shrink the tail net, and the old
+  // hard pin snapped modelTop up with it (+40/-16 in the status-churn
+  // probe). The arrival still engages follow and still moves down-list on
+  // growth; only the up-move is refused. Same rule, same gap, same closers.
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+    const keys50 = Array.from({ length: 50 }, (_, i) => `m${i}`)
+    await list.appendRow('status', 40)
+    const afterStatus = list.readModelTop()
+    // Message lands (+24) and status clears (-40) in one commit: net -16.
+    await list.setItems([...keys50, 'm51-msg'], { 'm51-msg': 24 })
+    assert.equal(list.readModelTop(), afterStatus, 'follow holds on a shrink-commit; no up-snap')
+    assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
+    // The gap closes on the next arrival — following resumes at the true tail.
+    await list.appendRow('m52-next')
+    assert.ok(list.readModelTop() > afterStatus, 'the next arrival advances down the true tail')
     assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
   } finally {
     await list.unmount()
