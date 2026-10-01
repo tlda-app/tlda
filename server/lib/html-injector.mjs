@@ -1750,6 +1750,23 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-height', rect.height + 'px');
       pages[p].style.setProperty('--slide-scale', '1');
     }
+
+    // Reveal sizes its scroll-view page boxes from the viewport at layout
+    // time, so the strip above is only placement until Reveal lays out
+    // against the actual sized viewport. Lay out now that placement is
+    // real. A layout pass resets the scroll-view address to the first
+    // slide (see addressFragmentTarget), so re-assert the slide that was
+    // current before laying out.
+    if (Reveal.layout && Reveal.isScrollView && Reveal.isScrollView()) {
+      var addrBefore = (Reveal.getIndices && Reveal.getIndices()) || {};
+      try { Reveal.layout(); } catch (layoutErr) { /* placement stands */ }
+      if (addrBefore.h !== undefined && addrBefore.h !== null && Reveal.setCurrentScrollPage) {
+        var backTo = deckPageAtAddress(addrBefore.h, addrBefore.v || 0);
+        if (backTo && Reveal.getCurrentSlide() !== backTo.section) {
+          Reveal.setCurrentScrollPage(backTo.section, backTo.index, 0);
+        }
+      }
+    }
   }
 
   // ---- tlda navigator handshake -------------------------------------------
