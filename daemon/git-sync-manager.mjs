@@ -83,11 +83,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const viewed = liveViewedDocs(await fetchViewing())
       for (const project of viewed) {
         const runtime = runtimes.get(project)
-        if (!runtime || runtime.item.remote) continue
+        if (!runtime || runtime.item.remote || runtime.settleInFlight) continue
         const dirty = await runtime.sync.dirtyTrackedMembers().catch(error => {
           log.warn(`${project}: recovery sweep failed: ${error.message}`)
           return []
         })
+        // Recheck after the git-status await: a watch settle may have started
+        // while it was in flight, and noting now would duplicate its submit.
+        if (runtime.settleInFlight) continue
         if (dirty.length) runtime.cluster.note(path.join(runtime.item.sourceDir, dirty[0]), 'recovery')
       }
     } catch (error) {
@@ -297,6 +300,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const settleEditCluster = async ({ fromEdit = false, trigger = 'watch', triggerFile = null } = {}) => {
       const rel = triggerFile ? path.relative(item.sourceDir, triggerFile).split(path.sep).join('/') : null
       log.info(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
+      // Coalesce with the recovery sweep: while this settle runs, the tree is
+      // still dirty, so a sweep that checked now would note the same content
+      // and submit the same revision a second time. The sweep skips projects
+      // with a settle in flight; a genuinely missed event has no settle
+      // running, so recovery still catches it.
+      runtime.settleInFlight = true
       try {
         // settle() reports failure two ways and only one of them was audible.
         // A THROW is logged below; a returned { ok: false } was dropped on the
@@ -348,6 +357,8 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       } catch (error) {
         // Keep the watcher live after a rejected proposal so a later member edit can repair it.
         log.warn(`${item.project}: proposal failed: ${error.message}`)
+      } finally {
+        runtime.settleInFlight = false
       }
     }
     const cluster = createEditClusterDebouncer({
@@ -379,7 +390,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Math.max(15, Number(item.pollSeconds) || 60) * 1000,
     ) : null
     remoteTimer?.unref?.()
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers }
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false }
     runtimes.set(item.project, runtime)
     await sync.recover()
     await refreshWatchedMembers()

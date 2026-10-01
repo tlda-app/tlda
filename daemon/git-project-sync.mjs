@@ -110,6 +110,10 @@ export function createGitProjectSync({
   const sharedRef = `refs/tlda/source/${projectPart}`
   const fetchedRef = `refs/tlda/fetched/${projectPart}`
   let chain = Promise.resolve()
+  // The settled revision settle() last submitted. A watch settle and a
+  // recovery settle can both be queued for one save and both run through this
+  // chain; the second yields the same revision and must not push it again.
+  let lastSubmittedRevision = null
   let configuredRoots = []
   function setDocumentRoots(values = []) {
     configuredRoots = [...new Set(values
@@ -790,6 +794,17 @@ export function createGitProjectSync({
     }
     const committed = await commitSettledTree()
     if (!committed.ok) return committed
+    // Revision-level submit idempotency: one save submits once. This runs
+    // inside the serialized chain, so a recovery settle queued behind a watch
+    // settle reaches here only after the watch settle has committed — and
+    // settledCommit then returns HEAD, the revision just submitted. Skipping
+    // the second push is what makes the race a no-op in either order; the
+    // equal-tree check below cannot do it, because the fetched head is stale
+    // until headChanged runs. Recorded only on ok, so a failed push (throw)
+    // or a WrongHead-derived refusal still retries on the next settle.
+    if (committed.revision === lastSubmittedRevision) {
+      return { ok: true, status: 'already-submitted', revision: committed.revision, dropped: committed.dropped }
+    }
     const shared = await rev(fetchedRef) || await rev(appliedRef)
     if (shared) {
       const [oursTree, sharedTree] = await Promise.all([
@@ -800,7 +815,12 @@ export function createGitProjectSync({
     }
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.
-    return { ...(await pushRevision(committed.revision, { members: committed.members })), dropped: committed.dropped }
+    const submitted = await pushRevision(committed.revision, { members: committed.members })
+    // The SETTLED revision, not the pushed one: on the WrongHead path the push
+    // that lands is a combined commit, but the settled content is inside it,
+    // so a later settle yielding this revision is still a duplicate.
+    if (submitted?.ok) lastSubmittedRevision = committed.revision
+    return { ...submitted, dropped: committed.dropped }
   }
 
   async function submitCurrent(options = {}) {
