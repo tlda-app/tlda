@@ -63,12 +63,80 @@ export function createBuildQueue({
   const now = Date.now
   const running = new Map()
   let activeCount = 0
-  let transitions = Promise.resolve()
+  // One serialized executor, two queues. High carries every admission, drain,
+  // disposition and kill in FIFO order; low carries only bounded thin chunks.
+  // After each operation the executor runs the oldest high op if any, else the
+  // oldest low op — so a new admission's ack never waits behind bulk thinning
+  // while all store mutation stays serialized under this one authority. Strict
+  // priority: under a continuous stream of high ops, low chunks wait for a
+  // quiet moment; the per-admit linear tip check keeps the common case thin.
+  const highQueue = []
+  const lowQueue = []
+  let executorRunning = false
+  function pumpExecutor() {
+    if (executorRunning) return
+    const next = highQueue.length ? highQueue.shift() : lowQueue.shift()
+    if (!next) return
+    executorRunning = true
+    Promise.resolve()
+      .then(next.operation)
+      .then(
+        // The next op starts BEFORE the completed op's awaiters continue:
+        // that is the promise chain's attach order this replaces, and the
+        // queue's tests pin its observable effect (a disposition recorded
+        // by a follow-up op is visible immediately after the await).
+        value => { executorRunning = false; pumpExecutor(); next.resolve(value) },
+        error => { executorRunning = false; pumpExecutor(); next.reject(error) },
+      )
+  }
+  function enqueueExecutor(queue, operation) {
+    return new Promise((resolve, reject) => {
+      queue.push({ operation, resolve, reject })
+      pumpExecutor()
+    })
+  }
+  function transition(operation) { return enqueueExecutor(highQueue, operation) }
+  function transitionLow(operation) { return enqueueExecutor(lowQueue, operation) }
 
-  function transition(operation) {
-    const current = transitions.then(operation, operation)
-    transitions = current.catch(() => {})
-    return current
+  // Background full thins, coalesced per project: ONE chunk chain in flight
+  // per project no matter how many proposal refs re-admit it. The flag clears
+  // when the op STARTS, so work requested mid-op re-queues once and converges
+  // instead of piling O(pendings²) thins behind every admission.
+  const postAdmitEnqueued = new Set()
+  // Ancestry pairs per background thin chunk. thinPending is O(pendings²) git
+  // subprocesses; each chunk is bounded so a low op never hogs the executor.
+  // 25 pairs ≈ 2s worst link; unfinished work re-queues until no pairs remain.
+  const THIN_PAIR_BUDGET = 25
+
+  function requestPostAdmit(project) {
+    if (postAdmitEnqueued.has(project)) return false
+    postAdmitEnqueued.add(project)
+    void transitionLow(async () => {
+      postAdmitEnqueued.delete(project)
+      // Drain first: a duplicate admission must still nudge its pending row
+      // into a free worker slot (tested contract); coalescing means one
+      // drain per burst, not one per ref.
+      await drain()
+      const { done } = await thinPending(project, { pairBudget: THIN_PAIR_BUDGET })
+      if (!done) requestPostAdmit(project)
+    }).catch(error => logError(project, error))
+    return true
+  }
+
+  // Kill pendings this project's newest arrival supersedes: O(pendings) git
+  // checks instead of thinPending's O(pendings²). Runs before the foreground
+  // drain so rapid saves start only their tip; divergent rows survive for the
+  // full thin, which converges them. Same settle shape as thinPending.
+  async function thinLinearVsTip(project) {
+    const pending = store.list('pending', project)
+    if (pending.length < 2) return
+    const tip = pending.reduce((a, b) => (b.id > a.id ? b : a))
+    for (const row of pending) {
+      if (row.id === tip.id) continue
+      if (await isAncestor(row.revision, tip.revision, project)) {
+        await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
+      }
+    }
   }
 
   const jobFromRow = row => ({
@@ -92,22 +160,45 @@ export function createBuildQueue({
     await recordDisposition(jobFromRow(saved), terminal, result)
   }
 
-  async function thinPending(project = null) {
+  // Resumable thin cursors, one per project: pair index into the pending-id
+  // signature the chunk was listed from. Restarting every chunk at pair 0
+  // requeues forever when the first budget of pairs holds no ancestor, so a
+  // chunk resumes where the last one stopped; any membership change resets
+  // the cursor, and a full pass deletes it.
+  const thinCursors = new Map()
+  async function thinPending(project = null, { pairBudget = Infinity } = {}) {
     const pending = store.list('pending', project)
-    const remove = new Set()
+    const pairs = []
     for (const ancestor of pending) {
       for (const descendant of pending) {
         if (ancestor.id === descendant.id || ancestor.project !== descendant.project) continue
-        if (await isAncestor(ancestor.revision, descendant.revision, ancestor.project)) {
-          remove.add(ancestor.id)
-          break
-        }
+        pairs.push([ancestor, descendant])
       }
     }
+    const key = project ?? '\0all'
+    const signature = pending.map(row => row.id).join(',')
+    let cursor = thinCursors.get(key)
+    if (!cursor || cursor.signature !== signature) {
+      cursor = { signature, next: 0 }
+      thinCursors.set(key, cursor)
+    }
+    const remove = new Set()
+    const end = Math.min(pairs.length, cursor.next + pairBudget)
+    for (let index = cursor.next; index < end; index += 1) {
+      const [ancestor, descendant] = pairs[index]
+      if (!remove.has(ancestor.id)
+        && await isAncestor(ancestor.revision, descendant.revision, ancestor.project)) {
+        remove.add(ancestor.id)
+      }
+    }
+    cursor.next = end
     for (const row of pending) {
       if (!remove.has(row.id)) continue
       await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
     }
+    const done = cursor.next >= pairs.length
+    if (done) thinCursors.delete(key)
+    return { done }
   }
 
   async function killNeedingRebase(project, head) {
@@ -411,11 +502,13 @@ export function createBuildQueue({
       // These are the ordinary admission side effects, not proof that the row
       // still needs admission. Keep them on the queue transition chain, but do
       // not put the daemon's acknowledgement behind the publication lock.
+      // Thinning and draining ride the per-project coalescer: every proposal
+      // ref re-admits, and each one enqueueing its own O(pendings²) thin is
+      // what cubed chain load under a ref backlog.
       void transition(async () => {
         await recordAdmission(jobFromRow(existing))
         if (!['complete', 'failed', 'killed'].includes(existing.state)) {
-          await thinPending(project)
-          await drain()
+          requestPostAdmit(project)
         }
       }).catch(error => logError(project, error))
       return Promise.resolve(existing)
@@ -444,9 +537,17 @@ export function createBuildQueue({
       // `pending` build phase the admission just wrote and reads `building`
       // forever, for a build that was never going to run.
       if (fastRefusal) await recordDisposition(jobFromRow(admittedRow), 'killed', fastRefusal)
+      // The ack resolves after a LINEAR thin and a foreground drain — never
+      // after the full O(pendings²) thin, which held new-row acks 108–450s
+      // (measured 2026-10-01, daemon RPC abandoned at 15s). Neither inline
+      // step is ever skipped for queued background work: the drain starts
+      // this admission's viewed work before its ack, and the full thin runs
+      // only as bounded low chunks behind every high op. Single admission
+      // still thins-then-starts before its ack, which is the tested contract.
       if (!['complete', 'failed', 'killed'].includes(admittedRow.state)) {
-        await thinPending(project)
+        await thinLinearVsTip(project)
         await drain()
+        requestPostAdmit(project)
       }
       return admittedRow
     }))
@@ -455,8 +556,8 @@ export function createBuildQueue({
   async function publishedHeadChanged(project, head) {
     return transition(async () => {
       await killNeedingRebase(project, head)
-      await thinPending(project)
       await drain()
+      requestPostAdmit(project)
     })
   }
 
