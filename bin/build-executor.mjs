@@ -308,7 +308,7 @@ function handleJob(socket, frame) {
   socket.setBuildPriority = value => {
     if (handle?.setPriority) {
       const outcome = handle.setPriority(value)
-      console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${outcome?.ok === true ? 'ok' : JSON.stringify(outcome)}`)
+      console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${JSON.stringify(outcome)}`)
       return outcome
     }
     pendingPriority = value
@@ -369,6 +369,7 @@ function handleJob(socket, frame) {
       },
     )
     socket.buildHandle = handle
+    console.log(`[build-executor] ${job.name}: worker ${handle.pid} initial scheduling → ${JSON.stringify(handle.initialPriorityOutcome)}`)
   })().catch(failFast)
 }
 

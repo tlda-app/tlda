@@ -782,7 +782,12 @@ export function relayBuildOutputToRoom(project, line, skipped = 0) {
 }
 
 function describePriorityOutcome(outcome) {
-  if (!outcome || outcome.ok === true) return ''
+  if (!outcome) return ''
+  if (outcome.ok === true) {
+    if (outcome.remote) return ` — scheduling ${outcome.remote}`
+    const applied = Array.isArray(outcome.applied) ? ` applied [${outcome.applied.join(',')}]` : ''
+    return ` — scheduling ${outcome.mechanism || 'change'} ${outcome.mode || ''}${applied}`.trimEnd()
+  }
   if (outcome.remote) return ` — scheduling ${outcome.remote}`
   return ` — scheduling change failed (${outcome.reason || JSON.stringify(outcome.failures || []) || 'unknown'}), build runs on at its current class`
 }
