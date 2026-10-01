@@ -586,7 +586,9 @@ function HtmlPageBackground({ shape: _shape }: { shape: any }) {
 
 function HtmlPageComponent({ shape }: { shape: any }) {
   const editor = useEditor()
-  const isDark = useValue('isDarkMode', () => editor.user.getIsDarkMode(), [editor])
+  const [isDark, setIsDark] = useState(
+    () => document.documentElement.dataset.theme === 'dark'
+  )
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const measuredGeometryWriterRef = useRef(createMeasuredGeometryWriter())
@@ -594,6 +596,15 @@ function HtmlPageComponent({ shape }: { shape: any }) {
 
   const detachRglSyncRef = useRef<(() => void) | null>(null)
   const detachCanvasMarksRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    const root = document.documentElement
+    const syncTheme = () => setIsDark(root.dataset.theme === 'dark')
+    syncTheme()
+    const observer = new MutationObserver(syncTheme)
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme'] })
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     measuredGeometryWriterRef.current = createMeasuredGeometryWriter()
