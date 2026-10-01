@@ -38,7 +38,6 @@ import { withoutAbsentSupportFilters } from './qmd-support-filters.mjs'
 import { findTldaManifests, manifestTitleFromHtml, readTldaManifest } from './tlda-manifest.mjs'
 import { injectQuartoOutputProvenance } from './quarto-output-provenance.mjs'
 import { markQuartoSourceLines } from './quarto-source-lines.mjs'
-import { defuseColorMacrosInTree, restorePageColorHashes } from './qmd-color-macro-defuse.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -1902,18 +1901,12 @@ export function publishLinearIntoBook(outDir, bookDir, deck, addLog = () => {}) 
   // artifact path no deck content names, so the rewrite cannot hit prose.
   const stem = basename(deck).replace(/\.qmd$/i, '')
   const sourceFiles = join(outDir, rendered.replace(/\.html$/i, '_files'))
-  const hasSidecar = existsSync(sourceFiles)
-  if (hasSidecar) {
+  if (existsSync(sourceFiles)) {
     const targetFiles = join(bookDir, deck.replace(/\.qmd$/i, '-linear_files'))
     rmSync(targetFiles, { recursive: true, force: true })
     cpSync(sourceFiles, targetFiles, { recursive: true })
+    writeFileSync(target, readFileSync(target, 'utf8').replaceAll(`${stem}_files/`, `${stem}-linear_files/`))
   }
-  // Linear pages take no other post-processing, but they render from the same
-  // defused source, so their math carries doubled hashes until restored here.
-  const before = readFileSync(target, 'utf8')
-  const restored = restorePageColorHashes(before, `${deck} linear`, addLog)
-  const renamed = hasSidecar ? restored.replaceAll(`${stem}_files/`, `${stem}-linear_files/`) : restored
-  if (renamed !== before) writeFileSync(target, renamed)
   return true
 }
 
@@ -2369,7 +2362,7 @@ export function linkNativeQmdOutput(state) {
     const sourceFile = page.source.file
     const source = readFileSync(join(outDir, sourceFile), 'utf8')
     const withProvenance = injectQuartoOutputProvenance(html, source, sourceFile)
-    writeFileSync(path, restorePageColorHashes(stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp, dirname(path)), page.file, addLog))
+    writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp, dirname(path)))
     processedFresh.add(key)
   }
   // Every deck the profile declares that HAS a render — the ones built just
@@ -2400,11 +2393,11 @@ export function linkNativeQmdOutput(state) {
     }
     let html = readFileSync(path, 'utf8')
     if (!processedDecks.has(deckKey)) {
-      html = restorePageColorHashes(stampFigureUrls(injectQuartoOutputProvenance(
+      html = stampFigureUrls(injectQuartoOutputProvenance(
         html,
         readFileSync(join(outDir, deck), 'utf8'),
         deck,
-      ), figureStamp, dirname(path)), rendered, addLog)
+      ), figureStamp, dirname(path))
       writeFileSync(path, html)
       processedDecks.add(deckKey)
     }
@@ -2547,13 +2540,6 @@ export async function buildIncrementalQmd({
 
   // After the source copy, so the persisted records win over the revision's.
   stageFreezeIntoRender(outDir, addLog)
-
-  // After the freeze is staged: frozen markdown renders instead of knitting,
-  // so its copy of the macro block needs the same defuse. Doubles `#` in
-  // `{#RRGGBB}` inside macro bodies; the page loop restores it after pandoc.
-  // A build that alters a document silently is the failure the log guards
-  // against, so the walk reports every file it touches.
-  defuseColorMacrosInTree(outDir, addLog)
 
   await restoreRenv(outDir, addLog)
   const nativeTldaProject = isNativeTldaProject(outDir)
@@ -2916,10 +2902,10 @@ export async function buildIncrementalQmd({
     for (const outputFile of outputFiles) {
       const renderedPath = join(outDir, outputFile)
       const rootSource = readFileSync(join(outDir, root), 'utf8')
-      const rendered = restorePageColorHashes(stampFigureUrls(markQuartoSourceLines(
+      const rendered = stampFigureUrls(markQuartoSourceLines(
         injectQuartoOutputProvenance(readFileSync(renderedPath, 'utf8'), rootSource, root),
         rootSource,
-      ), figureStamp, dirname(renderedPath)), outputFile, addLog)
+      ), figureStamp, dirname(renderedPath))
       writeFileSync(renderedPath, rendered)
 
       const isDeck = isRevealDeck(rendered)
