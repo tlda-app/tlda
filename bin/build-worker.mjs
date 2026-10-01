@@ -12,6 +12,7 @@ import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setPro
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
+import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -110,11 +111,23 @@ async function renderRelevance(msg, lifecycle) {
   try {
     const project = await readProject(msg.name)
     const git = await lifecycle.gitRepository()
-    const prior = lifecycle.listRevisionLifecycles(msg.name)
-      .filter(row => (row.acceptSeq ?? 0) < (msg.acceptSeq ?? Number.MAX_SAFE_INTEGER))
-      .filter(row => row.sourceRevision && row.sourceRevision !== msg.sourceRevision)
-    const published = prior.at(-1)
-    const publishedHead = published?.sourceRevision || null
+    // Stages 1+2 of the scope-heads rollout: the server sends the authoritative
+    // heads in the job, because this box may not have the journal they come
+    // from. Absent heads mean a pre-rollout server, and the local journal is
+    // read as before — but a blind read must never widen silently: `blind` is
+    // true exactly when no last-built revision was found AND this revision has
+    // no journal row at all, which the server always writes at admission, so a
+    // missing self row proves absence rather than youth. Transitional: once no
+    // sender omits the field, the local read below is dead and goes (stage 3).
+    const { publishedHead, scopeHead, blind } = resolveScopeHeads(
+      msg.scopeHeads ?? null,
+      lifecycle.listRevisionLifecycles(msg.name),
+      msg.sourceRevision,
+      msg.acceptSeq,
+    )
+    if (blind) {
+      console.warn(`[build-worker] ${msg.name}: job carries no scope heads and the local journal holds no row for this revision — scoping from the whole tree, which is correct only for a first build; if this project has built before, its server is pre-rollout`)
+    }
     const { changed, deleted } = await git.diffRevisions(publishedHead, msg.sourceRevision)
     const changedFiles = [...changed, ...deleted]
     // SCOPE CARRY. The order set above diffs against the previously ADMITTED
@@ -125,8 +138,6 @@ async function renderRelevance(msg, lifecycle) {
     // under a green build. Skipped phases (superseded, build_failed, and
     // anything still pending) contribute nothing. No built revision at all
     // diffs against null — the whole tree, correctly slow.
-    const built = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)
-    const scopeHead = built?.sourceRevision || null
     let scopeChangedFiles = changedFiles
     // Nothing ever built means the scope is the whole tree — including when
     // this revision is also the first admitted and both heads are null. The

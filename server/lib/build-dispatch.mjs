@@ -120,7 +120,7 @@ async function refreshPreviewCopy(name) {
     console.error(`[preview] ${name} built and published, but the preview copy was not refreshed: ${error.message}`)
   }
 }
-import { projectRevisionStatus } from './source-lifecycle.mjs'
+import { projectRevisionStatus, resolveScopeHeads } from './source-lifecycle.mjs'
 import { reportBuildFailure } from './build-runner.mjs'
 import { emitBuildComplete } from './webhooks.mjs'
 
@@ -831,9 +831,40 @@ export function createDispatcherWithOptions(transport, options = {}) {
       timestamp: Date.now(),
     })
   }
+  // Stage 2 of the scope-heads rollout: resolve the authoritative relevance
+  // heads from this server's own journal and send them in the build job, so an
+  // executor worker — whose box never sees this journal — diffs against the
+  // right bases instead of scoping every established build from the whole
+  // tree. Fail open: a lookup that errored sends the job unchanged and the
+  // worker falls back to its local journal read, which is today's behavior
+  // everywhere; a head lookup must never break a build.
+  //
+  // `scopeHeads.publishedHead` is the previously ADMITTED revision (the order
+  // base), not the `publishedHead` git head the remote transport already sends
+  // for the executor's cache check — last-admitted runs ahead of last-
+  // published while a build is in flight, so the two must not be confused.
+  const scopedTransport = {
+    ...transport,
+    start: (job, handlers) => withScopeHeads(job).then(headed => transport.start(headed, handlers)),
+  }
+  async function withScopeHeads(job) {
+    try {
+      const lifecycle = await sourceLifecycleStore(job.name)
+      const { publishedHead, scopeHead } = resolveScopeHeads(
+        null,
+        lifecycle.listRevisionLifecycles(job.name),
+        job.sourceRevision,
+        job.acceptSeq,
+      )
+      return { ...job, scopeHeads: { publishedHead, scopeHead } }
+    } catch (error) {
+      console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
+      return job
+    }
+  }
   let queue
   queue = createBuildQueue({
-    transport,
+    transport: scopedTransport,
     getProjectsDir,
     getVisibleSources: visibleSourcesForJob,
     getIsViewed: isViewedForJob,

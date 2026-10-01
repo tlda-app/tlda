@@ -294,6 +294,9 @@ export function createForkTransport(workerPath = WORKER) {
       acceptSeq: job.acceptSeq,
       visibleSources: job.visibleSources ?? [],
       projectsDir: job.projectsDir,
+      // Present when the dispatcher resolved them; absent from pre-rollout
+      // senders, which the worker tolerates via its local journal read.
+      ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
     })
 
     return {
@@ -659,6 +662,11 @@ export function createRemoteTransport({
             publishedHead: head,
             git,
             ...(stagePath ? { stagePath } : {}),
+            // Authoritative relevance heads for the worker's scope diffs;
+            // absent when the dispatcher could not resolve them, which the
+            // worker tolerates via its local journal read. Not the same as
+            // `publishedHead` above, which is the git head for cache warmth.
+            ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
           },
         }))
         socket.on('message', async raw => {

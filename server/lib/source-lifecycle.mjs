@@ -4,6 +4,45 @@ import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createSourceGitStore } from './source-git-store.mjs'
 
+/**
+ * The two revisions build relevance diffs against: the previously admitted
+ * revision (this build's own change set) and the last revision that actually
+ * built (the scope carry). Pure over lifecycle rows in acceptSeq order, as
+ * `listRevisionLifecycles` returns them.
+ *
+ * The server resolves these from its own journal and sends them in the build
+ * job, because the executor worker cannot read that journal: operations.json
+ * is a server-side sidecar beside the revision git, never synced to the
+ * executor workspace, so a worker-side lookup always finds nothing built and
+ * scopes every established build from the whole-tree manifest (measured
+ * 2026-10-01: qtm285-book one-deck edits rendering all 50 units).
+ *
+ * `scopeHeadsFromJob` present (even nulls) is authoritative: nulls mean a
+ * genuine first build. Absent means a pre-rollout server, and the rows are
+ * read locally as before — with `blind` true when they hold no last-built
+ * revision AND no row for this revision at all. The server admits (writes
+ * the row) before any worker runs, so a missing self row proves the journal
+ * is absent rather than young, and the caller must say so loudly instead of
+ * silently widening an established project to first-build scope.
+ */
+export function resolveScopeHeads(scopeHeadsFromJob, lifecycles, sourceRevision, acceptSeq) {
+  if (scopeHeadsFromJob) {
+    return {
+      publishedHead: scopeHeadsFromJob.publishedHead ?? null,
+      scopeHead: scopeHeadsFromJob.scopeHead ?? null,
+      blind: false,
+    }
+  }
+  const rows = lifecycles || []
+  const prior = rows
+    .filter(row => (row.acceptSeq ?? 0) < (acceptSeq ?? Number.MAX_SAFE_INTEGER))
+    .filter(row => row.sourceRevision && row.sourceRevision !== sourceRevision)
+  const publishedHead = prior.at(-1)?.sourceRevision || null
+  const scopeHead = prior.filter(row => ['built', 'partial', 'not_required'].includes(row.build?.state)).at(-1)?.sourceRevision || null
+  const blind = !scopeHead && !rows.some(row => row.sourceRevision === sourceRevision)
+  return { publishedHead, scopeHead, blind }
+}
+
 export function projectRevisionStatus(lifecycles) {
   const revision = [...(lifecycles || [])].sort((a, b) => (b.acceptSeq ?? 0) - (a.acceptSeq ?? 0))[0] || null
   if (!revision) return { status: 'unknown', phase: null, sourceRevision: null, acceptSeq: null }
