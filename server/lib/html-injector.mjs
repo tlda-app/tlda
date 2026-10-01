@@ -1759,7 +1759,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // current before laying out.
     if (Reveal.layout && Reveal.isScrollView && Reveal.isScrollView()) {
       var addrBefore = (Reveal.getIndices && Reveal.getIndices()) || {};
-      try { Reveal.layout(); } catch (layoutErr) { /* placement stands */ }
+      Reveal.layout();
       if (addrBefore.h !== undefined && addrBefore.h !== null && Reveal.setCurrentScrollPage) {
         var backTo = deckPageAtAddress(addrBefore.h, addrBefore.v || 0);
         if (backTo && Reveal.getCurrentSlide() !== backTo.section) {
