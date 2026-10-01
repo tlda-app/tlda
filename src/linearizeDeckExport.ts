@@ -12,11 +12,11 @@
  * It reuses the shipped iframe contracts rather than inventing any: the clone
  * loads in deck mode, announces `tlda-deck-extent` (readiness plus the slide
  * address list), steps through `tlda-slide-goto` / `tlda-fragment-next` /
- * `tlda-fragment-goto`, reports `tlda-fragment-state`, and answers
- * `tlda-measure-rendered-lines` with settled line partitions. Figures come
- * from the same-origin DOM directly — SVG serialized through canvas to PNG,
- * live canvases via toDataURL — each in its own try/catch so one tainted
- * canvas cannot kill the export.
+ * `tlda-fragment-goto`, reports `tlda-fragment-state`, answers
+ * `tlda-measure-rendered-lines` with settled line partitions, and answers
+ * `tlda-serialize-figures` with in-frame PNG data. The parent never touches
+ * the clone's DOM — the app and its decks are routinely cross-origin, so
+ * every byte crosses by postMessage.
  *
  * webR cells are NOT waited on: text and static figures are in the DOM once
  * Reveal is ready, and an interactive cell can run for minutes. The export
@@ -119,20 +119,21 @@ function createHiddenClone(src: string): HTMLIFrameElement {
 interface CloneDriver {
   frame: HTMLIFrameElement
   window: Window
-  document: Document
   requestId: number
   nextMessage<T>(type: string, ms: number): Promise<T>
   close(): void
 }
 
 function driveClone(frame: HTMLIFrameElement): CloneDriver | null {
+  // Only the window: the clone is often cross-origin (cross-origin asset
+  // server is the shipped topology), so its document is unreadable by
+  // design. Everything crosses by postMessage — navigation, measurement,
+  // and figure PNGs alike.
   const win = frame.contentWindow
-  const doc = frame.contentDocument
-  if (!win || !doc) return null
+  if (!win) return null
   const driver: CloneDriver = {
     frame,
     window: win,
-    document: doc,
     requestId: 0,
     nextMessage<T>(type: string, ms: number): Promise<T> {
       return withTimeout(new Promise<T>((resolve) => {
@@ -172,75 +173,20 @@ function postClone(driver: CloneDriver, message: Record<string, unknown>): void 
   driver.window.postMessage(message, '*')
 }
 
-async function svgToPng(svg: SVGSVGElement): Promise<string> {
-  const rect = svg.getBoundingClientRect()
-  const width = Math.max(1, Math.round(rect.width))
-  const height = Math.max(1, Math.round(rect.height))
-  const clone = svg.cloneNode(true) as SVGSVGElement
-  clone.setAttribute('width', String(width))
-  clone.setAttribute('height', String(height))
-  const source = new XMLSerializer().serializeToString(clone)
-  const url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }))
-  try {
-    const image = new Image()
-    image.decoding = 'sync'
-    await new Promise<void>((resolve, reject) => {
-      image.onload = () => resolve()
-      image.onerror = () => reject(new Error('SVG raster failed to load'))
-      image.src = url
-    })
-    await image.decode().catch(() => {})
-    const canvas = document.createElement('canvas')
-    canvas.width = width
-    canvas.height = height
-    const ctx = canvas.getContext('2d')
-    if (!ctx) fail('no 2d context for figure raster')
-    ctx.drawImage(image, 0, 0, width, height)
-    return canvas.toDataURL('image/png')
-  } finally {
-    URL.revokeObjectURL(url)
-  }
-}
-
 /**
- * Figures on the clone's current slide: static SVGs plus live canvases, in
- * document order. Reveal's own chrome (controls, progress) lives outside the
- * slide section and is never collected. One figure's failure is a note on
- * that figure, never an export failure.
+ * Figures on the clone's current slide, serialized in-frame and posted back
+ * as PNG data. The parent never touches the clone's DOM — same contract as
+ * measurement, and for the same cross-origin reason.
  */
 async function collectFigures(driver: CloneDriver): Promise<LinearFigure[]> {
-  const doc = driver.document
-  const slide = doc.querySelector('.reveal .slides section.present') || doc.querySelector('.reveal .slides section')
-  if (!slide) return []
-  const figures: LinearFigure[] = []
-  const nodes = slide.querySelectorAll('svg, canvas')
-  for (const node of nodes) {
-    if (node instanceof SVGSVGElement) {
-      const rect = node.getBoundingClientRect()
-      if (rect.width < 2 || rect.height < 2) continue
-      try {
-        const png = await svgToPng(node)
-        figures.push({ kind: 'svg', png, width: Math.round(rect.width), height: Math.round(rect.height), note: null })
-      } catch (e) {
-        figures.push({
-          kind: 'svg', png: null,
-          width: Math.round(rect.width), height: Math.round(rect.height),
-          note: `SVG did not raster: ${e instanceof Error ? e.message : String(e)}`,
-        })
-      }
-    } else if (node instanceof HTMLCanvasElement) {
-      if (node.width < 2 || node.height < 2) continue
-      try {
-        figures.push({ kind: 'canvas', png: node.toDataURL('image/png'), width: node.width, height: node.height, note: null })
-      } catch (e) {
-        figures.push({
-          kind: 'canvas', png: null, width: node.width, height: node.height,
-          note: `canvas unreadable (tainted or empty): ${e instanceof Error ? e.message : String(e)}`,
-        })
-      }
-    }
-  }
-  return figures
+  const requestId = `linearize-fig-${++driver.requestId}`
+  const answer = driver.nextMessage<{ requestId?: string | null; figures?: LinearFigure[] }>(
+    'tlda-figures', 30_000,
+  )
+  driver.window.postMessage({ type: 'tlda-serialize-figures', requestId }, '*')
+  const data = await answer
+  if (data.requestId !== requestId) fail(`figure roundtrip mismatch (want ${requestId})`)
+  return Array.isArray(data.figures) ? data.figures : []
 }
 
 export interface LinearDeck {
@@ -264,7 +210,7 @@ export async function collectDeckLinear(
   const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId))
   try {
     const driver = driveClone(frame)
-    if (!driver) fail('clone iframe has no document (cross-origin?)')
+    if (!driver) fail('clone iframe has no window')
     const checkAborted = () => {
       if (opts.signal?.aborted) fail('cancelled')
     }

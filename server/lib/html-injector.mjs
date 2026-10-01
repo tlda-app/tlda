@@ -411,6 +411,102 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       });
     });
   });
+
+  // Figure serialization for the client-side linearizer. The app and the
+  // deck often live on different origins (cross-origin asset server is the
+  // shipped topology), so the parent cannot read pixels itself: the frame
+  // serializes its own current-slide figures — static SVGs through canvas
+  // to PNG, live canvases via toDataURL — and posts the data back. One
+  // figure's failure is a note on that figure, never a failed roundtrip.
+  function tldaRasterSvg(svg, width, height) {
+    return new Promise(function(resolve, reject) {
+      try {
+        var clone = svg.cloneNode(true);
+        clone.setAttribute('width', String(width));
+        clone.setAttribute('height', String(height));
+        var source = new XMLSerializer().serializeToString(clone);
+        var url = URL.createObjectURL(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }));
+        var image = new Image();
+        image.onload = function() {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            var ctx = canvas.getContext('2d');
+            if (!ctx) { URL.revokeObjectURL(url); reject(new Error('no 2d context')); return; }
+            ctx.drawImage(image, 0, 0, width, height);
+            var png = canvas.toDataURL('image/png');
+            URL.revokeObjectURL(url);
+            resolve(png);
+          } catch (e) { URL.revokeObjectURL(url); reject(e); }
+        };
+        image.onerror = function() { URL.revokeObjectURL(url); reject(new Error('SVG raster failed to load')); };
+        image.src = url;
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function tldaSerializeFigures() {
+    var doc = document;
+    var slide = doc.querySelector('.reveal .slides section.present')
+      || doc.querySelector('.reveal .slides section');
+    var found = slide ? slide.querySelectorAll('svg, canvas') : [];
+    var nodes = Array.prototype.slice.call(found);
+    var figures = [];
+    var chain = Promise.resolve();
+    nodes.forEach(function(node) {
+      chain = chain.then(function() {
+        var tag = (node.tagName || '').toLowerCase();
+        if (tag === 'svg') {
+          var rect = node.getBoundingClientRect();
+          var width = Math.max(1, Math.round(rect.width));
+          var height = Math.max(1, Math.round(rect.height));
+          if (rect.width < 2 || rect.height < 2) return null;
+          return tldaRasterSvg(node, width, height).then(function(png) {
+            figures.push({ kind: 'svg', png: png, width: width, height: height, note: null });
+          }, function(e) {
+            figures.push({ kind: 'svg', png: null, width: width, height: height,
+              note: 'SVG did not raster: ' + (e && e.message ? e.message : String(e)) });
+          });
+        }
+        if (tag === 'canvas') {
+          if (node.width < 2 || node.height < 2) return null;
+          try {
+            figures.push({ kind: 'canvas', png: node.toDataURL('image/png'),
+              width: node.width, height: node.height, note: null });
+          } catch (e) {
+            figures.push({ kind: 'canvas', png: null, width: node.width, height: node.height,
+              note: 'canvas unreadable (tainted or empty): ' + (e && e.message ? e.message : String(e)) });
+          }
+          return null;
+        }
+        return null;
+      });
+    });
+    return chain.then(function() { return figures; });
+  }
+
+  window.addEventListener('message', function(event) {
+    if (event.data?.type !== 'tlda-serialize-figures') return;
+    var requestId = event.data.requestId || null;
+    var target = event.source || window.parent;
+    tldaSerializeFigures().then(function(figures) {
+      target.postMessage({
+        type: 'tlda-figures',
+        shapeId: shapeId,
+        requestId: requestId,
+        figures: figures,
+      }, '*');
+    }, function(e) {
+      target.postMessage({
+        type: 'tlda-figures',
+        shapeId: shapeId,
+        requestId: requestId,
+        figures: [],
+        error: e && e.message ? e.message : String(e),
+      }, '*');
+    });
+  });
 `
 
 const BRIDGE_SCRIPT = `
