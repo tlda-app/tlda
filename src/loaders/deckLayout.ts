@@ -67,6 +67,20 @@ export interface DeckLayout {
 export const DEFAULT_DECK_GAP = 0.5
 
 /**
+ * Breathing room between slide content and its frame, in authored px.
+ *
+ * Each slide's frame is drawn by the PARENT as canvas overlay divs
+ * (HtmlPageShape), outset from the slide rect by this much. It cannot be an
+ * outline inside the deck: the iframe viewport is exactly strip-sized, so an
+ * outline on .scroll-page falls outside the viewport and clips on every
+ * outer edge — measured, only the interior verticals landing in the slide
+ * gaps survived. Drawing it outside keeps every slide's canvas coordinates
+ * byte-identical, so annotations, highlights, and source mapping stay
+ * aligned with nothing to remap.
+ */
+export const DECK_FRAME_OUTSET = 12
+
+/**
  * Lay a deck's addresses out in the plane.
  *
  * `horizontal` is Skip's rule: horizontals across, verticals down under their

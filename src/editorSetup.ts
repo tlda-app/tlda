@@ -9,6 +9,7 @@ import { extractTextFromSvgAsync, type PageTextData } from './TextSelectionLayer
 import { setCurrentDocumentInfo, createSvgDocumentLayout, createHtmlDocumentFromPageInfo, type SvgDocument } from './svgDocumentLoader'
 import { createSvgShapes, createHtmlShapes, createSlidesShapes, createImageShapes } from './loaders/createShapes'
 import { loadSlidesDocument } from './loaders/slidesLoader'
+import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
 import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
@@ -1020,8 +1021,9 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
           behavior: 'free',
         },
       })
-      // Center camera on first slide by width. Tall slides intentionally
-      // overflow vertically instead of shrinking to fit a fixed viewport box.
+      // Center camera on the first slide, framed exactly as the navigator
+      // frames every slide: the whole slide plus its parent-drawn frame,
+      // fitted and centered, so first paint and post-mount agree.
       //
       // "First slide" is no longer the first PAGE. A deck is one page shape
       // carrying the whole strip -- one document, one webR session -- so its
@@ -1032,12 +1034,24 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
       const first = document.pages[0]
       const firstSlide = document.deckLayout?.rects?.[0]
       const slideWidth = firstSlide?.width ?? first?.width
-      if (first && slideWidth) {
+      const slideHeight = firstSlide?.height ?? first?.height
+      if (first && slideWidth && slideHeight) {
         const vp = editor.getViewportScreenBounds()
-        const z = Math.min(1, vp.width / slideWidth)
+        // The same framed fit the navigator uses (SlidesNavigator
+        // navigateToSlide): width AND height, centered, with room for the
+        // parent-drawn frame. Width-only fitting clips the slide vertically
+        // on first paint — 1290x1000 in 1200x838 loses its bottom until the
+        // navigator re-frames. A deck with no slide boxes has no frame and
+        // fits as before.
+        const pad = firstSlide ? DECK_FRAME_OUTSET : 0
+        const z = Math.min(
+          1,
+          vp.width / (slideWidth + pad * 2),
+          vp.height / (slideHeight + pad * 2),
+        )
         editor.setCamera({
           x: -(first.bounds.x + (firstSlide?.x ?? 0)) + (vp.width / z - slideWidth) / 2,
-          y: -(first.bounds.y + (firstSlide?.y ?? 0)),
+          y: -(first.bounds.y + (firstSlide?.y ?? 0)) + (vp.height / z - slideHeight) / 2,
           z,
         })
       }

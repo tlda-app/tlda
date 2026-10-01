@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, type Editor } from 'tldraw'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
+import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import type { SvgDocument } from './svgDocumentLoader'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
@@ -100,7 +101,15 @@ function navigateToSlide(editor: Editor, document: SvgDocument, index: number, a
   // Keep the whole slide visible and centered. Width-only fitting clips decks
   // whose authored aspect ratio is taller than the browser viewport, which
   // makes adjacent slides appear to jump between centered and cut off.
-  const z = Math.min(1, vp.width / page.width, vp.height / page.height)
+  // Fit the padded frame, not the bare authored rect: exact-fitting the rect
+  // puts the slide edges — and the parent-drawn frame around them — at the
+  // viewport edges with zero breathing room (measured: fresh camera y=0
+  // z=0.838, title clipped at top). The slideless fallback box is the whole
+  // strip with no frame in it, so it fits exactly as before.
+  const pad = document.deckLayout?.rects?.length ? DECK_FRAME_OUTSET : 0
+  const fitWidth = page.width + pad * 2
+  const fitHeight = page.height + pad * 2
+  const z = Math.min(1, vp.width / fitWidth, vp.height / fitHeight)
   const target = {
     x: -page.x + (vp.width / z - page.width) / 2,
     y: -page.y + (vp.height / z - page.height) / 2,

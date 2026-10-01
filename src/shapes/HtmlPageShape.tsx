@@ -27,7 +27,7 @@ import {
 import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { deckLayout } from '../loaders/deckLayout'
+import { deckLayout, DECK_FRAME_OUTSET, type DeckSlideRect } from '../loaders/deckLayout'
 import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -663,6 +663,19 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   // so it stays a property of the document. It is deliberately NOT used by the
   // prefetch predicate below, which is pure geometry.
   const isSlide = shape.props.url?.includes('_tldaDeck=1') || shape.props.url?.includes('_tldaH=')
+  // Each slide's frame, drawn out here in canvas space. The deck's own
+  // .scroll-page outline cannot do it: the iframe viewport is exactly
+  // strip-sized, so that outline falls outside the viewport and clips on
+  // every outer edge. These rects are the same layout the bridge applies,
+  // stored when the deck reports its extent.
+  const [deckFrameRects, setDeckFrameRects] = useState<DeckSlideRect[] | null>(null)
+  const isDeckShape = shape.props.url?.includes('_tldaDeck=1') === true
+  // A rebuilt deck re-reports its extent and the handler below refreshes the
+  // rects; a shape whose URL stops being a deck never reports again, so the
+  // frames clear on any URL change rather than leave old rects on new
+  // content. The render gate below is the second half: stale rects never
+  // paint on a non-deck URL even between the change and this effect.
+  useEffect(() => { setDeckFrameRects(null) }, [shape.props.url])
   const isInActiveViewport = useIsInViewport(shape.id)
   const isTemporaryMarkdownColumn = shape.meta?.temporaryMarkdownColumn === true
   const isTextSelectTool = useValue('text-select-tool', () =>
@@ -1423,6 +1436,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         iframeRef.current?.contentWindow?.postMessage(
           { type: 'tlda-deck-layout', layout }, '*',
         )
+        // The frames are this same layout, drawn as canvas overlays below —
+        // one source of position, read twice, never two answers.
+        setDeckFrameRects(layout.rects)
         // The shape is the whole strip, so the CANVAS pans across the slides
         // rather than the iframe scrolling between them.
         const deckShape = editor.store.get(shape.id)
@@ -1621,6 +1637,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
           height: '100%',
           overflow: 'visible',
           pointerEvents: iframePointerActive ? 'auto' : 'none',
+          // Positioning context for the deck frame overlays below. No visual
+          // change on its own: no offsets, no stacking change.
+          position: 'relative',
         }}>
           {isNearViewport && urlWithParams ? (
             <iframe
@@ -1654,6 +1673,29 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               {urlWithParams ? 'Loading...' : ''}
             </div>
           )}
+          {/* Deck slide frames. Outset from each slide rect so the hairline
+              sits in whitespace, never on content — and painted out here
+              because the iframe viewport clips anything outside it. Border-box
+              keeps the stroke exactly on the outset; pointer-events none so
+              browse and text selection pass through to the slide. Gated on a
+              deck URL as well as the extent state, so stale rects never paint
+              on a shape whose URL stopped being a deck. */}
+          {isNearViewport && urlWithParams && isDeckShape && deckFrameRects?.map(rect => (
+            <div
+              key={rect.index}
+              aria-hidden
+              style={{
+                position: 'absolute',
+                left: rect.x - DECK_FRAME_OUTSET,
+                top: rect.y - DECK_FRAME_OUTSET,
+                width: rect.width + DECK_FRAME_OUTSET * 2,
+                height: rect.height + DECK_FRAME_OUTSET * 2,
+                boxSizing: 'border-box',
+                border: '1px solid rgba(15, 23, 42, 0.14)',
+                pointerEvents: 'none',
+              }}
+            />
+          ))}
         </div>
         {/* Shown only when something is broken or unmeasurable — a badge on every
             healthy chapter is a badge nobody reads. The title carries the

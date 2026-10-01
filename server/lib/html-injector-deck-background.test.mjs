@@ -90,10 +90,14 @@ test('deck containers go transparent (quarto white and his forced white both los
   )
 })
 
-test('each slide gets a hairline that stays out of layout', () => {
+test('the slide frame is parent-drawn, not a bridge outline', () => {
+  // The iframe viewport is exactly strip-sized, so a .scroll-page outline
+  // falls outside the viewport and clips on every outer edge (measured:
+  // vertical lines only). Frames are canvas overlay divs in HtmlPageShape;
+  // the bridge paints none — outline or border, both would clip alike.
   const bridge = extractBridge()
-  assert.ok(bridge.includes('.scroll-page { outline:'), 'missing .scroll-page hairline')
-  assert.ok(!bridge.includes('.scroll-page { border'), 'hairline must be outline, not border (layout)')
+  assert.ok(!bridge.includes('.scroll-page { outline:'), 'bridge must not paint slide frames')
+  assert.ok(!bridge.includes('.scroll-page { border'), 'bridge must not paint slide frames')
 })
 
 test('per-slide authored backgrounds are left alone (no section rule)', () => {

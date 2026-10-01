@@ -1891,13 +1891,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // transparent so the canvas shows through in book and solo alike (one path;
     // his forced-white line and quarto's theme white underneath it both lose to
     // the !important). Per-slide authored backgrounds on section are left
-    // alone. The hairline defines each slide on the canvas; outline keeps it
-    // out of layout so bridge measurement never sees it.
+    // alone. No frame rule here: the iframe viewport is exactly strip-sized,
+    // so a .scroll-page outline falls outside the viewport and clips on every
+    // outer edge (measured: vertical lines only). The parent draws each
+    // slide's frame as canvas overlay divs from the same layout this bridge
+    // applies, with breathing room the viewport cannot give.
     var styleRules = [
       'html, body { overflow: visible !important; margin: 0; background: transparent !important; }',
       '.reveal, .reveal .slides, .reveal .slides section { overflow: visible !important; }',
       '.reveal { background: transparent !important; }',
-      '.scroll-page { outline: 1px solid rgba(15, 23, 42, 0.14); }',
     ];
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
