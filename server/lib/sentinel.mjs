@@ -40,7 +40,9 @@ function mergeSentinel(cur, patch) {
   const curProps = cur?.props || {}
   const nextProps = {
     ...curProps,
-    commitHash: hasOwn(patch, 'commitHash') ? patch.commitHash : curProps.commitHash,
+    commitHash: hasOwn(patch, 'commitHash')
+      ? (typeof patch.commitHash === 'string' ? patch.commitHash : 'unknown')
+      : (typeof curProps.commitHash === 'string' ? curProps.commitHash : 'unknown'),
     timestamp: hasOwn(patch, 'timestamp') ? patch.timestamp : Date.now(),
     buildReadyAt: hasOwn(patch, 'buildReadyAt') ? patch.buildReadyAt : curProps.buildReadyAt,
   }
