@@ -25,7 +25,7 @@ export PATH="$ROLE/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 export NODE_ENV=production
 export HOST=127.0.0.1
 export TLDA_PROMOTION_SOURCE_URL="https://pic-preview.cormorant-matrix.ts.net"
-export TLDA_COURSE_PUBLICATION_GENERATORS='{"qtm285-book":{"repository":"https://github.com/qtm285/qtm285.github.io.git","revision":"97b21b5a2b989777115bc91139a456c193668840"}}'
+export TLDA_COURSE_PUBLICATION_GENERATORS='{"qtm285-book":{"repository":"https://github.com/qtm285/qtm285.github.io.git","revision":"5f3c20b22b23d6652aba6a3ad160c7ce05f30990"}}'
 
 . "$ROLE/bin/role-ports.sh" || { echo "role-start: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
 
