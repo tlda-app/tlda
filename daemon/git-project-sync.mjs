@@ -1053,6 +1053,38 @@ export function createGitProjectSync({
     return (await git(['ls-tree', '-r', '--name-only', revision])).stdout.split('\n').filter(Boolean)
   }
 
+  /**
+   * Tracked project members with uncommitted changes, for the missed-watch
+   * recovery sweep. Read-only: it never settles, commits, or pushes.
+   *
+   * Steady-state cost is one `git status` that reports clean. Everything past
+   * that runs only when the tree is dirty, and every gate matches a settle
+   * precondition, so a path this returns is one `settle()` would act on rather
+   * than refuse: wrong branch, merge in progress, and unmerged entries all
+   * answer [] here instead of feeding a settle that refuses every sweep.
+   * Untracked files are excluded exactly as `settledCommit`'s `add -u` does.
+   */
+  async function dirtyTrackedMembers() {
+    const status = await git(['status', '--porcelain=v1', '-z', '--untracked-files=no', '--', '.'])
+    const records = status.stdout.split('\0').filter(Boolean)
+    if (!records.length) return []
+    if (await currentBranchRef() !== workBranchRef) return []
+    if (await rev('MERGE_HEAD')) return []
+    const changed = []
+    for (let i = 0; i < records.length; i++) {
+      const entry = records[i]
+      const xy = entry.slice(0, 2)
+      const file = entry.slice(3)
+      // `-z` reverses rename order to `R  new\0old\0`: skip the source record.
+      if ((xy[0] === 'R' || xy[0] === 'C') && i + 1 < records.length) i++
+      if (xy.includes('U')) return []
+      changed.push(file)
+    }
+    if (!changed.length) return []
+    const tracked = new Set(await members())
+    return changed.filter(file => tracked.has(file))
+  }
+
   return {
     // appliedRef is not exported. Nothing writes it any more, so publishing the
     // name invites a reader that would be reading a fossil. The refs themselves
@@ -1069,6 +1101,7 @@ export function createGitProjectSync({
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: () => serialized(recover),
     members: () => serialized(members),
+    dirtyTrackedMembers: () => serialized(dirtyTrackedMembers),
     setDocumentRoots,
     fetchHead,
     pushRevision,

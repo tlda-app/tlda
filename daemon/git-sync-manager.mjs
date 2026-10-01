@@ -27,7 +27,7 @@ function bindingId(project, sourceDir) {
   return Buffer.from(`${project}\0${path.resolve(sourceDir)}`).toString('base64url')
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -239,7 +239,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // `fromEdit` says whether a PERSON's edit is what reached here. The watcher
     // path sets it; the startup sweep does not, and that distinction is the
     // difference between a useful warning and a flood.
-    const settleEditCluster = async ({ fromEdit = false } = {}) => {
+    const settleEditCluster = async ({ fromEdit = false, trigger = 'watch', triggerFile = null } = {}) => {
+      const rel = triggerFile ? path.relative(item.sourceDir, triggerFile).split(path.sep).join('/') : null
+      log.info(`${item.project}: settle via ${trigger}${rel && !rel.startsWith('..') ? ` (${rel})` : ''}`)
       try {
         // settle() reports failure two ways and only one of them was audible.
         // A THROW is logged below; a returned { ok: false } was dropped on the
@@ -297,7 +299,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       sourceDir: item.sourceDir,
       // The watcher path: a file actually changed, so a refusal here is somebody's
       // edit not reaching the project, and that is worth saying.
-      onSettled: () => settleEditCluster({ fromEdit: true }),
+      onSettled: (info = {}) => settleEditCluster({ fromEdit: true, trigger: info.trigger || 'watch', triggerFile: info.file || null }),
     })
     const remoteBridge = item.remote ? createRemoteGitBridge({
       sourceDir: item.sourceDir,
@@ -322,7 +324,21 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Math.max(15, Number(item.pollSeconds) || 60) * 1000,
     ) : null
     remoteTimer?.unref?.()
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers }
+    // Missed-watch recovery: fs.watch delivery is best-effort, and a dropped
+    // event has no other trigger on a local binding, so the edit sits silent
+    // until the next event — measured at 112-119s on testing 2026-10-01. The
+    // sweep re-derives dirt from the working tree on a bounded cadence and
+    // feeds the ordinary debounce path only when tracked content actually
+    // differs, so the fast path is untouched and a clean tree costs one git
+    // status that reports nothing. Detection lands within one sweep period
+    // plus the debounce quiet window (1.75s at defaults).
+    const recoveryTimer = !item.remote ? setInterval(() => {
+      sync.dirtyTrackedMembers().then(dirty => {
+        if (dirty.length) cluster.note(path.join(item.sourceDir, dirty[0]), 'recovery')
+      }).catch(error => log.warn(`${item.project}: recovery sweep failed: ${error.message}`))
+    }, Math.max(250, Number(recoverySweepMs) || 1500)) : null
+    recoveryTimer?.unref?.()
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, recoveryTimer, refreshWatchedMembers }
     runtimes.set(item.project, runtime)
     await sync.recover()
     await refreshWatchedMembers()
@@ -344,7 +360,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // compares its tree against the shared one and returns `equal-tree` without
     // pushing when they match, so a startup with nothing outstanding costs a
     // comparison and submits nothing.
-    await settleEditCluster()
+    await settleEditCluster({ trigger: 'startup' })
     if (remoteBridge) await remoteBridge.poll()
     return runtime
   }
@@ -433,6 +449,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     runtime?.cluster.close()
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
+    if (runtime?.recoveryTimer) clearInterval(runtime.recoveryTimer)
     runtimes.delete(project)
     delete all[project]
     save(all)
@@ -698,6 +715,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     for (const runtime of runtimes.values()) {
       runtime.cluster.close()
       if (runtime.remoteTimer) clearInterval(runtime.remoteTimer)
+      if (runtime.recoveryTimer) clearInterval(runtime.recoveryTimer)
       await runtime.watcher.close()
     }
     runtimes.clear()

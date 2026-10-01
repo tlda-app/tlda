@@ -21,6 +21,18 @@ export function createEditClusterDebouncer({
   let open = false
   let mirrorDepth = 0
   const queuedDuringMirror = new Set()
+  // What opened this cluster, for the settle trigger log. Latest note wins:
+  // the most recent event is the reason the cluster is open now.
+  let pendingTrigger = null
+  let pendingFile = null
+
+  function takePending() {
+    const trigger = pendingTrigger ?? 'watch'
+    const file = pendingFile ?? null
+    pendingTrigger = null
+    pendingFile = null
+    return { trigger, file }
+  }
 
   function arm() {
     if (timer) clock.clearTimeout(timer)
@@ -28,18 +40,21 @@ export function createEditClusterDebouncer({
       timer = null
       if (!open || mirrorDepth) return
       open = false
-      await onSettled({ project: sourceDir })
+      const pending = takePending()
+      await onSettled({ project: sourceDir, trigger: pending.trigger, file: pending.file })
     }, quietMs)
     timer?.unref?.()
   }
 
-  function note(filePath) {
+  function note(filePath, trigger = 'watch') {
     if (!accepts(filePath)) return false
     if (mirrorDepth) {
       queuedDuringMirror.add(path.resolve(filePath))
       return true
     }
     open = true
+    pendingTrigger = trigger
+    pendingFile = filePath
     arm()
     return true
   }
@@ -49,7 +64,8 @@ export function createEditClusterDebouncer({
     timer = null
     if (!open || mirrorDepth) return false
     open = false
-    await onSettled({ project: sourceDir })
+    const pending = takePending()
+    await onSettled({ project: sourceDir, trigger: pending.trigger, file: pending.file })
     return true
   }
 
@@ -60,7 +76,10 @@ export function createEditClusterDebouncer({
     open = false
     mirrorDepth += 1
     try {
-      if (settleOpenCluster) await onSettled({ project: sourceDir })
+      if (settleOpenCluster) {
+        const pending = takePending()
+        await onSettled({ project: sourceDir, trigger: pending.trigger, file: pending.file })
+      }
       return await apply()
     } finally {
       mirrorDepth -= 1
