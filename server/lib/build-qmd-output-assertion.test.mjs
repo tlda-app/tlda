@@ -9,6 +9,7 @@ import {
   linkNativeQmdOutput,
   prunePagesForDeletedSources,
   qmdMissingSeedRoots,
+  qmdMissingStandingDeckRoots,
 } from './incremental-qmd-build.mjs'
 
 const DECK = 'decks/chapter-sampling-slides.qmd'
@@ -32,6 +33,20 @@ test('a manifest row whose seeded page bytes are absent is re-rendered', () => {
       ],
     }
     assert.deepEqual(qmdMissingSeedRoots([present, absent], manifest, root), [absent])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a declared deck whose standing reveal file is absent is re-rendered', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-qmd-missing-deck-seed-'))
+  try {
+    mkdirSync(join(root, '_book', 'decks'), { recursive: true })
+    writeFileSync(join(root, '_book', 'decks', 'present.html'), '<html><div class="reveal"><div class="slides"><section>ok</section></div></div></html>')
+    assert.deepEqual(qmdMissingStandingDeckRoots(root, [
+      { deck: 'decks/present.qmd' },
+      { deck: 'decks/absent.qmd' },
+    ]), ['decks/absent.qmd'])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -1710,6 +1710,12 @@ export function qmdStandingDeckRenderExists(outDir, deck, { linear = false } = {
   return existsSync(join(bookDir, rendered))
 }
 
+export function qmdMissingStandingDeckRoots(outDir, deckPairs) {
+  return (deckPairs || [])
+    .map(({ deck }) => deck)
+    .filter(deck => !qmdStandingDeckRenderExists(outDir, deck))
+}
+
 function sweepProfileManifests(outDir, before, addLog, label) {
   for (const path of findTldaManifests(outDir)) {
     if (before.has(path)) continue
@@ -2663,7 +2669,10 @@ export async function buildIncrementalQmd({
   const expandedScope = nativeTldaProject && !scopedNativeProject && incrementalRoots === null
   const bookOrder = [...bookRoots, ...deckPairs.map(({ deck }) => deck)]
   const missingSeedRoots = nativeTldaProject && !scopedNativeProject
-    ? qmdMissingSeedRoots(bookOrder, priorDocumentManifest, outDir)
+    ? [...new Set([
+        ...qmdMissingSeedRoots(bookOrder, priorDocumentManifest, outDir),
+        ...qmdMissingStandingDeckRoots(outDir, deckPairs),
+      ])]
     : []
   const renderRoots = incrementalRoots === null
     ? null
