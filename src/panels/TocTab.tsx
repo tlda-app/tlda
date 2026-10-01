@@ -14,7 +14,7 @@ import { presentationPath } from '../presentationRoute'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
-import { appendToken, canPresent, subscribeCanPresent } from '../authToken'
+import { appendToken } from '../authToken'
 import { getVimMode, toggleVimMode, subscribeVimMode } from '../vimMode'
 import {
   type ThemeFamily, type ColorScheme,
@@ -132,10 +132,8 @@ export function TocTab({ query = '' }: { query?: string }) {
   const editor = useEditor()
   const doc = useContext(ProjectContext)
   const ctx = useContext(PanelContext)
-  const hasPresenterPrivilege = useSyncExternalStore(subscribeCanPresent, canPresent)
   const [headings, setHeadings] = useState<TocEntry[]>([])
   const [htmlToc, setHtmlToc] = useState<HtmlTocEntry[] | null>(null)
-  const [slideTitles, setSlideTitles] = useState<string[] | null>(null)
   const [outlineVersion, setOutlineVersion] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
@@ -408,7 +406,6 @@ export function TocTab({ query = '' }: { query?: string }) {
     setTocLoaded(false)
     setHeadings([])
     setHtmlToc(null)
-    setSlideTitles(null)
     setCollapsed(null)
     void (async () => {
       try {
@@ -445,15 +442,18 @@ export function TocTab({ query = '' }: { query?: string }) {
     setTocLoaded(false)
     setHeadings([])
     setHtmlToc(null)
-    setSlideTitles(null)
     setCollapsed(null)
     void (async () => {
       try {
-        // A routed deck inside a book carries only that deck's pages in
-        // ProjectContext. Reading the whole project's page-info here would put
-        // the entire book in the deck-local outline.
+        // A deck's TOC is its ordinary rendered heading outline. Slide-number
+        // rows and presenter state are navigation chrome, not document
+        // structure, and do not belong in this panel.
         if (doc.format === 'slides') {
-          if (!cancelled) setSlideTitles(doc.pages.map(page => page.title || ''))
+          const toc = await loadHtmlToc(doc.projectName)
+          if (!cancelled && toc) {
+            setHtmlToc(toc)
+            setCollapsed(computeDefaultFolded(toc))
+          }
           return
         }
 
@@ -670,39 +670,6 @@ export function TocTab({ query = '' }: { query?: string }) {
     onDragLeave: handleTocDragLeave,
     onDrop: handleTocDrop,
   } : {}
-
-  // Slides format: render TOC from page-info.json titles
-  if (doc?.format === 'slides' && slideTitles) {
-    const normalizedQuery = query.trim().toLowerCase()
-    const visibleSlides = slideTitles
-      .map((title, i) => ({ title, i }))
-      .filter(({ title, i }) => !normalizedQuery || (title || `Slide ${i + 1}`).toLowerCase().includes(normalizedQuery))
-    return (
-      <div className="doc-panel-content" {...tocDropProps}>
-        {visibleSlides.map(({ title, i }) => (
-          <div
-            key={i}
-            className="toc-item section"
-            onClick={() => window.postMessage({
-              type: 'tlda-slide-activate',
-              projectName: doc.projectName,
-              index: i,
-            }, '*')}
-          >
-            {title || `Slide ${i + 1}`}
-          </div>
-        ))}
-        {ctx?.onToggleRole && hasPresenterPrivilege && (
-          <div className="toc-diff-hint" onClick={() => ctx.onToggleRole?.()}>
-            {ctx.role === 'presenter' ? '\uD83C\uDFA4 Presenting' : '\uD83D\uDC64 Viewing'}
-          </div>
-        )}
-        <CameraLinkToggle />
-        <JoinVoiceVideoToggle />
-        {/* HideDefsToggle removed */}
-      </div>
-    )
-  }
 
   // Use HTML TOC if no TeX headings
   const tocItems = htmlToc || null
@@ -954,14 +921,6 @@ export function TocTab({ query = '' }: { query?: string }) {
       )}
       {tocAdding && (
         <div className="toc-item toc-adding">Adding {tocAdding}...</div>
-      )}
-      {ctx?.onToggleRole && hasPresenterPrivilege && doc?.format === 'slides' && (
-        <div
-          className="toc-diff-hint"
-          onClick={() => ctx.onToggleRole?.()}
-        >
-          {ctx.role === 'presenter' ? '\uD83C\uDFA4 Presenting' : '\uD83D\uDC64 Viewing'}
-        </div>
       )}
       <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
