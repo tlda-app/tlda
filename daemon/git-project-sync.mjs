@@ -21,6 +21,22 @@ const DOCUMENT_FILE = /\.(?:tex|md|qmd)$/i
 // recognised during migration — see adoptWorkBranch. Two copies of this string
 // would drift and the migration would silently stop working.
 const REVISION_COMMIT_SUBJECT = 'tlda project revision'
+// The proposal-ref push either completes in ~2s or hangs 76s+ with the server
+// never seeing the request (measured 2026-10-01: hangs of 76–153s, kills at
+// the 120s helper default). It carries its own bound rather than that default.
+// A retry re-pushes the same immutable content-keyed ref, which the server
+// treats as a no-op when the first attempt landed (git-proposals.mjs) and
+// admission dedups by (project, revision) (build-queue.mjs admitBuild).
+const PROPOSAL_PUSH_TIMEOUT_MS = 10000
+const PROPOSAL_PUSH_ATTEMPTS = 2
+
+function isTransientPushFailure(error, elapsedMs) {
+  if (!error || typeof error !== 'object') return false
+  if (error.killed === true || error.signal != null) return true
+  if (elapsedMs >= PROPOSAL_PUSH_TIMEOUT_MS) return true
+  const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
+  return /timed out|ETIMEDOUT|ECONNRESET|EPIPE|EAI_AGAIN|socket hang up|RPC failed; HTTP (502|503|504)/i.test(output)
+}
 
 export function safeRefPart(value) {
   const part = String(value || '').replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -658,8 +674,29 @@ export function createGitProjectSync({
     // daemon-owned push through `remote`, unchanged.
     const target = pushTarget || remote
     const proposalRef = `refs/tlda/proposals/${daemonPart}/${branchPart}/${revision}`
+    async function pushProposalRef() {
+      let error = null
+      for (let attempt = 1; attempt <= PROPOSAL_PUSH_ATTEMPTS; attempt += 1) {
+        const startedAt = Date.now()
+        log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} started`)
+        try {
+          const result = await git(['push', '--porcelain', target, `${revision}:${proposalRef}`], { timeout: PROPOSAL_PUSH_TIMEOUT_MS })
+          log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} completed in ${Date.now() - startedAt}ms`)
+          return result
+        } catch (attemptError) {
+          error = attemptError
+          const durationMs = Date.now() - startedAt
+          const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
+          const wrongHead = /WrongHead\s+[0-9a-f]{40}/i.test(output)
+          const retry = !wrongHead && attempt < PROPOSAL_PUSH_ATTEMPTS && isTransientPushFailure(error, durationMs)
+          log.warn?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} failed in ${durationMs}ms (${wrongHead ? 'wrong-head' : retry ? 'transient, retrying' : 'terminal'})`)
+          if (!retry) break
+        }
+      }
+      throw error
+    }
     try {
-      const result = await git(['push', '--porcelain', target, `${revision}:${proposalRef}`])
+      const result = await pushProposalRef()
       const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, output: `${result.stdout || ''}${result.stderr || ''}` }
       await onSubmitted({ ...submitted, forceRebuild, members })
       return { ok: true, ...submitted }
