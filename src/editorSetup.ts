@@ -1035,25 +1035,34 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
       const firstSlide = document.deckLayout?.rects?.[0]
       const slideWidth = firstSlide?.width ?? first?.width
       const slideHeight = firstSlide?.height ?? first?.height
-      if (first && slideWidth && slideHeight) {
+      if (first && slideWidth) {
         const vp = editor.getViewportScreenBounds()
-        // The same framed fit the navigator uses (SlidesNavigator
-        // navigateToSlide): width AND height, centered, with room for the
-        // parent-drawn frame. Width-only fitting clips the slide vertically
-        // on first paint — 1290x1000 in 1200x838 loses its bottom until the
-        // navigator re-frames. A deck with no slide boxes has no frame and
-        // fits as before.
-        const pad = firstSlide ? DECK_FRAME_OUTSET : 0
-        const z = Math.min(
-          1,
-          vp.width / (slideWidth + pad * 2),
-          vp.height / (slideHeight + pad * 2),
-        )
-        editor.setCamera({
-          x: -(first.bounds.x + (firstSlide?.x ?? 0)) + (vp.width / z - slideWidth) / 2,
-          y: -(first.bounds.y + (firstSlide?.y ?? 0)) + (vp.height / z - slideHeight) / 2,
-          z,
-        })
+        if (!firstSlide || !slideHeight) {
+          // No slide boxes, no frame: the previous behavior exactly —
+          // width-only fit, top-aligned.
+          const z = Math.min(1, vp.width / slideWidth)
+          editor.setCamera({
+            x: -(first.bounds.x) + (vp.width / z - slideWidth) / 2,
+            y: -(first.bounds.y),
+            z,
+          })
+        } else {
+          // The same framed fit the navigator uses (SlidesNavigator
+          // navigateToSlide): width AND height, centered, with room for the
+          // parent-drawn frame. Width-only fitting clips the slide
+          // vertically on first paint — 1290x1000 in 1200x838 loses its
+          // bottom until the navigator re-frames.
+          const z = Math.min(
+            1,
+            vp.width / (slideWidth + DECK_FRAME_OUTSET * 2),
+            vp.height / (slideHeight + DECK_FRAME_OUTSET * 2),
+          )
+          editor.setCamera({
+            x: -(first.bounds.x + firstSlide.x) + (vp.width / z - slideWidth) / 2,
+            y: -(first.bounds.y + firstSlide.y) + (vp.height / z - slideHeight) / 2,
+            z,
+          })
+        }
       }
     } else {
       editor.setCameraOptions({
