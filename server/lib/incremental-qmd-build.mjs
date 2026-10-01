@@ -1412,7 +1412,32 @@ function escapeHtml(value) {
 function sourceTitle(outDir, root) {
   try {
     const source = readFileSync(join(outDir, root), 'utf8')
-    return source.match(/^#\s+(.+)$/m)?.[1]?.replace(/\{[^}]*\}\s*$/, '').trim() || basename(root, '.qmd')
+    // The document's own declared title first: it is what Quarto renders as
+    // the page title, so a chapter that failed to render keeps its real name.
+    const frontMatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+    if (frontMatter) {
+      try {
+        const title = parseYaml(frontMatter[1])?.title
+        if (typeof title === 'string' && title.trim()) return title.trim()
+        if (typeof title === 'number') return String(title)
+      } catch {
+        // Malformed front matter still falls through to the authored heading.
+      }
+    }
+    // Otherwise the first top-level heading outside fenced code blocks. A bare
+    // `^# ` scan matches R comments (`# plot ...`) inside ```r fences —
+    // measured 2026-09-30, when a failed bootstrap homework took a code
+    // comment as its TOC title. Front matter is skipped the same way: YAML
+    // comments start with `#` too.
+    const body = frontMatter ? source.slice(frontMatter[0].length) : source
+    let inFence = false
+    for (const line of body.split(/\r?\n/)) {
+      if (/^(`{3,}|~{3,})/.test(line.trimStart())) { inFence = !inFence; continue }
+      if (inFence) continue
+      const heading = line.match(/^#\s+(.+)$/)
+      if (heading) return heading[1].replace(/\{[^}]*\}\s*$/, '').trim() || basename(root, '.qmd')
+    }
+    return basename(root, '.qmd')
   } catch {
     return basename(root, '.qmd')
   }
