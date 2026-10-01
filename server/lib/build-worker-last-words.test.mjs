@@ -19,12 +19,12 @@ function worker(body) {
 }
 
 function runToExit(transport) {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     transport.start({ name: 'p', osPriority: 10 }, {
       onMessage() {},
       onError() {},
       onExit: (code, signal, output) => resolve({ code, signal, output }),
-    })
+    }).catch(reject)
   })
 }
 

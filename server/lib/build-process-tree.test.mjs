@@ -25,14 +25,14 @@ test('transport cancellation terminates the worker and every descendant in its p
   const transport = createForkTransport(fixture)
   let resolveTree
   const tree = new Promise(resolve => { resolveTree = resolve })
-  const exited = new Promise(resolve => {
-    const handle = transport.start({ name: 'paper', osPriority: 10 }, {
-      onMessage(message) { if (message?.t === 'tree') resolveTree({ message, handle }) },
-      onError: assert.fail,
-      onExit: resolve,
-    })
+  let resolveExit
+  const exited = new Promise(resolve => { resolveExit = resolve })
+  const handle = await transport.start({ name: 'paper', osPriority: 10 }, {
+    onMessage(message) { if (message?.t === 'tree') resolveTree(message) },
+    onError: assert.fail,
+    onExit: (...args) => resolveExit(...args),
   })
-  const { message, handle } = await tree
+  const message = await tree
   const pids = [message.worker, message.child, message.grandchild]
   const groups = pids.map(pgid)
   assert.ok(groups[0])

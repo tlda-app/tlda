@@ -188,14 +188,14 @@ export function createBuildQueue({
       }
       const row = store.start(candidate.id)
       if (!row) continue
-      start(row, {
+      await start(row, {
         visibleSources: await visibleSourcesForStart(candidate.project),
         isViewed,
       })
     }
   }
 
-  function start(row, { visibleSources = [], isViewed = false } = {}) {
+  async function start(row, { visibleSources = [], isViewed = false } = {}) {
     const job = jobFromRow(row)
     // One legacy behavior is preserved exactly: without a viewed provider the
     // queue cannot classify, so every build carries the configured priority —
@@ -328,24 +328,33 @@ export function createBuildQueue({
       await completion
     }
 
-    const handle = transport.start({
+    // The row is in `running` BEFORE the transport is awaited: the worker can
+    // exit (fork failure, crash at boot) while start() is suspended on the
+    // initial scheduling class, and onExit settles only rows it finds here. A
+    // cancel landing in that window marks the job and is applied to the real
+    // handle as soon as start() resolves.
+    let handle = null
+    const entry = {
+      ...job,
+      visibleSources,
+      viewed: isViewed,
+      osPriority,
+      handle: null,
+      cancel(reason = 'cancelled') {
+        cancelled = true
+        job.cancelReason = reason
+        handle?.cancel()
+      },
+    }
+    running.set(row.id, entry)
+    handle = await transport.start({
       ...job,
       visibleSources,
       projectsDir: getProjectsDir(),
       osPriority,
     }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
-    running.set(row.id, {
-      ...job,
-      visibleSources,
-      viewed: isViewed,
-      osPriority,
-      handle,
-      cancel(reason = 'cancelled') {
-        cancelled = true
-        job.cancelReason = reason
-        handle.cancel()
-      },
-    })
+    entry.handle = handle
+    if (cancelled) handle.cancel(job.cancelReason || 'cancelled')
   }
 
   // Re-assert every running build's OS priority against CURRENT viewing — the

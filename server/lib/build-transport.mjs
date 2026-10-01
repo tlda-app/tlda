@@ -1,4 +1,5 @@
-import { execFileSync, fork, spawn } from 'child_process'
+import { execFile, fork, spawn } from 'child_process'
+import { promisify } from 'node:util'
 import { platform, setPriority as osSetPriority } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'path'
@@ -11,6 +12,7 @@ import { linkTree } from './tree-clone.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const WORKER = join(__dirname, '..', '..', 'bin', 'build-worker.mjs')
+const execFileAsync = promisify(execFile)
 
 // Enough to carry a stack and the lines around it, bounded so a runaway worker
 // cannot grow the server's memory by printing.
@@ -165,7 +167,11 @@ export async function runRsync({ host, port, module, name, directory, seedFrom, 
  */
 export function createForkTransport(workerPath = WORKER) {
   return {
-  start(job, { onMessage, onError, onExit }) {
+  // Async so the initial scheduling class is applied BEFORE the build message
+  // below: a background worker must already be backgrounded when its render
+  // begins. Every caller awaits this (the queue in its drain, the executor at
+  // spawn); the remote transport below stays synchronous and `await` covers it.
+  async start(job, { onMessage, onError, onExit }) {
     let child
     const tail = []
     let tailBytes = 0
@@ -218,7 +224,11 @@ export function createForkTransport(workerPath = WORKER) {
     child.on('message', msg => onMessage(msg, { send: payload => child.send(payload) }))
     child.on('error', onError)
     child.on('exit', (code, signal) => onExit(code, signal, Buffer.concat(tail).toString('utf8')))
-    const setPriority = value => {
+    // Async: taskpolicy and ps run off the event loop. Same order as the sync
+    // version this replaces — group leader first, then the scanned members,
+    // one at a time — and the same outcome shape, failures recorded per pid
+    // rather than thrown.
+    const setPriority = async value => {
       const background = Number(value) > 0
       if (platform() !== 'darwin') {
         try {
@@ -232,25 +242,26 @@ export function createForkTransport(workerPath = WORKER) {
       const flag = background ? '-b' : '-B'
       const failures = []
       const applied = []
-      const apply = pid => {
+      const apply = async pid => {
         try {
-          execFileSync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)], { stdio: ['ignore', 'pipe', 'pipe'] })
+          await execFileAsync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)])
           applied.push(pid)
         } catch (error) {
-          const words = Buffer.isBuffer(error?.stderr) ? error.stderr.toString('utf8').trim().split('\n')[0] : ''
+          const stderr = error?.stderr
+          const words = (typeof stderr === 'string' ? stderr : Buffer.isBuffer(stderr) ? stderr.toString('utf8') : '').trim().split('\n')[0]
           failures.push({ pid, reason: words || error?.status || error?.code || error?.message || String(error) })
         }
       }
 
       // Switch the group leader first. Any child spawned while the rest of the
       // group is walked inherits the target class instead of the old one.
-      apply(child.pid)
+      await apply(child.pid)
       try {
-        const rows = execFileSync('ps', ['-axo', 'pid=,pgid='], { encoding: 'utf8' })
+        const { stdout: rows } = await execFileAsync('ps', ['-axo', 'pid=,pgid='])
         const pids = rows.split('\n').map(line => line.trim().split(/\s+/).map(Number))
           .filter(([pid, pgid]) => Number.isInteger(pid) && pgid === child.pid && pid !== child.pid)
           .map(([pid]) => pid)
-        for (const pid of pids) apply(pid)
+        for (const pid of pids) await apply(pid)
       } catch (error) {
         failures.push({ pid: 'group-scan', reason: error?.code || error?.message || String(error) })
       }
@@ -264,10 +275,12 @@ export function createForkTransport(workerPath = WORKER) {
     }
 
     // Set the initial background class before the build message can start a
-    // render. Foreground workers begin in the inherited normal class.
+    // render. Foreground workers begin in the inherited normal class. Awaited,
+    // not fired-and-forgotten: the worker must already be backgrounded when
+    // its render begins.
     const initialPriority = Number(job.osPriority ?? 0)
     const initialPriorityOutcome = initialPriority > 0
-      ? setPriority(initialPriority)
+      ? await setPriority(initialPriority)
       : { ok: true, mechanism: 'inherited', mode: 'foreground' }
     if (initialPriorityOutcome.ok === false) {
       console.error(`[build-dispatch] failed to set initial scheduling class for ${job.name}: ${JSON.stringify(initialPriorityOutcome)}`)

@@ -305,9 +305,9 @@ function handleJob(socket, frame) {
   // applies AT spawn instead of being lost: the queue attempts only on a
   // viewed flip, so a dropped attempt would stick at the admission level.
   let pendingPriority = null
-  socket.setBuildPriority = value => {
+  socket.setBuildPriority = async value => {
     if (handle?.setPriority) {
-      const outcome = handle.setPriority(value)
+      const outcome = await handle.setPriority(value)
       console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${JSON.stringify(outcome)}`)
       return outcome
     }
@@ -343,7 +343,7 @@ function handleJob(socket, frame) {
       rsyncParent: RSYNC_PARENT,
       onCache: instanceProject => cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision),
     })
-    handle = createForkTransport().start(
+    handle = await createForkTransport().start(
       // The worker's temp sits under the rsync module, so its instance lands
       // where the daemon serves it. Co-located builds do not need it there —
       // the clone reads any path — but one location for both keeps the one
@@ -401,13 +401,13 @@ httpServer.on('upgrade', (req, socket, head) => {
 })
 
 wss.on('connection', socket => {
-  socket.on('message', raw => {
+  socket.on('message', async raw => {
     let frame
     try { frame = JSON.parse(raw.toString('utf8')) } catch { return }
     if (frame.t === 'job') return handleJob(socket, frame)
     if (frame.t === 'cancel') return socket.buildHandle?.cancel?.()
     if (frame.t === 'setPriority') {
-      const outcome = socket.setBuildPriority?.(frame.value) || { ok: false, reason: 'no-build-handle' }
+      const outcome = (await socket.setBuildPriority?.(frame.value)) || { ok: false, reason: 'no-build-handle' }
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ t: 'priority-result', id: frame.id, outcome }))
       return
     }
