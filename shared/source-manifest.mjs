@@ -4,7 +4,7 @@ export const SOURCE_EXTENSIONS = new Set([
   '.tikz', '.pgf', '.dtx', '.ins', '.fd',
 ])
 
-const MARKDOWN_DEPENDENCY_EXTENSIONS = new Set([
+export const MARKDOWN_DEPENDENCY_EXTENSIONS = new Set([
   '.md', '.markdown',
   '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf',
   '.css', '.js', '.json', '.csv', '.txt',

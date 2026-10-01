@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
-import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { markdownReferencedSeedPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError } from '../shared/redact-url-credentials.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
@@ -281,9 +281,13 @@ export function createGitProjectSync({
       // has an empty `qmdRoots` and is untouched.
       const candidates = computedRoots.filter(file =>
         !(/\.html?$/i.test(file) && qmdRoots.some(root => isQuartoRenderOutput(file, root))))
+      // A PDF a chapter includes is a member by reference (the tex rule),
+      // not junk: without these the everything-rule below drops every PDF
+      // figure from the revision.
+      const qmdReferenced = qmdRoots.length ? markdownReferencedSeedPaths(qmdRoots, extracted, paths) : []
       const qmdFiles = qmdRoots.length
         ? paths.filter(file =>
-            isSourceFilePath(file, { format: 'qmd', mainFile: qmdRoots[0] })
+            isSourceFilePath(file, { format: 'qmd', mainFile: qmdRoots[0], referencedRoots: qmdReferenced })
             && !qmdRoots.some(root => isQuartoRenderOutput(file, root)))
         : []
       const htmlRoots = candidates.filter(file => /\.html?$/i.test(file))

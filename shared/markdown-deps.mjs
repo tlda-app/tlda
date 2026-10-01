@@ -17,7 +17,7 @@ import path from 'path'
 import os from 'os'
 import fs from 'fs'
 import { readFile, stat } from 'fs/promises'
-import { isSourceFilePath } from './source-manifest.mjs'
+import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
 const MD_LINK_RE = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g
@@ -89,6 +89,14 @@ function isMarkdownPath(file) {
   return /\.(?:md|markdown|qmd)$/i.test(file)
 }
 
+// A referenced asset is a member by reference. The junk test in
+// isSourceFilePath exists to exclude unreferenced build outputs, but it runs
+// before the format branch, so using it here dropped every PDF figure a
+// markdown document includes. The type allowlist still applies.
+function isReferencedAsset(targetRel) {
+  return MARKDOWN_DEPENDENCY_EXTENSIONS.has(path.extname(targetRel).toLowerCase())
+}
+
 export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true } = {}) {
   const root = path.resolve(sourceDir)
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
@@ -121,7 +129,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       }
       if (isMarkdownPath(targetRel)) {
         if (!markdown.has(targetRel)) queue.push(targetRel)
-      } else if (isSourceFilePath(targetRel, { format: 'markdown', mainFile: main })) {
+      } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
       }
     }
@@ -176,7 +184,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
       }
       if (isMarkdownPath(targetRel)) {
         if (!markdown.has(targetRel)) queue.push(targetRel)
-      } else if (isSourceFilePath(targetRel, { format: 'markdown', mainFile: main })) {
+      } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
       }
     }
@@ -189,6 +197,43 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
     files: [...markdown, ...assets].sort(),
     missing,
   }
+}
+
+// Closure files of `roots` that name entries of `candidates` (an ls-tree
+// listing). Closure paths are lexical, so a ref through a symlink
+// (`figs/x.pdf` for tracked `lectures/figs/x.pdf`) is canonicalized to the
+// entry the seed filter actually sees. Unresolvable refs are skipped: the
+// qmd seed never failed on them and this does not change that.
+export function markdownReferencedSeedPaths(roots, treeDir, candidates) {
+  const known = new Set(candidates || [])
+  const found = new Set()
+  let rootReal
+  try {
+    rootReal = fs.realpathSync(treeDir)
+  } catch {
+    return []
+  }
+  for (const root of roots || []) {
+    let closure
+    try {
+      closure = scanMarkdownDependencyClosure(root, treeDir)
+    } catch {
+      continue
+    }
+    for (const file of closure.files) {
+      if (known.has(file)) {
+        found.add(file)
+        continue
+      }
+      try {
+        const real = path.relative(rootReal, fs.realpathSync(path.resolve(treeDir, file))).replace(/\\/g, '/')
+        if (real && !real.startsWith('../') && known.has(real)) found.add(real)
+      } catch {
+        continue
+      }
+    }
+  }
+  return [...found].sort()
 }
 
 // Rewrite a markdown body's LOCAL dependency refs to uploaded URLs.

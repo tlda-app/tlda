@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
-import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { markdownReferencedSeedPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 
 const execFileP = promisify(execFile)
@@ -259,9 +259,12 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
 
     const members = new Set()
     const qmdRoots = roots.filter(file => /\.qmd$/i.test(file))
+    // A PDF a chapter includes is a member by reference (the tex rule), not
+    // junk: without these the everything-rule below drops every PDF figure.
+    const qmdReferenced = qmdRoots.length ? markdownReferencedSeedPaths(qmdRoots, treeDir, seedPaths) : []
     const qmdFiles = qmdRoots.length
       ? seedPaths.filter(file =>
-          isSourceFilePath(file, { format: 'qmd', mainFile: qmdRoots[0] })
+          isSourceFilePath(file, { format: 'qmd', mainFile: qmdRoots[0], referencedRoots: qmdReferenced })
           && !qmdRoots.some(root => isQuartoRenderOutput(file, root)))
         : []
     for (const root of roots) {
