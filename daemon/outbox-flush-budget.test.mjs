@@ -28,10 +28,32 @@ const DEADLINE_MS = 120_000
  * that pinned the loop.
  */
 function countingOutbox(rows) {
-  const store = rows.map(r => ({ ...r }))
+  // createdAt auto-stamps in insertion order (increasing ms), so tests that do
+  // not care about bands keep insertion order; tests pinning band behavior set
+  // createdAt explicitly. Stamps are 2026 while test clocks sit in 1970, so
+  // unstamped rows always land in the fresh band.
+  const BASE_TS = Date.parse('2026-10-01T00:00:00.000Z')
+  const store = rows.map((r, i) => ({ createdAt: new Date(BASE_TS + i).toISOString(), ...r }))
   const counts = { refScans: 0, refLimits: [], claimedRefs: 0, payloadReads: 0 }
   const live = () => store.filter(r => !r.acked)
   const ref = r => ({ id: r.id, type: r.payload?.type || '' })
+  const bandRefs = ({ types = null, excludeTypes = null, cutoff, fresh = true, limit = 100 } = {}) => {
+    counts.refScans++
+    counts.refLimits.push(limit)
+    const include = types ? new Set(types) : null
+    const exclude = excludeTypes ? new Set(excludeTypes) : null
+    const rows = live()
+      .filter(r => {
+        const t = r.payload?.type || ''
+        if (include && !include.has(t)) return false
+        if (exclude && exclude.has(t)) return false
+        return fresh ? r.createdAt >= cutoff : r.createdAt < cutoff
+      })
+      .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : (a.id < b.id ? -1 : 1))
+      .slice(0, limit).map(ref)
+    counts.claimedRefs += rows.length
+    return rows
+  }
   return {
     counts,
     pendingRefs: (limit = 100) => {
@@ -56,6 +78,7 @@ function countingOutbox(rows) {
       counts.claimedRefs += rows.length
       return rows
     },
+    pendingBandRefs: bandRefs,
     getWithSize: id => {
       counts.payloadReads++
       const r = store.find(x => x.id === id)
@@ -113,11 +136,15 @@ test('a large same-type queue cannot all become inflight ahead of its acknowledg
   const { delivery, outbox, sent } = runtimeOver(rows, { clock, flushByteBudget: 1_048_576 })
 
   delivery.flushDurable()
-  assert.equal(sent.length, 100, 'only one receiver-sized window may await acknowledgement')
+  // 90, not 100: bulk may not occupy the 10 reserved reply slots, so the
+  // bulk ceiling is maxInflightPerLane - replyReserveSlots. The pin is the
+  // same -- one bounded window awaits acknowledgement, and the reserve is
+  // what keeps a bulk flood from owning all of it.
+  assert.equal(sent.length, 90, 'only one receiver-sized window may await acknowledgement')
 
   const claimsAtCapacity = outbox.counts.claimedRefs
   delivery.flushDurable()
-  assert.equal(sent.length, 100, 'a second flush without acknowledgements must send nothing')
+  assert.equal(sent.length, 90, 'a second flush without acknowledgements must send nothing')
   assert.equal(outbox.counts.claimedRefs, claimsAtCapacity,
     'at capacity it must not claim past the outstanding lane')
   assert.ok(Math.max(...outbox.counts.refLimits) <= 200,

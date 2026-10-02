@@ -23,12 +23,31 @@ const DEADLINE_MS = 120_000
 
 /** Minimal outbox: FIFO by insertion, which is what pending(100) gives. */
 function fakeOutbox(rows) {
-  const store = rows.map(r => ({ ...r }))
+  // createdAt auto-stamps in insertion order (increasing ms); stamps are 2026
+  // while test clocks sit in 1970, so unstamped rows land in the fresh band.
+  const BASE_TS = Date.parse('2026-10-01T00:00:00.000Z')
+  const store = rows.map((r, i) => ({ createdAt: new Date(BASE_TS + i).toISOString(), ...r }))
   const recordedUnanswered = []
+  const rowType = r => r.payload?.type || r.type || ''
   return {
     rows: store,
     recordedUnanswered,
     pending: (limit = 100) => store.filter(r => !r.acked).slice(0, limit),
+    pendingBandRefs: ({ types = null, excludeTypes = null, cutoff, fresh = true, limit = 100 } = {}) => {
+      const include = types ? new Set(types) : null
+      const exclude = excludeTypes ? new Set(excludeTypes) : null
+      return store
+        .filter(r => !r.acked)
+        .filter(r => {
+          const t = rowType(r)
+          if (include && !include.has(t)) return false
+          if (exclude && exclude.has(t)) return false
+          return fresh ? r.createdAt >= cutoff : r.createdAt < cutoff
+        })
+        .sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : (a.id < b.id ? -1 : 1))
+        .slice(0, limit)
+        .map(r => ({ id: r.id, type: rowType(r) }))
+    },
     // The claim step the flush actually uses: same window and order, ids and
     // types only. A double that served payloads here would hide the whole point
     // of the change -- the flush must decide skips without reading them.

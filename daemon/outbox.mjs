@@ -28,11 +28,11 @@ const EXTRA_COLUMNS = [
   // ignored row. Reads normalize NULL to 0 (see recordUnanswered/parseRow).
   { name: 'unanswered_count', definition: 'INTEGER DEFAULT 0' },
   { name: 'last_unanswered_at', definition: 'TEXT' },
-  // The live-vs-backfill lane: 1 when the enqueued message carried
+  // Provenance, telemetry-only: 1 when the enqueued message carried
   // historical:true (history-walk output), else 0. Same NULL rule as
-  // unanswered_count -- legacy rows predate the column and read as live, which
-  // is what they are: anything already queued at deploy time drains ahead of
-  // new backfill rather than behind it.
+  // unanswered_count -- legacy rows predate the column and read as live. This
+  // feeds the live/historical split in outboxDepth only; selection orders by
+  // (type, created_at, now) and never reads this column.
   { name: 'is_historical', definition: 'INTEGER DEFAULT 0' },
 ]
 
@@ -79,16 +79,6 @@ export class DaemonOutbox {
         `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_type_idx
           ON daemon_outbox(type, created_at, id)
           WHERE dead_lettered_at IS NULL`,
-        // One partial index per lane. The predicates match the lane queries
-        // below exactly (same COALESCE form), so each pass walks its lane in
-        // created_at order without a sort -- a single ORDER BY over the whole
-        // queue would re-sort up to tens of thousands of rows every tick.
-        `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_live_idx
-          ON daemon_outbox(created_at, id)
-          WHERE dead_lettered_at IS NULL AND COALESCE(is_historical, 0) = 0`,
-        `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_historical_idx
-          ON daemon_outbox(created_at, id)
-          WHERE dead_lettered_at IS NULL AND COALESCE(is_historical, 0) = 1`,
       ],
       pendingWhere: 'dead_lettered_at IS NULL',
     })
@@ -111,21 +101,9 @@ export class DaemonOutbox {
           last_unanswered_at = ?
       WHERE id = ?
     `)
-    // The claim step per lane: same shape as the shared pendingRefs (id + type,
-    // no payload), restricted to one lane. COALESCE keeps the predicate
-    // identical to the partial indexes above; legacy NULL rows read as live.
-    this.pendingLiveRefsStmt = this.db.prepare(`
-      SELECT id, type FROM daemon_outbox
-      WHERE dead_lettered_at IS NULL AND COALESCE(is_historical, 0) = 0
-      ORDER BY created_at ASC, id ASC
-      LIMIT ?
-    `)
-    this.pendingHistoricalRefsStmt = this.db.prepare(`
-      SELECT id, type FROM daemon_outbox
-      WHERE dead_lettered_at IS NULL AND COALESCE(is_historical, 0) = 1
-      ORDER BY created_at ASC, id ASC
-      LIMIT ?
-    `)
+    // Band-claim statements are prepared lazily per (type set, band): the class
+    // sets are fixed (see delivery-policy), so at most six statements exist.
+    this._bandRefStmts = new Map()
     this.depthByTypeStmt = this.db.prepare(`
       SELECT type, COALESCE(is_historical, 0) AS historical, count(*) AS count
       FROM daemon_outbox
@@ -183,15 +161,43 @@ export class DaemonOutbox {
     return this.queue.pendingRefsOfTypes(types, [], limit)
   }
 
-  // Live-first flush support: the two lanes of the same FIFO. Each is ordered
-  // oldest-first, so FIFO holds within a lane; the runtime drains the live
-  // lane before the historical lane every tick.
-  pendingLiveRefs(limit = 100) {
-    return this.pendingLiveRefsStmt.all(limit)
-  }
-
-  pendingHistoricalRefs(limit = 100) {
-    return this.pendingHistoricalRefsStmt.all(limit)
+  // Priority-band claim: the same id+type refs as pendingRefs, restricted to
+  // one (class, freshness band). Priority is evaluated here at selection from
+  // (type, created_at, cutoff) -- nothing about priority is stored. The cutoff
+  // is an ISO timestamp parameter (now minus the freshness window); `fresh`
+  // selects created_at >= cutoff (oldest among fresh first) or created_at <
+  // cutoff (oldest backlog first). Each call is LIMIT-bounded like the other
+  // claim queries, so an unserved band never costs more than the window.
+  //
+  // Pass `types` for an IN-list class (control, chat) or `excludeTypes` for
+  // the open-ended remainder class (other), which stays correct if new durable
+  // types appear.
+  pendingBandRefs({ types = null, excludeTypes = null, cutoff, fresh = true, limit = 100 } = {}) {
+    const include = [...new Set((types || []).filter(Boolean).map(String))].sort()
+    const exclude = [...new Set((excludeTypes || []).filter(Boolean).map(String))].sort()
+    if (include.length && exclude.length) {
+      throw new Error('pendingBandRefs takes types or excludeTypes, not both')
+    }
+    if (!include.length && !exclude.length) return []
+    const key = `${include.length ? `in:${include.join(',')}` : `notin:${exclude.join(',')}`}:${fresh ? 'fresh' : 'aged'}`
+    let stmt = this._bandRefStmts.get(key)
+    if (!stmt) {
+      const typePredicate = include.length
+        ? `AND type IN (${include.map(() => '?').join(',')})`
+        : `AND type NOT IN (${exclude.map(() => '?').join(',')})`
+      const bandPredicate = fresh ? 'AND created_at >= ?' : 'AND created_at < ?'
+      stmt = this.db.prepare(`
+        SELECT id, type FROM daemon_outbox
+        WHERE dead_lettered_at IS NULL
+          ${typePredicate}
+          ${bandPredicate}
+        ORDER BY created_at ASC, id ASC
+        LIMIT ?
+      `)
+      this._bandRefStmts.set(key, stmt)
+    }
+    const typeParams = include.length ? include : exclude
+    return stmt.all(...typeParams, cutoff, limit)
   }
 
   // Depth telemetry for the ops surface (activity-delivery-metrics) and the

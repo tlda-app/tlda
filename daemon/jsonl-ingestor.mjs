@@ -1431,7 +1431,7 @@ export function createJsonlIngestor({
       return
     }
     if (!(depth >= outboxBackpressurePauseAt)) return
-    log.warn(`pausing ${jobId} backfill: daemon outbox depth ${depth} >= ${outboxBackpressurePauseAt}; walk resumes below ${outboxBackpressureResumeAt} (live rows flush first meanwhile)`)
+    log.warn(`pausing ${jobId} backfill: daemon outbox depth ${depth} >= ${outboxBackpressurePauseAt}; walk resumes below ${outboxBackpressureResumeAt} (control rows jump the queue meanwhile)`)
     for (;;) {
       await backpressureSleep(backpressurePollMs)
       if (_shuttingDown) return

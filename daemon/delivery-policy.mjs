@@ -49,6 +49,28 @@ const DIRECT_TYPES = new Set([
   'daemon-hello',
 ])
 
+// Selection classes for the durable outbox, by type. Priority is computed at
+// selection from (type, created_at, now) -- these sets are the type dimension,
+// not stored ranks. Membership is a reviewed parameter (set in the 8827080
+// approval): control is rpc-reply alone because the capture evidence is
+// replies only, and no separate durable build-control type exists daemon->
+// server (build/capture completions arrive as rpc-reply); chat is
+// human-directed communication before status reporting.
+export const DAEMON_CONTROL_TYPES = new Set([
+  'rpc-reply',
+])
+
+export const DAEMON_CHAT_TYPES = new Set([
+  'terminal-chat',
+  'terminal_attention',
+])
+
+export function daemonMessageClass(type) {
+  if (DAEMON_CONTROL_TYPES.has(type)) return 'control'
+  if (DAEMON_CHAT_TYPES.has(type)) return 'chat'
+  return 'other'
+}
+
 export function daemonDeliveryPolicy(message) {
   const type = message?.type
   if (!type) return DELIVERY_DIRECT

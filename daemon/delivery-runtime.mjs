@@ -1,9 +1,12 @@
 import {
+  DAEMON_CHAT_TYPES,
+  DAEMON_CONTROL_TYPES,
   DELIVERY_DIRECT,
   DELIVERY_DURABLE_FIFO,
   DELIVERY_EPHEMERAL_FIFO,
   DELIVERY_LATEST_WINS,
   daemonDeliveryPolicy,
+  daemonMessageClass,
 } from './delivery-policy.mjs'
 import { DAEMON_OUTBOX_ID_FIELD } from '../shared/daemon-delivery.mjs'
 import { OUTBOX_BACKPRESSURE_PAUSE_AT, OUTBOX_BACKPRESSURE_RESUME_AT } from './outbox.mjs'
@@ -25,6 +28,8 @@ export class DaemonDeliveryRuntime {
     maxInflightPerLane = 100,
     outboxDepthWarnAt = OUTBOX_BACKPRESSURE_PAUSE_AT,
     outboxDepthWarnClearAt = OUTBOX_BACKPRESSURE_RESUME_AT,
+    priorityFreshCutoffMs = 30000,
+    replyReserveSlots = 10,
   }) {
     if (!Number.isFinite(inflightDeadlineMs) || inflightDeadlineMs <= 0) {
       throw new Error(`DaemonDeliveryRuntime requires a positive inflightDeadlineMs (got ${JSON.stringify(inflightDeadlineMs)})`)
@@ -34,6 +39,12 @@ export class DaemonDeliveryRuntime {
     }
     if (!Number.isInteger(maxInflightPerLane) || maxInflightPerLane <= 0) {
       throw new Error(`DaemonDeliveryRuntime requires a positive integer maxInflightPerLane (got ${JSON.stringify(maxInflightPerLane)})`)
+    }
+    if (!Number.isFinite(priorityFreshCutoffMs) || priorityFreshCutoffMs < 0) {
+      throw new Error(`DaemonDeliveryRuntime requires a non-negative priorityFreshCutoffMs (got ${JSON.stringify(priorityFreshCutoffMs)})`)
+    }
+    if (!Number.isInteger(replyReserveSlots) || replyReserveSlots < 0 || replyReserveSlots >= maxInflightPerLane) {
+      throw new Error(`DaemonDeliveryRuntime requires an integer replyReserveSlots in [0, maxInflightPerLane) (got ${JSON.stringify(replyReserveSlots)})`)
     }
     this.outbox = outbox
     this.sendDirect = send
@@ -59,6 +70,8 @@ export class DaemonDeliveryRuntime {
     this.onDeadLetter = onDeadLetter
     this.outboxDepthWarnAt = outboxDepthWarnAt
     this.outboxDepthWarnClearAt = outboxDepthWarnClearAt
+    this.priorityFreshCutoffMs = priorityFreshCutoffMs
+    this.replyReserveSlots = replyReserveSlots
     this._depthWarned = false
     this._depthWarnCheckedAt = 0
   }
@@ -101,6 +114,11 @@ export class DaemonDeliveryRuntime {
     if (!outboxId) return
     const row = this.outbox.get(outboxId)
     this.recordActivityDelivery('daemonAcked', row?.payload || { type: row?.type || 'unknown' })
+    if (row?.type === 'rpc-reply') {
+      const was = this.inflight.get(outboxId)
+      const latency = was ? ` after ${Math.max(0, this.now() - was.sentAt)}ms in flight` : ''
+      this.log?.info?.(`rpc-reply ${outboxId} acked${latency}`)
+    }
     this.outbox.ack(outboxId)
     this.inflight.delete(outboxId)
     this.scheduleFlush()
@@ -182,6 +200,13 @@ export class DaemonDeliveryRuntime {
       const blocked = new Set()
       let sent = 0
       let remainingBytes = this.flushByteBudget
+      // Bulk occupancy at tick start, counted from the inflight map only:
+      // types are recorded there at offer time, so no payload is read to
+      // count them. Incremented below as this tick offers bulk rows.
+      let bulkInflight = 0
+      for (const [, entry] of this.inflight) {
+        if (daemonMessageClass(entry.type) !== 'control') bulkInflight++
+      }
       const drain = (rows) => {
         for (const ref of rows) {
           if (sent >= budget) return true
@@ -195,7 +220,14 @@ export class DaemonDeliveryRuntime {
             continue
           }
           if (stream && blocked.has(stream)) continue
-          if (this.inflight.size >= this.maxInflightPerLane) {
+          // Reserved reply capacity: bulk may not occupy the last
+          // replyReserveSlots of the window, so a full bulk window cannot
+          // block control (the 473-534s capture-reply delays). Control needs
+          // only a free slot.
+          const rowClass = daemonMessageClass(ref.type)
+          const bulkCapped = rowClass !== 'control'
+            && bulkInflight >= this.maxInflightPerLane - this.replyReserveSlots
+          if (this.inflight.size >= this.maxInflightPerLane || bulkCapped) {
             if (stream) blocked.add(stream)
             continue
           }
@@ -221,26 +253,45 @@ export class DaemonDeliveryRuntime {
           }
           sent++
           remainingBytes -= row.payloadBytes
+          if (rowClass !== 'control') bulkInflight++
+          else this.logReplyOffered(row.id, bulkInflight)
           this.recordActivityDelivery('daemonSent', row.payload)
         }
         return false
       }
 
-      const claimLimit = budget + this.inflight.size
-      // Live jumps the queue: the live lane drains first every tick and the
-      // historical lane gets the remainder, so a 60k backfill cannot delay a
-      // live row by more than one tick. FIFO holds within each lane. Outboxes
-      // without the lane queries (older doubles) keep the single window.
-      const canLane = typeof this.outbox.pendingLiveRefs === 'function'
-        && typeof this.outbox.pendingHistoricalRefs === 'function'
-      let stop
-      if (canLane) {
-        stop = drain(this.outbox.pendingLiveRefs(claimLimit))
-        if (!stop && sent < budget) {
-          stop = drain(this.outbox.pendingHistoricalRefs(budget - sent + this.inflight.size))
-        }
-      } else {
-        stop = drain(this.outbox.pendingRefs(claimLimit))
+      // Six priority bands per tick, sharing one budget: control fresh/aged,
+      // chat fresh/aged, other fresh/aged. Priority is evaluated by the band
+      // queries from (type, created_at, cutoff) -- nothing about priority is
+      // stored, so an unacked row re-competes at its current rank on retry and
+      // aging lowers it. When bulk already saturates its share, only the
+      // control bands are claimed: bulk rows could not be offered anyway, so
+      // scanning for them would spend the tick's queries for nothing.
+      const cutoff = new Date(now - this.priorityFreshCutoffMs).toISOString()
+      const controlTypes = [...DAEMON_CONTROL_TYPES]
+      const chatTypes = [...DAEMON_CHAT_TYPES]
+      const bulkSaturated = bulkInflight >= this.maxInflightPerLane - this.replyReserveSlots
+      const bands = bulkSaturated
+        ? [
+            { types: controlTypes, fresh: true },
+            { types: controlTypes, fresh: false },
+          ]
+        : [
+            { types: controlTypes, fresh: true },
+            { types: controlTypes, fresh: false },
+            { types: chatTypes, fresh: true },
+            { types: chatTypes, fresh: false },
+            { excludeTypes: [...controlTypes, ...chatTypes], fresh: true },
+            { excludeTypes: [...controlTypes, ...chatTypes], fresh: false },
+          ]
+      let stop = false
+      for (const band of bands) {
+        if (stop) break
+        stop = drain(this.outbox.pendingBandRefs({
+          ...band,
+          cutoff,
+          limit: budget - sent + this.inflight.size,
+        }))
       }
       // Once an ordered stream is blocked, re-ask for rows it is not holding up.
       if (!stop && sent < budget && blocked.size && this.inflight.size < this.maxInflightPerLane) {
@@ -254,6 +305,16 @@ export class DaemonDeliveryRuntime {
     // schedule a tick. Only on the budget: rescheduling when the window is
     // fully in flight would rebuild the busy loop this removes.
     if (stoppedOnBudget) this.scheduleFlush()
+  }
+
+  // Reply lifecycle observability: the capture investigation could not recover
+  // per-id send timestamps after the fact. Replies are rare (~0.6/s at the
+  // incident peak), so an always-on info line per offer and ack is cheap and
+  // permanently answers "where did this reply wait".
+  logReplyOffered(outboxId, bulkInflight) {
+    if (!this.log?.info) return
+    const controlInflight = this.inflight.size - bulkInflight
+    this.log.info(`offering rpc-reply ${outboxId} (bulkInflight=${bulkInflight} controlInflight=${controlInflight})`)
   }
 
   // Depth alerting for the outbox nobody watched: on 2026-10-01 a 60k backlog
@@ -282,10 +343,10 @@ export class DaemonDeliveryRuntime {
     const pending = depth?.pending ?? 0
     if (!this._depthWarned && Number.isFinite(this.outboxDepthWarnAt) && pending >= this.outboxDepthWarnAt) {
       this._depthWarned = true
-      const lanes = depth?.byType
+      const detail = depth?.byType
         ? ` live=${depth.live ?? '?'} historical=${depth.historical ?? '?'} byType=${JSON.stringify(depth.byType)}`
         : ''
-      this.log?.warn?.(`daemon outbox depth ${pending} crossed warn threshold ${this.outboxDepthWarnAt} (history-walk backfill pauses above this line);${lanes} live rows still flush first`)
+      this.log?.warn?.(`daemon outbox depth ${pending} crossed warn threshold ${this.outboxDepthWarnAt} (history-walk backfill pauses above this line);${detail} control rows still jump the queue`)
     } else if (this._depthWarned && Number.isFinite(this.outboxDepthWarnClearAt) && pending <= this.outboxDepthWarnClearAt) {
       this._depthWarned = false
       this.log?.info?.(`daemon outbox depth ${pending} back under ${this.outboxDepthWarnClearAt}; history-walk backfill resumed`)
