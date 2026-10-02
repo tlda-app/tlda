@@ -37,6 +37,25 @@ function resolveRef(ref, baseDir) {
   return baseDir ? path.resolve(baseDir, expanded) : null
 }
 
+function withoutInlineCode(content) {
+  return content.split('\n').map(line => {
+    const runs = [...line.matchAll(/`+/g)]
+    let masked = line
+    for (let i = 0; i < runs.length; i++) {
+      const open = runs[i]
+      let escapeStart = open.index
+      while (line[escapeStart - 1] === '\\') escapeStart--
+      if ((open.index - escapeStart) % 2 !== 0) continue
+      const closeIndex = runs.findIndex((run, j) => j > i && run[0].length === open[0].length)
+      if (closeIndex < 0) continue
+      const end = runs[closeIndex].index + runs[closeIndex][0].length
+      masked = masked.slice(0, open.index) + ' '.repeat(end - open.index) + masked.slice(end)
+      i = closeIndex
+    }
+    return masked
+  }).join('\n')
+}
+
 // Scan markdown source for locally-referenced dependencies (images today).
 // Returns [{ ref, abs }] — `ref` is the path exactly as written (for rewriting
 // the rendered body or as the server-side relative push key); `abs` is the
@@ -53,10 +72,11 @@ function resolveRef(ref, baseDir) {
 // frozen R results for no render. Includes, images and assets are always kept.
 export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = true } = {}) {
   if (!content) return []
+  const prose = withoutInlineCode(content)
   const seen = new Set()
   const deps = []
   const collect = (re) => {
-    for (const m of content.matchAll(re)) {
+    for (const m of prose.matchAll(re)) {
       const raw = m[1].trim()
       const target = raw.startsWith('<') && raw.includes('>')
         ? raw.slice(1, raw.indexOf('>'))
