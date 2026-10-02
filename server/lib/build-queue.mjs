@@ -22,6 +22,7 @@ export function createBuildQueue({
   relayMessage,
   recordAdmission = async () => {},
   recordDisposition = async () => {},
+  runAggregate = async () => {},
   getCurrentHead = async () => null,
   isAncestor = async (ancestor, descendant) => ancestor === descendant,
   random = Math.random,
@@ -120,6 +121,23 @@ export function createBuildQueue({
       await drain()
       const { done } = await thinPending(project, { pairBudget: THIN_PAIR_BUDGET })
       if (!done) requestPostAdmit(project)
+    }).catch(error => logError(project, error))
+    return true
+  }
+
+  // Revision aggregates, coalesced per project like post-admit thins. Safe
+  // to call from inside a transition op (settle does): it only enqueues,
+  // and the sweep runs after the current operation completes. Awaiting a
+  // transition from inside one would deadlock the executor — the queued op
+  // cannot start until the awaiting op finishes — so the sweep itself must
+  // likewise enqueue, never await, any follow-up transition it needs.
+  const aggregateEnqueued = new Set()
+  function requestAggregate(project) {
+    if (!project || aggregateEnqueued.has(project)) return false
+    aggregateEnqueued.add(project)
+    void transitionLow(async () => {
+      aggregateEnqueued.delete(project)
+      await runAggregate(project)
     }).catch(error => logError(project, error))
     return true
   }
@@ -672,6 +690,7 @@ export function createBuildQueue({
     admitBuild,
     cancelSupersededRunning,
     publishedHeadChanged,
+    requestAggregate,
     reprioritizeRunning,
     recover,
     killBuild,

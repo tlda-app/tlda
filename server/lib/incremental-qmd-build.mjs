@@ -1668,7 +1668,7 @@ function sweepProfileManifests(outDir, before, addLog, label) {
 }
 
 /**
- * Render one deck under the slides profile. Returns true on success.
+ * Render one deck under the slides profile. Returns `{ ok, error }`.
  *
  * Extracted from `renderDeckSet` so the per-document queue renders a deck as
  * one unit: same profile render, same manifest sweep, same honest failure
@@ -1697,7 +1697,7 @@ export async function renderOneDeck(quarto, outDir, deck, addLog, { project = nu
     // this render, safe for any surface to show.
     addLog(`[qmd] ${deck}: rendered in ${renderMs}ms`)
     getBuildOutputSink()?.(project || 'qmd', `${deck}: rendered in ${renderMs}ms`, 0)
-    return true
+    return { ok: true, error: null }
   } catch (e) {
     const message = e?.message || e
     if (qmdStandingDeckRenderExists(outDir, deck)) {
@@ -1705,7 +1705,7 @@ export async function renderOneDeck(quarto, outDir, deck, addLog, { project = nu
     } else {
       addLog(`[build] deck ${deck} failed to render; no render of this deck is published, so its page is a 404: ${message}`)
     }
-    return false
+    return { ok: false, error: message }
   } finally {
     sweepProfileManifests(outDir, before, addLog, 'deck')
   }
@@ -1714,13 +1714,13 @@ export async function renderOneDeck(quarto, outDir, deck, addLog, { project = nu
 export async function renderDeckSet(quarto, outDir, decks, addLog, { project = null } = {}) {
   const failed = new Set()
   for (const deck of decks) {
-    if (!await renderOneDeck(quarto, outDir, deck, addLog, { project })) failed.add(deck)
+    if (!(await renderOneDeck(quarto, outDir, deck, addLog, { project })).ok) failed.add(deck)
   }
   return failed
 }
 
 /**
- * Render one chapter as a queue unit. Returns `{ ok, page, keptStanding }`.
+ * Render one chapter as a queue unit. Returns `{ ok, page, keptStanding, error }`.
  *
  * A chapter that fails keeps serving its last good render: the standing
  * outputs are snapshotted before quarto runs and restored when it dies, so
@@ -1757,7 +1757,7 @@ export async function renderOneChapter(quarto, outDir, root, addLog, { project =
     addLog(`[qmd] ${root}: rendered in ${renderMs}ms`)
     getBuildOutputSink()?.(project || 'qmd', `${root}: rendered in ${renderMs}ms`, 0)
     publishIncrementalQmdOutput(outDir, root)
-    return { ok: true, page: successfulChapterPage(outDir, root), keptStanding: false }
+    return { ok: true, page: successfulChapterPage(outDir, root), keptStanding: false, error: null }
   } catch (error) {
     const message = error?.message || String(error)
     // `[build] `, not `[qmd] `: the build/errors endpoint and the card
@@ -1775,10 +1775,10 @@ export async function renderOneChapter(quarto, outDir, root, addLog, { project =
     }
     if (restored) {
       addLog(`[build] ${root}: failed to render; its last good render is still being served: ${message}`)
-      return { ok: false, page: standingChapterPage(outDir, root, message), keptStanding: true }
+      return { ok: false, page: standingChapterPage(outDir, root, message), keptStanding: true, error: message }
     }
     addLog(`[build] ${root}: failed to render; nothing of it was published before, so its page names the failure: ${message}`)
-    return { ok: false, page: failedChapterPage(outDir, root, message), keptStanding: false }
+    return { ok: false, page: failedChapterPage(outDir, root, message), keptStanding: false, error: message }
   }
 }
 
@@ -2499,12 +2499,19 @@ export async function renderSingleQmdDocument({
   // write here in between.
   const bookBefore = snapshotTreeFiles(join(outDir, '_book'))
   let ok = true
+  let error = null
+  // Chapters restore their standing render on failure; decks stage nothing,
+  // so a failed deck's served state is whatever the live tree already holds
+  // and the worker answers it there. Only the chapter branch sets this.
+  let keptStanding = false
   if (kind === 'chapter') {
     const rendered = await renderOneChapter(quarto, outDir, documentRoot, addLog, {
       project: name,
       clearFreeze,
     })
     ok = rendered.ok
+    error = rendered.error
+    keptStanding = rendered.keptStanding
     if (!rendered.ok) linkState.markedFailed.add(doc)
     componentPages.push(rendered.page)
     if (rendered.ok || !rendered.keptStanding) linkState.processedFresh.delete(doc)
@@ -2514,8 +2521,9 @@ export async function renderSingleQmdDocument({
       project: name,
       clearFreeze,
     })
-    if (!rendered) {
+    if (!rendered.ok) {
       ok = false
+      error = rendered.error
       linkState.markedFailed.add(doc)
     } else {
       const unitProject = readTldaManifest(outDir)
@@ -2524,8 +2532,10 @@ export async function renderSingleQmdDocument({
       // succeeded but whose output never reached the book tree is a failed
       // unit, not a successful one with a mark.
       const published = publishDeckIntoBook(outDir, unitBookDir, documentRoot, addLog)
-      if (!published) linkState.markedFailed.add(doc)
-      else linkState.processedDecks.delete(doc)
+      if (!published) {
+        linkState.markedFailed.add(doc)
+        error = `render succeeded but ${documentRoot.replace(/\.qmd$/i, '.html')} is missing beside the source — publishing skipped`
+      } else linkState.processedDecks.delete(doc)
       ok = published
     }
   }
@@ -2537,8 +2547,9 @@ export async function renderSingleQmdDocument({
     // failed unit with nothing to publish or merge — not a success with an
     // empty entry list the aggregate would count as built.
     ok = false
+    error = `${documentRoot}: deck render produced no usable slides`
     linkState.markedFailed.add(doc)
-    addLog(`[qmd] ${documentRoot}: deck render produced no usable slides; marking failed`)
+    addLog(`[qmd] ${error}; marking failed`)
   }
   const declaredPaths = qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind)
   const freshPaths = diffTreeFiles(join(outDir, '_book'), bookBefore)
@@ -2546,6 +2557,8 @@ export async function renderSingleQmdDocument({
     .map(rel => `_book/${rel}`)
   return {
     ok,
+    error,
+    keptStanding,
     kind,
     documentRoot,
     manifest: linked.manifest,
@@ -2636,6 +2649,8 @@ async function renderSingleNonNativeDocument({
   const depPaths = (closure.assets || []).filter(rel => existsSync(join(outDir, rel)))
   return {
     ok: true,
+    error: null,
+    keptStanding: false,
     kind: anyDeck ? 'deck' : 'chapter',
     documentRoot,
     manifest: qmdManifest(projectMeta, pageInfo, renderedFormat),

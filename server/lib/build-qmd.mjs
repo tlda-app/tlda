@@ -213,7 +213,12 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
   return {
     manifest: result.manifest,
     regenerateBookTocs: true,
-    ...(result.ok ? {} : { buildStatus: 'partial' }),
+    ok: result.ok,
+    // A failed chapter with no standing render serves the honest stub the
+    // engine just staged; anything else failed keeps serving its last good
+    // render, or nothing when nothing was ever published. The worker tells
+    // those apart from this flag plus the live tree.
+    ...(result.ok ? {} : { buildStatus: 'partial', error: result.error, stubServed: result.kind !== 'deck' && result.keptStanding !== true }),
   }
 }
 

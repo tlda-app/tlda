@@ -13,7 +13,7 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { qmdDeckChapterPairs, qmdDeckRenderRoots, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, qmdRenderedOutputFilesForSource, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -235,8 +235,10 @@ process.on('message', async (msg) => {
   let isChapterRow = false
   // The adapter's own verdict, distinct from thrown failures: false when a
   // chapter render failed but staged a servable stub, in which case the
-  // publish below runs and the row fails after it.
+  // publish below runs and the row fails after it. The detail rides beside
+  // it so the failure names the render error and what actually serves.
   let documentOk = true
+  let documentFailure = null
   // Fail the ROW: diagnostics, failure report, failed disposition, failed
   // exit. Shared by the throw path and the adapter-reported-failure path —
   // the latter publishes first (a stub or standing page keeps serving) and
@@ -413,6 +415,7 @@ process.on('message', async (msg) => {
         // staged a standing page or stub): the publish below still runs so
         // the last good output keeps serving, and the row fails after it.
         documentOk = docResult?.ok !== false
+        if (!documentOk) documentFailure = { error: docResult?.error ?? null, stubServed: docResult?.stubServed === true }
       }
     }
     // Chapter and scope publishes are sourceless: output bytes and caches
@@ -449,10 +452,33 @@ process.on('message', async (msg) => {
       return
     }
     if (!documentOk) {
-      // The stub published above keeps serving; the failure itself must
-      // reach the durable row and block the revision's aggregate, not
-      // settle complete behind a partial project patch.
-      await failBuild(new Error(`[qmd] ${msg.documentRoot || 'document'} failed to render; the last good output keeps serving — see build.log`))
+      // The failure itself must reach the durable row and block the
+      // revision's aggregate, not settle complete behind a partial project
+      // patch. The message names the render error and what actually serves:
+      // a stub when the engine staged its placeholder, the last good render
+      // when the live tree holds one, and nothing when nothing was ever
+      // published. Read-only against live: the publish above already ran.
+      const detail = documentFailure?.error || 'unknown render failure'
+      let served = null
+      if (documentFailure?.stubServed) {
+        served = 'serving a placeholder until a build succeeds'
+      } else {
+        // Entries, not filenames: an `output-file:` variant serves under a
+        // name the default mapping would never guess. Unreadable manifests
+        // fall back to the filename check rather than failing the failure.
+        let standing = false
+        try {
+          const pages = JSON.parse(readFileSync(join(liveProject, 'output', 'page-info.json'), 'utf8'))
+          const key = normalizedBookSource(msg.documentRoot)
+          standing = Array.isArray(pages) && pages.some(page =>
+            normalizedBookSource(page?.source?.file) === key && page?.file && existsSync(join(liveProject, 'output', page.file)))
+        } catch {
+          standing = !!msg.documentRoot
+            && qmdRenderedOutputFilesForSource(join(liveProject, 'output'), msg.documentRoot).length > 0
+        }
+        served = standing ? 'the last good output keeps serving' : 'nothing published yet'
+      }
+      await failBuild(new Error(`[qmd] ${msg.documentRoot || 'document'} failed to render: ${detail}; ${served} — see build.log`))
       return
     }
     // The result carries the row's document identity so the server's

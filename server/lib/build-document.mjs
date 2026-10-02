@@ -74,9 +74,9 @@ export async function buildDocument(project, context, services = {}) {
   })
   // An adapter-reported failure versions and finalizes (the staged stub or
   // standing page must serve) but records no success and emits no
-  // completion: the caller fails the row after publishing. `ok` rides the
-  // return so the worker can tell the two apart; adapters that predate it
-  // report success exactly as before.
+  // completion: the caller fails the row after publishing. `ok`, the render
+  // error, and the stub flag ride the return so the worker can fail
+  // truthfully; adapters that predate them report success exactly as before.
   const documentOk = result.ok !== false
   await finalizer(context.name, { ...result, ...(documentOk ? { recordLastBuildSuccess: true } : {}) }, context.reporter)
   if (documentOk) {
@@ -85,5 +85,10 @@ export async function buildDocument(project, context, services = {}) {
       pages: result.manifest.pages.length,
     })
   }
-  return { adapter: adapter.id, manifest: result.manifest, ok: documentOk }
+  return {
+    adapter: adapter.id,
+    manifest: result.manifest,
+    ok: documentOk,
+    ...(documentOk ? {} : { error: result.error ?? null, stubServed: result.stubServed === true }),
+  }
 }
