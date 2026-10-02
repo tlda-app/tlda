@@ -1498,7 +1498,17 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
     const lifecycle = await sourceLifecycleStore(project)
     const git = await lifecycle.gitRepository()
     const head = await git.head(project)
-    if (head === revision) return 'done'
+    if (head === revision) {
+      const build = lifecycle.listRevisionLifecycles(project).find(row => row.sourceRevision === revision)?.build
+      const builtAt = Date.parse(build?.updatedAt)
+      const hasDocuments = rows.some(row => (row.document_root || '') !== '')
+      const finalState = build?.state === 'built' || (!hasDocuments && build?.state === 'not_required')
+      const afterAllRows = Number.isFinite(builtAt) && rows.every(row => {
+        const completedAt = Date.parse(row.updated_at)
+        return Number.isFinite(completedAt) && completedAt < builtAt
+      })
+      if (finalState && build?.result?.ok === true && build?.result?.indexed !== false && afterAllRows) return 'done'
+    }
     if (head && !(await git.isAncestor(head, revision))) {
       lifecycle.recordRevisionPhase(project, revision, 'build', 'superseded', {
         ok: false,
