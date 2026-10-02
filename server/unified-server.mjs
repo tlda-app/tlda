@@ -2074,27 +2074,32 @@ async function publishOwnerWarningEvent({ project, baseText, metadataType, sever
   }
 }
 
-async function publishAdmissionOutcome({ project, ref, revision, error }) {
+async function publishAdmissionOutcome({ project, ref, revision, error, stage = null }) {
+  // Identity is the revision when one exists, else the explicit known stage —
+  // never an invented revision. Stage and revision alarms keep distinct keys.
+  const slot = revision ?? stage
   if (!error) {
-    // The revision admitted: clear only its own refusal alarms, leaving every
-    // other revision's standing.
-    const prefix = `${project || ''}|${SERVER_OWNER_ID}|admission|${revision}|`
+    // The outcome succeeded: clear only this slot's own refusal alarms,
+    // leaving every other slot's standing.
+    const prefix = `${project || ''}|${SERVER_OWNER_ID}|admission|${slot}|`
     for (const key of _daemonWarnDedup.keys()) {
       if (key.startsWith(prefix)) _daemonWarnDedup.delete(key)
     }
     return
   }
   const cause = String(error?.message || error).split('\n')[0]
-  console.error(`[${project}] proposal ${revision} refused: ${error?.message || error}`)
+  const subject = revision != null ? `proposal ${revision} refused` : `stage ${stage} failed`
+  console.error(`[${project}] ${subject}: ${error?.message || error}`)
   // Dedup scopes to the refusal's own payload identity: repeats of the same
-  // project, revision, and cause coalesce, while a distinct cause stays
+  // project, slot, and cause coalesce, while a distinct slot or cause stays
   // visible rather than vanishing behind another refusal's count.
+  const named = revision != null ? `proposal ${String(revision).slice(0, 12)} refused` : `stage ${stage} failed`
   await publishOwnerWarningEvent({
     project,
-    baseText: `⚠️ admission failure on **${project}**: proposal ${String(revision).slice(0, 12)} refused (${cause})`,
+    baseText: `⚠️ admission failure on **${project}**: ${named} (${cause})`,
     metadataType: 'admission_failure',
     severity: 'warning',
-    keySuffix: `|admission|${revision}|${cause}`,
+    keySuffix: `|admission|${slot}|${cause}`,
   })
 }
 const MY_TASK_TASK_LIMIT = 20

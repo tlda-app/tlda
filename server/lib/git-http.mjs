@@ -123,19 +123,22 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
 }
 
 async function deliverAdmissionOutcome(report, detail) {
+  const subject = detail.revision != null ? `proposal ${detail.revision}` : `stage ${detail.stage}`
   if (!detail.error) {
     if (report) {
       try {
         await report(detail)
       } catch (clearError) {
-        // Best-effort: the revision admitted, so later proposals proceed; the
+        // Best-effort: the outcome succeeded, so later proposals proceed; the
         // stale refusal alarm is named here rather than cleared silently.
-        console.error(`[${detail.project}] proposal ${detail.revision} admitted but its refusal alarm could not clear: ${clearError?.message || clearError}`)
+        const cleared = detail.revision != null ? `proposal ${detail.revision} admitted` : `stage ${detail.stage} recovered`
+        console.error(`[${detail.project}] ${cleared} but its alarm could not clear: ${clearError?.message || clearError}`)
       }
     }
     return
   }
-  const summary = `[${detail.project}] proposal ${detail.revision} refused: ${detail.error?.message || detail.error}`
+  const verb = detail.revision != null ? 'refused' : 'failed'
+  const summary = `[${detail.project}] ${subject} ${verb}: ${detail.error?.message || detail.error}`
   if (!report) {
     console.error(summary)
     return
@@ -198,9 +201,15 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       let proposals
       try {
         proposals = await listProposalRefs(gitDir)
+        // Enumeration succeeded: clear any standing enumeration alarm for
+        // this project. Silent when nothing stands; packet bytes untouched.
+        await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: null, revision: null, stage: 'proposal-enumeration', error: null })
       } catch (listError) {
         // Transport stays git's: this error must not replace a successful
-        // packet response, and recovery re-attempts the same listing.
+        // packet response, and recovery re-attempts the same listing. The
+        // failure still reaches the owner through the existing channel —
+        // no revision exists to name, so the stage is the identity.
+        await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: null, revision: null, stage: 'proposal-enumeration', error: listError })
         console.error(`[${project}] proposal enumeration failed after successful receive-pack; refs left for startup recovery: ${listError?.message || listError}`)
         proposals = []
       }

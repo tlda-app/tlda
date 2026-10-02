@@ -1192,18 +1192,21 @@ export function setAdmissionOutcomeNotifier(notifier) {
 }
 
 async function reportAdmissionOutcome(detail) {
+  const subject = detail.revision != null ? `proposal ${detail.revision}` : `stage ${detail.stage}`
   if (!detail.error) {
     if (!admissionOutcomeNotifier) return
     try {
       await admissionOutcomeNotifier(detail)
     } catch (clearError) {
-      // Best-effort: the revision admitted, so later proposals proceed; the
+      // Best-effort: the outcome succeeded, so later proposals proceed; the
       // stale refusal alarm is named here rather than cleared silently.
-      console.error(`[${detail.project}] proposal ${detail.revision} admitted but its refusal alarm could not clear: ${clearError?.message || clearError}`)
+      const cleared = detail.revision != null ? `proposal ${detail.revision} admitted` : `stage ${detail.stage} recovered`
+      console.error(`[${detail.project}] ${cleared} but its alarm could not clear: ${clearError?.message || clearError}`)
     }
     return
   }
-  const summary = `[${detail.project}] proposal ${detail.revision} refused: ${detail.error?.message || detail.error}`
+  const verb = detail.revision != null ? 'refused' : 'failed'
+  const summary = `[${detail.project}] ${subject} ${verb}: ${detail.error?.message || detail.error}`
   if (!admissionOutcomeNotifier) {
     console.error(summary)
     return
@@ -2120,9 +2123,15 @@ export async function recoverProposalBuilds() {
           if (row.state === 'complete') rememberAggregate(project.name, row.revision, row.id)
         }
         queue.requestAggregate(project.name)
+        // Recovery succeeded for this project: clear any standing recovery
+        // alarm. Silent when nothing stands; later projects unaffected.
+        await reportAdmissionOutcome({ project: project.name, ref: null, revision: null, stage: 'startup-recovery', error: null })
       } catch (error) {
         // Per-project isolation: one project's recovery failure must not skip
         // later projects, and queue.recover() in the outer finally still runs.
+        // The failure still reaches the owner through the existing channel —
+        // no single revision owns a project-level failure, so the stage does.
+        await reportAdmissionOutcome({ project: project.name, ref: null, revision: null, stage: 'startup-recovery', error })
         console.error(`[build-recovery] project ${project.name} recovery failed: ${error?.message || error}`)
       }
     }
