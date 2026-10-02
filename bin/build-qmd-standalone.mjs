@@ -1,26 +1,33 @@
 #!/usr/bin/env node
 /**
- * Standalone adapter for the shared incremental Quarto build/link engine.
- *
- * Calls the SAME `buildIncrementalQmd` the app build-service adapter calls,
- * with no app process, no project store and no app credentials: a materialized
- * source tree in, a rendered output tree out. Used by static publishing and by
- * acceptance runs against a course copy.
+ * Render selected Quarto documents by looping renderSingleQmdDocument.
+ * Full declared sets receive final book assembly; subsets keep the workspace.
  *
  *   node bin/build-qmd-standalone.mjs --source <dir> --output <dir>
  *     [--changed a.qmd,b.qmd] [--main root.qmd] [--name label]
  *     [--figure-stamp 123]
- *
- * `--changed` takes a comma-separated list of project-relative paths. Omitted
- * (or empty output) means unknown and takes the engine's whole-project branch —
- * the first incremental run, not a separate renderer.
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
+import { readTldaManifest } from '../server/lib/tlda-manifest.mjs'
 
 import {
-  buildIncrementalQmd,
+  renderSingleQmdDocument,
   quartoBookRoots,
+  qmdDeckRenderRoots,
+  qmdIncrementalRenderRoots,
+  linkNativeQmdOutput,
+  retainFreezeOutsideRender,
+  retainNativeTldaRender,
+  writeSourceScopeFile,
+  writeTocJson,
+  qmdManifest,
+  normalizedBookSource,
+  copySourceTreeOverSeed,
+  qmdUnplacedChangedFiles,
+  qmdFilesReferencedByDocuments,
+  syncUnplacedChangedFiles,
 } from '../server/lib/incremental-qmd-build.mjs'
 
 function usage() {
@@ -56,22 +63,83 @@ const changedFiles = args.changed
 const bookRoots = quartoBookRoots(args.source)
 const mainFiles = args.main ? [args.main] : (bookRoots.length > 0 ? bookRoots : ['index.qmd'])
 
-const result = await buildIncrementalQmd({
-  sourceDir: args.source,
-  outputDir: args.output,
-  changedFiles,
-  mainFiles,
-  name: args.name || 'standalone',
-  log: (line) => console.log(line),
-  ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
-  projectMeta: { format: 'qmd', mainFile: mainFiles[0] },
-  sourceScopeFiles: null,
-  onProjectUpdate: null,
-})
+const deckRoots = qmdDeckRenderRoots(args.source)
+const declaredRoots = bookRoots.length > 0 || deckRoots.length > 0
+  ? [...new Set([...bookRoots, ...deckRoots])]
+  : mainFiles
+const scopedMain = (bookRoots.length === 0 && deckRoots.length === 0) || (args.main && args.main !== bookRoots[0])
+const documentRoots = scopedMain ? mainFiles : (qmdIncrementalRenderRoots(args.source, changedFiles) ?? declaredRoots)
+const projectMeta = { format: 'qmd', mainFile: mainFiles[0] }
+const results = []
+let linkState = null
+for (const documentRoot of documentRoots) {
+  const rendered = await renderSingleQmdDocument({
+    sourceDir: args.source,
+    outputDir: args.output,
+    documentRoot,
+    name: args.name || 'standalone',
+    log: line => console.log(line),
+    ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
+    projectMeta,
+    sourceScopeFiles: null,
+    scopeChangedFiles: changedFiles,
+    linkState,
+  })
+  results.push(rendered)
+  linkState = rendered.linkState
+}
+const unplaced = qmdUnplacedChangedFiles(args.source, changedFiles)
+if (unplaced.length > 0) {
+  if (results.length === 0) {
+    mkdirSync(args.output, { recursive: true })
+    copySourceTreeOverSeed(args.source, args.output)
+  }
+  const renderedManifest = readTldaManifest(args.output)
+  const bookDir = renderedManifest ? dirname(renderedManifest.path) : join(args.output, '_book')
+  const referenced = qmdFilesReferencedByDocuments(args.output)
+  const synced = syncUnplacedChangedFiles(args.output, bookDir, unplaced, referenced, line => console.log(line))
+  if (results.length === 0 && synced === 0 && unplaced.some(file => existsSync(join(args.source, file)))) {
+    throw new Error(`[qmd] refusing scope: ${unplaced.join(', ')} match no chapter, deck, configuration, or referenced artifact — nothing to render or sync`)
+  }
+}
+const declaredSources = results.at(-1)?.declaredSources || declaredRoots
+const renderedSources = new Set(documentRoots.map(normalizedBookSource))
+const coversAll = declaredSources.every(root => renderedSources.has(normalizedBookSource(root)))
+let manifest
+if (results.length > 0 && results.every(rendered => rendered.bookDir) && coversAll) {
+  const endLinked = linkNativeQmdOutput({ ...linkState, freshScope: documentRoots, final: true })
+  retainFreezeOutsideRender(args.output, line => console.log(line))
+  retainNativeTldaRender(args.output, join(endLinked.bookDir, 'tlda-manifest.json'))
+  const nativeManifestPages = endLinked.nativePageInfo
+    .filter(page => page.format !== 'slides')
+    .map(page => ({
+      file: relative(endLinked.bookDir, join(args.output, page.file)).replace(/\\/g, '/'),
+      title: page.title,
+      source: page.source,
+    }))
+  writeFileSync(join(endLinked.bookDir, 'tlda-manifest.json'), `${JSON.stringify({ version: 1, kind: 'tlda', pages: nativeManifestPages }, null, 2)}\n`)
+  writeFileSync(join(args.output, 'page-info.json'), JSON.stringify(endLinked.nativePageInfo, null, 2))
+  writeFileSync(join(args.output, 'toc.json'), JSON.stringify(endLinked.toc, null, 2))
+  writeSourceScopeFile(args.output, null)
+  manifest = endLinked.manifest
+} else if (results.length > 0 && results.every(rendered => rendered.bookDir)) {
+  manifest = results.at(-1).manifest
+} else if (results.length > 0) {
+  const pages = results.flatMap(rendered => rendered.nativePageInfo)
+  writeFileSync(join(args.output, 'page-info.json'), JSON.stringify(pages, null, 2))
+  writeTocJson(args.output, pages)
+  writeSourceScopeFile(args.output, null)
+  manifest = qmdManifest(projectMeta, pages, results.length === 1 && results[0].manifest.view.kind === 'slides' ? 'slides' : 'html')
+} else {
+  const pages = JSON.parse(readFileSync(join(args.output, 'page-info.json'), 'utf8'))
+  manifest = qmdManifest(projectMeta, pages, pages.length > 0 && pages.every(page => page.format === 'slides') ? 'slides' : 'html')
+}
+const result = { ok: results.every(rendered => rendered.ok), manifest, regenerateBookTocs: true }
+if (!result.ok) process.exitCode = 1
 
 const pageInfo = JSON.parse(readFileSync(`${args.output}/page-info.json`, 'utf8'))
 console.log(JSON.stringify({
-  ok: true,
+  ok: result.ok,
   pages: pageInfo.length,
   manifestPages: result.manifest.pages.length,
   regenerateBookTocs: result.regenerateBookTocs,

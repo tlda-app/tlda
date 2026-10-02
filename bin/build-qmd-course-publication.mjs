@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -7,7 +7,17 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { buildCoursePublication } from '../server/lib/course-publication-build.mjs'
 import { deriveCourseAppSpec } from '../server/lib/course-app-build.mjs'
 import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../server/lib/course-book-spec.mjs'
-import { buildIncrementalQmd, quartoBookRoots, copySourceTreeOverSeed } from '../server/lib/incremental-qmd-build.mjs'
+import {
+  renderSingleQmdDocument,
+  copySourceTreeOverSeed,
+  quartoBookRoots,
+  linkNativeQmdOutput,
+  retainFreezeOutsideRender,
+  retainNativeTldaRender,
+  writeSourceScopeFile,
+  writeTocJson,
+  normalizedBookSource,
+} from '../server/lib/incremental-qmd-build.mjs'
 
 function usage() {
   return 'usage: node bin/build-qmd-course-publication.mjs --source <course-checkout> --index <index-md> --output <dir> --static-builder <build-site.py> [--static-python <python>] [--figure-stamp N] [--source-revision <40-hex-sha>]'
@@ -55,18 +65,49 @@ const result = await buildCoursePublication({
     try {
       copySourceTreeOverSeed(courseDir, renderSourceDir)
       if (roots.length) applyCourseBookRenderSelection(renderSourceDir, membership)
-      await buildIncrementalQmd({
-        sourceDir: renderSourceDir,
-        outputDir: renderedDir,
-        changedFiles: null,
-        mainFiles,
-        name: 'course-publication',
-        log: line => console.log(line),
-        ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
-        projectMeta: { format: 'qmd', mainFile: roots[0] || spec.index },
-        sourceScopeFiles: null,
-        onProjectUpdate: null,
-      })
+      const results = []
+      let linkState = null
+      for (const documentRoot of [...new Set(mainFiles)]) {
+        const rendered = await renderSingleQmdDocument({
+          sourceDir: renderSourceDir,
+          outputDir: renderedDir,
+          documentRoot,
+          name: 'course-publication',
+          log: line => console.log(line),
+          ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
+          projectMeta: { format: 'qmd', mainFile: roots[0] || spec.index },
+          sourceScopeFiles: null,
+          scopeChangedFiles: null,
+          linkState,
+        })
+        results.push(rendered)
+        linkState = rendered.linkState
+      }
+      const failed = results.filter(rendered => !rendered.ok).map(rendered => rendered.documentRoot)
+      if (failed.length > 0) throw new Error(`[qmd] failed to render: ${failed.join(', ')}`)
+      const renderedSources = new Set(mainFiles.map(normalizedBookSource))
+      const coversAll = results.at(-1)?.declaredSources.every(root => renderedSources.has(normalizedBookSource(root)))
+      if (results.length > 0 && results.every(rendered => rendered.bookDir) && coversAll) {
+        const endLinked = linkNativeQmdOutput({ ...linkState, freshScope: mainFiles, final: true })
+        retainFreezeOutsideRender(renderedDir, line => console.log(line))
+        retainNativeTldaRender(renderedDir, join(endLinked.bookDir, 'tlda-manifest.json'))
+        const nativeManifestPages = endLinked.nativePageInfo
+          .filter(page => page.format !== 'slides')
+          .map(page => ({
+            file: relative(endLinked.bookDir, join(renderedDir, page.file)).replace(/\\/g, '/'),
+            title: page.title,
+            source: page.source,
+          }))
+        writeFileSync(join(endLinked.bookDir, 'tlda-manifest.json'), `${JSON.stringify({ version: 1, kind: 'tlda', pages: nativeManifestPages }, null, 2)}\n`)
+        writeFileSync(join(renderedDir, 'page-info.json'), JSON.stringify(endLinked.nativePageInfo, null, 2))
+        writeFileSync(join(renderedDir, 'toc.json'), JSON.stringify(endLinked.toc, null, 2))
+        writeSourceScopeFile(renderedDir, null)
+      } else if (!results.every(rendered => rendered.bookDir)) {
+        const pages = results.flatMap(rendered => rendered.nativePageInfo)
+        writeFileSync(join(renderedDir, 'page-info.json'), JSON.stringify(pages, null, 2))
+        writeTocJson(renderedDir, pages)
+        writeSourceScopeFile(renderedDir, null)
+      }
     } finally {
       rmSync(renderSourceDir, { recursive: true, force: true })
     }
