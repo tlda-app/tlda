@@ -2094,13 +2094,14 @@ async function publishAdmissionOutcome({ project, ref, revision, error, stage = 
   // that explains nothing and differs every attempt (so repeats never
   // coalesce), while distinct causal failures behind one command shape alias
   // into a single slot. So a `Command failed:` first line is dropped and the
-  // stderr tail kept; every other error keeps all of its nonempty lines. A
-  // bare command with no stderr keeps the command line. Either way the cause
-  // is bounded to its last 2000 characters, like the course index builder's
-  // own stderr bound; the server log keeps the full verbatim text.
+  // stderr tail kept in full; every other error keeps all of its nonempty
+  // lines. A bare command with no stderr keeps the command line. Nothing is
+  // truncated here: the cause is also the dedup identity, so any cut would
+  // alias distinct failures into one slot. Length is bounded upstream by the
+  // producer (exec maxBuffer), not by this boundary.
   const lines = message.split('\n').map(line => line.trim()).filter(Boolean)
   const tailed = lines[0]?.startsWith('Command failed:') ? lines.slice(1) : lines
-  const cause = (tailed.length ? tailed : lines).join('\n').slice(-2000)
+  const cause = (tailed.length ? tailed : lines).join('\n')
   const subject = revision != null ? `proposal ${revision} refused` : `stage ${stage} failed`
   console.error(`[${project}] ${subject}: ${error?.message || error}`)
   // Dedup scopes to the refusal's own payload identity: repeats of the same
