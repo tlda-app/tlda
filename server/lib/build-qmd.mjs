@@ -891,7 +891,9 @@ export async function refreshCoursePublicationIndexes(name, revision, { courseDi
     } else {
       let spec
       try {
-        spec = deriveCourseAppSpec(courseDir, staticIndex)
+        // Awaited either way: synchronous today, a Promise after the
+        // owner's guard repair — rejection keeps the refusal verdict below.
+        spec = await deriveCourseAppSpec(courseDir, staticIndex)
       } catch (specError) {
         return { attempted: staticVerdict === 'attempt', indexed: false, absent, staticRegenerated, appMerged, error: error || `[qmd] app index merge refused: ${specError?.message || specError}` }
       }
