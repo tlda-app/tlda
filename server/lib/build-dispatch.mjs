@@ -1563,6 +1563,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // recorded and reported, aggregate pending for retry — never a head
       // move. Chapter bytes already published per-file stay live.
       let indexedFlag = null
+      let indexMissing = []
       if (coursePublicationGenerator(project) != null) {
         const indexVerdict = await refreshCoursePublicationIndexes(project, revision, {
           courseDir: join(instance.project, 'source'),
@@ -1570,8 +1571,9 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
           head,
           runExclusive: operation => serializedPublication(project, operation),
         })
+        indexMissing = Array.isArray(indexVerdict.absent) ? indexVerdict.absent : []
         if (indexVerdict.indexed === false) {
-          const detail = indexVerdict.error || 'the course index could not be produced'
+          const detail = `${indexVerdict.error || 'the course index could not be produced'}${indexMissing.length ? `; selected outputs missing at link time: ${indexMissing.join(', ')}` : ''}`
           console.error(`[build] aggregate of ${project} ${revision}: ${detail}`)
           lifecycle.recordRevisionPhase(project, revision, 'build', 'build_failed', {
             ok: false,
@@ -1589,7 +1591,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
           }
           return 'failed'
         }
-        if (indexVerdict.indexed === true) indexedFlag = { indexed: true, indexedAt: indexVerdict.indexedAt ?? null }
+        if (indexVerdict.indexed === true) indexedFlag = { indexed: true, indexedAt: indexVerdict.indexedAt ?? null, indexAbsent: indexMissing }
       }
       const publication = await publishBuildInstance(project, revision, acceptSeq, instance.project, [], ['source'])
       if (!publication.published) {
@@ -1623,7 +1625,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // a scope-only revision (an outside-tree push) keeps `not_required`,
       // exactly like the skipped builds that publish took this path for.
       if (rows.some(row => (row.document_root || '') !== '')) {
-        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: true, ...(indexedFlag || {}) })
+        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: indexMissing.length === 0, ...(indexedFlag || {}), ...(indexMissing.length ? { indexAbsent: indexMissing } : {}) })
       }
       void queue.publishedHeadChanged(project, revision).catch(error => {
         console.error(`[build:${project}] aggregated ${revision} but the head-change kill failed: ${error?.message || error}`)
@@ -1635,10 +1637,11 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // no-op at the head check before ever reaching the preview again.
       const notifyError = await notifyPublishedHead(headNotifier, project, revision, acceptSeq)
       const previewError = await refreshPreviewCopy(project)
-      if (notifyError || previewError) {
+      if (notifyError || previewError || indexMissing.length) {
         const parts = [
           notifyError ? `source-room notification failed (${notifyError})` : null,
           previewError ? `preview copy not refreshed (${previewError})` : null,
+          indexMissing.length ? `selected outputs were missing at link time: ${indexMissing.join(', ')}; missing document outputs have linked error pages` : null,
         ].filter(Boolean)
         try {
           await reportBuildFailure(project, `revision ${revision} published but ${parts.join(' and ')}`, revision, acceptSeq)

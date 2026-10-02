@@ -1419,9 +1419,14 @@ function sourceTitle(outDir, root) {
   }
 }
 
-function failedChapterPage(outDir, root, error) {
-  const rendered = `_book/${qmdDeclaredOutputFilesForSource(outDir, root)[0]}`
-  const title = sourceTitle(outDir, root)
+export function failedChapterPage(outDir, root, error, { sourceDir = outDir, outputFile = null } = {}) {
+  const output = outputFile || qmdDeclaredOutputFilesForSource(sourceDir, root)[0]
+  if (!output) throw new Error(`[qmd] ${root}: no declared output for its failure page`)
+  if (outputFile && (outputFile.startsWith('/') || outputFile.split('/').includes('..'))) {
+    throw new Error(`[qmd] ${root}: refusing failure-page write outside the book: ${outputFile}`)
+  }
+  const rendered = `_book/${output}`
+  const title = sourceTitle(sourceDir, root)
   mkdirSync(dirname(join(outDir, rendered)), { recursive: true })
   writeFileSync(join(outDir, rendered), `<!doctype html><html><head><title>${escapeHtml(title)}</title></head><body><main><h1>${escapeHtml(title)}</h1><section class="tlda-build-failure"><h2>This chapter did not build</h2><pre>${escapeHtml(error)}</pre></section></main></body></html>\n`)
   return {

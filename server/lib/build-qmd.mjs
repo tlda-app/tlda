@@ -17,6 +17,7 @@ import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
 import {
+  failedChapterPage,
   normalizedBookSource,
   qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
@@ -711,6 +712,53 @@ function copyDirAtomic(fromDir, toDir) {
   }
 }
 
+export function linkCourseIndexOutputs(courseDir, liveOutput, membership, revision) {
+  const staging = mkdtempSync(join(dirname(liveOutput), '.tlda-index-pages-'))
+  const absent = new Set()
+  try {
+    for (const source of [...membership.documents, ...membership.decks]) {
+      for (const output of qmdDeclaredOutputFilesForSource(courseDir, source)) {
+        const targets = ['_book', 'static/book', 'app/book'].map(prefix => join(liveOutput, prefix, output))
+        const standing = targets.find(path => existsSync(path) && !readFileSync(path, 'utf8').includes('tlda-build-failure'))
+        let from = standing
+        if (!from) {
+          absent.add(`book/${output}`)
+          const error = `Selected output is missing at link time: book/${output}\nSource: ${source}\nRevision: ${revision}\nObserved: ${new Date().toISOString()}`
+          const page = failedChapterPage(staging, source, error, { sourceDir: courseDir, outputFile: output })
+          from = join(staging, page.file)
+        }
+        for (const target of targets) {
+          if (target === from) continue
+          if (existsSync(target) && !readFileSync(target, 'utf8').includes('tlda-build-failure')) continue
+          mkdirSync(dirname(target), { recursive: true })
+          const temporary = `${target}.tlda-index-page`
+          cpSync(from, temporary)
+          renameSync(temporary, target)
+        }
+      }
+    }
+    for (const asset of membership.assets || []) {
+      const from = [join(courseDir, asset), ...['_book', 'static/book', 'app/book'].map(prefix => join(liveOutput, prefix, asset))]
+        .find(path => existsSync(path))
+      if (!from) {
+        absent.add(`book/${asset}`)
+        continue
+      }
+      for (const prefix of ['static/book', 'app/book']) {
+        const target = join(liveOutput, prefix, asset)
+        if (existsSync(target)) continue
+        mkdirSync(dirname(target), { recursive: true })
+        const temporary = `${target}.tlda-index-asset`
+        cpSync(from, temporary)
+        renameSync(temporary, target)
+      }
+    }
+    return [...absent]
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+}
+
 // Run the pinned builder's index-only render: without `--book-dir` the
 // builder calls its existing render_site, which writes only the static
 // landing index from the schedule. The stage carries one symlink to the
@@ -768,12 +816,11 @@ async function runCourseIndexBuilder(generator, courseDir, liveStatic, swap) {
  * produced does not advance the head, exactly like any other unpublishable
  * revision, while its chapter bytes stay live as published.
  *
- * The static index regenerates when it is absent under member coverage, when
+ * The static index regenerates when it is absent, when
  * the index inputs changed since the last indexed revision, when the New
  * York cutoff advanced past the indexed date, or when a prior refusal's
- * pages landed. A standing refusal restates without reprovisioning, and a
- * fresh tree missing members withholds by name — also without provisioning —
- * so partial builds cost a local derive, never a clone. Ordinary chapter
+ * pages landed. Missing selected outputs receive visible failure pages before
+ * linking; those pages remain missing in the result. Ordinary chapter
  * edits match no trigger and skip silently; the index bytes would be
  * identical. Every other outcome is returned, never thrown, for the caller
  * to record and report visibly; only unreadable hook state throws.
@@ -800,53 +847,34 @@ export async function refreshCoursePublicationIndexes(name, revision, { courseDi
     inputsChanged = touched.some(path => COURSE_INDEX_INPUTS.has(String(path).replace(/\\/g, '/')))
   }
   const refusalAbsent = Array.isArray(refusal?.build?.result?.indexAbsent) ? refusal.build.result.indexAbsent : []
-  const refusalHealed = refusalAbsent.length > 0 && refusalAbsent.every(rel => existsSync(join(liveStatic, rel)))
-  const refusalStands = refusalAbsent.length > 0 && !refusalHealed
+  const refusalHealed = refusalAbsent.length > 0 && refusalAbsent.every(rel => {
+    const path = join(liveStatic, rel)
+    return existsSync(path) && !readFileSync(path, 'utf8').includes('tlda-build-failure')
+  })
   const indexAbsent = !existsSync(staticIndex)
   const nativeIndex = join(liveOutput, '_book', 'index.html')
-  // One membership derive, only off the common path: fresh trees need the
-  // missing members, and a missing native index needs its expectation.
-  let missingMembers = []
-  let nativeExpected = false
-  if (indexAbsent || !existsSync(nativeIndex)) {
-    // Awaited either way: the helper is synchronous today and async after
-    // its owner's guard repair, with the same output shape.
-    const membership = await deriveCourseBookSpec(courseDir)
-    const members = new Set([...(membership?.documents || []), ...(membership?.decks || [])].map(source => normalizedBookSource(source)))
-    const liveSources = new Set(readLivePageList(liveOutput).map(page => normalizedBookSource(page?.source?.file)))
-    missingMembers = [...members].filter(source => source && !liveSources.has(source))
-    nativeExpected = ['index.qmd', 'index.md'].some(source => members.has(normalizedBookSource(source)))
-  }
+  // Only selected outputs may gain failure pages; future content stays outside
+  // this link pass even when its source exists in the captured course tree.
+  const membership = await deriveCourseBookSpec(courseDir)
+  const missingOutputs = await runExclusive(() => linkCourseIndexOutputs(courseDir, liveOutput, membership, revision))
+  const nativeExpected = ['index.qmd', 'index.md'].some(source => membership.documents.includes(source))
   const indexedAt = marker?.build?.result?.indexedAt ?? null
   const today = courseIndexToday()
   // Corrected inputs always re-evaluate: a standing refusal records a gap
   // against older inputs, so letting it shadow a schedule fix would wedge
-  // the head on a repaired project. A bare date advance cannot heal a
-  // standing gap — links only grow with the date — so it restates cheap.
+  // the head on a repaired project. A date advance re-evaluates the schedule.
   // An index with no recorded date establishes once, then joins the rest.
   let staticVerdict = 'skip'
   if (indexAbsent) {
-    staticVerdict = missingMembers.length > 0 ? 'withhold' : 'attempt'
+    staticVerdict = 'attempt'
   } else if (inputsChanged || refusalHealed) {
     staticVerdict = 'attempt'
-  } else if (refusalStands) {
-    staticVerdict = 'restate'
   } else if (indexedAt === null || indexedAt !== today) {
     staticVerdict = 'attempt'
   }
-  // A standing refusal restates by record: the gap is unchanged, so the
-  // builder would refuse identically — restating skips the clone.
-  if (staticVerdict === 'restate') {
-    return { attempted: false, indexed: false, absent: refusalAbsent, error: `[qmd] course index withheld: ${refusalAbsent.join(', ')} not built yet` }
-  }
-  // A fresh tree missing members withholds by name: the membership derive
-  // already proves the builder would refuse, so no clone runs to learn it.
-  if (staticVerdict === 'withhold') {
-    return { attempted: false, indexed: false, absent: missingMembers.map(source => `book/${source.replace(/\.qmd$/i, '.html')}`), error: `[qmd] course index withheld: ${missingMembers.length} member(s) not built yet (${missingMembers.slice(0, 5).join(', ')}${missingMembers.length > 5 ? ', …' : ''})` }
-  }
   let staticRegenerated = false
   let indexed = null
-  let absent = []
+  let absent = missingOutputs
   let error = null
   if (staticVerdict === 'attempt') {
     console.log(`[qmd] ${name}: regenerating the course index for ${revision.slice(0, 12)}`)
@@ -859,7 +887,7 @@ export async function refreshCoursePublicationIndexes(name, revision, { courseDi
       })
     })
     if (outcome.refused) {
-      absent = outcome.absent
+      absent = [...new Set([...missingOutputs, ...outcome.absent])]
       indexed = false
       error = `[qmd] course index withheld: ${absent.join(', ')} not built yet`
     } else if (outcome.error) {
