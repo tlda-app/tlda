@@ -2013,11 +2013,19 @@ export async function acceptedRevisionBuildStatus(project, revision, submissionI
   }
   const lifecycle = await sourceLifecycleStore(project)
   const build = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)?.build
-  const current = findRevisionAttempt(queue.store, project, revision, submissionId).recorded
-  if (!current) {
+  const recheck = findRevisionAttempt(queue.store, project, revision, submissionId)
+  if (!recheck.recorded) {
     throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} was replaced while reading its outcome`), { status: 409 })
   }
   if (!build || !(Date.parse(build.updatedAt) >= Date.parse(recorded.created_at))) {
+    // A complete attempt is not the revision's verdict while the revision can
+    // still produce one: siblings may be rendering, or the aggregate may owe
+    // its record. Only an already-failed revision — every row terminal with a
+    // failure among them, which the aggregate leaves unrecorded — ends the
+    // wait here. Anything else keeps waiting for the revision outcome.
+    const revisionFailed = recheck.rows.every(row => ['complete', 'failed', 'killed'].includes(row.state))
+      && recheck.rows.some(row => ['failed', 'killed'].includes(row.state))
+    if (!revisionFailed) return { ...status, terminal: false }
     return { ...status, ok: false, error: `${project}: submission ${submissionId} for ${revision} completed without a current recorded build outcome` }
   }
   const ok = build.state === 'built' && build.result?.ok !== false
