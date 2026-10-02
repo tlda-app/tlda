@@ -1,6 +1,27 @@
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { collectHtmlArtifactFiles } from '../../cli/lib/html-artifact-files.mjs'
+
+/** Inventory rendered pages and their referenced assets, excluding the copied source tree. */
+export function inventoryRenderedDocuments(output) {
+  const pages = JSON.parse(readFileSync(join(output, 'page-info.json'), 'utf8'))
+  const roots = [...new Set(pages.map(page => page.file).filter(file => /\.html?$/i.test(file || '')))]
+  const files = new Map()
+  const missing = new Set()
+  for (const mainFile of roots) {
+    if (mainFile.startsWith('/') || mainFile.split(/[\\/]/).includes('..')) {
+      throw new Error(`Invalid rendered page path: ${mainFile}`)
+    }
+    const artifact = collectHtmlArtifactFiles(output, { mainFile })
+    for (const file of artifact.files) {
+      const bytes = Buffer.from(file.content, file.encoding)
+      files.set(file.path, { path: file.path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
+    }
+    for (const path of artifact.missing) missing.add(path)
+  }
+  return { files: [...files.values()], missing: [...missing].sort() }
+}
 
 /**
  * Every file of the named publication halves, with its hash.

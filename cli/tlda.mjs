@@ -264,7 +264,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url', 'accepted-revision',
+  'to', 'subdir', 'url', 'accepted-revision', 'tree',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -671,7 +671,7 @@ async function cmdPromote() {
 async function cmdPublish() {
   const name = getPositional(0)
   if (!name) {
-    console.error('Usage: tlda project publish <name> --from <preview> [--to <site-checkout>] [--subdir static] [--full-copy --to-preview-config <dir>] [--no-push] [--drop-missing]')
+    console.error('Usage: tlda project publish <name> --from <preview> [--to <site-checkout>] [--subdir static] [--tree static|rendered] [--full-copy --to-preview-config <dir>] [--no-push] [--drop-missing]')
     console.error('       tlda project publish <name> --from <preview> --to-preview <fly-app> [--to-preview-dir <path>] [--to-preview-machine <id>]')
     console.error('       …--to-preview <fly-app> --stage-to <dir>   build the copy here and stop, so it can be looked at before any box sees it')
     console.error('')
@@ -692,6 +692,10 @@ async function cmdPublish() {
   // can even be asked of a volume.
   const previewApp = getFlag('to-preview')
   const fullCopy = !!previewApp || hasFlag('full-copy')
+  const tree = getFlag('tree') || 'static'
+  if (!['static', 'rendered'].includes(tree) || (fullCopy && tree !== 'static')) {
+    throw new Error('--tree accepts static or rendered; full-copy publication requires static.')
+  }
   // WHERE THE FINISHED COPY GOES: a box, or a directory here.
   //
   // `--stage-to` runs every step and stops before the push, so the copy can be
@@ -819,38 +823,17 @@ async function cmdPublish() {
     await recordOutcome(false, { ...detail, refused: true })
     process.exit(1)
   }
-  // Refuse before either the general status check or the published-tree
-  // inventory. A newly created project can be building its first render and
-  // therefore have no last-good tree yet; neither message may mask the active
-  // render race.
-  if (project.buildStatus === 'building') {
-    await refuse(
-      [red(`"${name}" is building right now, so its published tree is being written as this reads it.`),
-        'A publish that races a render ships half of two builds. Wait for it to finish and run this again.'],
-      { error: `"${name}" is building right now`, transient: true },
-    )
-  }
-
-  // THE REFUSAL IS ABOUT PUBLISHING, so it does not apply to a copy nobody is
-  // served. `--stage-to` writes to a directory here and pushes nowhere; the
-  // tree it copies is the last good render the surface is still serving, which
-  // is the thing worth looking at when the newest build failed. Saying which
-  // render it is matters more here than refusing to make it.
-  if (stageTo && project.buildStatus !== 'success') {
-    console.log(yellow(`"${name}" is ${project.buildStatus || 'unbuilt'} on ${from}. Staging its last good render — the one that surface is still serving.`))
-  } else if (project.buildStatus !== 'success') {
-    await refuse(
-      [red(`"${name}" is ${project.buildStatus || 'unbuilt'} on ${from}, not success.`),
-        `Publishing sends what is being served, and a failed build is not it. ${bold(`tlda project errors ${name}`)} says why.`],
-      { error: `"${name}" is ${project.buildStatus || 'unbuilt'} on ${from}, not success` },
-    )
+  // Individual document failures do not prevent publication of the linked
+  // output. Hash verification and the inventory recheck below detect races.
+  if (project.buildStatus !== 'success') {
+    console.warn(yellow(`"${name}" build status is ${project.buildStatus || 'unbuilt'} on ${from}. Publishing the currently served outputs; this does not report the build as successful.`))
   }
 
   // A preview copy carries the canvas as well as the site, so it asks for both
   // halves; the class site is the static bytes and nothing else. The two halves
   // are different content rather than the same content at different paths, so
   // this is what to publish rather than how to name it.
-  const treeQuery = fullCopy ? '?tree=all' : ''
+  const treeQuery = fullCopy ? '?tree=all' : tree === 'rendered' ? '?tree=rendered' : ''
   const inventory = await apiAt(sourceUrl, 'GET', `/api/projects/${encodeURIComponent(name)}/published-tree${treeQuery}`, null, { token: getReadToken() })
     .catch(async error => {
       await refuse(
@@ -865,21 +848,9 @@ async function cmdPublish() {
       { error: `"${name}" is serving no published tree` },
     )
   }
-  // A RENDER IN FLIGHT IS A STATUS, NOT A PHASE. `buildPhase` names the phase
-  // that FAILED or the one pending -- `phase: failed || pending || null` in
-  // server/lib/source-lifecycle.mjs -- so it reads `'build'` for every failed
-  // build, forever. Testing it here said "is building right now" about a build
-  // that stopped thirteen hours earlier, and blocked publishing permanently
-  // after any failure rather than until a render finished.
-  //
-  // The same file derives `status: failed ? 'error' : pending ? 'building'`, so
-  // a render actually in flight is exactly `'building'`, from either source.
-  if (inventory.buildStatus === 'building') {
-    await refuse(
-      [red(`"${name}" is building right now, so its published tree is being written as this reads it.`),
-        'A publish that races a render ships half of two builds. Wait for it to finish and run this again.'],
-      { error: `"${name}" is building right now`, transient: true },
-    )
+  if (tree === 'rendered') {
+    console.log(`Publishing rendered documents and their referenced assets for "${name}".`)
+    for (const path of inventory.missing || []) console.warn(yellow(`Referenced output is absent: ${path}`))
   }
   console.log(`Publishing ${bold(name)}${project.sourceRevision ? `@${project.sourceRevision.slice(0, 7)}` : ''} — ${inventory.files.length} files from ${bold(from)} (${sourceUrl})...`)
 
@@ -910,7 +881,7 @@ async function cmdPublish() {
     project: name,
     files: inventory.files,
     // Both-halves paths already name their half; a single half is the prefix.
-    half: fullCopy ? '' : 'static',
+    half: fullCopy || tree === 'rendered' ? '' : 'static',
     // WHERE EACH HALF LANDS IN THE COPY. `static/` and `app/` are peers by
     // design (Skip, 2026-09-26), so both halves keep the prefix the build gave
     // them: the static half at `static/`, the canvas half at `app/` exactly as

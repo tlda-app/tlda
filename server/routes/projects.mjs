@@ -53,7 +53,7 @@ import { outlineForRegion, regionFromSpan, structuralLeaves } from '../lib/outli
 import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
-import { inventoryPublicationHalves } from '../lib/publication-inventory.mjs'
+import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
 import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
@@ -1402,13 +1402,21 @@ router.get('/:name/published-tree', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const requested = String(req.query.tree || 'static')
+  const output = getOutputDir(req.params.name)
+  if (requested === 'rendered') {
+    try {
+      const inventory = inventoryRenderedDocuments(output)
+      return res.json({ ...inventory, tree: requested, halves: [], sourceRevision: project.sourceRevision || null, buildStatus: project.buildStatus || 'unknown', publishRawApp: true })
+    } catch (error) {
+      return res.status(409).json({ error: `Cannot inventory rendered documents for "${req.params.name}": ${error.message}` })
+    }
+  }
   const halves = PUBLICATION_HALVES[requested]
   if (!halves) {
     return res.status(400).json({
-      error: `tree must be one of ${Object.keys(PUBLICATION_HALVES).join(', ')}; got ${JSON.stringify(requested)}`,
+      error: `tree must be one of ${[...Object.keys(PUBLICATION_HALVES), 'rendered'].join(', ')}; got ${JSON.stringify(requested)}`,
     })
   }
-  const output = getOutputDir(req.params.name)
   const present = halves.filter(half => existsSync(join(output, half)))
   if (!present.length) {
     return res.status(409).json({
