@@ -108,6 +108,16 @@ export function zoneCellLabel(col: ZoneToolCol, row: number): string {
   return `${slot.label} pen`
 }
 
+/** Top edge of the ghost zone. In button mode the hover trigger strip is
+ *  inert, so the zone runs its full height; in hover mode it starts below
+ *  the TOC panel (or 10% until measured). The TOC button and the open panel
+ *  both sit at --tlda-z-top-control (11000), above the zone (999), so they
+ *  stay clickable wherever the zone extends. */
+export function zoneTopForMode(buttonMode: boolean, tocBottom: number): number | string {
+  if (buttonMode) return 0
+  return tocBottom || '10%'
+}
+
 /** Apply a cell activation to an editor. Colors set the next-shape color then
  *  switch tool; eraser/browse switch tool without touching the color. */
 export function applyZoneCell(

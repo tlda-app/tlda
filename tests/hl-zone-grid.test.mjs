@@ -11,6 +11,7 @@ import {
   zoneCellAction,
   zoneCellLabel,
   applyZoneCell,
+  zoneTopForMode,
 } from '../src/highlighterSlots.ts'
 
 const rowOf = (id) => ZONE_ROWS.findIndex((s) => s.id === id)
@@ -117,6 +118,13 @@ test('applyZoneCell: colors set color then tool, eraser/browse only switch tool'
   calls.length = 0
   applyZoneCell('highlight', rowOf('select'), setColor, setTool)
   assert.deepEqual(calls, [['tool', 'select']])
+})
+
+test('zoneTopForMode: full height in button mode, below TOC in hover mode', () => {
+  assert.equal(zoneTopForMode(true, 0), 0)
+  assert.equal(zoneTopForMode(true, 600), 0)
+  assert.equal(zoneTopForMode(false, 600), 600)
+  assert.equal(zoneTopForMode(false, 0), '10%')
 })
 
 test('reverse: purple pencil, move left, purple highlighter', () => {

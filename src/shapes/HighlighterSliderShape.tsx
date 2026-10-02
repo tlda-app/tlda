@@ -36,6 +36,7 @@ import {
   zoneColForX,
   zoneCellLabel,
   applyZoneCell,
+  zoneTopForMode,
   type ZoneToolCol,
 } from '../highlighterSlots'
 
@@ -58,6 +59,10 @@ export function HighlighterSlider() {
   const [zoneWidth, setZoneWidth] = useState(() => getZoneWidth())
   // subscribePref fires synchronously in-tab the instant the pref changes — no polling.
   useEffect(() => subscribePref(() => setZoneEnabled(getPref('hl-zone-enabled'))), [])
+  // Exclusive open mode (button XOR hover): in button mode the hover trigger
+  // strip is inert, so the zone takes its full height (see zoneTopForMode).
+  const [buttonMode, setButtonMode] = useState(() => getPref('toc-button-mode'))
+  useEffect(() => subscribePref(() => setButtonMode(getPref('toc-button-mode'))), [])
   useEffect(() => {
     const handler = (e: Event) => setZoneWidth((e as CustomEvent).detail)
     window.addEventListener('zone-width-change', handler)
@@ -92,7 +97,8 @@ export function HighlighterSlider() {
   const [showHud, setShowHud] = useState(false)
   const hudFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Dynamically measure TOC panel height so slider starts below it
+  // Dynamically measure TOC panel height so the slider starts below it in
+  // hover mode (unused in button mode, where the zone runs full height)
   const [tocBottom, setTocBottom] = useState(0)
   useLayoutEffect(() => {
     const tocEl = document.querySelector('.doc-panel') as HTMLElement | null
@@ -267,7 +273,7 @@ export function HighlighterSlider() {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
       style={{
-        position: 'absolute', right: 0, top: tocBottom || '10%', bottom: '10%', width: zoneWidth,
+        position: 'absolute', right: 0, top: zoneTopForMode(buttonMode, tocBottom), bottom: '10%', width: zoneWidth,
         zIndex: 999, cursor: 'pointer', touchAction: 'none',
         pointerEvents: 'all',
       }}
