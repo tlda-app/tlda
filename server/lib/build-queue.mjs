@@ -128,16 +128,27 @@ export function createBuildQueue({
   // checks instead of thinPending's O(pendings²). Runs before the foreground
   // drain so rapid saves start only their tip; divergent rows survive for the
   // full thin, which converges them. Same settle shape as thinPending.
+  // Supersession is per document: descendants supersede ancestors of the
+  // same chapter, and different chapters proceed independently.
   async function thinLinearVsTip(project) {
     const pending = store.list('pending', project)
     if (pending.length < 2) return
-    const tip = pending.reduce((a, b) => (b.id > a.id ? b : a))
+    const byDocument = new Map()
     for (const row of pending) {
-      if (row.id === tip.id) continue
-      const superseded = await isAncestor(row.revision, tip.revision, project)
-      if (shuttingDown) return
-      if (superseded) {
-        await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
+      const key = row.document_root || ''
+      if (!byDocument.has(key)) byDocument.set(key, [])
+      byDocument.get(key).push(row)
+    }
+    for (const rows of byDocument.values()) {
+      if (rows.length < 2) continue
+      const tip = rows.reduce((a, b) => (b.id > a.id ? b : a))
+      for (const row of rows) {
+        if (row.id === tip.id) continue
+        const superseded = await isAncestor(row.revision, tip.revision, project)
+        if (shuttingDown) return
+        if (superseded) {
+          await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
+        }
       }
     }
   }
@@ -148,6 +159,7 @@ export function createBuildQueue({
     name: row.project,
     kind: row.kind,
     sourceRevision: row.revision,
+    documentRoot: row.document_root || '',
     daemonId: row.daemon_id,
     branch: row.branch,
     integerPriority: row.integer_priority,
@@ -176,6 +188,7 @@ export function createBuildQueue({
     for (const ancestor of pending) {
       for (const descendant of pending) {
         if (ancestor.id === descendant.id || ancestor.project !== descendant.project) continue
+        if ((ancestor.document_root || '') !== (descendant.document_root || '')) continue
         pairs.push([ancestor, descendant])
       }
     }
@@ -219,15 +232,32 @@ export function createBuildQueue({
     }
   }
 
-  // Whether a project is viewed right now: any live viewing context naming it.
-  // Resolved per drain iteration, failing open — to unordered-by-viewed — so
-  // a presence outage restores today's priority order rather than wedging
-  // the queue. `null` means unknown (no provider, or the lookup failed),
-  // never background.
-  async function isViewedForStart(project) {
+  // Cancel RUNNING rows of one document that an admitted descendant replaces.
+  // The thin owns pending rows; a running ancestor otherwise renders to
+  // completion and converges only at the swap, so a format whose policy is
+  // descendant supersession cancels it here, through the same per-row cancel
+  // `killNeedingRebase` uses. The policy lives with the caller — this queue
+  // stays format-blind — so TeX keeps build-then-rebase by never calling it.
+  // Same-revision rows are not ancestors of each other and are never
+  // cancelled here; the exit path settles the cancel as killed/superseded.
+  async function cancelSupersededRunning(project, document = '', revision) {
+    if (!revision) return
+    for (const [id, job] of running) {
+      if (job.name !== project || (job.documentRoot || '') !== (document || '')) continue
+      if (!job.sourceRevision || job.sourceRevision === revision) continue
+      if (await isAncestor(job.sourceRevision, revision, project)) job.cancel('superseded')
+    }
+  }
+
+  // Whether a document job is viewed right now: a live viewing context
+  // naming its project and document. Resolved per drain iteration, failing
+  // open — to unordered-by-viewed — so a presence outage restores today's
+  // priority order rather than wedging the queue. `null` means unknown (no
+  // provider, or the lookup failed), never background.
+  async function isViewedForStart(project, document = '') {
     if (typeof getIsViewed !== 'function') return null
     try {
-      return (await getIsViewed(project)) === true
+      return (await getIsViewed(project, document || '')) === true
     } catch (error) {
       logError(project, new Error(`viewed lookup failed, ordering without it: ${error?.message || error}`))
       return null
@@ -246,7 +276,7 @@ export function createBuildQueue({
   async function nextPending(pending) {
     if (typeof getIsViewed !== 'function') return pending[0] ? { row: pending[0], isViewed: false } : null
     const classified = []
-    for (const row of pending) classified.push({ row, isViewed: (await isViewedForStart(row.project)) === true })
+    for (const row of pending) classified.push({ row, isViewed: (await isViewedForStart(row.project, row.document_root)) === true })
     classified.sort((a, b) => Number(b.isViewed) - Number(a.isViewed))
     const viewedRunning = [...running.values()].filter(job => job.viewed).length
     const backgroundRunning = running.size - viewedRunning
@@ -464,7 +494,7 @@ export function createBuildQueue({
     for (const [id, job] of running) {
       let isViewed
       try {
-        isViewed = (await getIsViewed(job.name)) === true
+        isViewed = (await getIsViewed(job.name, job.documentRoot || '')) === true
       } catch (error) {
         logError(job.name, new Error(`viewed lookup failed, keeping build priority: ${error?.message || error}`))
         continue
@@ -486,7 +516,7 @@ export function createBuildQueue({
     return changes
   }
 
-  function admitBuild(project, { revision, daemonId, branch = 'main', kind = 'build' }, { retryTerminal = false } = {}) {
+  function admitBuild(project, { revision, document = '', daemonId, branch = 'main', kind = 'build' }, { retryTerminal = false } = {}) {
     if (!project || !revision || !daemonId || !branch) return Promise.reject(new Error('project, revision, daemonId, and branch are required'))
     // The Git HTTP receive path and the daemon's explicit admission message can
     // name the same proposal. Once that exact row exists, admission is already
@@ -496,7 +526,7 @@ export function createBuildQueue({
     //
     // A requested retry of a terminal row is the only duplicate that still has
     // work to do, so it stays on the serialized path below.
-    const existing = store.get(project, revision)
+    const existing = store.get(project, revision, document)
     const retryingTerminal = existing && retryTerminal && ['complete', 'failed', 'killed'].includes(existing.state)
     if (existing && !retryingTerminal) {
       // These are the ordinary admission side effects, not proof that the row
@@ -514,9 +544,9 @@ export function createBuildQueue({
       return Promise.resolve(existing)
     }
     return serializeProject(project, () => transition(async () => {
-      let admittedRow = store.get(project, revision)
+      let admittedRow = store.get(project, revision, document)
       if (admittedRow && retryTerminal && ['complete', 'failed', 'killed'].includes(admittedRow.state)) {
-        store.removeTerminalRevision(project, revision)
+        store.removeTerminalRevision(project, revision, document)
         admittedRow = null
       }
       let fastRefusal = null
@@ -526,7 +556,7 @@ export function createBuildQueue({
         const head = await getCurrentHead(project)
         const valid = !head || await isAncestor(head, revision, project)
         admittedRow = store.admit({
-          project, revision, daemonId, branch, kind, fractionalPriority,
+          project, revision, document, daemonId, branch, kind, fractionalPriority,
           state: valid ? 'pending' : 'killed',
           reason: valid ? null : 'needs-rebase',
         }).row
@@ -607,6 +637,7 @@ export function createBuildQueue({
 
   return {
     admitBuild,
+    cancelSupersededRunning,
     publishedHeadChanged,
     reprioritizeRunning,
     recover,

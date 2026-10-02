@@ -9,6 +9,7 @@ export class BuildQueueStore {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         project TEXT NOT NULL,
         revision TEXT NOT NULL,
+        document_root TEXT NOT NULL DEFAULT '',
         daemon_id TEXT NOT NULL,
         branch TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'build',
@@ -20,7 +21,7 @@ export class BuildQueueStore {
         terminal_reason TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE(project, revision)
+        UNIQUE(project, revision, document_root)
       );
       CREATE INDEX IF NOT EXISTS build_submissions_state_priority
         ON build_submissions(state, priority DESC, id ASC);
@@ -29,6 +30,7 @@ export class BuildQueueStore {
         position INTEGER NOT NULL
       );
     `)
+    this.#migrateDocumentRoot()
     // A running process did not survive this process. Its immutable proposal
     // did, so the same keyed record becomes schedulable without a second
     // priority draw. `started_once` prevents recovery from rotating twice.
@@ -36,10 +38,75 @@ export class BuildQueueStore {
       .run(new Date().toISOString())
   }
 
+  // The work unit is one document, not one revision: the old
+  // UNIQUE(project, revision) cannot hold two chapters of the same commit.
+  // SQLite cannot drop a table-level unique, so an old table is rebuilt with
+  // the document coordinate (existing rows become whole-project rows, the
+  // empty document). Fresh databases skip this: the CREATE above already
+  // carries the column. Ids are preserved exactly; the AUTOINCREMENT
+  // high-water mark is captured before the drop and restored after, so the
+  // next admission continues the sequence even when retries or deletes
+  // removed the highest row. Restoring MAX(id) instead would reissue ids a
+  // deleted row already held.
+  #migrateDocumentRoot() {
+    const columns = this.db.prepare('PRAGMA table_info(build_submissions)').all()
+    if (columns.some(column => column.name === 'document_root')) return
+    const prior = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'build_submissions'").get()
+    const priorSeq = Number(prior?.seq) || 0
+    this.db.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE build_submissions_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          project TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          document_root TEXT NOT NULL DEFAULT '',
+          daemon_id TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'build',
+          integer_priority INTEGER NOT NULL,
+          fractional_priority REAL NOT NULL,
+          priority REAL NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending','running','complete','failed','killed')),
+          started_once INTEGER NOT NULL DEFAULT 0,
+          terminal_reason TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(project, revision, document_root)
+        );
+        INSERT INTO build_submissions_new(
+          id, project, revision, document_root, daemon_id, branch, kind,
+          integer_priority, fractional_priority, priority,
+          state, started_once, terminal_reason, created_at, updated_at
+        ) SELECT
+          id, project, revision, '', daemon_id, branch, kind,
+          integer_priority, fractional_priority, priority,
+          state, started_once, terminal_reason, created_at, updated_at
+        FROM build_submissions;
+        DROP TABLE build_submissions;
+        ALTER TABLE build_submissions_new RENAME TO build_submissions;
+        CREATE INDEX build_submissions_state_priority
+          ON build_submissions(state, priority DESC, id ASC);
+      `)
+      const max = this.db.prepare('SELECT MAX(id) AS id FROM build_submissions').get().id
+      const seq = Math.max(priorSeq, Number(max) || 0)
+      if (seq > 0) {
+        const held = this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'build_submissions'").get()
+        if (held) this.db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'build_submissions'").run(seq)
+        else this.db.prepare("INSERT INTO sqlite_sequence(name, seq) VALUES ('build_submissions', ?)").run(seq)
+      }
+    })()
+  }
+
   close() { this.db.close() }
 
-  get(project, revision) {
-    return this.db.prepare('SELECT * FROM build_submissions WHERE project = ? AND revision = ?').get(project, revision) || null
+  get(project, revision, document = '') {
+    return this.db.prepare('SELECT * FROM build_submissions WHERE project = ? AND revision = ? AND document_root = ?')
+      .get(project, revision, document || '') || null
+  }
+
+  listRevision(project, revision) {
+    return this.db.prepare('SELECT * FROM build_submissions WHERE project = ? AND revision = ? ORDER BY id')
+      .all(project, revision)
   }
 
   list(state = null, project = null) {
@@ -67,11 +134,17 @@ export class BuildQueueStore {
     })()
   }
 
-  removeTerminalRevision(project, revision) {
+  removeTerminalRevision(project, revision, document = null) {
+    if (document == null) {
+      return this.db.prepare(`
+        DELETE FROM build_submissions
+        WHERE project = ? AND revision = ? AND state IN ('complete','failed','killed')
+      `).run(project, revision).changes
+    }
     return this.db.prepare(`
       DELETE FROM build_submissions
-      WHERE project = ? AND revision = ? AND state IN ('complete','failed','killed')
-    `).run(project, revision).changes
+      WHERE project = ? AND revision = ? AND document_root = ? AND state IN ('complete','failed','killed')
+    `).run(project, revision, document).changes
   }
 
   ring() {
@@ -88,24 +161,24 @@ export class BuildQueueStore {
     return position
   }
 
-  admit({ project, revision, daemonId, branch, kind = 'build', fractionalPriority, state = 'pending', reason = null }) {
+  admit({ project, revision, document = '', daemonId, branch, kind = 'build', fractionalPriority, state = 'pending', reason = null }) {
     return this.db.transaction(() => {
-      const existing = this.get(project, revision)
+      const existing = this.get(project, revision, document)
       if (existing) return { row: existing, inserted: false }
       const integerPriority = this.#ensureRingPosition(daemonId)
       const now = new Date().toISOString()
       this.db.prepare(`
         INSERT INTO build_submissions(
-          project, revision, daemon_id, branch, kind,
+          project, revision, document_root, daemon_id, branch, kind,
           integer_priority, fractional_priority, priority,
           state, terminal_reason, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        project, revision, daemonId, branch, kind,
+        project, revision, document || '', daemonId, branch, kind,
         integerPriority, fractionalPriority, integerPriority + fractionalPriority,
         state, reason, now, now,
       )
-      return { row: this.get(project, revision), inserted: true }
+      return { row: this.get(project, revision, document), inserted: true }
     })()
   }
 
