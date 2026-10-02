@@ -56,6 +56,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs'
+import lockfile from 'proper-lockfile'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -97,6 +98,7 @@ continuousProfiler.start().catch(error => {
 // read about it.
 const CACHED_ITEMS = ['output', 'build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']
 const SEED_MARKER = '.executor-seed.json'
+const WORKSPACE_LOCKFILE = '.executor-fetch.lock'
 
 /**
  * The rsync daemon serving build instances to the server.
@@ -213,6 +215,67 @@ function readSeedMarker(projectWorkspace) {
   try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return null }
 }
 
+// Serializes one workspace's pre-spawn preparation across concurrent
+// same-project jobs: project record, cache reconcile, revision fetch. Two
+// jobs fetching together collide inside git itself — each fetch reads
+// refs/tlda/executor-building/<project>, and the loser's ref transaction
+// fails `cannot lock ref ... is at <a> but expected <b>` (measured 32887,
+// again on qtm285-book; reproduced at will with racing fetches). One
+// fetcher at a time removes it. Workers render outside the lock on their
+// own instances, so rendering stays fully parallel.
+//
+// A file lock rather than an in-process mutex, deliberately: it is correct
+// whether one executor process or several share this ROOT, and that runtime
+// fact is still open. It guards only the fetch, where staleness cannot
+// corrupt — git ref updates are atomic and a fetch either lands or errors,
+// so a reclaim-while-live overlap degrades to today's loud fetch failure
+// (pre-spawn, retryable), never to torn state. A stolen holder still throws
+// rather than proceeding past a section it no longer owns.
+//
+// Preparation only. This is not cache-lifetime exclusion: cache writeback
+// keeps its existing unsynchronized path.
+async function withFetchLock(projectWorkspace, fn) {
+  let release = null
+  let compromisedError = null
+  try {
+    release = await lockfile.lock(join(projectWorkspace, WORKSPACE_LOCKFILE), {
+      realpath: false,
+      stale: 120000,
+      update: 15000,
+      retries: { retries: 80, minTimeout: 250, maxTimeout: 2000 },
+      onCompromised: (err) => { compromisedError = err },
+    })
+  } catch (e) {
+    throw new Error(`Could not acquire the executor fetch lock for ${projectWorkspace}: ${e.message}`)
+  }
+  try {
+    const result = await fn()
+    if (compromisedError) throw compromisedError
+    try {
+      await release()
+    } catch (releaseError) {
+      // Loud, on the job: the section ran but this end cannot prove it
+      // released, so the next waiter may stall to stale. Failing here is
+      // honest about that; swallowing would report a clean prepare that the
+      // next job experiences as a 120s hang.
+      release = null
+      throw new Error(`Executor fetch lock for ${projectWorkspace} failed to release: ${releaseError.message}`)
+    }
+    return result
+  } catch (error) {
+    if (release) {
+      try {
+        await release()
+      } catch (releaseError) {
+        // Loud beside the section's own error, never masking it: that error
+        // already carries the job outcome.
+        console.error(`[build-executor] fetch lock for ${projectWorkspace} failed to release during error handling: ${releaseError?.message || releaseError}`)
+      }
+    }
+    throw error
+  }
+}
+
 /**
  * Bring the workspace to a state the build can seed from, and say which.
  *
@@ -326,11 +389,17 @@ function handleJob(socket, frame) {
     }
     if (!job.name || !job.sourceRevision) throw new Error('a job needs a project and a source revision')
     mkdirSync(projectWorkspace, { recursive: true })
-    // The project record is the server's, and it arrives with the job rather
-    // than being read out of a store this machine does not have.
-    writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
-    const cache = reconcileCache(projectWorkspace, job.publishedHead)
-    await materializeRevision(projectWorkspace, job)
+    // Preparation runs under the fetch lock: concurrent same-project jobs
+    // must not fetch together (git ref collision, above) or interleave the
+    // record and reconcile writes. The worker spawns after release.
+    let cache
+    await withFetchLock(projectWorkspace, async () => {
+      // The project record is the server's, and it arrives with the job rather
+      // than being read out of a store this machine does not have.
+      writeFileSync(join(projectWorkspace, 'project.json'), JSON.stringify(job.project, null, 2))
+      cache = reconcileCache(projectWorkspace, job.publishedHead)
+      await materializeRevision(projectWorkspace, job)
+    })
     console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
     send({ t: 'accepted', warmCache: cache.warm })
 
