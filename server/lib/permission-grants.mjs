@@ -123,7 +123,28 @@ function clonePermissionSet(set) {
     }
   }
   for (const rule of set.rules || []) rules.push({ ...rule })
-  return { ...set, operations, rules }
+  return {
+    ...set,
+    operations,
+    rules,
+    readExceptions: Array.isArray(set.readExceptions) ? [...set.readExceptions] : [],
+  }
+}
+
+// Read-exception intersection is fail-closed exact-literal matching: an
+// exception survives only when every operand names that exact zone, and an
+// operand that names none kills them all. No zone-containment expansion —
+// containment here would let a broad operand smuggle exceptions it never
+// named, which is the escalation this refuses.
+function intersectReadExceptions(lists) {
+  if (!lists.length) return []
+  let current = [...new Set(lists[0] || [])]
+  for (const next of lists.slice(1)) {
+    const set = new Set(next || [])
+    current = current.filter((zone) => set.has(zone))
+    if (!current.length) break
+  }
+  return current
 }
 
 function intersectPermissionPair(left, right) {
@@ -155,6 +176,7 @@ function intersectPermissionPair(left, right) {
     name: `${left.name || 'left'}&${right.name || 'right'}`,
     operations,
     rules,
+    readExceptions: intersectReadExceptions([left.readExceptions, right.readExceptions]),
     compiledFrom: 'intersection',
   }
 }
@@ -176,6 +198,12 @@ export function permissionSetLte(left, right) {
     for (const zone of right.operations?.[operation]?.deny || []) {
       if (!(left.operations?.[operation]?.deny || []).includes(zone)) return false
     }
+  }
+  // Exceptions are a capability: left is narrower only when every exception
+  // it names is also named by right (exact literals, no containment).
+  const rightExceptions = new Set(Array.isArray(right.readExceptions) ? right.readExceptions : [])
+  for (const zone of Array.isArray(left.readExceptions) ? left.readExceptions : []) {
+    if (!rightExceptions.has(zone)) return false
   }
   return true
 }
@@ -315,10 +343,16 @@ function materializePermissionSet(permissionSet, { cwd, project } = {}) {
       }
     }
   }
+  const readExceptions = []
+  for (const zone of Array.isArray(permissionSet.readExceptions) ? permissionSet.readExceptions : []) {
+    const materialized = materializePermissionZone(zone, { cwd, project })
+    if (materialized) readExceptions.push(materialized)
+  }
   return {
     ...permissionSet,
     operations,
     rules,
+    readExceptions,
     materializedFrom: permissionSet.name || permissionSet.materializedFrom || 'permission-set',
   }
 }

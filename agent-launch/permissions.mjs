@@ -250,6 +250,14 @@ function resolvedPermissionZones(permissionSet, operation, effect, workspace) {
     .filter(Boolean)
 }
 
+function resolvedReadExceptions(permissionSet, workspace) {
+  const list = permissionSet?.readExceptions
+  if (!Array.isArray(list)) return []
+  return list
+    .map((zone) => resolvePermissionZone(zone, workspace))
+    .filter(Boolean)
+}
+
 export function resolveLeasePolicy({ permissionGrant, permissionSet = null, harness, model, cwd, config = {}, env = process.env } = {}) {
   if (!permissionGrant) throw new Error('resolved permission grant is required')
   const explicitPermissionSet = permissionSet && typeof permissionSet === 'object' && !Array.isArray(permissionSet)
@@ -295,6 +303,7 @@ export function resolveLeasePolicy({ permissionGrant, permissionSet = null, harn
       write_roots: writeRoots,
       deny_read_roots: resolvedPermissionZones(permissionSet, 'read', 'deny', workspace),
       deny_write_roots: resolvedPermissionZones(permissionSet, 'write', 'deny', workspace),
+      read_exceptions: resolvedReadExceptions(permissionSet, workspace),
       network: options.network !== false,
       git: options.git || 'read',
       artifacts: options.artifacts !== false,

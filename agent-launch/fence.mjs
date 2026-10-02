@@ -223,6 +223,9 @@ export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {})
   ].map(expandPathPattern))
   const denyRead = [...FENCE_DENY_READ, ...(policy.deny_read_roots || [])]
   const denyWrite = [...FENCE_DENY_WRITE, ...(policy.deny_write_roots || [])]
+  // Grant-carried read exceptions ride through untouched: the seatbelt emitter
+  // validates (exact absolute literal, globs refused) and renders them last.
+  const readExceptions = uniqueSorted((policy.read_exceptions || []).map(expandPathPattern))
   if (String(policy.git || 'read') !== 'write' && !hasGitWriteRoot(policy)) denyWrite.push(...FENCE_GIT_READONLY_DENY)
   const allowedDomains = ['*']
   const localOutbound = apiNeedsLocalOutbound(dnsAlias)
@@ -253,6 +256,7 @@ export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {})
       denyRead,
       allowWrite,
       denyWrite,
+      readExceptions,
     },
     command: {
       deny: String(policy.git) === 'write' ? [] : FENCE_COMMAND_DENY,

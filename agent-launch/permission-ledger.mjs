@@ -176,7 +176,8 @@ function normalizeOperationZones(value = {}) {
   const row = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   const allow = Array.isArray(row.allow) ? row.allow.filter(v => typeof v === 'string' && v.trim()) : []
   const deny = Array.isArray(row.deny) ? row.deny.filter(v => typeof v === 'string' && v.trim()) : []
-  return { allow, deny }
+  const except = Array.isArray(row.except) ? row.except.filter(v => typeof v === 'string' && v.trim()) : []
+  return { allow, deny, except }
 }
 
 function normalizeDaemonRegions(value) {
@@ -208,6 +209,7 @@ function normalizeProfileRootRefs(value = {}, regions, context) {
   return {
     allow: expandProfileRegionRefs(refs.allow, regions, { ...context, effect: 'allow' }),
     deny: expandProfileRegionRefs(refs.deny, regions, { ...context, effect: 'deny' }),
+    except: expandProfileRegionRefs(refs.except, regions, { ...context, effect: 'except' }),
   }
 }
 
@@ -221,9 +223,14 @@ function normalizeDaemonProfile(name, value, regions) {
   const allowed = new Set(['read', 'write', 'description'])
   const extra = Object.keys(value).filter(key => !allowed.has(key))
   if (extra.length) throw new Error(`daemon profile "${name}" supports only read, write, and description; unknown key(s): ${extra.join(', ')}`)
+  const read = normalizeProfileRootRefs(value.read, regions, { profile: name, operation: 'read' })
+  const write = normalizeProfileRootRefs(value.write, regions, { profile: name, operation: 'write' })
+  // Exceptions are read-only by construction (the emitter renders file-read*
+  // only): a write.except entry is a config error, not a wider grant.
+  if (write.except.length) throw new Error(`daemon profile "${name}" write.except is not supported; exceptions are read-only`)
   const operations = {
-    read: normalizeProfileRootRefs(value.read, regions, { profile: name, operation: 'read' }),
-    write: normalizeProfileRootRefs(value.write, regions, { profile: name, operation: 'write' }),
+    read: { allow: read.allow, deny: read.deny },
+    write: { allow: write.allow, deny: write.deny },
     spawn: { allow: [], deny: [] },
   }
   const rules = []
@@ -239,6 +246,7 @@ function normalizeDaemonProfile(name, value, regions) {
     name,
     operations,
     rules,
+    readExceptions: read.except,
     compiledFrom: 'daemon.yaml',
     ...(typeof value.description === 'string' && value.description.trim()
       ? { description: value.description.trim() }

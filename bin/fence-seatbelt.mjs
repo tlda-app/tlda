@@ -151,6 +151,24 @@ function caReadAllow() {
   return `(allow file-read* ${FENCE_CA_READ_ROOTS.map((root) => `(subpath ${sbplString(root)})`).join(' ')})`
 }
 
+// Grant-carried read exceptions: exact file literals a seat's own grant names
+// (e.g. one agent credential) re-allowed after every deny, SBPL last-match-wins
+// like the CA re-allow above. Grant-driven only — the emitter renders exactly
+// what settings.filesystem.readExceptions carries, and resolution only puts it
+// there when every intersected operand (requested ∩ model ∩ spawner) names it,
+// so a seat can never self-grant by asking. Globs refused: an exception that
+// is not one exact absolute path throws instead of emitting a widened rule.
+function readExceptionAllow(entries) {
+  const literals = unique(entries || []).map((entry) => {
+    const expanded = expandHome(entry)
+    if (/[*?[\]]/.test(expanded)) throw new Error(`read exception must be an exact path, not a pattern: ${entry}`)
+    if (!expanded.startsWith('/')) throw new Error(`read exception must be absolute: ${entry}`)
+    return `(literal ${sbplString(path.resolve(expanded))})`
+  })
+  if (!literals.length) return ''
+  return `(allow file-read* ${literals.join(' ')})`
+}
+
 export function buildSeatbeltProfile(settings) {
   if (!settings || typeof settings !== 'object') throw new Error('settings file must contain an object')
   const filesystem = settings.filesystem
@@ -171,6 +189,10 @@ export function buildSeatbeltProfile(settings) {
   // Last match wins in SBPL, so the CA re-allow goes last: reads of the
   // public bundles succeed while every secrets deny above still holds.
   lines.push(caReadAllow())
+  // Grant-carried exceptions sort after that: the seat's own named literals
+  // re-allowed while every deny above still holds for everything else.
+  const readExceptions = readExceptionAllow(filesystem.readExceptions)
+  if (readExceptions) lines.push(readExceptions)
   return `${lines.join('\n')}\n`
 }
 
