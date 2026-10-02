@@ -690,6 +690,33 @@ export class DocClosureBuilder {
     const frontMatter = frontMatterOf(readFileSync(docAbs, 'utf8'))
     if (frontMatter) this.collectQuartoRefs(this.doc, frontMatter)
     Object.assign(documentMetadata, frontMatter)
+    const inheritedFormats = chapterConfig?.format
+    const liveHtml = inheritedFormats?.['live-html']
+    const inputMetadata = [...metadataValues, frontMatter].filter(Boolean)
+    const inputFormats = new Set(inputMetadata.flatMap(metadata => {
+      if (metadata.format === undefined) return []
+      if (typeof metadata.format === 'string') return [metadata.format]
+      if (metadata.format && typeof metadata.format === 'object' && !Array.isArray(metadata.format)) {
+        return Object.keys(metadata.format)
+      }
+      return [null]
+    }))
+    const mathHeaderKeys = ['html-math-method', 'include-in-header', 'header-includes']
+    const hasMathHeader = metadata => metadata && mathHeaderKeys.some(key => Object.hasOwn(metadata, key))
+    const explicitMathHeader = [projectMetadata, ...inputMetadata].some(metadata =>
+      hasMathHeader(metadata) || hasMathHeader(metadata?.format?.html))
+    if (liveHtml && Object.keys(inheritedFormats).length === 1
+      && inputFormats.size === 1 && inputFormats.has('html')
+      && Object.hasOwn(liveHtml, 'html-math-method') && Object.hasOwn(liveHtml, 'include-in-header')
+      && !explicitMathHeader) {
+      chapterConfig.format = {
+        ...inheritedFormats,
+        html: {
+          'html-math-method': liveHtml['html-math-method'],
+          'include-in-header': liveHtml['include-in-header'],
+        },
+      }
+    }
     const docName = basename(this.doc)
     const classroomServer = String(documentMetadata['tlda-classroom-server'] ?? '').replace(/\/+$/, '')
     const classroomAssignment = String(documentMetadata['tlda-classroom-assignment'] ?? '')
