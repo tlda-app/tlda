@@ -670,7 +670,7 @@ async function cmdPromote() {
 async function cmdPublish() {
   const name = getPositional(0)
   if (!name) {
-    console.error('Usage: tlda project publish <name> --from <preview> [--to <site-checkout>] [--subdir static] [--no-push] [--drop-missing]')
+    console.error('Usage: tlda project publish <name> --from <preview> [--to <site-checkout>] [--subdir static] [--full-copy --to-preview-config <dir>] [--no-push] [--drop-missing]')
     console.error('       tlda project publish <name> --from <preview> --to-preview <fly-app> [--to-preview-dir <path>] [--to-preview-machine <id>]')
     console.error('       …--to-preview <fly-app> --stage-to <dir>   build the copy here and stop, so it can be looked at before any box sees it')
     console.error('')
@@ -690,6 +690,7 @@ async function cmdPublish() {
   // because the class-site guards below are about a git remote and none of them
   // can even be asked of a volume.
   const previewApp = getFlag('to-preview')
+  const fullCopy = !!previewApp || hasFlag('full-copy')
   // WHERE THE FINISHED COPY GOES: a box, or a directory here.
   //
   // `--stage-to` runs every step and stops before the push, so the copy can be
@@ -698,6 +699,9 @@ async function cmdPublish() {
   // piece of work turns into eight deploys, and a staging path that lives in a
   // separate script is one that drifts from the command it imitates.
   const stageTo = getFlag('stage-to')
+  if (fullCopy && !previewApp && (!getFlag('to-preview-config') || stageTo)) {
+    throw new Error('Git --full-copy requires --to-preview-config <destination-config-dir> and cannot use --stage-to. Nothing was published.')
+  }
   // Where the preview box's file server looks, which is a property of that box
   // rather than of this run -- `TLDA_STATIC_DIR` in fly.pic-static.toml, and
   // the same default server/serve-static-dir.mjs falls back to.
@@ -752,6 +756,9 @@ async function cmdPublish() {
   // repository is checked out on this machine, which is machine-local
   // information rather than a destination. Naming a checkout of some OTHER
   // repository is the mistake this catches.
+  if (fullCopy && !previewApp && execFileSync('git', ['-C', checkout, 'status', '--porcelain'], { encoding: 'utf8' }).trim()) {
+    throw new Error(`${checkout} has uncommitted files; full-copy publication requires a clean destination checkout. Nothing was written.`)
+  }
   const remoteUrl = previewApp ? null : await checkoutRemoteUrl(checkout)
   const courseRelease = await api('GET', `/api/projects/${encodeURIComponent(name)}/source/course-release.json`)
     .then(text => JSON.parse(typeof text === 'string' ? text : JSON.stringify(text)))
@@ -842,7 +849,7 @@ async function cmdPublish() {
   // halves; the class site is the static bytes and nothing else. The two halves
   // are different content rather than the same content at different paths, so
   // this is what to publish rather than how to name it.
-  const treeQuery = previewApp ? '?tree=all' : ''
+  const treeQuery = fullCopy ? '?tree=all' : ''
   const inventory = await apiAt(sourceUrl, 'GET', `/api/projects/${encodeURIComponent(name)}/published-tree${treeQuery}`, null, { token: getReadToken() })
     .catch(async error => {
       await refuse(
@@ -886,7 +893,11 @@ async function cmdPublish() {
   // A surface without the raw-app route cannot be published from: its app
   // pages answer the shell, and staging the shell as the page is exactly
   // the wrong bytes under an honest name.
-  if (previewApp && !surfaceServesPublishRawApp(inventory)) {
+  if (fullCopy && (!inventory.halves?.includes('static') || !inventory.halves?.includes('app'))) {
+    await refuse([red(`Full-copy publication requires static and app trees; ${sourceUrl} listed ${JSON.stringify(inventory.halves || [])} for "${name}".`)],
+      { error: `Full-copy publication is missing a publication half for "${name}"` })
+  }
+  if (fullCopy && !surfaceServesPublishRawApp(inventory)) {
     await refuse(
       [red(`"${name}" on ${from} cannot serve its canvas half for publish.`),
         `${sourceUrl} is running code without the publish raw-app route, so this cannot fetch the app pages it lists. Deploy a server with the route (check ${sourceUrl}/api/build-info for what is running) and run this again.`],
@@ -898,7 +909,7 @@ async function cmdPublish() {
     project: name,
     files: inventory.files,
     // Both-halves paths already name their half; a single half is the prefix.
-    half: previewApp ? '' : 'static',
+    half: fullCopy ? '' : 'static',
     // WHERE EACH HALF LANDS IN THE COPY. `static/` and `app/` are peers by
     // design (Skip, 2026-09-26), so both halves keep the prefix the build gave
     // them: the static half at `static/`, the canvas half at `app/` exactly as
@@ -932,7 +943,13 @@ async function cmdPublish() {
         { error: `"${name}" was republished while this was reading it`, transient: true },
       )
     }
-    if (previewApp) {
+    let carries
+    if (fullCopy) {
+      const landing = await apiAt(sourceUrl, 'GET', `/docs/${encodeURIComponent(name)}/index.html?_tldaPublishRaw=1`, null, { token: getReadToken() })
+      if (typeof landing !== 'string' || !landing.trim()) {
+        throw new Error(`${sourceUrl} served no build-root index for "${name}". Nothing was published.`)
+      }
+      writeFileSync(join(staging, 'index.html'), landing)
       // THE PAGE LIST THE CANVAS USES, which is not the one the site uses.
       // A publication writes two: the static half's names its pages `book/…`,
       // for the site; the output root's names them `app/…`, which is what the
@@ -964,7 +981,6 @@ async function cmdPublish() {
         )
       }
       writeFileSync(join(staging, 'document-manifest.json'), `${JSON.stringify(documentManifest, null, 2)}\n`)
-      const machine = stageTo ? null : (getFlag('to-preview-machine') || await resolvePreviewMachine(previewApp))
       const tldaRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
       const patched = await patchStagedTreeForDestination({
         staging,
@@ -972,7 +988,13 @@ async function cmdPublish() {
         configDir: getFlag('to-preview-config') || join(tldaRoot, 'config', 'deployments', 'preview-store'),
         document: { name, record: project },
       })
-      const carries = `The copy carries the app at /${patched.shell}, pointed at ${bold(patched.config.store.ws)}${patched.config.licenseKey ? '' : ' (unlicensed — the canvas will render empty)'}.`
+      carries = `The copy carries the app at /${patched.shell}, pointed at ${bold(patched.config.store.ws)}${patched.config.licenseKey ? '' : ' (unlicensed — the canvas will render empty)'}.`
+      if (!previewApp && /(?:src|href)=["']\/(?!\/)/i.test(readFileSync(join(staging, patched.shell), 'utf8'))) {
+        throw new Error('The client bundle uses root-relative assets; Git full-copy needs a client built with VITE_BASE_PATH=./. Nothing was published.')
+      }
+    }
+    if (previewApp) {
+      const machine = stageTo ? null : (getFlag('to-preview-machine') || await resolvePreviewMachine(previewApp))
       if (stageTo) {
         rmSync(stageTo, { recursive: true, force: true })
         mkdirSync(stageTo, { recursive: true })
@@ -1010,6 +1032,7 @@ async function cmdPublish() {
     await recordOutcome(result.pushed, result.pushed ? { files: result.files } : { error: 'committed but not pushed (--no-push)' })
     console.log(green(`Published ${result.files} file(s) to ${checkout}/${subdirectory}${result.pushed ? ' and pushed' : ' — NOT pushed (--no-push)'}.`))
     if (result.commit) console.log(`Commit ${result.commit.slice(0, 7)}.`)
+    if (carries) console.log(carries)
   } catch (error) {
     await recordOutcome(false, { error: error.message })
     throw error

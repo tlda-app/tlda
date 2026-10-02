@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 import { promisify } from 'node:util'
 
@@ -120,7 +120,7 @@ export async function checkoutRemoteUrl(checkout, remote = 'origin') {
   }
 }
 
-async function filesUnder(root, prefix = '') {
+async function filesUnder(root, prefix = '', topEntries = null) {
   const found = []
   let entries
   try {
@@ -129,6 +129,7 @@ async function filesUnder(root, prefix = '') {
     return found
   }
   for (const entry of entries) {
+    if (topEntries && !topEntries.has(entry.name)) continue
     const path = prefix ? `${prefix}/${entry.name}` : entry.name
     if (entry.isDirectory()) found.push(...await filesUnder(join(root, entry.name), path))
     else if (entry.isFile()) found.push(path)
@@ -187,10 +188,10 @@ async function readIfHtml(root, path) {
  * exactly the page just protected. So anything refused is then read for what
  * IT points at, and those are refused too, until nothing new is added.
  */
-export async function deletionsFromPublish({ staging, checkout, subdirectory }) {
+export async function deletionsFromPublish({ staging, checkout, subdirectory, rootEntries = null }) {
   const destination = resolve(checkout, subdirectory)
   const incoming = new Set(await filesUnder(staging))
-  const removed = (await filesUnder(destination)).filter(path => !incoming.has(path))
+  const removed = (await filesUnder(destination, '', rootEntries)).filter(path => !incoming.has(path))
   if (removed.length === 0) return { lost: [], droppable: [] }
 
   const candidates = new Set(removed)
@@ -238,12 +239,21 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
   if (!existsSync(join(checkout, '.git'))) {
     throw new Error(`${checkout} is not a git checkout — publishing commits and pushes, so it needs one`)
   }
+  const destination = resolve(checkout, subdirectory)
+  const checkoutRoot = resolve(checkout)
+  if (destination !== checkoutRoot && !destination.startsWith(`${checkoutRoot}${sep}`)) {
+    throw new Error(`${subdirectory} resolves outside ${checkout}; nothing was written`)
+  }
+  const rootEntries = destination === checkoutRoot ? new Set(await readdir(staging)) : null
+  if (rootEntries && [...rootEntries].some(entry => entry.startsWith('.'))) {
+    throw new Error('The staged publication contains repository metadata; nothing was written')
+  }
   // Only a LOSS stops the publish. A file nothing points at any more is a
   // withdrawal and goes quietly, which is what keeps the override flag from
   // becoming the daily path and therefore meaningless — `deploy-currency` hit
   // exactly that deadlock, where their guard could refuse to publish but could
   // never take anything down.
-  const { lost, droppable } = await deletionsFromPublish({ staging, checkout, subdirectory })
+  const { lost, droppable } = await deletionsFromPublish({ staging, checkout, subdirectory, rootEntries })
   if (lost.length > 0 && !allowDeletions) {
     const shown = lost.slice(0, 10).map(path => `  ${path}`).join('\n')
     throw new Error(
@@ -252,9 +262,15 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
       `Something still links these, so they are missing from this build rather than withdrawn.`,
     )
   }
-  const destination = resolve(checkout, subdirectory)
-  await rm(destination, { recursive: true, force: true })
-  await cp(staging, destination, { recursive: true })
+  if (rootEntries) {
+    for (const entry of rootEntries) {
+      await rm(join(destination, entry), { recursive: true, force: true })
+      await cp(join(staging, entry), join(destination, entry), { recursive: true })
+    }
+  } else {
+    await rm(destination, { recursive: true, force: true })
+    await cp(staging, destination, { recursive: true })
+  }
   return { destination, entries: (await readdir(destination)).length, removed: lost.length + droppable.length, withdrawn: droppable.length }
 }
 

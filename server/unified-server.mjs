@@ -5865,6 +5865,9 @@ app.use('/docs', (req, res, next) => {
   }
   if (projectPath) {
     res.set('Cache-Control', 'no-cache')
+    if (servedFilePath === 'index.html' && req.query?._tldaPublishRaw === '1') {
+      return res.sendFile(resolve(projectPath), { dotfiles: 'allow' })
+    }
     // For HTML files in html-format projects, inject the tlda bridge script
     if (servedFilePath.endsWith('.html')) {
       try {
