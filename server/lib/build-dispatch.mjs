@@ -2028,6 +2028,13 @@ export async function acceptedRevisionBuildStatus(project, revision, submissionI
     if (!revisionFailed) return { ...status, terminal: false }
     return { ...status, ok: false, error: `${project}: submission ${submissionId} for ${revision} completed without a current recorded build outcome` }
   }
+  // A fresh `not_required` is intermediate when document rows exist: the
+  // source-only publish writes it before transaction cleanup, and the
+  // aggregate still owes `built` after that await — freshness alone is not a
+  // verdict (8848366). Scope-only revisions keep it as final below.
+  if (build.state === 'not_required' && recheck.rows.some(row => (row.document_root || '') !== '')) {
+    return { ...status, terminal: false }
+  }
   const ok = build.state === 'built' && build.result?.ok !== false
   return {
     ...status, ok, build,
