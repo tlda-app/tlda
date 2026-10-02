@@ -568,11 +568,12 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
     }
   }
 })
-// The build scheduler reads viewed-ness through this: whether `project` is
-// open right now, off the live viewing presence the browsers report.
+// The build scheduler reads viewed-ness through this: whether `project` —
+// and, for a document row, `document` among its open sources — is viewed
+// right now, off the live viewing presence the browsers report.
 // `_viewingContext` is declared below; this closure only runs at build
 // time, long after module init.
-setBuildIsViewedProvider(project => isViewedFromViewing(_viewingContext, project))
+setBuildIsViewedProvider((project, document) => isViewedFromViewing(_viewingContext, project, document))
 
 /**
  * Deliver a published revision to the environment that mirrors it.

@@ -5,6 +5,7 @@ import {
   statSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -20,7 +21,7 @@ import {
 import { mkdtemp, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
@@ -28,6 +29,7 @@ import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
 import { refuseStaleDocumentPublish } from './build-qmd.mjs'
+import { normalizedBookSource, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
@@ -195,15 +197,24 @@ function isLiveViewingContext(context, now = Date.now()) {
 }
 
 /**
- * Whether a project is viewed right now: any live viewing context names it.
- * Pure over the entries so the scheduling decision is testable without the
- * server. A context with no source files still counts: the page is open, so
- * its build is foreground even when no source anchor resolved.
+ * Whether a document job is viewed right now: a live viewing context names
+ * its project, and — for a document row — names its source among the open
+ * sources. Pure over the entries so the scheduling decision is testable
+ * without the server. Whole-project rows keep the old rule (the project
+ * names it), and a context with no source files still counts for every
+ * row of its project: the page is open, so its builds are foreground even
+ * when no source anchor resolved, and erring toward foreground never
+ * wedges the queue.
  */
-export function isViewedFromViewing(viewingEntries, project) {
+export function isViewedFromViewing(viewingEntries, project, document = '') {
   const now = Date.now()
+  const key = document ? normalizedBookSource(document) : ''
   for (const [, context] of viewingEntries || []) {
-    if (isLiveViewingContext(context, now) && context.doc === project) return true
+    if (!isLiveViewingContext(context, now) || context.doc !== project) continue
+    if (!key) return true
+    const sources = context.sourceFiles
+    if (!Array.isArray(sources) || sources.length === 0) return true
+    if (sources.some(file => normalizedBookSource(file) === key)) return true
   }
   return false
 }
@@ -970,7 +981,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // Viewed-ness for queue precedence and OS priority: an explicit option in
   // tests, the server-injected presence reader in production.
   const isViewedForJob = options.isViewedForJob
-    || (async (project) => isViewedProvider?.(project) ?? false)
+    || (async (project, document) => isViewedProvider?.(project, document) ?? false)
   // What the queue display names as the build's executor: forked workers are
   // local, remote ones carry the executor's short host. The revision is the
   // server's own — the transport refuses a remote build whose executor
@@ -1367,14 +1378,158 @@ async function recordDisposition(job, state, result = null) {
   // start-failure leaves the previous build's latex.log in place, and a stale
   // one masks the build.log line just written above on a fail-after-fail.
   try {
-    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now() })
+    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now(), documentRoot: job.documentRoot || '' })
   } catch (e) {
     console.error(`[build] could not record failure sentinel for ${job.name}: ${e?.message || e}`)
   }
 }
 
 export async function admitProposal(submission, options = {}) {
-  return dispatcher().admitBuild(submission.project, submission, options)
+  const queue = dispatcher()
+  const record = await readProject(submission.project).catch(() => null)
+  if (record?.format !== 'qmd') {
+    return queue.admitBuild(submission.project, submission, options)
+  }
+  // One row per affected document plus the revision's scope row. The scope
+  // row is the caller's representative: daemons ack a single row id, and
+  // the scope row is the revision-level one.
+  const documents = await chapterDocumentsForRevision(submission.project, submission.revision)
+  for (const document of documents) {
+    await queue.admitBuild(submission.project, { ...submission, document }, options)
+  }
+  const scope = await queue.admitBuild(submission.project, { ...submission, document: '' }, options)
+  // The chapter policy replaces unfinished same-document work the moment a
+  // descendant arrives. Pending ancestors died in each admission's thin;
+  // running ancestors cancel here through the existing per-row cancel.
+  // Non-qmd projects never reach this loop, so TeX keeps build-then-rebase.
+  for (const document of [...documents, '']) {
+    await queue.cancelSupersededRunning(submission.project, document, submission.revision)
+  }
+  return scope
+}
+
+// File types a Quarto render can read that are not themselves documents: a
+// change to one implicates the chapters that reference it (found by content
+// search over the revision's .qmd blobs), or every chapter when nothing
+// references it. Anything else (READMEs, ignore files, build scripts)
+// implicates nothing — the scope row still completes the revision, so an
+// outside-tree push renders nothing, as before.
+const QMD_RENDER_READ_EXTENSIONS = new Set([
+  '.qmd', '.md', '.markdown', '.rst',
+  '.yml', '.yaml', '.json', '.json5', '.toml',
+  '.css', '.scss', '.sass', '.less', '.js', '.mjs', '.cjs', '.ts', '.html', '.htm',
+  '.lua', '.bib', '.bibtex', '.csl',
+  '.csv', '.tsv', '.txt', '.xml', '.sql', '.py', '.r', '.rmd', '.jl',
+  '.rds', '.rdata', '.rda', '.dta', '.sav',
+  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.pdf', '.eps', '.tif', '.tiff', '.webp', '.avif',
+  '.mp4', '.webm', '.mp3', '.wav',
+  '.zip',
+])
+
+/**
+ * The documents of one revision that need rows: the revision's chapter and
+ * deck membership scoped by what changed since the last revision that
+ * actually built. Reads the manifest, one batched blob read of the configs
+ * and every .qmd file, and no full materialization; the selectors run over
+ * a touch-tree of real yamls and placeholders.
+ *
+ * The touch-tree also carries real `index.qmd` text, the
+ * `bin/generate-index.py` bytes when the manifest lists them, and
+ * placeholders for every manifest path including assets, so a
+ * date-derived membership selector can read the same tree.
+ */
+export async function chapterDocumentsForRevision(project, revision) {
+  const lifecycle = await sourceLifecycleStore(project)
+  const git = await lifecycle.gitRepository()
+  const { scopeHead } = resolveScopeHeads(null, lifecycle.listRevisionLifecycles(project), revision, undefined)
+  const manifest = await git.readManifest(revision)
+  const manifestPaths = manifest.map(entry => entry.path)
+  const pathSet = new Set(manifestPaths.map(normalizedBookSource))
+  let changed
+  if (scopeHead) {
+    const diff = await git.diffRevisions(scopeHead, revision)
+    changed = [...(diff.changed || []), ...(diff.deleted || [])]
+  } else {
+    changed = manifestPaths
+  }
+  const ymlPaths = manifestPaths.filter(path => /^_quarto[^/]*\.ya?ml$/i.test(path.split('/').pop()))
+  const qmdPaths = manifestPaths.filter(path => path.toLowerCase().endsWith('.qmd'))
+  const indexScript = manifestPaths.filter(path => path === 'bin/generate-index.py')
+  const wanted = [...new Set([...ymlPaths, ...qmdPaths, ...indexScript])]
+  const blobs = wanted.length ? await lifecycle.readRevisionFiles(revision, wanted) : new Map()
+  // `readRevisionFiles` fails open to an empty map; admission may not. Every
+  // wanted path came from this revision's manifest, so any miss is a failed
+  // read, and deriving membership from a partial tree would silently drop
+  // documents. Throw — the proposal is durable and the daemon retries.
+  if (blobs.size < wanted.length) {
+    throw new Error(`[build:${project}] could not read ${wanted.length - blobs.size} revision file(s) for ${revision.slice(0, 12)}; refusing partial admission`)
+  }
+  const tmp = mkdtempSync(join(tmpdir(), `qmd-admit-${project}-`))
+  try {
+    for (const path of manifestPaths) {
+      const dest = join(tmp, path)
+      mkdirSync(dirname(dest), { recursive: true })
+      // Real bytes for the yamls the selectors parse, the index text a
+      // date-derived selector reads, and the generator script behind it;
+      // empty placeholders everywhere else (existence checks only).
+      const content = blobs.get(path)
+      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || path === 'index.qmd' || path === 'bin/generate-index.py') ? content : '')
+    }
+    const members = new Set(
+      [...quartoBookRoots(tmp), ...qmdDeckRenderRoots(tmp)].map(normalizedBookSource),
+    )
+    if (members.size === 0) {
+      // Bookless single-document project: the declared main file is the
+      // only document, when it is one of this revision's files.
+      const record = await readProject(project).catch(() => null)
+      const main = record?.mainFile
+      if (main && main.toLowerCase().endsWith('.qmd') && pathSet.has(normalizedBookSource(main))) {
+        members.add(normalizedBookSource(main))
+      }
+    }
+    if (members.size === 0) return []
+    const qmdText = new Map()
+    for (const path of qmdPaths) {
+      qmdText.set(normalizedBookSource(path), String(blobs.get(path)))
+    }
+    return mapChangedFilesToDocuments(changed, { members, qmdText })
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+function mapChangedFilesToDocuments(changed, { members, qmdText }) {
+  const docs = new Set()
+  const admitAll = () => members.forEach(member => docs.add(member))
+  for (const raw of changed) {
+    if (raw == null || raw === '') continue
+    const norm = normalizedBookSource(raw)
+    if (members.has(norm)) {
+      docs.add(norm)
+      continue
+    }
+    const base = basename(norm)
+    if (/^_quarto[^/]*\.ya?ml$/i.test(base) || norm.startsWith('_extensions/') || norm.startsWith('_filters/')) {
+      admitAll()
+      continue
+    }
+    if (!QMD_RENDER_READ_EXTENSIONS.has(extname(base).toLowerCase())) continue
+    const stem = base.slice(0, base.length - extname(base).length)
+    const needles = [base.toLowerCase(), norm.toLowerCase(), stem.toLowerCase()].filter(Boolean)
+    let hits = 0
+    for (const [member, text] of qmdText) {
+      if (!members.has(member)) continue
+      const lower = text.toLowerCase()
+      if (needles.some(needle => lower.includes(needle))) {
+        docs.add(member)
+        hits += 1
+      }
+    }
+    // Referenced nowhere the search can see: render everything rather
+    // than risk a silent underbuild. Overbuild converges; underbuild lies.
+    if (!hits) admitAll()
+  }
+  return [...docs].sort()
 }
 
 function requireExactRebuildRevision(project, revision) {
@@ -1386,12 +1541,13 @@ function requireExactRebuildRevision(project, revision) {
 /**
  * Run an already-accepted revision again, when its last build ended failed.
  *
- * NOT A REBUILD API. It re-admits one revision the queue already holds a
- * terminal row for, which is the single transition `admitBuild` already
- * implements under `retryTerminal` — the row is dropped and re-admitted as
- * pending. Nothing here proposes a revision, writes source, or invents a
- * daemon: the identifiers come from the row being retried, so a re-run lands on
- * the same branch and kind the original did.
+ * NOT A REBUILD API. It re-admits every failed or killed row of one
+ * revision the queue already holds terminal rows for, through the single
+ * transition `admitBuild` already implements under `retryTerminal` — each
+ * row is dropped and re-admitted as pending. Nothing here proposes a
+ * revision, writes source, or invents a daemon: the identifiers come from
+ * the rows being retried, so a re-run lands on the same branch and kind
+ * the original did.
  *
  * WHY IT HAS TO EXIST. A build is keyed on the source revision, so once a
  * revision's build has failed there is no way to run it again — re-submitting
@@ -1417,17 +1573,33 @@ export async function rerunFailedRevision(project, expectedRevision) {
   }
 
   const queue = dispatcher()
-  const row = queue.store.get(project, sourceRevision)
-  if (!row) return { ok: false, reason: 'no-build-record', revision: sourceRevision }
-  if (!['failed', 'killed'].includes(row.state)) return { ok: false, reason: row.state, revision: sourceRevision }
-  const admitted = await queue.admitBuild(
-    project,
-    { revision: sourceRevision, daemonId: row.daemon_id, branch: row.branch, kind: row.kind },
-    { retryTerminal: true },
-  )
+  const rows = typeof queue.store.listRevision === 'function'
+    ? queue.store.listRevision(project, sourceRevision)
+    : (queue.store.get(project, sourceRevision) ? [queue.store.get(project, sourceRevision)] : [])
+  const failed = rows.filter(row => ['failed', 'killed'].includes(row.state))
+  if (failed.length === 0) {
+    const reason = rows.length === 0 ? 'no-build-record'
+      : rows.some(row => ['pending', 'running'].includes(row.state)) ? 'not-terminal'
+      : rows.every(row => row.state === 'complete') ? 'complete'
+      : rows[0].state
+    return { ok: false, reason, revision: sourceRevision }
+  }
+  const retried = []
+  for (const row of failed) {
+    const admitted = await queue.admitBuild(
+      project,
+      { revision: sourceRevision, document: row.document_root || '', daemonId: row.daemon_id, branch: row.branch, kind: row.kind },
+      { retryTerminal: true },
+    )
+    retried.push({ document: row.document_root || '', id: admitted.id, state: admitted.state, previousState: row.state })
+  }
+  // The route reads scalar `state`/`previousState`: the scope row's when it
+  // retried, else the first retried row's. The full per-document list rides
+  // `retried`. Explicit callers pin the primary attempt id.
+  const primary = retried.find(entry => entry.document === '') || retried[0]
   return {
-    ok: true, state: admitted.state, previousState: row.state, revision: sourceRevision,
-    ...(expectedRevision !== undefined ? { submissionId: admitted.id } : {}),
+    ok: true, state: primary.state, previousState: primary.previousState, revision: sourceRevision, retried,
+    ...(expectedRevision !== undefined ? { submissionId: primary.id } : {}),
   }
 }
 
@@ -1477,7 +1649,10 @@ export async function recoverProposalBuilds() {
   for (const project of await listProjects()) {
     const git = await (await sourceLifecycleStore(project.name)).gitRepository()
     for (const proposal of await listProposalRefs(git.gitDir)) {
-      await queue.admitBuild(project.name, proposal)
+      // Through the same expansion live proposals take, so a qmd revision
+      // admitted before the restart comes back with its chapter rows rather
+      // than a lone scope row that would settle without rendering.
+      await admitProposal({ project: project.name, ...proposal })
     }
   }
   await queue.recover()
