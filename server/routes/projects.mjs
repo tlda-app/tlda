@@ -1667,7 +1667,7 @@ router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, 
     if (!result.ok) {
       return res.status(409).json({
         ...result,
-        error: `${req.params.name}: accepted revision ${revision} was not retried: ${result.reason}; recorded revision ${result.revision || '(none)'}${result.acceptedHead !== undefined ? `, accepted head ${result.acceptedHead || '(none)'}` : ''}`,
+        error: `${req.params.name}: accepted revision ${revision} was not retried: ${result.reason}; recorded revision ${result.revision || '(none)'}`,
       })
     }
     res.status(202).json({ project: req.params.name, ...result })

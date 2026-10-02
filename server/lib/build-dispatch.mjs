@@ -1306,11 +1306,8 @@ export async function rerunFailedRevision(project, expectedRevision) {
   const lifecycle = await sourceLifecycleStore(project)
   const { sourceRevision } = projectRevisionStatus(lifecycle.listRevisionLifecycles(project))
   if (!sourceRevision) return { ok: false, reason: 'no-accepted-revision' }
-  if (expectedRevision !== undefined) {
-    const acceptedHead = await (await lifecycle.gitRepository()).head(project)
-    if (sourceRevision !== expectedRevision || acceptedHead !== expectedRevision) {
-      return { ok: false, reason: 'accepted-revision-mismatch', revision: sourceRevision, acceptedHead, expectedRevision }
-    }
+  if (expectedRevision !== undefined && sourceRevision !== expectedRevision) {
+    return { ok: false, reason: 'accepted-revision-mismatch', revision: sourceRevision, expectedRevision }
   }
 
   const queue = dispatcher()
