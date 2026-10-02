@@ -292,7 +292,6 @@ export function createForkTransport(workerPath = WORKER) {
       kind: job.kind,
       sourceRevision: job.sourceRevision,
       acceptSeq: job.acceptSeq,
-      visibleSources: job.visibleSources ?? [],
       projectsDir: job.projectsDir,
       // Present when the dispatcher resolved them; absent from pre-rollout
       // senders, which the worker tolerates via its local journal read.
@@ -656,7 +655,6 @@ export function createRemoteTransport({
             kind: job.kind,
             sourceRevision: job.sourceRevision,
             acceptSeq: job.acceptSeq,
-            visibleSources: job.visibleSources ?? [],
             osPriority: job.osPriority,
             project,
             publishedHead: head,

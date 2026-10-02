@@ -384,11 +384,10 @@ process.on('message', async (msg) => {
           changedFiles: relevance?.changedFiles,
           scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
           sourceLinks,
-          visibleSources: msg.visibleSources ?? [],
           reporter: getBuildReporter(),
           log: console.log,
           // Unit start, for the structured queue display: the engine reports
-          // what is about to render, why it has priority, and what remains.
+          // what is about to render, why it is next, and what remains.
           onUnitStart: async (unit) => {
             sendReport('buildQueue', [{
               ...queueEventBase(),
@@ -397,7 +396,6 @@ process.on('message', async (msg) => {
               reason: unit?.reason ?? 'queued',
               remainder: unit?.remainder ?? [],
               remainderTotal: unit?.remainderTotal ?? 0,
-              visible: msg.visibleSources ?? [],
             }])
             return true
           },
@@ -411,17 +409,8 @@ process.on('message', async (msg) => {
           // render a book nobody publishes. A newer revision merely ADMITTED
           // never stops this drain — it runs concurrently in its own slot,
           // and this one renders on.
-          //
-          // BEFORE the publish, the boundary check refreshes the viewer hint
-          // so the remaining units re-rank toward whoever is viewing NOW. A
-          // check that errors fails OPEN to the order the build started with,
-          // loudly.
           onUnitPublish: async (unit) => {
             if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
-            const boundary = await callParent('checkUnitBoundary', [msg.name, msg.sourceRevision, msg.acceptSeq]).catch(error => {
-              console.log(`[build-worker] ${msg.name}: unit-boundary check failed, draining on: ${error?.message || error}`)
-              return { proceed: true, visibleSources: null }
-            })
             const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReportsForUnitPublish(unit, stagedReports), ['output', 'build.log']])
             const stopped = publication?.published === false
             sendReport('buildQueue', [{
@@ -434,9 +423,6 @@ process.on('message', async (msg) => {
               stopped,
             }])
             if (stopped) return false
-            // A fresh visible hint re-ranks the remaining units; anything
-            // else continues the order the build started with.
-            if (Array.isArray(boundary?.visibleSources)) return { visibleSources: boundary.visibleSources }
             return true
           },
         })

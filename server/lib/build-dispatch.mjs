@@ -179,7 +179,6 @@ const JOB_BOUND_RPC_ARGUMENTS = Object.freeze({
   publishBuildDiagnostics: { name: 0 },
   recordBuildResult: { name: 0, revision: 1 },
   reportBuildFailure: { name: 0, revision: 2 },
-  checkUnitBoundary: { name: 0, revision: 1 },
 })
 
 const VIEWING_PRESENCE_MAX_AGE_MS = 15_000
@@ -192,45 +191,10 @@ function isLiveViewingContext(context, now = Date.now()) {
 }
 
 /**
- * The viewer hint for one project's next build, read off the server's live
- * viewing presence: every context naming this project contributes its
- * reported source files (preferred — the client already resolved them
- * against its laid-out pages) or its source-line anchor (the LaTeX path).
- * Pure over the entries so the scheduling decision is testable without the
- * server; the live map is injected below, never imported.
- */
-export function visibleSourcesFromViewing(viewingEntries, project) {
-  const sources = []
-  const now = Date.now()
-  for (const [, context] of viewingEntries || []) {
-    if (!isLiveViewingContext(context, now) || context.doc !== project) continue
-    if (Array.isArray(context.sourceFiles)) {
-      for (const file of context.sourceFiles) {
-        if (typeof file === 'string' && file) sources.push(file)
-      }
-    }
-    for (const file of [context.sourceLine?.file, context.sourceLine?.endFile]) {
-      if (typeof file === 'string' && file) sources.push(file)
-    }
-  }
-  return [...new Set(sources)]
-}
-
-let visibleSourcesProvider = null
-
-// Injected by the server, which owns viewing presence (see setBuildHeadNotifier
-// for the same shape): the dispatcher reads the hint through this rather than
-// importing the server's presence map and coupling the modules.
-export function setBuildVisibleSourcesProvider(provider) {
-  visibleSourcesProvider = typeof provider === 'function' ? provider : null
-}
-
-/**
  * Whether a project is viewed right now: any live viewing context names it.
- * Pure over the entries like `visibleSourcesFromViewing`, for the same
- * reason — the scheduling decision is testable without the server. A context
- * with no source files still counts: the page is open, so its build is
- * foreground even when no source anchor resolved.
+ * Pure over the entries so the scheduling decision is testable without the
+ * server. A context with no source files still counts: the page is open, so
+ * its build is foreground even when no source anchor resolved.
  */
 export function isViewedFromViewing(viewingEntries, project) {
   const now = Date.now()
@@ -848,11 +812,8 @@ function logPriorityChanges(changes) {
 
 export function createDispatcherWithOptions(transport, options = {}) {
   const sinks = { ...SINKS, ...(options.sinks || {}) }
-  // The viewer hint for ordering and re-ranks: an explicit option in tests,
-  // the server-injected presence reader in production.
-  const visibleSourcesForJob = options.visibleSourcesForJob
-    || (async (project) => visibleSourcesProvider?.(project) ?? [])
-  // Viewed-ness for queue precedence and OS priority: same two sources.
+  // Viewed-ness for queue precedence and OS priority: an explicit option in
+  // tests, the server-injected presence reader in production.
   const isViewedForJob = options.isViewedForJob
     || (async (project) => isViewedProvider?.(project) ?? false)
   // What the queue display names as the build's executor: forked workers are
@@ -913,7 +874,6 @@ export function createDispatcherWithOptions(transport, options = {}) {
   queue = createBuildQueue({
     transport: scopedTransport,
     getProjectsDir,
-    getVisibleSources: visibleSourcesForJob,
     getIsViewed: isViewedForJob,
     store: options.store || new BuildQueueStore(options.storePath || ':memory:'),
     // Admission never waits on the publication chain. A publication op that
@@ -969,28 +929,6 @@ export function createDispatcherWithOptions(transport, options = {}) {
         const [name, sourceRevision, _acceptSeq, state, result] = message.a || []
         const lifecycle = await sourceLifecycleStore(name)
         return lifecycle.recordRevisionPhase(name, sourceRevision, 'build', state, result)
-      }
-      if (message.m === 'checkUnitBoundary') {
-        // A drain asking, at a unit boundary, for the current viewer hint.
-        // v2 never stops a drain here: a newer revision's build runs
-        // CONCURRENTLY in its own slot instead of preempting this one, and
-        // long chapter builds are never cancelled, frozen, or restarted for
-        // another revision. The drain re-ranks its remaining units toward
-        // whoever is viewing NOW and renders on; publication order still
-        // settles by head ancestry at the swap, as before.
-        //
-        // The boundary also re-asserts OS priorities, so a background drain
-        // the user has navigated to is promoted in place (scheduling-class
-        // restart) even if the viewing notification never arrived.
-        const freshVisible = await visibleSourcesForJob(job.name).catch(error => {
-          console.error(`[build:${job.name}] unit-boundary hint lookup failed: ${error?.message || error}`)
-          return null
-        })
-        await queue.reprioritizeRunning().then(
-          changes => logPriorityChanges(changes),
-          () => {},
-        )
-        return { proceed: true, visibleSources: freshVisible }
       }
       if (message.m === 'publishBuildDiagnostics') {
         // Deliberately not routed through `sinks`: this runs on the failure

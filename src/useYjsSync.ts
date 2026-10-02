@@ -222,10 +222,9 @@ export type BuildQueueSignal = {
   acceptSeq: number
   stage: 'started' | 'completed' | 'terminal'
   unit: BuildQueueUnit | null
-  reason: 'changed' | 'visible' | 'stale' | 'queued' | null
+  reason: 'changed' | 'stale' | 'queued' | null
   remainder: string[]
   remainderTotal: number
-  visible: string[]
   ok?: boolean
   stopped?: boolean
   disposition?: 'built' | 'partial' | 'failed' | 'superseded'

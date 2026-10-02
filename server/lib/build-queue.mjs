@@ -28,7 +28,6 @@ export function createBuildQueue({
   store = new BuildQueueStore(),
   serializeProject = async (_project, operation) => operation(),
   logError = (name, error) => console.error(`[build-queue] worker error for ${name}: ${error.message}`),
-  getVisibleSources = null,
   getIsViewed = null,
 }, options = {}) {
   const configured = Number(options.maxConcurrency)
@@ -220,27 +219,11 @@ export function createBuildQueue({
     }
   }
 
-  // The viewer hint, resolved at START rather than at admission: a job can
-  // wait behind a drain while the user navigates, and the order must reflect
-  // what is open when the render begins, not when the revision landed.
-  async function visibleSourcesForStart(project) {
-    if (typeof getVisibleSources !== 'function') return []
-    try {
-      const sources = await getVisibleSources(project)
-      return Array.isArray(sources) ? sources.filter(source => typeof source === 'string' && source) : []
-    } catch (error) {
-      // Fail OPEN: a presence read that errors must not wedge the queue.
-      // The build runs unordered-by-visible — today's behavior — and says so.
-      logError(project, new Error(`visible-source lookup failed, building without the hint: ${error?.message || error}`))
-      return []
-    }
-  }
-
   // Whether a project is viewed right now: any live viewing context naming it.
-  // Resolved per drain iteration like the visible-sources hint, and failing
-  // the same way — open, to unordered-by-viewed — so a presence outage
-  // restores today's priority order rather than wedging the queue. `null`
-  // means unknown (no provider, or the lookup failed), never background.
+  // Resolved per drain iteration, failing open — to unordered-by-viewed — so
+  // a presence outage restores today's priority order rather than wedging
+  // the queue. `null` means unknown (no provider, or the lookup failed),
+  // never background.
   async function isViewedForStart(project) {
     if (typeof getIsViewed !== 'function') return null
     try {
@@ -298,18 +281,14 @@ export function createBuildQueue({
         await settle(candidate, 'killed', { reason: 'needs-rebase', stage: 'before-start', head })
         continue
       }
-      const visibleSources = await visibleSourcesForStart(candidate.project)
       if (shuttingDown) break
       const row = store.start(candidate.id)
       if (!row) continue
-      await start(row, {
-        visibleSources,
-        isViewed,
-      })
+      await start(row, { isViewed })
     }
   }
 
-  async function start(row, { visibleSources = [], isViewed = false } = {}) {
+  async function start(row, { isViewed = false } = {}) {
     const job = jobFromRow(row)
     // One legacy behavior is preserved exactly: without a viewed provider the
     // queue cannot classify, so every build carries the configured priority —
@@ -450,7 +429,6 @@ export function createBuildQueue({
     let handle = null
     const entry = {
       ...job,
-      visibleSources,
       viewed: isViewed,
       osPriority,
       handle: null,
@@ -463,7 +441,6 @@ export function createBuildQueue({
     running.set(row.id, entry)
     handle = await transport.start({
       ...job,
-      visibleSources,
       projectsDir: getProjectsDir(),
       osPriority,
     }, { onMessage: relay, onError: error => logError(job.name, error), onExit })

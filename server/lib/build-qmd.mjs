@@ -165,19 +165,6 @@ export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok =
 
 
 /**
- * Whether a completed queue unit is the document the viewer has open:
- * normalized-source membership in the visible hint, the same comparison the
- * engine's ordering tier uses. Membership, not the tier winner — the visible
- * document is usually also in the triggering change set, which outranks the
- * hint for ordering but must not hide the match here.
- */
-export function isEarlyPublishUnit(unit, visibleSources) {
-  if (!unit || typeof unit.root !== 'string') return false
-  const key = normalizedBookSource(unit.root)
-  return (visibleSources || []).some(source => normalizedBookSource(source) === key)
-}
-
-/**
  * The intermediate page manifest for an early visible publication: this
  * build's fresh entries for completed units merged over the standing
  * manifest, in standing order.
@@ -254,7 +241,7 @@ export function mergeQmdEarlyPageInfo({ baselinePages, freshPages, completedRoot
   return { pages }
 }
 
-export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null, visibleSources = [], scopeChangedFiles = null, onUnitStart = null, onUnitPublish = null, sourceRevision = null, acceptSeq = null } = {}) {
+export async function buildQmdDocument(name, addLog = console.log, { changedFiles = [], sourceLinks = null, scopeChangedFiles = null, onUnitStart = null, onUnitPublish = null, sourceRevision = null, acceptSeq = null } = {}) {
   const reporter = getBuildReporter()
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
@@ -279,7 +266,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     sourceScopeFiles = [...declared].filter((rel) => existsSync(join(srcDir, rel))).sort()
   }
 
-  // Early visible publication: when the viewed unit completes, its fresh page
+  // Mid-queue publication: when the first unit completes, its fresh page
   // entries merge over this standing manifest and one mid-queue version
   // advances the open viewer; the per-unit publish already carries the bytes.
   // Snapshotted before the engine runs — the native path rewrites the
@@ -301,13 +288,12 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     if (early.done || early.disabled) return
     if (!unit || unit.ok !== true || typeof unit.root !== 'string') return
     early.completedRoots.add(normalizedBookSource(unit.root))
-    if (!isEarlyPublishUnit(unit, visibleSources)) return
-    // The last unit needs no early publication: end assembly versions and
+    // The last unit needs no mid-queue publication: end assembly versions and
     // publishes the complete tree immediately after it.
     if (typeof unit.index === 'number' && typeof unit.total === 'number' && unit.index >= unit.total - 1) return
     const disable = (reason) => {
       early.disabled = true
-      addLog(`[qmd] ${name}: early visible publication refused for this build: ${reason}`)
+      addLog(`[qmd] ${name}: mid-queue publication refused for this build: ${reason}`)
     }
     let freshPages
     try {
@@ -329,7 +315,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     })
     if (merged.refused) return disable(merged.reason)
     writeFileSync(join(outDir, 'page-info.json'), `${JSON.stringify(merged.pages, null, 2)}\n`)
-    addLog(`[qmd] ${name}: visible unit ${unit.root} published its page manifest early (${merged.pages.length} pages)`)
+    addLog(`[qmd] ${name}: unit ${unit.root} published its page manifest mid-queue (${merged.pages.length} pages)`)
     // The sentinel advance the open viewer reloads on.
     const recorded = await recordBuildVersion({ name, ctx: { addLog }, sourceRevision, acceptSeq })
     // `unchanged` and `volatile-only` are viewer-convergent — the served
@@ -377,7 +363,6 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
               projectMeta: project,
               sourceScopeFiles,
               onProjectUpdate: null,
-              visibleSources,
               scopeChangedFiles,
               onUnitStart,
               onUnitComplete: async (unit) => {
@@ -441,7 +426,6 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
     projectMeta: project,
     sourceScopeFiles,
     onProjectUpdate: (patch) => reporter.updateProject(name, patch),
-    visibleSources,
     scopeChangedFiles,
     onUnitStart,
     // The engine writes straight into the instance output here, so a unit

@@ -1227,49 +1227,36 @@ export function qmdIncrementalRenderRoots(outDir, changedFiles = [], sourceLinks
  * The order a per-document render queue drains in: most-recently-edited first.
  *
  * Tiers, in order: the triggering change set (what he just edited is what he
- * is working on), the visible document when a fresh hint names one, documents
- * stale by dependency, then everything else. Each tier keeps book order, and
- * the roots array lists chapters before decks, so within a tier chapters drain
- * before decks. The change set outranks the hint deliberately: the hint can
- * name a document from an hour ago, the change set cannot.
+ * is working on), documents stale by dependency, then everything else. Each
+ * tier keeps book order, and the roots array lists chapters before decks, so
+ * within a tier chapters drain before decks.
  *
  * Pure: takes root lists, returns the roots sorted. Comparison is by
  * normalized book source, so `./x.qmd`, `x.qmd` and `x.handout.qmd` meet.
  */
 /**
  * The tier `orderQmdRenderQueue` sorts a root into: the triggering change set
- * first, the visible hint second, stale-by-dependency third, everything else
- * last. Exported so the queue's unit events name the same reason the ordering
- * used — one function, not two comparisons that can disagree.
+ * first, stale-by-dependency second, everything else last. Exported so the
+ * queue's unit events name the same reason the ordering used — one function,
+ * not two comparisons that can disagree.
  */
-export function qmdUnitTier(root, { changedFiles = [], staleByDependency = [], visibleSources = [] } = {}) {
+export function qmdUnitTier(root, { changedFiles = [], staleByDependency = [] } = {}) {
   const key = normalizedBookSource(root)
   if ((changedFiles || []).some(file => normalizedBookSource(file) === key)) return 'changed'
-  if ((visibleSources || []).some(file => normalizedBookSource(file) === key)) return 'visible'
   if ((staleByDependency || []).some(file => normalizedBookSource(file) === key)) return 'stale'
   return 'queued'
 }
 
-const QMD_UNIT_TIER_RANK = Object.freeze({ changed: 0, visible: 1, stale: 2, queued: 3 })
-
-// Whether two source lists name the same set once normalized: a boundary
-// re-rank against an unchanged hint is a no-op, and must not re-sort the
-// queue or log a re-rank that changed nothing.
-export function sameSourceSet(a, b) {
-  const norm = list => [...new Set((list || []).map(normalizedBookSource))].sort()
-  const left = norm(a)
-  const right = norm(b)
-  return left.length === right.length && left.every((file, index) => file === right[index])
-}
+const QMD_UNIT_TIER_RANK = Object.freeze({ changed: 0, stale: 1, queued: 2 })
 
 // How many still-queued roots a unit hook reports: the display shows the
 // head plus a count, not the whole drain. The engine bounds it so every
 // emitter agrees without each choosing its own limit.
 export const QMD_QUEUE_EVENT_REMAINDER_BOUND = 12
 
-export function orderQmdRenderQueue(roots, { changedFiles = [], staleByDependency = [], visibleSources = [] } = {}) {
+export function orderQmdRenderQueue(roots, { changedFiles = [], staleByDependency = [] } = {}) {
   const rank = new Map((roots || []).map((root, index) => [normalizedBookSource(root), index]))
-  const sets = { changedFiles, staleByDependency, visibleSources }
+  const sets = { changedFiles, staleByDependency }
   const tier = root => QMD_UNIT_TIER_RANK[qmdUnitTier(root, sets)]
   return [...(roots || [])].sort((a, b) => (
     (tier(a) - tier(b)) || (rank.get(normalizedBookSource(a)) - rank.get(normalizedBookSource(b)))
@@ -2128,9 +2115,6 @@ export function retainNativeTldaRender(outDir, manifestPath) {
  * Production passes null (the default) and each figure URL is stamped with a
  * hash of the figure's bytes.
  *
- * `visibleSources` is the viewer's currently visible document sources, most
- * approximate input last: they boost queue position but never outrank the
- * triggering change set.
  *
  * `scopeChangedFiles`, when provided, is the wider change set the render must
  * cover: the diff against the last revision that actually built, which carries
@@ -2149,8 +2133,7 @@ export function retainNativeTldaRender(outDir, manifestPath) {
  * returning `false` stops the queue and the build returns
  * `{ disposition: 'superseded' }` instead of a manifest, so a publisher that
  * lost the race stops rendering rather than draining a queue nobody will
- * publish. Returning `{ visibleSources }` instead re-ranks the REMAINING
- * units against the fresh hint before the next renders.
+ * publish.
  *
  * Returns `{ manifest, regenerateBookTocs: true }`, the same shape the
  * service adapter has always returned — or `{ disposition: 'superseded' }`
@@ -2529,7 +2512,6 @@ export async function buildIncrementalQmd({
   projectMeta = {},
   sourceScopeFiles = null,
   onProjectUpdate = null,
-  visibleSources = [],
   scopeChangedFiles = null,
   onUnitStart = null,
   onUnitComplete = null,
@@ -2687,21 +2669,14 @@ export async function buildIncrementalQmd({
   // Ordering by the nulled set emptied the change tier, so a one-file edit on
   // a cold seed rendered in plain book order with the edit last — measured
   // 2026-09-29: poisson ~last at 14:40:53Z, ~25 minutes after the first unit.
-  // Reassigned, never mutated in place: a boundary re-rank replaces the
-  // REMAINING order with a fresh one, and the loop below reads through this
-  // binding (not a snapshot iterator) so the next unit comes from it.
-  let renderQueue = nativeTldaProject && !scopedNativeProject
+  const renderQueue = nativeTldaProject && !scopedNativeProject
     ? orderQmdRenderQueue(
       expandedScope
         ? bookOrder
         : bookOrder.filter(root => (renderRoots || []).some(scope => normalizedBookSource(scope) === normalizedBookSource(root))),
-      { changedFiles, staleByDependency, visibleSources },
+      { changedFiles, staleByDependency },
     )
     : null
-  // The hint the current order was ranked against. A boundary re-rank
-  // replaces it alongside the order, so every unit's reported reason names
-  // the tier it actually drained from.
-  let currentVisibleSources = visibleSources
   if (expandedScope) {
     addLog(`[qmd] expanded per-document scope: ${renderQueue.length} unit(s), most-recently-edited first`)
   }
@@ -2773,14 +2748,12 @@ export async function buildIncrementalQmd({
       markedFailed: new Set(),
     }
     const total = renderQueue.length
-    // Indexed, not `.entries()`: a boundary re-rank rebinds `renderQueue`,
-    // and an entries iterator would keep draining the replaced array.
     for (let index = 0; index < renderQueue.length; index++) {
       const root = renderQueue[index]
       const kind = deckRoots.has(root) ? 'deck' : 'chapter'
       const key = normalizedBookSource(root)
       const position = `${index + 1}/${total}`
-      const tierSets = { changedFiles, staleByDependency, visibleSources: currentVisibleSources }
+      const tierSets = { changedFiles, staleByDependency }
       const reason = qmdUnitTier(root, tierSets)
       const remainderTotal = renderQueue.length - index - 1
       const remainder = renderQueue.slice(index + 1, index + 1 + QMD_QUEUE_EVENT_REMAINDER_BOUND)
@@ -2854,19 +2827,6 @@ export async function buildIncrementalQmd({
         if (proceed === false) {
           addLog(`[qmd] queue stopped after unit ${position}: a newer revision published first`)
           return { disposition: 'superseded' }
-        }
-        // A fresh visible hint re-ranks the REMAINING units before the next
-        // renders: completed work stands (already published per-unit), and
-        // dirty visible work starts before any further non-visible unit.
-        // Completed units never move — re-sorting them would renumber `index`
-        // under a drain already reported.
-        if (proceed && Array.isArray(proceed.visibleSources) && !sameSourceSet(proceed.visibleSources, currentVisibleSources)) {
-          currentVisibleSources = proceed.visibleSources
-          const reranked = orderQmdRenderQueue(renderQueue.slice(index + 1), {
-            changedFiles, staleByDependency, visibleSources: currentVisibleSources,
-          })
-          renderQueue = [...renderQueue.slice(0, index + 1), ...reranked]
-          addLog(`[qmd] re-ranked ${reranked.length} remaining unit(s) on a fresh visible hint${reranked.length > 0 ? `, next: ${reranked[0]}` : ''}`)
         }
       }
     }
