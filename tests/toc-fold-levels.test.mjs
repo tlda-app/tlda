@@ -79,3 +79,20 @@ test('childless rows below the open region still never fold', () => {
   // R0=part, R1=chapter; the trailing childless chapter has no fold glyph.
   assert.deepEqual(folded('part', 'part', 'chapter', 'chapter'), [])
 })
+
+test('book aggregate rows fold by rank, ignoring member identity', () => {
+  // Same part/chapter/section shape as the parents-below-R1 case, but with
+  // the targetFile the aggregate writer puts on chapter rows: the uniform
+  // rule overrides the old active-chapter reopen, so every section parent
+  // folds regardless of which member is active.
+  const items = [
+    { level: 'part', title: 'One' },
+    { level: 'chapter', title: 'A', targetFile: 'a' },
+    { level: 'section', title: 'A1', targetFile: 'a' },
+    { level: 'part', title: 'Two' },
+    { level: 'chapter', title: 'B', targetFile: 'b' },
+    { level: 'section', title: 'B1', targetFile: 'b' },
+    { level: 'subsection', title: 'B1i', targetFile: 'b' },
+  ]
+  assert.deepEqual([...computeRealLevelFolded(items)], [5])
+})

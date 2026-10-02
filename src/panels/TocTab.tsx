@@ -33,45 +33,13 @@ import { voiceControlStrings } from './tocVoiceState'
 import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-utils'
 import { getPref, setPref, subscribePref } from '../preferences'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
-import { TOC_CHILDREN, computeRealLevelFolded } from './tocFoldPolicy'
+import { computeRealLevelFolded } from './tocFoldPolicy'
 import { normalizeSourceManifest } from '../../shared/source-manifest.mjs'
 import { viewFormat, hasSourceMapping } from '../../shared/document-formats.mjs'
 import { classroomApi } from '../classroom/api'
 import { returnedHomeworkHref } from '../classroom/returnedHomeworkLink'
 import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } from '../airplaneMode'
 import type { AirplaneState } from '../BookContext'
-
-// The book sidebar only: every parent folded, with the active chapter reopened
-// by computeBookFolded below. Single-document paths use computeRealLevelFolded.
-function computeDefaultFolded(items: Array<{ level: string }>): Set<number> {
-  const set = new Set<number>()
-  for (let i = 0; i < items.length; i++) {
-    const next = items[i + 1]
-    if (!next) continue
-    const children = TOC_CHILDREN[items[i].level]
-    if (children && children.includes(next.level)) {
-      set.add(i)
-    }
-  }
-  return set
-}
-
-/**
- * The Quarto book sidebar: every chapter listed, the chapter you are reading
- * opened, the rest closed. So the ordinary fold, with the active chapter
- * reopened — nothing else about the policy changes.
- */
-function computeBookFolded(
-  items: Array<{ level: string; targetFile?: string }>,
-  activeKey: string | undefined,
-): Set<number> {
-  const folded = computeDefaultFolded(items)
-  if (!activeKey) return folded
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].level === 'chapter' && items[i].targetFile === activeKey) folded.delete(i)
-  }
-  return folded
-}
 
 /** The small graphical cue on a chapter row. Each comes from a fact we hold. */
 type CourseItemType = 'homework' | 'deck'
@@ -425,13 +393,13 @@ export function TocTab({ query = '' }: { query?: string }) {
     return () => { cancelled = true }
   }, [book?.bookName, reloadCount])
 
-  // The chapter you are in is open and the rest are closed, which is what a
-  // book sidebar does. Separate from the load so that recomputing the fold does
-  // not go back to `loadHtmlToc`, and so it stays right if the members change
-  // under a mounted panel.
+  // The book sidebar follows the same two-real-level default as every other
+  // path — Skip, 2026-10-02: part->chapter. Separate from the load so that
+  // recomputing the fold does not go back to `loadHtmlToc`, and so it stays
+  // right if the members change under a mounted panel.
   useEffect(() => {
     if (!book || !htmlToc) return
-    setCollapsed(computeBookFolded(htmlToc, activeMemberKey))
+    setCollapsed(computeRealLevelFolded(htmlToc))
   }, [book, htmlToc, activeMemberKey])
 
   useEffect(() => {
