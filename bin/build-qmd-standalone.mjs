@@ -97,7 +97,7 @@ if (unplaced.length > 0) {
   const renderedManifest = readTldaManifest(args.output)
   const bookDir = renderedManifest ? dirname(renderedManifest.path) : join(args.output, '_book')
   const referenced = qmdFilesReferencedByDocuments(args.output)
-  const synced = syncUnplacedChangedFiles(args.output, bookDir, unplaced, referenced, line => console.log(line))
+  const synced = syncUnplacedChangedFiles(args.output, bookDir, unplaced, referenced, line => console.log(line), args.source)
   if (results.length === 0 && synced === 0 && unplaced.some(file => existsSync(join(args.source, file)))) {
     throw new Error(`[qmd] refusing scope: ${unplaced.join(', ')} match no chapter, deck, configuration, or referenced artifact — nothing to render or sync`)
   }

@@ -1155,10 +1155,14 @@ export function qmdFilesReferencedByDocuments(outDir, sourceLinks = null) {
  * published (a README) is inert rather than an error — named, not copied,
  * since copying would publish a file no render path publishes.
  *
+ * When the workspace is the publish tree (standalone: bookDir equals
+ * outDir), srcDir judges the same-path entries: source-present files are
+ * already published, source-deleted files are removed.
+ *
  * Returns the count synced, so the caller can tell "artifacts moved" from
  * "nothing needed doing" from "nothing could be done".
  */
-export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, addLog = () => {}) {
+export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, addLog = () => {}, srcDir = null) {
   let synced = 0
   for (const rel of orphans) {
     const from = join(outDir, rel)
@@ -1180,6 +1184,24 @@ export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, a
     // the per-file syncs below.
     if (statSync(from).isDirectory()) {
       addLog(`[qmd] ${rel}: directory artifact — contents sync as files, nothing to copy`)
+      continue
+    }
+    if (from === to && srcDir) {
+      // Standalone: the publish tree IS the workspace, and the setup copy
+      // already laid this revision's bytes at this path. A file the source
+      // still holds is published with nothing to copy; a file the source
+      // deleted is a stale seed copy, removed here exactly like the book
+      // tree's in-instance removal so the settle carries it. Without source
+      // truth the two are indistinguishable, so that case falls through to
+      // today's loud copy failure rather than a silent guess.
+      if (!existsSync(join(srcDir, rel))) {
+        rmSync(to, { force: true })
+        synced += 1
+        addLog(`[qmd] ${rel}: removed from the published tree (deleted from source)`)
+      } else {
+        synced += 1
+        addLog(`[qmd] ${rel}: already in the published tree (standalone, no book join)`)
+      }
       continue
     }
     if (!referenced.has(rel) && !existsSync(to)) {

@@ -205,7 +205,7 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
   if (unplaced.length > 0) {
     const bookDir = result.bookDir || outDir
     const referenced = qmdFilesReferencedByDocuments(outDir)
-    syncUnplacedChangedFiles(outDir, bookDir, unplaced, referenced, addLog)
+    syncUnplacedChangedFiles(outDir, bookDir, unplaced, referenced, addLog, srcDir)
     syncedUnplaced = unplaced
       .map(rel => relative(outDir, join(bookDir, rel)).replace(/\\/g, '/'))
       .filter(rel => rel && !rel.startsWith('..') && existsSync(join(outDir, rel)))
