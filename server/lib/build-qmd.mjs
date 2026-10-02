@@ -911,10 +911,10 @@ export async function refreshCoursePublicationIndexes(name, revision, { courseDi
         return merged.augmented
       })
       if (augmented === null) {
-        if (nativeExpected) {
-          return { attempted: staticVerdict === 'attempt', indexed: false, absent, staticRegenerated, appMerged, error: error || `[qmd] app index withheld: the native book index left mid-merge` }
-        }
-        console.log(`[qmd] ${name}: app index merge skipped: the native book index left mid-merge`)
+        // Selected from an existing native page that left before the locked
+        // merge: the required merge failed, with or without a membership
+        // expectation — selection, not derivation, is what obligates it.
+        return { attempted: staticVerdict === 'attempt', indexed: false, absent, staticRegenerated, appMerged, error: error || `[qmd] app index withheld: the native book index left mid-merge` }
       } else {
         appMerged = true
         console.log(`[qmd] ${name}: app index merged from the native index (${augmented} schedule link(s))`)
