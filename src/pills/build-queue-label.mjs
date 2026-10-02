@@ -32,7 +32,6 @@ function snapshotCurrent(signal) {
     reason: signal.reason,
     remainder: [...(signal.remainder || [])],
     remainderTotal: signal.remainderTotal ?? (signal.remainder || []).length,
-    visible: [...(signal.visible || [])],
     executor: signal.executor ?? null,
     pendingJobs: [...(signal.pendingJobs || [])],
     pendingCount: signal.pendingCount ?? (signal.pendingJobs || []).length,
@@ -113,7 +112,6 @@ export function isViewedUnit(unit, pageSourceFile) {
 
 const REASON_WORDS = {
   changed: 'edited',
-  visible: 'viewed',
   stale: 'dependency',
   queued: 'queued',
 }

@@ -171,73 +171,6 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
-/**
- * The revision's link table for qmd scope comparison: link path to raw
- * target, project-relative, out of git modes.
- *
- * The qmd scope decision compares dependency edges against changed files,
- * and an include written through a link records the link path while the
- * change set names the target. The engine cannot resolve that itself: link
- * materialization has already followed the mode-120000 entries and written
- * regular files by the time the build sees the tree. So the table is read
- * here, from the revision being built, and threaded through `buildDocument`
- * as `sourceLinks`.
- *
- * Null when there is nothing to resolve (no links, no changes) or when the
- * read fails: the engine then compares against the filesystem alone, which
- * is today's behavior rather than a new failure. Two spawns — the manifest
- * and one batched blob read — on the qmd path only.
- */
-export async function sourceLinksForRevision(name, lifecycle, revision) {
-  try {
-    const manifest = await lifecycle.readRevision(revision)
-    const linkPaths = (manifest?.files || [])
-      .filter(entry => entry?.mode === '120000' && typeof entry?.path === 'string')
-      .map(entry => entry.path)
-    if (linkPaths.length === 0) return null
-    const blobs = await lifecycle.readRevisionFiles(revision, linkPaths)
-    const links = {}
-    for (const path of linkPaths) {
-      const bytes = blobs.get(path)
-      if (!bytes) continue
-      links[path] = bytes.toString('utf8')
-    }
-    return Object.keys(links).length > 0 ? links : null
-  } catch (e) {
-    console.log(`[build-worker] ${name}: could not read the revision link table; scope falls back to the filesystem: ${e?.message || e}`)
-    return null
-  }
-}
-
-/**
- * What the worker records for a build that drained. A queue that finished
- * with failed units published what rendered and left the rest standing —
- * that is `partial`, with the failed roots named. Recording `built` for it
- * reads success on the served surface, which is how a fully-stubbed book
- * reported green on 2026-09-29.
- */
-export function buildCompletionForUnits(failedUnits) {
-  if (!failedUnits || failedUnits.length === 0) return { state: 'built', result: { ok: true } }
-  const roots = [...failedUnits]
-  return {
-    state: 'partial',
-    result: { ok: false, failedUnits: roots, reason: `failed to render: ${roots.join(', ')}` },
-  }
-}
-
-/**
- * Which staged reports a unit's publication carries: everything staged, but
- * only for the one unit the adapter early-published. Nothing stages during
- * the queue except that unit's mid-queue version (the sentinel write that
- * advances the open viewer), so the drain is exactly the mid bundle — and
- * any other unit ships nothing, leaving the staged reports for the final
- * publish exactly as today.
- */
-export function stagedReportsForUnitPublish(unit, stagedReports) {
-  if (unit?.earlyPublished !== true) return []
-  return stagedReports.splice(0)
-}
-
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -304,10 +237,6 @@ process.on('message', async (msg) => {
       )
     }
     setProjectPathOverride(msg.name, instanceProject)
-    // The qmd queue reports each unit through onUnitPublish below; the roots
-    // that failed decide the recorded completion. A drained queue with
-    // failures is `partial`, never `built` — see buildCompletionForUnits.
-    const failedUnits = []
     if (msg.kind === 'parts') {
       await buildProjectPartsView(msg.name)
     } else {
@@ -364,67 +293,14 @@ process.on('message', async (msg) => {
         // ever moves inside publishBuildInstance.
         console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, publishing source without rendering`)
       } else {
-        // Beside the relevance it serves: the qmd scope decision compares
-        // dependency edges against these changed files, and edges written
-        // through a link need the revision's link table to meet them. Read
-        // only when a comparison will run — a change set on the qmd path —
-        // and null otherwise, which is the engine's filesystem fallback.
-        const sourceLinks = acceptedProject?.format === 'qmd'
-          && Array.isArray(relevance?.changedFiles) && relevance.changedFiles.length > 0
-          ? await sourceLinksForRevision(msg.name, lifecycle, msg.sourceRevision)
-          : null
-        const queueEventBase = () => ({ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq })
-        const queueUnitFields = unit => unit
-          ? { root: unit.root, key: unit.key ?? null, kind: unit.kind ?? null, index: unit.index, total: unit.total }
-          : null
         await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
           changedFiles: relevance?.changedFiles,
           scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
-          sourceLinks,
           reporter: getBuildReporter(),
           log: console.log,
-          // Unit start, for the structured queue display: the engine reports
-          // what is about to render, why it is next, and what remains.
-          onUnitStart: async (unit) => {
-            sendReport('buildQueue', [{
-              ...queueEventBase(),
-              stage: 'started',
-              unit: queueUnitFields(unit),
-              reason: unit?.reason ?? 'queued',
-              remainder: unit?.remainder ?? [],
-              remainderTotal: unit?.remainderTotal ?? 0,
-            }])
-            return true
-          },
-          // Per-unit publish for the qmd render queue: after each document
-          // renders and links, the adapter calls here and the growing
-          // instance publishes immediately — output plus build log, the two
-          // items a mid-queue tree can honestly advance. Freeze, indexes and
-          // source ride the final full publish below. Returning false stops
-          // the queue, and only a publish-race loss stops it: a newer
-          // revision PUBLISHED first (head moved), so draining the rest would
-          // render a book nobody publishes. A newer revision merely ADMITTED
-          // never stops this drain — it runs concurrently in its own slot,
-          // and this one renders on.
-          onUnitPublish: async (unit) => {
-            if (unit && unit.ok === false && typeof unit.root === 'string') failedUnits.push(unit.root)
-            const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReportsForUnitPublish(unit, stagedReports), ['output', 'build.log']])
-            const stopped = publication?.published === false
-            sendReport('buildQueue', [{
-              ...queueEventBase(),
-              stage: 'completed',
-              unit: queueUnitFields(unit),
-              ok: unit?.ok !== false,
-              remainder: stopped ? [] : (unit?.remainder ?? []),
-              remainderTotal: stopped ? 0 : (unit?.remainderTotal ?? 0),
-              stopped,
-            }])
-            if (stopped) return false
-            return true
-          },
         })
       }
     }
@@ -443,19 +319,19 @@ process.on('message', async (msg) => {
       // report, no card -- a quiet done. The winner's records describe the
       // project; the staged reports were already dropped with the refusal.
       console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} superseded, not publishing`)
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'superseded', failedUnits: [...failedUnits] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'superseded', failedUnits: [] }])
       process.send?.({ t: 'done', ok: true })
       setImmediate(() => process.exit(0))
       return
     }
     const completion = relevance?.skip
       ? { state: 'not_required', result: { ok: true } }
-      : buildCompletionForUnits(failedUnits)
+      : { state: 'built', result: { ok: true } }
     await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
     // No terminal event for a source-only publish: no unit ran, so there is
     // no queue activity to report and Last result keeps its previous drain.
     if (!relevance?.skip) {
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state, failedUnits: [...failedUnits] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state, failedUnits: [] }])
     }
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
