@@ -1271,6 +1271,12 @@ export async function admitProposal(submission, options = {}) {
   return dispatcher().admitBuild(submission.project, submission, options)
 }
 
+function requireExactRebuildRevision(project, revision) {
+  if (typeof revision !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision)) {
+    throw Object.assign(new Error(`${project}: a full accepted source revision is required`), { status: 400 })
+  }
+}
+
 /**
  * Run an already-accepted revision again, when its last build ended failed.
  *
@@ -1295,10 +1301,17 @@ export async function admitProposal(submission, options = {}) {
  * for, and re-running one would make this the general rebuild API it must not
  * become.
  */
-export async function rerunFailedRevision(project) {
+export async function rerunFailedRevision(project, expectedRevision) {
+  if (expectedRevision !== undefined) requireExactRebuildRevision(project, expectedRevision)
   const lifecycle = await sourceLifecycleStore(project)
   const { sourceRevision } = projectRevisionStatus(lifecycle.listRevisionLifecycles(project))
   if (!sourceRevision) return { ok: false, reason: 'no-accepted-revision' }
+  if (expectedRevision !== undefined) {
+    const acceptedHead = await (await lifecycle.gitRepository()).head(project)
+    if (sourceRevision !== expectedRevision || acceptedHead !== expectedRevision) {
+      return { ok: false, reason: 'accepted-revision-mismatch', revision: sourceRevision, acceptedHead, expectedRevision }
+    }
+  }
 
   const queue = dispatcher()
   const row = queue.store.get(project, sourceRevision)
@@ -1309,7 +1322,42 @@ export async function rerunFailedRevision(project) {
     { revision: sourceRevision, daemonId: row.daemon_id, branch: row.branch, kind: row.kind },
     { retryTerminal: true },
   )
-  return { ok: true, state: admitted.state, previousState: row.state, revision: sourceRevision }
+  return {
+    ok: true, state: admitted.state, previousState: row.state, revision: sourceRevision,
+    ...(expectedRevision !== undefined ? { submissionId: admitted.id } : {}),
+  }
+}
+
+export async function acceptedRevisionBuildStatus(project, revision, submissionId) {
+  requireExactRebuildRevision(project, revision)
+  if (!Number.isSafeInteger(submissionId) || submissionId < 1) {
+    throw Object.assign(new Error(`${project}: submissionId must be a positive integer`), { status: 400 })
+  }
+  const queue = dispatcher()
+  const recorded = queue.store.get(project, revision)
+  if (!recorded || recorded.id !== submissionId) {
+    throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} ${recorded ? `was replaced by submission ${recorded.id}` : 'is absent'}`), { status: 409 })
+  }
+  const terminal = ['complete', 'failed', 'killed'].includes(recorded.state)
+  const status = { project, revision, submissionId, state: recorded.state, terminal }
+  if (!terminal) return status
+  if (recorded.state !== 'complete') {
+    return { ...status, ok: false, error: `${project}: submission ${submissionId} for ${revision} ended ${recorded.state}: ${recorded.terminal_reason || 'no reason recorded'}` }
+  }
+  const lifecycle = await sourceLifecycleStore(project)
+  const build = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)?.build
+  const current = queue.store.get(project, revision)
+  if (current?.id !== submissionId) {
+    throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} was replaced while reading its outcome`), { status: 409 })
+  }
+  if (!build || !(Date.parse(build.updatedAt) >= Date.parse(recorded.created_at))) {
+    return { ...status, ok: false, error: `${project}: submission ${submissionId} for ${revision} completed without a current recorded build outcome` }
+  }
+  const ok = build.state === 'built' && build.result?.ok !== false
+  return {
+    ...status, ok, build,
+    ...(!ok ? { error: `${project}: submission ${submissionId} for ${revision} ended ${build.state}: ${JSON.stringify(build.result)}` } : {}),
+  }
 }
 export const killBuild = name => dispatcher().killBuild(name)
 export const killAllDispatchedBuilds = () => dispatcher().killAllDispatchedBuilds()

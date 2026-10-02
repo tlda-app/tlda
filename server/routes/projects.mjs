@@ -42,7 +42,7 @@ import {
   liveProjectDir,
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
 import { changedTextRegions } from '../lib/changed-text-regions.mjs'
@@ -1658,6 +1658,33 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
 
 
 // Build status + log
+router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, res) => {
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    const revision = req.body?.revision
+    if (typeof revision !== 'string') return res.status(400).json({ error: `${req.params.name}: a full accepted source revision is required` })
+    const result = await rerunFailedRevision(req.params.name, revision)
+    if (!result.ok) {
+      return res.status(409).json({
+        ...result,
+        error: `${req.params.name}: accepted revision ${revision} was not retried: ${result.reason}; recorded revision ${result.revision || '(none)'}${result.acceptedHead !== undefined ? `, accepted head ${result.acceptedHead || '(none)'}` : ''}`,
+      })
+    }
+    res.status(202).json({ project: req.params.name, ...result })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
+  }
+})
+
+router.get('/:name/build/accepted-revision', requireOperatorWrite, async (req, res) => {
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    res.json(await acceptedRevisionBuildStatus(req.params.name, req.query.revision, Number(req.query.submissionId)))
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
+  }
+})
+
 router.get('/:name/build/status', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })

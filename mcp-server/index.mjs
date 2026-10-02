@@ -50,6 +50,7 @@ import { uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
+import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
 
 const TLDA_TOKEN = resolveToken();
 const TLDA_AUTH_HEADERS = TLDA_TOKEN ? { 'Authorization': `Bearer ${TLDA_TOKEN}` } : {};
@@ -2197,6 +2198,18 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
+      name: 'rebuild_accepted_revision',
+      description: 'Retry an exact server-held accepted revision only if its recorded build failed or was killed. Does not submit local checkout edits. Waits for the exact replacement attempt and reports refusals and terminal build failures to the caller.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'Project name in tlda' },
+          revision: { type: 'string', description: 'Full exact accepted source revision hash' },
+        },
+        required: ['project', 'revision'],
+      },
+    },
+    {
       name: 'build',
       description: 'Trigger a build (LaTeX/markdown compilation) for a tlda project. If a build is already in progress, polls and returns its status instead of triggering a new one. Returns build status including any errors.',
       inputSchema: {
@@ -3173,6 +3186,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return { content: [{ type: 'text', text: lines.join('\n') }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
+    }
+  }
+
+  if (name === 'rebuild_accepted_revision') {
+    try {
+      const result = await rebuildAcceptedRevisionAndWait(
+        (method, path, body) => _tldaFetch(path, { method, body, server: TLDA_SERVER, token: TLDA_TOKEN }),
+        args?.project, args?.revision,
+      );
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: error.message }], isError: true };
     }
   }
 

@@ -63,6 +63,7 @@ export function createBuildQueue({
   const now = Date.now
   const running = new Map()
   let activeCount = 0
+  let shuttingDown = false
   // One serialized executor, two queues. High carries every admission, drain,
   // disposition and kill in FIFO order; low carries only bounded thin chunks.
   // After each operation the executor runs the oldest high op if any, else the
@@ -109,10 +110,11 @@ export function createBuildQueue({
   const THIN_PAIR_BUDGET = 25
 
   function requestPostAdmit(project) {
-    if (postAdmitEnqueued.has(project)) return false
+    if (shuttingDown || postAdmitEnqueued.has(project)) return false
     postAdmitEnqueued.add(project)
     void transitionLow(async () => {
       postAdmitEnqueued.delete(project)
+      if (shuttingDown) return
       // Drain first: a duplicate admission must still nudge its pending row
       // into a free worker slot (tested contract); coalescing means one
       // drain per burst, not one per ref.
@@ -133,7 +135,9 @@ export function createBuildQueue({
     const tip = pending.reduce((a, b) => (b.id > a.id ? b : a))
     for (const row of pending) {
       if (row.id === tip.id) continue
-      if (await isAncestor(row.revision, tip.revision, project)) {
+      const superseded = await isAncestor(row.revision, tip.revision, project)
+      if (shuttingDown) return
+      if (superseded) {
         await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
       }
     }
@@ -167,6 +171,7 @@ export function createBuildQueue({
   // the cursor, and a full pass deletes it.
   const thinCursors = new Map()
   async function thinPending(project = null, { pairBudget = Infinity } = {}) {
+    if (shuttingDown) return { done: true }
     const pending = store.list('pending', project)
     const pairs = []
     for (const ancestor of pending) {
@@ -193,6 +198,7 @@ export function createBuildQueue({
     }
     cursor.next = end
     for (const row of pending) {
+      if (shuttingDown) return { done: true }
       if (!remove.has(row.id)) continue
       await settle(row, 'killed', { reason: 'superseded', byPendingDescendant: true, thinned: true })
     }
@@ -205,7 +211,9 @@ export function createBuildQueue({
     for (const row of store.list().filter(candidate => (
       candidate.project === project && ['pending', 'running'].includes(candidate.state)
     ))) {
-      if (head && await isAncestor(head, row.revision, project)) continue
+      const current = head && await isAncestor(head, row.revision, project)
+      if (shuttingDown) return
+      if (current) continue
       if (!head) continue
       if (row.state === 'pending') await settle(row, 'killed', { reason: 'needs-rebase', pending: true })
       else running.get(row.id)?.cancel('needs-rebase')
@@ -270,11 +278,11 @@ export function createBuildQueue({
   }
 
   async function drain() {
-    while (activeCount < maxConcurrency) {
+    while (!shuttingDown && activeCount < maxConcurrency) {
       const pending = store.list('pending')
       if (!pending.length) break
       const selected = await nextPending(pending)
-      if (!selected) break
+      if (shuttingDown || !selected) break
       const { row: candidate, isViewed } = selected
       // Re-validated at START, not just at admission. The head may have moved
       // while this job waited — or across a restart, which re-queues running
@@ -283,14 +291,19 @@ export function createBuildQueue({
       // starts; the publication-time check remains the backstop for a head that
       // moves mid-render.
       const head = await getCurrentHead(candidate.project)
-      if (head && !(await isAncestor(head, candidate.revision, candidate.project))) {
+      if (shuttingDown) break
+      const current = !head || await isAncestor(head, candidate.revision, candidate.project)
+      if (shuttingDown) break
+      if (!current) {
         await settle(candidate, 'killed', { reason: 'needs-rebase', stage: 'before-start', head })
         continue
       }
+      const visibleSources = await visibleSourcesForStart(candidate.project)
+      if (shuttingDown) break
       const row = store.start(candidate.id)
       if (!row) continue
       await start(row, {
-        visibleSources: await visibleSourcesForStart(candidate.project),
+        visibleSources,
         isViewed,
       })
     }
@@ -583,10 +596,8 @@ export function createBuildQueue({
   }
 
   async function killAllDispatchedBuilds() {
-    return transition(async () => {
-      for (const row of store.list('pending')) await settle(row, 'killed', { reason: 'cancelled', pending: true })
-      for (const job of running.values()) job.cancel()
-    })
+    shuttingDown = true
+    for (const job of running.values()) job.cancel()
   }
 
   async function removeProject(project) {

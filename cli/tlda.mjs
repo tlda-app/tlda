@@ -87,6 +87,7 @@ import { documentRootsToDeclare, formatForDocumentPath, normalizeDocumentRoots }
 import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/lib/merge-replay.mjs'
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
+import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
 
 // --- Argument parsing ---
 
@@ -237,7 +238,7 @@ const COMMAND_HELP = {
   share:   'tlda project share [name|.]\n\n  Print a reachable viewer URL with the read-only token.\n    (no arg)  share the index page (root /)\n    .         share the project inferred from the current directory\n    <name>    share that specific project\n  Uses the configured remote server when active, otherwise Funnel/Tailscale/LAN.\n  Does not print localhost as a share URL for users on another machine.\n  Recipients can annotate but cannot present.',
   status:  'tlda project status [name]\n\n  Show build status for a project.',
   errors:  'tlda project errors [name] [--wait]\n\n  Extract LaTeX errors and warnings from the last build log.\n  With --wait (-w), blocks until the current build finishes.',
-  build:   'tlda build [name]\n\n  Rebuild the project from its published source revision.',
+  build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
   server:  'tlda server [start|restart|stop|status|log|install|uninstall]\n\n  launchd supervises an installed server. Start and stop refuse rather than overriding that supervision; restart terminates the process and KeepAlive returns it. Config apply reconciles the service declaration.',
   bot:     'tlda bot [list|start|restart|stop|status|log|uninstall] [name]\n\n  One launchd bot manager keeps every declared bot running. Start and stop refuse; restart terminates the selected bot process and the manager returns it. Config apply reconciles the declaration.',
@@ -263,7 +264,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url',
+  'to', 'subdir', 'url', 'accepted-revision',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -3672,6 +3673,16 @@ async function cmdStatus() {
 async function cmdBuild() {
   const name = getPositional(0) || await inferProjectName()
   if (!name) exitNotLinkedHere('tlda build <name>')
+  if (hasFlag('accepted-revision')) {
+    let previousState = null
+    const result = await rebuildAcceptedRevisionAndWait(api, name, getFlag('accepted-revision'), status => {
+      if (status.state === previousState) return
+      previousState = status.state
+      console.error(`${name}: revision ${status.revision}, submission ${status.submissionId}: ${status.state}`)
+    })
+    console.log(green(`Built accepted revision ${result.revision} for "${name}" (submission ${result.submissionId}).`))
+    return
+  }
   const result = await callLocalDaemonLifecycle('project-rebuild', { project: name })
   printSubmittedRevision(result)
   console.log(green(`Build triggered for "${name}".`))
@@ -8111,7 +8122,10 @@ async function main() {
     switch (command) {
       case 'server': await cmdServer(); break
       case 'system': await cmdSystem(); break
-      case 'build': await finishCliOperation('build', cmdBuild); break
+      case 'build':
+        if (hasFlag('accepted-revision')) await cmdBuild()
+        else await finishCliOperation('build', cmdBuild)
+        break
       case 'classroom': await cmdClassroom(); break
       case 'scratch': await finishCliOperation('project scratch', cmdScratch); break
       case 'book':   await finishCliOperation('project book', cmdBook); break
