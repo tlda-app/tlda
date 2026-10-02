@@ -75,7 +75,7 @@ test('one render feeds matching static and app publication trees', async () => {
   })
   assert.equal(renders, 1)
   assert.equal(existsSync(join(output, 'index.html')), true)
-  assert.match(readFileSync(join(output, 'index.html'), 'utf8'), /url=\/static\//)
+  assert.match(readFileSync(join(output, 'index.html'), 'utf8'), /url=\.\/static\//)
   assert.match(readFileSync(join(output, 'static/index.html'), 'utf8'), /book\/chapters\/one\.html/)
   assert.equal(existsSync(join(output, 'static/book/chapters/one.html')), true)
   assert.equal(existsSync(join(output, 'app/book/chapters/one.html')), true)
