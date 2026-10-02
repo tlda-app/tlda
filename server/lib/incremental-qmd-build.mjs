@@ -2490,6 +2490,14 @@ export async function renderSingleQmdDocument({
     loggedMissing: incomingLinkState?.loggedMissing || new Set(),
     markedFailed: incomingLinkState?.markedFailed || new Set(),
   }
+  // What the render wrote, beyond the declared outputs: authored resources
+  // (Quarto `resources:`, copied beside the page) and anything else the
+  // renderer places in the book tree that no declaration names. Snapshotted
+  // after setup — the source copy, filter drops, and freeze staging all land
+  // before it — and diffed after the link, so only this render's and the
+  // link's own bytes qualify. The instance is private, so nothing else can
+  // write here in between.
+  const bookBefore = snapshotTreeFiles(join(outDir, '_book'))
   let ok = true
   if (kind === 'chapter') {
     const rendered = await renderOneChapter(quarto, outDir, documentRoot, addLog, {
@@ -2506,18 +2514,27 @@ export async function renderSingleQmdDocument({
       project: name,
       clearFreeze,
     })
-    ok = rendered
     if (!rendered) {
+      ok = false
       linkState.markedFailed.add(doc)
     } else {
       const unitProject = readTldaManifest(outDir)
       const unitBookDir = unitProject ? dirname(unitProject.path) : join(outDir, '_book')
-      if (!publishDeckIntoBook(outDir, unitBookDir, documentRoot, addLog)) linkState.markedFailed.add(doc)
-      linkState.processedDecks.delete(doc)
+      // The reported outcome includes the publish: a deck whose render
+      // succeeded but whose output never reached the book tree is a failed
+      // unit, not a successful one with a mark.
+      const published = publishDeckIntoBook(outDir, unitBookDir, documentRoot, addLog)
+      if (!published) linkState.markedFailed.add(doc)
+      else linkState.processedDecks.delete(doc)
+      ok = published
     }
   }
   const linked = linkNativeQmdOutput(linkState)
   const entries = linked.nativePageInfo.filter(page => normalizedBookSource(page.source?.file) === doc)
+  const declaredPaths = qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind)
+  const freshPaths = diffTreeFiles(join(outDir, '_book'), bookBefore)
+    .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
+    .map(rel => `_book/${rel}`)
   return {
     ok,
     kind,
@@ -2527,7 +2544,7 @@ export async function renderSingleQmdDocument({
     toc: linked.toc,
     bookDir: linked.bookDir,
     entries,
-    publishedPaths: qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind),
+    publishedPaths: [...new Set([...declaredPaths, ...freshPaths])],
     quartoYml: readQuartoConfigText(outDir),
     deckPairs,
     declaredSources,
@@ -2541,6 +2558,10 @@ export async function renderSingleQmdDocument({
 async function renderSingleNonNativeDocument({
   quarto, outDir, documentRoot, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
 }) {
+  // Same render-diff as the book path, over the whole workspace: a
+  // non-native render writes beside its source, and the setup copy landed
+  // before this snapshot, so only the render's and the link's bytes qualify.
+  const outBefore = snapshotTreeFiles(outDir)
   await renderInOutput(quarto, outDir, documentRoot, addLog, { project: name })
   const sourceOutputFile = qmdOutputFileForSource(documentRoot)
   const declaredOutputFiles = qmdDeclaredOutputFilesForSource(outDir, documentRoot)
@@ -2592,6 +2613,10 @@ async function renderSingleNonNativeDocument({
   writeSourceScopeFile(outDir, sourceScopeFiles)
   const renderedFormat = anyDeck && pageInfo.every(entry => entry.variant !== 'chapter') ? 'slides' : 'html'
   addLog(`[qmd] ${name}: rendered ${documentRoot}`)
+  const declaredPaths = qmdDocumentPublishedPaths(outDir, null, documentRoot, anyDeck ? 'deck' : 'chapter')
+  const freshPaths = diffTreeFiles(outDir, outBefore)
+    .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
+    .filter(rel => rel !== '_freeze' && !rel.startsWith('_freeze/') && rel !== '.quarto' && !rel.startsWith('.quarto/'))
   return {
     ok: true,
     kind: anyDeck ? 'deck' : 'chapter',
@@ -2601,12 +2626,79 @@ async function renderSingleNonNativeDocument({
     toc,
     bookDir: null,
     entries: pageInfo,
-    publishedPaths: qmdDocumentPublishedPaths(outDir, null, documentRoot, anyDeck ? 'deck' : 'chapter'),
+    publishedPaths: [...new Set([...declaredPaths, ...freshPaths])],
     quartoYml: null,
     deckPairs: [],
     declaredSources: [documentRoot],
     linkState: null,
   }
+}
+
+// Book-tree files a scoped publish never carries, even when the render
+// wrote them: manifests merge on the live tree under the publication lock,
+// and the whole-book search index must not be clobbered by a one-document
+// render — its refresh awaits a full assembly.
+const QMD_UNPUBLISHED_BOOK_FILES = new Set([
+  'page-info.json', 'toc.json', 'document-manifest.json', 'relevant-files.json',
+  'source-scope.json', 'tlda-manifest.json', 'search.json',
+])
+
+// Snapshot a tree's files as rel -> mtime:size, for the render diff. Files
+// only; symlinks compare by their own link metadata and are never followed.
+function snapshotTreeFiles(root) {
+  const snap = new Map()
+  const walk = dir => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      const rel = relative(root, full).replace(/\\/g, '/')
+      if (entry.isDirectory()) {
+        if (!entry.isSymbolicLink()) walk(full)
+        continue
+      }
+      try {
+        const stat = lstatSync(full)
+        snap.set(rel, `${stat.mtimeMs}:${stat.size}`)
+      } catch { /* vanished mid-walk; the diff treats it as absent */ }
+    }
+  }
+  walk(root)
+  return snap
+}
+
+// Rels new or changed since the snapshot: what this render wrote. Deletions
+// are not reported — a scoped publish never deletes.
+function diffTreeFiles(root, before) {
+  const fresh = []
+  const walk = dir => {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      const rel = relative(root, full).replace(/\\/g, '/')
+      if (entry.isDirectory()) {
+        if (!entry.isSymbolicLink()) walk(full)
+        continue
+      }
+      let mark = null
+      try {
+        const stat = lstatSync(full)
+        mark = `${stat.mtimeMs}:${stat.size}`
+      } catch { /* vanished mid-walk; absent is not fresh */ }
+      if (mark !== null && before.get(rel) !== mark) fresh.push(rel)
+    }
+  }
+  walk(root)
+  return fresh
 }
 
 // The output paths one document owns: its rendered pages plus their `_files`
@@ -2616,6 +2708,8 @@ async function renderSingleNonNativeDocument({
 // it. `_book/site_libs` rides along: it is shared runtime the render
 // rewrites, so concurrent chapters race it last-writer-wins, which converges
 // on identical bytes in the common case and on the next publish otherwise.
+// The render diff at the call sites unions in anything else the render
+// wrote (authored `resources:` and the like); this is the declared base.
 function qmdDocumentPublishedPaths(outDir, bookDir, documentRoot, kind) {
   const paths = []
   const pushDir = rel => {
@@ -2662,8 +2756,13 @@ function readQuartoConfigText(outDir) {
     if (!existsSync(path)) continue
     try {
       return readFileSync(path, 'utf8')
-    } catch {
-      return null
+    } catch (error) {
+      // Absent between the check and the read is absent. Anything else —
+      // permissions, a directory at the config path — fails loudly with the
+      // path, instead of silently substituting an absent config the live ToC
+      // recompute would then trust.
+      if (error?.code === 'ENOENT') return null
+      throw new Error(`[qmd] cannot read ${path}: ${error?.message || error}`)
     }
   }
   return null
