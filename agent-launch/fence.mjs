@@ -46,6 +46,15 @@ const FENCE_AGENT_WRITE_ROOTS = [
   '~/Library/Application Support/Google/Chrome for Testing/**',
   '~/Library/Caches/ms-playwright',
   '~/Library/Caches/ms-playwright/**',
+  // Quarto's user cache. Its Sass stage opens `sass/sass.kv` for WRITE even on a
+  // cache hit, so an unwritable path fails the whole render rather than degrading
+  // to a recompile: measured 2026-10-02, `quarto render` on a themed deck died at
+  // the Sass stage under the `wd` grant while the session cache under TMPDIR was
+  // fine. The workaround an agent reaches for is a fake `HOME`, which silently
+  // relocates every other HOME-derived path with it — R libraries, deno, git
+  // config — so the cache is granted here instead of being routed around.
+  '~/Library/Caches/quarto',
+  '~/Library/Caches/quarto/**',
   '~/Library/Application Support/Chromium',
   '~/Library/Application Support/Chromium/**',
   '~/Library/Application Support/Crashpad',
@@ -92,6 +101,9 @@ const FENCE_AGENT_READ_ROOTS = [
   '~/Library/Application Support/Google/Chrome for Testing/**',
   '~/Library/Caches/ms-playwright',
   '~/Library/Caches/ms-playwright/**',
+  // Paired with the same entry in FENCE_AGENT_WRITE_ROOTS.
+  '~/Library/Caches/quarto',
+  '~/Library/Caches/quarto/**',
   '~/Library/Application Support/Chromium',
   '~/Library/Application Support/Chromium/**',
   '~/Library/Application Support/Crashpad',
