@@ -58,6 +58,39 @@ function computeDefaultFolded(items: Array<{ level: string }>): Set<number> {
   return set
 }
 
+const DECK_LEVEL_RANK: Record<string, number> = {
+  part: 0,
+  chapter: 1,
+  section: 2,
+  subsection: 3,
+  subsubsection: 4,
+}
+
+// Deck-only initial folding: relative depth from this outline's own top,
+// folding only parents at relative depth >= 3. Absolute ranks cannot drive
+// this — the deck's own top entry must start expanded. The shared
+// computeDefaultFolded (book/chapter/lookup paths) is unchanged.
+function computeDeckFolded(items: Array<{ level: string }>): Set<number> {
+  let top = Infinity
+  for (const item of items) {
+    const rank = DECK_LEVEL_RANK[item.level]
+    if (rank !== undefined && rank < top) top = rank
+  }
+  if (top === Infinity) return new Set<number>()
+  const set = new Set<number>()
+  for (let i = 0; i < items.length; i++) {
+    const rank = DECK_LEVEL_RANK[items[i].level]
+    if (rank === undefined || rank - top < 3) continue
+    const next = items[i + 1]
+    if (!next) continue
+    const children = CHILDREN[items[i].level]
+    if (children && children.includes(next.level)) {
+      set.add(i)
+    }
+  }
+  return set
+}
+
 /**
  * The Quarto book sidebar: every chapter listed, the chapter you are reading
  * opened, the rest closed. So the ordinary fold, with the active chapter
@@ -452,7 +485,7 @@ export function TocTab({ query = '' }: { query?: string }) {
           const toc = await loadHtmlToc(doc.projectName)
           if (!cancelled && toc) {
             setHtmlToc(toc)
-            setCollapsed(computeDefaultFolded(toc))
+            setCollapsed(computeDeckFolded(toc))
           }
           return
         }
