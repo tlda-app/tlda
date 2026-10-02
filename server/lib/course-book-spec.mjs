@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 
 import { qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
@@ -18,6 +19,15 @@ import { qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs
  */
 export function deriveCourseBookSpec(courseDir) {
   const root = resolve(courseDir)
+  const generator = join(root, 'bin', 'generate-index.py')
+  if (existsSync(generator)) {
+    const spec = JSON.parse(execFileSync('python3', [generator, '--book-spec', join(root, 'index.qmd')], {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+    }))
+    return spec
+  }
   const documents = quartoBookRoots(root)
   if (!documents.includes('index.qmd') && existsSync(join(root, 'index.qmd'))) {
     documents.unshift('index.qmd')
@@ -25,4 +35,3 @@ export function deriveCourseBookSpec(courseDir) {
   const decks = qmdDeckRenderRoots(root)
   return { version: 1, documents, decks }
 }
-
