@@ -83,13 +83,13 @@ export function bufferMatchCount(bufferKey) {
   return bufferKey ? (_bufferMatches.get(bufferKey) || 0) : 0
 }
 
-/** @type {Map<string, {lastDbId: number|null, count: number, eventIdAtLastChange: number, matchesAtLastChange: number, tAtLastChange: number, stalledReportedAt: number, stalled: boolean}>} */
+/** @type {Map<string, {lastDbId: number|null, count: number, filterKey: string|null, eventIdAtLastChange: number, matchesAtLastChange: number, tAtLastChange: number, stalledReportedAt: number, stalled: boolean}>} */
 const _panels = new Map()
 
 function panelState(panelId) {
   let s = _panels.get(panelId)
   if (!s) {
-    s = { lastDbId: null, count: -1, eventIdAtLastChange: 0, matchesAtLastChange: 0, tAtLastChange: Date.now(), stalledReportedAt: 0, stalled: false }
+    s = { lastDbId: null, count: -1, filterKey: null, eventIdAtLastChange: 0, matchesAtLastChange: 0, tAtLastChange: Date.now(), stalledReportedAt: 0, stalled: false }
     _panels.set(panelId, s)
   }
   return s
@@ -100,10 +100,19 @@ function panelState(panelId) {
  * transport has seen. Call once per `chatMessages` recompute.
  *
  * Emits on: the panel's tail advancing (cheap, one line per new message), the
- * panel going stalled, and the panel recovering. Silent otherwise.
+ * panel going stalled, the panel recovering, and the panel going BLANK — its
+ * rows collapsing to zero with the filter unchanged. Silent otherwise.
+ *
+ * The blank is the stall's mirror image. A stall is a tail that will not move;
+ * a blank is a tail that moved backwards to nothing. The filter equality is
+ * the whole verdict: a refilter legitimately empties the list (the server is
+ * about to answer a different question), so only same-filter N→0 is anomalous.
+ * `eventCount` (the memo's input length) rides along so the record says whether
+ * the buffer was wiped (input 0 too) or the render dropped rows it held (input
+ * nonzero, output zero) — the first question the blank asks.
  *
  * @param {string} panelId
- * @param {{messageCount: number, lastDbId: number|null, lastEventId: number, filterKey?: string, bufferKey?: string|null}} s
+ * @param {{messageCount: number, lastDbId: number|null, lastEventId: number, filterKey?: string, bufferKey?: string|null, eventCount?: number|null}} s
  */
 export function notePanelTail(panelId, s) {
   const st = panelState(panelId)
@@ -112,14 +121,29 @@ export function notePanelTail(panelId, s) {
 
   if (moved) {
     const wasStalled = st.stalled
+    // Blank: had rows, now has none, same question. The count guard excludes
+    // the initial mount (count starts at -1, so -1→0 is a baseline, not a
+    // collapse); the filter guard excludes refilters, which empty legitimately.
+    const blanked = st.count > 0 && s.messageCount === 0
+      && st.filterKey != null && s.filterKey === st.filterKey
+    const prevCount = st.count
     st.lastDbId = s.lastDbId
     st.count = s.messageCount
+    st.filterKey = s.filterKey ?? null
     st.eventIdAtLastChange = s.lastEventId
     st.matchesAtLastChange = bufferMatchCount(s.bufferKey)
     st.tAtLastChange = now
     st.stalled = false
     st.stalledReportedAt = 0
-    if (wasStalled) {
+    if (blanked) {
+      log.metric(NS, 'PANEL BLANKED — rows vanished with the filter unchanged', {
+        panelId, prevCount,
+        lastDbId: s.lastDbId,
+        messageCount: s.messageCount,
+        eventCount: s.eventCount ?? null,
+        lastEventId: s.lastEventId, filterKey: s.filterKey, bufferKey: s.bufferKey,
+      })
+    } else if (wasStalled) {
       log.metric(NS, 'panel recovered — tail advanced again', {
         panelId, lastDbId: s.lastDbId, messageCount: s.messageCount,
         lastEventId: s.lastEventId, filterKey: s.filterKey, bufferKey: s.bufferKey,
