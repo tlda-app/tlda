@@ -857,7 +857,7 @@ export async function refreshCoursePublicationIndexes(name, revision, { courseDi
   // this link pass even when its source exists in the captured course tree.
   const membership = await deriveCourseBookSpec(courseDir)
   const missingOutputs = await runExclusive(() => linkCourseIndexOutputs(courseDir, liveOutput, membership, revision))
-  const nativeExpected = ['index.qmd', 'index.md'].some(source => membership.documents.includes(source))
+  const nativeExpected = ['index.qmd', 'index.md'].some(source => [...membership.documents, ...membership.decks].map(normalizedBookSource).includes(normalizedBookSource(source)))
   const indexedAt = marker?.build?.result?.indexedAt ?? null
   const today = courseIndexToday()
   // Corrected inputs always re-evaluate: a standing refusal records a gap
