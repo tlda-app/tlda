@@ -729,7 +729,20 @@ export function createGitProjectSync({
     } catch (error) {
       const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
       const match = output.match(/WrongHead\s+([0-9a-f]{40})/i)
-      if (!match) throw error
+      if (!match) {
+        // No authoritative head verdict: the ref may or may not have
+        // persisted, and HTTP status alone cannot say which. Confirm the
+        // exact revision through the admission RPC before reporting — a
+        // queued revision is success however the push read, anything else
+        // keeps the push failure as the reported fact.
+        try {
+          await onSubmitted({ status: 'SubmittedToBuildQueue', revision, proposalRef, output, forceRebuild, members })
+          log.warn?.(`${project}: proposal push reported failure but revision ${revision.slice(0, 12)} is admitted; continuing`)
+          return { ok: true, status: 'SubmittedToBuildQueue', revision, proposalRef, output }
+        } catch {
+          throw error
+        }
+      }
 
       // Before anything else, because `exact` must leave no trace: parking the
       // accepted head is a ref write, and a call that published nothing should

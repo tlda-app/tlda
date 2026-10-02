@@ -89,7 +89,7 @@ import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
 import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
-import { admitProposal, initBuildDispatcher, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
+import { admitProposal, initBuildDispatcher, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
 import { createGitHttpHandler } from './lib/git-http.mjs'
 import { parseHistorySeedRef } from '../shared/history-seed-ref.mjs'
@@ -574,6 +574,7 @@ setBuildHeadNotifier(async (project, revision, acceptSeq = null) => {
 // `_viewingContext` is declared below; this closure only runs at build
 // time, long after module init.
 setBuildIsViewedProvider((project, document) => isViewedFromViewing(_viewingContext, project, document))
+setAdmissionOutcomeNotifier(detail => publishAdmissionOutcome(detail))
 
 /**
  * Deliver a published revision to the environment that mirrors it.
@@ -2033,6 +2034,54 @@ const _viewingContext = new Map()   // agentId → { doc, page, sourceLine, ... 
 let _lastReaperStatus = null       // latest reaper snapshot from daemon
 const _daemonWarnDedup = new Map() // project → { eventId, count, lastSeen, baseText }
 const DAEMON_WARN_DEDUP_MS = 5 * 60 * 1000
+
+async function publishOwnerWarningEvent({ project, baseText, metadataType, severity, keySuffix = '' }) {
+  const now = Date.now()
+  const metadata = { type: metadataType, docName: project, severity }
+  const recipients = new Set([SERVER_OWNER_ID])
+
+  // Per-(project, recipient) dedup so the ×N counter is correct for each.
+  for (const to of recipients) {
+    const key = `${project || ''}|${to}${keySuffix}`
+    const existing = _daemonWarnDedup.get(key)
+    if (existing && (now - existing.lastSeen) < DAEMON_WARN_DEDUP_MS) {
+      existing.count++
+      existing.lastSeen = now
+      const updatedText = `${existing.baseText} (×${existing.count})`
+      await fleetStore?.updateEventText(existing.eventId, updatedText)
+      broadcastEvent('event-update', { id: existing.eventId, text: updatedText })
+    } else {
+      const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
+      if (event) {
+        _daemonWarnDedup.set(key, { eventId: event.id, count: 1, lastSeen: now, baseText })
+      }
+    }
+  }
+}
+
+async function publishAdmissionOutcome({ project, ref, revision, error }) {
+  if (!error) {
+    // The revision admitted: clear only its own refusal alarms, leaving every
+    // other revision's standing.
+    const prefix = `${project || ''}|${SERVER_OWNER_ID}|admission|${revision}|`
+    for (const key of _daemonWarnDedup.keys()) {
+      if (key.startsWith(prefix)) _daemonWarnDedup.delete(key)
+    }
+    return
+  }
+  const cause = String(error?.message || error).split('\n')[0]
+  console.error(`[${project}] proposal ${revision} refused: ${error?.message || error}`)
+  // Dedup scopes to the refusal's own payload identity: repeats of the same
+  // project, revision, and cause coalesce, while a distinct cause stays
+  // visible rather than vanishing behind another refusal's count.
+  await publishOwnerWarningEvent({
+    project,
+    baseText: `⚠️ admission failure on **${project}**: proposal ${String(revision).slice(0, 12)} refused (${cause})`,
+    metadataType: 'admission_failure',
+    severity: 'warning',
+    keySuffix: `|admission|${revision}|${cause}`,
+  })
+}
 const MY_TASK_TASK_LIMIT = 20
 const MY_TASK_DELIVERY_LIMIT = 50
 
@@ -3777,6 +3826,7 @@ app.use(createGitHttpHandler({
     return (await sourceLifecycleStore(project)).gitRepository()
   },
   admitProposal,
+  reportAdmissionOutcome: detail => publishAdmissionOutcome(detail),
 }))
 
 app.use(express.json({ limit: '50mb' }))
@@ -11454,10 +11504,6 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
   if (type === 'daemon-warning') {
     const { project, message, severity } = msg
     const baseText = project ? `⚠️ daemon sync error on **${project}**: ${message}` : `⚠️ daemon warning: ${message}`
-    const now = Date.now()
-    const metadata = { type: 'daemon_warning', docName: project, severity: severity || 'warning' }
-
-    const recipients = new Set([SERVER_OWNER_ID])
 
     // Critical, project-scoped warnings (mirror/shadow sync failure, divergence)
     // also raise the per-doc visual indicator via the version sentinel — the
@@ -11466,23 +11512,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       setSentinelSyncError(project, [{ message }])
     }
 
-    // Per-(project, recipient) dedup so the ×N counter is correct for each.
-    for (const to of recipients) {
-      const key = `${project || ''}|${to}`
-      const existing = _daemonWarnDedup.get(key)
-      if (existing && (now - existing.lastSeen) < DAEMON_WARN_DEDUP_MS) {
-        existing.count++
-        existing.lastSeen = now
-        const updatedText = `${existing.baseText} (×${existing.count})`
-        await fleetStore?.updateEventText(existing.eventId, updatedText)
-        broadcastEvent('event-update', { id: existing.eventId, text: updatedText })
-      } else {
-        const event = await fleetStore?.share?.({ type: 'chat', from: 'fleet:tlda', to, text: baseText, metadata })
-        if (event) {
-          _daemonWarnDedup.set(key, { eventId: event.id, count: 1, lastSeen: now, baseText })
-        }
-      }
-    }
+    await publishOwnerWarningEvent({ project, baseText, metadataType: 'daemon_warning', severity: severity || 'warning' })
     return
   }
 

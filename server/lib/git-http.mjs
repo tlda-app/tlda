@@ -122,7 +122,33 @@ function runService({ service, gitDir, project, req = null, daemonId = null, adv
   })
 }
 
-export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal }) {
+async function deliverAdmissionOutcome(report, detail) {
+  if (!detail.error) {
+    if (report) {
+      try {
+        await report(detail)
+      } catch (clearError) {
+        // Best-effort: the revision admitted, so later proposals proceed; the
+        // stale refusal alarm is named here rather than cleared silently.
+        console.error(`[${detail.project}] proposal ${detail.revision} admitted but its refusal alarm could not clear: ${clearError?.message || clearError}`)
+      }
+    }
+    return
+  }
+  const summary = `[${detail.project}] proposal ${detail.revision} refused: ${detail.error?.message || detail.error}`
+  if (!report) {
+    console.error(summary)
+    return
+  }
+  try {
+    await report(detail)
+  } catch (reportError) {
+    // A reporting failure must not erase the refusal it was carrying.
+    console.error(`${summary} (failure report also failed: ${reportError?.message || reportError})`)
+  }
+}
+
+export function createGitHttpHandler({ resolveIdentity, repositoryForProject, admitProposal, reportAdmissionOutcome = null }) {
   return async function gitHttp(req, res, next) {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`)
     const match = url.pathname.match(/^\/git\/([^/]+)\/(info\/refs|git-receive-pack|git-upload-pack)$/)
@@ -162,16 +188,18 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
     }
     const result = await runService({ service, gitDir, project, req, daemonId: credentials.daemonId })
     if (service === 'git-receive-pack' && result.code === 0) {
-      try {
-        for (const proposal of await listProposalRefs(gitDir)) {
+      // Each proposal admits or fails on its own: one invalid immutable ref
+      // must not skip the rest. Admission never changes the transport
+      // response — git's packet bytes are the whole 200 contract — and every
+      // refusal stays named for startup recovery, which ensures the same
+      // keyed record.
+      for (const proposal of await listProposalRefs(gitDir)) {
+        try {
           await admitProposal({ project, ...proposal })
+          await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error: null })
+        } catch (error) {
+          await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error })
         }
-      } catch (error) {
-        // The ref is the durable input. A failed response deliberately leaves
-        // it named for startup recovery rather than pretending admission was
-        // complete; recovery ensures the same keyed record.
-        res.status(500).end(error.message)
-        return
       }
     }
     res.status(result.code === 0 ? 200 : 500)

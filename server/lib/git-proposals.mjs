@@ -34,15 +34,21 @@ export async function validateProposalUpdates({ gitDir, project, daemonId, input
     const [oldRevision, newRevision, ref] = line.trim().split(/\s+/)
     const seed = parseHistorySeedRef(ref, daemonId)
     if (seed) {
-      if (seed.revision !== newRevision || oldRevision !== ZERO) {
+      if (seed.revision !== newRevision || (oldRevision !== ZERO && oldRevision !== newRevision)) {
         throw new Error(`history seed ref must be a new immutable ref in the authenticated daemon namespace: ${ref}`)
       }
+      // old === new is an idempotent re-push of already-durable bytes: nothing
+      // further to judge. Moves still refuse above.
       continue
     }
     const parsed = parseProposalRef(ref, daemonId)
-    if (!parsed || parsed.revision !== newRevision || oldRevision !== ZERO) {
+    if (!parsed || parsed.revision !== newRevision || (oldRevision !== ZERO && oldRevision !== newRevision)) {
       throw new Error(`proposal ref must be a new immutable ref in the authenticated daemon namespace: ${ref}`)
     }
+    // Same bytes already durable: an idempotent re-push changes nothing, so
+    // there is nothing further to judge. New refs take the full ancestry and
+    // pin validation below; moves still refuse above.
+    if (oldRevision === newRevision) continue
     if (head) {
       try {
         await runGit(gitDir, ['merge-base', '--is-ancestor', head, newRevision])

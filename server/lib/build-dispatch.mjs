@@ -1181,9 +1181,39 @@ export function createDispatcher(transport) {
 
 let headNotifier = null
 let activeDispatcher = null
+let admissionOutcomeNotifier = null
 
 export function setBuildHeadNotifier(notifier) {
   headNotifier = typeof notifier === 'function' ? notifier : null
+}
+
+export function setAdmissionOutcomeNotifier(notifier) {
+  admissionOutcomeNotifier = typeof notifier === 'function' ? notifier : null
+}
+
+async function reportAdmissionOutcome(detail) {
+  if (!detail.error) {
+    if (!admissionOutcomeNotifier) return
+    try {
+      await admissionOutcomeNotifier(detail)
+    } catch (clearError) {
+      // Best-effort: the revision admitted, so later proposals proceed; the
+      // stale refusal alarm is named here rather than cleared silently.
+      console.error(`[${detail.project}] proposal ${detail.revision} admitted but its refusal alarm could not clear: ${clearError?.message || clearError}`)
+    }
+    return
+  }
+  const summary = `[${detail.project}] proposal ${detail.revision} refused: ${detail.error?.message || detail.error}`
+  if (!admissionOutcomeNotifier) {
+    console.error(summary)
+    return
+  }
+  try {
+    await admissionOutcomeNotifier(detail)
+  } catch (reportError) {
+    // A reporting failure must not erase the refusal it was carrying.
+    console.error(`${summary} (failure report also failed: ${reportError?.message || reportError})`)
+  }
 }
 
 /**
@@ -2063,23 +2093,40 @@ export async function deleteProjectAndBuildSubmissions(name, queue = dispatcher(
 
 export async function recoverProposalBuilds() {
   const queue = dispatcher()
-  for (const project of await listProjects()) {
-    const git = await (await sourceLifecycleStore(project.name)).gitRepository()
-    for (const proposal of await listProposalRefs(git.gitDir)) {
-      // Through the same expansion live proposals take, so a qmd revision
-      // admitted before the restart comes back with its chapter rows rather
-      // than a lone scope row that would settle without rendering.
-      await admitProposal({ project: project.name, ...proposal })
+  try {
+    for (const project of await listProjects()) {
+      try {
+        const git = await (await sourceLifecycleStore(project.name)).gitRepository()
+        for (const proposal of await listProposalRefs(git.gitDir)) {
+          try {
+            // Through the same expansion live proposals take, so a qmd revision
+            // admitted before the restart comes back with its chapter rows rather
+            // than a lone scope row that would settle without rendering.
+            await admitProposal({ project: project.name, ...proposal })
+            await reportAdmissionOutcome({ project: project.name, ref: proposal.ref, revision: proposal.revision, error: null })
+          } catch (error) {
+            // One invalid immutable ref must not skip its siblings: each
+            // refusal stays named for the next recovery and reaches the
+            // operator through the refusal report.
+            await reportAdmissionOutcome({ project: project.name, ref: proposal.ref, revision: proposal.revision, error })
+          }
+        }
+        // The pending-aggregate map is memory and the restart cleared it, but
+        // the durable rows survived: any revision whose rows already read
+        // complete still needs its final publication, so re-remember every
+        // complete row's revision and sweep. The sweep's own checks (wholly
+        // complete, head behind) admit only revisions that genuinely need it.
+        for (const row of queue.store.list(null, project.name)) {
+          if (row.state === 'complete') rememberAggregate(project.name, row.revision, row.id)
+        }
+        queue.requestAggregate(project.name)
+      } catch (error) {
+        // Per-project isolation: one project's recovery failure must not skip
+        // later projects, and queue.recover() in the outer finally still runs.
+        console.error(`[build-recovery] project ${project.name} recovery failed: ${error?.message || error}`)
+      }
     }
-    // The pending-aggregate map is memory and the restart cleared it, but
-    // the durable rows survived: any revision whose rows already read
-    // complete still needs its final publication, so re-remember every
-    // complete row's revision and sweep. The sweep's own checks (wholly
-    // complete, head behind) admit only revisions that genuinely need it.
-    for (const row of queue.store.list(null, project.name)) {
-      if (row.state === 'complete') rememberAggregate(project.name, row.revision, row.id)
-    }
-    queue.requestAggregate(project.name)
+  } finally {
+    await queue.recover()
   }
-  await queue.recover()
 }
