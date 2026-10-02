@@ -2531,6 +2531,15 @@ export async function renderSingleQmdDocument({
   }
   const linked = linkNativeQmdOutput(linkState)
   const entries = linked.nativePageInfo.filter(page => normalizedBookSource(page.source?.file) === doc)
+  if (kind === 'deck' && ok && entries.length === 0) {
+    // A deck whose render and copy both succeeded but whose HTML the link
+    // could not use (no reveal slides: omitted into missingDecks) is a
+    // failed unit with nothing to publish or merge — not a success with an
+    // empty entry list the aggregate would count as built.
+    ok = false
+    linkState.markedFailed.add(doc)
+    addLog(`[qmd] ${documentRoot}: deck render produced no usable slides; marking failed`)
+  }
   const declaredPaths = qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind)
   const freshPaths = diffTreeFiles(join(outDir, '_book'), bookBefore)
     .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
@@ -2617,6 +2626,14 @@ async function renderSingleNonNativeDocument({
   const freshPaths = diffTreeFiles(outDir, outBefore)
     .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
     .filter(rel => rel !== '_freeze' && !rel.startsWith('_freeze/') && rel !== '.quarto' && !rel.startsWith('.quarto/'))
+  // Authored resources the render merely references: they were copied into
+  // place by setup before the snapshot, so the diff cannot see them, and on
+  // a first publication nothing else would carry them. The dependency
+  // closure names them; only files actually present ride along. Uncaught by
+  // design: a scan failure must fail the render loudly rather than publish
+  // a silently underbuilt document.
+  const closure = scanMarkdownDependencyClosure(documentRoot, outDir, { includeNavigationLinks: false })
+  const depPaths = (closure.assets || []).filter(rel => existsSync(join(outDir, rel)))
   return {
     ok: true,
     kind: anyDeck ? 'deck' : 'chapter',
@@ -2626,7 +2643,7 @@ async function renderSingleNonNativeDocument({
     toc,
     bookDir: null,
     entries: pageInfo,
-    publishedPaths: [...new Set([...declaredPaths, ...freshPaths])],
+    publishedPaths: [...new Set([...declaredPaths, ...freshPaths, ...depPaths])],
     quartoYml: null,
     deckPairs: [],
     declaredSources: [documentRoot],
@@ -2645,59 +2662,65 @@ const QMD_UNPUBLISHED_BOOK_FILES = new Set([
 
 // Snapshot a tree's files as rel -> mtime:size, for the render diff. Files
 // only; symlinks compare by their own link metadata and are never followed.
+// A missing snapshot root is an empty tree (first build: no _book yet).
+// Any other read failure is loud — silently snapshotting a partial tree
+// would publish an underbuilt book as complete.
 function snapshotTreeFiles(root) {
   const snap = new Map()
-  const walk = dir => {
+  const walk = (dir, isRoot) => {
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
+    } catch (error) {
+      if (isRoot && error?.code === 'ENOENT') return
+      throw new Error(`[qmd] cannot snapshot ${dir}: ${error?.message || error}`)
     }
     for (const entry of entries) {
       const full = join(dir, entry.name)
       const rel = relative(root, full).replace(/\\/g, '/')
       if (entry.isDirectory()) {
-        if (!entry.isSymbolicLink()) walk(full)
+        if (!entry.isSymbolicLink()) walk(full, false)
         continue
       }
       try {
         const stat = lstatSync(full)
         snap.set(rel, `${stat.mtimeMs}:${stat.size}`)
-      } catch { /* vanished mid-walk; the diff treats it as absent */ }
+      } catch { /* vanished between the listing and the stat: absent is absent */ }
     }
   }
-  walk(root)
+  walk(root, true)
   return snap
 }
 
 // Rels new or changed since the snapshot: what this render wrote. Deletions
-// are not reported — a scoped publish never deletes.
+// are not reported — a scoped publish never deletes. Same loudness rule as
+// the snapshot: only a missing root is empty, anything else throws.
 function diffTreeFiles(root, before) {
   const fresh = []
-  const walk = dir => {
+  const walk = (dir, isRoot) => {
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
+    } catch (error) {
+      if (isRoot && error?.code === 'ENOENT') return
+      throw new Error(`[qmd] cannot diff ${dir}: ${error?.message || error}`)
     }
     for (const entry of entries) {
       const full = join(dir, entry.name)
       const rel = relative(root, full).replace(/\\/g, '/')
       if (entry.isDirectory()) {
-        if (!entry.isSymbolicLink()) walk(full)
+        if (!entry.isSymbolicLink()) walk(full, false)
         continue
       }
       let mark = null
       try {
         const stat = lstatSync(full)
         mark = `${stat.mtimeMs}:${stat.size}`
-      } catch { /* vanished mid-walk; absent is not fresh */ }
+      } catch { /* vanished between the listing and the stat: absent is not fresh */ }
       if (mark !== null && before.get(rel) !== mark) fresh.push(rel)
     }
   }
-  walk(root)
+  walk(root, true)
   return fresh
 }
 

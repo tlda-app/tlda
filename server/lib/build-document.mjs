@@ -72,10 +72,18 @@ export async function buildDocument(project, context, services = {}) {
     // drain completing so the viewer advances a second time.
     ...(result.earlyPublished === true ? { forceEmpty: true } : {}),
   })
-  await finalizer(context.name, { ...result, recordLastBuildSuccess: true }, context.reporter)
-  completer(context.name, result.completion || {
-    elapsed: ((Date.now() - startedAt) / 1000).toFixed(1),
-    pages: result.manifest.pages.length,
-  })
-  return { adapter: adapter.id, manifest: result.manifest }
+  // An adapter-reported failure versions and finalizes (the staged stub or
+  // standing page must serve) but records no success and emits no
+  // completion: the caller fails the row after publishing. `ok` rides the
+  // return so the worker can tell the two apart; adapters that predate it
+  // report success exactly as before.
+  const documentOk = result.ok !== false
+  await finalizer(context.name, { ...result, ...(documentOk ? { recordLastBuildSuccess: true } : {}) }, context.reporter)
+  if (documentOk) {
+    completer(context.name, result.completion || {
+      elapsed: ((Date.now() - startedAt) / 1000).toFixed(1),
+      pages: result.manifest.pages.length,
+    })
+  }
+  return { adapter: adapter.id, manifest: result.manifest, ok: documentOk }
 }

@@ -233,6 +233,54 @@ process.on('message', async (msg) => {
   // failure before the project record loads must still report something.
   let isScopeRow = false
   let isChapterRow = false
+  // The adapter's own verdict, distinct from thrown failures: false when a
+  // chapter render failed but staged a servable stub, in which case the
+  // publish below runs and the row fails after it.
+  let documentOk = true
+  // Fail the ROW: diagnostics, failure report, failed disposition, failed
+  // exit. Shared by the throw path and the adapter-reported-failure path —
+  // the latter publishes first (a stub or standing page keeps serving) and
+  // then fails here, so the failure reaches the durable row and blocks the
+  // revision's aggregate instead of settling complete.
+  const failBuild = async e => {
+    // Diagnostics first, before `finally` removes the instance: the log is
+    // the only account of why this failed, and it exists nowhere but
+    // inside the instance. Unconditional, and that is the point:
+    // `instanceProject` is still null for failures before materialization,
+    // and the reason is passed so there is always something to write when
+    // there was nothing to carry out.
+    try {
+      const reason = e?.message || String(e)
+      const stack = e?.remoteStack || e?.stack
+      const diagnostic = stack ? `${reason}\n${stack}` : reason
+      await callParent('publishBuildDiagnostics', [msg.name, instanceProject, diagnostic])
+    } catch (diagError) {
+      // Never let saving the explanation replace the failure being explained.
+      console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
+    }
+    try {
+      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq, { documentRoot: msg.documentRoot || '' }])
+    } catch (reportError) {
+      e.message = `${e?.message || String(e)}; build failure delivery failed: ${reportError?.message || reportError}`
+    }
+    try {
+      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e), document: msg.documentRoot || '', scope: isScopeRow === true }])
+    } catch (recordError) {
+      e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
+    }
+    try {
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: isChapterRow === true && msg.documentRoot ? [msg.documentRoot] : [] }])
+    } catch {
+      // Best-effort like every report: the failure records above are the
+      // disposition, and a display event must never replace them.
+    }
+    process.send?.({
+      t: 'done', ok: false,
+      error: e?.message || String(e),
+      errorStack: e?.remoteStack || e?.stack || null,
+    })
+    setImmediate(() => process.exit(1))
+  }
   try {
     // This process has its own project-store module instance — point it at the
     // same projects dir the server uses, or path resolution (sourceDir/outputDir)
@@ -351,7 +399,7 @@ process.on('message', async (msg) => {
         // superseded revision never rendered.
         console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, publishing source without rendering`)
       } else {
-        await buildDocument(project, {
+        const docResult = await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
@@ -361,6 +409,10 @@ process.on('message', async (msg) => {
           reporter: getBuildReporter(),
           log: console.log,
         })
+        // An adapter-reported failure (a chapter whose render failed but
+        // staged a standing page or stub): the publish below still runs so
+        // the last good output keeps serving, and the row fails after it.
+        documentOk = docResult?.ok !== false
       }
     }
     // Chapter and scope publishes are sourceless: output bytes and caches
@@ -396,6 +448,13 @@ process.on('message', async (msg) => {
       setImmediate(() => process.exit(0))
       return
     }
+    if (!documentOk) {
+      // The stub published above keeps serving; the failure itself must
+      // reach the durable row and block the revision's aggregate, not
+      // settle complete behind a partial project patch.
+      await failBuild(new Error(`[qmd] ${msg.documentRoot || 'document'} failed to render; the last good output keeps serving — see build.log`))
+      return
+    }
     // The result carries the row's document identity so the server's
     // disposition path can tell a chapter completion (aggregate-owned whole
     // phase) from a legacy whole-project completion (direct whole phase).
@@ -412,48 +471,7 @@ process.on('message', async (msg) => {
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
   } catch (e) {
-    // Before anything else in this handler, and before `finally` removes the
-    // instance: the log is the only account of why this failed, and it exists
-    // nowhere but inside the instance. Diagnostics only — no artifacts cross,
-    // so the last good render stays the published one.
-    // Unconditional, and that is the point: `instanceProject` is still null for
-    // every failure that happens before the instance is materialized — a
-    // missing source revision, an unopenable lifecycle store, the
-    // materialization itself. Gated on the instance, those failures wrote no
-    // log anywhere and `tlda project errors` reported the absence as a defect
-    // with nothing to point at. The reason is passed so there is always
-    // something to write when there was nothing to carry out.
-    try {
-      const reason = e?.message || String(e)
-      const stack = e?.remoteStack || e?.stack
-      const diagnostic = stack ? `${reason}\n${stack}` : reason
-      await callParent('publishBuildDiagnostics', [msg.name, instanceProject, diagnostic])
-    } catch (diagError) {
-      // Never let saving the explanation replace the failure being explained.
-      console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
-    }
-    try {
-      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq, { documentRoot: msg.documentRoot || '' }])
-    } catch (reportError) {
-      e.message = `${e?.message || String(e)}; build failure delivery failed: ${reportError?.message || reportError}`
-    }
-    try {
-      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e), document: msg.documentRoot || '', scope: isScopeRow === true }])
-    } catch (recordError) {
-      e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
-    }
-    try {
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: isChapterRow === true && msg.documentRoot ? [msg.documentRoot] : [] }])
-    } catch {
-      // Best-effort like every report: the failure records above are the
-      // disposition, and a display event must never replace them.
-    }
-    process.send?.({
-      t: 'done', ok: false,
-      error: e?.message || String(e),
-      errorStack: e?.remoteStack || e?.stack || null,
-    })
-    setImmediate(() => process.exit(1))
+    await failBuild(e)
   } finally {
     if (heartbeat) clearInterval(heartbeat)
     if (instanceRoot) {

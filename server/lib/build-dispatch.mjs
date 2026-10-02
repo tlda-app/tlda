@@ -28,8 +28,10 @@ import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
-import { refuseStaleDocumentPublish } from './build-qmd.mjs'
+import { mergeQmdChapterManifest, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
+import { materializeBuildInstance } from './build-instance.mjs'
 import { normalizedBookSource, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
+import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
@@ -159,7 +161,7 @@ async function regenerateBookTocs(name) {
   }
 }
 
-const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, regenerateBookTocs, reportBuildFailure }
+const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, regenerateBookTocs, reportBuildFailure, mergeChapterManifest: mergeQmdChapterManifest, settleQmdManifests }
 
 /**
  * Which RPC arguments name the project and the revision a build is FOR.
@@ -754,15 +756,13 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // items merge without backup — a partial merge is still a valid cache.
     const incremental = !replacedItems.includes('source')
     const methods = []
-    let scopedFiles = 0
     for (const item of staging) {
+      // Per-file items apply later, inside the guarded swap below — after
+      // the at-swap staleness check passes, and inside the try whose catch
+      // rolls the apply back. Applying here would write live bytes before
+      // the check and outside the rollback, and a stale return would strand
+      // them while reporting that the publication did not happen.
       if (incremental && item !== 'build.log') {
-        const tracked = item === 'output'
-        scopedFiles += applyIncrementalItem({
-          liveProject, instanceProject, transaction, item,
-          backups: tracked ? appliedBackups : null,
-          appliedNew: tracked ? appliedNew : null,
-        })
         scopedApply.add(item)
         methods.push('apply')
         continue
@@ -774,9 +774,6 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
     if (methods.length && methods.every(method => method === 'clone')) {
       console.log(`[build:${name}] publish staged ${methods.length} items by clone`)
-    }
-    if (scopedFiles) {
-      console.log(`[build:${name}] publish applied ${scopedFiles} scoped file(s)`)
     }
     writeFileSync(join(transaction, 'publication.json'), JSON.stringify({
       version: 1, project: name, expectedHead, sourceRevision,
@@ -809,9 +806,25 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         })
         return { published: false, stale: true, sourceRevision, currentHead }
       }
+      // Per-file items land here: the staleness check passed, and this try
+      // is the one whose catch rolls the apply back. A stale return above
+      // writes nothing, so refused bytes never go live.
+      let scopedFiles = 0
+      for (const item of staging) {
+        if (!scopedApply.has(item)) continue
+        const tracked = item === 'output'
+        scopedFiles += applyIncrementalItem({
+          liveProject, instanceProject, transaction, item,
+          backups: tracked ? appliedBackups : null,
+          appliedNew: tracked ? appliedNew : null,
+        })
+      }
+      if (scopedFiles) {
+        console.log(`[build:${name}] publish applied ${scopedFiles} scoped file(s)`)
+      }
       for (const item of replacedItems) {
-        // Per-file items already landed during staging; the swap loop only
-        // moves aside and renames the slotted (wholesale) ones.
+        // Per-file items already landed above; the swap loop only moves
+        // aside and renames the slotted (wholesale) ones.
         if (scopedApply.has(item)) continue
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
@@ -1332,6 +1345,14 @@ async function recordDisposition(job, state, result = null) {
     }
     return
   }
+  // A completed row may complete its revision: chapter and scope rows publish
+  // sourceless, so the revision aggregates to its full source/head
+  // publication here, once every required document row succeeds. Legacy
+  // whole-project rows advanced their own head already and no-op inside.
+  if (state === 'complete') {
+    await aggregateRevisionToFullPublish(job)
+    return
+  }
   if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
   const diagnostic = result?.errorStack ? `${reason}\n${result.errorStack}` : reason
@@ -1384,9 +1405,84 @@ async function recordDisposition(job, state, result = null) {
   }
 }
 
+/**
+ * Aggregate a revision to its full source/head publication, once every
+ * document row of the revision has succeeded. Chapter and scope rows publish
+ * sourceless — output bytes and manifest merges, no source, no head advance —
+ * so without this the head would never move and the revision would never read
+ * `built`. The aggregate materializes the revision's pinned source and runs
+ * the same source-only full publication a relevance-skipped build runs (the
+ * live source tree advances; the chapter-published outputs stand untouched),
+ * then the same post-publish sequence as every legacy full publish, so the
+ * mirror downstream of the head behaves exactly as before.
+ *
+ * Runs on every row completion and no-ops unless the revision is wholly
+ * complete: pending/running rows mean work remains, a failed row blocks its
+ * revision, and killed rows mean a newer revision owns the future and
+ * aggregates in its turn. A newer or divergent head likewise owns the
+ * future — advancing over it would be the overlay the at-swap check
+ * refuses. Completions serialize in the server event loop and the head
+ * re-check makes a double run a no-op, so the aggregate fires once.
+ *
+ * Caught, never thrown: this runs from the queue's settle path, where
+ * throwing would abandon the disposition and take `drain()` with it. A
+ * failed aggregate leaves the head behind loudly, and the next revision's
+ * aggregate advances past it — convergence, not correctness, is what a
+ * retry would buy.
+ */
+async function aggregateRevisionToFullPublish(job) {
+  try {
+    if (!job?.sourceRevision) return
+    const queue = dispatcher()
+    const store = queue?.store
+    if (!store || typeof store.listRevision !== 'function') return
+    const rows = store.listRevision(job.name, job.sourceRevision)
+    if (!Array.isArray(rows) || rows.length === 0) return
+    if (!rows.every(row => row.state === 'complete')) return
+    const lifecycle = await sourceLifecycleStore(job.name)
+    const git = await lifecycle.gitRepository()
+    const head = await git.head(job.name)
+    if (head === job.sourceRevision) return
+    if (head && !(await git.isAncestor(head, job.sourceRevision))) return
+    const record = await readProject(job.name)
+    const instance = await materializeBuildInstance({
+      name: job.name,
+      sourceRevision: job.sourceRevision,
+      lifecycle,
+      materializeLinks: record?.format === 'qmd',
+    })
+    try {
+      const publication = await publishBuildInstance(job.name, job.sourceRevision, job.acceptSeq, instance.project, [], ['source'])
+      if (!publication.published) return
+      // The source-only publish records `not_required` — nothing rendered
+      // in THAT instance. A revision whose chapter rows rendered is `built`;
+      // a scope-only revision (an outside-tree push) keeps `not_required`,
+      // exactly like the skipped builds that publish took this path for.
+      if (rows.some(row => (row.document_root || '') !== '')) {
+        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'built', { ok: true })
+      }
+      await queue.publishedHeadChanged(job.name, job.sourceRevision)
+      await notifyPublishedHead(headNotifier, job.name, job.sourceRevision, job.acceptSeq)
+      await refreshPreviewCopy(job.name)
+    } finally {
+      await rm(instance.root, { recursive: true, force: true })
+    }
+  } catch (error) {
+    // Settle-path rule, same as every catch in recordDisposition above:
+    // throwing here abandons the disposition and takes drain() with it, so
+    // a failed aggregate logs loudly and the next revision's aggregate
+    // advances past it.
+    console.error(`[build] could not aggregate ${job?.name} ${job?.sourceRevision} to a full publication: ${error?.message || error}`)
+  }
+}
+
 export async function admitProposal(submission, options = {}) {
   const queue = dispatcher()
-  const record = await readProject(submission.project).catch(() => null)
+  // Uncaught by design: a missing record reads null and takes the legacy
+  // single-row path, but an unreadable record must fail loudly rather than
+  // silently choose a different admission shape — a qmd revision admitted
+  // as one empty-coordinate row would settle without rendering a chapter.
+  const record = await readProject(submission.project)
   if (record?.format !== 'qmd') {
     return queue.admitBuild(submission.project, submission, options)
   }
@@ -1408,22 +1504,19 @@ export async function admitProposal(submission, options = {}) {
   return scope
 }
 
-// File types a Quarto render can read that are not themselves documents: a
-// change to one implicates the chapters that reference it (found by content
-// search over the revision's .qmd blobs), or every chapter when nothing
-// references it. Anything else (READMEs, ignore files, build scripts)
-// implicates nothing — the scope row still completes the revision, so an
-// outside-tree push renders nothing, as before.
-const QMD_RENDER_READ_EXTENSIONS = new Set([
-  '.qmd', '.md', '.markdown', '.rst',
-  '.yml', '.yaml', '.json', '.json5', '.toml',
-  '.css', '.scss', '.sass', '.less', '.js', '.mjs', '.cjs', '.ts', '.html', '.htm',
-  '.lua', '.bib', '.bibtex', '.csl',
-  '.csv', '.tsv', '.txt', '.xml', '.sql', '.py', '.r', '.rmd', '.jl',
-  '.rds', '.rdata', '.rda', '.dta', '.sav',
-  '.png', '.jpg', '.jpeg', '.gif', '.svg', '.pdf', '.eps', '.tif', '.tiff', '.webp', '.avif',
-  '.mp4', '.webm', '.mp3', '.wav',
-  '.zip',
+// Files a render provably never reads: project meta, not render input. A
+// change confined to these implicates nothing — the scope row still completes
+// the revision, so an outside-tree push renders nothing, as before.
+// Everything else goes through the content search over member dependency
+// closures, with the admit-all backstop when nothing matches. This is a
+// denylist, not an allowlist: a render that reads a file of an extension no
+// registry names must still implicate its chapters, and the search plus the
+// backstop converge where a registry would silently underbuild. Compared
+// lowercased against the extensionless stem, so README.md and README agree.
+const QMD_RENDER_IGNORED_STEMS = new Set([
+  'readme', 'license', 'licence', 'licenses', 'contributing', 'contributors',
+  'changelog', 'changes', 'authors', 'notice', 'codeowners',
+  '.gitignore', '.gitattributes', '.editorconfig', '.ds_store', 'thumbs.db',
 ])
 
 /**
@@ -1437,8 +1530,15 @@ const QMD_RENDER_READ_EXTENSIONS = new Set([
  * `bin/generate-index.py` bytes when the manifest lists them, and
  * placeholders for every manifest path including assets, so a
  * date-derived membership selector can read the same tree.
+ *
+ * `members` overrides the derived membership outright when supplied: a
+ * date-derived selector's computed documents and decks replace the
+ * authored full membership for a rolling course, so future chapters get
+ * no rows at all. Generic courses supply nothing and keep the derived
+ * membership plus the main-file fallback. Only members are ever admitted,
+ * so withholding is the absence of a member here, not a render rule.
  */
-export async function chapterDocumentsForRevision(project, revision) {
+export async function chapterDocumentsForRevision(project, revision, { members: memberOverride = null } = {}) {
   const lifecycle = await sourceLifecycleStore(project)
   const git = await lifecycle.gitRepository()
   const { scopeHead } = resolveScopeHeads(null, lifecycle.listRevisionLifecycles(project), revision, undefined)
@@ -1469,36 +1569,68 @@ export async function chapterDocumentsForRevision(project, revision) {
     for (const path of manifestPaths) {
       const dest = join(tmp, path)
       mkdirSync(dirname(dest), { recursive: true })
-      // Real bytes for the yamls the selectors parse, the index text a
-      // date-derived selector reads, and the generator script behind it;
-      // empty placeholders everywhere else (existence checks only).
+      // Real bytes for the yamls the selectors parse, every .qmd file the
+      // dependency closure walks, the index text a date-derived selector
+      // reads, and the generator script behind it; empty placeholders
+      // everywhere else (existence checks only).
       const content = blobs.get(path)
-      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || path === 'index.qmd' || path === 'bin/generate-index.py') ? content : '')
+      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || qmdPaths.includes(path) || path === 'bin/generate-index.py') ? content : '')
     }
     const members = new Set(
-      [...quartoBookRoots(tmp), ...qmdDeckRenderRoots(tmp)].map(normalizedBookSource),
+      (memberOverride ?? [...quartoBookRoots(tmp), ...qmdDeckRenderRoots(tmp)]).map(normalizedBookSource),
     )
-    if (members.size === 0) {
+    if (members.size === 0 && !memberOverride) {
       // Bookless single-document project: the declared main file is the
-      // only document, when it is one of this revision's files.
-      const record = await readProject(project).catch(() => null)
+      // only document, when it is one of this revision's files. Uncaught
+      // like the admission's own format read: unreadable metadata fails
+      // loudly rather than silently admitting nothing.
+      const record = await readProject(project)
       const main = record?.mainFile
       if (main && main.toLowerCase().endsWith('.qmd') && pathSet.has(normalizedBookSource(main))) {
         members.add(normalizedBookSource(main))
       }
     }
     if (members.size === 0) return []
-    const qmdText = new Map()
-    for (const path of qmdPaths) {
-      qmdText.set(normalizedBookSource(path), String(blobs.get(path)))
+    // Each member's searchable text is its transitive markdown closure,
+    // not its own bytes alone: an asset an include references implicates
+    // the including chapter exactly as a direct reference does. The
+    // closure walks the touch-tree's real .qmd bytes.
+    const memberTexts = new Map()
+    for (const member of members) {
+      let texts = []
+      try {
+        const closure = scanMarkdownDependencyClosure(member, tmp, { includeNavigationLinks: false })
+        texts = closure.markdown.map(rel => {
+          try {
+            return readFileSync(join(tmp, rel), 'utf8')
+          } catch {
+            // A closure-listed file that will not read contributes nothing
+            // to this member's search text; the render itself fails loudly
+            // if the file actually matters.
+            return ''
+          }
+        })
+      } catch {
+        // Closure failure degrades to the member's own bytes rather than
+        // failing admission: the admit-all backstop below still covers an
+        // asset nothing matched, so the worst case is overbuild.
+        try {
+          texts = [readFileSync(join(tmp, member), 'utf8')]
+        } catch {
+          // Unreadable member bytes search as empty; the admit-all backstop
+          // covers what nothing matched.
+          texts = ['']
+        }
+      }
+      memberTexts.set(member, texts.join('\n'))
     }
-    return mapChangedFilesToDocuments(changed, { members, qmdText })
+    return mapChangedFilesToDocuments(changed, { members, memberTexts })
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
 }
 
-function mapChangedFilesToDocuments(changed, { members, qmdText }) {
+function mapChangedFilesToDocuments(changed, { members, memberTexts }) {
   const docs = new Set()
   const admitAll = () => members.forEach(member => docs.add(member))
   for (const raw of changed) {
@@ -1513,12 +1645,11 @@ function mapChangedFilesToDocuments(changed, { members, qmdText }) {
       admitAll()
       continue
     }
-    if (!QMD_RENDER_READ_EXTENSIONS.has(extname(base).toLowerCase())) continue
     const stem = base.slice(0, base.length - extname(base).length)
+    if (QMD_RENDER_IGNORED_STEMS.has(stem.toLowerCase())) continue
     const needles = [base.toLowerCase(), norm.toLowerCase(), stem.toLowerCase()].filter(Boolean)
     let hits = 0
-    for (const [member, text] of qmdText) {
-      if (!members.has(member)) continue
+    for (const [member, text] of memberTexts) {
       const lower = text.toLowerCase()
       if (needles.some(needle => lower.includes(needle))) {
         docs.add(member)

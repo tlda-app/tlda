@@ -223,28 +223,43 @@ export function createBuildQueue({
     const live = store.list().filter(candidate => (
       candidate.project === project && ['pending', 'running'].includes(candidate.state)
     ))
-    // The newest row id per document: admission order is the cheap stand-in
-    // for ancestry here (no git calls on the kill path), and linearly it is
-    // exact. Divergent same-document rows resolve oldest-killed, which is
-    // arbitrary but safe — one revision wins, and the sourceless CAS would
-    // refuse the loser at the swap anyway.
-    const newestByDocument = new Map()
+    // Memoized: the kill path already pays one ancestry call per row for the
+    // head check below, and the supersession check is pairwise within one
+    // document's live rows — small groups, but the same pair recurs.
+    const ancestorMemo = new Map()
+    const isAncestorMemo = async (ancestor, descendant) => {
+      const key = `${ancestor} ${descendant}`
+      if (!ancestorMemo.has(key)) ancestorMemo.set(key, await isAncestor(ancestor, descendant, project))
+      return ancestorMemo.get(key)
+    }
+    const byDocument = new Map()
     for (const row of live) {
       const key = row.document_root || ''
-      if (!newestByDocument.has(key) || newestByDocument.get(key) < row.id) newestByDocument.set(key, row.id)
+      if (!byDocument.has(key)) byDocument.set(key, [])
+      byDocument.get(key).push(row)
     }
     for (const row of live) {
-      const current = head && await isAncestor(head, row.revision, project)
+      const current = head && await isAncestorMemo(head, row.revision)
       if (shuttingDown) return
       if (current) continue
       if (!head) continue
       // Whole-project rows die stale exactly as before. A document row dies
-      // stale only when a newer row of its own document exists: without
-      // one it is the latest build of that document, and killing it would
-      // drop a change no descendant carries. All legacy rows are
-      // whole-project, so their timing is unchanged.
+      // only when a live row of its own document carries a STRICT descendant
+      // of its revision — descendants supersede, and that is the whole
+      // policy. Same-revision rows never kill each other, and divergent rows
+      // (neither descends the other) both survive to converge at the swap,
+      // where the per-document CAS refuses the loser. Killing by newest row
+      // id here would drop a divergent change no descendant carries. All
+      // legacy rows are whole-project, so their timing is unchanged.
       const document = row.document_root || ''
-      if (document !== '' && (newestByDocument.get(document) ?? row.id) <= row.id) continue
+      if (document !== '') {
+        let superseded = false
+        for (const other of byDocument.get(document)) {
+          if (other.id === row.id || other.revision === row.revision) continue
+          if (await isAncestorMemo(row.revision, other.revision)) { superseded = true; break }
+        }
+        if (!superseded) continue
+      }
       if (row.state === 'pending') await settle(row, 'killed', { reason: 'needs-rebase', pending: true })
       else running.get(row.id)?.cancel('needs-rebase')
     }

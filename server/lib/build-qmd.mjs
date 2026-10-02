@@ -11,9 +11,9 @@
  */
 
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
 import {
@@ -21,12 +21,19 @@ import {
   qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
   qmdDocumentRootPaths,
+  qmdFilesReferencedByDocuments,
+  qmdManifest,
+  qmdUnplacedChangedFiles,
   quartoBookRoots,
   renderSingleQmdDocument,
   retainFreezeOutsideRender,
+  syncUnplacedChangedFiles,
+  writeTocJson,
 } from './incremental-qmd-build.mjs'
 import { getBuildReporter } from './build-runner.mjs'
 import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir, sourceLifecycleStore } from './project-store.mjs'
+import { readTldaManifest } from './tlda-manifest.mjs'
+import { writeDocumentManifest } from './document-manifest.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -164,11 +171,29 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
     sourceScopeFiles,
     scopeChangedFiles: scopeChangedFiles ?? changedFiles,
   })
+  // Artifacts no document renders (a regenerated handout zip pages link but
+  // none inlines): admission implicated this document for them, so their
+  // bytes move here, in-instance, before the prune decides the publish set.
+  // Deletions sync as removals in-instance; the scope settle carries them
+  // live, since the per-file apply only lands bytes that exist.
+  const unplaced = qmdUnplacedChangedFiles(srcDir, scopeChangedFiles ?? changedFiles)
+  let syncedUnplaced = []
+  if (unplaced.length > 0) {
+    const bookDir = result.bookDir || outDir
+    const referenced = qmdFilesReferencedByDocuments(outDir)
+    syncUnplacedChangedFiles(outDir, bookDir, unplaced, referenced, addLog)
+    syncedUnplaced = unplaced
+      .map(rel => relative(outDir, join(bookDir, rel)).replace(/\\/g, '/'))
+      .filter(rel => rel && !rel.startsWith('..') && existsSync(join(outDir, rel)))
+  }
   // Course projects serve `app/` and `static/` trees: copy this document's
   // bytes there in-instance, beside the native book outputs. File bytes
-  // only — the course index, schedule, and links stay assembly work.
+  // only — the course index, schedule, and links stay assembly work. The
+  // collector carries every mirror rel laid down, so the prune keeps
+  // exactly what the copy wrote.
+  const unitMirrorRels = []
   if (coursePublicationGenerator(name)) {
-    publishQmdUnitOutputs({ renderedDir: outDir, outputDir: outDir, root: documentRoot, kind: result.kind, ok: result.ok })
+    publishQmdUnitOutputs({ renderedDir: outDir, outputDir: outDir, root: documentRoot, kind: result.kind, ok: result.ok, collected: unitMirrorRels })
   }
   // Staged before the finalizer runs, so it applies before the finalizer's
   // project update and reload: reports apply in staged order, and the viewer
@@ -184,7 +209,7 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
     declaredSources: result.declaredSources,
   })
   retainFreezeOutsideRender(outDir, addLog)
-  pruneInstanceOutputToPublished(outDir, qmdAdapterPublishedPaths(outDir, documentRoot, result), addLog)
+  pruneInstanceOutputToPublished(outDir, qmdAdapterPublishedPaths(outDir, documentRoot, result, [...syncedUnplaced, ...unitMirrorRels]), addLog)
   return {
     manifest: result.manifest,
     regenerateBookTocs: true,
@@ -192,12 +217,14 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
   }
 }
 
-// This completion's scoped publish set: the engine's owned paths plus, on
-// course projects, the `app/` and `static/` copies `publishQmdUnitOutputs`
-// just laid down. Derived from the same declared mapping that function
-// copies from — anything subtler waits for the authoritative assembly.
-function qmdAdapterPublishedPaths(outDir, documentRoot, result) {
-  const paths = [...result.publishedPaths]
+// This completion's scoped publish set: the engine's owned paths, the synced
+// unplaced artifacts, and — on course projects — the `app/` and `static/`
+// copies `publishQmdUnitOutputs` just laid down, as collected. The declared
+// mapping below backstops the collector for the unit pages themselves, so a
+// copy the collector missed still publishes; anything subtler waits for the
+// authoritative assembly.
+function qmdAdapterPublishedPaths(outDir, documentRoot, result, extraRels = []) {
+  const paths = [...result.publishedPaths, ...extraRels]
   const declared = qmdDeclaredOutputFilesForSource(outDir, documentRoot)
   for (const candidate of declared) {
     for (const root of ['app', 'static']) {
@@ -279,24 +306,35 @@ function pruneInstanceOutputToPublished(outDir, keepRels, addLog = () => {}) {
  * slow older build would overlay newer bytes. Same-revision republishes
  * (retries) proceed; entries without a stamped revision predate stamping
  * and are therefore older than any staged revision, so they proceed too.
- * Anything unreadable — no marker, no live page list — fails open to
- * proceed: the check refuses only what it can prove stale.
+ * Ordinary absence proceeds: no marker (a legacy incremental shape), an
+ * empty marker, or no live page list yet (first publish). Anything
+ * corrupt or unreadable throws loudly instead of bypassing the check —
+ * the publish fails rather than overlaying blades it cannot see.
  */
 export async function refuseStaleDocumentPublish(name, sourceRevision, instanceProject, liveProject) {
+  const markerPath = join(instanceProject, '.tlda-document')
   let document = null
   try {
-    document = readFileSync(join(instanceProject, '.tlda-document'), 'utf8').trim()
-  } catch {
-    return null
+    document = readFileSync(markerPath, 'utf8').trim()
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error(`[qmd] cannot read stale-check marker ${markerPath}: ${error?.message || error}`)
   }
   if (!document) return null
-  let live = null
+  const livePath = join(liveProject, 'output', 'page-info.json')
+  let raw = null
   try {
-    live = JSON.parse(readFileSync(join(liveProject, 'output', 'page-info.json'), 'utf8'))
-  } catch {
+    raw = readFileSync(livePath, 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error(`[qmd] cannot read live page list ${livePath}: ${error?.message || error}`)
     return null
   }
-  if (!Array.isArray(live)) return null
+  let live = null
+  try {
+    live = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`[qmd] live page list ${livePath} is not JSON: ${error?.message || error}`)
+  }
+  if (!Array.isArray(live)) throw new Error(`[qmd] live page list ${livePath} is not a page array`)
   const key = normalizedBookSource(document)
   const git = await (await sourceLifecycleStore(name)).gitRepository()
   for (const page of live) {
@@ -313,24 +351,207 @@ export async function refuseStaleDocumentPublish(name, sourceRevision, instanceP
   return null
 }
 
-export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok = true }) {
+/**
+ * The live page list, read for a merge. Absent is a first publish and merges
+ * onto empty; corrupt or unreadable throws, same as the stale check — a merge
+ * onto bytes it cannot read would bless them.
+ */
+function readLivePageList(liveOutput) {
+  const livePath = join(liveOutput, 'page-info.json')
+  let raw = null
+  try {
+    raw = readFileSync(livePath, 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error(`[qmd] cannot read live page list ${livePath}: ${error?.message || error}`)
+    return []
+  }
+  let live = null
+  try {
+    live = JSON.parse(raw)
+  } catch (error) {
+    throw new Error(`[qmd] live page list ${livePath} is not JSON: ${error?.message || error}`)
+  }
+  if (!Array.isArray(live)) throw new Error(`[qmd] live page list ${livePath} is not a page array`)
+  return live
+}
+
+// Declaration order for merged entries: the workspace's declared sources
+// carry the book's order, which the live tree alone cannot reconstruct (its
+// output holds no _quarto.yml). Entries for undeclared sources keep their
+// live-relative order at the end. Stable: sort never reorders equal keys.
+function orderPagesByDeclaration(pages, declaredSources) {
+  const order = new Map((declaredSources || []).map((source, index) => [normalizedBookSource(source), index]))
+  pages.sort((a, b) => {
+    const left = order.get(normalizedBookSource(a?.source?.file)) ?? Infinity
+    const right = order.get(normalizedBookSource(b?.source?.file)) ?? Infinity
+    return left - right
+  })
+}
+
+// Rewrite every live manifest from one merged page list: the page list
+// itself, the ToC the viewer panel reads, the tlda manifest the engine's
+// seed fallback reads, and the document manifest the viewer shell reads.
+// Same entries everywhere, so the four cannot describe different documents.
+async function writeLiveQmdManifests(name, liveOutput, pages) {
+  writeFileSync(join(liveOutput, 'page-info.json'), JSON.stringify(pages, null, 2))
+  writeTocJson(liveOutput, pages)
+  const existing = readTldaManifest(liveOutput)
+  const manifestPath = existing?.path
+    ?? (pages.some(page => String(page?.file || '').startsWith('_book/')) ? join(liveOutput, '_book', 'tlda-manifest.json') : null)
+  if (manifestPath) {
+    const bookDir = dirname(manifestPath)
+    const manifestPages = pages
+      .filter(page => page.format !== 'slides')
+      .map(page => ({
+        file: relative(bookDir, join(liveOutput, page.file)).replace(/\\/g, '/'),
+        title: page.title,
+        source: page.source,
+      }))
+    mkdirSync(bookDir, { recursive: true })
+    writeFileSync(manifestPath, `${JSON.stringify({ version: 1, kind: 'tlda', pages: manifestPages }, null, 2)}\n`)
+  }
+  const project = await readProject(name)
+  const renderedFormat = pages.length > 0 && pages.every(page => page.format === 'slides') ? 'slides' : 'html'
+  writeDocumentManifest(liveOutput, qmdManifest(project, pages, renderedFormat))
+}
+
+/**
+ * Merge one chapter completion into the LIVE manifests: the staged report the
+ * quarto adapter files per document. Runs server-side under the publication
+ * lock, after this completion's bytes applied — so the HTML the merged
+ * entries name is already standing. Replaces only this document's entries
+ * and stamps them with the built revision, which is what the per-document
+ * CAS reads; every other entry passes through byte-identical.
+ *
+ * Empty entries merge nothing: a failed unit with no usable output (a deck
+ * whose slides never materialized) keeps serving its standing page, and
+ * deleting the nav entry for bytes that still stand would unlist a readable
+ * page. The failure itself reads on the errors surface, not here.
+ */
+export async function mergeQmdChapterManifest(name, { sourceRevision, document, entries = [], declaredSources = [] } = {}) {
+  if (!document) throw new Error(`[qmd] ${name}: chapter manifest merge requires document`)
+  // Live, not instance: sinks run in the server, where no path override
+  // points the project dirs at a build instance.
+  const liveOutput = getOutputDir(name)
+  const live = readLivePageList(liveOutput)
+  if (entries.length === 0) return { pages: live.length, merged: 0 }
+  const key = normalizedBookSource(document)
+  const merged = [
+    ...live.filter(page => normalizedBookSource(page?.source?.file) !== key),
+    ...entries.map(entry => ({ ...entry, sourceRevision })),
+  ]
+  orderPagesByDeclaration(merged, declaredSources)
+  await writeLiveQmdManifests(name, liveOutput, merged)
+  return { pages: merged.length, merged: entries.length }
+}
+
+// Delete one pruned entry's live outputs: its page and _files sidecar, plus
+// the app/static mirrors the unit publish laid down. Contained to the live
+// output tree — a manifest entry must never delete outside it.
+function removeLivePageOutputs(liveOutput, page) {
+  const rel = String(page?.file || '').replace(/\\/g, '/')
+  if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) return
+  const targets = [rel]
+  if (rel.startsWith('_book/')) targets.push(`app/book/${rel.slice('_book/'.length)}`, `static/book/${rel.slice('_book/'.length)}`)
+  for (const target of targets) {
+    const full = join(liveOutput, target)
+    if (relative(liveOutput, full).startsWith('..')) continue
+    rmSync(full, { force: true })
+    if (target.endsWith('.html')) {
+      rmSync(join(dirname(full), `${basename(full, '.html')}_files`), { recursive: true, force: true })
+    }
+  }
+}
+
+/**
+ * Settle the LIVE manifests for a revision: the staged report the scope row
+ * files. Prunes entries (and their live outputs) for sources the revision no
+ * longer declares, deletes the live published copies of unplaced files the
+ * revision deleted, then rewrites every live manifest from what remains. A
+ * first publish settles nothing — absence is empty, not corrupt — and a
+ * revision that prunes nothing rewrites nothing.
+ */
+export async function settleQmdManifests(name, { sourceRevision = null, declaredSources = [], changedFiles = [] } = {}) {
+  const liveOutput = getOutputDir(name)
+  if (!existsSync(join(liveOutput, 'page-info.json'))) return { pages: 0, pruned: 0 }
+  const live = readLivePageList(liveOutput)
+  const declared = new Set((declaredSources || []).map(normalizedBookSource))
+  const kept = []
+  const pruned = []
+  for (const page of live) {
+    const key = normalizedBookSource(page?.source?.file)
+    if (key && !declared.has(key)) pruned.push(page)
+    else kept.push(page)
+  }
+  for (const page of pruned) removeLivePageOutputs(liveOutput, page)
+  // Unplaced deletions: changed files the revision no longer carries that no
+  // entry pruning covers — assets pages link but none inlines, includes, and
+  // anything else the per-file apply cannot delete because it no longer
+  // exists. Their published copies leave the live tree with them. Declared
+  // sources are exempt: a declared-but-missing root fails its chapter row
+  // loudly, and its standing page serves until the fix lands.
+  let deleted = 0
+  if (sourceRevision && Array.isArray(changedFiles) && changedFiles.length > 0) {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    const present = new Set((await git.readManifest(sourceRevision)).map(entry => normalizedBookSource(entry.path)))
+    for (const raw of changedFiles) {
+      const key = normalizedBookSource(raw)
+      if (!key || present.has(key) || declared.has(key)) continue
+      if (removeLivePublishedCopies(liveOutput, key)) deleted += 1
+    }
+  }
+  if (pruned.length === 0 && deleted === 0) return { pages: live.length, pruned: 0 }
+  await writeLiveQmdManifests(name, liveOutput, kept)
+  return { pages: kept.length, pruned: pruned.length, deleted }
+}
+
+// Delete one unplaced file's live published copies: the book-tree and bare
+// forms plus the app/static mirrors. Returns whether anything stood.
+function removeLivePublishedCopies(liveOutput, rel) {
+  if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) return false
+  const targets = [`_book/${rel}`, rel, `app/book/${rel}`, `static/book/${rel}`]
+  let removed = false
+  for (const target of targets) {
+    const full = join(liveOutput, target)
+    if (relative(liveOutput, full).startsWith('..')) continue
+    if (!existsSync(full)) continue
+    rmSync(full, { force: true })
+    removed = true
+    if (target.endsWith('.html')) {
+      rmSync(join(dirname(full), `${basename(full, '.html')}_files`), { recursive: true, force: true })
+    }
+  }
+  return removed
+}
+
+export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok = true, collected = null }) {
   const declared = qmdDeclaredOutputFilesForSource(renderedDir, root)
-  const bookOutputs = declared
-    .map(candidate => `_book/${candidate}`)
-    .filter(rel => existsSync(join(renderedDir, rel)))
+  // The book tree wins when both forms stand; the bare form covers renders
+  // with no `_book/` at all. Never both: copying the beside-source deck
+  // over the book-tree deck would let the intermediate win.
+  const bookOutputs = []
+  for (const candidate of declared) {
+    for (const rel of [`_book/${candidate}`, candidate]) {
+      if (existsSync(join(renderedDir, rel))) { bookOutputs.push(rel); break }
+    }
+  }
+  const collect = rel => { if (Array.isArray(collected)) collected.push(rel) }
   const copyOne = (fromRel, toRel) => {
     const from = join(renderedDir, fromRel)
     const to = join(outputDir, toRel)
     if (ok === false && existsSync(to)) return
     mkdirSync(dirname(to), { recursive: true })
     cpSync(from, to)
+    collect(toRel)
     const filesDir = join(dirname(from), `${basename(from, '.html')}_files`)
     if (existsSync(filesDir)) {
-      cpSync(filesDir, join(dirname(to), `${basename(to, '.html')}_files`), { recursive: true })
+      const toFiles = join(dirname(toRel), `${basename(toRel, '.html')}_files`).replace(/\\/g, '/')
+      cpSync(filesDir, join(outputDir, toFiles), { recursive: true })
+      collect(toFiles)
     }
   }
   for (const rel of bookOutputs) {
-    const bookRel = rel.replace(/^_book\//, 'book/')
+    const bookRel = rel.startsWith('_book/') ? rel.replace(/^_book\//, 'book/') : `book/${rel}`
     copyOne(rel, `app/${bookRel}`)
     copyOne(rel, `static/${bookRel}`)
   }
@@ -345,7 +566,64 @@ export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok =
       copyOne(candidate, `static/decks/${basename(candidate)}`)
     }
   }
+  copyUnitSharedOutputs({ renderedDir, outputDir, bookOutputs, ok, collect })
   return bookOutputs.length
+}
+
+// The shared bytes a unit's mirrored pages need beside them: Quarto's
+// runtime tree plus every non-page file the unit's own HTML references
+// (course scripts, shared images). Without these the app/static mirrors
+// serve unstyled pages with broken images — the mirrors above reference
+// them relatively, and no other per-chapter copy carries them.
+function copyUnitSharedOutputs({ renderedDir, outputDir, bookOutputs, ok, collect }) {
+  for (const fromRel of ['_book/site_libs', 'site_libs']) {
+    if (!existsSync(join(renderedDir, fromRel))) continue
+    for (const toRel of ['app/book/site_libs', 'static/book/site_libs']) {
+      if (ok === false && existsSync(join(outputDir, toRel))) continue
+      mkdirSync(join(outputDir, toRel), { recursive: true })
+      cpSync(join(renderedDir, fromRel), join(outputDir, toRel), { recursive: true })
+      collect(toRel)
+    }
+    break
+  }
+  const seen = new Set()
+  for (const rel of bookOutputs) {
+    if (!rel.endsWith('.html')) continue
+    let html = null
+    try {
+      html = readFileSync(join(renderedDir, rel), 'utf8')
+    } catch {
+      continue
+    }
+    for (const [, ref] of html.matchAll(/(?:src|href)\s*=\s*"([^"#?]+)(?:[#?][^"]*)?"/gi)) {
+      const clean = ref.trim().replace(/\\/g, '/')
+      if (!clean || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#|data:)/i.test(clean)) continue
+      // Pages are unit outputs, never shared copies: following a prev/next
+      // link into another chapter's page would overlay its newer live bytes
+      // with this seed's older ones. _files sidecars already rode with
+      // their page above.
+      if (/\.(html?|pdf)$/i.test(clean)) continue
+      if (clean.split('/').some(segment => segment.endsWith('_files'))) continue
+      const targetRel = relative(renderedDir, join(renderedDir, dirname(rel), clean)).replace(/\\/g, '/')
+      if (!targetRel || targetRel.startsWith('..')) continue
+      if (seen.has(targetRel)) continue
+      seen.add(targetRel)
+      let isFile = false
+      try {
+        isFile = lstatSync(join(renderedDir, targetRel)).isFile()
+      } catch {
+        continue
+      }
+      if (!isFile) continue
+      const bookRel = targetRel.startsWith('_book/') ? targetRel.slice('_book/'.length) : targetRel
+      for (const toRel of [`app/book/${bookRel}`, `static/book/${bookRel}`]) {
+        if (ok === false && existsSync(join(outputDir, toRel))) continue
+        mkdirSync(dirname(join(outputDir, toRel)), { recursive: true })
+        cpSync(join(renderedDir, targetRel), join(outputDir, toRel))
+        collect(toRel)
+      }
+    }
+  }
 }
 
 export {
