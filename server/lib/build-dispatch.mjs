@@ -127,7 +127,10 @@ async function refreshPreviewCopy(name) {
     // preview -- and the previous copy is still serving, unharmed, because the
     // new one is assembled beside it and only a rename puts it in front.
     // What the operator needs is this line, naming the project and the cause.
+    // Returned as well as logged, so a caller that announces delivery
+    // failures can; the legacy caller ignores it exactly as before.
     console.error(`[preview] ${name} built and published, but the preview copy was not refreshed: ${error.message}`)
+    return error?.message || String(error)
   }
 }
 import { projectRevisionStatus, resolveScopeHeads } from './source-lifecycle.mjs'
@@ -261,8 +264,13 @@ async function notifyPublishedHead(notifyHeadChanged, name, sourceRevision, acce
   try {
     await notifyHeadChanged?.(name, sourceRevision, acceptSeq)
   } catch (error) {
-    logError(`[build:${name}] published ${sourceRevision}, but notifying the source room failed: ${error?.message || error}`)
+    // Still swallowed for the legacy caller, which ignores the return —
+    // but returned, so a caller that announces delivery failures can.
+    const message = error?.message || String(error)
+    logError(`[build:${name}] published ${sourceRevision}, but notifying the source room failed: ${message}`)
+    return message
   }
+  return null
 }
 
 export function serializedPublication(name, operation) {
@@ -1507,6 +1515,24 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
     try {
       const publication = await publishBuildInstance(project, revision, acceptSeq, instance.project, [], ['source'])
       if (!publication.published) {
+        // Refused is a failure, not a supersede: the publish already
+        // recorded build_failed for the unreadable, guard-mismatched, or
+        // unpublishable tree, and overwriting it with superseded would
+        // bless a tree the boundary rejected. Announced like the worker's
+        // refused path, and the retry stays pending like any failed
+        // publish — nothing about a refusal resolves itself.
+        if (publication.refused) {
+          const message = `revision ${revision} built but its publication was refused: ${publication.reason || 'the staged tree failed the publish boundary'}`
+          console.error(`[build] aggregate of ${project} ${revision} refused: ${publication.reason || message}`)
+          try {
+            await reportBuildFailure(project, message, revision, acceptSeq)
+          } catch (reportError) {
+            // Same failure-path rule as below: the report is a second
+            // surface for a refusal already logged and phased.
+            console.error(`[build] could not report the refused aggregate of ${project} ${revision}: ${reportError?.message || reportError}`)
+          }
+          return 'failed'
+        }
         lifecycle.recordRevisionPhase(project, revision, 'build', 'superseded', {
           ok: false,
           reason: publication.reason || 'a newer revision published first',
@@ -1524,8 +1550,26 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       void queue.publishedHeadChanged(project, revision).catch(error => {
         console.error(`[build:${project}] aggregated ${revision} but the head-change kill failed: ${error?.message || error}`)
       })
-      await notifyPublishedHead(headNotifier, project, revision, acceptSeq)
-      await refreshPreviewCopy(project)
+      // Both helpers swallow by legacy contract and return their failure;
+      // the aggregate announces it. A stale preview behind a `built`
+      // revision is a delivery failure the user must see, not a log line.
+      // Reported, not retried: the head already moved, so a retry would
+      // no-op at the head check before ever reaching the preview again.
+      const notifyError = await notifyPublishedHead(headNotifier, project, revision, acceptSeq)
+      const previewError = await refreshPreviewCopy(project)
+      if (notifyError || previewError) {
+        const parts = [
+          notifyError ? `source-room notification failed (${notifyError})` : null,
+          previewError ? `preview copy not refreshed (${previewError})` : null,
+        ].filter(Boolean)
+        try {
+          await reportBuildFailure(project, `revision ${revision} published but ${parts.join(' and ')}`, revision, acceptSeq)
+        } catch (reportError) {
+          // Same failure-path rule as the publish catch: the report is a
+          // second surface for a failure already logged by its helper.
+          console.error(`[build] could not report the delivery failure of ${project} ${revision}: ${reportError?.message || reportError}`)
+        }
+      }
       return 'done'
     } finally {
       await rm(instance.root, { recursive: true, force: true })
@@ -1704,6 +1748,16 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
       } catch (error) {
         throw new Error(`[qmd] cannot scan dependencies of ${member}: ${error?.message || error}`)
       }
+      // Missing markdown the walk could not enter leaves this member's
+      // search text provably incomplete, so the revision cannot route and
+      // fails here naming the evidence. Missing assets carry no references
+      // and change nothing about the search; the render judges them, as
+      // the seed path always has.
+      const missingDocs = (closure.missing || []).filter(entry => /\.(md|markdown|qmd)$/i.test(entry?.path || ''))
+      if (missingDocs.length > 0) {
+        const first = missingDocs[0]
+        throw new Error(`[qmd] ${member} includes ${first.path} which is absent from the revision${missingDocs.length > 1 ? ` (${missingDocs.length} missing)` : ''}`)
+      }
       const texts = []
       for (const rel of closure.markdown || []) {
         if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
@@ -1809,6 +1863,35 @@ export async function rerunFailedRevision(project, expectedRevision) {
       : rows[0].state
     return { ok: false, reason, revision: sourceRevision }
   }
+  // A qmd revision admitted before document rows existed retries as bare
+  // empty-coordinate rows; re-running one would settle without rendering a
+  // chapter. Drop those terminal rows and expand through normal current
+  // admission instead, so the retry renders the revision's current
+  // documents under its current membership — never an obsolete full-book
+  // scope. Document-addressed rows and every other format keep the
+  // per-row path below; TeX behavior is unchanged.
+  if ((await readProject(project))?.format === 'qmd'
+    && rows.length > 0
+    && rows.every(row => !(row.document_root || ''))
+    && typeof queue.store.removeTerminalRevision === 'function') {
+    const donor = failed.find(row => !(row.document_root || ''))
+    queue.store.removeTerminalRevision(project, sourceRevision, '')
+    const scope = await admitProposal({
+      project,
+      revision: sourceRevision,
+      daemonId: donor.daemon_id,
+      branch: donor.branch,
+      kind: donor.kind,
+    })
+    return {
+      ok: true,
+      state: scope.state,
+      previousState: donor.state,
+      revision: sourceRevision,
+      expanded: true,
+      retried: [{ document: '', state: scope.state, previousState: donor.state }],
+    }
+  }
   const retried = []
   for (const row of failed) {
     const admitted = await queue.admitBuild(
@@ -1879,6 +1962,15 @@ export async function recoverProposalBuilds() {
       // than a lone scope row that would settle without rendering.
       await admitProposal({ project: project.name, ...proposal })
     }
+    // The pending-aggregate map is memory and the restart cleared it, but
+    // the durable rows survived: any revision whose rows already read
+    // complete still needs its final publication, so re-remember every
+    // complete row's revision and sweep. The sweep's own checks (wholly
+    // complete, head behind) admit only revisions that genuinely need it.
+    for (const row of queue.store.list(null, project.name)) {
+      if (row.state === 'complete') rememberAggregate(project.name, row.revision, row.id)
+    }
+    queue.requestAggregate(project.name)
   }
   await queue.recover()
 }

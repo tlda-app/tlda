@@ -10,10 +10,11 @@
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
 import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
+import { applySelectedRenderSource } from '../server/lib/build-qmd.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, qmdRenderedOutputFilesForSource, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -182,6 +183,9 @@ async function renderRelevance(msg, lifecycle) {
 // deletions a superseded revision never rendered.
 async function stageScopeSettle(msg, relevance, instanceProject) {
   const scopeSrcDir = join(instanceProject, 'source')
+  // Selected membership before reading declarations: the settle prunes
+  // what the course no longer selects, not just what it never declared.
+  applySelectedRenderSource(msg.name, scopeSrcDir)
   const declaredSources = [...quartoBookRoots(scopeSrcDir), ...qmdDeckRenderRoots(scopeSrcDir)]
   const deckPairs = qmdDeckChapterPairs(scopeSrcDir, () => {})
   let quartoYml = null
@@ -464,21 +468,26 @@ process.on('message', async (msg) => {
         served = 'serving a placeholder until a build succeeds'
       } else {
         // Entries, not filenames: an `output-file:` variant serves under a
-        // name the default mapping would never guess. Unreadable manifests
-        // fall back to the filename check rather than failing the failure.
-        let standing = false
+        // name the default mapping would never guess. An unreadable live
+        // manifest reads as itself — a fallback filename guess must never
+        // silently upgrade to a claim that last-good serves.
+        const key = normalizedBookSource(msg.documentRoot)
+        let pages = null
+        let manifestError = null
         try {
-          const pages = JSON.parse(readFileSync(join(liveProject, 'output', 'page-info.json'), 'utf8'))
-          const key = normalizedBookSource(msg.documentRoot)
-          standing = Array.isArray(pages) && pages.some(page =>
-            normalizedBookSource(page?.source?.file) === key && page?.file && existsSync(join(liveProject, 'output', page.file)))
-        } catch {
-          standing = !!msg.documentRoot
-            && qmdRenderedOutputFilesForSource(join(liveProject, 'output'), msg.documentRoot).length > 0
+          pages = JSON.parse(readFileSync(join(liveProject, 'output', 'page-info.json'), 'utf8'))
+        } catch (error) {
+          manifestError = error?.code === 'ENOENT' ? null : (error?.message || String(error))
         }
-        served = standing ? 'the last good output keeps serving' : 'nothing published yet'
+        if (manifestError) {
+          served = `could not read the live manifest to tell what serves (${manifestError})`
+        } else {
+          const standing = Array.isArray(pages) && pages.some(page =>
+            normalizedBookSource(page?.source?.file) === key && page?.file && existsSync(join(liveProject, 'output', page.file)))
+          served = standing ? 'the last good output keeps serving' : 'nothing published yet'
+        }
       }
-      await failBuild(new Error(`[qmd] ${msg.documentRoot || 'document'} failed to render: ${detail}; ${served} — see build.log`))
+      await failBuild(new Error(`[qmd] ${msg.documentRoot || 'document'} failed to render: ${detail}; ${served}`))
       return
     }
     // The result carries the row's document identity so the server's

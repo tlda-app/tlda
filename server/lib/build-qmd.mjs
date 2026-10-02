@@ -33,6 +33,7 @@ import {
 import { getBuildReporter } from './build-runner.mjs'
 import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir, sourceLifecycleStore } from './project-store.mjs'
 import { readTldaManifest } from './tlda-manifest.mjs'
+import { applyCourseBookRenderSelection, deriveCourseBookSpec } from './course-book-spec.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -129,6 +130,21 @@ async function withCoursePublicationGenerator(config, run) {
  * surface. Only a render that produces nothing, or a workspace that cannot
  * be linked, throws to the worker's catch.
  */
+/**
+ * Restrict an instance workspace to the course's selected membership, in
+ * place: the per-document path's equivalent of the old adapter's selected
+ * temp source. The instance source is already a per-build copy, so no
+ * second temp dir is staged. Generic courses (no publication generator)
+ * and bookless workspaces pass through untouched, as do books whose
+ * selector selects everything.
+ */
+export function applySelectedRenderSource(name, srcDir) {
+  if (!coursePublicationGenerator(name)) return false
+  if (quartoBookRoots(srcDir).length === 0) return false
+  applyCourseBookRenderSelection(srcDir, deriveCourseBookSpec(srcDir))
+  return true
+}
+
 export async function buildSingleQmdDocument(name, addLog = console.log, {
   documentRoot,
   changedFiles = [],
@@ -142,6 +158,10 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
   const srcDir = getSourceDir(name)
   const outDir = getOutputDir(name)
   const project = await readProject(name)
+  // Selected workspace before anything reads it: the render, the link, and
+  // the declared-sources accounting all see the course's current
+  // membership, exactly as the old adapter's selected temp source did.
+  applySelectedRenderSource(name, srcDir)
   // The book's declared membership is the truthful scope when the client
   // manifest is empty: a project whose rows were never populated (or whose
   // submit path bypassed the watcher) still declares its chapters in
