@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { classroomCourseId } from './classroomToken'
+import { classroomCourseId, forgetClassroomToken } from './classroomToken'
 import './ClassroomWorkspace.css'
 
 /**
@@ -36,10 +36,12 @@ export function ClassroomInstructorHandoff({ children }: { children: ReactNode }
     })
       .then(async response => {
         if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `HTTP ${response.status}`)
+        forgetClassroomToken(courseId)
         // The spent code leaves the URL: replaying it answers 409, so keeping
         // it in history would turn every revisit into an error page.
         const next = new URL(window.location.href)
         next.searchParams.delete('handoff')
+        next.searchParams.delete('classroomToken')
         window.history.replaceState(null, '', next.toString())
         setReady(true)
       })

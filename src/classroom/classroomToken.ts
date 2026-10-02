@@ -38,6 +38,10 @@ export function readClassroomToken(courseId = classroomCourseId()): string | nul
   }
 }
 
+export function forgetClassroomToken(courseId: string): void {
+  window.localStorage.removeItem(`${STORAGE_PREFIX}:${courseId}`)
+}
+
 /**
  * The other place a student's enrolment token has to live: Positron's secret
  * store, which the extension's `classroom-token` URI handler writes.
