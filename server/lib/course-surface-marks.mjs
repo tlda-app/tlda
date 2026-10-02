@@ -246,7 +246,7 @@ export function publicationPathForPage(file) {
  *
  * The published tree sits under `static/` beneath that URL on both sites, which
  * is the publication layout rather than a guess: the publication root is a
- * redirect stub to `static/` (`course-publication-build.mjs`), and both the
+ * redirect stub to `static/`, and both the
  * class site and the test site serve `<publication.url>/static/book/index.html`
  * — measured on each, with an invented filename returning 404 as a control.
  */

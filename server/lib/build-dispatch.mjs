@@ -23,13 +23,12 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
-import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject, outputDir as getOutputDir } from './project-store.mjs'
+import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
-import { coursePublicationGenerator, mergeQmdChapterManifest, refreshCoursePublicationIndexes, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { mergeQmdChapterManifest, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
 import { normalizedBookSource, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
@@ -1358,6 +1357,15 @@ async function recordAdmission(job) {
  * executor-side pre-boot fetch errors, a worker dead before its own catch)
  * never sends. Without this, the revision sits at `pending` and reads
  * `building` forever despite the failed queue row.
+ *
+ * A DOCUMENT row's failure records per document, not per project. The queue
+ * row already holds this document's terminal state; the lifecycle here reads
+ * `partial` — some error pages — with the failed units accumulated across
+ * settles, so the revision reflects the set rather than whichever document
+ * failed last. The log line appends attributed to its document for the same
+ * reason: concurrent documents share one project log, and an overwrite here
+ * is what erased sibling failures. Legacy and scope rows keep the
+ * whole-project record exactly as before.
  */
 async function recordDisposition(job, state, result = null) {
   // A stale refusal is RECORDED but never announced. `superseded` and
@@ -1404,6 +1412,8 @@ async function recordDisposition(job, state, result = null) {
   if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
   const diagnostic = result?.errorStack ? `${reason}\n${result.errorStack}` : reason
+  const document = job.documentRoot || ''
+  const documentReason = document && !reason.includes(document) ? `${document}: ${reason}` : reason
   // The admission is written first because `recordRevisionPhase` refuses a
   // revision it has never seen; admission normally already exists from the
   // admit path, so this is a no-op that covers only the ordering gap.
@@ -1411,7 +1421,13 @@ async function recordDisposition(job, state, result = null) {
     try {
       const lifecycle = await sourceLifecycleStore(job.name)
       lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
-      lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'build_failed', { ok: false, error: reason })
+      if (document) {
+        const current = lifecycle.listRevisionLifecycles(job.name).find(item => item.sourceRevision === job.sourceRevision)
+        const failedUnits = [...new Set([...(current?.build?.result?.failedUnits || []), document])]
+        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'partial', { ok: false, error: documentReason, failedUnits })
+      } else {
+        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'build_failed', { ok: false, error: reason })
+      }
     } catch (e) {
       // Best effort, same as the records below: this runs from the queue's
       // settle path, where throwing would abandon the rest of the disposition
@@ -1420,7 +1436,7 @@ async function recordDisposition(job, state, result = null) {
     }
   }
   try {
-    await updateProject(job.name, { buildStatus: 'error' })
+    await updateProject(job.name, { buildStatus: document ? 'partial' : 'error' })
   } catch (e) {
     // Best effort, and deliberately not fatal: this runs from the queue's
     // settle path, where throwing would abandon the rest of the disposition and
@@ -1430,13 +1446,35 @@ async function recordDisposition(job, state, result = null) {
     console.error(`[build] could not record failed disposition for ${job.name}: ${e?.message || e}`)
   }
   // No instance: this path runs after the worker is gone and its instance has
-  // been removed, so the reason is the only account that exists. This is the
-  // same call the worker makes, doing the same thing with the same writer.
-  try {
-    publishBuildDiagnostics(job.name, null, diagnostic)
-  } catch (e) {
-    // Never let recording the reason replace the failure being recorded.
-    console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
+  // been removed, so the reason is the only account that exists.
+  if (document) {
+    // Appended, attributed, never overwritten: this document shares the
+    // project log with its siblings, and the overwrite below is what erased
+    // their failures on a fail-after-fail.
+    try {
+      const logPath = join(projectDir(job.name), 'build.log')
+      let prefix = ''
+      try {
+        const existing = readFileSync(logPath, 'utf8')
+        if (existing && !existing.endsWith('\n')) prefix = '\n'
+      } catch {
+        // No log yet: this line starts it.
+      }
+      const documentDiagnostic = documentReason + (result?.errorStack ? `\n${result.errorStack}` : '')
+      appendFileSync(logPath, `${prefix}[build] ${documentDiagnostic}\n`)
+    } catch (e) {
+      // Never let recording the reason replace the failure being recorded.
+      console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
+    }
+  } else {
+    // This is the same call the worker makes, doing the same thing with the
+    // same writer.
+    try {
+      publishBuildDiagnostics(job.name, null, diagnostic)
+    } catch (e) {
+      // Never let recording the reason replace the failure being recorded.
+      console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
+    }
   }
   // The sentinel is the surface the pill and `tlda project errors` read, and
   // nothing above writes it on this path — lifecycle phase, buildStatus, and
@@ -1447,7 +1485,7 @@ async function recordDisposition(job, state, result = null) {
   // start-failure leaves the previous build's latex.log in place, and a stale
   // one masks the build.log line just written above on a fail-after-fail.
   try {
-    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now(), documentRoot: job.documentRoot || '' })
+    await reportBuildFailure(job.name, document ? documentReason : reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now(), documentRoot: document })
   } catch (e) {
     console.error(`[build] could not record failure sentinel for ${job.name}: ${e?.message || e}`)
   }
@@ -1540,7 +1578,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
         const completedAt = Date.parse(row.updated_at)
         return Number.isFinite(completedAt) && completedAt < builtAt
       })
-      if (finalState && build?.result?.ok === true && build?.result?.indexed !== false && afterAllRows) return 'done'
+      if (finalState && build?.result?.ok === true && afterAllRows) return 'done'
     }
     if (head && !(await git.isAncestor(head, revision))) {
       lifecycle.recordRevisionPhase(project, revision, 'build', 'superseded', {
@@ -1557,42 +1595,6 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       materializeLinks: true,
     })
     try {
-      // The course index verdict runs before the source publish advances
-      // the head: a revision whose required index cannot be produced is
-      // unpublishable, and takes the existing refused shape — build_failed
-      // recorded and reported, aggregate pending for retry — never a head
-      // move. Chapter bytes already published per-file stay live.
-      let indexedFlag = null
-      let indexMissing = []
-      if (coursePublicationGenerator(project) != null) {
-        const indexVerdict = await refreshCoursePublicationIndexes(project, revision, {
-          courseDir: join(instance.project, 'source'),
-          liveOutput: getOutputDir(project),
-          head,
-          runExclusive: operation => serializedPublication(project, operation),
-        })
-        indexMissing = Array.isArray(indexVerdict.absent) ? indexVerdict.absent : []
-        if (indexVerdict.indexed === false) {
-          const detail = `${indexVerdict.error || 'the course index could not be produced'}${indexMissing.length ? `; selected outputs missing at link time: ${indexMissing.join(', ')}` : ''}`
-          console.error(`[build] aggregate of ${project} ${revision}: ${detail}`)
-          lifecycle.recordRevisionPhase(project, revision, 'build', 'build_failed', {
-            ok: false,
-            error: detail,
-            indexed: false,
-            ...(Array.isArray(indexVerdict.absent) && indexVerdict.absent.length > 0 ? { indexAbsent: indexVerdict.absent } : {}),
-          })
-          try {
-            await reportBuildFailure(project, `revision ${revision} built but its course index failed: ${detail}`, revision, acceptSeq)
-          } catch (reportError) {
-            // Best-effort visibility only: the phase record above is the
-            // durable account of this failure, so a reporting fault must not
-            // mask it by throwing a second error out of the verdict path.
-            console.error(`[build] could not report the index failure of ${project} ${revision}: ${reportError?.message || reportError}`)
-          }
-          return 'failed'
-        }
-        if (indexVerdict.indexed === true) indexedFlag = { indexed: true, indexedAt: indexVerdict.indexedAt ?? null, indexAbsent: indexMissing }
-      }
       const publication = await publishBuildInstance(project, revision, acceptSeq, instance.project, [], ['source'])
       if (!publication.published) {
         // Refused is a failure, not a supersede: the publish already
@@ -1625,7 +1627,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // a scope-only revision (an outside-tree push) keeps `not_required`,
       // exactly like the skipped builds that publish took this path for.
       if (rows.some(row => (row.document_root || '') !== '')) {
-        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: indexMissing.length === 0, ...(indexedFlag || {}), ...(indexMissing.length ? { indexAbsent: indexMissing } : {}) })
+        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: true })
       }
       void queue.publishedHeadChanged(project, revision).catch(error => {
         console.error(`[build:${project}] aggregated ${revision} but the head-change kill failed: ${error?.message || error}`)
@@ -1637,11 +1639,10 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // no-op at the head check before ever reaching the preview again.
       const notifyError = await notifyPublishedHead(headNotifier, project, revision, acceptSeq)
       const previewError = await refreshPreviewCopy(project)
-      if (notifyError || previewError || indexMissing.length) {
+      if (notifyError || previewError) {
         const parts = [
           notifyError ? `source-room notification failed (${notifyError})` : null,
           previewError ? `preview copy not refreshed (${previewError})` : null,
-          indexMissing.length ? `selected outputs were missing at link time: ${indexMissing.join(', ')}; missing document outputs have linked error pages` : null,
         ].filter(Boolean)
         try {
           await reportBuildFailure(project, `revision ${revision} published but ${parts.join(' and ')}`, revision, acceptSeq)
@@ -1733,21 +1734,18 @@ const QMD_RENDER_IGNORED_STEMS = new Set([
  * and every walkable markdown file, and no full materialization; the
  * selectors run over a touch-tree of real text and placeholders.
  *
- * The touch-tree carries real bytes for the yamls the selectors parse,
- * every markdown-family file the dependency closure can walk into, and the
- * `bin/generate-index.py` bytes when the manifest lists them — plus empty
- * placeholders for every other manifest path including assets, so a
- * date-derived membership selector can read the same tree. Manifest links
+ * The touch-tree carries real bytes for the yamls the selectors parse
+ * and every markdown-family file the dependency closure can walk into —
+ * plus empty placeholders for every other manifest path including assets.
+ * Manifest links
  * re-link through the materializer's own resolver rather than writing
  * their target strings as bytes, so every reader sees the linked content
  * exactly as the render materialization does.
  *
  * `members` overrides the derived membership outright when supplied. Without
- * it, a course carrying `bin/generate-index.py` takes its membership from
- * that selector's computed documents and decks, so future chapters get no
- * rows at all; courses without it keep the authored declarations plus the
- * main-file fallback. Only members are ever admitted, so withholding is
- * the absence of a member here, not a render rule.
+ * it, membership is the authored declarations plus the main-file fallback.
+ * Only members are ever admitted, so withholding is the absence of a
+ * member here, not a render rule.
  */
 export async function chapterDocumentsForRevision(project, revision, { members: memberOverride = null } = {}) {
   const lifecycle = await sourceLifecycleStore(project)
@@ -1769,20 +1767,24 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
   // placeholder here blinds it past that file and silently drops the
   // members only reachable through it.
   const mdPaths = manifestPaths.filter(path => /\.(qmd|md|markdown|rst|rmd)$/i.test(path))
-  const indexScript = manifestPaths.filter(path => path === 'bin/generate-index.py')
   const modes = new Map(manifest.map(entry => [entry.path, entry.mode]))
   // Every link's blob is its target string, and the touch-tree below
   // re-links rather than writing it: link targets are bytes-cheap and the
   // selectors must read through them, never parse them.
   const linkPaths = manifestPaths.filter(path => modes.get(path) === '120000')
-  const wanted = [...new Set([...ymlPaths, ...mdPaths, ...indexScript, ...linkPaths])]
+  const wanted = [...new Set([...ymlPaths, ...mdPaths, ...linkPaths])]
   const blobs = wanted.length ? await lifecycle.readRevisionFiles(revision, wanted) : new Map()
   // `readRevisionFiles` fails open to an empty map; admission may not. Every
   // wanted path came from this revision's manifest, so any miss is a failed
   // read, and deriving membership from a partial tree would silently drop
-  // documents. Throw — the proposal is durable and the daemon retries.
+  // documents. Throw — but as a transport failure, not a refusal: the proposal
+  // ref stays on disk, the daemon reconciles the admission once immediately
+  // and every later push re-admits all standing refs, startup recovery
+  // re-admits them too, and the admission outcome notifier already warns the
+  // owner. Nothing is dropped; the same revision is admitted when read whole.
   if (blobs.size < wanted.length) {
-    throw new Error(`[build:${project}] could not read ${wanted.length - blobs.size} revision file(s) for ${revision.slice(0, 12)}; refusing partial admission`)
+    const missing = wanted.filter(path => !blobs.has(path))
+    throw new Error(`[build:${project}] could not read ${missing.length} revision file(s) for ${revision.slice(0, 12)} (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? `, +${missing.length - 5} more` : ''}); leaving the proposal for retry`)
   }
   // A wanted link's target carries the bytes its selectors actually read,
   // so file targets of wanted links join the fetch when their own path did
@@ -1799,10 +1801,12 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
     if (!blobs.has(target) && manifestSet.has(target)) targetPaths.push(target)
   }
   if (targetPaths.length > 0) {
-    const extra = await lifecycle.readRevisionFiles(revision, [...new Set(targetPaths)])
+    const uniqueTargets = [...new Set(targetPaths)]
+    const extra = await lifecycle.readRevisionFiles(revision, uniqueTargets)
     for (const [path, bytes] of extra) blobs.set(path, bytes)
-    if (blobs.size < wanted.length + new Set(targetPaths).size) {
-      throw new Error(`[build:${project}] could not read link target(s) for ${revision.slice(0, 12)}; refusing partial admission`)
+    const missingTargets = uniqueTargets.filter(path => !blobs.has(path))
+    if (missingTargets.length > 0) {
+      throw new Error(`[build:${project}] could not read link target(s) for ${revision.slice(0, 12)} (${missingTargets.slice(0, 5).join(', ')}${missingTargets.length > 5 ? `, +${missingTargets.length - 5} more` : ''}); leaving the proposal for retry`)
     }
   }
   const tmp = mkdtempSync(join(tmpdir(), `qmd-admit-${project}-`))
@@ -1819,22 +1823,13 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
         symlinkSync(join(tmp, resolveRevisionLinkTarget(path, blobs.get(path))), dest)
         continue
       }
-      // Real bytes for the yamls the selectors parse, every markdown file
-      // the dependency closure walks, and the generator script a
-      // date-derived selector runs; empty placeholders everywhere else
-      // (existence checks only).
+      // Real bytes for the yamls the selectors parse and every markdown
+      // file the dependency closure walks; empty placeholders everywhere
+      // else (existence checks only).
       const content = blobs.get(path)
-      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || mdPaths.includes(path) || path === 'bin/generate-index.py') ? content : '')
+      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || mdPaths.includes(path)) ? content : '')
     }
-    // A course carrying the index generator takes its membership from the
-    // generator's computed selection; courses without it keep the authored
-    // declarations exactly as before. The selector reads the touch-tree's
-    // real index text and generator bytes, and existence-checks the rest.
-    let selected = memberOverride
-    if (!selected && existsSync(join(tmp, 'bin', 'generate-index.py'))) {
-      const spec = await deriveCourseBookSpec(tmp)
-      selected = [...(spec.documents || []), ...(spec.decks || [])]
-    }
+    const selected = memberOverride
     const members = new Set(
       (selected ?? [...quartoBookRoots(tmp), ...qmdDeckRenderRoots(tmp)]).map(normalizedBookSource),
     )
@@ -1855,43 +1850,66 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
     // Each member's searchable text is its transitive markdown closure,
     // not its own bytes alone: an asset an include references implicates
     // the including chapter exactly as a direct reference does. The
-    // closure walks the touch-tree's real markdown bytes. Loud throughout:
-    // a degraded closure searches a subset, and the admit-all backstop
-    // fires only on zero matches anywhere — so a partial text silently
-    // drops the members reachable only through what it missed.
+    // closure walks the touch-tree's real markdown bytes.
+    //
+    // A member whose text cannot be computed is admitted anyway, with empty
+    // search text and a force-admit below. Admission selects which documents
+    // to build; it never validates whether they can build — that is the
+    // build's to error, with a log and a record, rather than this loop's to
+    // refuse with neither. The failure is said out loud here, naming member
+    // and dependency, so the substitution is visible where it happens.
     const memberTexts = new Map()
+    const unrouted = new Set()
     for (const member of members) {
-      let closure = null
       try {
-        closure = scanMarkdownDependencyClosure(member, tmp, { includeNavigationLinks: false })
-      } catch (error) {
-        throw new Error(`[qmd] cannot scan dependencies of ${member}: ${error?.message || error}`)
-      }
-      // Missing markdown the walk could not enter leaves this member's
-      // search text provably incomplete, so the revision cannot route and
-      // fails here naming the evidence. Missing assets carry no references
-      // and change nothing about the search; the render judges them, as
-      // the seed path always has.
-      const missingDocs = (closure.missing || []).filter(entry => /\.(md|markdown|qmd)$/i.test(entry?.path || ''))
-      if (missingDocs.length > 0) {
-        const first = missingDocs[0]
-        throw new Error(`[qmd] ${member} includes ${first.path} which is absent from the revision${missingDocs.length > 1 ? ` (${missingDocs.length} missing)` : ''}`)
-      }
-      const texts = []
-      for (const rel of closure.markdown || []) {
-        if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
-          throw new Error(`[qmd] dependency ${JSON.stringify(rel)} of ${member} escapes the revision tree`)
-        }
+        let closure = null
         try {
-          texts.push(readFileSync(join(tmp, rel), 'utf8'))
+          closure = scanMarkdownDependencyClosure(member, tmp, { includeNavigationLinks: false })
         } catch (error) {
-          if (error?.code === 'ENOENT') throw new Error(`[qmd] dependency ${rel} of ${member} is absent from the revision`)
-          throw new Error(`[qmd] cannot read dependency ${rel} of ${member}: ${error?.message || error}`)
+          throw new Error(`[qmd] cannot scan dependencies of ${member}: ${error?.message || error}`)
         }
+        // Missing markdown the walk could not enter leaves this member's
+        // search text provably incomplete. Missing assets carry no references
+        // and change nothing about the search; the render judges them, as
+        // the seed path always has.
+        const missingDocs = (closure.missing || []).filter(entry => /\.(md|markdown|qmd)$/i.test(entry?.path || ''))
+        if (missingDocs.length > 0) {
+          const first = missingDocs[0]
+          throw new Error(`[qmd] ${member} includes ${first.path} which is absent from the revision${missingDocs.length > 1 ? ` (${missingDocs.length} missing)` : ''}`)
+        }
+        const texts = []
+        for (const rel of closure.markdown || []) {
+          if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+            throw new Error(`[qmd] dependency ${JSON.stringify(rel)} of ${member} escapes the revision tree`)
+          }
+          try {
+            texts.push(readFileSync(join(tmp, rel), 'utf8'))
+          } catch (error) {
+            if (error?.code === 'ENOENT') throw new Error(`[qmd] dependency ${rel} of ${member} is absent from the revision`)
+            throw new Error(`[qmd] cannot read dependency ${rel} of ${member}: ${error?.message || error}`)
+          }
+        }
+        memberTexts.set(member, texts.join('\n'))
+      } catch (error) {
+        // Deliberate recovery, not a swallow: this is the per-document
+        // admission rule. A member whose closure cannot be walked used to
+        // throw here and refuse the WHOLE revision, so one missing include
+        // meant no document built at all and there was no build, no log and
+        // no error page to show for it. Admitting it instead costs its
+        // routing text — recorded by `unrouted` below, which is what makes
+        // routing admit the member rather than drop it — and the failure
+        // reaches the operator named rather than as silence.
+        console.error(`[build:${project}] ${revision.slice(0, 12)} admits ${member} without routing text: ${error?.message || error}`)
+        unrouted.add(member)
+        memberTexts.set(member, '')
       }
-      memberTexts.set(member, texts.join('\n'))
     }
-    return mapChangedFilesToDocuments(changed, { members, memberTexts })
+    // Unrouted members bypass the change search: with empty text no change
+    // implicates them, so routing alone would drop them exactly when they
+    // are broken. Overbuild converges; underbuild lies.
+    const docs = new Set(mapChangedFilesToDocuments(changed, { members, memberTexts }))
+    for (const member of unrouted) docs.add(member)
+    return [...docs].sort()
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

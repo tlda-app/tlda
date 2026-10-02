@@ -5,9 +5,6 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'no
 import { dirname, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { chapterHeadingFor } from './chapter-heading.mjs'
-import { injectBridge } from './html-injector.mjs'
-import { injectPresentationSwitch } from './presentation-switch.mjs'
 
 /**
  * Make the copy carry the app, pointed at this destination.
@@ -27,20 +24,6 @@ import { injectPresentationSwitch } from './presentation-switch.mjs'
  * SOURCE MAPS DO NOT GO OUT. They are 32MB of the 49MB build and they are for
  * whoever is debugging the app, not for a course site.
  */
-/**
- * The App switch link a static twin carries back to its canvas page.
- *
- * Relative, never root-relative: a copy served from a project-pages subpath
- * breaks a `/app/...` link, while a relative link resolves against the static
- * page's own directory on every base. The twin sits at the same depth as the
- * canvas page (one leading segment swapped), so climbing out of its directory
- * always lands on the copy root.
- */
-export function staticAppSwitchHref(file, staticFile) {
-  const climb = '../'.repeat(staticFile.split('/').length - 1)
-  return `${climb}app.html?location=${encodeURIComponent(file.replace(/^app\//, ''))}`
-}
-
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, document = null }) {
   const previousConfigDir = process.env.TLDA_CONFIG_DIR
   const previousEnv = process.env.TLDA_ENV
@@ -74,55 +57,6 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     : raw.replace('</head>', `${tag}\n</head>`)
   await writeFile(join(staging, 'app.html'), html)
 
-  // THE CANVAS PAGES GET THEIR BRIDGE WRITTEN IN, because a file server cannot
-  // inject one per request and the server does. Same function, same arguments,
-  // derived from the same page list -- `chapterHeadingFor` exists so this is
-  // sharing rather than a second copy of the numbering rule.
-  //
-  // `basePath` is empty on purpose. The server passes `/docs/<name>/` so that a
-  // `../figs/` reference resolves against the served URL; in a copy the pages
-  // sit at the depth they were written for, so rewriting those references would
-  // break the ones that currently work.
-  //
-  // `ownWorkUrl` is empty because it cannot be anything else: the server
-  // computes it per person, per request. A published page therefore has no
-  // "your work" link, which is a difference in what the page offers rather than
-  // a detail of how it is built.
-  if (config.pages === 'files') {
-    const appRoot = join(staging, 'app')
-    if (existsSync(appRoot)) {
-      const pageInfo = JSON.parse(await readFile(join(staging, 'page-info.json'), 'utf8').catch(() => '[]'))
-      for (const page of pageInfo) {
-        const file = String(page?.file || '')
-        if (!file.startsWith('app/') || !/\.html?$/i.test(file)) continue
-        const path = join(staging, ...file.split('/'))
-        if (!existsSync(path)) continue
-        const heading = chapterHeadingFor(pageInfo, file)
-        const source = await readFile(path, 'utf8')
-        await writeFile(path, injectBridge(
-          source,
-          '',
-          heading.chapterTitle,
-          heading.isFirstPage,
-          { prev: heading.navPrev, next: heading.navNext },
-          '',
-        ))
-
-        const staticFile = file.replace(/^app\//, 'static/')
-        const staticPath = join(staging, ...staticFile.split('/'))
-        if (!existsSync(staticPath)) {
-          throw new Error(
-            `${staticFile} is missing from the staged copy, so the App switch link for ${file} has nowhere to go. ` +
-            `A publish that silently dropped it would report success while shipping static pages with no way back to the app. Nothing was pushed.`,
-          )
-        }
-        const staticHtml = await readFile(staticPath, 'utf8')
-        const href = staticAppSwitchHref(file, staticFile)
-        await writeFile(staticPath, injectPresentationSwitch(staticHtml, href, 'App'))
-      }
-    }
-  }
-
   // A copy whose pages are files needs the list of them as a file too. The
   // server answers `/docs/manifest.json` by walking its projects directory;
   // there is nothing to walk here, so the publish writes what it already knows
@@ -145,15 +79,6 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     // second call to make, so the file carries what that call would have said.
     const { basePath: _derivedByTheClient, ...entry } = document.record
     await writeFile(join(staging, 'manifest.json'), `${JSON.stringify({ documents: { [document.name]: entry } }, null, 2)}\n`)
-  }
-  for (const file of ['static/index.html', 'static/book/index.html', 'app/book/index.html']) {
-    const path = join(staging, file)
-    if (!existsSync(path)) continue
-    const href = staticAppSwitchHref('app/book/index.html', file)
-    const source = await readFile(path, 'utf8')
-    const patched = source.replace(/(<a\b[^>]*\bhref=)(["'])[^"']*\2([^>]*>\s*app\s*<\/a>)/gi,
-      (_anchor, open, quote, close) => `${open}${quote}${href}${quote} data-tlda-app-shell target="_top"${close}`)
-    if (patched !== source) await writeFile(path, patched)
   }
   return { config, shell: 'app.html', manifest: config.pages === 'files' }
 }
@@ -180,12 +105,9 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
   }
   await rm(into, { recursive: true, force: true })
   await mkdir(dirname(into), { recursive: true })
-  // Dereferenced, because the patch below REWRITES the staged static twins
-  // (the App switch link) and the static tree shares its identical files
-  // with the app tree as symlinks. Staging the links would make that write
-  // follow the link and inject the static page's switch into the app page —
-  // corrupting the canvas copy while reporting success. A tree with no links
-  // copies identically either way.
+  // Dereferenced, because the preview manifest below skips symlinks: a
+  // staged link would vanish from the manifest while its bytes serve. A
+  // tree with no links copies identically either way.
   await cp(outputDir, into, { recursive: true, dereference: true })
   return patchStagedTreeForDestination({ staging: into, distDir, configDir, document })
 }

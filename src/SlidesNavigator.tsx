@@ -13,7 +13,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, type Editor } from 'tldraw'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
-import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import type { SvgDocument } from './svgDocumentLoader'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
@@ -294,7 +293,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // identity actually changes; the opacity repair and mode class still run
   // every time.
   const initialNavKeyRef = useRef<string | null>(null)
-  const linearizedKeyRef = useRef<string | null>(null)
   // On mount: fix stale opacity and navigate to the first page
   useEffect(() => {
     for (let i = 0; i < document.pages.length; i++) {
@@ -316,18 +314,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       postDeckNavActive(deckShapeId, true)
     }
     const navKey = `${document.name} ${document.pages[0]?.shapeId ?? ''} ${totalSlides}`
-    // ?linearize=1 runs the client-side export once per deck identity: the
-    // clone walks its own copy, so this fires without waiting on the live
-    // deck's load state. No visuals — the file downloads and the outcome
-    // lands on window.__tldaLinearizeResult for agents to read.
-    const linearizeKey = `${navKey} linearize`
-    if (isLinearizeRequested() && linearizedKeyRef.current !== linearizeKey) {
-      const deckSrc = document.pages[0]?.src
-      if (deckSrc) {
-        linearizedKeyRef.current = linearizeKey
-        void runQueryTriggeredLinearize(deckSrc, document.name)
-      }
-    }
     if (initialNavKeyRef.current !== navKey) {
       initialNavKeyRef.current = navKey
       if (embedded) {

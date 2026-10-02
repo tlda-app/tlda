@@ -10,11 +10,10 @@
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
 import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
-import { applySelectedRenderSource } from '../server/lib/build-qmd.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, qmdDocumentRootPaths, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { normalizedBookSource, qmdDeckRenderRoots, qmdDocumentRootPaths, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -183,34 +182,16 @@ async function renderRelevance(msg, lifecycle) {
 // deletions a superseded revision never rendered.
 async function stageScopeSettle(msg, relevance, instanceProject) {
   const scopeSrcDir = join(instanceProject, 'source')
-  // Selected membership before reading declarations: the settle prunes
-  // what the course no longer selects, not just what it never declared.
-  const selected = await applySelectedRenderSource(msg.name, scopeSrcDir)
   const declaredSources = [...quartoBookRoots(scopeSrcDir), ...qmdDeckRenderRoots(scopeSrcDir)]
-  if (declaredSources.length === 0 && !selected) {
+  if (declaredSources.length === 0) {
     const project = await readProject(msg.name)
     declaredSources.push(...qmdDocumentRootPaths(project))
-  }
-  const deckPairs = qmdDeckChapterPairs(scopeSrcDir, () => {})
-  let quartoYml = null
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(scopeSrcDir, name)
-    if (!existsSync(path)) continue
-    try {
-      quartoYml = readFileSync(path, 'utf8')
-    } catch (error) {
-      if (error?.code === 'ENOENT') break
-      throw new Error(`[qmd] cannot read ${path}: ${error?.message || error}`)
-    }
-    break
   }
   await getBuildReporter().settleQmdManifests(msg.name, {
     sourceRevision: msg.sourceRevision,
     acceptSeq: msg.acceptSeq,
     declaredSources,
     changedFiles: relevance?.scopeChangedFiles ?? relevance?.changedFiles ?? [],
-    quartoYml,
-    deckPairs,
   })
   console.log(`[build-worker] ${msg.name}: scope settles ${declaredSources.length} declared document(s)`)
 }

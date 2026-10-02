@@ -1,11 +1,10 @@
 /**
- * incremental-qmd-build.mjs — host-independent Quarto render/link helpers.
+ * incremental-qmd-build.mjs — host-independent Quarto render helpers.
  *
- * Single-chapter rendering (`renderOneChapter`, `renderOneDeck`), the native
- * link that writes page-info.json, toc.json and the document manifest
- * (`linkNativeQmdOutput`), and the scope selectors, freeze handling and
- * artifact sync the build-service adapter calls. It takes explicit inputs
- * and keeps no project store, no credentials and no publication path.
+ * Single-document rendering (`renderSingleQmdDocument`), the output-file
+ * mappers, freeze handling and artifact sync the build-service adapter
+ * calls. It takes explicit inputs and keeps no project store, no
+ * credentials and no publication path.
  *
  * Host independence is structural, not promised: this module imports no
  * project store, no build instance, no publication path and no credentials —
@@ -27,11 +26,10 @@ import { promisify } from 'util'
 import { parse as parseYaml } from 'yaml'
 
 import { scanMarkdownDependencyClosure, scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
-import { createDocumentManifest, readDocumentManifest } from './document-manifest.mjs'
+import { createDocumentManifest } from './document-manifest.mjs'
 import { deckPageInfo } from './slides-parser.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 import { withoutAbsentSupportFilters } from './qmd-support-filters.mjs'
-import { findTldaManifests, manifestTitleFromHtml, readTldaManifest } from './tlda-manifest.mjs'
 import { injectQuartoOutputProvenance } from './quarto-output-provenance.mjs'
 import { markQuartoSourceLines } from './quarto-source-lines.mjs'
 
@@ -464,10 +462,6 @@ export function qmdOutputFileForSource(sourceFile) {
     .replace(/\.qmd$/i, '.html')
 }
 
-export function qmdRenderedOutputFileForSource(outDir, sourceFile) {
-  return qmdRenderedOutputFilesForSource(outDir, sourceFile)[0] || null
-}
-
 export function qmdDeclaredOutputFilesForSource(outDir, sourceFile) {
   const normalizedSource = String(sourceFile || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const sourcePath = join(outDir, normalizedSource)
@@ -693,60 +687,6 @@ export function writeTocJson(outputDir, pageInfo) {
   return toc
 }
 
-export function assembleQuartoBookToc(bookToc, chapterPages, deckPages, missingDecks = []) {
-  const deckByChapter = new Map()
-  for (let i = 0; i < deckPages.length; i++) {
-    const deck = deckPages[i]
-    const entries = deckByChapter.get(deck.map) || []
-    // `deckOf` names the chapter root this deck belongs to, so the panel can
-    // put the deck affordance beside its chapter without parsing titles. The
-    // section row itself stays: it is the deck's own row, carrying its own
-    // bullet mark and fold position.
-    entries.push({ title: `${deck.title} — Slides`, level: 'section', page: chapterPages.length + i + 1, deckOf: deck.map })
-    deckByChapter.set(deck.map, entries)
-  }
-  // A declared deck with no render still gets a row, beside its chapter, with
-  // NO PAGE. `page` numbers a row into `pages[n - 1]`, so there is no number
-  // that could be right here and a wrong one sends the reader to somebody
-  // else's document; `source` is what identifies it instead, and a reader that
-  // cannot navigate it is correct — there is nothing to navigate to. Without
-  // this the deck simply vanishes from the contents when it breaks, which is
-  // the failure hardest to notice and the one worth noticing most.
-  for (const { deck, chapter } of missingDecks) {
-    const title = basename(deck).replace(/-slides\.qmd$/i, '').replace(/^chapter-/, '').replace(/-/g, ' ')
-    const entries = deckByChapter.get(chapter || deck) || []
-    entries.push({ title: `${title} — Slides`, level: 'section', page: null, source: deck, unbuilt: true, deckOf: chapter || deck })
-    deckByChapter.set(chapter || deck, entries)
-  }
-  const toc = []
-  const attachedDecks = new Set()
-  for (const entry of bookToc) {
-    const chapter = chapterPages[entry.page - 1]?.source?.file
-    // `chapterRoot` is the declared chapter root this row is, so the panel can
-    // match a deck row's `deckOf` against it exactly. Titles reflow through
-    // renders; roots are the pairing the build already used.
-    toc.push({ ...entry, chapterRoot: chapter })
-    const attached = deckByChapter.get(chapter) || []
-    toc.push(...attached)
-    for (const deck of attached) attachedDecks.add(deck.page)
-  }
-  for (let i = 0; i < deckPages.length; i++) {
-    const page = chapterPages.length + i + 1
-    if (!attachedDecks.has(page)) toc.push({ title: `${deckPages[i].title} — Slides`, level: 'chapter', page, deckOf: deckPages[i].map })
-  }
-  return toc
-}
-
-function isNativeTldaProject(dir) {
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(dir, name)
-    if (!existsSync(path)) continue
-    const config = parseYaml(readFileSync(path, 'utf8'))
-    return config?.project?.type === 'tlda'
-  }
-  return false
-}
-
 export function quartoBookRoots(dir) {
   for (const name of ['_quarto.yml', '_quarto.yaml']) {
     const path = join(dir, name)
@@ -772,154 +712,6 @@ export function normalizedBookSource(file) {
     .replace(/\\/g, '/')
     .replace(/^\.?\/+/, '')
     .replace(/\.handout\.qmd$/i, '.qmd')
-}
-
-export function qmdMissingSeedRoots(declaredRoots, priorDocumentManifest, outDir = null) {
-  if (!priorDocumentManifest) return []
-  const seeded = new Set(
-    (priorDocumentManifest.pages || [])
-      .filter(page => !outDir || (page?.file && existsSync(join(outDir, page.file))))
-      .map(page => normalizedBookSource(page?.source?.file))
-      .filter(Boolean),
-  )
-  return (declaredRoots || []).filter(root => !seeded.has(normalizedBookSource(root)))
-}
-
-/**
- * Quarto's tlda manifest derives a source name from the rendered HTML name.
- * A document with `output-file:` therefore names a .qmd that does not exist.
- * Recover the authored root by matching the rendered file to the output each
- * root declares; the root is what provenance and source editing must address.
- */
-export function resolveQuartoBookPageSources(dir, pageInfo) {
-  const sourceByOutput = new Map()
-  for (const source of quartoBookRoots(dir)) {
-    for (const output of qmdDeclaredOutputFilesForSource(dir, source)) {
-      sourceByOutput.set(output.replace(/^_book\//, ''), source)
-    }
-  }
-  return pageInfo.map(page => {
-    const manifestSource = String(page.source?.file || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
-    if (manifestSource && existsSync(join(dir, manifestSource))) return page
-    const rendered = String(page.file || '').replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/^_book\//, '')
-    const source = sourceByOutput.get(rendered)
-    return source ? { ...page, source: { ...page.source, file: source } } : page
-  })
-}
-
-/**
- * Join the chapters a component render wrote without a manifest row.
- *
- * A component render never rewrites `tlda-manifest.json`, so a newly added
- * chapter lands in `_book/` with no manifest row pointing at it. Splice each
- * such rendered-but-unmanifested chapter into the seeded page list at the
- * position `_quarto.yml` declares, before the provenance loop and the ToC
- * build that both read that list.
- */
-export function joinRenderedButUnmanifestedChapters(outDir, seededPageInfo, bookDir, addLog = () => {}) {
-  const prefix = relative(outDir, bookDir).replace(/\\/g, '/')
-  const declaredBookSources = quartoBookRoots(outDir)
-  const renderedPageInfo = [...seededPageInfo]
-  for (const source of declaredBookSources) {
-    const normalizedSource = String(source).replace(/\\/g, '/').replace(/^\.?\/+/, '')
-    if (renderedPageInfo.some(page => normalizedBookSource(page.source?.file) === normalizedBookSource(normalizedSource))) continue
-    const renderedOutput = qmdRenderedOutputFilesForSource(outDir, normalizedSource)
-      .map(output => String(output).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
-      .find(output => existsSync(join(outDir, output)))
-    if (!renderedOutput) continue
-    const renderedHtml = readFileSync(join(outDir, renderedOutput), 'utf8')
-    // A failure placeholder on disk is not a render. The per-unit link step
-    // writes placeholders for not-yet-rendered chapters and then runs again,
-    // so without this the second pass joins its own placeholders as working
-    // renders. They fall through to the failed-chapter row below instead,
-    // which names them honestly.
-    if (renderedHtml.includes('tlda-build-failure')) continue
-    const file = prefix
-      ? `${prefix}/${renderedOutput.replace(/^_book\//, '')}`
-      : renderedOutput
-    const title = manifestTitleFromHtml(renderedHtml, renderedOutput)
-    const position = declaredBookSources.indexOf(normalizedSource)
-    let insertAt = renderedPageInfo.length
-    if (position !== -1) {
-      for (let i = 0; i < renderedPageInfo.length; i++) {
-        const otherPosition = declaredBookSources.indexOf(String(renderedPageInfo[i].source?.file || '').replace(/\\/g, '/').replace(/^\.?\/+/, ''))
-        if (otherPosition === -1 || otherPosition > position) { insertAt = i; break }
-      }
-    }
-    renderedPageInfo.splice(insertAt, 0, {
-      file,
-      width: 800,
-      height: 1200,
-      title,
-      format: 'qmd',
-      source: { type: 'project-source', format: 'qmd', file: normalizedSource },
-    })
-    addLog(`[qmd] ${normalizedSource}: rendered without a manifest row — joined the book at position ${insertAt + 1}`)
-  }
-  return renderedPageInfo
-}
-
-/**
- * Realize the book hierarchy declared in `_quarto.yml` against the pages that
- * Quarto rendered. Page titles remain document metadata; part/chapter level and
- * order come from the authored book structure, never from rendered navigation.
- */
-export function quartoBookToc(dir, pageInfo) {
-  let config
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(dir, name)
-    if (!existsSync(path)) continue
-    config = parseYaml(readFileSync(path, 'utf8'))
-    break
-  }
-  const chapters = config?.book?.chapters
-  if (!Array.isArray(chapters)) return null
-
-  const partSources = new Set()
-  const declaredSources = []
-  const visit = (value, level = 'chapter') => {
-    if (typeof value === 'string') {
-      if (!value.toLowerCase().endsWith('.qmd')) return
-      const source = normalizedBookSource(value)
-      if (!declaredSources.includes(source)) declaredSources.push(source)
-      if (level === 'part') partSources.add(source)
-      return
-    }
-    if (Array.isArray(value)) {
-      for (const entry of value) visit(entry, level)
-      return
-    }
-    if (!value || typeof value !== 'object') return
-    if (value.part) visit(value.part, 'part')
-    if (value.chapters) visit(value.chapters, 'chapter')
-  }
-  visit(chapters)
-
-  const renderedSources = pageInfo.map(page => normalizedBookSource(page.source?.file))
-  let previous = -1
-  for (const source of declaredSources) {
-    const position = renderedSources.indexOf(source)
-    if (position === -1) throw new Error(`[toc] _quarto.yml declares ${source}, but the render did not produce it`)
-    if (position <= previous) throw new Error(`[toc] rendered page order disagrees with _quarto.yml at ${source}`)
-    previous = position
-  }
-
-  return pageInfo.map((page, index) => {
-    const source = renderedSources[index]
-    return {
-      title: page.title || source || `Page ${index + 1}`,
-      level: partSources.has(source) ? 'part' : 'chapter',
-      page: index + 1,
-    }
-  })
-}
-
-export function orderQuartoBookPages(dir, pageInfo) {
-  const declaredOrder = quartoBookRoots(dir).map(normalizedBookSource)
-  return pageInfo.sort((a, b) => (
-    declaredOrder.indexOf(normalizedBookSource(a.source?.file))
-    - declaredOrder.indexOf(normalizedBookSource(b.source?.file))
-  ))
 }
 
 function normalizeChangedPath(file) {
@@ -1216,67 +1008,6 @@ export function syncUnplacedChangedFiles(outDir, bookDir, orphans, referenced, a
   return synced
 }
 
-/**
- * The documents a change set renders: every changed root plus every document
- * whose dependencies changed. Null means the whole project; [] means the set
- * resolved to nothing renderable (artifacts only — the caller syncs those and
- * renders nothing).
- *
- * The rule is total: every changed file maps somewhere, and a set that omits
- * a changed root is never returned. The old rule returned null on ANY non-root
- * and let a stale-fallback substitute the wrong set — measured on the course,
- * chapter + `_quarto.yml` rendered only index.qmd while the chapter edit sat
- * silently missing from its page and the build reported success. Config still
- * widens to the whole project (its fan-out is every page), but the widening is
- * announced with the files that caused it rather than failing over silently.
- */
-export function qmdIncrementalRenderRoots(outDir, changedFiles = [], sourceLinks = null) {
-  const documentRoots = qmdDocumentRootSet(outDir)
-  const changed = [...new Set((changedFiles || []).map(normalizeChangedPath))]
-  if (changed.length === 0) return null
-  const direct = changed.filter(file => documentRoots.has(file))
-  const nonRoots = changed.filter(file => !documentRoots.has(file))
-  if (nonRoots.some(isQuartoConfigFile)) return null
-  const stale = qmdDocumentsStaleByDependency(outDir, nonRoots, sourceLinks)
-  return [...new Set([...direct, ...stale])]
-}
-
-/**
- * The page sources the post-render loop may rewrite, as a set: this build's
- * components, plus whatever the book join admitted that the seed did not
- * already carry. A whole-project render (null scope) admits everything; an
- * incremental render admits its components and its newly-joined chapters, and
- * every seeded page passes through byte-identical.
- */
-export function qmdFreshPageSources(renderedPageInfo, componentPages, seededSources, incrementalRoots) {
-  const fresh = new Set((componentPages || []).map(page => normalizedBookSource(page.source?.file)))
-  if (incrementalRoots === null) {
-    for (const page of renderedPageInfo || []) fresh.add(normalizedBookSource(page.source?.file))
-  } else {
-    for (const page of renderedPageInfo || []) {
-      if (!seededSources.has(normalizedBookSource(page.source?.file))) fresh.add(normalizedBookSource(page.source?.file))
-    }
-  }
-  return fresh
-}
-
-/**
- * An incremental scope is sound only on top of a seeded prior render: without
- * carried outputs, every unrendered document would publish as a stub and every
- * unrendered deck would drop. A render that asked for incremental files but
- * received no seed renders everything instead. seeded is true (carried),
- * false (asked, absent), or null (this render has no seed concept).
- */
-export function changedFilesWithSeedFallback(changedFiles, seeded) {
-  if (seeded === false && (changedFiles || []).length > 0) return null
-  return changedFiles
-}
-
-export function clearQmdFreeze(outDir, root) {
-  const normalized = String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '').replace(/\.qmd$/i, '')
-  rmSync(join(outDir, '_freeze', normalized), { recursive: true, force: true })
-}
-
 // A script a chunk loads is a dependency of the document, and the markdown
 // closure cannot see it -- it walks includes and assets, and `source(...)` is
 // neither. Measured on the course: of 37 chapters with a shared dependency, 35
@@ -1302,184 +1033,10 @@ export function qmdChunkSourcedFiles(documentPath, projectDir) {
   return found
 }
 
-/**
- * The documents whose results are stale because something they depend on changed.
- *
- * WHY THIS HAS TO EXIST. Quarto's freeze hash is md5 of the document's OWN bytes
- * and nothing else -- `freezeInputHash` reads one file, and that comparison is
- * the only gate before a thaw. So a changed include, a changed sourced script, a
- * changed data file invalidates NOTHING. The document thaws and the page keeps
- * the old numbers.
- *
- * Demonstrated 2026-09-13 with a control: change a sourced script, the page is
- * unchanged; change the document's own bytes, the page updates. The second is
- * what makes the first evidence rather than a broken rig.
- *
- * RENDERING THE WHOLE BOOK DOES NOT FIX IT, which is the part that misleads.
- * Each document is still checked against its own hash, so every unchanged
- * chapter thaws exactly as it would have. Falling back to a whole-project render
- * on a shared-input change therefore buys nothing at all -- it costs the whole
- * book's wall clock and propagates the change to no one.
- *
- * The document whose own bytes changed is not in this list. Quarto's hash
- * already catches that one, and it is the only case it catches.
- */
-export function qmdDocumentsStaleByDependency(outDir, changedFiles = [], sourceLinks = null) {
-  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
-  const changed = new Set(
-    (changedFiles || []).map(file => canonical(normalizeChangedPath(file))),
-  )
-  if (changed.size === 0) return []
-
-  // WITHOUT navigation links (see qmdDocumentDependencyMap): a link
-  // `[text](other.qmd)` is not a build dependency — the linking page renders
-  // byte-identically whatever the linked page contains. Measured on the course:
-  // index.qmd links every chapter, so link-following marked index stale on
-  // every chapter edit and dropped its frozen R results, then rendered nothing
-  // for it. Includes, images and `source(...)` edges stay: those genuinely
-  // change the depending page.
-  const stale = []
-  for (const [document, dependencies] of qmdDocumentDependencyMap(outDir, sourceLinks)) {
-    // Both forms: a changed target whose bytes a link-root materializes is
-    // still the changed document itself, and Quarto's own hash catches it
-    // off the materialized bytes.
-    if (changed.has(document) || changed.has(canonical(document))) continue
-    if ([...dependencies].some(dependency => changed.has(dependency))) stale.push(document)
-  }
-  return stale
-}
-
-/**
- * Publish a component render that Quarto wrote beside its source.
- *
- * Some book formats write a single-file render directly into the book output;
- * others write beside the source even though `quarto inspect` resolves the
- * project as a book. The latter is publishable only when it is still a prose
- * document. Refusing reveal output is the guard that prevents the incident in
- * which directory metadata turned a chapter into a deck and that deck replaced
- * the last good prose page.
- */
-export function publishIncrementalQmdOutput(outDir, root) {
-  const rendered = qmdOutputFileForSource(root)
-  const sourceHtml = join(outDir, rendered)
-  if (!existsSync(sourceHtml)) return false
-  const html = readFileSync(sourceHtml, 'utf8')
-  if (isRevealDeck(html)) {
-    throw new Error(`[qmd] ${root}: component render produced a reveal deck instead of a book chapter`)
-  }
-  const manifest = readTldaManifest(outDir)
-  const bookHtml = join(manifest ? dirname(manifest.path) : join(outDir, '_book'), rendered)
-  mkdirSync(dirname(bookHtml), { recursive: true })
-  cpSync(sourceHtml, bookHtml)
-
-  const sourceFiles = join(outDir, rendered.replace(/\.html$/i, '_files'))
-  if (existsSync(sourceFiles)) {
-    const bookFiles = join(manifest ? dirname(manifest.path) : join(outDir, '_book'), rendered.replace(/\.html$/i, '_files'))
-    rmSync(bookFiles, { recursive: true, force: true })
-    cpSync(sourceFiles, bookFiles, { recursive: true })
-  }
-  return true
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-function sourceTitle(outDir, root) {
-  try {
-    const source = readFileSync(join(outDir, root), 'utf8')
-    // The document's own declared title first: it is what Quarto renders as
-    // the page title, so a chapter that failed to render keeps its real name.
-    const frontMatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
-    if (frontMatter) {
-      try {
-        const title = parseYaml(frontMatter[1])?.title
-        if (typeof title === 'string' && title.trim()) return title.trim()
-        if (typeof title === 'number') return String(title)
-      } catch {
-        // Malformed front matter still falls through to the authored heading.
-      }
-    }
-    // Otherwise the first top-level heading outside fenced code blocks. A bare
-    // `^# ` scan matches R comments (`# plot ...`) inside ```r fences —
-    // measured 2026-09-30, when a failed bootstrap homework took a code
-    // comment as its TOC title. Front matter is skipped the same way: YAML
-    // comments start with `#` too.
-    const body = frontMatter ? source.slice(frontMatter[0].length) : source
-    let inFence = false
-    for (const line of body.split(/\r?\n/)) {
-      if (/^(`{3,}|~{3,})/.test(line.trimStart())) { inFence = !inFence; continue }
-      if (inFence) continue
-      const heading = line.match(/^#\s+(.+)$/)
-      if (heading) return heading[1].replace(/\{[^}]*\}\s*$/, '').trim() || basename(root, '.qmd')
-    }
-    return basename(root, '.qmd')
-  } catch {
-    return basename(root, '.qmd')
-  }
-}
-
-export function failedChapterPage(outDir, root, error, { sourceDir = outDir, outputFile = null } = {}) {
-  const output = outputFile || qmdDeclaredOutputFilesForSource(sourceDir, root)[0]
-  if (!output) throw new Error(`[qmd] ${root}: no declared output for its failure page`)
-  if (outputFile && (outputFile.startsWith('/') || outputFile.split('/').includes('..'))) {
-    throw new Error(`[qmd] ${root}: refusing failure-page write outside the book: ${outputFile}`)
-  }
-  const rendered = `_book/${output}`
-  const title = sourceTitle(sourceDir, root)
-  mkdirSync(dirname(join(outDir, rendered)), { recursive: true })
-  writeFileSync(join(outDir, rendered), `<!doctype html><html><head><title>${escapeHtml(title)}</title></head><body><main><h1>${escapeHtml(title)}</h1><section class="tlda-build-failure"><h2>This chapter did not build</h2><pre>${escapeHtml(error)}</pre></section></main></body></html>\n`)
-  return {
-    file: rendered, width: 800, height: 1200, title, format: 'qmd', working: false, error,
-    source: { type: 'project-source', format: 'qmd', file: root },
-  }
-}
-
-// The manifest row for a chapter whose render failed but whose page stands:
-// the file is the last good render, already in the tree, and `working` is
-// false so the build reads partial and the page reads stale. Writes no
-// bytes — the tree is the standing page.
-function standingChapterPage(outDir, root, error) {
-  const rendered = `_book/${qmdDeclaredOutputFilesForSource(outDir, root)[0]}`
-  let title
-  try {
-    title = manifestTitleFromHtml(readFileSync(join(outDir, rendered), 'utf8'), rendered) || sourceTitle(outDir, root)
-  } catch {
-    title = sourceTitle(outDir, root)
-  }
-  return {
-    file: rendered, width: 800, height: 1200, title, format: 'qmd', working: false, error,
-    source: { type: 'project-source', format: 'qmd', file: root },
-  }
-}
-
-function successfulChapterPage(outDir, root) {
-  const rendered = qmdRenderedOutputFilesForSource(outDir, root).find(file => file.startsWith('_book/'))
-  if (!rendered) throw new Error(`[qmd] ${root}: component render produced no book page`)
-  return {
-    file: rendered, width: 800, height: 1200,
-    title: manifestTitleFromHtml(readFileSync(join(outDir, rendered), 'utf8'), rendered),
-    format: 'qmd', working: true,
-    source: { type: 'project-source', format: 'qmd', file: root },
-  }
-}
-
 // Named by its file: Quarto activates `_quarto-slides.yml` with
 // `--profile slides`, so the profile's name and the deck set's authority are
 // the same fact and cannot drift apart.
 const DECK_PROFILE = 'slides'
-
-// The linear profile renders each deck as a scrolling HTML document instead
-// of a reveal deck. Same naming rule: `_quarto-linear.yml` activates with
-// `--profile linear`.
-const LINEAR_PROFILE = 'linear'
-
-// Deck sources pin `format: r-wasm/live-revealjs` in their own front matter,
-// which beats the linear profile's format block (measured: without forcing,
-// `--profile linear` renders reveal a second time). The linear pass forces
-// with `--to`: the same live extension, html base, so webr cells and the
-// OJS runtime keep working and only the presentation changes.
-const LINEAR_FORMAT = 'r-wasm/live-html'
 
 /**
  * One `project.render` entry of the deck profile, as deck sources.
@@ -1615,323 +1172,6 @@ export function qmdDeckChapterPairs(outDir, addLog = () => {}) {
 }
 
 /**
- * Move a deck's render into the book tree, where publication can reach it.
- *
- * This is a copy from beside the source, which is exactly what the component
- * chapter render must NOT do — and the difference is the whole point. A chapter
- * renders as part of the book project and lands in the book tree already; a
- * deck renders under `book: null`, so beside the source is genuinely where its
- * HTML is. The book tree is also all that survives `retainNativeTldaRender`,
- * so a deck left outside it is a deck that never reaches a reader.
- */
-export function publishDeckIntoBook(outDir, bookDir, deck, addLog = () => {}) {
-  const rendered = deck.replace(/\.qmd$/i, '.html')
-  const source = join(outDir, rendered)
-  if (!existsSync(source)) {
-    addLog(`[build] ${deck}: render succeeded but ${rendered} is missing beside the source — publishing skipped, last good keeps serving`)
-    return false
-  }
-  const target = join(bookDir, rendered)
-  mkdirSync(dirname(target), { recursive: true })
-  cpSync(source, target)
-  const sourceFiles = join(outDir, rendered.replace(/\.html$/i, '_files'))
-  if (existsSync(sourceFiles)) {
-    const targetFiles = join(bookDir, rendered.replace(/\.html$/i, '_files'))
-    rmSync(targetFiles, { recursive: true, force: true })
-    cpSync(sourceFiles, targetFiles, { recursive: true })
-  }
-  return true
-}
-
-/**
- * Render each deck, and let a deck that fails fail alone.
- *
- * Builds are doc-by-doc, so a doc's failure is that doc's failure. A chapter
- * render still takes the build down with it — the chapter IS the document being
- * published — but a broken deck must not stop its chapter's edit from reaching
- * the reader: under project-per-chapter there was no deck in a chapter's build
- * to block it, and the bar this replaces it against is that the one-project book
- * be no less usable for developing a chapter.
- *
- * The failure is recorded with the `[build] ` marker, which is what puts it on
- * `/api/projects/<name>/build/errors` rather than only in the log nobody reads.
- * A stale deck that says so is the point; a stale deck that is silent is the
- * failure this exists to avoid.
- *
- * Returns the decks that failed. They are not published, so what stays on the
- * shelf is the last good render — never the half-written output of the render
- * that just failed.
- */
-/**
- * Whether the seeded book tree already carries a render of this deck page.
- *
- * A failed deck keeps its standing render — but only when one stands. A deck
- * that never rendered has no page, and the failure line must say 404 rather
- * than claiming a last-good render is served. The check reads the seeded
- * book directory, the same tree the link step publishes from, so it answers
- * what the reader actually gets.
- */
-export function qmdStandingDeckRenderExists(outDir, deck, { linear = false } = {}) {
-  const renderedProject = readTldaManifest(outDir)
-  const bookDir = renderedProject ? dirname(renderedProject.path) : join(outDir, '_book')
-  const rendered = linear
-    ? deck.replace(/\.qmd$/i, '-linear.html')
-    : deck.replace(/\.qmd$/i, '.html')
-  return existsSync(join(bookDir, rendered))
-}
-
-export function qmdMissingStandingDeckRoots(outDir, deckPairs) {
-  return (deckPairs || [])
-    .map(({ deck }) => deck)
-    .filter(deck => !qmdStandingDeckRenderExists(outDir, deck))
-}
-
-function sweepProfileManifests(outDir, before, addLog, label) {
-  for (const path of findTldaManifests(outDir)) {
-    if (before.has(path)) continue
-    addLog(`[qmd] ${label} profile: discarding the manifest its render wrote at ${relative(outDir, path)}`)
-    rmSync(path, { force: true })
-  }
-}
-
-/**
- * Render one deck under the slides profile. Returns `{ ok, error }`.
- *
- * Extracted from `renderDeckSet` so the per-document queue renders a deck as
- * one unit: same profile render, same manifest sweep, same honest failure
- * line. The sweep runs per deck rather than per set because a per-unit link
- * step runs between units, and a stray profile manifest breaks its
- * `readTldaManifest` with "Multiple tlda-manifest.json files found".
- */
-export async function renderOneDeck(quarto, outDir, deck, addLog, { project = null, clearFreeze = true } = {}) {
-  // MEASURED, against the guess that replaced it: rendering the deck file that
-  // IS the profile's whole render list counts as rendering everything, so
-  // Quarto sets QUARTO_PROJECT_RENDER_ALL and the tlda extension's post-render
-  // writes a manifest — at the profile's output dir, which under
-  // `type: default` is the project root. The next `readTldaManifest` then finds
-  // two and fails the build with "Multiple tlda-manifest.json files found".
-  //
-  // The deck render made it, so the deck render clears it. Only manifests that
-  // were not there beforehand: a project whose own output dir is the root
-  // would otherwise have its real manifest deleted here.
-  const before = new Set(findTldaManifests(outDir))
-  if (clearFreeze) clearQmdFreeze(outDir, deck)
-  try {
-    const renderStart = process.hrtime.bigint()
-    await renderInOutput(quarto, outDir, deck, addLog, { project, profile: DECK_PROFILE })
-    const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
-    // Measured per deck, same contract as the chapter line: a fact about
-    // this render, safe for any surface to show.
-    addLog(`[qmd] ${deck}: rendered in ${renderMs}ms`)
-    getBuildOutputSink()?.(project || 'qmd', `${deck}: rendered in ${renderMs}ms`, 0)
-    return { ok: true, error: null }
-  } catch (e) {
-    const message = e?.message || e
-    if (qmdStandingDeckRenderExists(outDir, deck)) {
-      addLog(`[build] deck ${deck} failed to render; its last good render is still being served: ${message}`)
-    } else {
-      addLog(`[build] deck ${deck} failed to render; no render of this deck is published, so its page is a 404: ${message}`)
-    }
-    return { ok: false, error: message }
-  } finally {
-    sweepProfileManifests(outDir, before, addLog, 'deck')
-  }
-}
-
-export async function renderDeckSet(quarto, outDir, decks, addLog, { project = null } = {}) {
-  const failed = new Set()
-  for (const deck of decks) {
-    if (!(await renderOneDeck(quarto, outDir, deck, addLog, { project })).ok) failed.add(deck)
-  }
-  return failed
-}
-
-/**
- * Render one chapter as a queue unit. Returns `{ ok, page, keptStanding, error }`.
- *
- * A chapter that fails keeps serving its last good render: the standing
- * outputs are snapshotted before quarto runs and restored when it dies, so
- * a render that fails mid-write cannot take the published page with it.
- * Only a chapter that never rendered gets the honest stub — the same rule
- * the decks follow, extended to the case where something stands. Measured
- * 2026-09-29: without this, a disk-full rebuild wrote a failure stub over
- * every standing chapter and published the stubs.
- *
- * Sidecars are deliberately not snapshotted: quarto writes them beside a
- * successful render and deletes nothing on failure, so the prior ones
- * stand. The snapshot is the declared page bytes only.
- */
-export async function renderOneChapter(quarto, outDir, root, addLog, { project = null, clearFreeze = true } = {}) {
-  if (clearFreeze) clearQmdFreeze(outDir, root)
-  const declared = qmdDeclaredOutputFilesForSource(outDir, root).map(candidate => `_book/${candidate}`)
-  const standing = new Map()
-  for (const rel of declared) {
-    if (!existsSync(join(outDir, rel))) continue
-    try { standing.set(rel, readFileSync(join(outDir, rel))) } catch { /* unreadable is unstanding */ }
-  }
-  try {
-    // Quarto renders a book component AS PART OF ITS PROJECT: this writes
-    // `_book/<component>.html` over the seeded output and leaves nothing
-    // beside the .qmd. Nothing is copied afterwards -- a copy from beside the
-    // source is a copy of a file that a project render never writes, and the
-    // check guarding it failed every component build on a render that had
-    // already published the page.
-    const renderStart = process.hrtime.bigint()
-    await renderInOutput(quarto, outDir, root, addLog, { project })
-    const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
-    // Measured, per document, on both channels: this duration is a fact
-    // about this render, safe for any surface to show.
-    addLog(`[qmd] ${root}: rendered in ${renderMs}ms`)
-    getBuildOutputSink()?.(project || 'qmd', `${root}: rendered in ${renderMs}ms`, 0)
-    publishIncrementalQmdOutput(outDir, root)
-    return { ok: true, page: successfulChapterPage(outDir, root), keptStanding: false, error: null }
-  } catch (error) {
-    const message = error?.message || String(error)
-    // `[build] `, not `[qmd] `: the build/errors endpoint and the card
-    // read failures out of build.log by that marker, and a failure only
-    // in the progress log reaches no one.
-    let restored = standing.size > 0
-    for (const [rel, bytes] of standing) {
-      try {
-        mkdirSync(dirname(join(outDir, rel)), { recursive: true })
-        writeFileSync(join(outDir, rel), bytes)
-      } catch (restoreError) {
-        restored = false
-        addLog(`[build] ${root}: failed to render, and its standing page could not be restored: ${restoreError?.message || restoreError}`)
-      }
-    }
-    if (restored) {
-      addLog(`[build] ${root}: failed to render; its last good render is still being served: ${message}`)
-      return { ok: false, page: standingChapterPage(outDir, root, message), keptStanding: true, error: message }
-    }
-    addLog(`[build] ${root}: failed to render; nothing of it was published before, so its page names the failure: ${message}`)
-    return { ok: false, page: failedChapterPage(outDir, root, message), keptStanding: false, error: message }
-  }
-}
-
-/**
- * The decks whose linear form this build renders.
- *
- * Full builds only, never incremental: a linear render re-renders its deck,
- * and running it on the incremental path would add tens of seconds to the
- * author's keystroke-to-deck loop (measured deck renders: 27.9s, 36.2s).
- * The acceptance test is that the incremental path executes zero linear
- * renders, and this gate is the whole of that property — the linear pass
- * below renders exactly this set.
- *
- * The profile file gates projects, not people: a project without
- * `_quarto-linear.yml` renders no linear forms and the pass is a no-op, so
- * projects that never heard of the profile cannot break on it.
- */
-export function qmdLinearRenderRoots(outDir, { deckPairs = [], incrementalRoots = null, scopedNativeProject = false } = {}) {
-  // BACKOUT 2026-09-29: the linear pass is gated off entirely. Its ~150MB of
-  // duplicated sidecars per full build pushed a 95%-full executor volume over,
-  // and the whole-book render started failing after deck outputs began
-  // surviving alongside them. Gating here removes the sidecars AND restores
-  // normal deck output (the linear cleanup is what deleted it). Re-land by
-  // deleting this return once sidecar sharing lands and the volume has room.
-  // The `_quarto-linear.yml` profile stays in course source; only this pass
-  // reads this gate, so manual `--profile linear` renders keep working.
-  return []
-  if (scopedNativeProject) return []
-  if (incrementalRoots !== null) return []
-  const profile = [`_quarto-${LINEAR_PROFILE}.yml`, `_quarto-${LINEAR_PROFILE}.yaml`]
-    .some((name) => existsSync(join(outDir, name)))
-  if (!profile) return []
-  return deckPairs.map(({ deck }) => deck)
-}
-
-/**
- * Render each deck's linear form, and let a linear render that fails fail
- * alone.
- *
- * Same failure contract as the deck pass: the failure is recorded with the
- * `[build] ` marker, and what stays published is the last good linear
- * render — never the half-written output of the render that just failed.
- * A linear render is independent of its deck's: it is attempted whether or
- * not the deck rendered, because a reveal-specific failure must not take
- * down the scrolling form.
- *
- * No freeze clear: the deck pass just executed these documents, and the
- * linear render reuses their frozen chunks where chunk options match
- * (same knitr engine, same svglite device) instead of re-executing. A
- * chunk it cannot reuse it executes itself; either way the cost lands on
- * full builds only, which is where this pass runs.
- */
-/**
- * Render one deck's linear form. Returns true on success.
- *
- * Same failure contract as the deck unit: the failure is recorded with the
- * `[build] ` marker, and the line claims a standing render only when one
- * stands — a linear form that never rendered is a 404, not a last-good.
- */
-export async function renderOneLinear(quarto, outDir, deck, addLog, { project = null } = {}) {
-  // Same manifest sweep as the deck render: a profile render that counts as
-  // rendering everything writes a manifest the book must not see.
-  const before = new Set(findTldaManifests(outDir))
-  try {
-    const renderStart = process.hrtime.bigint()
-    await renderInOutput(quarto, outDir, deck, addLog, { project, profile: LINEAR_PROFILE, to: LINEAR_FORMAT })
-    const renderMs = Math.round(Number(process.hrtime.bigint() - renderStart) / 1e6)
-    addLog(`[qmd] ${deck}: linear rendered in ${renderMs}ms`)
-    getBuildOutputSink()?.(project || 'qmd', `${deck}: linear rendered in ${renderMs}ms`, 0)
-    return true
-  } catch (e) {
-    const message = e?.message || e
-    if (qmdStandingDeckRenderExists(outDir, deck, { linear: true })) {
-      addLog(`[build] linear ${deck} failed to render; its last good render is still being served: ${message}`)
-    } else {
-      addLog(`[build] linear ${deck} failed to render; no render of this linear form is published, so its page is a 404: ${message}`)
-    }
-    return false
-  } finally {
-    sweepProfileManifests(outDir, before, addLog, 'linear')
-  }
-}
-
-export async function renderLinearSet(quarto, outDir, decks, addLog, { project = null } = {}) {
-  const failed = new Set()
-  for (const deck of decks) {
-    if (!await renderOneLinear(quarto, outDir, deck, addLog, { project })) failed.add(deck)
-  }
-  return failed
-}
-
-/**
- * Publish a linear render beside its deck.
- *
- * The linear profile writes `_linear/<deck>.html` (output dir mirroring the
- * source tree, measured); the published name is `<stem>-linear.html` next to
- * the deck's own page, with its `_files` sidecar renamed alongside. Returns
- * false when the render produced nothing, same as the deck half.
- */
-export function publishLinearIntoBook(outDir, bookDir, deck, addLog = () => {}) {
-  const rendered = join('_linear', deck).replace(/\.qmd$/i, '.html')
-  const source = join(outDir, rendered)
-  if (!existsSync(source)) {
-    addLog(`[build] ${deck}: linear render succeeded but ${rendered} is missing — publishing skipped, last good keeps serving`)
-    return false
-  }
-  const target = join(bookDir, deck.replace(/\.qmd$/i, '-linear.html'))
-  mkdirSync(dirname(target), { recursive: true })
-  cpSync(source, target)
-  // The sidecar cannot keep its name: the deck publishes `<stem>_files`
-  // beside the same page, so sharing the name would delete the deck's
-  // assets. Rename it and repoint the page's references, which all share
-  // the `<stem>_files/` prefix quarto writes. The string is a build
-  // artifact path no deck content names, so the rewrite cannot hit prose.
-  const stem = basename(deck).replace(/\.qmd$/i, '')
-  const sourceFiles = join(outDir, rendered.replace(/\.html$/i, '_files'))
-  if (existsSync(sourceFiles)) {
-    const targetFiles = join(bookDir, deck.replace(/\.qmd$/i, '-linear_files'))
-    rmSync(targetFiles, { recursive: true, force: true })
-    cpSync(sourceFiles, targetFiles, { recursive: true })
-    writeFileSync(target, readFileSync(target, 'utf8').replaceAll(`${stem}_files/`, `${stem}-linear_files/`))
-  }
-  return true
-}
-
-/**
  * Record the source scope a build read, for the relevance filter that decides
  * whether the next revision needs a render. The file list is an explicit
  * input — the service adapter derives it from the project manifest — so this
@@ -1982,13 +1222,12 @@ export function qmdManifest(project, pageInfo, renderedFormat) {
 // It cannot simply live in `output/`, because `output/` is doing three jobs at
 // once: it is the Quarto project root, it is the published tree served over
 // `/docs/`, and it is the promotion payload walked file-by-file. That
-// conflation is why `retainNativeTldaRender` exists at all — the render root
-// pulls in the whole copied source tree, which the other two must not carry.
+// conflation: the render root pulls in the whole copied source tree,
+// which the published tree must not carry.
 //
 // So `_freeze` lives BESIDE `output/` between builds and is staged in and out
 // around the render. It is never a member of the published tree, so it is
-// never promoted and never served, and `retainNativeTldaRender` keeps doing
-// exactly what it was written to do rather than growing an exemption.
+// never promoted and never served.
 //
 // This is the SECOND thing to need that treatment — `.quarto/xref`, `idx` and
 // `cites` are the first, seeded and published by the same lists. A third would
@@ -2055,18 +1294,6 @@ export function retainFreezeOutsideRender(outDir, addLog = () => {}) {
   }
   addLog('[qmd] kept the freeze beside the output, out of the published tree')
   return true
-}
-
-export function retainNativeTldaRender(outDir, manifestPath) {
-  const relativeManifest = relative(outDir, manifestPath).replace(/\\/g, '/')
-  const renderedRoot = relativeManifest.split('/')[0]
-  if (!renderedRoot || renderedRoot === '..' || !relativeManifest.includes('/') || relativeManifest.startsWith('../')) {
-    throw new Error('tlda manifest is outside the build output')
-  }
-  for (const entry of readdirSync(outDir)) {
-    if (entry === renderedRoot) continue
-    rmSync(join(outDir, entry), { recursive: true, force: true })
-  }
 }
 
 /**
@@ -2147,309 +1374,14 @@ export function copySourceTreeOverSeed(src, out) {
 }
 
 /**
- * Drop the manifest rows whose source was deleted in this build's change set.
- *
- * Measured 2026-09-29: a seeded page for a deleted chapter persists in the
- * manifest across builds — the seed join only adds, nothing removes, so a
- * deleted source's page serves stale forever. That persistence is also what
- * the orphan half of the output assertion would otherwise trip on: without
- * this prune, the first build after any legitimate deletion would refuse
- * success over the page the deletion left behind.
- *
- * A row is pruned only when all three hold: its source file is absent from
- * the render tree, the change set names the source, and the source is not
- * declared. Absent without a change-set entry is unexplained loss, not a
- * deletion, and the assertion throws on it rather than pruning it. Declared
- * but absent keeps its row — a stale book entry for a deleted file is an
- * authoring error the failure placeholder already names, and pruning the
- * row would delete the place it is named.
- *
- * A null change set (whole-project scope from unreported changes) prunes
- * nothing: with no record of what changed, absence proves nothing either
- * way. Comparison is by normalized book source on both sides, so `./x.qmd`
- * and `x.handout.qmd` meet their rows.
- *
- * Returns `{ pages, pruned }`; the input array is not mutated. Each pruned
- * row is logged, because a build that alters the book silently is the
- * failure this guards against, not one to commit.
- */
-export function prunePagesForDeletedSources(pages, { outDir, declaredSources = [], changedFiles = null, addLog = () => {} } = {}) {
-  if (!Array.isArray(pages) || pages.length === 0) return { pages: pages || [], pruned: [] }
-  if (!Array.isArray(changedFiles)) return { pages, pruned: [] }
-  const changed = new Set(changedFiles.map(normalizedBookSource))
-  const declared = new Set((declaredSources || []).map(normalizedBookSource))
-  const kept = []
-  const pruned = []
-  for (const page of pages) {
-    const source = normalizedBookSource(page?.source?.file)
-    if (source && !existsSync(join(outDir, source)) && changed.has(source) && !declared.has(source)) {
-      pruned.push(page)
-      continue
-    }
-    kept.push(page)
-  }
-  for (const page of pruned) {
-    addLog(`[qmd] ${page.source.file}: source deleted in this change set — its page leaves the book`)
-  }
-  return { pages: kept, pruned }
-}
-
-/**
- * No silent drops, no silent orphans — the pre-swap output assertion.
- *
- * The `[build]` markers on missing output catch the next instance of a
- * render that produced nothing. This catches the class: at the end of the
- * build, after assembly, before success is reported or the tree swaps, every
- * declared source (book roots plus deck pairs) must have a published page
- * or a `[build]`-marked failure from this build, and no published page may
- * have lost its source without a deletion in the change set. Otherwise
- * success is refused loudly, the same way `quartoBookToc` throws on a
- * missing chapter today.
- *
- * The marked-failure excuse is what keeps a loud failure from becoming a
- * refused build: a deck whose render died already named itself on the
- * errors endpoint, so the build may report over its absence. What it may
- * not do is report success over an absence nothing named — that was the
- * linear-deck incident, 42 pages where 49 were expected, errors 0.
- *
- * Deletion-aware by the change set: a page whose source is absent but named
- * in the change set is legitimate shrinkage (and `prunePagesForDeletedSources`
- * removes it first, so the assertion never sees it). Absent and unnamed is
- * unexplained loss — seed corruption, a tree that lost a file outside the
- * diff — and refuses. A null change set skips the orphan half: unreported
- * changes prove nothing either way. The drop half always runs.
- */
-export function assertNativeQmdOutputsComplete({ declaredSources = [], pages = [], markedFailed = null, outDir = null, changedFiles = null } = {}) {
-  const published = new Set((pages || []).map(page => normalizedBookSource(page?.source?.file)))
-  const marked = new Set([...(markedFailed || [])].map(normalizedBookSource))
-  const dropped = (declaredSources || []).map(String).filter(source => {
-    const key = normalizedBookSource(source)
-    return key && !published.has(key) && !marked.has(key)
-  })
-  if (dropped.length > 0) {
-    throw new Error(`[build] refusing success: ${dropped.length} declared source(s) produced no page and logged no [build] failure: ${dropped.join(', ')} — re-render the named source(s), or cold-rebuild if the gap predates this build`)
-  }
-  if (outDir && Array.isArray(changedFiles)) {
-    const changed = new Set(changedFiles.map(normalizedBookSource))
-    const orphaned = (pages || [])
-      .filter(page => {
-        const source = normalizedBookSource(page?.source?.file)
-        return source && !existsSync(join(outDir, source)) && !changed.has(source)
-      })
-      .map(page => page.source.file)
-    if (orphaned.length > 0) {
-      throw new Error(`[build] refusing success: ${orphaned.length} published page(s) lost their source with no deletion in the change set: ${orphaned.join(', ')} — cold-rebuild if the seed carried them`)
-    }
-  }
-}
-
-/**
- * Link one render state of a native tlda book: merge fresh pages over the
- * seed, process fresh pages, derive deck rows, rewrite page-info.json and
- * toc.json. Runs after every queued unit — and must therefore be idempotent
- * across reruns within one build, which is what the three tracking sets are
- * for:
- *
- * - `processedFresh`: chapter pages already provenance-injected, marked and
- *   stamped. Reprocessing is not stable (source-line marking accretes
- *   attributes across passes), so each page processes once; the queue drops
- *   a root from the set when it renders, so a fresh render over a
- *   placeholder still processes.
- * - `processedDecks`: deck pages already provenance-injected and stamped.
- *   Derivation (slide count, rows) reruns every call — manifests must
- *   reflect the current tree — but the write happens once per bytes.
- * - `loggedMissing`: decks already reported missing. A standing-missing
- *   deck would otherwise log once per unit for the whole queue.
- *
- * Reads the served-shape tree (seed plus units rendered so far), never
- * render intermediates, so every intermediate state is a coherent book:
- * link artifacts reference only standing or already-published documents.
- *
- * Deck and linear publishing are NOT here: each deck publishes right after
- * its own render (the linear pass deletes beside-source deck outputs, so
- * publishing must precede any linear render of the same input), and linear
- * forms publish in the linear pass. This function derives rows from the
- * book tree; it moves no renders into it.
- *
- * Returns `{ manifest, nativePageInfo, toc, bookDir }`. The end-of-build
- * caller retains the freeze, sweeps the workspace, rewrites the manifests
- * the sweep deleted, records status and returns the manifest; per-unit
- * callers publish the linked tree and continue the queue.
- */
-export function linkNativeQmdOutput(state) {
-  const {
-    outDir, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
-    componentPages, deckPairs, freshScope, priorDocumentManifest,
-    processedFresh, processedDecks, loggedMissing, final = false,
-    markedFailed = null, changedFiles = null,
-  } = state
-  const renderedProject = readTldaManifest(outDir)
-  const seededPageList = renderedProject
-    ? resolveQuartoBookPageSources(outDir, renderedProject.pageInfo)
-    : (priorDocumentManifest?.pages || []).filter(page => quartoBookRoots(outDir).includes(normalizedBookSource(page.source?.file)))
-  const seededSources = new Set(seededPageList.map(page => normalizedBookSource(page.source?.file)))
-  let renderedPageInfo = renderedProject
-    ? joinRenderedButUnmanifestedChapters(outDir, seededPageList, dirname(renderedProject.path), addLog)
-    : seededPageList
-  for (const page of componentPages) {
-    const index = renderedPageInfo.findIndex(existing => normalizedBookSource(existing.source?.file) === normalizedBookSource(page.source?.file))
-    if (index === -1) renderedPageInfo.push(page)
-    else renderedPageInfo[index] = page
-  }
-  const declaredBookRoots = quartoBookRoots(outDir)
-  // The gate's declared set: every book root plus every deck pair. Computed
-  // once — the placeholder loop below and both final blocks read it.
-  const declaredSources = [...declaredBookRoots, ...(deckPairs || []).map(({ deck }) => deck)]
-  for (const root of declaredBookRoots) {
-    if (renderedPageInfo.some(page => normalizedBookSource(page.source?.file) === normalizedBookSource(root))) continue
-    renderedPageInfo.push(failedChapterPage(outDir, root, 'This chapter has not built successfully yet.'))
-  }
-  // Pages this build rendered, by source. Everything else rode in on the
-  // seed, already injected, marked and stamped by the build that rendered
-  // it — reprocessing it is not free (JSDOM over every page) and not stable
-  // (source-line marking accretes attributes across passes: measured +184
-  // bytes on an untouched chapter between incremental builds). Seeded pages
-  // pass through byte-identical; only their titles refresh, read-only, from
-  // the page the seed already holds.
-  const freshSources = qmdFreshPageSources(renderedPageInfo, componentPages, seededSources, freshScope)
-  orderQuartoBookPages(outDir, renderedPageInfo)
-  for (const page of renderedPageInfo) {
-    const path = join(outDir, page.file)
-    const html = readFileSync(path, 'utf8')
-    // Titles come from the rendered page itself, never from manifest
-    // strings alone: a manifest once carried the sidebar's first chapter
-    // span onto nine pages, duplicating one label across the TOC.
-    const renderedTitle = manifestTitleFromHtml(html, page.file)
-    if (renderedTitle) page.title = renderedTitle
-    const key = normalizedBookSource(page.source?.file)
-    if (!freshSources.has(key) || processedFresh.has(key)) continue
-    const sourceFile = page.source.file
-    const source = readFileSync(join(outDir, sourceFile), 'utf8')
-    const withProvenance = injectQuartoOutputProvenance(html, source, sourceFile)
-    writeFileSync(path, stampFigureUrls(markQuartoSourceLines(withProvenance, source), figureStamp, dirname(path)))
-    processedFresh.add(key)
-  }
-  // Every deck the profile declares that HAS a render — the ones built just
-  // now, and the ones the seeded output already carried. Deriving the set
-  // from the profile rather than from what this build rendered is what keeps
-  // a component build's output tree complete.
-  const bookDir = renderedProject ? dirname(renderedProject.path) : join(outDir, '_book')
-  const prefix = relative(outDir, bookDir).replace(/\\/g, '/')
-  let deckPages = []
-  // Declared decks that produced nothing. A render failure removes the deck's
-  // page, and a deck with no page had no row, so the ONE state most worth
-  // seeing -- this deck is broken -- was the state that deleted the place it
-  // would have been seen. The chapter half cannot reach here: `quartoBookToc`
-  // throws when a declared chapter has no render, so a missing chapter fails
-  // the build loudly. A missing deck was silent.
-  const missingDecks = []
-  for (const { deck, chapter } of deckPairs) {
-    const deckKey = normalizedBookSource(deck)
-    const rendered = deck.replace(/\.qmd$/i, '.html')
-    const path = join(bookDir, rendered)
-    if (!existsSync(path)) {
-      if (!loggedMissing.has(deckKey)) {
-        loggedMissing.add(deckKey)
-        addLog(`[qmd] ${deck}: declared and not rendered — listed in the contents with no page`)
-      }
-      missingDecks.push({ deck, chapter })
-      continue
-    }
-    let html = readFileSync(path, 'utf8')
-    if (!processedDecks.has(deckKey)) {
-      html = stampFigureUrls(injectQuartoOutputProvenance(
-        html,
-        readFileSync(join(outDir, deck), 'utf8'),
-        deck,
-      ), figureStamp, dirname(path))
-      writeFileSync(path, html)
-      processedDecks.add(deckKey)
-    }
-    const info = deckPageInfo(html, prefix ? `${prefix}/${rendered}` : rendered)
-    if (info.slides.length === 0) {
-      if (!loggedMissing.has(deckKey)) {
-        loggedMissing.add(deckKey)
-        addLog(`[qmd] ${deck}: rendered without reveal slides, not published as a deck`)
-      }
-      missingDecks.push({ deck, chapter })
-      continue
-    }
-    // `map` is the CHAPTER's root, which puts a deck in the same spatial
-    // world without turning it into a side-by-side comparison group;
-    // `source.file` stays the deck's own root, because that is the file an
-    // edit to this document lands in. An unpaired deck maps under itself and
-    // stands alone.
-    deckPages.push({ ...qmdDeckPageInfo(deck, info, 'slides'), map: chapter || deck })
-  }
-  // `map` on the chapter too, not only on decks. It is the map layer's key:
-  // an entry with no `map` keeps its
-  // positional page, so keying on `source.file` instead would have re-keyed
-  // every markdown project, whose column builder emits `source.file` as well.
-  // A chapter maps under itself, which is the spec's model — one map per
-  // chapter — and is what a paired deck joins by naming the same root.
-  //
-  // Chapters stay contiguous and in manifest order, decks after all of them:
-  // `toc.json` numbers entries by position and the panel turns that number
-  // straight back into `pages[n - 1]`, so a reorder here sends the ToC to the
-  // wrong document without looking broken.
-  if (final) {
-    // Final link only: per-unit links run with the queue still draining, so
-    // unrendered units are expected there. Prune before the ToC build, which
-    // numbers by position — a prune after it would shift titles onto the
-    // wrong pages. Only undeclared rows prune, so the ToC's declared check
-    // below still sees every source it must.
-    renderedPageInfo = prunePagesForDeletedSources(renderedPageInfo, { outDir, declaredSources, changedFiles, addLog }).pages
-    deckPages = prunePagesForDeletedSources(deckPages, { outDir, declaredSources, changedFiles, addLog }).pages
-  }
-  const bookToc = quartoBookToc(outDir, renderedPageInfo)
-  if (!bookToc) throw new Error('[toc] tlda book rendered without book.chapters in _quarto.yml')
-  const bookTitleByPage = new Map(bookToc.map(entry => [entry.page, entry.title]))
-  const nativePageInfo = [
-    ...renderedPageInfo.map((page, i) => ({
-      ...page,
-      working: page.working !== false,
-      title: bookTitleByPage.get(i + 1) || page.title,
-      map: page.source.file,
-    })),
-    ...deckPages.map(page => ({ ...page, title: `${page.title} — Slides` })),
-  ]
-  if (final) {
-    // The pre-swap output assertion: no silent drops, no silent orphans.
-    // Throws, so a gated build records build_failed and publishes nothing —
-    // the last good tree keeps serving. After the ToC throw by design: a
-    // missing chapter keeps its existing [toc] error, and only decks and
-    // orphans reach this one.
-    assertNativeQmdOutputsComplete({ declaredSources, pages: nativePageInfo, markedFailed, outDir, changedFiles })
-  }
-  writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(nativePageInfo, null, 2))
-  const toc = assembleQuartoBookToc(bookToc, renderedPageInfo, deckPages, missingDecks)
-  writeFileSync(join(outDir, 'toc.json'), JSON.stringify(toc, null, 2))
-  writeSourceScopeFile(outDir, sourceScopeFiles)
-  if (final) addLog(`[qmd] ${name}: rendered tlda project with ${renderedPageInfo.length} chapter(s) and ${deckPages.length} deck(s)`)
-  return { manifest: qmdManifest(projectMeta, nativePageInfo, 'html'), nativePageInfo, toc, bookDir }
-}
-
-/**
  * Render ONE Quarto document — a chapter or a deck — into a seeded output
- * tree, and link it. This is the whole per-document build: the queue admits
- * one row per document, the worker runs this once per row, and each
- * completion merges its entries into the live manifests.
+ * tree. This is the whole per-document build: the queue admits one row per
+ * document, the worker runs this once per row, and each completion merges
+ * its entries into the live manifests.
  *
- * There is deliberately no queue, no ordering, and no end assembly here.
- * Multi-document callers (the dev CLIs) loop this themselves and run their
- * own final link; the app never loops it. `linkState` threads the link's
- * idempotence sets through such a loop; a single build passes none.
- *
- * `scopeChangedFiles` decides only freeze clearing: a scope confined to
- * OTHER documents' sources renders this one against its frozen chunks (an
- * insurance render that thaws), while anything else — the document itself,
- * an asset, an include, an unknown — clears and re-executes. Admission, not
- * this function, decides which documents build at all.
- *
- * Returns the link's manifest and page list plus `entries` (this document's
- * fresh page-info rows for the live merge), `publishedPaths` (the output
- * paths this document owns, for the scoped publish), the `_quarto.yml`
- * text the live ToC recompute reads, and the extended `linkState`.
+ * Returns the manifest and page list plus `entries` (this document's
+ * page-info rows for the live merge) and `publishedPaths` (the output paths
+ * this document owns, for the scoped publish).
  */
 export async function renderSingleQmdDocument({
   sourceDir: srcDir,
@@ -2460,15 +1392,12 @@ export async function renderSingleQmdDocument({
   figureStamp = null,
   projectMeta = {},
   sourceScopeFiles = null,
-  scopeChangedFiles = null,
-  linkState: incomingLinkState = null,
 }) {
   if (!srcDir || !outDir) throw new Error('renderSingleQmdDocument requires sourceDir and outputDir')
   if (!documentRoot) throw new Error('renderSingleQmdDocument requires documentRoot')
   if (!existsSync(join(srcDir, documentRoot))) {
     throw new Error(`[qmd] document root not found: ${documentRoot}`)
   }
-  const doc = normalizedBookSource(documentRoot)
   const quarto = await resolveQuarto()
   mkdirSync(outDir, { recursive: true })
   const copyStart = process.hrtime.bigint()
@@ -2478,138 +1407,21 @@ export async function renderSingleQmdDocument({
   dropAbsentSupportFilters(outDir, addLog)
   stageFreezeIntoRender(outDir, addLog)
   await restoreRenv(outDir, addLog)
-
-  const native = isNativeTldaProject(outDir)
-  const bookRoots = native ? quartoBookRoots(outDir) : []
-  const deckRoots = native ? qmdDeckRenderRoots(outDir) : []
-  const deckPairs = native ? qmdDeckChapterPairs(outDir, addLog) : []
-  const declaredSources = [...bookRoots, ...deckRoots]
-  const kind = deckRoots.map(normalizedBookSource).includes(doc) ? 'deck' : 'chapter'
-
-  // Freeze clearing reads the scope, not the admission: a scope confined to
-  // other documents' sources leaves this document's frozen chunks alone, so
-  // an insurance render thaws instead of re-executing. Anything else in the
-  // scope — this document, an asset, an include, a config — or no scope at
-  // all clears it, because Quarto's freeze hash reads only the document's
-  // own bytes and would otherwise thaw results a dependency change reached.
-  const scopeSet = new Set((scopeChangedFiles || []).map(normalizedBookSource))
-  const otherDocOnly = scopeChangedFiles != null
-    && scopeChangedFiles.length > 0
-    && [...scopeSet].every(file => file !== doc && declaredSources.map(normalizedBookSource).includes(file))
-  const clearFreeze = !otherDocOnly
-
-  if (!native) {
-    return renderSingleNonNativeDocument({
-      quarto, srcDir, outDir, documentRoot: doc, name, addLog, figureStamp,
-      projectMeta, sourceScopeFiles,
-    })
-  }
-
-  const componentPages = [...(incomingLinkState?.componentPages || [])]
-  const linkState = {
-    outDir, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
-    componentPages, deckPairs,
-    freshScope: [documentRoot],
-    priorDocumentManifest: incomingLinkState?.priorDocumentManifest ?? readDocumentManifest(outDir),
-    changedFiles: scopeChangedFiles,
-    processedFresh: incomingLinkState?.processedFresh || new Set(),
-    processedDecks: incomingLinkState?.processedDecks || new Set(),
-    loggedMissing: incomingLinkState?.loggedMissing || new Set(),
-    markedFailed: incomingLinkState?.markedFailed || new Set(),
-  }
-  // What the render wrote, beyond the declared outputs: authored resources
-  // (Quarto `resources:`, copied beside the page) and anything else the
-  // renderer places in the book tree that no declaration names. Snapshotted
-  // after setup — the source copy, filter drops, and freeze staging all land
-  // before it — and diffed after the link, so only this render's and the
-  // link's own bytes qualify. The instance is private, so nothing else can
-  // write here in between.
-  const bookBefore = snapshotTreeFiles(join(outDir, '_book'))
-  let ok = true
-  let error = null
-  // Chapters restore their standing render on failure; decks stage nothing,
-  // so a failed deck's served state is whatever the live tree already holds
-  // and the worker answers it there. Only the chapter branch sets this.
-  let keptStanding = false
-  if (kind === 'chapter') {
-    const rendered = await renderOneChapter(quarto, outDir, documentRoot, addLog, {
-      project: name,
-      clearFreeze,
-    })
-    ok = rendered.ok
-    error = rendered.error
-    keptStanding = rendered.keptStanding
-    if (!rendered.ok) linkState.markedFailed.add(doc)
-    componentPages.push(rendered.page)
-    if (rendered.ok || !rendered.keptStanding) linkState.processedFresh.delete(doc)
-    else linkState.processedFresh.add(doc)
-  } else {
-    const rendered = await renderOneDeck(quarto, outDir, documentRoot, addLog, {
-      project: name,
-      clearFreeze,
-    })
-    if (!rendered.ok) {
-      ok = false
-      error = rendered.error
-      linkState.markedFailed.add(doc)
-    } else {
-      const unitProject = readTldaManifest(outDir)
-      const unitBookDir = unitProject ? dirname(unitProject.path) : join(outDir, '_book')
-      // The reported outcome includes the publish: a deck whose render
-      // succeeded but whose output never reached the book tree is a failed
-      // unit, not a successful one with a mark.
-      const published = publishDeckIntoBook(outDir, unitBookDir, documentRoot, addLog)
-      if (!published) {
-        linkState.markedFailed.add(doc)
-        error = `render succeeded but ${documentRoot.replace(/\.qmd$/i, '.html')} is missing beside the source — publishing skipped`
-      } else linkState.processedDecks.delete(doc)
-      ok = published
-    }
-  }
-  const linked = linkNativeQmdOutput(linkState)
-  const entries = linked.nativePageInfo.filter(page => normalizedBookSource(page.source?.file) === doc)
-  if (kind === 'deck' && ok && entries.length === 0) {
-    // A deck whose render and copy both succeeded but whose HTML the link
-    // could not use (no reveal slides: omitted into missingDecks) is a
-    // failed unit with nothing to publish or merge — not a success with an
-    // empty entry list the aggregate would count as built.
-    ok = false
-    error = `${documentRoot}: deck render produced no usable slides`
-    linkState.markedFailed.add(doc)
-    addLog(`[qmd] ${error}; marking failed`)
-  }
-  const declaredPaths = qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind)
-  const freshPaths = diffTreeFiles(join(outDir, '_book'), bookBefore)
-    .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
-    .map(rel => `_book/${rel}`)
-  return {
-    ok,
-    error,
-    keptStanding,
-    kind,
-    documentRoot,
-    manifest: linked.manifest,
-    nativePageInfo: linked.nativePageInfo,
-    toc: linked.toc,
-    bookDir: linked.bookDir,
-    entries,
-    publishedPaths: [...new Set([...declaredPaths, ...freshPaths])],
-    quartoYml: readQuartoConfigText(outDir),
-    deckPairs,
-    declaredSources,
-    linkState,
-  }
+  return renderSingleDocument({
+    quarto, outDir, documentRoot: normalizedBookSource(documentRoot), name, addLog, figureStamp,
+    projectMeta, sourceScopeFiles,
+  })
 }
 
-// A document that renders outside a tlda book project: no book link, no deck
-// rows, no placeholders — the render's own outputs become the page list,
-// exactly as the old whole-project tail did for this shape.
-async function renderSingleNonNativeDocument({
+// Render one document and link its own outputs into the page list: the
+// render's outputs become the pages, with provenance, source-line marks,
+// figure stamps and the document manifest.
+async function renderSingleDocument({
   quarto, outDir, documentRoot, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
 }) {
-  // Same render-diff as the book path, over the whole workspace: a
-  // non-native render writes beside its source, and the setup copy landed
-  // before this snapshot, so only the render's and the link's bytes qualify.
+  // Render-diff over the whole workspace: the render writes beside its
+  // source, and the setup copy landed before this snapshot, so only the
+  // render's own bytes qualify.
   const outBefore = snapshotTreeFiles(outDir)
   await renderInOutput(quarto, outDir, documentRoot, addLog, { project: name })
   const sourceOutputFile = qmdOutputFileForSource(documentRoot)
@@ -2662,7 +1474,7 @@ async function renderSingleNonNativeDocument({
   writeSourceScopeFile(outDir, sourceScopeFiles)
   const renderedFormat = anyDeck && pageInfo.every(entry => entry.variant !== 'chapter') ? 'slides' : 'html'
   addLog(`[qmd] ${name}: rendered ${documentRoot}`)
-  const declaredPaths = qmdDocumentPublishedPaths(outDir, null, documentRoot, anyDeck ? 'deck' : 'chapter')
+  const declaredPaths = qmdDocumentPublishedPaths(outDir, documentRoot)
   const freshPaths = diffTreeFiles(outDir, outBefore)
     .filter(rel => !QMD_UNPUBLISHED_BOOK_FILES.has(basename(rel)))
     .filter(rel => rel !== '_freeze' && !rel.startsWith('_freeze/') && rel !== '.quarto' && !rel.startsWith('.quarto/'))
@@ -2767,15 +1579,11 @@ function diffTreeFiles(root, before) {
 }
 
 // The output paths one document owns: its rendered pages plus their `_files`
-// sidecars, never manifests (the live merge owns those) and never the sweep's
-// leavings. Only `_book/`-rooted paths for book documents — beside-source
-// html belongs to the render workspace, and the served tree never carried
-// it. `_book/site_libs` rides along: it is shared runtime the render
-// rewrites, so concurrent chapters race it last-writer-wins, which converges
-// on identical bytes in the common case and on the next publish otherwise.
-// The render diff at the call sites unions in anything else the render
-// wrote (authored `resources:` and the like); this is the declared base.
-function qmdDocumentPublishedPaths(outDir, bookDir, documentRoot, kind) {
+// sidecars, never manifests (the live merge owns those). `site_libs` rides
+// along: it is shared runtime the render rewrites. The render diff at the
+// call site unions in anything else the render wrote (authored `resources:`
+// and the like); this is the declared base.
+function qmdDocumentPublishedPaths(outDir, documentRoot) {
   const paths = []
   const pushDir = rel => {
     if (rel && existsSync(join(outDir, rel))) {
@@ -2788,25 +1596,6 @@ function qmdDocumentPublishedPaths(outDir, bookDir, documentRoot, kind) {
     const filesRel = join(dirname(fileRel), `${basename(fileRel, '.html')}_files`).replace(/\\/g, '/')
     pushDir(filesRel)
   }
-  if (bookDir) {
-    const prefix = relative(outDir, bookDir).replace(/\\/g, '/')
-    if (kind === 'deck') {
-      const rendered = documentRoot.replace(/\.qmd$/i, '.html')
-      const rel = prefix ? `${prefix}/${rendered}` : rendered
-      if (existsSync(join(outDir, rel))) {
-        paths.push(rel)
-        pushFilesDir(rel)
-      }
-    } else {
-      for (const file of qmdRenderedOutputFilesForSource(outDir, documentRoot)) {
-        if (!file.startsWith('_book/')) continue
-        paths.push(file)
-        pushFilesDir(file)
-      }
-    }
-    pushDir(prefix ? `${prefix}/site_libs` : 'site_libs')
-    return [...new Set(paths)]
-  }
   for (const file of qmdRenderedOutputFilesForSource(outDir, documentRoot)) {
     paths.push(file)
     pushFilesDir(file)
@@ -2815,20 +1604,3 @@ function qmdDocumentPublishedPaths(outDir, bookDir, documentRoot, kind) {
   return [...new Set(paths)]
 }
 
-function readQuartoConfigText(outDir) {
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(outDir, name)
-    if (!existsSync(path)) continue
-    try {
-      return readFileSync(path, 'utf8')
-    } catch (error) {
-      // Absent between the check and the read is absent. Anything else —
-      // permissions, a directory at the config path — fails loudly with the
-      // path, instead of silently substituting an absent config the live ToC
-      // recompute would then trust.
-      if (error?.code === 'ENOENT') return null
-      throw new Error(`[qmd] cannot read ${path}: ${error?.message || error}`)
-    }
-  }
-  return null
-}

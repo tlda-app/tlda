@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { copyBuildOutputToPreview, staticAppSwitchHref, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { copyBuildOutputToPreview, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
 
 const TLDA = new URL('../..', import.meta.url).pathname
 const CONFIG = join(TLDA, 'config/deployments/preview-store')
@@ -40,28 +40,9 @@ test('the copy carries the build, the app, and this destination’s config', asy
   assert.match(readFileSync(join(staticDir, 'app.html'), 'utf8'), /window\.__TLDA_CONFIG__=/)
   const staticPage = readFileSync(join(staticDir, 'static', 'book', 'index.html'), 'utf8')
   assert.match(staticPage, /static page/)
-  assert.match(staticPage, /class="presentation-mode-switch" href="\.\.\/\.\.\/app\/book\/index\.html"[^>]*>App<\/a>/)
   assert.match(result.store, /^wss:\/\//)
   // The manifest, because a file server has no API to ask for the document.
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(staticDir, 'manifest.json'), 'utf8')).documents), ['a-book'])
-})
-
-test('the switch link climbs out of its own directory on any base', () => {
-  // Shallow twin: static/book/index.html -> ../../app/book/index.html.
-  assert.equal(
-    staticAppSwitchHref('app/book/index.html', 'static/book/index.html'),
-    '../../app/book/index.html',
-  )
-  // Deep twin climbs further: the twin and the canvas page share a depth.
-  assert.equal(
-    staticAppSwitchHref('app/book/chapters/ch-x.html', 'static/book/chapters/ch-x.html'),
-    '../../../app/book/chapters/ch-x.html',
-  )
-  // Segments stay encoded; the climb is never root-relative.
-  assert.equal(
-    staticAppSwitchHref('app/book/my ch.html', 'static/book/my ch.html'),
-    '../../app/book/my%20ch.html',
-  )
 })
 
 test('a second copy replaces the first rather than merging into it', async () => {
@@ -87,33 +68,6 @@ test('no build output is refused, and the copy that is serving is left alone', a
     /no build output/,
   )
   assert.ok(existsSync(join(staticDir, 'book', 'index.html')), 'the previous copy must keep serving')
-})
-
-test('a linked static twin stages as a real file, so the switch lands on it and not the canvas page', async () => {
-  const outputDir = anOutputDir()
-  rmSync(join(outputDir, 'static', 'book', 'index.html'))
-  symlinkSync('../../app/book/index.html', join(outputDir, 'static', 'book', 'index.html'))
-  const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-served-')), 'site')
-  const document = { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } }
-  await copyBuildOutputToPreview({ outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CONFIG, document })
-
-  const stagedTwin = join(staticDir, 'static', 'book', 'index.html')
-  assert.equal(lstatSync(stagedTwin).isSymbolicLink(), false)
-  assert.match(readFileSync(stagedTwin, 'utf8'), /presentation-mode-switch/)
-  // Without dereferenced staging the twin write follows the link and the
-  // canvas page carries the static page's switch instead of its bridge.
-  assert.doesNotMatch(readFileSync(join(staticDir, 'app', 'book', 'index.html'), 'utf8'), /presentation-mode-switch/)
-})
-
-test('a canvas page with no static twin fails the copy instead of dropping its switch link', async () => {
-  const outputDir = anOutputDir()
-  rmSync(join(outputDir, 'static', 'book', 'index.html'))
-  const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-served-')), 'site')
-  const document = { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } }
-  await assert.rejects(
-    () => copyBuildOutputToPreview({ outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CONFIG, document }),
-    /static\/book\/index\.html is missing from the staged copy/,
-  )
 })
 
 test('a failed second rename restores the previous complete tree', async () => {
