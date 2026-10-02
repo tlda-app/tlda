@@ -293,6 +293,21 @@ function sourceRoomGitManager(project) {
     server: localServerBaseUrl(),
     token: process.env.TLDA_TOKEN_RW || getRwToken() || 'source-room-local',
     remoteUrlFor: name => new URL(`/git/${encodeURIComponent(name)}`, localServerBaseUrl()),
+    // The browser path has no daemon control plane, so without this the
+    // manager's default no-op would confirm nothing while reading as
+    // success. This is the local equivalent of the source-proposal-admit
+    // RPC: ref presence is verified before admission exactly as the RPC
+    // does, and re-admission returns the existing row — so a resolved call
+    // proves the exact revision queued, and anything else throws.
+    onProposalSubmitted: async ({ project: eventProject, revision, proposalRef }) => {
+      const parsed = parseDaemonProposalRef(proposalRef, sourceRoomDaemonKey(eventProject))
+      if (!parsed || parsed.revision !== revision) throw new Error(`invalid proposal ref for ${eventProject}`)
+      const git = await (await sourceLifecycleStore(eventProject)).gitRepository()
+      const proposals = await listProposalRefs(git.gitDir)
+      const proposal = proposals.find(item => item.ref === proposalRef && item.revision === revision)
+      if (!proposal) throw new Error(`${eventProject}: proposal ref is not present`)
+      await admitProposal({ project: eventProject, ...proposal })
+    },
   })
   sourceRoomGitManagers.set(project, manager)
   return manager

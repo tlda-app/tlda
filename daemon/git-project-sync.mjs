@@ -71,7 +71,7 @@ export function createGitProjectSync({
   branch = 'main',
   documentRoots = [],
   log = console,
-  onSubmitted = () => {},
+  onSubmitted = null,
   onMirrorArrived = () => {},
   runGit = null,
   resolveActor = null,
@@ -724,7 +724,7 @@ export function createGitProjectSync({
     try {
       const result = await pushProposalRef()
       const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, output: `${result.stdout || ''}${result.stderr || ''}` }
-      await onSubmitted({ ...submitted, forceRebuild, members })
+      if (onSubmitted) await onSubmitted({ ...submitted, forceRebuild, members })
       return { ok: true, ...submitted }
     } catch (error) {
       const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
@@ -732,15 +732,26 @@ export function createGitProjectSync({
       if (!match) {
         // No authoritative head verdict: the ref may or may not have
         // persisted, and HTTP status alone cannot say which. Confirm the
-        // exact revision through the admission RPC before reporting — a
-        // queued revision is success however the push read, anything else
-        // keeps the push failure as the reported fact.
+        // exact revision through the admission callback before reporting —
+        // a queued revision is success however the push read. Without a
+        // callback there is no confirmation, and a resolving no-op is not
+        // one either: failure stays failure rather than becoming an
+        // unproven queued success.
         try {
+          if (!onSubmitted) throw new Error(`${project}: proposal push failed and no admission confirmation callback is wired`)
           await onSubmitted({ status: 'SubmittedToBuildQueue', revision, proposalRef, output, forceRebuild, members })
           log.warn?.(`${project}: proposal push reported failure but revision ${revision.slice(0, 12)} is admitted; continuing`)
           return { ok: true, status: 'SubmittedToBuildQueue', revision, proposalRef, output }
-        } catch {
-          throw error
+        } catch (reconcileError) {
+          // Both facts survive: the admission refusal is the exact reason
+          // the revision is unqueued, and the transport failure is the
+          // evidence of what the push itself did. The transport error stays
+          // on `cause` with its stdout/stderr for any output scraper.
+          const combined = new Error(
+            `${project}: proposal ${revision.slice(0, 12)} refused admission: ${reconcileError?.message || reconcileError} (proposal push also failed: ${error?.message || error})`
+          )
+          combined.cause = error
+          throw combined
         }
       }
 

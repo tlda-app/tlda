@@ -192,8 +192,19 @@ export function createGitHttpHandler({ resolveIdentity, repositoryForProject, ad
       // must not skip the rest. Admission never changes the transport
       // response — git's packet bytes are the whole 200 contract — and every
       // refusal stays named for startup recovery, which ensures the same
-      // keyed record.
-      for (const proposal of await listProposalRefs(gitDir)) {
+      // keyed record. The listing itself cannot fail the response either: a
+      // listing error leaves every ref on disk for startup recovery, which
+      // re-lists per project and reports the same way.
+      let proposals
+      try {
+        proposals = await listProposalRefs(gitDir)
+      } catch (listError) {
+        // Transport stays git's: this error must not replace a successful
+        // packet response, and recovery re-attempts the same listing.
+        console.error(`[${project}] proposal enumeration failed after successful receive-pack; refs left for startup recovery: ${listError?.message || listError}`)
+        proposals = []
+      }
+      for (const proposal of proposals) {
         try {
           await admitProposal({ project, ...proposal })
           await deliverAdmissionOutcome(reportAdmissionOutcome, { project, ref: proposal.ref, revision: proposal.revision, error: null })
