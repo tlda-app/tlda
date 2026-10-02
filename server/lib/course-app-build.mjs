@@ -298,6 +298,37 @@ export function copyCourseAppAssets(courseDir, outputDir, spec) {
   }
 }
 
+/**
+ * The membership's pages, in membership order: one declared source can
+ * generate several pages (a master homework's `output-file:` solutions
+ * render shares its master's source.file), so the index is source to
+ * every page from that source, never source to one page. Shared with the
+ * chapter post-hook, which refreshes the same derived manifests live.
+ */
+export function selectMembershipPages(allPages, sources) {
+  const pagesBySource = new Map()
+  for (const page of allPages) {
+    const source = page?.source?.file
+    if (!source) continue
+    if (!pagesBySource.has(source)) pagesBySource.set(source, [])
+    pagesBySource.get(source).push(page)
+  }
+  return sources.flatMap(source => pagesBySource.get(source) || [])
+}
+
+/**
+ * Renumber a page-numbered ToC onto a page subset: entries for dropped
+ * pages fall out and the survivors take their new positions. Same shared
+ * rule as above.
+ */
+export function filterTocToSelected(oldToc, allPages, pages) {
+  const oldIndexByFile = new Map(allPages.map((page, index) => [page.file, index + 1]))
+  const newIndexByOld = new Map(pages.map((page, index) => [oldIndexByFile.get(page.file), index + 1]))
+  return oldToc
+    .filter(entry => newIndexByOld.has(entry.page))
+    .map(entry => ({ ...entry, page: newIndexByOld.get(entry.page) }))
+}
+
 /** Compile an already-built TLDA project into the published course app tree. */
 export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null) {
   const sourceRoot = resolve(courseDir)
@@ -343,7 +374,7 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
   const wantedSources = [...spec.documents, ...spec.decks]
   const missing = wantedSources.filter(source => !pagesBySource.has(source))
   if (missing.length) throw new Error(`declared course input is absent from the TLDA build: ${missing.join(', ')}`)
-  const pages = wantedSources.flatMap(source => pagesBySource.get(source))
+  const pages = selectMembershipPages(allPages, wantedSources)
 
   rmSync(outputDir, { recursive: true, force: true })
   mkdirSync(dirname(outputDir), { recursive: true })
@@ -358,13 +389,9 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
     if (existsSync(support) && statSync(support).isDirectory()) rmSync(support, { recursive: true, force: true })
   }
 
-  const oldIndexByFile = new Map(allPages.map((page, index) => [page.file, index + 1]))
-  const newIndexByOld = new Map(pages.map((page, index) => [oldIndexByFile.get(page.file), index + 1]))
   const oldTocPath = join(builtDir, 'toc.json')
   const toc = existsSync(oldTocPath)
-    ? JSON.parse(readFileSync(oldTocPath, 'utf8'))
-      .filter(entry => newIndexByOld.has(entry.page))
-      .map(entry => ({ ...entry, page: newIndexByOld.get(entry.page) }))
+    ? filterTocToSelected(JSON.parse(readFileSync(oldTocPath, 'utf8')), allPages, pages)
     : pages.map((page, index) => ({ title: page.title, level: page.variant === 'slides' ? 'section' : 'chapter', page: index + 1 }))
   writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
   writeFileSync(join(outputDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)

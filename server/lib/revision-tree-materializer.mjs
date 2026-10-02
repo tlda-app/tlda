@@ -13,6 +13,17 @@ function modeFor(entry) {
   return entry.mode === '100755' ? 0o755 : 0o644
 }
 
+// Resolve one revision link to its tree-relative target, by the rule the
+// render materialization enforces below: no absolute targets, no escapes.
+// Shared with admission, which re-links the touch-tree by this same rule
+// instead of writing target strings as document bytes.
+export function resolveRevisionLinkTarget(linkPath, blob) {
+  if (blob === undefined || blob === null) throw new Error(`accepted revision is missing ${linkPath}`)
+  const link = blob.toString('utf8').replace(/\\/g, '/')
+  if (link.startsWith('/')) throw new Error(`source link has external target: ${linkPath}`)
+  return admittedPath(posix.normalize(posix.join(posix.dirname(linkPath), link)))
+}
+
 // Returns what it wrote: { files, bytes }. Every byte passes through here
 // already, so the count is exact and free, and without it the caller's timing
 // reports milliseconds with nothing to divide them by. A phase that says "13
@@ -55,10 +66,7 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
       if (entry.mode === '120000') {
         const bytes = readBlob(target)
         if (!bytes) throw new Error(`accepted revision is missing ${target}`)
-        const link = bytes.toString('utf8').replace(/\\/g, '/')
-        if (link.startsWith('/')) throw new Error(`source link has external target: ${target}`)
-        const resolved = admittedPath(posix.normalize(posix.join(posix.dirname(target), link)))
-        return materialize(resolved, outputPath, [...stack, target])
+        return materialize(resolveRevisionLinkTarget(target, bytes), outputPath, [...stack, target])
       }
       if (entry.mode !== '100644' && entry.mode !== '100755') {
         throw new Error(`source member is not a regular file: ${target}`)

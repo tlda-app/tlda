@@ -30,6 +30,7 @@ import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
 import { mergeQmdChapterManifest, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
 import { normalizedBookSource, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
@@ -1656,7 +1657,10 @@ const QMD_RENDER_IGNORED_STEMS = new Set([
  * every markdown-family file the dependency closure can walk into, and the
  * `bin/generate-index.py` bytes when the manifest lists them — plus empty
  * placeholders for every other manifest path including assets, so a
- * date-derived membership selector can read the same tree.
+ * date-derived membership selector can read the same tree. Manifest links
+ * re-link through the materializer's own resolver rather than writing
+ * their target strings as bytes, so every reader sees the linked content
+ * exactly as the render materialization does.
  *
  * `members` overrides the derived membership outright when supplied. Without
  * it, a course carrying `bin/generate-index.py` takes its membership from
@@ -1686,7 +1690,12 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
   // members only reachable through it.
   const mdPaths = manifestPaths.filter(path => /\.(qmd|md|markdown|rst|rmd)$/i.test(path))
   const indexScript = manifestPaths.filter(path => path === 'bin/generate-index.py')
-  const wanted = [...new Set([...ymlPaths, ...mdPaths, ...indexScript])]
+  const modes = new Map(manifest.map(entry => [entry.path, entry.mode]))
+  // Every link's blob is its target string, and the touch-tree below
+  // re-links rather than writing it: link targets are bytes-cheap and the
+  // selectors must read through them, never parse them.
+  const linkPaths = manifestPaths.filter(path => modes.get(path) === '120000')
+  const wanted = [...new Set([...ymlPaths, ...mdPaths, ...indexScript, ...linkPaths])]
   const blobs = wanted.length ? await lifecycle.readRevisionFiles(revision, wanted) : new Map()
   // `readRevisionFiles` fails open to an empty map; admission may not. Every
   // wanted path came from this revision's manifest, so any miss is a failed
@@ -1695,11 +1704,41 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
   if (blobs.size < wanted.length) {
     throw new Error(`[build:${project}] could not read ${wanted.length - blobs.size} revision file(s) for ${revision.slice(0, 12)}; refusing partial admission`)
   }
+  // A wanted link's target carries the bytes its selectors actually read,
+  // so file targets of wanted links join the fetch when their own path did
+  // not already want them. Directory targets resolve through the symlinked
+  // tree instead (their children materialize by their own entries), and
+  // dangling targets stay dangling for reads to fail loudly on. One
+  // bounded second read; link blobs are target strings, never content
+  // worth a third pass.
+  const manifestSet = new Set(manifestPaths)
+  const targetPaths = []
+  for (const path of wanted) {
+    if (modes.get(path) !== '120000') continue
+    const target = resolveRevisionLinkTarget(path, blobs.get(path))
+    if (!blobs.has(target) && manifestSet.has(target)) targetPaths.push(target)
+  }
+  if (targetPaths.length > 0) {
+    const extra = await lifecycle.readRevisionFiles(revision, [...new Set(targetPaths)])
+    for (const [path, bytes] of extra) blobs.set(path, bytes)
+    if (blobs.size < wanted.length + new Set(targetPaths).size) {
+      throw new Error(`[build:${project}] could not read link target(s) for ${revision.slice(0, 12)}; refusing partial admission`)
+    }
+  }
   const tmp = mkdtempSync(join(tmpdir(), `qmd-admit-${project}-`))
   try {
     for (const path of manifestPaths) {
       const dest = join(tmp, path)
       mkdirSync(dirname(dest), { recursive: true })
+      // Links re-link: a symlink blob's target string is not its document
+      // text, and the render materialization follows links — so the
+      // selectors and the search read through the same tree the render
+      // sees. Dangling links create dangling: reads fail loudly
+      // downstream with the path attached, exactly like absent files.
+      if (modes.get(path) === '120000') {
+        symlinkSync(join(tmp, resolveRevisionLinkTarget(path, blobs.get(path))), dest)
+        continue
+      }
       // Real bytes for the yamls the selectors parse, every markdown file
       // the dependency closure walks, and the generator script a
       // date-derived selector runs; empty placeholders everywhere else

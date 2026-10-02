@@ -34,6 +34,8 @@ import { getBuildReporter } from './build-runner.mjs'
 import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir, sourceLifecycleStore } from './project-store.mjs'
 import { readTldaManifest } from './tlda-manifest.mjs'
 import { applyCourseBookRenderSelection, deriveCourseBookSpec } from './course-book-spec.mjs'
+import { filterTocToSelected, selectMembershipPages } from './course-app-build.mjs'
+import { ROOT_REDIRECT } from './course-publication-build.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -417,9 +419,28 @@ function orderPagesByDeclaration(pages, declaredSources) {
 // itself, the ToC the viewer panel reads, the tlda manifest the engine's
 // seed fallback reads, and the document manifest the viewer shell reads.
 // Same entries everywhere, so the four cannot describe different documents.
-async function writeLiveQmdManifests(name, liveOutput, pages) {
+//
+// On publication courses the hook also refreshes the derived index
+// artifacts by the assembly's own selection rules: the app/static page
+// lists and ToCs plus the root landing redirect. Scoped file writes only —
+// the builder's HTML index pages refresh at release assembly, never here —
+// so current chapter bytes are never overlaid by a seeded tree.
+async function writeLiveQmdManifests(name, liveOutput, pages, declaredSources = []) {
   writeFileSync(join(liveOutput, 'page-info.json'), JSON.stringify(pages, null, 2))
-  writeTocJson(liveOutput, pages)
+  const toc = writeTocJson(liveOutput, pages)
+  if (coursePublicationGenerator(name) != null) {
+    const mirrorPages = selectMembershipPages(pages, declaredSources)
+    const mirrorToc = filterTocToSelected(toc, pages, mirrorPages)
+    for (const dir of ['app', 'static']) {
+      mkdirSync(join(liveOutput, dir), { recursive: true })
+      writeFileSync(join(liveOutput, dir, 'page-info.json'), `${JSON.stringify(mirrorPages, null, 2)}\n`)
+      writeFileSync(join(liveOutput, dir, 'toc.json'), `${JSON.stringify(mirrorToc, null, 2)}\n`)
+    }
+    const landing = join(liveOutput, 'index.html')
+    if (!existsSync(landing) || readFileSync(landing, 'utf8') !== ROOT_REDIRECT) {
+      writeFileSync(landing, ROOT_REDIRECT)
+    }
+  }
   const existing = readTldaManifest(liveOutput)
   const manifestPath = existing?.path
     ?? (pages.some(page => String(page?.file || '').startsWith('_book/')) ? join(liveOutput, '_book', 'tlda-manifest.json') : null)
@@ -466,7 +487,7 @@ export async function mergeQmdChapterManifest(name, { sourceRevision, document, 
     ...entries.map(entry => ({ ...entry, sourceRevision })),
   ]
   orderPagesByDeclaration(merged, declaredSources)
-  await writeLiveQmdManifests(name, liveOutput, merged)
+  await writeLiveQmdManifests(name, liveOutput, merged, declaredSources)
   return { pages: merged.length, merged: entries.length }
 }
 
@@ -526,7 +547,7 @@ export async function settleQmdManifests(name, { sourceRevision = null, declared
     }
   }
   if (pruned.length === 0 && deleted === 0) return { pages: live.length, pruned: 0 }
-  await writeLiveQmdManifests(name, liveOutput, kept)
+  await writeLiveQmdManifests(name, liveOutput, kept, declaredSources)
   return { pages: kept.length, pruned: pruned.length, deleted }
 }
 
