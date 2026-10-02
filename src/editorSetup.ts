@@ -4,6 +4,7 @@ import {
   sortByIndex,
 } from 'tldraw'
 import type { TLShapePartial, Editor, TLShape, TLShapeId } from 'tldraw'
+import { initialCameraBounds } from './loaders/pageLayout'
 import { getSvgText, setSvgText, svgViewBoxStore, anchorIndex, setChangeHighlights, dismissAllChanges, getPageUrl, setPageRenderHash, setBuiltPageCount } from './stores'
 import { extractTextFromSvgAsync, type PageTextData } from './TextSelectionLayer'
 import { setCurrentDocumentInfo, createSvgDocumentLayout, createHtmlDocumentFromPageInfo, type SvgDocument } from './svgDocumentLoader'
@@ -1000,11 +1001,10 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
   // Drag-to-merge is handled by onTranslateEnd in MathNoteShapeUtil
   // (fires only on drop, not mid-drag)
 
-  // Constrain the camera to the bounds of the pages
-  let targetBounds = document.pages.reduce(
-    (acc, page) => acc.union(page.bounds),
-    document.pages[0].bounds.clone()
-  )
+  // Constrain the camera to the bounds of the pages. A 0-page document
+  // (wiped/unbuilt output) has no first page: fall back to a default
+  // page-sized box so mount completes instead of throwing on pages[0].
+  let targetBounds = initialCameraBounds(document.pages)
 
   const isSlides = document.format === 'slides'
 

@@ -379,15 +379,11 @@ function DocumentApp() {
     // document and this gate caught most of his navigations:
     // "it is really hard to work because your app doesnt display what is on
     // the filesystem".
-    if (!config || (config.pages === 0 && workingPages.length === 0)) {
-      if (!config) {
-        setState({ phase: 'error', message: `Document "${projectName}" not found.`, errorType: 'not-found' })
-        return
-      }
-      const label = config.name || projectName
-      // A build that failed is not a build to wait for. `emptyDocumentNotice`
-      // owns which of the two this is; the poll below only ever ends on pages
-      // appearing, so entering it on a settled failure is a wait with no end.
+    //
+    // A build that failed is not a build to wait for. `emptyDocumentNotice`
+    // owns which of the two this is; the poll below only ever ends on pages
+    // appearing, so entering it on a settled failure is a wait with no end.
+    const showEmptyDocument = (label: string, buildStatus?: string) => {
       const showBuildFailure = async () => {
         const { message } = emptyDocumentNotice(label, 'error')
         setState({ phase: 'error', message, errorType: 'build-failed' })
@@ -395,7 +391,7 @@ function DocumentApp() {
         if (!reason || gen !== loadGeneration) return
         setState({ phase: 'error', message, errorType: 'build-failed', detail: reason })
       }
-      const notice = emptyDocumentNotice(label, config.buildStatus)
+      const notice = emptyDocumentNotice(label, buildStatus)
       if (notice.kind === 'build-failed') {
         showBuildFailure()
         return
@@ -433,6 +429,13 @@ function DocumentApp() {
         if (gen === loadGeneration) loadDocument(projectName, roomId, readyConfig)
       }
       waitForBuild()
+    }
+    if (!config || (config.pages === 0 && workingPages.length === 0)) {
+      if (!config) {
+        setState({ phase: 'error', message: `Document "${projectName}" not found.`, errorType: 'not-found' })
+        return
+      }
+      showEmptyDocument(config.name || projectName, config.buildStatus)
       return
     }
 
@@ -512,6 +515,14 @@ function DocumentApp() {
       // and the slug for others. The spatial world labelled its own place with
       // the URL slug before this.
       document = { ...document, title: config.name || projectName }
+
+      // A stale page count can admit a render that loads to zero pages
+      // (e.g. wiped output): same empty states as the gate, not a mount
+      // on nothing.
+      if (document.pages.length === 0) {
+        showEmptyDocument(config.name || projectName, config.buildStatus)
+        return
+      }
 
       setState({ phase: 'svg', document, roomId })
       // Pages are up but the newest build failed: the render going on screen
