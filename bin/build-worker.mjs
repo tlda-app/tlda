@@ -14,7 +14,7 @@ import { applySelectedRenderSource } from '../server/lib/build-qmd.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { normalizedBookSource, qmdDeckChapterPairs, qmdDeckRenderRoots, qmdDocumentRootPaths, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -185,8 +185,12 @@ async function stageScopeSettle(msg, relevance, instanceProject) {
   const scopeSrcDir = join(instanceProject, 'source')
   // Selected membership before reading declarations: the settle prunes
   // what the course no longer selects, not just what it never declared.
-  await applySelectedRenderSource(msg.name, scopeSrcDir)
+  const selected = await applySelectedRenderSource(msg.name, scopeSrcDir)
   const declaredSources = [...quartoBookRoots(scopeSrcDir), ...qmdDeckRenderRoots(scopeSrcDir)]
+  if (declaredSources.length === 0 && !selected) {
+    const project = await readProject(msg.name)
+    declaredSources.push(...qmdDocumentRootPaths(project))
+  }
   const deckPairs = qmdDeckChapterPairs(scopeSrcDir, () => {})
   let quartoYml = null
   for (const name of ['_quarto.yml', '_quarto.yaml']) {
