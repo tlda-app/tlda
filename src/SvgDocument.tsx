@@ -172,7 +172,7 @@ const IS_PHONE = isPhoneViewport()
 // Module-level for the same reason IS_PHONE is: the components callback is
 // memoized, and the marker is a page fact that does not change without a load.
 const IS_CLASSROOM = isClassroomSurface()
-const IS_APP_DOCUMENT_ROUTE = presentationRoute(window.location.pathname)?.mode === 'app'
+const IS_APP_DOCUMENT_ROUTE = presentationRoute(window.location.pathname, window.location.search)?.mode === 'app'
 // Classroom-only chrome stays classroom-keyed. A testing/dev `/app` route keeps
 // the workshop chrome (Fleet + version stamp); it never mounts the classroom
 // playback/docview substitutes. A published or previewed copy is a class
@@ -383,7 +383,7 @@ interface SvgDocumentEditorProps {
 const MAX_VISIBLE_VERSIONS = 5
 
 function PresentationModeSwitch({ document }: { document: SvgDocument }) {
-  const route = presentationRoute(window.location.pathname)
+  const route = presentationRoute(window.location.pathname, window.location.search)
   const isAppRoute = route?.mode === 'app'
   const [copyAvailable, setCopyAvailable] = useState(false)
   const [copying, setCopying] = useState(false)
@@ -436,7 +436,7 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
   return (
     <div style={{ position: 'fixed', top: 12, left: 12, zIndex: 10000, display: 'flex', alignItems: 'center', gap: 8 }}>
       <a
-        href={presentationPathWithCourse(presentationPath('static', route.project, location, route.prefix), window.location.search)}
+        href={presentationPathWithCourse(presentationPath('static', route.project, location, route.prefix, route.basePath), window.location.search)}
         className="presentation-mode-switch"
       >
         Static
@@ -726,7 +726,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   // --- Hooks ---
   const projectName = document.name
 
-  const appDocumentRoute = IS_APP_DOCUMENT_ROUTE ? presentationRoute(window.location.pathname) : null
+  const appDocumentRoute = IS_APP_DOCUMENT_ROUTE ? presentationRoute(window.location.pathname, window.location.search) : null
   const routedAppPage = appDocumentRoute
     ? document.pages.find(page => presentationLocationMatchesPage(appDocumentRoute, page.source?.file, page.src))
     : null
@@ -1825,7 +1825,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
               if (initialCamera) {
                 // URL camera params override session restore
                 if (initialCamera.sourcePath) {
-                  const route = presentationRoute(window.location.pathname)
+                  const route = presentationRoute(window.location.pathname, window.location.search)
                   const pageNum = routedAppPageNumber(
                     route || initialCamera.sourcePath!,
                     document.pages,

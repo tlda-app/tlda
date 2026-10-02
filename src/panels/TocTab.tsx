@@ -11,6 +11,8 @@ import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
+import { PAGES_FROM } from '../activeConfig'
+import { documentBase } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
@@ -599,7 +601,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     if (variant === 'slides') {
       const location = doc.pages[pageNum - 1]?.presentationLocation
       if (location) {
-        window.location.assign(presentationPath('app', doc.projectName, location, 'docs'))
+        window.location.assign(presentationPath('app', doc.projectName, location, PAGES_FROM === 'files' ? 'files' : 'docs', documentBase(doc.projectName)))
         return
       }
     }

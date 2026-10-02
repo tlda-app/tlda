@@ -2,7 +2,8 @@ export interface PresentationRoute {
   mode: 'app' | 'static'
   project: string
   location: string
-  prefix: 'root' | 'docs'
+  prefix: 'root' | 'docs' | 'files'
+  basePath?: string
 }
 
 /**
@@ -19,10 +20,14 @@ export interface PresentationRoute {
  */
 const routeCache = new Map<string, PresentationRoute | null>()
 
-export function presentationRoute(pathname: string): PresentationRoute | null {
-  if (routeCache.has(pathname)) return routeCache.get(pathname) ?? null
-  const route = parsePresentationRoute(pathname)
-  routeCache.set(pathname, route)
+export function presentationRoute(pathname: string, search = ''): PresentationRoute | null {
+  const location = pathname.endsWith('/app.html') ? new URLSearchParams(search).get('location') || '' : ''
+  const key = `${pathname}\0${location}`
+  if (routeCache.has(key)) return routeCache.get(key) ?? null
+  const route = location
+    ? { mode: 'app' as const, project: '', location, prefix: 'files' as const, basePath: pathname.slice(0, -'app.html'.length) }
+    : parsePresentationRoute(pathname)
+  routeCache.set(key, route)
   return route
 }
 
@@ -44,7 +49,12 @@ function parsePresentationRoute(pathname: string): PresentationRoute | null {
   }
 }
 
-export function presentationPath(mode: PresentationRoute['mode'], project: string, location = '', prefix: PresentationRoute['prefix'] = 'root'): string {
+export function presentationPath(mode: PresentationRoute['mode'], project: string, location = '', prefix: PresentationRoute['prefix'] = 'root', basePath = '/'): string {
+  if (prefix === 'files') {
+    return mode === 'app'
+      ? `${basePath}app.html?location=${encodeURIComponent(location)}`
+      : `${basePath}static/${location.split('/').map(encodeURIComponent).join('/')}`
+  }
   const parts = prefix === 'docs'
     ? ['docs', project, mode, ...location.split('/').filter(Boolean)]
     : [mode, ...location.split('/').filter(Boolean)]
@@ -73,6 +83,8 @@ export function presentationLocationMatchesPage(routeOrLocation: PresentationRou
   const legacyLocation = routeOrLocation.location.replace(/^book\//, '')
   if (sourceFile === routeOrLocation.location || sourceFile?.replace(/\.qmd$/i, '.html') === legacyLocation) return true
   const pathname = new URL(pageUrl, 'http://tlda.local').pathname
-  return pathname === presentationPath('app', routeOrLocation.project, routeOrLocation.location, routeOrLocation.prefix)
+  return pathname === (routeOrLocation.prefix === 'files'
+    ? `${routeOrLocation.basePath}app/${routeOrLocation.location.split('/').map(encodeURIComponent).join('/')}`
+    : presentationPath('app', routeOrLocation.project, routeOrLocation.location, routeOrLocation.prefix))
     || pathname.endsWith(`/_book/${legacyLocation}`)
 }

@@ -176,7 +176,7 @@ let loadAbort: AbortController | null = null
 function parseInitialCamera(): { x: number; y: number; z: number; page?: string; sourcePath?: string; hasPosition?: boolean } | undefined {
   const params = new URLSearchParams(window.location.search)
   const cx = params.get('cx'), cy = params.get('cy'), cz = params.get('cz')
-  const routed = presentationRoute(window.location.pathname)
+  const routed = presentationRoute(window.location.pathname, window.location.search)
   if (cx == null && cy == null && cz == null && !params.get('page') && !routed?.location) return undefined
   return {
     x: cx ? parseFloat(cx) : 0,
@@ -252,7 +252,7 @@ function DocumentApp() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
-    const projectName = params.get('project') || presentationRoute(window.location.pathname)?.project
+    const projectName = params.get('project') || presentationRoute(window.location.pathname, window.location.search)?.project
 
     if (projectName) {
       const roomId = `doc-${projectName}`

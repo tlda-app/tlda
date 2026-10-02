@@ -34,7 +34,7 @@ import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
 import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
-import { filesBasePath } from '../pageSource'
+import { documentBase, filesBasePath } from '../pageSource'
 import { resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
@@ -558,7 +558,7 @@ function MapPagePlaceholder({ shape }: { shape: any }) {
     }
     const page = doc.pages[pageIndex]
     if (!page.presentationLocation) return
-    const url = new URL(presentationPath('app', doc.projectName, page.presentationLocation, 'docs'), window.location.origin)
+    const url = new URL(presentationPath('app', doc.projectName, page.presentationLocation, PAGES_FROM === 'files' ? 'files' : 'docs', documentBase(doc.projectName)), window.location.origin)
     const deckIndex = doc.pages
       .slice(0, pageIndex)
       .filter(candidate => candidate.presentationLocation === page.presentationLocation)

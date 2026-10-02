@@ -38,7 +38,7 @@ import { injectPresentationSwitch } from './presentation-switch.mjs'
  */
 export function staticAppSwitchHref(file, staticFile) {
   const climb = '../'.repeat(staticFile.split('/').length - 1)
-  return `${climb}${file.split('/').map(encodeURIComponent).join('/')}`
+  return `${climb}app.html?location=${encodeURIComponent(file.replace(/^app\//, ''))}`
 }
 
 export async function patchStagedTreeForDestination({ staging, distDir, configDir, document = null }) {
@@ -149,7 +149,7 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
   for (const file of ['static/index.html', 'static/book/index.html', 'app/book/index.html']) {
     const path = join(staging, file)
     if (!existsSync(path)) continue
-    const href = `${'../'.repeat(file.split('/').length - 1)}app.html`
+    const href = staticAppSwitchHref('app/book/index.html', file)
     const source = await readFile(path, 'utf8')
     const patched = source.replace(/(<a\b[^>]*\bhref=)(["'])[^"']*\2([^>]*>\s*app\s*<\/a>)/gi,
       (_anchor, open, quote, close) => `${open}${quote}${href}${quote} data-tlda-app-shell target="_top"${close}`)
