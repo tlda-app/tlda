@@ -54,6 +54,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
+import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../../shared/source-manifest.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
 
@@ -617,8 +618,13 @@ export class DocClosureBuilder {
 
     const chapters = quartoBookRoots(this.root)
     const decks = qmdDeckRenderRoots(this.root, () => {})
-    const isChapter = chapters.includes(this.doc)
-    const isDeck = decks.includes(this.doc)
+    let isChapter = chapters.includes(this.doc)
+    let isDeck = decks.includes(this.doc)
+    if (!isChapter && !isDeck) {
+      const membership = deriveCourseBookSpec(this.root)
+      isChapter = membership.documents.includes(this.doc)
+      isDeck = membership.decks.includes(this.doc)
+    }
     if (isChapter && isDeck) this.fail(`${this.doc} is both a declared chapter and a declared deck; name one kind`)
     if (!isChapter && !isDeck) {
       this.fail(`${this.doc} is neither a declared book chapter nor a declared deck`)
