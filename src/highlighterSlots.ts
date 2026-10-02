@@ -38,53 +38,103 @@ export const HL_SLOTS: HlSlot[] = [
 ]
 
 // ======================
-// 2D zone grid (ghost zone slider only — the button slider still uses HL_SLOTS
-// as a 1D list, untouched).
+// Cross zone picker (ghost zone slider only — the button slider still uses
+// HL_SLOTS as a 1D list, untouched).
 //
-// Columns are tools, rows are colors. Eraser and browse are rows present in
-// BOTH columns ("colors" on both pencil and highlighter). The origin column
-// is always rendered at the cursor with the other tool one step left, so
-// moving left always switches tool while keeping the color.
+// A cross, not a grid: a vertical color axis crossed by a horizontal tool
+// axis, ghosted under the cursor with the current tool x color at the
+// intersection. Only pen and highlighter have color — eraser and browse are
+// tools on the tool axis and no longer ride the color axis. The tool axis
+// intersects the color axis wherever the cursor is (the current color).
 // ======================
 
 export type ZoneToolCol = 'highlight' | 'pencil'
 
-/** Row model: every HL_SLOT except draw (draw is a column now, not a row). */
+/** Row universe for cell actions: every HL_SLOT except draw. Color-axis and
+ *  tool-axis picks both resolve into (col, row) cells in this universe, so
+ *  activation and HUD labels keep the one shared implementation. */
 export const ZONE_ROWS: HlSlot[] = HL_SLOTS.filter(s => s.id !== 'draw')
 
 export const ZONE_PENCIL_MASK_URL = `${TLDRAW_ICON_BASE}#tool-pencil`
+export const ZONE_HIGHLIGHT_MASK_URL = `${TLDRAW_ICON_BASE}#tool-highlight`
 
-/** Origin row for editor state. Falls back to the yellow row, as before. */
-export function zoneOriginRow(toolId: string, colorName: string): number {
-  if (toolId === 'eraser') return ZONE_ROWS.findIndex(s => s.id === 'eraser')
-  if (toolId === 'browse' || toolId === 'select') return ZONE_ROWS.findIndex(s => s.id === 'select')
-  const idx = ZONE_ROWS.findIndex(s => s.id === colorName)
+export type CrossTool = 'highlight' | 'pencil' | 'eraser' | 'select'
+
+/** Tool-axis order. The pen/highlighter pair sits adjacent in the middle;
+ *  eraser and browse are the far ends. The current tool is centered at the
+ *  cursor with the rest laid out relative to it. */
+export const CROSS_TOOL_ORDER: CrossTool[] = ['eraser', 'highlight', 'pencil', 'select']
+
+/** Color-axis members: colors only — no tool rows. */
+export const CROSS_COLORS: HlSlot[] = ZONE_ROWS.filter(s => !s.svgIcon)
+
+/** Origin color for editor state: index into CROSS_COLORS. Falls back to the
+ *  yellow cell, as before. */
+export function crossOriginColorIdx(colorName: string): number {
+  const idx = CROSS_COLORS.findIndex(s => s.id === colorName)
+  return idx >= 0 ? idx : CROSS_COLORS.findIndex(s => s.id === 'yellow')
+}
+
+/** Origin tool for editor state. Tools outside the axis (hand, text-select,
+ *  math-note, …) center on highlighter, as the grid did. */
+export function crossOriginTool(toolId: string): CrossTool {
+  if (toolId === 'draw') return 'pencil'
+  if (toolId === 'highlight') return 'highlight'
+  if (toolId === 'eraser') return 'eraser'
+  if (toolId === 'select' || toolId === 'browse') return 'select'
+  return 'highlight'
+}
+
+/** Color-axis index for a drag point. `top` is the axis top with the origin
+ *  color centered on the drag start. */
+export function crossColorIdxForY(clientY: number, top: number, step: number): number {
+  const relY = clientY - top
+  return Math.max(0, Math.min(CROSS_COLORS.length - 1, Math.floor(relY / step)))
+}
+
+/** Tool-axis index for a drag point. The origin tool is centered on the drag
+ *  start; each pitch step moves one tool. */
+export function crossToolIdxForX(
+  clientX: number, originX: number, originIdx: number, colStep: number
+): number {
+  const idx = originIdx + Math.round((clientX - originX) / colStep)
+  return Math.max(0, Math.min(CROSS_TOOL_ORDER.length - 1, idx))
+}
+
+/** A cross has no off-axis cells, so a drag commits to one axis: the
+ *  dominant displacement from the pen-down point. Ties go vertical (color),
+ *  preserving the old slider's feel for straight-down drags. */
+export function crossDominantAxis(dx: number, dy: number): 'color' | 'tool' {
+  return Math.abs(dx) > Math.abs(dy) ? 'tool' : 'color'
+}
+
+function zoneRowForColorId(colorId: string): number {
+  const idx = ZONE_ROWS.findIndex(s => s.id === colorId)
   return idx >= 0 ? idx : ZONE_ROWS.findIndex(s => s.id === 'yellow')
 }
 
-/** Origin column for editor state: draw is the pencil column, everything else
- *  (including eraser/browse, which exist in both columns) is highlight. */
-export function zoneOriginCol(toolId: string): ZoneToolCol {
-  return toolId === 'draw' ? 'pencil' : 'highlight'
+/** Cell for a color-axis pick. Colors keep pen-ness: pencil stays pencil,
+ *  everything else (including eraser/browse) becomes highlighter. */
+export function crossColorCell(
+  colorId: string, currentIsDraw: boolean
+): { col: ZoneToolCol; row: number } {
+  return {
+    col: currentIsDraw ? 'pencil' : 'highlight',
+    row: zoneRowForColorId(colorId),
+  }
 }
 
-export function zoneOtherCol(col: ZoneToolCol): ZoneToolCol {
-  return col === 'highlight' ? 'pencil' : 'highlight'
-}
-
-/** Row for a drag point. `top` is the grid top with the origin row centered on
- *  the drag start (same anchoring the 1D slider used). */
-export function zoneRowForY(clientY: number, top: number, step: number): number {
-  const relY = clientY - top
-  return Math.max(0, Math.min(ZONE_ROWS.length - 1, Math.floor(relY / step)))
-}
-
-/** Column for a drag point. The origin column is centered on the drag start;
- *  past the midpoint between columns (to the left) is the other tool. */
-export function zoneColForX(
-  clientX: number, originX: number, originCol: ZoneToolCol, colStep: number
-): ZoneToolCol {
-  return clientX < originX - colStep / 2 ? zoneOtherCol(originCol) : originCol
+/** Cell for a tool-axis pick. Pen/highlighter take the current color;
+ *  eraser/browse ignore it (their rows ignore the column). */
+export function crossToolCell(
+  tool: CrossTool, colorId: string
+): { col: ZoneToolCol; row: number } {
+  if (tool === 'eraser') return { col: 'highlight', row: ZONE_ROWS.findIndex(s => s.id === 'eraser') }
+  if (tool === 'select') return { col: 'highlight', row: ZONE_ROWS.findIndex(s => s.id === 'select') }
+  return {
+    col: tool === 'pencil' ? 'pencil' : 'highlight',
+    row: zoneRowForColorId(colorId),
+  }
 }
 
 export type ZoneCellAction =
