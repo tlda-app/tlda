@@ -1240,6 +1240,11 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           socket.addEventListener('message', (event) => {
             let message: any
             try { message = JSON.parse(String(event.data)) } catch { return }
+            if (message?.type === 'error') {
+              window.clearTimeout(timeout)
+              reject(new Error(typeof message.message === 'string' ? message.message : 'source room unavailable'))
+              return
+            }
             if (message?.type === 'sync' && typeof message.update === 'string') {
               window.clearTimeout(timeout)
               sourceRoomApplyingRemoteRef.current = true
@@ -1256,7 +1261,10 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const handleRoomMessage = (event: MessageEvent) => {
           let message: any
           try { message = JSON.parse(String(event.data)) } catch { return }
-          if (message?.type === 'update' && typeof message.update === 'string') {
+          if (message?.type === 'error' && typeof message.message === 'string') {
+            setStatus('error')
+            setStatusText(message.message)
+          } else if (message?.type === 'update' && typeof message.update === 'string') {
             sourceRoomApplyingRemoteRef.current = true
             Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
             requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })

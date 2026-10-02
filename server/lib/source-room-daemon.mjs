@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join } from 'path'
 import { execFile as execFileCb, spawnSync } from 'child_process'
 import { promisify } from 'util'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import * as Y from 'yjs'
+import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -30,11 +31,93 @@ function bufferFromBase64(value) {
   return Buffer.from(String(value || ''), 'base64')
 }
 
-async function sourceRoomFileText(lifecycle, { revisionId = null, filePath }) {
-  const content = revisionId
-    ? await lifecycle.readRevisionFile(revisionId, filePath)
-    : (await lifecycle.readCurrentFile(filePath))?.content
-  return content ? content.toString('utf8') : ''
+function workingValue(filePath) {
+  let stat
+  try { stat = lstatSync(filePath) } catch (error) {
+    if (error.code === 'ENOENT') return { present: false, text: '' }
+    throw error
+  }
+  if (!stat.isFile()) throw new Error(`${filePath}: live room will not replace a non-regular working path`)
+  const bytes = readFileSync(filePath)
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text).equals(bytes)) throw new Error(`${filePath}: working bytes are not UTF-8 text`)
+  return { present: true, text }
+}
+
+function roomValue(room) {
+  return { present: room.workingPresent, text: room.ytext.toString() }
+}
+
+function sameValue(a, b) {
+  return a.present === b.present && a.text === b.text
+}
+
+async function revisionValue(repository, revision, filePath) {
+  if (!revision) return { present: false, text: '' }
+  const entry = (await repository.readManifest(revision)).find(item => item.path === filePath)
+  if (!entry) return { present: false, text: '' }
+  if (entry.mode !== '100644' && entry.mode !== '100755') {
+    throw new Error(`${revision}:${filePath}: live source room cannot reconcile Git mode ${entry.mode}`)
+  }
+  const bytes = await repository.readBlobBytes(entry.sha256)
+  if (!Buffer.isBuffer(bytes)) throw new Error(`${revision}:${filePath}: immutable source blob ${entry.sha256} could not be read`)
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text).equals(bytes)) throw new Error(`${revision}:${filePath}: immutable source is not UTF-8 text`)
+  return { present: true, text }
+}
+
+async function workingGuard(room) {
+  let revision
+  try {
+    revision = (await execFileAsync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], {
+      cwd: join(room.paths.root, 'working'), encoding: 'utf8',
+    })).stdout.trim()
+  } catch (error) {
+    if (error.code !== 1 || String(error.stderr || '').trim()) throw error
+    const branch = (await execFileAsync('git', ['symbolic-ref', '--quiet', 'HEAD'], {
+      cwd: join(room.paths.root, 'working'), encoding: 'utf8',
+    })).stdout.trim()
+    try {
+      await execFileAsync('git', ['show-ref', '--verify', '--quiet', branch], { cwd: join(room.paths.root, 'working'), encoding: 'utf8' })
+    } catch (branchError) {
+      if (branchError.code === 1 && !String(branchError.stderr || '').trim()) return { revision: null, present: false }
+      throw branchError
+    }
+    throw error
+  }
+  const message = (await execFileAsync('git', ['log', '-1', '--format=%B', revision], {
+    cwd: join(room.paths.root, 'working'), encoding: 'utf8',
+  })).stdout
+  const guarded = parseGuardedSourcePinTrailer(message)
+  if (guarded.error) throw new Error(`${revision}: ${guarded.error}`)
+  return { revision, ...guarded }
+}
+
+async function workingRevisionValue(room, revision) {
+  if (!revision) return { present: false, text: '' }
+  const options = { cwd: join(room.paths.root, 'working') }
+  const records = (await execFileAsync('git', ['ls-tree', '-z', revision, '--', room.filePath], { ...options, encoding: 'utf8' })).stdout.split('\0').filter(Boolean)
+  const record = records.find(value => value.slice(value.indexOf('\t') + 1) === room.filePath)
+  if (!record) return { present: false, text: '' }
+  const [mode, type, blob] = record.slice(0, record.indexOf('\t')).split(/\s+/)
+  if (type !== 'blob' || !['100644', '100755'].includes(mode)) throw new Error(`${revision}:${room.filePath}: live source room cannot reconcile Git mode ${mode}`)
+  const bytes = (await execFileAsync('git', ['cat-file', 'blob', blob], { ...options, encoding: 'buffer' })).stdout
+  if (!Buffer.isBuffer(bytes)) throw new Error(`${revision}:${room.filePath}: immutable working blob did not return bytes`)
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text).equals(bytes)) throw new Error(`${revision}:${room.filePath}: immutable working blob is not UTF-8 text`)
+  return { present: true, text }
+}
+
+async function acceptedIsBehind(room, accepted, working) {
+  if (!working || working === accepted) return false
+  if (!accepted) return true
+  try {
+    await execFileAsync('git', ['merge-base', '--is-ancestor', accepted, working], { cwd: join(room.paths.root, 'working') })
+    return true
+  } catch (error) {
+    if (error.code === 1 && !String(error.stderr || '').trim()) return false
+    throw error
+  }
 }
 
 function hasConflictMarkers(text) {
@@ -232,10 +315,64 @@ export function createSourceRoomDaemon({
     return stood
   }
 
-  async function createRoom(project, filePath) {
+  function restoredRoom(project, filePath) {
     const paths = roomPaths(project, filePath)
-    const projectRecord = await readProject(project)
-    const gitSync = gitSyncManagerForProject(project)
+    const snapshot = readJson(paths.snapshot)
+    const state = snapshot || readJson(paths.state) || {}
+    const hasRecord = Boolean(snapshot || existsSync(paths.yjs) || existsSync(paths.state))
+    const ydoc = new Y.Doc()
+    const ytext = ydoc.getText('source')
+    try {
+      if (typeof snapshot?.yjs === 'string') Y.applyUpdate(ydoc, bufferFromBase64(snapshot.yjs), SERVER_ORIGIN)
+      else if (existsSync(paths.yjs)) Y.applyUpdate(ydoc, readFileSync(paths.yjs), SERVER_ORIGIN)
+      else if (typeof state.working === 'string') replaceYText(ytext, state.working)
+      else if (hasRecord) throw new Error(`${project}:${filePath}: retained room record has no readable text; working file is unchanged`)
+      return {
+        project, filePath, paths, ydoc, ytext, clients: new Set(), hasRecord,
+        heldRevision: state.heldRevision || null,
+        baseVerified: Object.hasOwn(state, 'workingRevision'),
+        workingRevision: Object.hasOwn(state, 'workingRevision') ? state.workingRevision : (state.heldRevision || null),
+        sourceManifest: Array.isArray(state.sourceManifest) ? state.sourceManifest : null,
+        submission: state.submission || null, queued: state.submission?.state === 'dirty',
+        blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
+        writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null,
+      }
+    } catch (error) {
+      ydoc.destroy()
+      throw error
+    }
+  }
+
+  async function createRoom(project, filePath) {
+    const room = restoredRoom(project, filePath)
+    const { paths, ydoc, ytext } = room
+    let sharedGitStarted = false
+    try {
+      if (room.writeError) throw new Error(`${project}:${filePath}: retained room could not save its working file: ${room.writeError}`)
+      const disk = workingValue(paths.working)
+      const before = existsSync(join(paths.root, 'working', '.git'))
+        ? await workingGuard(room) : { revision: null, present: false }
+      const beforeValue = before.revision ? await workingRevisionValue(room, before.revision) : { present: false, text: '' }
+      if (room.hasRecord && !room.baseVerified) {
+        const retainedBase = await workingRevisionValue(room, room.workingRevision)
+        if (sameValue(roomValue(room), retainedBase)) room.baseVerified = true
+      }
+      if (room.hasRecord) {
+        if (!sameValue(disk, roomValue(room)) &&
+            (!room.baseVerified || !sameValue(disk, beforeValue) || before.present && room.workingRevision !== before.revision)) {
+          throw new Error(`${project}:${filePath}: retained room text and materialized working file have no verified common base; both values are retained`)
+        }
+      } else {
+        room.workingPresent = disk.present
+        if (sameValue(disk, beforeValue)) {
+          room.workingRevision = before.revision
+          room.baseVerified = true
+        }
+        if (disk.text !== ytext.toString()) replaceYText(ytext, disk.text)
+      }
+      if (!room.hasRecord && disk.present) persistRoom(room, { writeWorking: false })
+      const projectRecord = await readProject(project)
+      const gitSync = gitSyncManagerForProject(project)
     // The browser editor is another daemon, like any other. Skip, 2026-08-26:
     // *"THE FKING SPEC FOR THE BROWSER EDITOR IS IT'S A NORMAL FUCKING DAEMON
     // BACKING IT LIKE EVERYTHING ELSE"* / *"NORMAL FUCKING PROJECT BRANCH"* /
@@ -254,39 +391,29 @@ export function createSourceRoomDaemon({
     // like every other checkout. `standOnWorkBranch` is the same call the disk
     // route makes; it was simply never made here.
     gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null })
-    await gitSync.sync(projectRecord ? [projectRecord] : [])
-    const stood = await standRoomOnProjectBranch(project, join(paths.root, 'working'))
-    const snapshot = readJson(paths.snapshot)
-    const state = snapshot || readJson(paths.state) || {}
-    const lifecycle = await sourceLifecycleStore(project)
-    const currentRevision = await (await lifecycle.gitRepository()).head(project)
-    if (currentRevision) await gitSync.headChanged(project, currentRevision)
-    const ydoc = new Y.Doc()
-    const ytext = ydoc.getText('source')
-    if (typeof snapshot?.yjs === 'string') {
-      Y.applyUpdate(ydoc, new Uint8Array(Buffer.from(snapshot.yjs, 'base64')), SERVER_ORIGIN)
-    } else if (existsSync(paths.yjs)) {
-      Y.applyUpdate(ydoc, new Uint8Array(readFileSync(paths.yjs)), SERVER_ORIGIN)
-    } else {
-      const text = await sourceRoomFileText(lifecycle, { filePath })
-      ytext.insert(0, text)
-      atomicWrite(paths.yjs, Buffer.from(Y.encodeStateAsUpdate(ydoc)))
-      atomicWrite(paths.working, text)
-    }
-    const room = {
-      project,
-      filePath,
-      paths,
-      ydoc,
-      ytext,
-      clients: new Set(),
-      heldRevision: state.heldRevision || currentRevision || null,
-      sourceManifest: Array.isArray(state.sourceManifest) ? state.sourceManifest : null,
-      submission: state.submission || null,
-      queued: state.submission?.state === 'dirty',
-      blocked: Boolean(state.blocked),
-      timer: null,
-    }
+      sharedGitStarted = true
+      await gitSync.sync(projectRecord ? [projectRecord] : [])
+      const stood = await standRoomOnProjectBranch(project, join(paths.root, 'working'))
+      if (!stood?.ok) throw new Error(`${project}: ${stood?.reason || stood?.status || 'could not stand on project branch'}`)
+      const lifecycle = await sourceLifecycleStore(project)
+      const currentRevision = await (await lifecycle.gitRepository()).head(project)
+      let bootstrapEmpty = false
+      if (!disk.present && !currentRevision && !before.revision && !room.hasRecord) {
+        bootstrapEmpty = true
+        room.workingPresent = true
+      }
+      if (!room.baseVerified) {
+        const settled = await workingGuard(room)
+        const settledValue = await workingRevisionValue(room, settled.revision)
+        if (sameValue(roomValue(room), settledValue)) {
+          room.workingRevision = settled.revision
+          room.baseVerified = true
+        } else if (!room.hasRecord) {
+          throw new Error(`${project}:${filePath}: unrecorded local text has no verified settled base; room and disk values are retained`)
+        }
+      }
+      if (currentRevision) await gitSync.headChanged(project, currentRevision)
+      await reconcileOpenRooms(project, lifecycle, currentRevision)
     // Reconcile a restored room against the revision that is current NOW.
     //
     // Without this a room is frozen at the moment it was first opened. Both
@@ -299,26 +426,35 @@ export function createSourceRoomDaemon({
     // carried four edits that a FRESHLY MOUNTED editor did not show. Not a stale
     // subscription — the initial load was already old, because the snapshot won
     // over the file. That is what "it doesn't display the code" is.
-    await reconcileRoomToRevision(room, lifecycle, currentRevision)
-    ydoc.on('update', (update, origin) => {
-      persistRoom(room)
-      broadcast(room, { type: 'update', update: Buffer.from(update).toString('base64') })
-      if (origin === SERVER_ORIGIN) return
-      noteLocalChange(room)
-    })
-    persistRoom(room)
-    recoverSubmission(room)
-    return room
+      const reconciled = bootstrapEmpty ? { ok: true } : await reconcileRoomToRevision(room, lifecycle, currentRevision)
+      if (!reconciled.ok) throw new Error(reconciled.error)
+      ydoc.on('update', (update, origin) => {
+        broadcast(room, { type: 'update', update: Buffer.from(update).toString('base64') })
+        if (origin === SERVER_ORIGIN) return
+        room.workingPresent = true
+        room.guardedPending = false
+        room.guardError = null
+        try { noteLocalChange(room) } catch (error) { holdRoomError(room, error) }
+      })
+      persistRoom(room, { writeWorking: !room.guardedPending })
+      recoverSubmission(room)
+      return room
+    } catch (error) {
+      if (sharedGitStarted) for (const open of rooms.values()) if (open.project === project) holdRoomError(open, error)
+      ydoc.destroy()
+      throw error
+    }
   }
 
   async function getRoom(project, filePath) {
     const key = roomKey(project, filePath)
-    let room = rooms.get(key)
-    if (!room) {
-      room = await createRoom(project, filePath)
+    if (rooms.has(key)) return rooms.get(key)
+    return serializedPublication(project, async () => {
+      if (rooms.has(key)) return rooms.get(key)
+      const room = await createRoom(project, filePath)
       rooms.set(key, room)
-    }
-    return room
+      return room
+    })
   }
 
   /**
@@ -334,39 +470,98 @@ export function createSourceRoomDaemon({
    * and they are the same reconciliation. Writing it twice is how the two drift.
    */
   async function reconcileRoomToRevision(room, lifecycle, revision) {
-    if (!revision || !room.heldRevision || room.heldRevision === revision) return { ok: true, skipped: true }
-    const base = await sourceRoomFileText(lifecycle, { revisionId: room.heldRevision, filePath: room.filePath })
-    const incoming = await sourceRoomFileText(lifecycle, { revisionId: revision, filePath: room.filePath })
-    const merged = mergeText({ base, current: room.ytext.toString(), incoming, project: room.project, filePath: room.filePath })
-    if (!merged.ok) {
-      log.error?.(`[source-room] ${room.project}:${room.filePath} could not reconcile ${room.heldRevision} onto ${revision}: ${merged.error}`)
-      return { ok: false, error: merged.error }
-    }
+    try {
+      const repository = await lifecycle.gitRepository()
+      const incoming = await revisionValue(repository, revision, room.filePath)
+      const base = await workingRevisionValue(room, room.workingRevision)
+      const guard = await workingGuard(room)
+      const headValue = await workingRevisionValue(room, guard.revision)
+      const behind = await acceptedIsBehind(room, revision, guard.revision)
+      // Socket updates can run through every await above. Read their live value
+      // now; a Git write to disk is not permission to replace that value.
+      const current = roomValue(room)
+      const disk = workingValue(room.paths.working)
+      if (room.writeError) throw new Error(room.writeError)
+      if (!sameValue(disk, current) &&
+          (!room.baseVerified || !sameValue(disk, incoming) && !sameValue(disk, headValue) ||
+           sameValue(disk, headValue) && !sameValue(disk, incoming) && room.workingRevision !== guard.revision)) {
+        throw new Error(`${room.project}:${room.filePath}: working file and retained room text differ without a common materialized base; both values are retained`)
+      }
+      if (guard.present && guard.revision !== revision && !sameValue(current, incoming)) {
+        const laterOrdinary = Boolean(room.submission && !sameValue(current, headValue))
+        room.heldRevision = revision || null
+        room.guardedPending = !laterOrdinary
+        room.blocked = laterOrdinary ? hasConflictMarkers(current.text) : guard.pin !== (revision || null)
+        room.guardError = !laterOrdinary && room.blocked
+          ? `guarded working revision ${guard.revision} pins ${guard.pin ?? 'absent head'}, but accepted head is ${revision || 'absent'}; current text is retained`
+          : null
+        if (!laterOrdinary) {
+          if (sameValue(current, headValue)) {
+            room.workingRevision = guard.revision
+            room.baseVerified = true
+          }
+          if (room.timer) clearTimeout(room.timer)
+          room.timer = null
+          persistRoom(room, { writeWorking: false })
+        } else persistRoom(room)
+        return { ok: true, pending: true, held: room.blocked, error: room.guardError, incoming }
+      }
+      // A delayed accepted-head notice cannot roll back a later local commit.
+      if (behind && !sameValue(current, incoming)) {
+        room.heldRevision = revision || null
+        room.guardedPending = false
+        room.guardError = null
+        room.blocked = hasConflictMarkers(current.text)
+        persistRoom(room)
+        return { ok: true, pending: true, held: room.blocked, incoming }
+      }
+      let merged
+      let present = current.present
+      if (sameValue(current, incoming)) merged = { ok: true, text: current.text, conflicted: false }
+      else if (sameValue(current, base)) {
+        merged = { ok: true, text: incoming.text, conflicted: false }
+        present = incoming.present
+      } else if (sameValue(incoming, base)) merged = { ok: true, text: current.text, conflicted: Boolean(room.blocked && !room.guardedPending) }
+      else if (base.present && current.present && incoming.present) {
+        merged = mergeText({ base: base.text, current: current.text, incoming: incoming.text, project: room.project, filePath: room.filePath })
+      } else merged = { ok: true, text: current.text, conflicted: true }
+      if (!merged.ok) throw new Error(merged.error)
     // Same rule as the accepted-update path above, and for the same reason: a
     // conflicted merge carries git's markers, and putting those in the document
     // publishes them. The room keeps what the person typed and reports that it
     // is holding.
-    if (!merged.conflicted && merged.text !== room.ytext.toString()) replaceYText(room.ytext, merged.text)
-    room.heldRevision = revision
-    room.blocked = merged.conflicted
-    if (merged.conflicted) {
-      await noteRoomIsHolding(room, `the live editor and revision ${revision} both changed ${room.filePath}`)
-      broadcast(room, { type: 'status', status: 'conflict', file: room.filePath, sourceRevision: revision })
+      if (!merged.conflicted && merged.text !== room.ytext.toString()) replaceYText(room.ytext, merged.text)
+      room.workingPresent = present
+      room.heldRevision = revision || null
+      if (!merged.conflicted) {
+        room.workingRevision = revision || null
+        room.baseVerified = true
+      }
+      room.guardedPending = false
+      room.guardError = null
+      room.blocked = merged.conflicted
+      persistRoom(room)
+      return { ok: true, conflicted: merged.conflicted, pending: !sameValue(roomValue(room), incoming), incoming }
+    } catch (error) {
+      holdRoomError(room, error)
+      return { ok: false, error: error?.message || String(error) }
     }
-    return { ok: true, conflicted: merged.conflicted }
   }
 
-  function persistRoom(room) {
+  function persistRoom(room, { writeWorking = true } = {}) {
     const yjs = Buffer.from(Y.encodeStateAsUpdate(room.ydoc))
     const working = room.ytext.toString()
     const state = {
       version: 2,
       heldRevision: room.heldRevision,
+      ...(room.baseVerified ? { workingRevision: room.workingRevision } : {}),
       sourceManifest: room.sourceManifest,
       blocked: room.blocked,
       submission: room.submission,
       yjs: yjs.toString('base64'),
       working,
+      workingPresent: room.workingPresent,
+      writeError: room.writeError,
       updatedAt: new Date().toISOString(),
     }
     // ORDER IS LOAD-BEARING: `working` is written LAST, after `snapshot` and
@@ -393,8 +588,89 @@ export function createSourceRoomDaemon({
     // remain readable projections for existing tools and older room records.
     atomicJson(room.paths.snapshot, state)
     atomicWrite(room.paths.yjs, yjs)
-    atomicWrite(room.paths.working, working)
+    if (writeWorking && !room.writeError) {
+      try {
+        const current = workingValue(room.paths.working)
+        if (!sameValue(current, roomValue(room))) {
+          if (room.workingPresent) {
+            let mode = null
+            try { mode = lstatSync(room.paths.working).mode & 0o777 } catch (error) { if (error.code !== 'ENOENT') throw error }
+            atomicWrite(room.paths.working, working)
+            if (mode !== null) chmodSync(room.paths.working, mode)
+          } else rmSync(room.paths.working, { force: true })
+        }
+      } catch (error) {
+        room.writeError = `${room.project}:${room.filePath}: working file was not saved: ${error?.message || error}`
+        state.writeError = room.writeError
+        atomicJson(room.paths.snapshot, state)
+        atomicJson(room.paths.state, state)
+        throw new Error(room.writeError)
+      }
+    }
     atomicJson(room.paths.state, state)
+  }
+
+
+  function holdRoomError(room, error) {
+    room.writeError = error?.message || String(error)
+    room.blocked = true
+    if (room.timer) clearTimeout(room.timer)
+    room.timer = null
+    broadcast(room, { type: 'status', status: 'error', file: room.filePath, sourceRevision: room.heldRevision, error: room.writeError })
+    void noteRoomIsHolding(room, room.writeError)
+    try { persistRoom(room, { writeWorking: false }) } catch (metadataError) {
+      const reason = `${room.writeError}; room metadata was not saved: ${metadataError?.message || metadataError}`
+      broadcast(room, { type: 'status', status: 'error', file: room.filePath, sourceRevision: room.heldRevision, error: reason })
+      log.error?.(`[source-room] ${reason}`)
+    }
+  }
+
+  function canMaterialize(project, { path: filePath, requested, previous, mode }) {
+    if (requested) return true
+    let room = rooms.get(roomKey(project, filePath))
+    const temporary = !room
+    if (temporary) room = restoredRoom(project, filePath)
+    try {
+      if (!room.hasRecord && temporary) return true
+      if (room.writeError || mode === '120000') return false
+      const baseline = { present: previous.present, text: previous.present ? previous.content.toString('utf8') : '' }
+      if (previous.present && !Buffer.from(baseline.text).equals(previous.content)) return false
+      return sameValue(roomValue(room), baseline)
+    } finally {
+      if (temporary) room.ydoc.destroy()
+    }
+  }
+
+  function adoptMaterialized(project, { path: filePath, present, mode = null, revision, acceptedRevision = undefined }) {
+    let room = rooms.get(roomKey(project, filePath))
+    const temporary = !room
+    if (temporary) room = restoredRoom(project, filePath)
+    try {
+      if (temporary && present && !room.hasRecord) return
+      if (mode === '120000') throw new Error(`${project}:${filePath}: materialized symbolic link cannot become a regular live-room file`)
+      const current = present ? workingValue(room.paths.working) : { present: false, text: '' }
+      if (current.present !== present) throw new Error(`${project}:${filePath}: materialized presence changed before room adoption`)
+      if (room.timer) clearTimeout(room.timer)
+      room.timer = null
+      room.submission = null
+      room.queued = false
+      room.blocked = false
+      room.writeError = null
+      room.guardedPending = false
+      room.guardError = null
+      room.workingPresent = present
+      room.workingRevision = revision || null
+      room.baseVerified = true
+      if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
+      if (current.text !== room.ytext.toString()) replaceYText(room.ytext, current.text)
+      persistRoom(room, { writeWorking: false })
+      if (acceptedRevision === undefined) broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
+    } catch (error) {
+      holdRoomError(room, error)
+      throw error
+    } finally {
+      if (temporary) room.ydoc.destroy()
+    }
   }
 
   function broadcast(room, message, except = null) {
@@ -405,6 +681,11 @@ export function createSourceRoomDaemon({
   }
 
   function noteLocalChange(room) {
+    if (room.writeError) {
+      persistRoom(room, { writeWorking: false })
+      broadcast(room, { type: 'status', status: 'error', sourceRevision: room.heldRevision, error: room.writeError })
+      return
+    }
     room.blocked = hasConflictMarkers(room.ytext.toString())
     if (room.blocked) {
       persistRoom(room)
@@ -458,6 +739,7 @@ export function createSourceRoomDaemon({
     return {
       requestId: randomUUID(),
       expectedRevision: room.heldRevision,
+      workingPresent: room.workingPresent,
       contentHash: contentHash(content),
       content,
       sourceManifest: room.sourceManifest,
@@ -482,7 +764,7 @@ export function createSourceRoomDaemon({
 
   function recoverSubmission(room) {
     const submission = room.submission
-    if (!submission || submission.state === 'blocked') return
+    if (!submission || room.blocked || room.writeError || room.guardedPending || submission.state === 'blocked') return
     if (submission.state === 'submitting') submission.state = 'retry_wait'
     const due = submission.nextAttemptAt ? Date.parse(submission.nextAttemptAt) : Date.now()
     persistRoom(room)
@@ -502,21 +784,46 @@ export function createSourceRoomDaemon({
     } catch (error) {
       // Recording is an instrument. It must never be the thing that breaks a
       // push path, and least of all one that is already failing.
-      log.error?.(`[source-room] ${room.project}:${room.filePath} could not record a held edit: ${error?.message || error}`)
+      const reason = `${room.project}:${room.filePath}: held-edit report could not be saved: ${error?.message || error}`
+      broadcast(room, { type: 'error', message: reason })
+      log.error?.(`[source-room] ${reason}`)
     }
   }
 
   async function noteRoomIsClear(room) {
-    if (!clearHeldEdit) return
+    if (!clearHeldEdit) return true
     try {
       await clearHeldEdit(room.project, { sourceDaemonKey: sourceRoomDaemonKey(room.project) }, room.filePath)
+      return true
     } catch (error) {
-      log.error?.(`[source-room] ${room.project}:${room.filePath} could not clear a held edit: ${error?.message || error}`)
+      const reason = `${room.project}:${room.filePath}: accepted source ${room.heldRevision || 'absent'} is current, but its earlier held-edit report could not be cleared: ${error?.message || error}`
+      broadcast(room, { type: 'error', message: reason })
+      log.error?.(`[source-room] ${reason}`)
+      return false
     }
   }
 
   async function flushRoom(room) {
-    if (room.blocked || room.submission?.state === 'submitting') return
+    const requested = { submission: room.submission, ...roomValue(room) }
+    return serializedPublication(room.project, async () => {
+      if (room.submission !== requested.submission || !sameValue(roomValue(room), requested)) return
+      try { return await flushCurrentRoom(room) } catch (error) {
+        holdRoomError(room, error)
+        return { ok: false, error: error?.message || String(error) }
+      }
+    })
+  }
+
+  async function flushCurrentRoom(room) {
+    if (room.writeError || room.blocked || room.submission?.state === 'submitting') return
+    const lifecycle = await sourceLifecycleStore(room.project)
+    const accepted = await (await lifecycle.gitRepository()).head(room.project)
+    const reconciled = await reconcileRoomToRevision(room, lifecycle, accepted)
+    if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) return
+    if (!reconciled.pending) {
+      await clearAlignedRoom(room, reconciled.incoming, accepted)
+      return
+    }
     room.queued = false
     if (!room.submission) room.submission = newSubmission(room)
     const submission = room.submission
@@ -536,7 +843,7 @@ export function createSourceRoomDaemon({
       room.sourceManifest = sourceManifest
       persistRoom(room)
       const gitSync = gitSyncManagerForProject(room.project)
-      await trackRoomFile(room.project, room.paths.working)
+      if (room.workingPresent) await trackRoomFile(room.project, room.paths.working)
       gitSync.queuePaths(room.project, [room.filePath])
       submission.state = 'queued'
       persistRoom(room)
@@ -555,7 +862,7 @@ export function createSourceRoomDaemon({
 
   async function scheduleRetry(room, error) {
     const submission = room.submission
-    if (!submission) return
+    if (!submission || room.blocked || room.writeError || room.guardedPending) return
     const delay = retryDelayMs(submission.attempts)
     submission.state = 'retry_wait'
     submission.lastError = error
@@ -584,23 +891,19 @@ export function createSourceRoomDaemon({
 
   async function applyAcceptedSourceMutation(message) {
     if (message?.sourceDaemonKey?.startsWith(SOURCE_ROOM_DAEMON_PREFIX)) return { ok: true, skipped: 'source-room-origin' }
+    return serializedPublication(message.project, async () => {
     const changed = [...(message?.files || []).map(file => file?.path), ...(message?.deletedFiles || [])].filter(Boolean)
     const targetRooms = [...rooms.values()].filter(room => room.project === message.project && changed.includes(room.filePath))
     const applied = []
     const conflicted = []
     for (const room of targetRooms) {
+      try {
       const lifecycle = await sourceLifecycleStore(room.project)
-      const file = (message.files || []).find(candidate => candidate?.path === room.filePath)
-      const base = await sourceRoomFileText(lifecycle, { revisionId: message.previousRevision, filePath: room.filePath })
-      const incoming = file ? bufferFromBase64(file.content).toString('utf8') : ''
-      const merged = mergeText({ base, current: room.ytext.toString(), incoming, project: room.project, filePath: room.filePath })
-      if (!merged.ok) {
-        log.error?.(`[source-room] ${room.project}:${room.filePath} accepted-update merge failed: ${merged.error}`)
-        continue
-      }
-      room.heldRevision = message.sourceRevision || room.heldRevision
+      const revision = await (await lifecycle.gitRepository()).head(room.project)
+      const merged = await reconcileRoomToRevision(room, lifecycle, revision)
+      if (!merged.ok) throw new Error(merged.error)
+      const incoming = merged.incoming
       room.sourceManifest = Array.isArray(message.sourceManifest) ? message.sourceManifest : room.sourceManifest
-      room.blocked = merged.conflicted
       // A CONFLICTED MERGE IS NOT A DOCUMENT. `mergeText` returns
       // `conflicted: true` together with git's marker-laden stdout, and writing
       // that into `room.ytext` puts `<<<<<<<`, `=======` and
@@ -617,9 +920,8 @@ export function createSourceRoomDaemon({
       // is lost: the room's text stays in the room, the accepted revision stays
       // accepted, and `noteRoomIsHolding` is what makes the divergence visible
       // rather than silent.
-      if (!merged.conflicted) replaceYText(room.ytext, merged.text)
-      persistRoom(room)
-      if (merged.conflicted) {
+      persistRoom(room, { writeWorking: false })
+      if (merged.conflicted || merged.held) {
         await noteRoomIsHolding(room, `the live editor and the accepted source both changed ${room.filePath}`)
         // MARK THE FILE IN THE EDITOR. Skip, 2026-08-26 10:58:16 EDT, asked for
         // exactly this when two people change the same lines.
@@ -629,12 +931,17 @@ export function createSourceRoomDaemon({
         // saw `<<<<<<<` and set `heldConflictFile` itself. Keeping the markers
         // out of the document -- which is the point -- removed the only signal
         // the person had, so the room now says it rather than leaking it.
-        broadcast(room, { type: 'status', status: 'conflict', file: room.filePath, sourceRevision: room.heldRevision })
+        announcePending(room, merged.error || `the live editor retains unpublished changes to ${room.filePath}`)
         conflicted.push(room.filePath)
       } else applied.push(room.filePath)
-      if (!merged.conflicted && room.ytext.toString() !== incoming) noteLocalChange(room)
+      if (merged.pending && !merged.conflicted) resumeOrdinarySubmission(room)
+      } catch (error) {
+        holdRoomError(room, error)
+        throw error
+      }
     }
     return { ok: true, applied, conflicted }
+    })
   }
 
   async function handleSocket(project, filePath, ws) {
@@ -652,6 +959,7 @@ export function createSourceRoomDaemon({
       sourceRevision: room.heldRevision,
       blocked: room.blocked,
     })
+    if (room.blocked || room.guardedPending || room.submission) announcePending(room, `${filePath} has unpublished room changes`)
     ws.on('message', data => {
       let message
       try { message = JSON.parse(String(data)) } catch { return }
@@ -667,10 +975,39 @@ export function createSourceRoomDaemon({
   }
 
   async function headChanged(project, revision) {
-    const result = await gitSyncManagerForProject(project).headChanged(project, revision)
-    const open = [...rooms.values()].filter(room => room.project === project)
-    const lifecycle = open.length ? await sourceLifecycleStore(project) : null
-    for (const room of open) {
+    return serializedPublication(project, async () => {
+      try {
+        const lifecycle = await sourceLifecycleStore(project)
+        const currentRevision = await (await lifecycle.gitRepository()).head(project)
+        const result = currentRevision
+          ? await gitSyncManagerForProject(project).headChanged(project, currentRevision)
+          : { ok: true }
+        await reconcileOpenRooms(project, lifecycle, currentRevision)
+        return result
+      } catch (error) {
+        for (const room of rooms.values()) if (room.project === project) holdRoomError(room, error)
+        throw error
+      }
+    })
+  }
+
+  function resumeOrdinarySubmission(room) {
+    if (!room.submission || room.blocked || room.writeError || room.guardedPending) return
+    const value = roomValue(room)
+    if (room.submission.content !== value.text || (room.submission.workingPresent ?? true) !== value.present) {
+      room.submission = newSubmission(room)
+    }
+    if (room.submission.state === 'submitting') room.submission.state = 'retry_wait'
+    room.queued = true
+    persistRoom(room)
+    const due = room.submission.nextAttemptAt ? Date.parse(room.submission.nextAttemptAt) : Date.now() + pushDelayMs
+    armSubmission(room, Math.max(0, due - Date.now()))
+  }
+
+  async function reconcileOpenRooms(project, lifecycle, revision) {
+    let failure = null
+    for (const room of rooms.values()) {
+      if (room.project !== project) continue
       // Bring the TEXT up to the revision before claiming the room holds it.
       //
       // This stamped `heldRevision` and broadcast `status: 'synced'` while never
@@ -684,15 +1021,24 @@ export function createSourceRoomDaemon({
       // replaceYText fires the ydoc update handler, which persists and
       // broadcasts the new text to every connected client, so the open editor
       // updates from this one call.
-      await reconcileRoomToRevision(room, lifecycle, revision)
-      room.heldRevision = revision
-      room.submission = null
-      room.queued = false
-      persistRoom(room)
-      await noteRoomIsClear(room)
-      broadcast(room, { type: 'status', status: 'synced', sourceRevision: revision, building: false })
+      const reconciled = await reconcileRoomToRevision(room, lifecycle, revision)
+      if (!reconciled.ok) {
+        failure ||= reconciled.error
+        continue
+      }
+      try {
+        if (reconciled.pending || reconciled.conflicted) {
+          const reason = reconciled.error || `the live editor retains unpublished changes to ${room.filePath} against accepted head ${revision || 'absent'}`
+          announcePending(room, reason)
+          await noteRoomIsHolding(room, reason)
+          resumeOrdinarySubmission(room)
+        } else await clearAlignedRoom(room, reconciled.incoming, revision)
+      } catch (error) {
+        holdRoomError(room, error)
+        failure ||= error?.message || String(error)
+      }
     }
-    return result
+    if (failure) throw new Error(failure)
   }
 
   /**
@@ -735,6 +1081,33 @@ export function createSourceRoomDaemon({
       throw new Error(`${project}: ${absolutePath} was not staged (${JSON.stringify(answer)}) — it cannot become a revision`)
     }
     return answer
+  }
+
+  async function clearAlignedRoom(room, incoming, revision) {
+    if (!sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming) || room.blocked || room.writeError || room.guardedPending) return
+    room.submission = null
+    room.queued = false
+    if (room.timer) clearTimeout(room.timer)
+    room.timer = null
+    room.heldRevision = revision || null
+    persistRoom(room, { writeWorking: false })
+    if (!await noteRoomIsClear(room)) return
+    // Typing is synchronous even while the held-edit store awaits.
+    if (!sameValue(roomValue(room), incoming) || !sameValue(workingValue(room.paths.working), incoming) || room.submission || room.blocked || room.writeError || room.guardedPending) {
+      const reason = `${room.filePath} changed while accepted-head reporting awaited; current edit is retained`
+      announcePending(room, reason)
+      await noteRoomIsHolding(room, reason)
+      return
+    }
+    broadcast(room, { type: 'status', status: 'synced', sourceRevision: revision, building: false })
+  }
+
+  function announcePending(room, reason) {
+    broadcast(room, {
+      type: 'status', status: room.writeError || room.guardError ? 'error' : room.blocked ? 'conflict' : 'queued',
+      file: room.filePath, sourceRevision: room.heldRevision,
+      error: room.writeError || room.guardError || reason, building: !room.blocked,
+    })
   }
 
   function staleBaseBody({ expectedRevision, sourceRevision }) {
@@ -842,6 +1215,8 @@ export function createSourceRoomDaemon({
         deletedFiles,
         expectedRevision: normalizedPin,
         hasExpectedRevision,
+        canMaterialize: change => canMaterialize(project, change),
+        onMaterialized: change => adoptMaterialized(project, change),
       })
       if (!submitted?.ok) {
         if (submitted?.status === 'WrongHead' && hasExpectedRevision) {
@@ -853,6 +1228,15 @@ export function createSourceRoomDaemon({
             ok: false,
             error: `${project}: source-room submission was not accepted (${submitted?.status || 'unknown'})${submitted?.reason ? `: ${submitted.reason}` : ''}`,
           },
+        }
+      }
+      if (submitted.status === 'unchanged') {
+        for (const filePath of [...filePaths, ...deletedFiles]) {
+          const room = rooms.get(roomKey(project, filePath))
+          if (!room) continue
+          const file = decoded.find(item => item.path === filePath)
+          const incoming = file ? { present: true, text: file.content.toString('utf8') } : { present: false, text: '' }
+          await clearAlignedRoom(room, incoming, normalizedPin)
         }
       }
       return {

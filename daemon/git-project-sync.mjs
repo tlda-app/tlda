@@ -902,7 +902,19 @@ export function createGitProjectSync({
    * exact and refuse WrongHead; unguarded candidates keep the existing
    * combine path.
    */
-  async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false } = {}) {
+  async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null } = {}) {
+    if (canMaterialize !== null && typeof canMaterialize !== 'function') throw new Error('canMaterialize must be a synchronous function')
+    if (onMaterialized !== null && typeof onMaterialized !== 'function') throw new Error('onMaterialized must be a synchronous function')
+    const mayMaterialize = change => {
+      if (!canMaterialize) return true
+      const result = canMaterialize(change)
+      if (typeof result !== 'boolean') throw new Error('canMaterialize must return a synchronous boolean')
+      return result
+    }
+    const materialized = change => {
+      const result = onMaterialized?.(change)
+      if (result && typeof result.then === 'function') throw new Error('onMaterialized must not return a promise')
+    }
     await adoptWorkBranch()
     // The room tree stands on its work branch like any other checkout. The
     // internal stand runs directly because this function already holds the
@@ -946,7 +958,7 @@ export function createGitProjectSync({
         let pinMatches = true
         for (const file of files) {
           const entry = entries.get(file.path)
-          if (!entry || entry.type !== 'blob' || entry.sha !== blobShaFor(file.content)) { pinMatches = false; break }
+          if (!entry || entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) || entry.sha !== blobShaFor(file.content)) { pinMatches = false; break }
         }
         if (pinMatches) {
           for (const filePath of deletedFiles) {
@@ -959,7 +971,9 @@ export function createGitProjectSync({
             let disk = null
             try {
               const target = path.join(sourceDir, file.path)
-              if (fs.statSync(target).isFile()) disk = fs.readFileSync(target)
+              const stat = fs.lstatSync(target)
+              const mode = stat.mode & 0o111 ? '100755' : '100644'
+              if (stat.isFile() && mode === entries.get(file.path).mode) disk = fs.readFileSync(target)
             } catch { disk = null }
             const wanted = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
             if (!disk || !disk.equals(wanted)) { activeMatches = false; break }
@@ -967,11 +981,17 @@ export function createGitProjectSync({
           if (activeMatches) {
             for (const filePath of deletedFiles) {
               try {
-                if (fs.existsSync(path.join(sourceDir, filePath))) { activeMatches = false; break }
-              } catch { activeMatches = false; break }
+                fs.lstatSync(path.join(sourceDir, filePath))
+                activeMatches = false
+                break
+              } catch (error) { if (error.code !== 'ENOENT') { activeMatches = false; break } }
             }
           }
-          if (activeMatches) return { ok: true, status: 'unchanged', revision: null, dropped: [] }
+          if (activeMatches) {
+            for (const file of files) materialized({ path: file.path, present: true, mode: entries.get(file.path).mode, acceptedRevision: pin, revision: pin, requested: true })
+            for (const filePath of deletedFiles) materialized({ path: filePath, present: false, acceptedRevision: pin, revision: pin, requested: true })
+            return { ok: true, status: 'unchanged', revision: null, dropped: [] }
+          }
         }
       } catch (error) {
         return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} cannot be read in this checkout: ${error?.message || error}` }
@@ -1006,7 +1026,10 @@ export function createGitProjectSync({
     // baseline as an unguarded revision.
     const preserve = [...files.map(file => file.path), ...deletedFiles]
       .filter(filePath => {
-        try { return fs.existsSync(path.join(sourceDir, filePath)) } catch { return false }
+        try { fs.lstatSync(path.join(sourceDir, filePath)); return true } catch (error) {
+          if (error.code === 'ENOENT') return false
+          throw error
+        }
       })
     const baselineState = await settledCommit({ extraAdd: preserve })
     const baseline = baselineState ? baselineState.commit : null
@@ -1203,9 +1226,16 @@ export function createGitProjectSync({
             stageArgs.push('--cacheinfo', `100644,${sha},${file.path}`)
           }
           await git(stageArgs)
-          await git(['checkout-index', '-f', '--', ...files.map(file => file.path)])
+          for (const file of files) {
+            const target = path.join(sourceDir, file.path)
+            atomicWrite(target, Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? '')))
+            materialized({ path: file.path, present: true, mode: '100644', revision: candidate, requested: true })
+          }
         }
-        for (const filePath of deletedFiles) fs.rmSync(path.join(sourceDir, filePath), { force: true })
+        for (const filePath of deletedFiles) {
+          fs.rmSync(path.join(sourceDir, filePath), { force: true })
+          materialized({ path: filePath, present: false, revision: candidate, requested: true })
+        }
         // Merged pin-side paths: candidate blobs are read upfront, then each
         // path compares and writes synchronously with no await between the
         // two — an edit landing before the compare is seen and skips, and
@@ -1246,12 +1276,14 @@ export function createGitProjectSync({
             if (!Buffer.isBuffer(out)) throw new Error(`${project}: reading candidate bytes for ${filePath} did not return bytes`)
             candBytes.set(filePath, out)
           }
-          const writePinSide = (target, filePath) => {
+          const writePinSide = (target, filePath, previous) => {
             // The mode travels with the bytes: executables keep their bit,
             // symlinks are recreated as links, and anything else (a submodule
             // or directory boundary) is left for the ordinary flow rather
             // than flattened into a file.
             const mode = candModes.get(filePath)
+            if (!['120000', '100644', '100755'].includes(mode)) return
+            if (!mayMaterialize({ path: filePath, present: true, mode, revision: candidate, requested: false, previous })) return
             if (mode === '120000') {
               fs.rmSync(target, { force: true })
               fs.mkdirSync(path.dirname(target), { recursive: true })
@@ -1260,6 +1292,7 @@ export function createGitProjectSync({
               atomicWrite(target, candBytes.get(filePath))
               if (mode === '100755') fs.chmodSync(target, 0o755)
             }
+            materialized({ path: filePath, present: true, mode, revision: candidate, requested: false })
           }
           for (const filePath of pinSide) {
             const target = path.join(sourceDir, filePath)
@@ -1269,7 +1302,7 @@ export function createGitProjectSync({
             if (!stat) {
               // Absent on disk: write only a pin-added path (the baseline
               // never held it, so nothing is clobbered).
-              if (!base && candBytes.has(filePath)) writePinSide(target, filePath)
+              if (!base && candBytes.has(filePath)) writePinSide(target, filePath, { present: false })
               continue
             }
             // A non-file, bytes the baseline never captured, or a baseline
@@ -1278,14 +1311,18 @@ export function createGitProjectSync({
             if (!stat.isFile() || !base) continue
             const baseMode = baseModes.get(filePath)
             if (baseMode !== '100644' && baseMode !== '100755') continue
+            if ((stat.mode & 0o111 ? '100755' : '100644') !== baseMode) continue
             let disk = null
             try { disk = fs.readFileSync(target) } catch { continue }
             if (blobShaFor(disk) !== base) continue
             // Blob bytes write; true candidate absence removes; a non-blob
             // entry the candidate still holds (directory or submodule) leaves
             // the workdir for the ordinary flow — it did not delete the path.
-            if (candBytes.has(filePath)) writePinSide(target, filePath)
-            else if (!candModes.has(filePath)) fs.rmSync(target, { force: true })
+            if (candBytes.has(filePath)) writePinSide(target, filePath, { present: true, content: disk, mode: baseMode })
+            else if (!candModes.has(filePath) && mayMaterialize({ path: filePath, present: false, revision: candidate, requested: false, previous: { present: true, content: disk, mode: baseMode } })) {
+              fs.rmSync(target, { force: true })
+              materialized({ path: filePath, present: false, revision: candidate, requested: false })
+            }
           }
         }
         // The author's index up to the commit just moved under them — the same
