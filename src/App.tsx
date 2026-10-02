@@ -15,6 +15,7 @@ import { IdentityPicker } from './IdentityPicker'
 import { searchFleet, sendMessage, useFleetAgents, useFleetIdentity } from './fleet-data-adapter'
 import { subscribeChat } from './fleet/chat-subscription.mjs'
 import { convertChatEvent } from './fleet/convert-chat-event.mjs'
+import { sendViewingContext } from './fleet/fleet-data.mjs'
 import { GradebookWorkspace } from './classroom/GradebookWorkspace'
 import { ClassroomRegistration } from './classroom/ClassroomRegistration'
 import { ClassroomDeviceTransferRedeem } from './classroom/ClassroomDeviceTransfer'
@@ -191,6 +192,18 @@ function parseInitialCamera(): { x: number; y: number; z: number; page?: string;
 function DocumentApp() {
   useClassroomManifest()
   const [state, setState] = useState<State | null>(null)
+  const viewingIdentity = useFleetIdentity()
+  const loadingProject = state?.phase === 'loading' && state.roomId.startsWith('doc-')
+    ? state.roomId.slice(4)
+    : null
+
+  useEffect(() => {
+    if (!viewingIdentity.id || !loadingProject) return
+    const report = () => sendViewingContext({ doc: loadingProject, version: null, page: null, sourceFiles: [] })
+    report()
+    const heartbeat = window.setInterval(report, 6000)
+    return () => window.clearInterval(heartbeat)
+  }, [loadingProject, viewingIdentity.id])
   const [classroomRole, setClassroomRole] = useState<ClassroomIdentity['role'] | null>(null)
   const [initialCamera] = useState(parseInitialCamera)
   const isDark = useFleetTheme()
