@@ -507,6 +507,40 @@ export function qmdMissingDeclaredOutputFiles(outDir, sourceFile) {
 }
 
 /**
+ * Page entries for a document's STANDING renders: outputs already in the
+ * tree that this run did not produce. Entry shape mirrors the render path
+ * exactly (deck detection, variant tags, title from the page); the bytes
+ * pass through untouched — no provenance, no marks, no stamps. A seed
+ * render joins the manifests as it stands, figures and all, which is what
+ * keeps a partial seed from failing a build that never rendered it.
+ */
+export function qmdStandingRenderEntries(outDir, documentRoot) {
+  const declaredOutputFiles = qmdDeclaredOutputFilesForSource(outDir, documentRoot)
+  const outputFiles = qmdRenderedOutputFilesForSource(outDir, documentRoot)
+  const hasAlternates = declaredOutputFiles.length > 1
+  const entries = []
+  for (const outputFile of outputFiles) {
+    const rendered = readFileSync(join(outDir, outputFile), 'utf8')
+    const isDeck = isRevealDeck(rendered)
+    const variant = hasAlternates ? (isDeck ? 'slides' : 'chapter') : undefined
+    if (isDeck) {
+      entries.push(qmdDeckPageInfo(documentRoot, deckPageInfo(rendered, outputFile), variant))
+    } else {
+      entries.push({
+        file: outputFile,
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+        title: titleFromRenderedHtml(rendered, documentRoot.replace(/\.qmd$/i, '')),
+        format: 'qmd',
+        ...(variant && { variant }),
+        source: { type: 'project-source', format: 'qmd', file: documentRoot },
+      })
+    }
+  }
+  return entries
+}
+
+/**
  * The page-info entry for a deck built from a .qmd root.
  *
  * One entry, not one per slide. `deck.slides` carries the address space the
@@ -1031,6 +1065,97 @@ export function qmdChunkSourcedFiles(documentPath, projectDir) {
     found.push(rel)
   }
   return found
+}
+
+/**
+ * The shared library, as a changed-file path: everything under the top-level
+ * `shared/` directory. Keyed on the location, not on filenames, so a
+ * partition of the directory cannot silently re-arm the fan-out — and so a
+ * new file landing in there is library from birth, excluded like the rest.
+ *
+ * A library change marks nothing stale. The library is no longer part of any
+ * document's project; documents that read it keep their last render until
+ * their own bytes change. Applied to the canonical form, so an edit through
+ * a symlink (`chapters/shared-code.qmd`) excludes exactly like an edit to
+ * the target (`shared/shared-code.qmd`).
+ */
+export function isSharedLibraryPath(rel) {
+  const normalized = String(rel || '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  return normalized === 'shared' || normalized.startsWith('shared/')
+}
+
+/**
+ * The documents whose results are stale because something they depend on changed.
+ *
+ * WHY THIS HAS TO EXIST. Quarto's freeze hash is md5 of the document's OWN bytes
+ * and nothing else -- `freezeInputHash` reads one file, and that comparison is
+ * the only gate before a thaw. So a changed include, a changed sourced script, a
+ * changed data file invalidates NOTHING. The document thaws and the page keeps
+ * the old numbers.
+ *
+ * Demonstrated 2026-09-13 with a control: change a sourced script, the page is
+ * unchanged; change the document's own bytes, the page updates. The second is
+ * what makes the first evidence rather than a broken rig.
+ *
+ * RENDERING THE WHOLE BOOK DOES NOT FIX IT, which is the part that misleads.
+ * Each document is still checked against its own hash, so every unchanged
+ * chapter thaws exactly as it would have. Falling back to a whole-project render
+ * on a shared-input change therefore buys nothing at all -- it costs the whole
+ * book's wall clock and propagates the change to no one.
+ *
+ * The document whose own bytes changed is not in this list. Quarto's hash
+ * already catches that one, and it is the only case it catches.
+ *
+ * Restored after the book-machinery strip removed it: the standalone CLI
+ * imports its caller. The one change from the pre-strip version is the
+ * shared-library exclusion below.
+ */
+export function qmdDocumentsStaleByDependency(outDir, changedFiles = [], sourceLinks = null) {
+  const canonical = qmdLinkCanonicalizer(outDir, sourceLinks)
+  const changed = new Set(
+    (changedFiles || []).map(file => canonical(normalizeChangedPath(file))),
+  )
+  if (changed.size === 0) return []
+  // The library is no longer part of any document's project: a change under
+  // `shared/` marks no dependent stale. Without this, one library edit
+  // rebuilds every consumer (38 on the course); with it, consumers keep
+  // their last render until their own bytes change.
+  for (const file of [...changed]) {
+    if (isSharedLibraryPath(file)) changed.delete(file)
+  }
+  if (changed.size === 0) return []
+
+  // WITHOUT navigation links (see qmdDocumentDependencyMap): a link
+  // `[text](other.qmd)` is not a build dependency — the linking page renders
+  // byte-identically whatever the linked page contains. Measured on the course:
+  // index.qmd links every chapter, so link-following marked index stale on
+  // every chapter edit and dropped its frozen R results, then rendered nothing
+  // for it. Includes, images and `source(...)` edges stay: those genuinely
+  // change the depending page.
+  const stale = []
+  for (const [document, dependencies] of qmdDocumentDependencyMap(outDir, sourceLinks)) {
+    // Both forms: a changed target whose bytes a link-root materializes is
+    // still the changed document itself, and Quarto's own hash catches it
+    // off the materialized bytes.
+    if (changed.has(document) || changed.has(canonical(document))) continue
+    if ([...dependencies].some(dependency => changed.has(dependency))) stale.push(document)
+  }
+  return stale
+}
+
+export function qmdIncrementalRenderRoots(outDir, changedFiles = [], sourceLinks = null) {
+  const documentRoots = qmdDocumentRootSet(outDir)
+  const changed = [...new Set((changedFiles || []).map(normalizeChangedPath))]
+  if (changed.length === 0) return null
+  // Library edits render nothing, not even directly: a shared file is not a
+  // document, and its consumers are excluded in the staleness computation.
+  const buildable = changed.filter(file => !isSharedLibraryPath(file))
+  if (buildable.length === 0) return []
+  const direct = buildable.filter(file => documentRoots.has(file))
+  const nonRoots = buildable.filter(file => !documentRoots.has(file))
+  if (nonRoots.some(isQuartoConfigFile)) return null
+  const stale = qmdDocumentsStaleByDependency(outDir, nonRoots, sourceLinks)
+  return [...new Set([...direct, ...stale])]
 }
 
 // Named by its file: Quarto activates `_quarto-slides.yml` with
