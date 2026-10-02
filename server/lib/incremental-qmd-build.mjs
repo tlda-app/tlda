@@ -2401,3 +2401,270 @@ export function linkNativeQmdOutput(state) {
   if (final) addLog(`[qmd] ${name}: rendered tlda project with ${renderedPageInfo.length} chapter(s) and ${deckPages.length} deck(s)`)
   return { manifest: qmdManifest(projectMeta, nativePageInfo, 'html'), nativePageInfo, toc, bookDir }
 }
+
+/**
+ * Render ONE Quarto document — a chapter or a deck — into a seeded output
+ * tree, and link it. This is the whole per-document build: the queue admits
+ * one row per document, the worker runs this once per row, and each
+ * completion merges its entries into the live manifests.
+ *
+ * There is deliberately no queue, no ordering, and no end assembly here.
+ * Multi-document callers (the dev CLIs) loop this themselves and run their
+ * own final link; the app never loops it. `linkState` threads the link's
+ * idempotence sets through such a loop; a single build passes none.
+ *
+ * `scopeChangedFiles` decides only freeze clearing: a scope confined to
+ * OTHER documents' sources renders this one against its frozen chunks (an
+ * insurance render that thaws), while anything else — the document itself,
+ * an asset, an include, an unknown — clears and re-executes. Admission, not
+ * this function, decides which documents build at all.
+ *
+ * Returns the link's manifest and page list plus `entries` (this document's
+ * fresh page-info rows for the live merge), `publishedPaths` (the output
+ * paths this document owns, for the scoped publish), the `_quarto.yml`
+ * text the live ToC recompute reads, and the extended `linkState`.
+ */
+export async function renderSingleQmdDocument({
+  sourceDir: srcDir,
+  outputDir: outDir,
+  documentRoot,
+  name = 'qmd',
+  log: addLog = console.log,
+  figureStamp = null,
+  projectMeta = {},
+  sourceScopeFiles = null,
+  scopeChangedFiles = null,
+  linkState: incomingLinkState = null,
+}) {
+  if (!srcDir || !outDir) throw new Error('renderSingleQmdDocument requires sourceDir and outputDir')
+  if (!documentRoot) throw new Error('renderSingleQmdDocument requires documentRoot')
+  if (!existsSync(join(srcDir, documentRoot))) {
+    throw new Error(`[qmd] document root not found: ${documentRoot}`)
+  }
+  const doc = normalizedBookSource(documentRoot)
+  const quarto = await resolveQuarto()
+  mkdirSync(outDir, { recursive: true })
+  const copyStart = process.hrtime.bigint()
+  copySourceTreeOverSeed(srcDir, outDir)
+  const copyMs = Math.round(Number(process.hrtime.bigint() - copyStart) / 1e6)
+  addLog(`[qmd] copied source tree to the output directory in ${copyMs}ms (${describeTreeSize(srcDir)})`)
+  dropAbsentSupportFilters(outDir, addLog)
+  stageFreezeIntoRender(outDir, addLog)
+  await restoreRenv(outDir, addLog)
+
+  const native = isNativeTldaProject(outDir)
+  const bookRoots = native ? quartoBookRoots(outDir) : []
+  const deckRoots = native ? qmdDeckRenderRoots(outDir) : []
+  const deckPairs = native ? qmdDeckChapterPairs(outDir, addLog) : []
+  const declaredSources = [...bookRoots, ...deckRoots]
+  const kind = deckRoots.map(normalizedBookSource).includes(doc) ? 'deck' : 'chapter'
+
+  // Freeze clearing reads the scope, not the admission: a scope confined to
+  // other documents' sources leaves this document's frozen chunks alone, so
+  // an insurance render thaws instead of re-executing. Anything else in the
+  // scope — this document, an asset, an include, a config — or no scope at
+  // all clears it, because Quarto's freeze hash reads only the document's
+  // own bytes and would otherwise thaw results a dependency change reached.
+  const scopeSet = new Set((scopeChangedFiles || []).map(normalizedBookSource))
+  const otherDocOnly = scopeChangedFiles != null
+    && scopeChangedFiles.length > 0
+    && [...scopeSet].every(file => file !== doc && declaredSources.map(normalizedBookSource).includes(file))
+  const clearFreeze = !otherDocOnly
+
+  if (!native) {
+    return renderSingleNonNativeDocument({
+      quarto, srcDir, outDir, documentRoot: doc, name, addLog, figureStamp,
+      projectMeta, sourceScopeFiles,
+    })
+  }
+
+  const componentPages = [...(incomingLinkState?.componentPages || [])]
+  const linkState = {
+    outDir, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
+    componentPages, deckPairs,
+    freshScope: [documentRoot],
+    priorDocumentManifest: incomingLinkState?.priorDocumentManifest ?? readDocumentManifest(outDir),
+    changedFiles: scopeChangedFiles,
+    processedFresh: incomingLinkState?.processedFresh || new Set(),
+    processedDecks: incomingLinkState?.processedDecks || new Set(),
+    loggedMissing: incomingLinkState?.loggedMissing || new Set(),
+    markedFailed: incomingLinkState?.markedFailed || new Set(),
+  }
+  let ok = true
+  if (kind === 'chapter') {
+    const rendered = await renderOneChapter(quarto, outDir, documentRoot, addLog, {
+      project: name,
+      clearFreeze,
+    })
+    ok = rendered.ok
+    if (!rendered.ok) linkState.markedFailed.add(doc)
+    componentPages.push(rendered.page)
+    if (rendered.ok || !rendered.keptStanding) linkState.processedFresh.delete(doc)
+    else linkState.processedFresh.add(doc)
+  } else {
+    const rendered = await renderOneDeck(quarto, outDir, documentRoot, addLog, {
+      project: name,
+      clearFreeze,
+    })
+    ok = rendered
+    if (!rendered) {
+      linkState.markedFailed.add(doc)
+    } else {
+      const unitProject = readTldaManifest(outDir)
+      const unitBookDir = unitProject ? dirname(unitProject.path) : join(outDir, '_book')
+      if (!publishDeckIntoBook(outDir, unitBookDir, documentRoot, addLog)) linkState.markedFailed.add(doc)
+      linkState.processedDecks.delete(doc)
+    }
+  }
+  const linked = linkNativeQmdOutput(linkState)
+  const entries = linked.nativePageInfo.filter(page => normalizedBookSource(page.source?.file) === doc)
+  return {
+    ok,
+    kind,
+    documentRoot,
+    manifest: linked.manifest,
+    nativePageInfo: linked.nativePageInfo,
+    toc: linked.toc,
+    bookDir: linked.bookDir,
+    entries,
+    publishedPaths: qmdDocumentPublishedPaths(outDir, linked.bookDir, documentRoot, kind),
+    quartoYml: readQuartoConfigText(outDir),
+    deckPairs,
+    declaredSources,
+    linkState,
+  }
+}
+
+// A document that renders outside a tlda book project: no book link, no deck
+// rows, no placeholders — the render's own outputs become the page list,
+// exactly as the old whole-project tail did for this shape.
+async function renderSingleNonNativeDocument({
+  quarto, outDir, documentRoot, name, addLog, figureStamp, projectMeta, sourceScopeFiles,
+}) {
+  await renderInOutput(quarto, outDir, documentRoot, addLog, { project: name })
+  const sourceOutputFile = qmdOutputFileForSource(documentRoot)
+  const declaredOutputFiles = qmdDeclaredOutputFilesForSource(outDir, documentRoot)
+  const outputFiles = qmdRenderedOutputFilesForSource(outDir, documentRoot)
+  if (outputFiles.length === 0) {
+    throw new Error(`[qmd] render produced neither ${sourceOutputFile} nor _book/${sourceOutputFile}`)
+  }
+  const missingOutputFiles = qmdMissingDeclaredOutputFiles(outDir, documentRoot)
+  if (missingOutputFiles.length > 0) {
+    throw new Error(`[qmd] render did not produce declared output(s): ${missingOutputFiles.join(', ')}`)
+  }
+  const pageInfo = []
+  let anyDeck = false
+  const hasAlternates = declaredOutputFiles.length > 1
+  for (const outputFile of outputFiles) {
+    const renderedPath = join(outDir, outputFile)
+    const rootSource = readFileSync(join(outDir, documentRoot), 'utf8')
+    const rendered = stampFigureUrls(markQuartoSourceLines(
+      injectQuartoOutputProvenance(readFileSync(renderedPath, 'utf8'), rootSource, documentRoot),
+      rootSource,
+    ), figureStamp, dirname(renderedPath))
+    writeFileSync(renderedPath, rendered)
+    const isDeck = isRevealDeck(rendered)
+    anyDeck ||= isDeck
+    const variant = hasAlternates ? (isDeck ? 'slides' : 'chapter') : undefined
+    if (isDeck) {
+      const deck = deckPageInfo(rendered, outputFile)
+      pageInfo.push(qmdDeckPageInfo(documentRoot, deck, variant))
+      addLog(`[qmd] ${documentRoot}: one deck document, ${deck.slides.length} slides`)
+    } else {
+      pageInfo.push({
+        file: outputFile,
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+        title: titleFromRenderedHtml(rendered, documentRoot.replace(/\.qmd$/i, '')),
+        format: 'qmd',
+        ...(variant && { variant }),
+        source: { type: 'project-source', format: 'qmd', file: documentRoot },
+      })
+    }
+  }
+  writeFileSync(join(outDir, 'page-info.json'), JSON.stringify(pageInfo, null, 2))
+  const chapterPages = pageInfo.filter(entry => entry.variant !== 'slides')
+  const toc = extractHtmlToc(outDir, chapterPages)
+  if (pageInfo.some(entry => entry.variant === 'slides') && chapterPages.length > 0) {
+    toc.push({ title: 'Slides', level: 'section', page: 1, variant: 'slides' })
+  }
+  writeFileSync(join(outDir, 'toc.json'), JSON.stringify(toc, null, 2))
+  writeSourceScopeFile(outDir, sourceScopeFiles)
+  const renderedFormat = anyDeck && pageInfo.every(entry => entry.variant !== 'chapter') ? 'slides' : 'html'
+  addLog(`[qmd] ${name}: rendered ${documentRoot}`)
+  return {
+    ok: true,
+    kind: anyDeck ? 'deck' : 'chapter',
+    documentRoot,
+    manifest: qmdManifest(projectMeta, pageInfo, renderedFormat),
+    nativePageInfo: pageInfo,
+    toc,
+    bookDir: null,
+    entries: pageInfo,
+    publishedPaths: qmdDocumentPublishedPaths(outDir, null, documentRoot, anyDeck ? 'deck' : 'chapter'),
+    quartoYml: null,
+    deckPairs: [],
+    declaredSources: [documentRoot],
+    linkState: null,
+  }
+}
+
+// The output paths one document owns: its rendered pages plus their `_files`
+// sidecars, never manifests (the live merge owns those) and never the sweep's
+// leavings. Only `_book/`-rooted paths for book documents — beside-source
+// html belongs to the render workspace, and the served tree never carried
+// it. `_book/site_libs` rides along: it is shared runtime the render
+// rewrites, so concurrent chapters race it last-writer-wins, which converges
+// on identical bytes in the common case and on the next publish otherwise.
+function qmdDocumentPublishedPaths(outDir, bookDir, documentRoot, kind) {
+  const paths = []
+  const pushDir = rel => {
+    if (rel && existsSync(join(outDir, rel))) {
+      try {
+        if (lstatSync(join(outDir, rel)).isDirectory()) paths.push(rel)
+      } catch { /* vanished mid-listing; the publish skips it */ }
+    }
+  }
+  const pushFilesDir = fileRel => {
+    const filesRel = join(dirname(fileRel), `${basename(fileRel, '.html')}_files`).replace(/\\/g, '/')
+    pushDir(filesRel)
+  }
+  if (bookDir) {
+    const prefix = relative(outDir, bookDir).replace(/\\/g, '/')
+    if (kind === 'deck') {
+      const rendered = documentRoot.replace(/\.qmd$/i, '.html')
+      const rel = prefix ? `${prefix}/${rendered}` : rendered
+      if (existsSync(join(outDir, rel))) {
+        paths.push(rel)
+        pushFilesDir(rel)
+      }
+    } else {
+      for (const file of qmdRenderedOutputFilesForSource(outDir, documentRoot)) {
+        if (!file.startsWith('_book/')) continue
+        paths.push(file)
+        pushFilesDir(file)
+      }
+    }
+    pushDir(prefix ? `${prefix}/site_libs` : 'site_libs')
+    return [...new Set(paths)]
+  }
+  for (const file of qmdRenderedOutputFilesForSource(outDir, documentRoot)) {
+    paths.push(file)
+    pushFilesDir(file)
+  }
+  pushDir('site_libs')
+  return [...new Set(paths)]
+}
+
+function readQuartoConfigText(outDir) {
+  for (const name of ['_quarto.yml', '_quarto.yaml']) {
+    const path = join(outDir, name)
+    if (!existsSync(path)) continue
+    try {
+      return readFileSync(path, 'utf8')
+    } catch {
+      return null
+    }
+  }
+  return null
+}
