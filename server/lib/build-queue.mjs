@@ -220,13 +220,31 @@ export function createBuildQueue({
   }
 
   async function killNeedingRebase(project, head) {
-    for (const row of store.list().filter(candidate => (
+    const live = store.list().filter(candidate => (
       candidate.project === project && ['pending', 'running'].includes(candidate.state)
-    ))) {
+    ))
+    // The newest row id per document: admission order is the cheap stand-in
+    // for ancestry here (no git calls on the kill path), and linearly it is
+    // exact. Divergent same-document rows resolve oldest-killed, which is
+    // arbitrary but safe — one revision wins, and the sourceless CAS would
+    // refuse the loser at the swap anyway.
+    const newestByDocument = new Map()
+    for (const row of live) {
+      const key = row.document_root || ''
+      if (!newestByDocument.has(key) || newestByDocument.get(key) < row.id) newestByDocument.set(key, row.id)
+    }
+    for (const row of live) {
       const current = head && await isAncestor(head, row.revision, project)
       if (shuttingDown) return
       if (current) continue
       if (!head) continue
+      // Whole-project rows die stale exactly as before. A document row dies
+      // stale only when a newer row of its own document exists: without
+      // one it is the latest build of that document, and killing it would
+      // drop a change no descendant carries. All legacy rows are
+      // whole-project, so their timing is unchanged.
+      const document = row.document_root || ''
+      if (document !== '' && (newestByDocument.get(document) ?? row.id) <= row.id) continue
       if (row.state === 'pending') await settle(row, 'killed', { reason: 'needs-rebase', pending: true })
       else running.get(row.id)?.cancel('needs-rebase')
     }

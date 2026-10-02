@@ -11,12 +11,13 @@
  */
 
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import {
+  normalizedBookSource,
   qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
   qmdDocumentRootPaths,
@@ -25,7 +26,7 @@ import {
   retainFreezeOutsideRender,
 } from './incremental-qmd-build.mjs'
 import { getBuildReporter } from './build-runner.mjs'
-import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir } from './project-store.mjs'
+import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir, sourceLifecycleStore } from './project-store.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -268,6 +269,48 @@ function pruneInstanceOutputToPublished(outDir, keepRels, addLog = () => {}) {
   }
   sweep(outDir, '')
   addLog(`[qmd] pruned the instance output to ${keep.size} published path(s), removed ${removed}`)
+}
+
+/**
+ * Refuse a chapter publish whose document a newer build already published.
+ * Sourceless publishes carry no head advance, so the head CAS cannot refuse
+ * them — this per-document ancestry check is the sourceless CAS. The staged
+ * revision must descend every live entry revision for its document, or a
+ * slow older build would overlay newer bytes. Same-revision republishes
+ * (retries) proceed; entries without a stamped revision predate stamping
+ * and are therefore older than any staged revision, so they proceed too.
+ * Anything unreadable — no marker, no live page list — fails open to
+ * proceed: the check refuses only what it can prove stale.
+ */
+export async function refuseStaleDocumentPublish(name, sourceRevision, instanceProject, liveProject) {
+  let document = null
+  try {
+    document = readFileSync(join(instanceProject, '.tlda-document'), 'utf8').trim()
+  } catch {
+    return null
+  }
+  if (!document) return null
+  let live = null
+  try {
+    live = JSON.parse(readFileSync(join(liveProject, 'output', 'page-info.json'), 'utf8'))
+  } catch {
+    return null
+  }
+  if (!Array.isArray(live)) return null
+  const key = normalizedBookSource(document)
+  const git = await (await sourceLifecycleStore(name)).gitRepository()
+  for (const page of live) {
+    if (normalizedBookSource(page?.source?.file) !== key) continue
+    const liveRev = page?.sourceRevision
+    if (!liveRev || liveRev === sourceRevision) continue
+    if (!(await git.isAncestor(liveRev, sourceRevision))) {
+      return {
+        reason: `live ${document} is at ${String(liveRev).slice(0, 12)}, which is not an ancestor of ${sourceRevision.slice(0, 12)}; a newer build published first`,
+        liveRevision: liveRev,
+      }
+    }
+  }
+  return null
 }
 
 export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok = true }) {

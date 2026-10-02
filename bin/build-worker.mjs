@@ -368,8 +368,14 @@ process.on('message', async (msg) => {
     // the project head does not move — the revision aggregates to a full
     // source/head publication once every required document row succeeds. The
     // legacy whole-project paths publish exactly as before.
+    // The sourceless-CAS marker: names this publish's document so the
+    // per-document ancestry check can refuse a build a newer revision of
+    // the same document already superseded.
+    if (isChapterRow) {
+      writeFileSync(join(instanceProject, '.tlda-document'), msg.documentRoot)
+    }
     const replacedItems = isChapterRow ? ['output', 'build.log', '_freeze']
-      : isScopeRow ? ['build.log']
+      : isScopeRow ? []
       : relevance?.skip ? ['source'] : null
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
     // Refused is failed, not superseded: the tree this build produced was

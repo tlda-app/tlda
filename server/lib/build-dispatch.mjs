@@ -3,11 +3,14 @@ import {
   cpSync,
   existsSync,
   statSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 // The two recursive whole-tree operations in `publishBuildInstance` are async.
@@ -23,7 +26,8 @@ import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLi
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
-import { cloneTree, overlayTree } from './tree-clone.mjs'
+import { cloneTree } from './tree-clone.mjs'
+import { refuseStaleDocumentPublish } from './build-qmd.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
 import { BuildQueueStore } from './build-queue-store.mjs'
@@ -477,6 +481,86 @@ export function publishBuildDiagnostics(name, instanceProject, failureReason = n
  *   pretending a build happened, which is the one thing this repository is most
  *   careful not to let a word do.
  */
+// Apply one incremental item's staged files directly onto the live tree,
+// returning the file count. Same-volume renames move; a forked worker's
+// instance sits on another volume, so the apply copies and the instance
+// owner cleans the staged tree. Symlinks cross verbatim and are never
+// dereferenced; anything that is neither file, directory, nor symlink
+// throws rather than crossing. With a rollback ledger (the output item),
+// live files back up first and created files record for removal; without
+// one (cache items), live files simply clear — a partial merge is still a
+// valid cache.
+function applyIncrementalItem({ liveProject, instanceProject, transaction, item, backups, appliedNew }) {
+  const src = join(instanceProject, item)
+  const dest = join(liveProject, item)
+  const backupRoot = join(transaction, 'old-files', transactionSlot(item))
+  let count = 0
+  const toExists = path => {
+    try {
+      lstatSync(path)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const prepare = (to, rel) => {
+    if (!backups) {
+      rmSync(to, { recursive: true, force: true })
+      return
+    }
+    if (toExists(to)) {
+      const backup = join(backupRoot, rel)
+      mkdirSync(dirname(backup), { recursive: true })
+      renameSync(to, backup)
+      backups.push([to, backup])
+    } else {
+      appliedNew.push(to)
+    }
+  }
+  const placeFile = (from, to, rel) => {
+    prepare(to, rel)
+    mkdirSync(dirname(to), { recursive: true })
+    try {
+      renameSync(from, to)
+    } catch (error) {
+      if (error?.code !== 'EXDEV') throw error
+      cpSync(from, to)
+    }
+    count += 1
+  }
+  const placeLink = (from, to, rel) => {
+    const target = readlinkSync(from)
+    prepare(to, rel)
+    mkdirSync(dirname(to), { recursive: true })
+    symlinkSync(target, to)
+    count += 1
+  }
+  const walk = (fromDir, toDir, relDir) => {
+    for (const entry of readdirSync(fromDir, { withFileTypes: true })) {
+      const from = join(fromDir, entry.name)
+      const to = join(toDir, entry.name)
+      const rel = relDir ? `${relDir}/${entry.name}` : entry.name
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        mkdirSync(to, { recursive: true })
+        walk(from, to, rel)
+        continue
+      }
+      if (entry.isSymbolicLink()) {
+        placeLink(from, to, rel)
+        continue
+      }
+      if (entry.isFile()) {
+        placeFile(from, to, rel)
+        continue
+      }
+      throw new Error(`scoped publish refuses to apply non-file ${from}`)
+    }
+  }
+  mkdirSync(dest, { recursive: true })
+  walk(src, dest, '')
+  return count
+}
+
 export async function publishBuildInstance(name, sourceRevision, acceptSeq, instanceProject, reports = [], replacedItems = PUBLISH_REPLACED_ITEMS, reportSinks = SINKS) {
   return serializedPublication(name, async () => {
     const lifecycle = await sourceLifecycleStore(name)
@@ -561,6 +645,18 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
 
     const liveProject = projectDir(name)
+    // Sourceless chapter publishes carry no head advance, so the head CAS
+    // above cannot refuse them — the per-document ancestry check is the
+    // sourceless CAS, and it runs inside the serialization, before the
+    // transaction exists, so a refusal leaves nothing behind and no
+    // interleaving publish can land a newer document revision first.
+    if (!replacedItems.includes('source') && replacedItems.includes('output')) {
+      const stale = await refuseStaleDocumentPublish(name, sourceRevision, instanceProject, liveProject)
+      if (stale) {
+        await recordNotPublished('superseded', { reason: stale.reason, liveRevision: stale.liveRevision, stage: 'before-swap' })
+        return { published: false, stale: true, sourceRevision, currentHead: expectedHead }
+      }
+    }
     // `headMoved` lives out here so the recorder below can say which side of
     // the head advance a failure happened on. Everything from the instance
     // check down is inside one try: the FIRST version of this recorder sat only
@@ -569,6 +665,12 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // exists and so was still leaving no record at all. An exit that writes
     // nothing is the defect; where in the function it exits from is not.
     let headMoved = false
+    // The per-file apply's rollback ledger, beside `headMoved` for the same
+    // reason: the inner catch reads it, so it must exist even when the
+    // staging loop that fills it never ran.
+    const scopedApply = new Set()
+    const appliedBackups = []
+    const appliedNew = []
     try {
     // Checked BEFORE the transaction directory exists, so a refusal leaves
     // nothing behind: `recoverBuildPublications` only cleans up transactions
@@ -599,10 +701,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // lacks it. `existsSync` follows links, so a dangling marker counts as
     // absent, which is what it is.
     //
-    // Unit publishes (['output', 'build.log'], worker per-unit queue) are
-    // exempt: manifests are end-assembly work by design, so a mid-queue tree
-    // legitimately lacks them. Only a publish that replaces `source` — a
-    // full publish claiming a complete build — answers for the marker.
+    // Sourceless publishes (chapter rows, scope rows) are exempt: their
+    // manifests merge on the live tree under this same lock, so a staged
+    // tree without them is the design, not a regression. Only a publish
+    // that replaces `source` — a full publish claiming a complete build —
+    // answers for the marker.
     if (replacedItems.includes('source')
       && staging.includes('output')
       && existsSync(join(liveProject, 'output', 'page-info.json'))
@@ -629,29 +732,40 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     // the function already awaits git reads inside the same transaction.
     //
     // The method is logged per publish so a box that never clones says so.
-    // A publish that does not replace `source` is incremental (the worker's
-    // per-unit queue): its `output` overlays the live tree rather than
-    // replacing it, so one document's bytes land and the live-only remainder
-    // — manifests, decks, other units — stands. The merge assembles inside
-    // the transaction (live cloned, staged overlaid), so the swap below stays
-    // one atomic rename with the same crash semantics as a wholesale item.
+    // A publish that does not replace `source` is incremental: its tree
+    // items apply per-file onto the live tree rather than replacing it, so
+    // one document's bytes land and the live-only remainder — manifests,
+    // other documents — stands. Cloning the whole live tree per chapter
+    // would cost every publish the size of the book; same-volume renames
+    // cost it the chapter. Output files back up first so an error mid-apply
+    // rolls back, while a crash leaves a valid intermediate state (each
+    // file old-or-new atomically) for the next publish to converge. Cache
+    // items merge without backup — a partial merge is still a valid cache.
     const incremental = !replacedItems.includes('source')
     const methods = []
+    let scopedFiles = 0
     for (const item of staging) {
-      const slot = join(transaction, `new-${transactionSlot(item)}`)
-      if (incremental && item === 'output' && existsSync(join(liveProject, item))) {
-        const { method, fallbackReason } = await cloneTree(join(liveProject, item), slot)
-        await overlayTree(join(instanceProject, item), slot)
-        methods.push(method)
-        if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
+      if (incremental && item !== 'build.log') {
+        const tracked = item === 'output'
+        scopedFiles += applyIncrementalItem({
+          liveProject, instanceProject, transaction, item,
+          backups: tracked ? appliedBackups : null,
+          appliedNew: tracked ? appliedNew : null,
+        })
+        scopedApply.add(item)
+        methods.push('apply')
         continue
       }
+      const slot = join(transaction, `new-${transactionSlot(item)}`)
       const { method, fallbackReason } = await cloneTree(join(instanceProject, item), slot)
       methods.push(method)
       if (fallbackReason) console.warn(`[build:${name}] publish staged ${item} by copy: ${fallbackReason}`)
     }
     if (methods.length && methods.every(method => method === 'clone')) {
       console.log(`[build:${name}] publish staged ${methods.length} items by clone`)
+    }
+    if (scopedFiles) {
+      console.log(`[build:${name}] publish applied ${scopedFiles} scoped file(s)`)
     }
     writeFileSync(join(transaction, 'publication.json'), JSON.stringify({
       version: 1, project: name, expectedHead, sourceRevision,
@@ -685,6 +799,9 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         return { published: false, stale: true, sourceRevision, currentHead }
       }
       for (const item of replacedItems) {
+        // Per-file items already landed during staging; the swap loop only
+        // moves aside and renames the slotted (wholesale) ones.
+        if (scopedApply.has(item)) continue
         old[item] = moveAside(join(liveProject, item), transaction, item)
         const staged = join(transaction, `new-${transactionSlot(item)}`)
         if (existsSync(staged)) {
@@ -694,8 +811,14 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           renameSync(staged, join(liveProject, item))
         }
       }
-      await git.advanceHead(name, sourceRevision, expectedHead)
-      headMoved = true
+      // Sourceless publishes move the head no further: a chapter is partial
+      // by construction, and the revision aggregates to a full source/head
+      // publication once every required document row succeeds. Full
+      // publishes advance exactly as before.
+      if (!incremental) {
+        await git.advanceHead(name, sourceRevision, expectedHead)
+        headMoved = true
+      }
 
       // These reports were produced against this immutable instance. Apply
       // them only after the same revision owns both published artifacts and
@@ -711,14 +834,46 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       // also the honest answer to which phase to write: no `output` means
       // nothing rendered, which is `not_required` rather than `built`.
       // `projectRevisionStatus` already reads that state; nothing has been able
-      // to produce it since the accept path was rewritten.
-      const rendered = replacedItems.includes('output')
-      lifecycle.recordRevisionPhase(name, sourceRevision, 'build', rendered ? 'built' : 'not_required', { ok: true })
+      // to produce it since the accept path was rewritten. Sourceless
+      // publishes write no whole-revision phase at all: the revision
+      // aggregates to built once every required document row succeeds.
+      if (!incremental) {
+        const rendered = replacedItems.includes('output')
+        lifecycle.recordRevisionPhase(name, sourceRevision, 'build', rendered ? 'built' : 'not_required', { ok: true })
+      }
       return { published: true, sourceRevision, previousHead: expectedHead }
     } catch (error) {
       if (!headMoved) {
         for (const item of PUBLISH_REPLACED_ITEMS) {
           restoreAside(join(liveProject, item), old[item])
+        }
+        // Per-file output application rolls back in reverse: restored
+        // backups first, then created files removed. Directories the apply
+        // created may stand empty — harmless, and the next publish
+        // converges. (A crash, as opposed to an error, skips all of this by
+        // design: the mixed tree is a valid intermediate state.) Cache
+        // merges are not rolled back: a partial merge is still a valid
+        // cache, so there is nothing to undo.
+        for (let i = appliedBackups.length - 1; i >= 0; i--) {
+          const [live, backup] = appliedBackups[i]
+          try {
+            rmSync(live, { recursive: true, force: true })
+            renameSync(backup, live)
+          } catch (rollbackError) {
+            // Reported, not rethrown: this runs on the error path, and a
+            // rollback failure must not replace the original publish error
+            // the caller is already handling.
+            console.error(`[publish:${name}] scoped rollback of ${live} failed: ${rollbackError.message}`)
+          }
+        }
+        for (const created of appliedNew) {
+          try {
+            rmSync(created, { recursive: true, force: true })
+          } catch (rollbackError) {
+            // Reported, not rethrown: same error-path rule as the backup
+            // restores above — the original failure stays the failure.
+            console.error(`[publish:${name}] scoped rollback of ${created} failed: ${rollbackError.message}`)
+          }
         }
       }
       throw error
@@ -927,6 +1082,12 @@ export function createDispatcherWithOptions(transport, options = {}) {
       if (message.m === 'recordRevisionPhase') return null
       if (message.m === 'recordBuildResult') {
         const [name, sourceRevision, _acceptSeq, state, result] = message.a || []
+        // Chapter-path successes write no whole-revision phase: the per-row
+        // truth already settled in the queue, and the revision aggregates
+        // to built once every required document row succeeds. Failures
+        // always record — a failed document blocks its revision — and
+        // legacy whole-project results record exactly as before.
+        if ((result?.document || result?.scope) && (state === 'built' || state === 'not_required')) return null
         const lifecycle = await sourceLifecycleStore(name)
         return lifecycle.recordRevisionPhase(name, sourceRevision, 'build', state, result)
       }
@@ -955,12 +1116,19 @@ export function createDispatcherWithOptions(transport, options = {}) {
         // it. Return the refusal; the worker exits quietly on it. The head
         // did not move, so there is nobody to notify and nothing to refresh.
         if (!result.published) return result
-        await queue.publishedHeadChanged(name, job.sourceRevision)
-        // `job.acceptSeq`, not the wire's `pAcceptSeq`, for the same reason this
-        // line already prefers `job.sourceRevision`: the server's own record is
-        // authoritative. A missing or malformed wire value would leave the
-        // delivery's warning layer silently unscoped and therefore off.
-        await notifyPublishedHead(options.notifyHeadChanged, name, job.sourceRevision, job.acceptSeq)
+        // Sourceless publishes move neither queue heads nor the head
+        // notifier: no head advanced, so nothing downstream of the head may
+        // run. The preview copy still refreshes — it mirrors live bytes,
+        // which did change, rather than the head, which did not.
+        const replaced = pReplaced || PUBLISH_REPLACED_ITEMS
+        if (replaced.includes('source')) {
+          await queue.publishedHeadChanged(name, job.sourceRevision)
+          // `job.acceptSeq`, not the wire's `pAcceptSeq`, for the same reason this
+          // line already prefers `job.sourceRevision`: the server's own record is
+          // authoritative. A missing or malformed wire value would leave the
+          // delivery's warning layer silently unscoped and therefore off.
+          await notifyPublishedHead(options.notifyHeadChanged, name, job.sourceRevision, job.acceptSeq)
+        }
         await refreshPreviewCopy(name)
         return result
       }
