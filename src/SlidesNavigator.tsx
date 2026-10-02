@@ -392,6 +392,27 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     })
   }, [document, goToSlide])
 
+  // The edge buttons change whole slides only, bypassing fragments in
+  // both directions. Fragment stepping lives on the up/down pair below.
+  const handleNextSlideOnly = useCallback(() => {
+    if (currentSlide < totalSlides - 1) goToSlide(currentSlide + 1)
+  }, [currentSlide, totalSlides, goToSlide])
+
+  const handlePrevSlideOnly = useCallback(() => {
+    if (currentSlide > 0) goToSlide(currentSlide - 1)
+  }, [currentSlide, goToSlide])
+
+  // The fragment pair steps this slide's own fragments and never changes
+  // slides. Disabled states (not slide fallbacks) cover the boundaries.
+  const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
+    const box = slideBoxes(document)[currentSlide]
+    if (!box) return
+    stepFragment(box.shapeId, direction, box)
+  }, [currentSlide, document])
+
+  // Keyboard keeps the established fragment-first behavior: arrows and space
+  // step this slide's fragments before moving the camera. The buttons above
+  // deliberately do not share this path.
   const handleNext = useCallback(() => {
     const box = slideBoxes(document)[currentSlide]
     if (!box) return
@@ -422,10 +443,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       goToSlide(currentSlide - 1)
     }
   }, [currentSlide, document, goToSlide])
-
-  const handleNextSlide = useCallback(() => {
-    if (currentSlide < totalSlides - 1) goToSlide(currentSlide + 1)
-  }, [currentSlide, totalSlides, goToSlide])
 
   // Keyboard navigation
   useEffect(() => {
@@ -521,10 +538,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     cursor: 'default',
   }
 
-  const hasNextFragment = !!fragmentInfo && fragmentInfo.current < fragmentInfo.total
-  const isFirst = currentSlide === 0 && (!fragmentInfo || fragmentInfo.current === 0)
-  const isLast = currentSlide === totalSlides - 1 && !hasNextFragment
+  // Whole-slide edges only: the buttons bypass fragments, so fragment
+  // position never disables them.
+  const isFirstSlide = currentSlide === 0
   const isLastSlide = currentSlide === totalSlides - 1
+  // The fragment pair shows only on slides that have fragments, both
+  // directions together, with the unavailable side disabled at boundaries.
+  const hasFragments = !!fragmentInfo && fragmentInfo.total > 0
+  const isFirstFragment = !fragmentInfo || fragmentInfo.current === 0
+  const isLastFragment = !!fragmentInfo && fragmentInfo.current >= fragmentInfo.total
 
   // Buttons stop pointer/touch propagation (the chrome convention —
   // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
@@ -537,14 +559,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     >
       <button
         className="slides-nav-button slides-nav-button--prev"
-        style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
-        onClick={handlePrev}
+        style={{ ...(isFirstSlide ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
+        onClick={handlePrevSlideOnly}
         onPointerDown={stopEventPropagation}
         onPointerUp={stopEventPropagation}
         onTouchStart={stopEventPropagation}
         onTouchEnd={stopEventPropagation}
-        disabled={isFirst}
-        aria-label="Previous"
+        disabled={isFirstSlide}
+        aria-label="Previous slide"
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <polyline points="15 18 9 12 15 6" />
@@ -560,23 +582,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       </span>
       <button
         className="slides-nav-button slides-nav-button--next"
-        style={{ ...(isLast ? disabledBtnStyle : btnStyle), right: 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
-        onClick={handleNext}
-        onPointerDown={stopEventPropagation}
-        onPointerUp={stopEventPropagation}
-        onTouchStart={stopEventPropagation}
-        onTouchEnd={stopEventPropagation}
-        disabled={isLast}
-        aria-label={hasNextFragment ? 'Next fragment' : 'Next slide'}
-      >
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points={hasNextFragment ? '6 9 12 15 18 9' : '9 6 15 12 9 18'} />
-        </svg>
-      </button>
-      <button
-        className="slides-nav-button slides-nav-button--next-slide"
-        style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), right: 'max(12px, calc(env(safe-area-inset-right) + 12px))' }}
-        onClick={handleNextSlide}
+        style={{ ...(isLastSlide ? disabledBtnStyle : btnStyle), right: 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
+        onClick={handleNextSlideOnly}
         onPointerDown={stopEventPropagation}
         onPointerUp={stopEventPropagation}
         onTouchStart={stopEventPropagation}
@@ -585,10 +592,43 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         aria-label="Next slide"
       >
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points="7 6 13 12 7 18" />
-          <line x1="17" y1="6" x2="17" y2="18" />
+          <polyline points="9 6 15 12 9 18" />
         </svg>
       </button>
+      {hasFragments && (
+        <>
+          <button
+            className="slides-nav-button slides-nav-button--fragment-up"
+            style={{ ...(isFirstFragment ? disabledBtnStyle : btnStyle), right: 'max(8px, calc(env(safe-area-inset-right) + 8px))', top: 'calc(50% - 80px)', transform: 'none' }}
+            onClick={() => handleFragmentStep('prev')}
+            onPointerDown={stopEventPropagation}
+            onPointerUp={stopEventPropagation}
+            onTouchStart={stopEventPropagation}
+            onTouchEnd={stopEventPropagation}
+            disabled={isFirstFragment}
+            aria-label="Previous fragment"
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="6 15 12 9 18 15" />
+            </svg>
+          </button>
+          <button
+            className="slides-nav-button slides-nav-button--fragment-down"
+            style={{ ...(isLastFragment ? disabledBtnStyle : btnStyle), right: 'max(8px, calc(env(safe-area-inset-right) + 8px))', top: 'calc(50% + 8px)', transform: 'none' }}
+            onClick={() => handleFragmentStep('next')}
+            onPointerDown={stopEventPropagation}
+            onPointerUp={stopEventPropagation}
+            onTouchStart={stopEventPropagation}
+            onTouchEnd={stopEventPropagation}
+            disabled={isLastFragment}
+            aria-label="Next fragment"
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+        </>
+      )}
     </div>
   )
 
