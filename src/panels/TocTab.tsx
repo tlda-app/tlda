@@ -33,6 +33,7 @@ import { voiceControlStrings } from './tocVoiceState'
 import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-utils'
 import { getPref, setPref, subscribePref } from '../preferences'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
+import { TOC_CHILDREN, computeRealLevelFolded } from './tocFoldPolicy'
 import { normalizeSourceManifest } from '../../shared/source-manifest.mjs'
 import { viewFormat, hasSourceMapping } from '../../shared/document-formats.mjs'
 import { classroomApi } from '../classroom/api'
@@ -40,52 +41,14 @@ import { returnedHomeworkHref } from '../classroom/returnedHomeworkLink'
 import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } from '../airplaneMode'
 import type { AirplaneState } from '../BookContext'
 
-const CHILDREN: Record<string, string[]> = {
-  part: ['chapter', 'section', 'subsection', 'subsubsection'],
-  chapter: ['section', 'subsection', 'subsubsection'],
-  section: ['subsection', 'subsubsection'],
-  subsection: ['subsubsection'],
-}
-
+// The book sidebar only: every parent folded, with the active chapter reopened
+// by computeBookFolded below. Single-document paths use computeRealLevelFolded.
 function computeDefaultFolded(items: Array<{ level: string }>): Set<number> {
   const set = new Set<number>()
   for (let i = 0; i < items.length; i++) {
     const next = items[i + 1]
     if (!next) continue
-    const children = CHILDREN[items[i].level]
-    if (children && children.includes(next.level)) {
-      set.add(i)
-    }
-  }
-  return set
-}
-
-const DECK_LEVEL_RANK: Record<string, number> = {
-  part: 0,
-  chapter: 1,
-  section: 2,
-  subsection: 3,
-  subsubsection: 4,
-}
-
-// Deck-only initial folding: relative depth from this outline's own top,
-// folding only parents at relative depth >= 3. Absolute ranks cannot drive
-// this — the deck's own top entry must start expanded. The shared
-// computeDefaultFolded (book/chapter/lookup paths) is unchanged.
-function computeDeckFolded(items: Array<{ level: string }>): Set<number> {
-  let top = Infinity
-  for (const item of items) {
-    const rank = DECK_LEVEL_RANK[item.level]
-    if (rank !== undefined && rank < top) top = rank
-  }
-  if (top === Infinity) return new Set<number>()
-  const set = new Set<number>()
-  for (let i = 0; i < items.length; i++) {
-    const rank = DECK_LEVEL_RANK[items[i].level]
-    if (rank === undefined || rank - top < 3) continue
-    const next = items[i + 1]
-    if (!next) continue
-    const children = CHILDREN[items[i].level]
+    const children = TOC_CHILDREN[items[i].level]
     if (children && children.includes(next.level)) {
       set.add(i)
     }
@@ -487,7 +450,7 @@ export function TocTab({ query = '' }: { query?: string }) {
           const toc = await loadHtmlToc(doc.projectName)
           if (!cancelled && toc) {
             setHtmlToc(toc)
-            setCollapsed(computeDeckFolded(toc))
+            setCollapsed(computeRealLevelFolded(toc))
           }
           return
         }
@@ -503,7 +466,7 @@ export function TocTab({ query = '' }: { query?: string }) {
               anchor: entry.id,
             }))
             setHtmlToc(local)
-            setCollapsed(computeDefaultFolded(local))
+            setCollapsed(computeRealLevelFolded(local))
             return
           }
         }
@@ -533,7 +496,7 @@ export function TocTab({ query = '' }: { query?: string }) {
             merged.push(...result.headings)
           }
           setHeadings(merged)
-          setCollapsed(computeDefaultFolded(merged))
+          setCollapsed(computeRealLevelFolded(merged))
           return
         }
 
@@ -542,7 +505,7 @@ export function TocTab({ query = '' }: { query?: string }) {
         if (data) {
           const parsed = parseHeadings(data.lines, data.meta)
           setHeadings(parsed)
-          setCollapsed(computeDefaultFolded(parsed))
+          setCollapsed(computeRealLevelFolded(parsed))
           return
         }
         const toc = await loadHtmlToc(doc.projectName)
@@ -561,7 +524,7 @@ export function TocTab({ query = '' }: { query?: string }) {
             : projectEnriched
           if (!cancelled) {
             setHtmlToc(enriched)
-            setCollapsed(computeDefaultFolded(enriched))
+            setCollapsed(computeRealLevelFolded(enriched))
           }
         }
       } catch (error) {
