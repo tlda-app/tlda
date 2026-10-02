@@ -9,6 +9,7 @@ import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
 import { checkoutSource, currentVersion } from '../lib/shadow-repo.mjs'
 import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
+import { deriveClassroomHandout } from '../lib/classroom-handout.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
@@ -366,7 +367,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, submitSubmissionSource = null, copyRoomStore = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, copyRoomStore = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   // The manifest and icon name a course and a project — neither is student
   // information — so they are open. The bearer check that used to sit here
@@ -804,6 +805,27 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const p = req.classroomPrincipal
     if (p.role === 'student' && p.courseId !== assignment.courseId) return res.status(403).json({ error: 'Forbidden' })
     res.json(forStudent(assignment, p, store))
+  })
+
+  router.get('/assignments/:assignmentId/handout.zip', async (req, res) => {
+    const assignment = store.getAssignment(req.params.assignmentId)
+    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
+    const p = req.classroomPrincipal
+    if (p.role === 'student' && p.courseId !== assignment.courseId) return res.status(403).json({ error: 'Forbidden' })
+    try {
+      const archive = await deriveHandout({
+        sourceDocKey: assignment.templateDocKey || assignment.sourceDocKey,
+        sourceVersion: assignment.templateVersion,
+        handoutFilter: assignment.handoutFilter,
+      })
+      res.setHeader('Content-Type', 'application/zip')
+      res.setHeader('Content-Disposition', `attachment; filename="${assignment.id}-handout.zip"`)
+      res.setHeader('Content-Length', archive.length)
+      res.end(archive)
+    } catch (error) {
+      console.error(`[classroom] handout derivation failed for ${assignment.id}:`, error)
+      res.status(409).json({ error: `The assignment handout is not ready: ${error.message}` })
+    }
   })
 
   router.put('/assignments/:assignmentId/template', instructorForAssignment, async (req, res) => {
