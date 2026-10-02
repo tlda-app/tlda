@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
+import { parseDocument } from 'yaml'
 
 import { qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
 
@@ -34,4 +35,28 @@ export function deriveCourseBookSpec(courseDir) {
   }
   const decks = qmdDeckRenderRoots(root)
   return { version: 1, documents, decks }
+}
+
+export function applyCourseBookRenderSelection(renderSourceDir, membership) {
+  const root = resolve(renderSourceDir)
+  for (const source of [...membership.documents, ...membership.decks]) {
+    if (!existsSync(join(root, source))) throw new Error(`selected course source is absent from render snapshot: ${source}`)
+  }
+  for (const name of ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']) {
+    const path = join(root, name)
+    if (!existsSync(path)) continue
+    const config = parseDocument(readFileSync(path, 'utf8'))
+    if (config.errors.length) throw new Error(`${name}: ${config.errors.map(error => error.message).join('; ')}`)
+    config.setIn(['book', 'chapters'], membership.documents)
+    writeFileSync(path, config.toString())
+  }
+  for (const name of ['_quarto-slides.yml', '_quarto-slides.yaml']) {
+    const path = join(root, name)
+    if (!existsSync(path)) continue
+    const config = parseDocument(readFileSync(path, 'utf8'))
+    if (config.errors.length) throw new Error(`${name}: ${config.errors.map(error => error.message).join('; ')}`)
+    config.setIn(['project', 'render'], membership.decks)
+    writeFileSync(path, config.toString())
+  }
+  return membership
 }
