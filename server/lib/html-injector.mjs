@@ -1748,6 +1748,73 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           Reveal.setCurrentScrollPage(backTo.section, backTo.index, 0);
         }
       }
+      // The pass above also re-ran reveal's stretch sizing against the
+      // pinned section height (see restoreStretchFigures); put the authored
+      // sizes back before anything paints.
+      restoreStretchFigures();
+    }
+  }
+
+  // ---- authored r-stretch restoration (deck mode only) --------------------
+  //
+  // Reveal sizes section > .stretch/.r-stretch by measuring the parent
+  // section with a temporary inline height:auto and aspect-fitting the
+  // element into config height minus that measurement. In scroll view the
+  // section carries height:var(--slide-height)!important from reveal's own
+  // CSS, which the temporary inline rule loses to, so the measurement
+  // reads the full slide height, the remainder is 0, and every loaded
+  // stretch figure lands at 0x0 — sticky, re-asserted by every later
+  // layout pass.
+  //
+  // This mirrors reveal's pass exactly — same selector rooted at the
+  // slides element, same measure dance, same aspect-fit arithmetic, same
+  // inputs (getConfig returns reveal's live config object, the same one
+  // its sizing reads, so these are its inputs by reference — not the
+  // computed slide size, which is a different object), same inline-px
+  // output — except the section is made measurable with a temporary
+  // height:auto !important whose previous inline value is put back
+  // exactly before return. Unloaded elements are skipped untouched, which
+  // matches reveal's ignored-NaNpx net effect. Nothing else is sized, and
+  // the pass calls neither layout nor configure, so it cannot recurse.
+  function restoreStretchFigures() {
+    if (!deckMode) return;
+    if (typeof Reveal === 'undefined' || !Reveal.getSlidesElement || !Reveal.getConfig) return;
+    var slidesEl = Reveal.getSlidesElement();
+    if (!slidesEl) return;
+    var config = Reveal.getConfig() || {};
+    var slideW = config.width;
+    var slideH = config.height;
+    if (typeof slideW !== 'number' || typeof slideH !== 'number' || !(slideW > 0) || !(slideH > 0)) return;
+    var els = slidesEl.querySelectorAll('section > .stretch, section > .r-stretch');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var isMedia = /(img|video)/i.test(el.nodeName || '');
+      var natW = 0;
+      var natH = 0;
+      if (isMedia) {
+        natW = el.naturalWidth || el.videoWidth || 0;
+        natH = el.naturalHeight || el.videoHeight || 0;
+        if (!(natW > 0) || !(natH > 0)) continue;
+      }
+      var parent = el.parentNode;
+      if (!parent) continue;
+      var prevH = el.style.height;
+      var prevParentH = parent.style.getPropertyValue('height');
+      var prevParentPri = parent.style.getPropertyPriority('height');
+      el.style.height = '0px';
+      parent.style.setProperty('height', 'auto', 'important');
+      var remaining = slideH - parent.offsetHeight;
+      if (prevH) el.style.height = prevH; else el.style.removeProperty('height');
+      if (prevParentH) parent.style.setProperty('height', prevParentH, prevParentPri);
+      else parent.style.removeProperty('height');
+      if (isMedia) {
+        var n = Math.min(slideW / natW, remaining / natH);
+        el.style.width = (natW * n) + 'px';
+        el.style.height = (natH * n) + 'px';
+      } else {
+        el.style.width = slideW + 'px';
+        el.style.height = remaining + 'px';
+      }
     }
   }
 
@@ -1813,12 +1880,44 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (tldaNavStyle) { tldaNavStyle.remove(); tldaNavStyle = null; }
       if (tldaNativeConfig) Reveal.configure(tldaNativeConfig);
     }
+    // Every configure() above ends in a layout pass, which re-ran reveal's
+    // stretch sizing against the pinned section height.
+    restoreStretchFigures();
   }
 
   // Registered outside init: a handshake arriving before Reveal is ready is
   // stored, not lost, and init() applies it.
   window.addEventListener('message', function(e) {
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
+  });
+
+  // Registered outside init for the same reason: images whose bytes arrive
+  // before Reveal is ready are already complete at the first pass, and every
+  // later arrival fires this natively. Reveal swaps data-src to src in its
+  // own visibility sweep and in loadSlidesNear, but no layout pass follows
+  // either, so without this a lazily loaded stretch figure keeps whatever
+  // the last pass wrote for it — usually 0x0. Load does not bubble, hence
+  // capture. This is the native signal, not polling. Video elements never
+  // fire load for data readiness, so they get their own earliest sufficient
+  // native signal below; same pass, no separate sizing.
+  document.addEventListener('load', function(e) {
+    if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'img') return;
+    restoreStretchFigures();
+  }, true);
+  document.addEventListener('loadedmetadata', function(e) {
+    if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'video') return;
+    restoreStretchFigures();
+  }, true);
+
+  // Window resize is the one native trigger that re-runs reveal's sizing
+  // behind this bridge: its handler calls the internal layout directly, so
+  // wrapping the public Reveal.layout would never see it, and reveal's own
+  // resize event fires only when the scale changed. Deferred one microtask
+  // so it runs after reveal's handler — required, because every configure()
+  // unbinds and re-binds reveal's resize listener after this one.
+  window.addEventListener('resize', function() {
+    if (!deckMode) return;
+    Promise.resolve().then(restoreStretchFigures);
   });
 
   function init() {
@@ -1845,6 +1944,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }
         applyDeckLayout(pendingDeckLayout);
       })();
+      // Size whatever reveal's own initialize-time passes left behind: images
+      // already loaded get authored sizes now, and later arrivals are covered
+      // by the load listener above. (Goto and fragment stepping need no call
+      // here — in scroll view neither lays out, and any loads they start fire
+      // that same listener.)
+      restoreStretchFigures();
     }
 
     // Signal parent that this slide is ready to show (triggers fade-in)
