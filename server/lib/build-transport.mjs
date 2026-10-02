@@ -293,6 +293,7 @@ export function createForkTransport(workerPath = WORKER) {
       sourceRevision: job.sourceRevision,
       acceptSeq: job.acceptSeq,
       projectsDir: job.projectsDir,
+      documentRoot: job.documentRoot,
       // Present when the dispatcher resolved them; absent from pre-rollout
       // senders, which the worker tolerates via its local journal read.
       ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
@@ -660,6 +661,7 @@ export function createRemoteTransport({
             publishedHead: head,
             git,
             ...(stagePath ? { stagePath } : {}),
+            documentRoot: job.documentRoot,
             // Authoritative relevance heads for the worker's scope diffs;
             // absent when the dispatcher could not resolve them, which the
             // worker tolerates via its local journal read. Not the same as
