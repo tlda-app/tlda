@@ -1,5 +1,10 @@
 /**
- * HighlighterSlider — ghost color/tool slider rendered in InFrontOfTheCanvas.
+ * HighlighterSlider — ghost 2D color/tool grid rendered in InFrontOfTheCanvas.
+ *
+ * Columns are tools (highlighter, pencil), rows are colors. Eraser and browse
+ * are rows present in BOTH columns. The origin column is always rendered at
+ * the cursor with the other tool one step left, so moving left always switches
+ * tool while keeping the color (purple highlighter -> purple pencil).
  *
  * The parent tl-canvas__in-front div calls editor.markEventAsHandled on
  * pointerDown/pointerUp, so events on elements with pointerEvents:'all'
@@ -20,18 +25,27 @@ import { getPref, subscribePref } from '../preferences'
 import { getZoneWidth } from '../panels/TocTab'
 
 
-const highlightColors: Record<string, string> = {
-  black: '#1d1d1d', grey: '#9fa1a4', 'light-violet': '#e0d4f5',
-  violet: '#c77cff', blue: '#4ea2e2', 'light-blue': '#b7d9f5',
-  yellow: '#ffc940', orange: '#ff8c40', green: '#65c365',
-  'light-green': '#c5e8c5', 'light-red': '#f5c5c5', red: '#ff6b6b',
-}
-
-import { HL_SLOTS, hlMaskUrl } from '../highlighterSlots'
+import {
+  ZONE_ROWS,
+  ZONE_PENCIL_MASK_URL,
+  hlMaskUrl,
+  zoneOriginRow,
+  zoneOriginCol,
+  zoneOtherCol,
+  zoneRowForY,
+  zoneColForX,
+  zoneCellLabel,
+  applyZoneCell,
+  type ZoneToolCol,
+} from '../highlighterSlots'
 
 const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 const DOT_SIZE = 14
 const DOT_GAP = 6
+const ROW_STEP = DOT_SIZE + DOT_GAP
+// Column pitch: wider than the row pitch so the enlarged active dot (20px)
+// never touches its neighbor column.
+const COL_STEP = 30
 
 export function HighlighterSlider() {
   // Hide in embed mode (fleet shared doc iframe)
@@ -51,30 +65,29 @@ export function HighlighterSlider() {
   }, [])
   const editor = useEditor()
   const isPenMode = useValue('is pen mode', () => editor.getInstanceState().isPenMode, [editor])
-  const penColor = useValue('pen color', () => {
-    const colorName = (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'black'
-    return highlightColors[colorName] || '#1d1d1d'
-  }, [editor])
 
-  // Derive activeIdx reactively from editor state — shared source of truth with button-slider
+  // Derive origin reactively from editor state — shared source of truth with button-slider
   const activeToolId = useValue('toolId', () => editor.getCurrentToolId(), [editor])
   const activeColorName = useValue('colorName', () =>
     (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow',
     [editor]
   )
-  const activeIdx = useMemo(() => {
-    if (activeToolId === 'eraser') return HL_SLOTS.findIndex(s => s.id === 'eraser')
-    if (activeToolId === 'draw') return HL_SLOTS.findIndex(s => s.id === 'draw')
-    if (activeToolId === 'browse' || activeToolId === 'select') return HL_SLOTS.findIndex(s => s.id === 'select')
-    const idx = HL_SLOTS.findIndex(s => s.id === activeColorName)
-    return idx >= 0 ? idx : 4
-  }, [activeToolId, activeColorName])
+  const originRow = useMemo(
+    () => zoneOriginRow(activeToolId, activeColorName),
+    [activeToolId, activeColorName]
+  )
+  const originCol: ZoneToolCol = useMemo(
+    () => zoneOriginCol(activeToolId),
+    [activeToolId]
+  )
 
   const [cursorY, setCursorY] = useState<number | null>(null)
   const [cursorX, setCursorX] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [dragIdx, setDragIdx] = useState<number | null>(null)
+  const [dragRow, setDragRow] = useState<number | null>(null)
+  const [dragCol, setDragCol] = useState<ZoneToolCol | null>(null)
   const [dragStartY, setDragStartY] = useState(0)
+  const [dragStartX, setDragStartX] = useState(0)
   const lastTapTime = useRef(0)
   const [showHud, setShowHud] = useState(false)
   const hudFadeRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -100,8 +113,10 @@ export function HighlighterSlider() {
       if (hudFadeRef.current) { clearTimeout(hudFadeRef.current); hudFadeRef.current = null }
       setShowHud(false)
       setDragging(false)
-      setDragIdx(null)
+      setDragRow(null)
+      setDragCol(null)
       setDragStartY(0)
+      setDragStartX(0)
       setCursorY(null)
       setCursorX(null)
       toolNameHud.hide()
@@ -113,36 +128,31 @@ export function HighlighterSlider() {
   // Drive shared ToolNameHud while dragging — replaces the inline pill that
   // used to render here. PhoneHighlighterButton uses the same bus. Must
   // come BEFORE the early returns (hooks rule).
-  const _displayIdxForHud = dragIdx ?? activeIdx
+  const _displayRowForHud = dragRow ?? originRow
+  const _displayColForHud = dragCol ?? originCol
   useEffect(() => {
     if (!showHud) { toolNameHud.hide(); return }
-    const slot = HL_SLOTS[_displayIdxForHud]
+    const slot = ZONE_ROWS[_displayRowForHud]
     if (!slot) { toolNameHud.hide(); return }
-    const hudColor = slot.id === 'draw' ? penColor : (slot.color || '#888')
     if (dragging) {
-      toolNameHud.show(slot.label, hudColor)
+      toolNameHud.show(zoneCellLabel(_displayColForHud, _displayRowForHud), slot.color || '#888')
     } else {
       toolNameHud.fade()
     }
-  }, [showHud, _displayIdxForHud, dragging, penColor])
+  }, [showHud, _displayRowForHud, _displayColForHud, dragging])
 
   // Only show when zone mode is enabled and not in embed mode
   if (isEmbed) return null
   if (!zoneEnabled) return null
   if (isTouch && !isPenMode) return null
 
-  const activateSlot = (idx: number) => {
-    const slot = HL_SLOTS[idx]
-    if (slot.id === 'eraser') {
-      editor.setCurrentTool('eraser')
-    } else if (slot.id === 'select') {
-      editor.setCurrentTool('select')
-    } else if (slot.id === 'draw') {
-      editor.setCurrentTool('draw')
-    } else {
-      editor.setStyleForNextShapes(DefaultColorStyle, slot.id)
-      editor.setCurrentTool('highlight')
-    }
+  const activateCell = (col: ZoneToolCol, row: number) => {
+    applyZoneCell(
+      col,
+      row,
+      (colorId) => editor.setStyleForNextShapes(DefaultColorStyle, colorId),
+      (tool) => editor.setCurrentTool(tool),
+    )
   }
 
   const undoLastHighlight = () => {
@@ -153,8 +163,8 @@ export function HighlighterSlider() {
     if (highlights.length > 0) editor.deleteShape(highlights[0].id)
   }
 
-  const sliderTop = (cy: number, centerIdx: number) =>
-    cy - centerIdx * (DOT_SIZE + DOT_GAP) - DOT_SIZE / 2
+  const sliderTop = (cy: number, centerRow: number) =>
+    cy - centerRow * ROW_STEP - DOT_SIZE / 2
 
   // No stopPropagation — tl-canvas__in-front parent already calls markEventAsHandled
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -168,9 +178,11 @@ export function HighlighterSlider() {
     }
     lastTapTime.current = now
     setDragStartY(e.clientY)
+    setDragStartX(e.clientX)
     setCursorX(e.clientX)
     setDragging(false)
-    setDragIdx(null)
+    setDragRow(null)
+    setDragCol(null)
     ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
   }
 
@@ -178,30 +190,31 @@ export function HighlighterSlider() {
     if (isTouch && e.pointerType !== 'pen') return
     setCursorY(e.clientY)
     setCursorX(e.clientX)
-    if (!dragging && dragStartY && Math.abs(e.clientY - dragStartY) > 6) {
+    if (!dragging && dragStartY && (Math.abs(e.clientY - dragStartY) > 6 || Math.abs(e.clientX - dragStartX) > 6)) {
       setDragging(true)
       setShowHud(true)
       if (hudFadeRef.current) clearTimeout(hudFadeRef.current)
     }
     if (dragging) {
-      const top = sliderTop(dragStartY, activeIdx)
-      const relY = e.clientY - top
-      const idx = Math.max(0, Math.min(HL_SLOTS.length - 1, Math.floor(relY / (DOT_SIZE + DOT_GAP))))
-      setDragIdx(idx)
+      const top = sliderTop(dragStartY, originRow)
+      setDragRow(zoneRowForY(e.clientY, top, ROW_STEP))
+      setDragCol(zoneColForX(e.clientX, dragStartX, originCol, COL_STEP))
     }
   }
 
   const handlePointerUp = (e: React.PointerEvent) => {
     if (isTouch && e.pointerType !== 'pen') return
     ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
-    if (dragging && dragIdx !== null) {
-      activateSlot(dragIdx)
+    if (dragging && dragRow !== null && dragCol !== null) {
+      activateCell(dragCol, dragRow)
     } else if (!dragging && dragStartY) {
-      activateSlot(activeIdx)
+      activateCell(originCol, originRow)
     }
     setDragging(false)
-    setDragIdx(null)
+    setDragRow(null)
+    setDragCol(null)
     setDragStartY(0)
+    setDragStartX(0)
     setCursorY(null)
     setCursorX(null)
     if (hudFadeRef.current) clearTimeout(hudFadeRef.current)
@@ -212,8 +225,10 @@ export function HighlighterSlider() {
     if (hudFadeRef.current) { clearTimeout(hudFadeRef.current); hudFadeRef.current = null }
     setShowHud(false)
     setDragging(false)
-    setDragIdx(null)
+    setDragRow(null)
+    setDragCol(null)
     setDragStartY(0)
+    setDragStartX(0)
     setCursorY(null)
     setCursorX(null)
   }
@@ -232,10 +247,15 @@ export function HighlighterSlider() {
     if (!dragging) { setCursorY(null); setCursorX(null) }
   }
 
-  const displayIdx = dragIdx ?? activeIdx
+  const displayRow = dragRow ?? originRow
+  const displayCol = dragCol ?? originCol
+  // While dragging the grid is anchored at the drag start on BOTH axes, so the
+  // origin cell stays put and the pointer can leave it in any direction.
   const displayY = dragging ? dragStartY : cursorY
-  const showSlider = displayY !== null
-  const top = displayY ? sliderTop(displayY, activeIdx) : 0
+  const displayX = dragging ? dragStartX : cursorX
+  const showSlider = displayY !== null && displayX !== null
+  const top = displayY ? sliderTop(displayY, originRow) : 0
+  const otherCol = zoneOtherCol(originCol)
 
   return (
     <div
@@ -252,49 +272,55 @@ export function HighlighterSlider() {
         pointerEvents: 'all',
       }}
     >
-      {/* Slider dots at cursor position */}
-      {showSlider && cursorX !== null && (
-        <div style={{
-          position: 'fixed',
-          left: cursorX - DOT_SIZE / 2,
-          top,
-          display: 'flex', flexDirection: 'column', gap: DOT_GAP,
-          alignItems: 'center', pointerEvents: 'none',
-        }}>
-          {HL_SLOTS.map((slot, i) => {
-            const isPointing = dragStartY > 0
-            const highlighted = i === displayIdx
-            const dotColor = slot.id === 'draw' ? penColor : slot.color
-            const isToolSlot = !!slot.svgIcon
-            const dotW = isPointing && highlighted ? DOT_SIZE + 6 : DOT_SIZE
-            return <div key={slot.id} style={{
-              position: 'relative',
-              width: dotW, height: dotW,
-              borderRadius: '50%',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              boxSizing: 'border-box',
-              transition: 'all 0.08s',
-              opacity: isPointing ? (highlighted ? 0.9 : 0.25) : 0.12,
-              // Color slots: filled circle; tool slots: ring
-              background: isToolSlot ? 'none' : dotColor,
-              boxShadow: isToolSlot ? `inset 0 0 0 1.5px ${dotColor}` : 'none',
+      {/* Grid dots at cursor position — origin column at the cursor, other tool one step left */}
+      {showSlider && (
+        <>
+          {([otherCol, originCol] as ZoneToolCol[]).map((col) => (
+            <div key={col} style={{
+              position: 'fixed',
+              left: (col === originCol ? (displayX as number) : (displayX as number) - COL_STEP) - DOT_SIZE / 2,
+              top,
+              display: 'flex', flexDirection: 'column', gap: DOT_GAP,
+              alignItems: 'center', pointerEvents: 'none',
             }}>
-              {/* Icon — color slots: white overlay-blended; tool slots: colored */}
-              <span style={{
-                display: 'block',
-                width: dotW * 0.7, height: dotW * 0.7,
-                WebkitMaskImage: `url("${hlMaskUrl(slot)}")`,
-                maskImage: `url("${hlMaskUrl(slot)}")`,
-                WebkitMaskSize: '100%', maskSize: '100%',
-                WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
-                WebkitMaskPosition: 'center', maskPosition: 'center',
-                backgroundColor: isToolSlot ? dotColor : 'white',
-                mixBlendMode: isToolSlot ? 'normal' : 'overlay',
-                opacity: isToolSlot ? 1 : 0.8,
-              }} />
+              {ZONE_ROWS.map((slot, i) => {
+                const isPointing = dragStartY > 0
+                const highlighted = i === displayRow && col === displayCol
+                const dotColor = slot.color
+                const isToolSlot = !!slot.svgIcon
+                const dotW = isPointing && highlighted ? DOT_SIZE + 6 : DOT_SIZE
+                // Pencil-column colors get the pencil glyph; everything else keeps its own icon.
+                const maskUrl = col === 'pencil' && !isToolSlot ? ZONE_PENCIL_MASK_URL : hlMaskUrl(slot)
+                return <div key={slot.id} style={{
+                  position: 'relative',
+                  width: dotW, height: dotW,
+                  borderRadius: '50%',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  boxSizing: 'border-box',
+                  transition: 'all 0.08s',
+                  opacity: isPointing ? (highlighted ? 0.9 : 0.25) : 0.12,
+                  // Color slots: filled circle; tool slots: ring
+                  background: isToolSlot ? 'none' : dotColor,
+                  boxShadow: isToolSlot ? `inset 0 0 0 1.5px ${dotColor}` : 'none',
+                }}>
+                  {/* Icon — color slots: white overlay-blended; tool slots: colored */}
+                  <span style={{
+                    display: 'block',
+                    width: dotW * 0.7, height: dotW * 0.7,
+                    WebkitMaskImage: `url("${maskUrl}")`,
+                    maskImage: `url("${maskUrl}")`,
+                    WebkitMaskSize: '100%', maskSize: '100%',
+                    WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+                    WebkitMaskPosition: 'center', maskPosition: 'center',
+                    backgroundColor: isToolSlot ? dotColor : 'white',
+                    mixBlendMode: isToolSlot ? 'normal' : 'overlay',
+                    opacity: isToolSlot ? 1 : 0.8,
+                  }} />
+                </div>
+              })}
             </div>
-          })}
-        </div>
+          ))}
+        </>
       )}
       {/* HUD is rendered by the shared ToolNameHud component (mounted in
           SvgDocument). The toolNameHud bus is driven from the effect below. */}

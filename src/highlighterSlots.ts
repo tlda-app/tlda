@@ -36,3 +36,87 @@ export const HL_SLOTS: HlSlot[] = [
   { id: 'draw', color: '#666', label: 'pen', svgIcon: `${TLDRAW_ICON_BASE}#tool-pencil` },
   { id: 'select', color: '#888', label: 'browse', svgIcon: BROWSE_ICON_URL },
 ]
+
+// ======================
+// 2D zone grid (ghost zone slider only — the button slider still uses HL_SLOTS
+// as a 1D list, untouched).
+//
+// Columns are tools, rows are colors. Eraser and browse are rows present in
+// BOTH columns ("colors" on both pencil and highlighter). The origin column
+// is always rendered at the cursor with the other tool one step left, so
+// moving left always switches tool while keeping the color.
+// ======================
+
+export type ZoneToolCol = 'highlight' | 'pencil'
+
+/** Row model: every HL_SLOT except draw (draw is a column now, not a row). */
+export const ZONE_ROWS: HlSlot[] = HL_SLOTS.filter(s => s.id !== 'draw')
+
+export const ZONE_PENCIL_MASK_URL = `${TLDRAW_ICON_BASE}#tool-pencil`
+
+/** Origin row for editor state. Falls back to the yellow row, as before. */
+export function zoneOriginRow(toolId: string, colorName: string): number {
+  if (toolId === 'eraser') return ZONE_ROWS.findIndex(s => s.id === 'eraser')
+  if (toolId === 'browse' || toolId === 'select') return ZONE_ROWS.findIndex(s => s.id === 'select')
+  const idx = ZONE_ROWS.findIndex(s => s.id === colorName)
+  return idx >= 0 ? idx : ZONE_ROWS.findIndex(s => s.id === 'yellow')
+}
+
+/** Origin column for editor state: draw is the pencil column, everything else
+ *  (including eraser/browse, which exist in both columns) is highlight. */
+export function zoneOriginCol(toolId: string): ZoneToolCol {
+  return toolId === 'draw' ? 'pencil' : 'highlight'
+}
+
+export function zoneOtherCol(col: ZoneToolCol): ZoneToolCol {
+  return col === 'highlight' ? 'pencil' : 'highlight'
+}
+
+/** Row for a drag point. `top` is the grid top with the origin row centered on
+ *  the drag start (same anchoring the 1D slider used). */
+export function zoneRowForY(clientY: number, top: number, step: number): number {
+  const relY = clientY - top
+  return Math.max(0, Math.min(ZONE_ROWS.length - 1, Math.floor(relY / step)))
+}
+
+/** Column for a drag point. The origin column is centered on the drag start;
+ *  past the midpoint between columns (to the left) is the other tool. */
+export function zoneColForX(
+  clientX: number, originX: number, originCol: ZoneToolCol, colStep: number
+): ZoneToolCol {
+  return clientX < originX - colStep / 2 ? zoneOtherCol(originCol) : originCol
+}
+
+export type ZoneCellAction =
+  | { tool: 'eraser' | 'select'; colorId: null }
+  | { tool: 'highlight' | 'draw'; colorId: string }
+
+/** What activating a grid cell does. Eraser/browse rows ignore the column. */
+export function zoneCellAction(col: ZoneToolCol, row: number): ZoneCellAction {
+  const slot = ZONE_ROWS[row]
+  if (!slot) return { tool: 'highlight', colorId: 'yellow' }
+  if (slot.id === 'eraser') return { tool: 'eraser', colorId: null }
+  if (slot.id === 'select') return { tool: 'select', colorId: null }
+  return { tool: col === 'pencil' ? 'draw' : 'highlight', colorId: slot.id }
+}
+
+/** HUD label for a cell. Pencil-column colors read "<label> pen". */
+export function zoneCellLabel(col: ZoneToolCol, row: number): string {
+  const slot = ZONE_ROWS[row]
+  if (!slot) return ''
+  if (slot.id === 'eraser' || slot.id === 'select' || col === 'highlight') return slot.label
+  return `${slot.label} pen`
+}
+
+/** Apply a cell activation to an editor. Colors set the next-shape color then
+ *  switch tool; eraser/browse switch tool without touching the color. */
+export function applyZoneCell(
+  col: ZoneToolCol,
+  row: number,
+  setColor: (colorId: string) => void,
+  setTool: (tool: string) => void,
+): void {
+  const action = zoneCellAction(col, row)
+  if (action.colorId) setColor(action.colorId)
+  setTool(action.tool)
+}
