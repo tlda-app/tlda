@@ -345,7 +345,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
   const publicationGenerator = coursePublicationGenerator(name)
   if (publicationGenerator) {
     const indexFile = project.mainFile || 'index.qmd'
-    const membership = deriveCourseBookSpec(srcDir)
+    const membership = await deriveCourseBookSpec(srcDir)
     const spec = membership.index ? membership : deriveCourseAppSpec(srcDir, indexFile)
     return withCoursePublicationGenerator(publicationGenerator, async ({ builder, python }) => {
       let result

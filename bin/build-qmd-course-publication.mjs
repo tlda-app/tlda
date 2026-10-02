@@ -47,7 +47,7 @@ const result = await buildCoursePublication({
   render: async renderedDir => {
     renderCount += 1
     const roots = quartoBookRoots(courseDir)
-    const membership = deriveCourseBookSpec(courseDir)
+    const membership = await deriveCourseBookSpec(courseDir)
     const mainFiles = roots.length
       ? [...membership.documents, ...membership.decks]
       : [spec.index]

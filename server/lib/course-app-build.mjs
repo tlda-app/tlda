@@ -299,7 +299,7 @@ export function copyCourseAppAssets(courseDir, outputDir, spec) {
 }
 
 /** Compile an already-built TLDA project into the published course app tree. */
-export function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null) {
+export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null) {
   const sourceRoot = resolve(courseDir)
   const builtRoot = resolve(builtDir)
   const outputRoot = resolve(outputDir)
@@ -321,7 +321,7 @@ export function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir,
     if (!pagesBySource.has(source)) pagesBySource.set(source, [])
     pagesBySource.get(source).push(page)
   }
-  const membership = deriveCourseBookSpec(courseDir)
+  const membership = await deriveCourseBookSpec(courseDir)
   const announcementSpec = deriveCourseAppSpec(courseDir, indexFile)
   const membershipSources = new Set([...membership.documents, ...membership.decks])
   const membershipPages = values => values.flatMap(source =>

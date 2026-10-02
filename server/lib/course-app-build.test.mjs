@@ -55,12 +55,12 @@ test('a missing local publication target fails with the evidence inline', () => 
   assert.throws(() => deriveCourseAppSpec(root, 'index.qmd'), /local publication link has no course input: chapters\/not-there\.qmd/)
 })
 
-test('membership comes from the authored declarations, not the index links', () => {
+test('membership comes from the authored declarations, not the index links', async () => {
   const root = fixture()
   writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - chapters/one.qmd\n    - homework/hw.qmd\n')
   writeFileSync(join(root, '_quarto-slides.yml'), 'project:\n  type: default\n  render:\n    - decks/one-slides.qmd\n')
   writeFileSync(join(root, 'index.qmd'), '[Chapter](chapters/one.qmd)')
-  const spec = deriveCourseBookSpec(root)
+  const spec = await deriveCourseBookSpec(root)
   assert.deepEqual(spec.documents, ['index.qmd', 'chapters/one.qmd', 'homework/hw.qmd'])
   assert.deepEqual(spec.decks, ['decks/one-slides.qmd'])
 })
@@ -118,7 +118,7 @@ test('explicitly linked assets survive as relative app-site paths', () => {
   assert.equal(readFileSync(join(output, relativeAsset), 'utf8'), relativeAsset)
 })
 
-test('already-built TLDA output is selected, ordered, and repeatable from the declarations', () => {
+test('already-built TLDA output is selected, ordered, and repeatable from the declarations', async () => {
   const root = fixture()
   writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - chapters/one.qmd\n    - homework/hw.qmd\n')
   writeFileSync(join(root, '_quarto-slides.yml'), 'project:\n  type: default\n  render:\n    - decks/one-slides.qmd\n')
@@ -143,7 +143,7 @@ test('already-built TLDA output is selected, ordered, and repeatable from the de
   writeFileSync(join(built, 'page-info.json'), JSON.stringify(pages))
   writeFileSync(join(built, 'toc.json'), JSON.stringify(pages.map((page, i) => ({ title: page.title, level: 'chapter', page: i + 1 }))))
 
-  const first = assembleCourseAppSite(root, 'index.qmd', built, output)
+  const first = await assembleCourseAppSite(root, 'index.qmd', built, output)
   assert.deepEqual(first.pages.map(page => page.source.file), [
     'index.qmd', 'chapters/one.qmd', 'homework/hw.qmd', 'decks/one-slides.qmd',
   ])
@@ -156,11 +156,11 @@ test('already-built TLDA output is selected, ordered, and repeatable from the de
   assert.equal(existsSync(join(output, 'chapters/one.qmd')), true)
   assert.equal(existsSync(join(output, '_book/runtime-frame.html')), true)
   const snapshot = readFileSync(join(output, 'page-info.json'), 'utf8')
-  assembleCourseAppSite(root, 'index.qmd', built, output)
+  await assembleCourseAppSite(root, 'index.qmd', built, output)
   assert.equal(readFileSync(join(output, 'page-info.json'), 'utf8'), snapshot)
 })
 
-test('every page a declared source generates is a member through its master', () => {
+test('every page a declared source generates is a member through its master', async () => {
   const root = fixture()
   writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - homework/hw.qmd\n')
   writeFileSync(join(root, '_quarto-slides.yml'), 'project:\n  type: default\n')
@@ -178,7 +178,7 @@ test('every page a declared source generates is a member through its master', ()
     writeFileSync(join(built, page.file), `<h1>${page.title}</h1>`)
   }
   writeFileSync(join(built, 'page-info.json'), JSON.stringify(pages))
-  const { pages: selected } = assembleCourseAppSite(root, 'index.qmd', built, output)
+  const { pages: selected } = await assembleCourseAppSite(root, 'index.qmd', built, output)
   assert.deepEqual(selected.map(page => page.file), [
     '_book/index.html', '_book/homework/hw.html', '_book/homework/hw-solutions.html',
   ])

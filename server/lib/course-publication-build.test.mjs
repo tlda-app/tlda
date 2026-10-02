@@ -181,7 +181,7 @@ test('real qtm285 publication preserves app chrome and merges all current schedu
   const staticInput = join(root, 'static-input')
   const appIndex = join(root, 'app-index.html')
   const output = join(root, 'publication')
-  const sourceSpec = deriveCourseBookSpec(process.env.TLDA_QTM285_SOURCE_DIR)
+  const sourceSpec = await deriveCourseBookSpec(process.env.TLDA_QTM285_SOURCE_DIR)
   const announcementSpec = deriveCourseAppSpec(process.env.TLDA_QTM285_SOURCE_DIR, join(process.env.TLDA_QTM285_STATIC_DIR, 'index.html'))
   const sourceInputs = new Set([
     'index.qmd',
@@ -199,7 +199,7 @@ test('real qtm285 publication preserves app chrome and merges all current schedu
   cpSync(process.env.TLDA_QTM285_STATIC_DIR, staticInput, { recursive: true })
   cpSync(process.env.TLDA_QTM285_APP_INDEX, appIndex)
 
-  const copiedSourceSpec = deriveCourseBookSpec(course)
+  const copiedSourceSpec = await deriveCourseBookSpec(course)
   const pages = [
     ...copiedSourceSpec.documents.map(source => ({ source, file: source === 'index.qmd' ? '_book/index.html' : `_book/${source.replace(/\.qmd$/i, '.html')}`, title: source })),
     ...copiedSourceSpec.decks.map(source => ({ source, file: `_book/${source.replace(/\.qmd$/i, '.html')}`, title: source, variant: 'slides' })),

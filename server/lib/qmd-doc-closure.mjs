@@ -609,7 +609,7 @@ export class DocClosureBuilder {
     return null
   }
 
-  build() {
+  async build() {
     const docAbs = join(this.root, this.doc)
     if (!existsSync(docAbs) || !statSync(docAbs).isFile()) {
       this.fail(`document not found: ${this.doc}`)
@@ -621,7 +621,7 @@ export class DocClosureBuilder {
     let isChapter = chapters.includes(this.doc)
     let isDeck = decks.includes(this.doc)
     if (!isChapter && !isDeck) {
-      const membership = deriveCourseBookSpec(this.root)
+      const membership = await deriveCourseBookSpec(this.root)
       isChapter = membership.documents.includes(this.doc)
       isDeck = membership.decks.includes(this.doc)
     }

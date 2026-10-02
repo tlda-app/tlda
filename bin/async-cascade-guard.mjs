@@ -44,6 +44,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // sites are skipped — checked per file, not configured, so it stays true when
 // somebody moves a function.
 export const ASYNC_CASCADE = Object.freeze([
+  'deriveCourseBookSpec',
+  'assembleCourseAppSite',
+  'computeDocClosure',
   'refreshRuntimeRoutesForDaemon',
   'retireStaleAgentSeatBindingObligation',
   'enqueueDaemonMessage',

@@ -34,7 +34,7 @@ const sourceDir = resolve(args.source)
 const indexFile = relative(sourceDir, resolve(sourceDir, args.index)).replace(/\\/g, '/')
 const builtDir = resolve(args.built || join(dirname(sourceDir), 'output'))
 const outputDir = resolve(args.output)
-const result = assembleCourseAppSite(sourceDir, indexFile, builtDir, outputDir)
+const result = await assembleCourseAppSite(sourceDir, indexFile, builtDir, outputDir)
 console.log(JSON.stringify({
   ok: true,
   source: sourceDir,

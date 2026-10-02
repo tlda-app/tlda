@@ -90,10 +90,10 @@ function fixtureChapterCourse() {
   return root
 }
 
-test('chapter closure follows content, book config, and extensions', () => {
+test('chapter closure follows content, book config, and extensions', async () => {
   const root = fixtureChapterCourse()
   try {
-    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
     assert.equal(closure.kind, 'chapter')
     assert.deepEqual(closure.files, [
       '_extensions/drawable-tldraw/_extension.yml',
@@ -128,10 +128,10 @@ test('chapter closure follows content, book config, and extensions', () => {
   }
 })
 
-test('chapter standalone config carries render inputs, not the book list', () => {
+test('chapter standalone config carries render inputs, not the book list', async () => {
   const root = fixtureChapterCourse()
   try {
-    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
     assert.equal(closure.quartoYml.mode, 'generated')
     const text = closure.quartoYml.text
     assert.match(text, /type: default/)
@@ -204,10 +204,10 @@ function fixtureDeckCourse() {
   return root
 }
 
-test('deck closure keeps working: profile verbatim, metadata, extensions', () => {
+test('deck closure keeps working: profile verbatim, metadata, extensions', async () => {
   const root = fixtureDeckCourse()
   try {
-    const closure = computeDocClosure(root, 'decks/talk-slides.qmd')
+    const closure = await computeDocClosure(root, 'decks/talk-slides.qmd')
     assert.equal(closure.kind, 'deck')
     assert.equal(closure.quartoYml.mode, 'verbatim')
     assert.ok(closure.quartoYml.rel.endsWith('_quarto-slides.yml'))
@@ -235,12 +235,12 @@ test('deck closure keeps working: profile verbatim, metadata, extensions', () =>
   }
 })
 
-test('a missing markdown reference fails naming the referrer', () => {
+test('a missing markdown reference fails naming the referrer', async () => {
   const root = fixtureChapterCourse()
   try {
     write(root, 'chapters/talk.qmd',
       `${readFileSync(join(root, 'chapters', 'talk.qmd'), 'utf8')}\n![gone](no-such.png)\n`)
-    assert.throws(
+    await assert.rejects(
       () => computeDocClosure(root, 'chapters/talk.qmd'),
       error => error instanceof DocClosureError
         && /incomplete closure/.test(error.message)
@@ -251,12 +251,12 @@ test('a missing markdown reference fails naming the referrer', () => {
   }
 })
 
-test('a reference escaping the course root fails rather than pulling a foreign file', () => {
+test('a reference escaping the course root fails rather than pulling a foreign file', async () => {
   const root = fixtureDeckCourse()
   try {
     write(root, 'decks/talk-slides.qmd',
       `${readFileSync(join(root, 'decks', 'talk-slides.qmd'), 'utf8')}\n![evil](../../../../etc/hostname)\n`)
-    assert.throws(
+    await assert.rejects(
       () => computeDocClosure(root, 'decks/talk-slides.qmd'),
       error => error instanceof DocClosureError && /escapes the course root/.test(error.message),
     )
@@ -265,10 +265,10 @@ test('a reference escaping the course root fails rather than pulling a foreign f
   }
 })
 
-test('a file that is neither chapter nor deck is refused', () => {
+test('a file that is neither chapter nor deck is refused', async () => {
   const root = fixtureChapterCourse()
   try {
-    assert.throws(
+    await assert.rejects(
       () => computeDocClosure(root, 'shared/shared-code.qmd'),
       error => error instanceof DocClosureError && /neither a declared book chapter nor a declared deck/.test(error.message),
     )
@@ -277,11 +277,11 @@ test('a file that is neither chapter nor deck is refused', () => {
   }
 })
 
-test('materialize writes the tree plus standalone config with no symlinks', () => {
+test('materialize writes the tree plus standalone config with no symlinks', async () => {
   const root = fixtureChapterCourse()
   const out = mkdtempSync(join(tmpdir(), 'tlda-doc-materialize-'))
   try {
-    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
     const result = materializeDocClosure(closure, out)
     assert.equal(result.files, closure.files.length + 1)
     assert.ok(existsSync(join(out, 'chapters', 'talk.qmd')))
@@ -298,14 +298,14 @@ test('materialize writes the tree plus standalone config with no symlinks', () =
   }
 })
 
-test('materialize refresh keeps .git and clears everything else', () => {
+test('materialize refresh keeps .git and clears everything else', async () => {
   const root = fixtureChapterCourse()
   const out = mkdtempSync(join(tmpdir(), 'tlda-doc-materialize-'))
   try {
     mkdirSync(join(out, '.git'), { recursive: true })
     writeFileSync(join(out, '.git', 'marker'), 'keep\n')
     writeFileSync(join(out, 'stale.txt'), 'drop\n')
-    const closure = computeDocClosure(root, 'chapters/talk.qmd')
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
     materializeDocClosure(closure, out)
     assert.equal(readFileSync(join(out, '.git', 'marker'), 'utf8'), 'keep\n')
     assert.ok(!existsSync(join(out, 'stale.txt')))

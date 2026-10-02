@@ -150,11 +150,11 @@ export async function assembleCoursePublication(courseDir, indexFile, renderedDi
   rmSync(root, { recursive: true, force: true })
   mkdirSync(root, { recursive: true })
 
-  await assembleStatic({ courseDir, renderedDir, outputDir: staticDir, membership: deriveCourseBookSpec(courseDir) })
+  await assembleStatic({ courseDir, renderedDir, outputDir: staticDir, membership: await deriveCourseBookSpec(courseDir) })
   if (!existsSync(join(staticDir, 'index.html'))) {
     throw new Error('static compiler produced no index.html')
   }
-  const app = assembleCourseAppSite(courseDir, join(staticDir, 'index.html'), renderedDir, appDir, appSpec)
+  const app = await assembleCourseAppSite(courseDir, join(staticDir, 'index.html'), renderedDir, appDir, appSpec)
   moveAppBook(appDir, app)
   pruneStatic(staticDir, renderedDir, app)
   const pageFiles = app.pages.map(page => page.file)

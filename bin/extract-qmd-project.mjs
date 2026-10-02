@@ -382,7 +382,7 @@ const tldaBin = args.tlda || 'tlda'
 
 console.log(`[extract] course: ${courseDir}`)
 console.log(`[extract] doc: ${doc}`)
-const closure = computeDocClosure(courseDir, doc)
+const closure = await computeDocClosure(courseDir, doc)
 console.log(`[extract] ${closure.kind} closure: ${closure.files.length} files (config from ${closure.quartoYml.rel}, metadata ${closure.metadataFiles.join(', ') || 'none'})`)
 for (const warning of closure.warnings) console.log(`[extract] warning: ${warning}`)
 

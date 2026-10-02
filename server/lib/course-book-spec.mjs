@@ -1,9 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { parseDocument } from 'yaml'
 
 import { qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
+
+const execFileAsync = promisify(execFile)
 
 /**
  * Derive the book's membership from its authored declarations: every chapter
@@ -18,16 +21,16 @@ import { qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs
  * Selection below must therefore match pages by their source, never assume
  * one page per source.
  */
-export function deriveCourseBookSpec(courseDir) {
+export async function deriveCourseBookSpec(courseDir) {
   const root = resolve(courseDir)
   const generator = join(root, 'bin', 'generate-index.py')
   if (existsSync(generator)) {
-    const spec = JSON.parse(execFileSync('python3', [generator, '--book-spec', join(root, 'index.qmd')], {
+    const { stdout } = await execFileAsync('python3', [generator, '--book-spec', join(root, 'index.qmd')], {
       cwd: root,
       encoding: 'utf8',
       maxBuffer: 4 * 1024 * 1024,
-    }))
-    return spec
+    })
+    return JSON.parse(stdout)
   }
   const documents = quartoBookRoots(root)
   if (!documents.includes('index.qmd') && existsSync(join(root, 'index.qmd'))) {
