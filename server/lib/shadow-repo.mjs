@@ -809,10 +809,17 @@ export async function checkoutSource(name, ref) {
   const tmpDir = join(tmpdir(), `tlda-shadow-${name}-${ref.slice(0, 7)}-${Date.now()}`)
   mkdirSync(tmpDir, { recursive: true })
 
-  await execAsync(
-    `git -C "${repoDir}" archive "${ref}" | tar x -C "${tmpDir}"`,
-    { timeout: 30000 },
-  )
+  try {
+    await execAsync(
+      `git -C "${repoDir}" archive "${ref}" | tar x -C "${tmpDir}"`,
+      { timeout: 30000 },
+    )
+  } catch (error) {
+    // Creation failure must not litter: the caller never receives the path,
+    // so nothing else can release it.
+    await rmAsync(tmpDir, { recursive: true, force: true })
+    throw error
+  }
 
   return tmpDir
 }

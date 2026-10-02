@@ -50,12 +50,19 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
 }
 
 export async function deriveClassroomHandout(
-  { sourceDocKey, sourceVersion, handoutFilter },
+  { sourceDocKey, sourceVersion, handoutFilter, templateFile = null },
   { loadProject = readProject, checkoutRevision = checkoutSource } = {},
 ) {
   if (!sourceDocKey || !sourceVersion || !handoutFilter) throw new Error('assignment source, frozen revision, and handout filter are required')
   const project = await loadProject(sourceDocKey)
   if (!project?.mainFile) throw new Error('assignment source document not found')
+  // The named frozen QMD, not whatever mainFile currently renders: a handout
+  // project's mainFile is its rendered HTML. The mainFile fallback serves only
+  // records frozen before templateFile existed, where it names the master.
+  if (!templateFile && /\.html?$/i.test(project.mainFile)) {
+    throw new Error('assignment template names no QMD file; freeze the template with its file')
+  }
+  const file = templateFile || project.mainFile
   // Both temp trees are created inside the guarded region: a staging failure
   // after a successful checkout must still release the checkout.
   let checkout = null
@@ -65,10 +72,10 @@ export async function deriveClassroomHandout(
     staging = await mkdtemp(join(tmpdir(), 'tlda-classroom-handout-'))
     const generator = resolve(checkout, handoutFilter)
     if (!within(checkout, generator)) throw new Error('handout filter escapes the assignment source')
-    const source = resolve(checkout, project.mainFile)
+    const source = resolve(checkout, file)
     if (!within(checkout, source)) throw new Error('assignment source path escapes its project')
-    const handoutRoot = join(staging, basename(project.mainFile, extname(project.mainFile)))
-    const output = join(handoutRoot, basename(project.mainFile))
+    const handoutRoot = join(staging, basename(file, extname(file)))
+    const output = join(handoutRoot, basename(file))
     await mkdir(handoutRoot, { recursive: true })
     await execFileAsync('python3', [generator, source, output], { cwd: checkout, timeout: 30000, maxBuffer: 10 * 1024 * 1024 })
     await copyHandoutReferences({ source, output, checkout, handoutRoot })

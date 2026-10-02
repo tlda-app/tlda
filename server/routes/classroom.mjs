@@ -817,6 +817,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
         sourceDocKey: assignment.templateDocKey || assignment.sourceDocKey,
         sourceVersion: assignment.templateVersion,
         handoutFilter: assignment.handoutFilter,
+        templateFile: assignment.templateFile,
       })
       res.setHeader('Content-Type', 'application/zip')
       res.setHeader('Content-Disposition', `attachment; filename="${assignment.id}-handout.zip"`)
