@@ -3865,6 +3865,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     const tail: any = sorted.length ? sorted[sorted.length - 1] : null
     notePanelTail(String(shape.id), {
       messageCount: sorted.length,
+      eventCount: events.length,
       lastDbId: tail?._dbId ?? null,
       lastEventId: getLastEventId(),
       filterKey,
