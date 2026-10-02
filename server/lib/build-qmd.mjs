@@ -21,6 +21,7 @@ import { promisify } from 'node:util'
 
 import {
   buildIncrementalQmd,
+  copySourceTreeOverSeed,
   normalizedBookSource,
   qmdDeclaredOutputFilesForSource,
   qmdDeckChapterPairs,
@@ -30,7 +31,7 @@ import {
 } from './incremental-qmd-build.mjs'
 import { buildCoursePublication, seedCoursePublicationRender } from './course-publication-build.mjs'
 import { deriveCourseAppSpec } from './course-app-build.mjs'
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { applyCourseBookRenderSelection, deriveCourseBookSpec } from './course-book-spec.mjs'
 import { getBuildReporter, recordBuildVersion } from './build-runner.mjs'
 import { readProject, sourceDir as getSourceDir, outputDir as getOutputDir, readClientSourceManifest } from './project-store.mjs'
 
@@ -344,8 +345,8 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
   const publicationGenerator = coursePublicationGenerator(name)
   if (publicationGenerator) {
     const indexFile = project.mainFile || 'index.qmd'
-    const spec = deriveCourseAppSpec(srcDir, indexFile)
     const membership = deriveCourseBookSpec(srcDir)
+    const spec = membership.index ? membership : deriveCourseAppSpec(srcDir, indexFile)
     return withCoursePublicationGenerator(publicationGenerator, async ({ builder, python }) => {
       let result
       // The queue reports each unit below; the roots that failed decide the
@@ -353,7 +354,10 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
       // `success` — a build that published stubs over every chapter and
       // reported green is how a downed book stayed invisible on 2026-09-29.
       const failedUnits = []
+      const renderSourceDir = mkdtempSync(join(tmpdir(), 'tlda-course-source-'))
       try {
+        copySourceTreeOverSeed(srcDir, renderSourceDir)
+        if (quartoBookRoots(srcDir).length) applyCourseBookRenderSelection(renderSourceDir, membership)
         result = await buildCoursePublication({
           courseDir: srcDir,
           indexFile,
@@ -362,7 +366,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
           seedRender: renderedDir => seedCoursePublicationRender(outDir, renderedDir),
           render: async (renderedDir, { seeded } = {}) => {
             const rendered = await buildIncrementalQmd({
-              sourceDir: srcDir,
+              sourceDir: renderSourceDir,
               outputDir: renderedDir,
               changedFiles,
               sourceLinks,
@@ -397,6 +401,7 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
             '--course-dir', srcDir,
             '--book-dir', join(renderedDir, '_book'),
             '--site-dir', outputDir,
+            ...(sourceRevision !== null ? ['--source-revision', sourceRevision] : []),
           ], {
             cwd: dirname(builder),
             env: { ...process.env, PYTHONPATH: join(dirname(builder), 'python') },
@@ -407,6 +412,8 @@ export async function buildQmdDocument(name, addLog = console.log, { changedFile
       } catch (error) {
         if (error instanceof QmdBuildSuperseded) return { disposition: 'superseded' }
         throw error
+      } finally {
+        rmSync(renderSourceDir, { recursive: true, force: true })
       }
       const pages = result.app.pages.map(page => ({ ...page, file: `app/${page.file}` }))
       writeFileSync(join(outDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
