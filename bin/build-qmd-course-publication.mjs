@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dirname, join, relative, resolve } from 'node:path'
 
 import { buildCoursePublication } from '../server/lib/course-publication-build.mjs'
 import { deriveCourseAppSpec } from '../server/lib/course-app-build.mjs'
-import { deriveCourseBookSpec } from '../server/lib/course-book-spec.mjs'
-import { buildIncrementalQmd, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../server/lib/course-book-spec.mjs'
+import { buildIncrementalQmd, quartoBookRoots, copySourceTreeOverSeed } from '../server/lib/incremental-qmd-build.mjs'
 
 function usage() {
-  return 'usage: node bin/build-qmd-course-publication.mjs --source <course-checkout> --index <index-md> --output <dir> --static-builder <build-site.py> [--static-python <python>] [--figure-stamp N]'
+  return 'usage: node bin/build-qmd-course-publication.mjs --source <course-checkout> --index <index-md> --output <dir> --static-builder <build-site.py> [--static-python <python>] [--figure-stamp N] [--source-revision <40-hex-sha>]'
 }
 
 function parseArgs(argv) {
@@ -20,6 +20,9 @@ function parseArgs(argv) {
     const value = argv[i + 1]
     if (!flag?.startsWith('--') || value === undefined) throw new Error(usage())
     args[flag.slice(2)] = value
+  }
+  if (args['source-revision'] !== undefined && !/^[0-9a-f]{40}$/.test(args['source-revision'])) {
+    throw new Error(`invalid --source-revision: expected 40 hex characters\n${usage()}`)
   }
   return args
 }
@@ -48,18 +51,25 @@ const result = await buildCoursePublication({
     const mainFiles = roots.length
       ? [...membership.documents, ...membership.decks]
       : [spec.index]
-    await buildIncrementalQmd({
-      sourceDir: courseDir,
-      outputDir: renderedDir,
-      changedFiles: null,
-      mainFiles,
-      name: 'course-publication',
-      log: line => console.log(line),
-      ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
-      projectMeta: { format: 'qmd', mainFile: roots[0] || spec.index },
-      sourceScopeFiles: null,
-      onProjectUpdate: null,
-    })
+    const renderSourceDir = mkdtempSync(join(dirname(renderedDir), '.course-source-'))
+    try {
+      copySourceTreeOverSeed(courseDir, renderSourceDir)
+      if (roots.length) applyCourseBookRenderSelection(renderSourceDir, membership)
+      await buildIncrementalQmd({
+        sourceDir: renderSourceDir,
+        outputDir: renderedDir,
+        changedFiles: null,
+        mainFiles,
+        name: 'course-publication',
+        log: line => console.log(line),
+        ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
+        projectMeta: { format: 'qmd', mainFile: roots[0] || spec.index },
+        sourceScopeFiles: null,
+        onProjectUpdate: null,
+      })
+    } finally {
+      rmSync(renderSourceDir, { recursive: true, force: true })
+    }
   },
   assembleStatic: async ({ renderedDir, outputDir }) => {
     await execFileAsync(args['static-python'] || 'python3', [
@@ -67,6 +77,7 @@ const result = await buildCoursePublication({
       '--course-dir', courseDir,
       '--book-dir', join(renderedDir, '_book'),
       '--site-dir', outputDir,
+      ...(args['source-revision'] !== undefined ? ['--source-revision', args['source-revision']] : []),
     ], {
       cwd: dirname(staticBuilder),
       env: { ...process.env, PYTHONPATH: join(dirname(staticBuilder), 'python') },
