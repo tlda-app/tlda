@@ -712,8 +712,8 @@ export class DocClosureBuilder {
       chapterConfig.format = {
         ...inheritedFormats,
         html: {
-          'html-math-method': liveHtml['html-math-method'],
-          'include-in-header': liveHtml['include-in-header'],
+          'html-math-method': structuredClone(liveHtml['html-math-method']),
+          'include-in-header': structuredClone(liveHtml['include-in-header']),
         },
       }
     }
