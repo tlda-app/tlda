@@ -13,7 +13,8 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { rmSync, writeFileSync } from 'node:fs'
+import { qmdDeckChapterPairs, qmdDeckRenderRoots, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
 const BUILD_HEARTBEAT_MS = Number(process.env.TLDA_BUILD_HEARTBEAT_MS) || 15_000
@@ -75,6 +76,8 @@ setBuildReporter({
   emitGlobalEvent: (type, payload)         => stageReport('emitGlobalEvent', [type, payload]),
   updateProject:   (name, patch)           => stageReport('updateProject', [name, patch]),
   emitBuildComplete: (name, payload)       => stageReport('emitBuildComplete', [name, payload]),
+  mergeChapterManifest: (name, payload)   => stageReport('mergeChapterManifest', [name, payload]),
+  settleQmdManifests: (name, payload)     => stageReport('settleQmdManifests', [name, payload]),
   mirrorShadow:    (name, hash, sourceRevision, acceptSeq) => stageReport('mirrorShadow', [name, hash, sourceRevision, acceptSeq]),
   recordRevisionPhase: (name, sourceRevision, phase, state, result) => stageReport('recordRevisionPhase', [name, sourceRevision, phase, state, result]),
 })
@@ -171,6 +174,39 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
+// Stage the scope row's settle: the revision's declared documents, change
+// set, and book structure, read from this instance's pinned source. The
+// settle sink prunes live manifest entries and output files for sources the
+// revision deleted, and recomputes the ToC. The carried scope set — diffed
+// against the last revision that actually built — is what implicates
+// deletions a superseded revision never rendered.
+async function stageScopeSettle(msg, relevance, instanceProject) {
+  const scopeSrcDir = join(instanceProject, 'source')
+  const declaredSources = [...quartoBookRoots(scopeSrcDir), ...qmdDeckRenderRoots(scopeSrcDir)]
+  const deckPairs = qmdDeckChapterPairs(scopeSrcDir, () => {})
+  let quartoYml = null
+  for (const name of ['_quarto.yml', '_quarto.yaml']) {
+    const path = join(scopeSrcDir, name)
+    if (!existsSync(path)) continue
+    try {
+      quartoYml = readFileSync(path, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') break
+      throw new Error(`[qmd] cannot read ${path}: ${error?.message || error}`)
+    }
+    break
+  }
+  await getBuildReporter().settleQmdManifests(msg.name, {
+    sourceRevision: msg.sourceRevision,
+    acceptSeq: msg.acceptSeq,
+    declaredSources,
+    changedFiles: relevance?.scopeChangedFiles ?? relevance?.changedFiles ?? [],
+    quartoYml,
+    deckPairs,
+  })
+  console.log(`[build-worker] ${msg.name}: scope settles ${declaredSources.length} declared document(s)`)
+}
+
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -193,6 +229,10 @@ process.on('message', async (msg) => {
   // Declared out here so the catch can reach it: the log that explains a
   // failure lives in the instance, and the instance is removed in `finally`.
   let instanceProject = null
+  // The row's document identity, likewise: the catch reports it, and a
+  // failure before the project record loads must still report something.
+  let isScopeRow = false
+  let isChapterRow = false
   try {
     // This process has its own project-store module instance — point it at the
     // same projects dir the server uses, or path resolution (sourceDir/outputDir)
@@ -210,13 +250,20 @@ process.on('message', async (msg) => {
     // `no-relevant-files-yet` on every build forever — a filter that always
     // says yes, which is indistinguishable from the filter not being wired in.
     const relevance = msg.kind === 'parts' ? null : await renderRelevance(msg, lifecycle)
+    // The queue's work unit is one document. A chapter row (qmd with a
+    // document) renders exactly its document; a scope row (qmd without one)
+    // settles manifests without rendering; anything else is the legacy
+    // whole-project build, unchanged.
+    const isQmd = acceptedProject?.format === 'qmd'
+    isChapterRow = isQmd && !!msg.documentRoot
+    isScopeRow = isQmd && !msg.documentRoot
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
       lifecycle,
-      seedProject: liveProject,
-      seedOutput: acceptedProject?.format === 'qmd',
-      materializeLinks: acceptedProject?.format === 'qmd',
+      seedProject: isScopeRow ? null : liveProject,
+      seedOutput: isQmd && !isScopeRow,
+      materializeLinks: isQmd,
     })
     instanceRoot = instance.root
     instanceProject = instance.project
@@ -285,18 +332,30 @@ process.on('message', async (msg) => {
       // LaTeX reached it inside `runBuild`. `buildDocument` versions the
       // adapters that do not version themselves, and skips the two LaTeX ones
       // that do -- so it stays exactly one version per build either way.
-      if (relevance?.skip) {
+      if (isScopeRow) {
+        // No render: the scope row settles the revision's manifests (pruning
+        // deletions) once its chapters have had their chance. Outside-tree
+        // revisions skip even that — nothing rendered changed, so the settle
+        // is a no-op and the row completes without publishing anything.
+        if (!relevance?.skip) await stageScopeSettle(msg, relevance, instanceProject)
+        else console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, scope settles nothing`)
+      } else if (relevance?.skip && !isChapterRow) {
         // Nothing this revision changed is read by the render, so the render is
         // skipped and the revision still lands: `['source']` below advances the
         // source and the head while the last good render stays published.
         // Skipping the ADMISSION instead would strand the push — the head only
         // ever moves inside publishBuildInstance.
+        // Chapter rows never take this branch: admission scoped them from the
+        // carried scope set, and the revision-level relevance here diffs a
+        // narrower base — skipping on it would drop carried scope a
+        // superseded revision never rendered.
         console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, publishing source without rendering`)
       } else {
         await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
           acceptSeq: msg.acceptSeq,
+          documentRoot: msg.documentRoot || '',
           changedFiles: relevance?.changedFiles,
           scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
           reporter: getBuildReporter(),
@@ -304,7 +363,14 @@ process.on('message', async (msg) => {
         })
       }
     }
-    const replacedItems = relevance?.skip ? ['source'] : null
+    // Chapter and scope publishes are sourceless: output bytes and caches
+    // overlay the live tree, manifests merge under the publication lock, and
+    // the project head does not move — the revision aggregates to a full
+    // source/head publication once every required document row succeeds. The
+    // legacy whole-project paths publish exactly as before.
+    const replacedItems = isChapterRow ? ['output', 'build.log', '_freeze']
+      : isScopeRow ? ['build.log']
+      : relevance?.skip ? ['source'] : null
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
     // Refused is failed, not superseded: the tree this build produced was
     // judged unpublishable (a thin final over a manifested live tree), so
@@ -324,13 +390,17 @@ process.on('message', async (msg) => {
       setImmediate(() => process.exit(0))
       return
     }
-    const completion = relevance?.skip
-      ? { state: 'not_required', result: { ok: true } }
-      : { state: 'built', result: { ok: true } }
+    // The result carries the row's document identity so the server's
+    // disposition path can tell a chapter completion (aggregate-owned whole
+    // phase) from a legacy whole-project completion (direct whole phase).
+    const documentId = { document: msg.documentRoot || '', scope: isScopeRow }
+    const completion = (isScopeRow || relevance?.skip)
+      ? { state: 'not_required', result: { ok: true, ...documentId } }
+      : { state: 'built', result: { ok: true, ...documentId } }
     await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
     // No terminal event for a source-only publish: no unit ran, so there is
     // no queue activity to report and Last result keeps its previous drain.
-    if (!relevance?.skip) {
+    if (!relevance?.skip && !isScopeRow) {
       sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state, failedUnits: [] }])
     }
     process.send?.({ t: 'done', ok: true })
@@ -357,17 +427,17 @@ process.on('message', async (msg) => {
       console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
     }
     try {
-      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq])
+      await callParent('reportBuildFailure', [msg.name, e?.message || String(e), msg.sourceRevision, msg.acceptSeq, { documentRoot: msg.documentRoot || '' }])
     } catch (reportError) {
       e.message = `${e?.message || String(e)}; build failure delivery failed: ${reportError?.message || reportError}`
     }
     try {
-      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e) }])
+      await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, 'build_failed', { ok: false, error: e?.message || String(e), document: msg.documentRoot || '', scope: isScopeRow === true }])
     } catch (recordError) {
       e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
     }
     try {
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: [] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: isChapterRow === true && msg.documentRoot ? [msg.documentRoot] : [] }])
     } catch {
       // Best-effort like every report: the failure records above are the
       // disposition, and a display event must never replace them.

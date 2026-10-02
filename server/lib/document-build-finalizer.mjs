@@ -10,7 +10,7 @@ export async function finalizeDocumentBuild(name, result, reporter) {
     sourceFormat: manifest.source.format,
     renderer: manifest.source.renderer,
     documentFormat: manifest.document.format,
-    buildStatus: 'success',
+    buildStatus: result.buildStatus || 'success',
     pages: manifest.pages.length,
     pageFiles: manifest.pages.map(page => page.file),
     lastBuild: builtAt,

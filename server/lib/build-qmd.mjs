@@ -11,14 +11,21 @@
  */
 
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import {
   qmdDeclaredOutputFilesForSource,
+  qmdDeckChapterPairs,
+  qmdDocumentRootPaths,
+  quartoBookRoots,
+  renderSingleQmdDocument,
+  retainFreezeOutsideRender,
 } from './incremental-qmd-build.mjs'
+import { getBuildReporter } from './build-runner.mjs'
+import { readClientSourceManifest, readProject, sourceDir as getSourceDir, outputDir as getOutputDir } from './project-store.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -99,6 +106,170 @@ async function withCoursePublicationGenerator(config, run) {
  * Measured 2026-09-29: a disk-full rebuild published a stub over every
  * chapter and reported success.
  */
+/**
+ * Build ONE Quarto document: the quarto adapter's entry. Renders the row's
+ * document through the shared engine, stages this completion's live manifest
+ * merge, and prunes the instance output to exactly the paths the scoped
+ * publish carries. The worker publishes sourceless (output plus caches, no
+ * source, no head advance); the live manifests merge under the publication
+ * lock; the revision aggregates to a full source/head publication once every
+ * required document row succeeds.
+ *
+ * A failed render is not a thrown build: the engine stages a standing page
+ * or an honest stub, marks the unit failed, and this returns `partial`, so
+ * the last good render keeps serving and the failure reads on the errors
+ * surface. Only a render that produces nothing, or a workspace that cannot
+ * be linked, throws to the worker's catch.
+ */
+export async function buildSingleQmdDocument(name, addLog = console.log, {
+  documentRoot,
+  changedFiles = [],
+  scopeChangedFiles = null,
+  sourceRevision = null,
+  acceptSeq = null,
+  figureStamp = null,
+} = {}) {
+  if (!documentRoot) throw new Error(`[qmd] ${name}: a single-document build requires documentRoot`)
+  const reporter = getBuildReporter()
+  const srcDir = getSourceDir(name)
+  const outDir = getOutputDir(name)
+  const project = await readProject(name)
+  // The book's declared membership is the truthful scope when the client
+  // manifest is empty: a project whose rows were never populated (or whose
+  // submit path bypassed the watcher) still declares its chapters in
+  // `_quarto.yml` plus its deck pairs, and those are the files the render
+  // actually read. Manifest membership wins when present; the declared tree
+  // is the fallback, never a fabrication in the finalizer.
+  const manifestScopeFiles = (await readClientSourceManifest(name))
+    .filter((rel) => existsSync(join(srcDir, rel)))
+  let sourceScopeFiles = manifestScopeFiles
+  if (sourceScopeFiles.length === 0) {
+    const mainFiles = qmdDocumentRootPaths(project)
+    const declared = new Set([
+      ...quartoBookRoots(srcDir),
+      ...qmdDeckChapterPairs(srcDir, () => {}).flatMap(({ deck, chapter }) => chapter ? [deck, chapter] : [deck]),
+      ...mainFiles,
+    ])
+    sourceScopeFiles = [...declared].filter((rel) => existsSync(join(srcDir, rel))).sort()
+  }
+  const result = await renderSingleQmdDocument({
+    sourceDir: srcDir,
+    outputDir: outDir,
+    documentRoot,
+    name,
+    log: addLog,
+    figureStamp,
+    projectMeta: project,
+    sourceScopeFiles,
+    scopeChangedFiles: scopeChangedFiles ?? changedFiles,
+  })
+  // Course projects serve `app/` and `static/` trees: copy this document's
+  // bytes there in-instance, beside the native book outputs. File bytes
+  // only — the course index, schedule, and links stay assembly work.
+  if (coursePublicationGenerator(name)) {
+    publishQmdUnitOutputs({ renderedDir: outDir, outputDir: outDir, root: documentRoot, kind: result.kind, ok: result.ok })
+  }
+  // Staged before the finalizer runs, so it applies before the finalizer's
+  // project update and reload: reports apply in staged order, and the viewer
+  // must reload onto merged manifests.
+  await reporter.mergeChapterManifest?.(name, {
+    sourceRevision,
+    acceptSeq,
+    document: documentRoot,
+    kind: result.kind,
+    entries: result.entries,
+    quartoYml: result.quartoYml,
+    deckPairs: result.deckPairs,
+    declaredSources: result.declaredSources,
+  })
+  retainFreezeOutsideRender(outDir, addLog)
+  pruneInstanceOutputToPublished(outDir, qmdAdapterPublishedPaths(outDir, documentRoot, result), addLog)
+  return {
+    manifest: result.manifest,
+    regenerateBookTocs: true,
+    ...(result.ok ? {} : { buildStatus: 'partial' }),
+  }
+}
+
+// This completion's scoped publish set: the engine's owned paths plus, on
+// course projects, the `app/` and `static/` copies `publishQmdUnitOutputs`
+// just laid down. Derived from the same declared mapping that function
+// copies from — anything subtler waits for the authoritative assembly.
+function qmdAdapterPublishedPaths(outDir, documentRoot, result) {
+  const paths = [...result.publishedPaths]
+  const declared = qmdDeclaredOutputFilesForSource(outDir, documentRoot)
+  for (const candidate of declared) {
+    for (const root of ['app', 'static']) {
+      const rel = `${root}/book/${candidate}`
+      if (existsSync(join(outDir, rel))) {
+        paths.push(rel)
+        // Same sidecar mapping `publishQmdUnitOutputs` copies with: beside
+        // the page, which for a nested page is not the book root.
+        const nested = join(dirname(rel), `${basename(rel, '.html')}_files`).replace(/\\/g, '/')
+        if (existsSync(join(outDir, nested))) paths.push(nested)
+      }
+    }
+  }
+  if (result.kind === 'deck') {
+    for (const candidate of declared) {
+      if (!candidate.endsWith('-slides.html')) continue
+      const rel = `static/decks/${basename(candidate)}`
+      if (existsSync(join(outDir, rel))) {
+        paths.push(rel)
+        const nested = join(dirname(rel), `${basename(rel, '.html')}_files`).replace(/\\/g, '/')
+        if (existsSync(join(outDir, nested))) paths.push(nested)
+      }
+    }
+  }
+  return [...new Set(paths)]
+}
+
+// Prune the instance output to exactly the scoped publish set: this
+// document's bytes plus the diagnostic riders. Everything else — the seed,
+// the copied source, other documents' renders, the in-instance manifests —
+// stays out of the overlay, so concurrent chapters cannot clobber each
+// other through a stale seed. Directories in the keep set are kept wholly;
+// manifests merge on the live tree under the publication lock.
+function pruneInstanceOutputToPublished(outDir, keepRels, addLog = () => {}) {
+  const keep = new Set(keepRels.map(rel => String(rel).replace(/\\/g, '/')))
+  let removed = 0
+  const sweep = (dir, rel) => {
+    for (const entry of readdirSync(dir)) {
+      const entryRel = rel ? `${rel}/${entry}` : entry
+      if (keep.has(entryRel)) continue
+      const full = join(dir, entry)
+      let isDir = false
+      try {
+        isDir = lstatSync(full).isDirectory()
+      } catch {
+        continue
+      }
+      if (isDir) {
+        const prefix = `${entryRel}/`
+        let hasKeptInside = false
+        for (const kept of keep) {
+          if (kept.startsWith(prefix)) { hasKeptInside = true; break }
+        }
+        if (!hasKeptInside) {
+          rmSync(full, { recursive: true, force: true })
+          removed += 1
+          continue
+        }
+        sweep(full, entryRel)
+      } else {
+        // build.log and latex.log ride the output like before: the former is
+        // written after this returns, the latter never by this format, and
+        // both stay when some other step already placed them.
+        if (entryRel === 'build.log' || entryRel === 'latex.log') continue
+        rmSync(full, { force: true })
+        removed += 1
+      }
+    }
+  }
+  sweep(outDir, '')
+  addLog(`[qmd] pruned the instance output to ${keep.size} published path(s), removed ${removed}`)
+}
+
 export function publishQmdUnitOutputs({ renderedDir, outputDir, root, kind, ok = true }) {
   const declared = qmdDeclaredOutputFilesForSource(renderedDir, root)
   const bookOutputs = declared
