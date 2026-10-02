@@ -264,6 +264,21 @@ export function mergeStaticScheduleLinks(appHtml, staticHtml, isDeclaredMember) 
 }
 
 /**
+ * The schedule-link names a merge treats as servable: every declared
+ * document, deck and asset in authored, rendered and book-rooted forms.
+ * Shared with the ordinary index hook, which merges the live app index
+ * against the same membership.
+ */
+export function scheduleDeclaredNames(spec) {
+  return new Set([...spec.documents, ...spec.decks, ...spec.assets].flatMap(source => {
+    const rendered = source.replace(/\.qmd$/i, '.html')
+    const names = [source, rendered, `book/${rendered}`, `book/${source}`]
+    if (source.endsWith('-slides.qmd')) names.push(`decks/${source.replace(/\.qmd$/i, '.html')}`)
+    return names
+  }))
+}
+
+/**
  * Merge the static schedule slice into the already-assembled app index. The
  * app index is the kept tree; the static index is read only for its
  * `div.row#schedule` navigation. When `indexFile` is not a generated static
@@ -274,12 +289,7 @@ function mergeAppIndexSchedule(outputDir, indexFile, spec) {
   const appIndexPath = join(outputDir, '_book', 'index.html')
   const staticIndex = resolve(indexFile)
   if (!existsSync(appIndexPath) || !existsSync(staticIndex) || staticIndex === appIndexPath) return { augmented: 0 }
-  const declared = new Set([...spec.documents, ...spec.decks, ...spec.assets].flatMap(source => {
-    const rendered = source.replace(/\.qmd$/i, '.html')
-    const names = [source, rendered, `book/${rendered}`, `book/${source}`]
-    if (source.endsWith('-slides.qmd')) names.push(`decks/${source.replace(/\.qmd$/i, '.html')}`)
-    return names
-  }))
+  const declared = scheduleDeclaredNames(spec)
   const { html, augmented } = mergeStaticScheduleLinks(
     readFileSync(appIndexPath, 'utf8'),
     readFileSync(staticIndex, 'utf8'),

@@ -23,12 +23,12 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
-import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
+import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject, outputDir as getOutputDir } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
-import { mergeQmdChapterManifest, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
+import { coursePublicationGenerator, mergeQmdChapterManifest, refreshCoursePublicationIndexes, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
@@ -1514,6 +1514,40 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       materializeLinks: true,
     })
     try {
+      // The course index verdict runs before the source publish advances
+      // the head: a revision whose required index cannot be produced is
+      // unpublishable, and takes the existing refused shape — build_failed
+      // recorded and reported, aggregate pending for retry — never a head
+      // move. Chapter bytes already published per-file stay live.
+      let indexedFlag = null
+      if (coursePublicationGenerator(project) != null) {
+        const indexVerdict = await refreshCoursePublicationIndexes(project, revision, {
+          courseDir: join(instance.project, 'source'),
+          liveOutput: getOutputDir(project),
+          head,
+          runExclusive: operation => serializedPublication(project, operation),
+        })
+        if (indexVerdict.indexed === false) {
+          const detail = indexVerdict.error || 'the course index could not be produced'
+          console.error(`[build] aggregate of ${project} ${revision}: ${detail}`)
+          lifecycle.recordRevisionPhase(project, revision, 'build', 'build_failed', {
+            ok: false,
+            error: detail,
+            indexed: false,
+            ...(Array.isArray(indexVerdict.absent) && indexVerdict.absent.length > 0 ? { indexAbsent: indexVerdict.absent } : {}),
+          })
+          try {
+            await reportBuildFailure(project, `revision ${revision} built but its course index failed: ${detail}`, revision, acceptSeq)
+          } catch (reportError) {
+            // Best-effort visibility only: the phase record above is the
+            // durable account of this failure, so a reporting fault must not
+            // mask it by throwing a second error out of the verdict path.
+            console.error(`[build] could not report the index failure of ${project} ${revision}: ${reportError?.message || reportError}`)
+          }
+          return 'failed'
+        }
+        if (indexVerdict.indexed === true) indexedFlag = { indexed: true, indexedAt: indexVerdict.indexedAt ?? null }
+      }
       const publication = await publishBuildInstance(project, revision, acceptSeq, instance.project, [], ['source'])
       if (!publication.published) {
         // Refused is a failure, not a supersede: the publish already
@@ -1546,7 +1580,7 @@ async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
       // a scope-only revision (an outside-tree push) keeps `not_required`,
       // exactly like the skipped builds that publish took this path for.
       if (rows.some(row => (row.document_root || '') !== '')) {
-        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: true })
+        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: true, ...(indexedFlag || {}) })
       }
       void queue.publishedHeadChanged(project, revision).catch(error => {
         console.error(`[build:${project}] aggregated ${revision} but the head-change kill failed: ${error?.message || error}`)
