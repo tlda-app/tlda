@@ -146,6 +146,15 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     const { basePath: _derivedByTheClient, ...entry } = document.record
     await writeFile(join(staging, 'manifest.json'), `${JSON.stringify({ documents: { [document.name]: entry } }, null, 2)}\n`)
   }
+  for (const file of ['static/index.html', 'static/book/index.html', 'app/book/index.html']) {
+    const path = join(staging, file)
+    if (!existsSync(path)) continue
+    const href = `${'../'.repeat(file.split('/').length - 1)}app.html`
+    const source = await readFile(path, 'utf8')
+    const patched = source.replace(/(<a\b[^>]*\bhref=)(["'])[^"']*\2([^>]*>\s*app\s*<\/a>)/gi,
+      (_anchor, open, quote, close) => `${open}${quote}${href}${quote} data-tlda-app-shell target="_top"${close}`)
+    if (patched !== source) await writeFile(path, patched)
+  }
   return { config, shell: 'app.html', manifest: config.pages === 'files' }
 }
 

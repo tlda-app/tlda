@@ -923,6 +923,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (postDocLinkClick(e, docLink)) return;
       var a = e.target.closest('a[href]');
       if (!a) return;
+      if (a.hasAttribute('data-tlda-app-shell')) return;
       // Download links must retain the browser's native file-download behavior.
       if (a.hasAttribute('download')) return;
       var href = a.getAttribute('href');
