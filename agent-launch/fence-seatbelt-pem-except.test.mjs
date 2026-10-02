@@ -20,8 +20,11 @@ import { intersectPermissionSets, permissionSetLte } from '../server/lib/permiss
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const seatbelt = path.join(here, '..', 'bin', 'fence-seatbelt.mjs')
-const PEM = '/Users/skip/.config/tlda/credentials/github/classroom-agents.pem'
-const SIBLING_PEM = '/Users/skip/.config/tlda/credentials/github/tlda-sandbox.pem'
+// Nonpersonal placeholders per AGENTS.md: the mechanism (exact-literal
+// exception under a **/*.pem deny) does not depend on whose home it is.
+// The actual private deployment config grants the real operator path.
+const PEM = '/Users/example/.config/tlda/credentials/github/classroom-agents.pem'
+const SIBLING_PEM = '/Users/example/.config/tlda/credentials/github/tlda-sandbox.pem'
 
 function regexOf(pattern) {
   const matcher = pathPatternMatcher(pattern)
