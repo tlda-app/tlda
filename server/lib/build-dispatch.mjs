@@ -1962,7 +1962,8 @@ export async function rerunFailedRevision(project, expectedRevision) {
       previousState: donor.state,
       revision: sourceRevision,
       expanded: true,
-      retried: [{ document: '', state: scope.state, previousState: donor.state }],
+      retried: [{ document: '', id: scope.id, state: scope.state, previousState: donor.state }],
+      ...(expectedRevision !== undefined ? { submissionId: scope.id } : {}),
     }
   }
   const retried = []
@@ -1984,15 +1985,25 @@ export async function rerunFailedRevision(project, expectedRevision) {
   }
 }
 
+// The retried attempt by its own id, not the scope row: a document-addressed
+// retry returns a chapter id while the scope row keeps its own, so comparing
+// against the scope row misreads a live chapter attempt as a replacement.
+function findRevisionAttempt(store, project, revision, submissionId) {
+  const rows = typeof store.listRevision === 'function'
+    ? store.listRevision(project, revision)
+    : (store.get(project, revision) ? [store.get(project, revision)] : [])
+  return { rows, recorded: rows.find(row => row.id === submissionId) || null }
+}
+
 export async function acceptedRevisionBuildStatus(project, revision, submissionId) {
   requireExactRebuildRevision(project, revision)
   if (!Number.isSafeInteger(submissionId) || submissionId < 1) {
     throw Object.assign(new Error(`${project}: submissionId must be a positive integer`), { status: 400 })
   }
   const queue = dispatcher()
-  const recorded = queue.store.get(project, revision)
-  if (!recorded || recorded.id !== submissionId) {
-    throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} ${recorded ? `was replaced by submission ${recorded.id}` : 'is absent'}`), { status: 409 })
+  const { rows, recorded } = findRevisionAttempt(queue.store, project, revision, submissionId)
+  if (!recorded) {
+    throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} ${rows.length ? 'was replaced' : 'is absent'}`), { status: 409 })
   }
   const terminal = ['complete', 'failed', 'killed'].includes(recorded.state)
   const status = { project, revision, submissionId, state: recorded.state, terminal }
@@ -2002,8 +2013,8 @@ export async function acceptedRevisionBuildStatus(project, revision, submissionI
   }
   const lifecycle = await sourceLifecycleStore(project)
   const build = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)?.build
-  const current = queue.store.get(project, revision)
-  if (current?.id !== submissionId) {
+  const current = findRevisionAttempt(queue.store, project, revision, submissionId).recorded
+  if (!current) {
     throw Object.assign(new Error(`${project}: submission ${submissionId} for ${revision} was replaced while reading its outcome`), { status: 409 })
   }
   if (!build || !(Date.parse(build.updatedAt) >= Date.parse(recorded.created_at))) {
