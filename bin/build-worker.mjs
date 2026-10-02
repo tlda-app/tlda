@@ -185,7 +185,7 @@ async function stageScopeSettle(msg, relevance, instanceProject) {
   const scopeSrcDir = join(instanceProject, 'source')
   // Selected membership before reading declarations: the settle prunes
   // what the course no longer selects, not just what it never declared.
-  applySelectedRenderSource(msg.name, scopeSrcDir)
+  await applySelectedRenderSource(msg.name, scopeSrcDir)
   const declaredSources = [...quartoBookRoots(scopeSrcDir), ...qmdDeckRenderRoots(scopeSrcDir)]
   const deckPairs = qmdDeckChapterPairs(scopeSrcDir, () => {})
   let quartoYml = null

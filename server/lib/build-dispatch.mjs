@@ -1786,7 +1786,7 @@ export async function chapterDocumentsForRevision(project, revision, { members: 
     // real index text and generator bytes, and existence-checks the rest.
     let selected = memberOverride
     if (!selected && existsSync(join(tmp, 'bin', 'generate-index.py'))) {
-      const spec = deriveCourseBookSpec(tmp)
+      const spec = await deriveCourseBookSpec(tmp)
       selected = [...(spec.documents || []), ...(spec.decks || [])]
     }
     const members = new Set(

@@ -140,10 +140,12 @@ async function withCoursePublicationGenerator(config, run) {
  * and bookless workspaces pass through untouched, as do books whose
  * selector selects everything.
  */
-export function applySelectedRenderSource(name, srcDir) {
+export async function applySelectedRenderSource(name, srcDir) {
   if (!coursePublicationGenerator(name)) return false
   if (quartoBookRoots(srcDir).length === 0) return false
-  applyCourseBookRenderSelection(srcDir, deriveCourseBookSpec(srcDir))
+  // Awaited either way: the selector is synchronous today and a Promise
+  // after its owner's guard repair, with the same output shape.
+  applyCourseBookRenderSelection(srcDir, await deriveCourseBookSpec(srcDir))
   return true
 }
 
@@ -163,7 +165,7 @@ export async function buildSingleQmdDocument(name, addLog = console.log, {
   // Selected workspace before anything reads it: the render, the link, and
   // the declared-sources accounting all see the course's current
   // membership, exactly as the old adapter's selected temp source did.
-  applySelectedRenderSource(name, srcDir)
+  await applySelectedRenderSource(name, srcDir)
   // The book's declared membership is the truthful scope when the client
   // manifest is empty: a project whose rows were never populated (or whose
   // submit path bypassed the watcher) still declares its chapters in
