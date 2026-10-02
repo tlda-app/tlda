@@ -1,4 +1,5 @@
 import { execFile as execFileCb } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,6 +10,8 @@ import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError } from '../shared/redact-url-credentials.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
+import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
+import { atomicWrite } from '../shared/atomic-write.mjs'
 
 const execFile = promisify(execFileCb)
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -486,7 +489,7 @@ export function createGitProjectSync({
   //
   // The person's index is the starting point rather than HEAD, so paths they have
   // already staged are carried exactly as `commit -a` would carry them.
-  async function settledCommit() {
+  async function settledCommit({ extraAdd = [] } = {}) {
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
     const tmpIndex = path.join(os.tmpdir(), `tlda-settle-${projectPart}-${process.pid}-${Date.now()}.index`)
@@ -515,6 +518,11 @@ export function createGitProjectSync({
       // `-A` here is not a hole in the territory rule. That rule is about a
       // repository someone else owns; this branch only runs where the app is the
       // only writer.
+      // Prewrite capture stages caller-named untracked paths into the COPY,
+      // never the author's index: a refusal after this leaves the real index
+      // identical. Attribution below reads the copy, so captured paths ride
+      // along exactly as `commit -a` would carry staged ones.
+      if (extraAdd.length) await git(['add', '--', ...extraAdd], { env })
       await git(['add', '-u'], { env })
       // Attribution needs the paths in THIS edit, not every member of the
       // project. The temporary index already contains exactly the settle Git is
@@ -699,6 +707,20 @@ export function createGitProjectSync({
       }
       throw error
     }
+    // Guarded revisions carry their pin in the commit message. Read it once so
+    // WrongHead handling — and recovery, which calls here without flags —
+    // cannot combine a guarded candidate with a newly observed head and strip
+    // its pin. A message that cannot be read fails loudly instead of pushing:
+    // unreadable must never become unguarded.
+    let commitMessage = null
+    try {
+      commitMessage = (await git(['log', '-1', '--format=%B', revision])).stdout
+    } catch (error) {
+      throw new Error(`${project}: cannot read proposal ${revision.slice(0, 12)} to judge its guarded pin: ${error?.message || error}`)
+    }
+    const pinInCommit = parseGuardedSourcePinTrailer(commitMessage)
+    if (pinInCommit.error) throw new Error(`${project}: proposal ${revision.slice(0, 12)} carries ${pinInCommit.error}`)
+    const hasGuardedPin = pinInCommit.present
     try {
       const result = await pushProposalRef()
       const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, output: `${result.stdout || ''}${result.stderr || ''}` }
@@ -711,8 +733,12 @@ export function createGitProjectSync({
 
       // Before anything else, because `exact` must leave no trace: parking the
       // accepted head is a ref write, and a call that published nothing should
-      // not have moved a ref either.
-      if (exact) return { ok: false, status: 'WrongHead', head: match[1], revision, exact: true }
+      // not have moved a ref either. Guarded behaves like exact: the pin is
+      // fixed, and merging with a newly observed head would publish bytes the
+      // caller never reviewed while discarding the condition it reviewed.
+      if (exact || hasGuardedPin) {
+        return { ok: false, status: 'WrongHead', head: match[1], revision, ...(exact ? { exact: true } : { guarded: true }) }
+      }
 
       // Park the accepted head first. This is unchanged: the person's checkout
       // is not moved onto it, it simply becomes reachable at fetchedRef.
@@ -823,10 +849,451 @@ export function createGitProjectSync({
     return { ...submitted, dropped: committed.dropped }
   }
 
+  // Blob id of in-memory bytes, without a subprocess per file. `git
+  // hash-object` reads stdin or paths and this helper has neither, so the
+  // unchanged check hashes here: `blob <len>\0<bytes>` sha1 is the whole
+  // format, and the pin side comes from one `ls-tree`.
+  function blobShaFor(content) {
+    const buffer = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''))
+    return createHash('sha1').update(`blob ${buffer.length}\0`).update(buffer).digest('hex')
+  }
+
+  /**
+   * Submit explicit room files as one atomic transaction.
+   *
+   * The caller (source-room POST) holds the publication serialization across
+   * its pin check and this call. Inside the sync's existing serialization this
+   * captures the current tree as a local-only baseline, builds the candidate
+   * from the fixed base plus the exact requested bytes in a scratch index, and
+   * pushes it — one transaction owner, no second. The working tree is not
+   * touched until the candidate object exists and the refs point at it, so a
+   * crash before then leaves HEAD where it was with the originals on disk, and
+   * recovery can never publish the baseline: no ref ever points at it alone.
+   *
+   * A guarded SHA merges the caller's FIXED pin with the preserved baseline
+   * through the existing `combineWithAcceptedHead` judgment — never a newly
+   * observed head — with the baseline as the preservation parent; the request
+   * resolves its own paths from the request alone, conflicts on other paths
+   * refuse, and anything else chains on the baseline. Guarded candidates push
+   * exact and refuse WrongHead; unguarded candidates keep the existing
+   * combine path.
+   */
+  async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false } = {}) {
+    await adoptWorkBranch()
+    // The room tree stands on its work branch like any other checkout. The
+    // internal stand runs directly because this function already holds the
+    // serialization — the public wrapper would deadlock on it.
+    if (await currentBranchRef() !== workBranchRef) {
+      const stood = await standOnWorkBranch({})
+      if (!stood?.ok) return { ok: false, status: stood.status || 'not-on-work-branch', reason: stood.reason || `could not stand on ${workBranchRef}` }
+    }
+    if (await rev('MERGE_HEAD')) return { ok: false, status: 'merge-in-progress' }
+    const conflicts = await unresolved()
+    if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
+    let pin = undefined
+    if (hasExpectedRevision) {
+      if (expectedRevision !== null && !/^[0-9a-f]{40}$/i.test(expectedRevision || '')) {
+        return { ok: false, status: 'invalid-expected-revision', reason: 'expectedRevision must be a 40-character Git SHA, explicit null, or omitted' }
+      }
+      pin = expectedRevision === null ? null : String(expectedRevision).toLowerCase()
+    }
+    // The accepted head for guarded decisions. Absence is a value here (the
+    // explicit-null case, returned as null), not an error — but a failed fetch
+    // refuses loudly instead of submitting against a head that was never read.
+    try {
+      await fetchHead()
+    } catch (error) {
+      return { ok: false, status: 'fetch-failed', reason: `cannot fetch the accepted head: ${error?.message || error}` }
+    }
+    // Guarded unchanged check: when the pinned revision already carries the
+    // requested bytes AND the active tree already holds them, submit nothing.
+    // Accepted equality alone cannot prove effect — the room may hold pending
+    // Y under a request for accepted X, and that request must still write X
+    // with Y preserved in the baseline. Read-only either way.
+    if (hasExpectedRevision && pin !== null) {
+      try {
+        const entries = new Map()
+        for (const record of (await git(['ls-tree', '-r', '-z', pin])).stdout.split('\0').filter(Boolean)) {
+          const tab = record.indexOf('\t')
+          if (tab < 0) continue
+          const [mode, type, sha] = record.slice(0, tab).split(/\s+/)
+          entries.set(record.slice(tab + 1), { mode, type, sha })
+        }
+        let pinMatches = true
+        for (const file of files) {
+          const entry = entries.get(file.path)
+          if (!entry || entry.type !== 'blob' || entry.sha !== blobShaFor(file.content)) { pinMatches = false; break }
+        }
+        if (pinMatches) {
+          for (const filePath of deletedFiles) {
+            if (entries.has(filePath)) { pinMatches = false; break }
+          }
+        }
+        if (pinMatches) {
+          let activeMatches = true
+          for (const file of files) {
+            let disk = null
+            try {
+              const target = path.join(sourceDir, file.path)
+              if (fs.statSync(target).isFile()) disk = fs.readFileSync(target)
+            } catch { disk = null }
+            const wanted = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
+            if (!disk || !disk.equals(wanted)) { activeMatches = false; break }
+          }
+          if (activeMatches) {
+            for (const filePath of deletedFiles) {
+              try {
+                if (fs.existsSync(path.join(sourceDir, filePath))) { activeMatches = false; break }
+              } catch { activeMatches = false; break }
+            }
+          }
+          if (activeMatches) return { ok: true, status: 'unchanged', revision: null, dropped: [] }
+        }
+      } catch (error) {
+        return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} cannot be read in this checkout: ${error?.message || error}` }
+      }
+    }
+    // Requested paths must be files-or-absent on disk before anything is
+    // captured: a directory standing where a requested file goes — or where a
+    // requested delete lands — would fail mid-materialization, after the refs
+    // moved. Refusing here leaves HEAD, index, and workdir as the stand left
+    // them.
+    for (const file of files) {
+      let stat = null
+      try { stat = fs.lstatSync(path.join(sourceDir, file.path)) } catch { stat = null }
+      if (stat?.isDirectory()) {
+        return { ok: false, status: 'conflicted', reason: `requested file ${file.path} collides structurally with a directory on disk; rebase the request onto the current head explicitly` }
+      }
+    }
+    for (const filePath of deletedFiles) {
+      let stat = null
+      try { stat = fs.lstatSync(path.join(sourceDir, filePath)) } catch { stat = null }
+      if (stat?.isDirectory()) {
+        return { ok: false, status: 'conflicted', reason: `requested delete ${filePath} names a directory on disk; rebase the request onto the current head explicitly` }
+      }
+    }
+    // Baseline: capture the current tree — including any untracked path this
+    // operation will overwrite or delete — as a local commit that is never
+    // pushed on its own. The capture stages into `settledCommit`'s copied
+    // index only: no ref moves and no real-index writes here, so a refusal or
+    // crash before the candidate leaves HEAD, the index, and the workdir as
+    // the stand left them (the stand's and migration's own effects persist),
+    // plus unreachable baseline objects, and recovery can never push this
+    // baseline as an unguarded revision.
+    const preserve = [...files.map(file => file.path), ...deletedFiles]
+      .filter(filePath => {
+        try { return fs.existsSync(path.join(sourceDir, filePath)) } catch { return false }
+      })
+    const baselineState = await settledCommit({ extraAdd: preserve })
+    const baseline = baselineState ? baselineState.commit : null
+    // Candidate base. A guarded SHA reuses the existing fixed-pin merge
+    // judgment: `combineWithAcceptedHead` merges entirely in the object
+    // database and content-automerges disjoint same-file edits — the conflict
+    // semantics every caller already lives under, not broadened here. The
+    // request resolves its own paths from the request alone: conflicts the
+    // request covers are carried through the request overlay, and anything
+    // else refuses. Anything unguarded chains on the baseline.
+    const requested = new Set([...files.map(file => file.path), ...deletedFiles])
+    const needMerge = Boolean(hasExpectedRevision && pin !== null && baseline && baseline !== pin)
+    let seed = baseline
+    let seedTree = null
+    const parents = []
+    if (hasExpectedRevision && pin !== null) {
+      parents.push(pin)
+      if (!baseline || baseline === pin) seed = pin
+      else parents.push(baseline)
+    } else if (baseline) {
+      seed = baseline
+      parents.push(baseline)
+    }
+    if (!needMerge) {
+      if (seed) seedTree = (await git(['rev-parse', `${seed}^{tree}`])).stdout.trim()
+      else seedTree = EMPTY_TREE
+    } else {
+      const merge = await combineWithAcceptedHead(pin, baseline)
+      if (!merge.ok) {
+        if (merge.status === 'unrelated-histories') {
+          return { ok: false, status: 'unrelated-histories', reason: `guarded pin ${pin} shares no history with the preserved baseline; adopting one lineage is an operator act` }
+        }
+        const foreign = (merge.conflicted || []).filter(filePath => !requested.has(filePath))
+        if (foreign.length) {
+          const paths = foreign.slice(0, 10)
+          return { ok: false, status: 'conflicted', reason: `guarded pin ${pin} conflicts with preserved non-requested changes (${paths.join(', ')}${foreign.length > paths.length ? ', …' : ''}); rebase the request onto the current head explicitly` }
+        }
+        // Every conflict is request-covered: carry the conflict tree. The
+        // requested paths are stripped from both sides, so the second merge
+        // judges only what the request does not resolve; the request overlay
+        // below then decides its own paths. A side holding a directory where
+        // the request names a file cannot be stripped — the removal is a
+        // silent no-op (exit 0, measured), which would smuggle the directory
+        // past the judgment — so it refuses as a structural conflict instead.
+        if (requested.size) {
+          const stripTypes = new Map()
+          for (const side of [pin, baseline]) {
+            for (const record of (await git(['ls-tree', '-z', side, '--', ...requested])).stdout.split('\0').filter(Boolean)) {
+              const tab = record.indexOf('\t')
+              if (tab < 0) continue
+              stripTypes.set(`${side}\0${record.slice(tab + 1)}`, record.slice(0, tab).split(/\s+/)[1])
+            }
+          }
+          const blocked = [...requested].filter(filePath => stripTypes.get(`${pin}\0${filePath}`) === 'tree' || stripTypes.get(`${baseline}\0${filePath}`) === 'tree')
+          if (blocked.length) {
+            const paths = blocked.slice(0, 10)
+            return { ok: false, status: 'conflicted', reason: `requested paths collide structurally with preserved directories (${paths.join(', ')}${blocked.length > paths.length ? ', …' : ''}); rebase the request onto the current head explicitly` }
+          }
+        }
+        const stripIndex = path.join(os.tmpdir(), `tlda-room-strip-${process.pid}-${Date.now()}`)
+        const stripped = []
+        try {
+          for (const side of [pin, baseline]) {
+            const stripEnv = { ...process.env, GIT_INDEX_FILE: stripIndex }
+            await git(['read-tree', side], { env: stripEnv })
+            if (requested.size) await git(['update-index', '--force-remove', '--', ...requested], { env: stripEnv })
+            const strippedTree = (await git(['write-tree'], { env: stripEnv })).stdout.trim()
+            if (!/^[0-9a-f]{40}$/.test(strippedTree || '')) throw new Error(`${project}: stripped candidate base was not written`)
+            stripped.push((await git(['commit-tree', strippedTree, '-p', side, '-m', 'tlda guarded request strip'])).stdout.trim())
+          }
+        } finally {
+          await fs.promises.rm(stripIndex, { force: true })
+        }
+        // The stripped sides agree wherever the request decides, so this
+        // merge judges the non-requested remainder only. A conflict here —
+        // rename fallout from the strip, or a directory boundary the type
+        // probe above did not name — refuses rather than resolving.
+        const carried = await combineWithAcceptedHead(stripped[0], stripped[1])
+        if (!carried.ok) {
+          const residual = carried.status === 'unrelated-histories' ? [] : (carried.conflicted || [])
+          const paths = residual.slice(0, 10)
+          return { ok: false, status: 'conflicted', reason: `guarded pin ${pin} conflicts with preserved non-requested changes (${paths.join(', ') || 'unresolved merge state'}${residual.length > paths.length ? ', …' : ''}); rebase the request onto the current head explicitly` }
+        }
+        seedTree = carried.tree
+      } else {
+        seedTree = merge.tree
+      }
+    }
+    // Build the candidate tree in a scratch index (the same shape
+    // `filteredProjectCommit` uses), leaving the working tree untouched until
+    // the candidate object exists.
+    const scratchDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-room-files-'))
+    try {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(scratchDir, 'index') }
+      try {
+        await git(['read-tree', seedTree], { env })
+      } catch (error) {
+        return { ok: false, status: 'pin-unavailable', reason: `the candidate base ${seed || 'empty tree'} is not present in this checkout: ${error?.message || error}` }
+      }
+      // Deletions first: clearing a path the request deletes lets a file
+      // overlay land on it, and a deletion resolves its own path — present,
+      // or absent (silent no-op, matching the old workdir flow). A directory
+      // standing where a deleted file goes refuses below: `--force-remove`
+      // would silently keep it (exit 0, measured), publishing a tree the
+      // request did not describe, while dropping it would publish the loss of
+      // non-requested content. `--force-remove` because plain `--remove`
+      // only drops paths missing from the working tree — and the working
+      // tree still holds the originals by design.
+      // (A path named in both lists is rejected as contradictory before this
+      // runs, so order between the two blocks decides nothing.)
+      if (deletedFiles.length) {
+        const seedTypes = new Map()
+        for (const record of (await git(['ls-tree', '-z', seedTree, '--', ...deletedFiles])).stdout.split('\0').filter(Boolean)) {
+          const tab = record.indexOf('\t')
+          if (tab < 0) continue
+          seedTypes.set(record.slice(tab + 1), record.slice(0, tab).split(/\s+/)[1])
+        }
+        const dirDeletes = deletedFiles.filter(filePath => seedTypes.get(filePath) === 'tree')
+        if (dirDeletes.length) {
+          const paths = dirDeletes.slice(0, 10)
+          return { ok: false, status: 'conflicted', reason: `requested deletes collide structurally with preserved directories (${paths.join(', ')}${dirDeletes.length > paths.length ? ', …' : ''}); rebase the request onto the current head explicitly` }
+        }
+        await git(['update-index', '--force-remove', '--', ...deletedFiles], { env })
+      }
+      if (files.length) {
+        const tmpPaths = []
+        for (const [index, file] of files.entries()) {
+          const tmp = path.join(scratchDir, `blob-${index}`)
+          await fs.promises.writeFile(tmp, Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? '')))
+          tmpPaths.push(tmp)
+        }
+        const shas = (await git(['hash-object', '-w', '--', ...tmpPaths])).stdout.split('\n').map(line => line.trim()).filter(Boolean)
+        if (shas.length !== files.length) throw new Error(`${project}: hashing the requested files returned ${shas.length} ids for ${files.length} files`)
+        const indexArgs = ['update-index', '--add']
+        for (const [index, file] of files.entries()) indexArgs.push('--cacheinfo', `100644,${shas[index]},${file.path}`)
+        try {
+          await git(indexArgs, { env })
+        } catch (error) {
+          // A requested file over content the request does not clear (a merged
+          // directory standing where the file goes) is a structural conflict:
+          // dropping the directory silently would publish the loss of
+          // non-requested content. Anything else is mechanical, and throws.
+          const detail = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
+          if (/both a file and as a directory/.test(detail)) {
+            return { ok: false, status: 'conflicted', reason: `requested file collides structurally with preserved content: ${detail.split('\n').map(line => line.trim()).filter(Boolean)[0].slice(0, 160)}` }
+          }
+          throw error
+        }
+      }
+      const tree = (await git(['write-tree'], { env })).stdout.trim()
+      if (!/^[0-9a-f]{40}$/.test(tree || '')) throw new Error(`${project}: candidate tree was not written`)
+      if (!baseline && !seed && tree === EMPTY_TREE) return { ok: false, status: 'empty-checkout' }
+      let candidate = null
+      // No-change candidate reuses its base commit — except guarded, which
+      // always writes its own commit so the pin trailer is present on what is
+      // pushed.
+      if (tree === seedTree && seed && !hasExpectedRevision) {
+        candidate = seed
+      } else {
+        const members = [...files.map(file => file.path), ...deletedFiles]
+        let body = actorMessageBody(members)
+        if (hasExpectedRevision) body = `${body}\n${formatGuardedSourcePinTrailer(pin)}`
+        const args = ['commit-tree', tree, '-m', 'tlda settled edit cluster', '-m', body]
+        for (const parent of parents) args.push('-p', parent)
+        candidate = (await git(args)).stdout.trim()
+      }
+      // One ref move, directly to the candidate — the baseline is reachable
+      // through it, never through a ref of its own.
+      await git(['update-ref', localRef, candidate])
+      await git(['update-ref', workBranchRef, candidate])
+      // Materialize narrowly: requested paths unconditionally, plus genuine
+      // merged pin-side changes only where the workdir still holds baseline
+      // bytes. Every other active file — including edits that arrived after
+      // the baseline snapshot — is left untouched on disk. The real index is
+      // brought to the candidate afterwards with the existing `reset --mixed`
+      // (same gate as `commitSettledTree`), which touches no workdir bytes.
+      if (await currentBranchRef() === workBranchRef) {
+        // Requested paths: the explicit instruction wins unconditionally — no
+        // changed-set filter. A requested path the baseline captured at
+        // request bytes may have drifted after the snapshot; the request
+        // still wins. The baseline preserves the snapshot bytes, not the
+        // drifted value.
+        if (files.length) {
+          const blobs = new Map()
+          for (const record of (await git(['ls-tree', '-z', candidate, '--', ...files.map(file => file.path)])).stdout.split('\0').filter(Boolean)) {
+            const tab = record.indexOf('\t')
+            if (tab < 0) continue
+            blobs.set(record.slice(tab + 1), record.slice(0, tab).split(/\s+/)[2])
+          }
+          const stageArgs = ['update-index', '--add']
+          for (const file of files) {
+            const sha = blobs.get(file.path)
+            if (!sha) throw new Error(`${project}: candidate is missing requested path ${file.path}`)
+            stageArgs.push('--cacheinfo', `100644,${sha},${file.path}`)
+          }
+          await git(stageArgs)
+          await git(['checkout-index', '-f', '--', ...files.map(file => file.path)])
+        }
+        for (const filePath of deletedFiles) fs.rmSync(path.join(sourceDir, filePath), { force: true })
+        // Merged pin-side paths: candidate blobs are read upfront, then each
+        // path compares and writes synchronously with no await between the
+        // two — an edit landing before the compare is seen and skips, and
+        // none can land between the compare and the write. Anything that is
+        // not baseline bytes — a post-baseline edit, bytes the baseline never
+        // captured, a non-file — keeps the workdir and stays dirty for the
+        // ordinary settle flow.
+        const diffBase = baseline || EMPTY_TREE
+        const changed = new Set((await git(['diff', '--name-only', '-z', diffBase, candidate, '--'])).stdout.split('\0').filter(Boolean))
+        const pinSide = [...changed].filter(filePath => !requested.has(filePath))
+        if (pinSide.length) {
+          const baseBlobs = new Map()
+          const baseModes = new Map()
+          if (baseline) {
+            for (const record of (await git(['ls-tree', '-z', baseline, '--', ...pinSide])).stdout.split('\0').filter(Boolean)) {
+              const tab = record.indexOf('\t')
+              if (tab < 0) continue
+              const [mode, , sha] = record.slice(0, tab).split(/\s+/)
+              baseModes.set(record.slice(tab + 1), mode)
+              baseBlobs.set(record.slice(tab + 1), sha)
+            }
+          }
+          const candShas = new Map()
+          const candModes = new Map()
+          for (const record of (await git(['ls-tree', '-z', candidate, '--', ...pinSide])).stdout.split('\0').filter(Boolean)) {
+            const tab = record.indexOf('\t')
+            if (tab < 0) continue
+            const [mode, type, sha] = record.slice(0, tab).split(/\s+/)
+            candModes.set(record.slice(tab + 1), mode)
+            // Non-blob entries (a directory standing where a file was) carry
+            // no file bytes; they stay out of the byte map so the loop below
+            // can tell "write these bytes" from "leave this alone".
+            if (type === 'blob') candShas.set(record.slice(tab + 1), sha)
+          }
+          const candBytes = new Map()
+          for (const [filePath, sha] of candShas) {
+            const out = (await git(['cat-file', '-p', sha], { encoding: 'buffer' })).stdout
+            if (!Buffer.isBuffer(out)) throw new Error(`${project}: reading candidate bytes for ${filePath} did not return bytes`)
+            candBytes.set(filePath, out)
+          }
+          const writePinSide = (target, filePath) => {
+            // The mode travels with the bytes: executables keep their bit,
+            // symlinks are recreated as links, and anything else (a submodule
+            // or directory boundary) is left for the ordinary flow rather
+            // than flattened into a file.
+            const mode = candModes.get(filePath)
+            if (mode === '120000') {
+              fs.rmSync(target, { force: true })
+              fs.mkdirSync(path.dirname(target), { recursive: true })
+              fs.symlinkSync(candBytes.get(filePath).toString(), target)
+            } else if (mode === '100644' || mode === '100755') {
+              atomicWrite(target, candBytes.get(filePath))
+              if (mode === '100755') fs.chmodSync(target, 0o755)
+            }
+          }
+          for (const filePath of pinSide) {
+            const target = path.join(sourceDir, filePath)
+            let stat = null
+            try { stat = fs.lstatSync(target) } catch { stat = null }
+            const base = baseBlobs.get(filePath)
+            if (!stat) {
+              // Absent on disk: write only a pin-added path (the baseline
+              // never held it, so nothing is clobbered).
+              if (!base && candBytes.has(filePath)) writePinSide(target, filePath)
+              continue
+            }
+            // A non-file, bytes the baseline never captured, or a baseline
+            // that was never a regular file here: never clobber, whatever it
+            // is.
+            if (!stat.isFile() || !base) continue
+            const baseMode = baseModes.get(filePath)
+            if (baseMode !== '100644' && baseMode !== '100755') continue
+            let disk = null
+            try { disk = fs.readFileSync(target) } catch { continue }
+            if (blobShaFor(disk) !== base) continue
+            // Blob bytes write; true candidate absence removes; a non-blob
+            // entry the candidate still holds (directory or submodule) leaves
+            // the workdir for the ordinary flow — it did not delete the path.
+            if (candBytes.has(filePath)) writePinSide(target, filePath)
+            else if (!candModes.has(filePath)) fs.rmSync(target, { force: true })
+          }
+        }
+        // The author's index up to the commit just moved under them — the same
+        // repair `commitSettledTree` makes, with the same gate. Without it the
+        // real index still holds pre-baseline entries after the refs move, and
+        // status reports MM. Disk untouched.
+        await git(['reset', '-q', '--mixed'])
+      }
+      if (candidate === lastSubmittedRevision) {
+        return { ok: true, status: 'already-submitted', revision: candidate, dropped: [] }
+      }
+      const submitted = await pushRevision(candidate, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision })
+      if (submitted?.ok) lastSubmittedRevision = candidate
+      return { ...submitted, dropped: [] }
+    } finally {
+      await fs.promises.rm(scratchDir, { recursive: true, force: true })
+    }
+  }
+
   async function submitCurrent(options = {}) {
     const committed = await commitSettledTree()
     if (!committed.ok) return committed
-    return { ...(await pushRevision(committed.revision, options)), dropped: committed.dropped }
+    // Same dedup as settle(): the watcher echo of this explicit submit yields
+    // the same revision and must not push it again. Missing here is what made
+    // every explicit submit echo. An intentional rebuild is not an echo: it
+    // re-pushes the same revision on purpose, so it never skips.
+    if (!options.forceRebuild && committed.revision === lastSubmittedRevision) {
+      return { ok: true, status: 'already-submitted', revision: committed.revision, dropped: committed.dropped }
+    }
+    const submitted = await pushRevision(committed.revision, options)
+    if (submitted?.ok) lastSubmittedRevision = committed.revision
+    return { ...submitted, dropped: committed.dropped }
   }
 
   async function fetchHead(expected = null, fetchTarget = null) {
@@ -1118,6 +1585,7 @@ export function createGitProjectSync({
     editClusterSettled: () => serialized(settle),
     standOnWorkBranch: options => serialized(() => standOnWorkBranch(options)),
     submitCurrent: options => serialized(() => submitCurrent(options)),
+    submitRoomFiles: options => serialized(() => submitRoomFiles(options)),
     headChanged: revision => serialized(() => headChanged(revision)),
     recover: () => serialized(recover),
     members: () => serialized(members),

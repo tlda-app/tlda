@@ -31,6 +31,7 @@ import { listProposalRefs } from './git-proposals.mjs'
 import { fileURLToPath } from 'node:url'
 import { assemblePreviewCopy, copyBuildOutputToPreview, sendPreviewCopy } from './publish-copy.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
+import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 
 /**
  * The actor a revision commit recorded about itself, read at publish.
@@ -553,6 +554,39 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
     const git = await lifecycle.gitRepository()
     const expectedHead = await git.head(name)
+    // Guarded source pin, read from the immutable revision before anything is
+    // staged. The caller reviewed exactly this base, so a mismatch is a
+    // refused publication — a visible failure through the worker's existing
+    // `refused` path — never a quiet supersede. A revision publishing its own
+    // later outputs (source revision already the head) is not judged against
+    // the pin it arrived with. An unreadable revision refuses loudly: it must
+    // never pass as unguarded.
+    const commitMeta = await git.readCommitMeta(sourceRevision)
+    // `readCommitMeta` signals failure as `date: null`; an empty message with
+    // a valid date is a legitimate unguarded revision, not an unreadable one.
+    if (!commitMeta || commitMeta.date === null) {
+      const reason = `cannot read revision ${sourceRevision} to judge its guarded pin`
+      await recordNotPublished('build_failed', { refused: true, reason, stage: 'before-swap' })
+      return { published: false, refused: true, reason, sourceRevision }
+    }
+    const parsedPin = parseGuardedSourcePinTrailer(commitMeta.message)
+    if (parsedPin.error) {
+      const reason = `revision ${sourceRevision} carries ${parsedPin.error}`
+      await recordNotPublished('build_failed', { refused: true, reason, stage: 'before-swap' })
+      return { published: false, refused: true, reason, sourceRevision }
+    }
+    const hasGuardedPin = parsedPin.present
+    const guardedPin = parsedPin.pin
+    if (hasGuardedPin && sourceRevision !== expectedHead) {
+      const mismatched = guardedPin === null ? expectedHead !== null : expectedHead !== guardedPin
+      if (mismatched) {
+        const reason = guardedPin === null
+          ? `guarded first-head write expects no accepted head, but the project head is ${expectedHead}`
+          : `guarded write pinned accepted head ${guardedPin}, but the project head is ${expectedHead || 'absent'}`
+        await recordNotPublished('build_failed', { refused: true, reason, stage: 'before-swap', expectedRevision: guardedPin, head: expectedHead })
+        return { published: false, refused: true, reason, sourceRevision }
+      }
+    }
     if (expectedHead && !await git.isAncestor(expectedHead, sourceRevision)) {
       await recordNotPublished('superseded', {
         reason: 'the project head is not an ancestor of this revision, so this build is behind what the project holds',
@@ -662,6 +696,19 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     const old = {}
     try {
       const currentHead = await git.head(name)
+      // A guarded head that moved during staging refuses visibly, like
+      // before-swap: the pin names the only base this revision may publish
+      // onto. The revision's own later outputs (already the head) pass.
+      if (hasGuardedPin && sourceRevision !== currentHead) {
+        const moved = guardedPin === null ? currentHead !== null : currentHead !== guardedPin
+        if (moved) {
+          const reason = guardedPin === null
+            ? `guarded first-head write expects no accepted head, but the project head is ${currentHead}`
+            : `guarded write pinned accepted head ${guardedPin}, but the project head is ${currentHead || 'absent'}`
+          await recordNotPublished('build_failed', { refused: true, reason, stage: 'at-swap', expectedRevision: guardedPin, head: currentHead })
+          return { published: false, refused: true, reason, sourceRevision }
+        }
+      }
       if (currentHead !== expectedHead || (currentHead && !await git.isAncestor(currentHead, sourceRevision))) {
         await recordNotPublished('superseded', {
           reason: currentHead === expectedHead

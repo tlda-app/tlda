@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeRefComponent } from './source-git-store.mjs'
 import { parseHistorySeedRef, parseProposalRef } from '../../shared/history-seed-ref.mjs'
+import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 export { parseProposalRef, parseDaemonProposalRef, proposalRef } from '../../shared/history-seed-ref.mjs'
 
 const ZERO = '0000000000000000000000000000000000000000'
@@ -49,6 +50,33 @@ export async function validateProposalUpdates({ gitDir, project, daemonId, input
         const error = new Error(`WrongHead ${head}`)
         error.wrongHead = head
         throw error
+      }
+    }
+    // Guarded pin, read from the immutable proposal itself: the accepted head
+    // must still be what the caller reviewed. A mismatch refuses with
+    // WrongHead so the proposer learns the head it was judged against; a
+    // malformed pin refuses as itself, and an unreadable commit fails the push
+    // loudly instead of passing as unguarded. Unguarded proposals (no trailer)
+    // keep the ancestry rule above and nothing else.
+    const message = (await runGit(gitDir, ['log', '-1', '--format=%B', newRevision])).stdout
+    const guarded = parseGuardedSourcePinTrailer(message)
+    if (guarded.error) {
+      throw new Error(`proposal ${newRevision.slice(0, 12)} carries ${guarded.error}`)
+    }
+    if (guarded.present) {
+      if (guarded.pin === null) {
+        if (head) {
+          const error = new Error(`WrongHead ${head}`)
+          error.wrongHead = head
+          throw error
+        }
+      } else if (head !== guarded.pin) {
+        if (head) {
+          const error = new Error(`WrongHead ${head}`)
+          error.wrongHead = head
+          throw error
+        }
+        throw new Error(`stale-base: proposal pins accepted head ${guarded.pin}, but ${project} has no accepted head`)
       }
     }
   }

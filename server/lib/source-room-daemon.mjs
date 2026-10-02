@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { dirname, isAbsolute, join } from 'path'
 import { execFile as execFileCb, spawnSync } from 'child_process'
 import { promisify } from 'util'
+import { atomicWrite } from '../../shared/atomic-write.mjs'
 import * as Y from 'yjs'
 
 const execFileAsync = promisify(execFileCb)
@@ -12,21 +13,6 @@ const SERVER_ORIGIN = Symbol('tlda-source-room-server')
 const CLIENT_ORIGIN = Symbol('tlda-source-room-client')
 const SOURCE_ROOM_DAEMON_PREFIX = 'source-room'
 const MAX_RETRY_DELAY_MS = 30_000
-
-function syncFile(path) {
-  const fd = openSync(path, 'r')
-  try { fsyncSync(fd) } finally { closeSync(fd) }
-}
-
-function atomicWrite(path, content) {
-  mkdirSync(dirname(path), { recursive: true })
-  const pending = `${path}.pending-${process.pid}-${randomUUID()}`
-  writeFileSync(pending, content)
-  syncFile(pending)
-  renameSync(pending, path)
-  syncFile(path)
-  syncFile(dirname(path))
-}
 
 function readJson(path) {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
@@ -121,9 +107,17 @@ export function createSourceRoomDaemon({
   clearHeldEdit = null,
   pushDelayMs = 250,
   log = console,
+  // The per-project publication serialization (build-dispatch
+  // serializedPublication), injected by the server. Required: explicit file
+  // writes run inside it so the pin check sees a stable accepted head, and
+  // running unlocked is not a fallback.
+  serializedPublication,
 }) {
   if (typeof gitSyncManagerForProject !== 'function') {
     throw new Error('createSourceRoomDaemon requires gitSyncManagerForProject')
+  }
+  if (typeof serializedPublication !== 'function') {
+    throw new Error('createSourceRoomDaemon requires serializedPublication')
   }
 
   const rooms = new Map()
@@ -743,65 +737,133 @@ export function createSourceRoomDaemon({
     return answer
   }
 
+  function staleBaseBody({ expectedRevision, sourceRevision }) {
+    const pinned = expectedRevision === null ? 'absent head' : expectedRevision
+    const observed = sourceRevision === null ? 'absent' : sourceRevision
+    return {
+      ok: false,
+      status: 'stale-base',
+      expectedRevision,
+      sourceRevision,
+      error: `stale base: caller pinned ${pinned}, accepted head is ${observed}`,
+    }
+  }
+
   async function submitFiles(project, payload = {}) {
     const projectRecord = await readProject(project)
     if (!projectRecord) return { status: 404, body: { ok: false, error: 'Project not found' } }
-    const root = join(projectDir(project), '.source-room', 'working')
-    const gitSync = gitSyncManagerForProject(project)
-    // Same tree, same rule as createRoom: a normal checkout on the project
-    // branch. This path writes whole files rather than editing one through a
-    // room, and it published the same partial tree with the same deletions.
-    gitSync.bindSource(project, root, {
-      mainFile: projectRecord.mainFile || null,
-      documentRoots: projectRecord.documentRoots || [],
-    })
-    await gitSync.sync([projectRecord])
-    const stood = await standRoomOnProjectBranch(project, root)
-    if (!stood?.ok) return { status: 409, body: { ok: false, error: `${project} is not syncing: ${stood.reason || stood.status}` } }
-    const paths = []
-    for (const file of payload.files || []) {
+    // Validate the complete request before any file write. Invalid paths throw
+    // (the route maps them to 400); a malformed pin returns 400 directly.
+    // Omitted means the existing unguarded caller contract; explicit null
+    // means the accepted head must be absent; a SHA means it must equal it.
+    if (payload.files !== undefined && !Array.isArray(payload.files)) {
+      throw new Error('source-room files must be an array')
+    }
+    if (payload.deletedFiles !== undefined && !Array.isArray(payload.deletedFiles)) {
+      throw new Error('source-room deletedFiles must be an array')
+    }
+    const files = payload.files || []
+    const deletedFiles = payload.deletedFiles || []
+    for (const file of files) {
       if (typeof file?.path !== 'string' || !file.path || isAbsolute(file.path) || file.path.split(/[\\/]/).includes('..')) {
         throw new Error(`invalid source-room path: ${file?.path || '<missing>'}`)
       }
-      const target = join(root, file.path)
-      atomicWrite(target, Buffer.from(file.content || '', file.encoding === 'base64' ? 'base64' : 'utf8'))
-      // The bytes are on disk either way; what this decides is whether the
-      // caller is told the write is on its way to a revision. A file that could
-      // not be staged is not, and saying `queued` for it is the lie that hides
-      // the whole failure.
-      try {
-        await trackRoomFile(project, target)
-      } catch (error) {
-        return { status: 409, body: { ok: false, error: error?.message || String(error) } }
+      if (file.encoding !== undefined && file.encoding !== 'base64' && file.encoding !== 'utf8') {
+        throw new Error(`invalid source-room encoding for ${file.path}: ${file.encoding}`)
       }
-      paths.push(file.path)
     }
-    for (const filePath of payload.deletedFiles || []) {
+    for (const filePath of deletedFiles) {
       if (typeof filePath !== 'string' || !filePath || isAbsolute(filePath) || filePath.split(/[\\/]/).includes('..')) {
         throw new Error(`invalid source-room path: ${filePath || '<missing>'}`)
       }
-      rmSync(join(root, filePath), { force: true })
-      paths.push(filePath)
     }
-    gitSync.queuePaths(project, paths)
-    const submitted = await gitSync.submit(project)
-    if (!submitted?.ok) {
-      return {
-        status: 409,
-        body: {
-          ok: false,
-          error: `${project}: source-room submission was not accepted (${submitted?.status || 'unknown'})`,
-        },
+    const filePaths = new Set(files.map(file => file.path))
+    for (const filePath of deletedFiles) {
+      if (filePaths.has(filePath)) throw new Error(`source-room path is both written and deleted: ${filePath}`)
+    }
+    // Whole-file API: a directory at a requested path is rejected like the
+    // old atomicWrite/rmSync failures were, before anything is touched. Best
+    // effort against live-room races; the sync resolves the rest loudly.
+    const root = join(projectDir(project), '.source-room', 'working')
+    for (const filePath of [...filePaths, ...deletedFiles]) {
+      let stat = null
+      try { stat = lstatSync(join(root, filePath)) } catch { stat = null }
+      if (stat?.isDirectory()) throw new Error(`source-room path is a directory: ${filePath}`)
+    }
+    const hasExpectedRevision = payload.expectedRevision !== undefined
+    let normalizedPin = undefined
+    if (hasExpectedRevision) {
+      if (payload.expectedRevision === null) normalizedPin = null
+      else if (typeof payload.expectedRevision === 'string' && /^[0-9a-f]{40}$/i.test(payload.expectedRevision)) {
+        normalizedPin = payload.expectedRevision.toLowerCase()
+      } else {
+        return { status: 400, body: { ok: false, error: 'expectedRevision must be a 40-character Git SHA, explicit null, or omitted' } }
       }
     }
-    return {
-      status: 202,
-      body: {
-        ok: true,
-        status: submitted.revision ? 'submitted' : (submitted.status || 'unchanged'),
-        revision: submitted.revision || null,
-      },
-    }
+    return serializedPublication(project, async () => {
+      // Check the caller pin first, under the publication serialization and
+      // before room initialization or mutation. A rejection changes no room
+      // file, branch, proposal or accepted source.
+      if (hasExpectedRevision) {
+        const lifecycle = await sourceLifecycleStore(project)
+        const head = await (await lifecycle.gitRepository()).head(project)
+        const observed = head || null
+        const mismatched = normalizedPin === null ? observed !== null : observed !== normalizedPin
+        if (mismatched) {
+          return { status: 409, body: staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: observed }) }
+        }
+      }
+      const gitSync = gitSyncManagerForProject(project)
+      // Same tree, same rule as createRoom: a normal checkout on the project
+      // branch. This path writes whole files rather than editing one through a
+      // room, and it published the same partial tree with the same deletions.
+      gitSync.bindSource(project, root, {
+        mainFile: projectRecord.mainFile || null,
+        documentRoots: projectRecord.documentRoots || [],
+      })
+      // Prepare-only startup for this explicit operation: the runtime exists
+      // but neither recover() nor the startup settle runs, so a cold room
+      // cannot publish its stale tree ahead of the requested edit. Ordinary
+      // daemon startup (no options) keeps both.
+      await gitSync.sync([projectRecord], { prepareOnly: true })
+      const stood = await standRoomOnProjectBranch(project, root)
+      if (!stood?.ok) return { status: 409, body: { ok: false, error: `${project} is not syncing: ${stood.reason || stood.status}` } }
+      // One path: the atomic baseline/candidate/submit transaction. A manager
+      // without it is a missing dependency, not a fallback.
+      if (typeof gitSync.submitRoomFiles !== 'function') {
+        throw new Error(`${project}: source-room sync manager cannot submit room files`)
+      }
+      const decoded = files.map(file => ({
+        path: file.path,
+        content: Buffer.from(file.content || '', file.encoding === 'base64' ? 'base64' : 'utf8'),
+      }))
+      const submitted = await gitSync.submitRoomFiles(project, {
+        files: decoded,
+        deletedFiles,
+        expectedRevision: normalizedPin,
+        hasExpectedRevision,
+      })
+      if (!submitted?.ok) {
+        if (submitted?.status === 'WrongHead' && hasExpectedRevision) {
+          return { status: 409, body: staleBaseBody({ expectedRevision: normalizedPin, sourceRevision: submitted.head || null }) }
+        }
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            error: `${project}: source-room submission was not accepted (${submitted?.status || 'unknown'})${submitted?.reason ? `: ${submitted.reason}` : ''}`,
+          },
+        }
+      }
+      return {
+        status: 202,
+        body: {
+          ok: true,
+          status: submitted.revision ? 'submitted' : (submitted.status || 'unchanged'),
+          revision: submitted.revision || null,
+        },
+      }
+    })
   }
 
   return {

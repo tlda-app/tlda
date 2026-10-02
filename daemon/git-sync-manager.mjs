@@ -209,7 +209,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { project, ref, revision }
   }
 
-  async function initialize(item) {
+  async function initialize(item, { prepareOnly = false } = {}) {
     await ensureRepo(item)
     let runtime
     const sync = createProjectSync({
@@ -392,7 +392,14 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     remoteTimer?.unref?.()
     runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false }
     runtimes.set(item.project, runtime)
-    await sync.recover()
+    // Prepare-only startup for explicit room transactions: the runtime exists
+    // (binding, watcher, cluster) but neither recover() nor the startup settle
+    // runs, so a cold room cannot publish its stale tree ahead of the
+    // requested edit. Ordinary daemon startup passes no options and keeps
+    // both. A runtime that already exists is returned as-is either way.
+    if (!prepareOnly) {
+      await sync.recover()
+    }
     await refreshWatchedMembers()
     // Re-derive what the working tree says, once, at startup.
     //
@@ -412,18 +419,23 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // compares its tree against the shared one and returns `equal-tree` without
     // pushing when they match, so a startup with nothing outstanding costs a
     // comparison and submits nothing.
-    await settleEditCluster({ trigger: 'startup' })
+    //
+    // Skipped for prepare-only startup (see above): the explicit transaction
+    // that follows captures the current tree as its own baseline instead.
+    if (!prepareOnly) {
+      await settleEditCluster({ trigger: 'startup' })
+    }
     if (remoteBridge) await remoteBridge.poll()
     return runtime
   }
 
-  function start(item) {
+  function start(item, { prepareOnly = false } = {}) {
     if (item.sourceOwner) {
       return Promise.reject(new Error(`projection ${item.project} has no runtime; source owner ${item.sourceOwner} is the sole watcher`))
     }
     if (runtimes.has(item.project)) return Promise.resolve(runtimes.get(item.project))
     if (starts.has(item.project)) return starts.get(item.project)
-    const starting = Promise.resolve().then(() => initialize(item))
+    const starting = Promise.resolve().then(() => initialize(item, { prepareOnly }))
     starts.set(item.project, starting)
     starting.then(
       () => starts.delete(item.project),
@@ -507,7 +519,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return { unlinked: true, project, sourceDir: existingDir }
   }
 
-  async function sync(projects = []) {
+  async function sync(projects = [], { prepareOnly = false } = {}) {
     const byName = new Map(projects.map(project => [project.name, project]))
     const failures = []
     for (const item of records()) {
@@ -528,7 +540,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         log.warn(`${item.project}: no server metadata in the project list — starting from the local binding`)
       }
       try {
-        await start({ ...item, mainFile: project?.mainFile || item.mainFile || null })
+        await start({ ...item, mainFile: project?.mainFile || item.mainFile || null }, { prepareOnly })
       } catch (error) {
         failures.push(new Error(`${item.project}: ${error.message}`, { cause: error }))
       }
@@ -601,6 +613,26 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     if (result?.ok && result.revision) {
       await publishProjections(project, result.revision, { serverOverride, tokenOverride })
     }
+    return result
+  }
+
+  /**
+   * Submit explicit room files as one atomic transaction.
+   *
+   * Unlike `submit`, which settles whatever the working tree holds, this takes
+   * the requested bytes and runs baseline capture, candidate construction and
+   * the push inside the sync's existing serialization — one transaction owner,
+   * not a second. The caller holds the publication serialization across the
+   * pin check and this call. No watcher settle is scheduled here: the submit
+   * is synchronous and its revision is recorded, so the watcher's echo dedups.
+   */
+  async function submitRoomFiles(project, { files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false } = {}) {
+    const item = record(project)
+    if (!item) throw new Error(`project ${project} is not bound on this daemon`)
+    if (item.sourceOwner) throw new Error(`projection ${project} has no room files; source owner ${item.sourceOwner} owns the checkout`)
+    const runtime = await start(item)
+    const result = await runtime.sync.submitRoomFiles({ files, deletedFiles, expectedRevision, hasExpectedRevision })
+    await runtime.refreshWatchedMembers()
     return result
   }
 
@@ -785,6 +817,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     standOnWorkBranch,
     remoteOperation,
     submit,
+    submitRoomFiles,
     publishRevision,
     settleSourceOwner,
     pushHistorySeed,
