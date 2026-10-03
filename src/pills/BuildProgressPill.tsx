@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { useEditor, useValue } from 'tldraw'
+import { useEditor } from 'tldraw'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
 import { getSignalReplayMs } from '../../shared/signals.ts'
 import type { SvgDocument } from '../svgDocumentLoader'

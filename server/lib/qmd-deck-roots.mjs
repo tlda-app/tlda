@@ -1,0 +1,150 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { parse as parseYaml } from 'yaml'
+import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
+
+/**
+ * The declared-source questions that outlived the book build engine.
+ *
+ * Deck roots and chunk-sourced files are read by the closure tool and the
+ * publication spec, neither of which is build machinery. The engine that housed
+ * the answers is deleted; these are carried out rather than restored with it.
+ *
+ * ORIGINAL FIRST DOC COMMENT FOLLOWS, for the deck reader.
+ *
+ * Which deck sources the slides profile declares.
+ *
+ * CARRIED OUT OF THE DELETED ENGINE, not restored with it. The book build
+ * machinery is gone; this is a PUBLICATION responsibility -- `course-book-spec`
+ * needs the declared decks to work out the book's membership, and that question
+ * survives the build engine that happened to house the answer.
+ *
+ * `quartoBookRoots` is `declaredRootsOfRevision` under its old name: the same
+ * question, and the surviving reader additionally handles this course's
+ * symlinked config, which the original did not.
+ */
+const DECK_PROFILE = 'slides'
+
+function expandRenderEntry(dir, rel, chapterStems, addLog) {
+  if (!rel.includes('*')) return existsSync(join(dir, rel)) ? [rel] : []
+  const slash = rel.lastIndexOf('/')
+  const parent = slash === -1 ? '' : rel.slice(0, slash)
+  const pattern = rel.slice(slash + 1)
+  if (parent.includes('*')) {
+    // Said out loud rather than dropped: a deck the build silently declined to
+    // find is a deck that stops appearing with nothing naming the reason.
+    addLog(`[qmd] deck profile: ignoring ${rel} — a wildcard directory is not supported`)
+    return []
+  }
+  const parts = pattern.split('*')
+  if (parts.length !== 2) {
+    addLog(`[qmd] deck profile: ignoring ${rel} — a name rule substitutes one chapter stem, and this names ${parts.length - 1} places to put it`)
+    return []
+  }
+  const roots = []
+  for (const stem of chapterStems) {
+    const root = (parent ? `${parent}/` : '') + parts[0] + stem + parts[1]
+    if (existsSync(join(dir, root))) roots.push(root)
+  }
+  return roots
+}
+
+/**
+ * The deck sources `--profile slides` is allowed to build.
+ *
+ * `_quarto-slides.yml` is a Quarto PROFILE, not a second project: it sets
+ * `project: type: default` and `book: null`, so a render under it writes
+ * `<deck>.html` beside the source instead of into the book tree, and its
+ * `project.render` list is the hand-maintained set of deck sources.
+ *
+ * That list is the authority, and a `*` in it is a naming rule read against the
+ * book's declared chapters — never a listing of a directory. See
+ * `expandRenderEntry`: a deck is in the book because a chapter names it, so
+ * whatever else is sitting in `decks/` cannot arrive by being there.
+ */
+export function qmdDeckRenderRoots(dir, addLog = () => {}) {
+  for (const name of [`_quarto-${DECK_PROFILE}.yml`, `_quarto-${DECK_PROFILE}.yaml`]) {
+    const path = join(dir, name)
+    if (!existsSync(path)) continue
+    const config = parseYaml(readFileSync(path, 'utf8'))
+    const entries = Array.isArray(config?.project?.render) ? config.project.render : []
+    // In declaration order, which is the order the chapters are read in, so a
+    // deck sits where its chapter does rather than where the alphabet puts it.
+    const chapterStems = quartoBookRoots(dir).map((chapter) => basename(chapter).replace(/\.qmd$/i, ''))
+    const roots = []
+    for (const entry of entries) {
+      const rel = String(entry).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+      if (!rel) continue
+      if (rel.startsWith('!')) {
+        addLog(`[qmd] deck profile: ignoring exclusion ${rel}`)
+        continue
+      }
+      for (const root of expandRenderEntry(dir, rel, chapterStems, addLog)) {
+        // macOS drops an AppleDouble `._<name>` stub beside a file on a
+        // non-native filesystem, and this project has committed several: they
+        // match `lectures/*-slides.qmd` exactly as their originals do, are not
+        // even UTF-8, and rendering one fails the whole build. The repo's own
+        // handout script skips a leading dot for the same reason.
+        if (root.split('/').pop().startsWith('.')) {
+          addLog(`[qmd] deck profile: skipping ${root} — a dotfile is not a document`)
+          continue
+        }
+        roots.push(root)
+      }
+    }
+    return [...new Set(roots)]
+  }
+  return []
+}
+
+
+// A script a chunk loads is a dependency of the document, and the markdown
+// closure cannot see it -- it walks includes and assets, and `source(...)` is
+// neither. Measured on the course: of 37 chapters with a shared dependency, 35
+// reach it by `{{< include >}}` and 2 by `source('../shared-code/estimators.R')`.
+// Covering only the first leaves those two silently stale, which is the whole
+// defect.
+//
+// Deliberately just this one form. It is what the content uses, and a scanner
+// that tries to resolve computed paths would report dependencies that are not
+// there -- a wrong edge costs a needless re-execution, but pretending to a
+// generality it does not have is how the next person stops checking.
+const CHUNK_SOURCE_CALL = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"]+)\1/g
+
+export function qmdChunkSourcedFiles(documentPath, projectDir) {
+  const abs = join(projectDir, documentPath)
+  if (!existsSync(abs)) return []
+  const found = []
+  for (const [, , ref] of readFileSync(abs, 'utf8').matchAll(CHUNK_SOURCE_CALL)) {
+    const rel = relative(projectDir, join(dirname(abs), ref)).replace(/\\/g, '/')
+    if (!rel || rel.startsWith('../')) continue
+    found.push(rel)
+  }
+  return found
+}
+
+/**
+ * Copy a source tree, preserving symlinks as symlinks.
+ *
+ * Carried out of the deleted engine for the publication CLI. The symlink
+ * handling is the whole reason it is not `cpSync`: this course's `_quarto.yml`
+ * IS a symlink onto `_quarto_book.yml`, and dereferencing it on copy would turn
+ * the pointer into a duplicate config that then goes stale.
+ */
+export function copySourceTreeOverSeed(src, out) {
+  for (const entry of readdirSync(src, { withFileTypes: true })) {
+    if (entry.name === '.git') continue
+    const from = join(src, entry.name)
+    const to = join(out, entry.name)
+    if (entry.isSymbolicLink()) {
+      rmSync(to, { force: true })
+      symlinkSync(readlinkSync(from), to)
+    } else if (entry.isDirectory()) {
+      mkdirSync(to, { recursive: true })
+      copySourceTreeOverSeed(from, to)
+    } else {
+      rmSync(to, { force: true })
+      copyFileSync(from, to)
+    }
+  }
+}

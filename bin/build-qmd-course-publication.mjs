@@ -7,17 +7,20 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { buildCoursePublication } from '../server/lib/course-publication-build.mjs'
 import { deriveCourseAppSpec } from '../server/lib/course-app-build.mjs'
 import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../server/lib/course-book-spec.mjs'
-import {
-  renderSingleQmdDocument,
-  copySourceTreeOverSeed,
-  quartoBookRoots,
-  linkNativeQmdOutput,
-  retainFreezeOutsideRender,
-  retainNativeTldaRender,
-  writeSourceScopeFile,
-  writeTocJson,
-  normalizedBookSource,
-} from '../server/lib/incremental-qmd-build.mjs'
+// MIGRATED, not deleted. This CLI used to reach into the book build engine for
+// nine internals and drive a render itself. The engine is gone, and the
+// replacement primitives do the same three things in the same order: compile one
+// root, retain its artifact, link the retained set. So the CLI now uses them
+// rather than a parallel implementation of them.
+//
+// The only engine helper carried out is the symlink-preserving tree copy, which
+// matters because this course's `_quarto.yml` IS a symlink and dereferencing it
+// would duplicate the config.
+import { compileQuartoRoot } from '../server/lib/build-quarto-root.mjs'
+import { retainArtifact } from '../server/lib/build-artifacts.mjs'
+import { linkBook } from '../server/lib/book-link.mjs'
+import { declaredEntriesOfRevision, declaredRootsOfRevision, stageRootOutput } from '../server/lib/build-quarto-project.mjs'
+import { copySourceTreeOverSeed } from '../server/lib/qmd-deck-roots.mjs'
 
 function usage() {
   return 'usage: node bin/build-qmd-course-publication.mjs --source <course-checkout> --index <index-md> --output <dir> --static-builder <build-site.py> [--static-python <python>] [--figure-stamp N] [--source-revision <40-hex-sha>]'
@@ -56,59 +59,45 @@ const result = await buildCoursePublication({
   outputDir,
   render: async renderedDir => {
     renderCount += 1
-    const roots = quartoBookRoots(courseDir)
+    const roots = declaredRootsOfRevision(courseDir)
     const membership = await deriveCourseBookSpec(courseDir)
     const mainFiles = roots.length
       ? [...membership.documents, ...membership.decks]
       : [spec.index]
     const renderSourceDir = mkdtempSync(join(dirname(renderedDir), '.course-source-'))
+    // A one-shot publication has no persistent branch, so its artifacts are
+    // retained in a store that lives and dies with the run. The code path is the
+    // real one; only the store's lifetime differs.
+    const storeRoot = mkdtempSync(join(dirname(renderedDir), '.course-artifacts-'))
     try {
       copySourceTreeOverSeed(courseDir, renderSourceDir)
       if (roots.length) applyCourseBookRenderSelection(renderSourceDir, membership)
-      const results = []
-      let linkState = null
+      const compiled = []
       for (const documentRoot of [...new Set(mainFiles)]) {
-        const rendered = await renderSingleQmdDocument({
-          sourceDir: renderSourceDir,
-          outputDir: renderedDir,
-          documentRoot,
-          name: 'course-publication',
-          log: line => console.log(line),
-          ...(args['figure-stamp'] !== undefined ? { figureStamp: Number(args['figure-stamp']) } : {}),
-          projectMeta: { format: 'qmd', mainFile: roots[0] || spec.index },
-          sourceScopeFiles: null,
-          scopeChangedFiles: null,
-          linkState,
+        // One root at a time, through the same compiler the queue uses.
+        await compileQuartoRoot({ projectDir: renderSourceDir, root: documentRoot, name: 'course-publication', log: line => console.log(line) })
+        const retained = retainArtifact({
+          project: 'course-publication', root: documentRoot, branch: 'publication', storeRoot,
+          sourceRevision: args['source-revision'] || 'publication',
+          fromDir: stageRootOutput(renderSourceDir, documentRoot, line => console.log(line)),
         })
-        results.push(rendered)
-        linkState = rendered.linkState
+        compiled.push({ root: documentRoot, buildId: retained.buildId })
       }
-      const failed = results.filter(rendered => !rendered.ok).map(rendered => rendered.documentRoot)
-      if (failed.length > 0) throw new Error(`[qmd] failed to render: ${failed.join(', ')}`)
-      const renderedSources = new Set(mainFiles.map(normalizedBookSource))
-      const coversAll = results.at(-1)?.declaredSources.every(root => renderedSources.has(normalizedBookSource(root)))
-      if (results.length > 0 && results.every(rendered => rendered.bookDir) && coversAll) {
-        const endLinked = linkNativeQmdOutput({ ...linkState, freshScope: mainFiles, final: true })
-        retainFreezeOutsideRender(renderedDir, line => console.log(line))
-        retainNativeTldaRender(renderedDir, join(endLinked.bookDir, 'tlda-manifest.json'))
-        const nativeManifestPages = endLinked.nativePageInfo
-          .filter(page => page.format !== 'slides')
-          .map(page => ({
-            file: relative(endLinked.bookDir, join(renderedDir, page.file)).replace(/\\/g, '/'),
-            title: page.title,
-            source: page.source,
-          }))
-        writeFileSync(join(endLinked.bookDir, 'tlda-manifest.json'), `${JSON.stringify({ version: 1, kind: 'tlda', pages: nativeManifestPages }, null, 2)}\n`)
-        writeFileSync(join(renderedDir, 'page-info.json'), JSON.stringify(endLinked.nativePageInfo, null, 2))
-        writeFileSync(join(renderedDir, 'toc.json'), JSON.stringify(endLinked.toc, null, 2))
-        writeSourceScopeFile(renderedDir, null)
-      } else if (!results.every(rendered => rendered.bookDir)) {
-        const pages = results.flatMap(rendered => rendered.nativePageInfo)
-        writeFileSync(join(renderedDir, 'page-info.json'), JSON.stringify(pages, null, 2))
-        writeTocJson(renderedDir, pages)
-        writeSourceScopeFile(renderedDir, null)
+      // Link the retained set into the publication's output, which writes
+      // `page-info.json` and `toc.json` through the app's own extractor.
+      const linked = linkBook({
+        project: 'course-publication', branch: 'publication', into: renderedDir, storeRoot,
+        declaredRoots: [...new Set(mainFiles)],
+        declaredEntries: roots.length ? declaredEntriesOfRevision(courseDir) : null,
+        log: line => console.log(line),
+      })
+      const unbuilt = linked.entries.filter(entry => !entry.built).map(entry => entry.root)
+      if (unbuilt.length > 0) {
+        throw new Error(`[qmd] publication is incomplete: ${unbuilt.length} declared document(s) produced nothing — ${unbuilt.join(', ')}`)
       }
+      console.log(`[qmd] publication linked ${compiled.length} document(s)`)
     } finally {
+      rmSync(storeRoot, { recursive: true, force: true })
       rmSync(renderSourceDir, { recursive: true, force: true })
     }
   },

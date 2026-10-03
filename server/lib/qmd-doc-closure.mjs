@@ -19,7 +19,7 @@
  *   ARE (a linked zip or csv is content of this page). The module's own comment
  *   draws the build/bundle line; this is the bundle side of it with the
  *   chapter-pulling edge removed.
- * - `qmdChunkSourcedFiles` (incremental-qmd-build.mjs) for `source(...)` edges.
+ * - `qmdChunkSourcedFiles` (qmd-deck-roots.mjs) for `source(...)` edges.
  * - `quartoBookRoots` / `qmdDeckRenderRoots` to confirm the selected file is a
  *   declared chapter or deck.
  * - `isSourceFilePath`/`isQuartoRenderOutput` (shared/source-manifest.mjs) for
@@ -56,7 +56,10 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../../shared/source-manifest.mjs'
-import { qmdChunkSourcedFiles, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
+// The engine is deleted; these three declared-source readers were carried out of
+// it, because the closure tool's questions are not build machinery.
+import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml']
 const QUARTO_NAMES = ['_quarto.yml', '_quarto.yaml']

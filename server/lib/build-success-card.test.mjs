@@ -212,21 +212,26 @@ test('qmd scope derivation falls back to declared book membership on empty manif
     writeFileSync(join(src, 'lectures/lecture.qmd'), '# Lecture\n')
     const manifest = await store.readClientSourceManifest(name)
     assert.deepEqual(manifest, [])
-    // The derivation under test mirrors `buildQmdDocument`'s two steps
-    // (manifest scope, then declared-tree fallback). It duplicates the logic
+    // The derivation under test mirrors the declared-tree fallback: manifest
+    // scope first, then what the project declares. It duplicates the logic
     // rather than calling the adapter because the adapter renders (minutes,
-    // needs quarto) before anything observable; the fallback itself is pure
-    // derivation and this holds its contract. A change to the adapter's
-    // fallback must update this mirror.
-    const { quartoBookRoots, qmdDeckChapterPairs, qmdDocumentRootPaths } = await import('./incremental-qmd-build.mjs')
+    // needs quarto) before anything observable.
+    //
+    // REPOINTED, not deleted: `buildQmdDocument` and its readers are gone with
+    // the book build engine, and the surviving answers are the revision's
+    // config reader and the declared-deck reader carried out of that engine.
+    // `qmdDeckChapterPairs` went with the machinery it served -- it paired a
+    // deck to its chapter for the per-document queue, which no longer exists --
+    // so the deck roots themselves are what this mirrors now.
+    const { declaredRootsOfRevision } = await import('./build-quarto-project.mjs')
+    const { qmdDeckRenderRoots } = await import('./qmd-deck-roots.mjs')
     const project = await store.readProject(name)
-    const mainFiles = qmdDocumentRootPaths(project)
     let scope = manifest.filter((rel) => existsSync(join(src, rel)))
     if (scope.length === 0) {
       const declared = new Set([
-        ...quartoBookRoots(src),
-        ...qmdDeckChapterPairs(src, () => {}).flatMap(({ deck, chapter }) => chapter ? [deck, chapter] : [deck]),
-        ...mainFiles,
+        ...declaredRootsOfRevision(src),
+        ...qmdDeckRenderRoots(src, () => {}),
+        ...(project?.mainFile ? [project.mainFile] : []),
       ])
       scope = [...declared].filter((rel) => existsSync(join(src, rel))).sort()
     }

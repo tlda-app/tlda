@@ -2,7 +2,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFil
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
-import { quartoBookRoots } from './incremental-qmd-build.mjs'
+import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
 
 // Images are page dependencies that Quarto already owns.  They are not
 // publication entries: in particular, the real syllabus shows students the
