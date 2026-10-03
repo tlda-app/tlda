@@ -44,6 +44,14 @@ const STALL_MIN_MS = 20_000
 // the repeats only establish how long it lasted.
 const STALL_REPEAT_MS = 60_000
 
+// How much of a panel's height may be blank before it counts as not painted.
+// A panel that follows the tail may hold a small gap below its content on
+// purpose — ANCHORED_FOLLOW_GAP_MAX_FRACTION in FleetChatShape, a quarter of
+// the panel — so that a shrink at the tail leaves a gap rather than snapping
+// the list up under the reader. This sits just above that allowance: the
+// deliberate gap stays silent, and anything larger is that bound being broken.
+const BLANK_PAINT_FRACTION = 0.3
+
 // How many events have matched each buffer's filter. Incremented by the fanout's
 // MATCHING branch, so it counts exactly the messages this panel was supposed to
 // receive — the denominator the stall check was missing.
@@ -83,16 +91,78 @@ export function bufferMatchCount(bufferKey) {
   return bufferKey ? (_bufferMatches.get(bufferKey) || 0) : 0
 }
 
-/** @type {Map<string, {lastDbId: number|null, count: number, filterKey: string|null, eventIdAtLastChange: number, matchesAtLastChange: number, tAtLastChange: number, stalledReportedAt: number, stalled: boolean}>} */
+/** @type {Map<string, {lastDbId: number|null, count: number, filterKey: string|null, eventIdAtLastChange: number, matchesAtLastChange: number, tAtLastChange: number, stalledReportedAt: number, stalled: boolean, blankPainted: boolean}>} */
 const _panels = new Map()
 
 function panelState(panelId) {
   let s = _panels.get(panelId)
   if (!s) {
-    s = { lastDbId: null, count: -1, filterKey: null, eventIdAtLastChange: 0, matchesAtLastChange: 0, tAtLastChange: Date.now(), stalledReportedAt: 0, stalled: false }
+    s = { lastDbId: null, count: -1, filterKey: null, eventIdAtLastChange: 0, matchesAtLastChange: 0, tAtLastChange: Date.now(), stalledReportedAt: 0, stalled: false, blankPainted: false }
     _panels.set(panelId, s)
   }
   return s
+}
+
+/**
+ * SEAM 8 — what the panel is actually SHOWING, measured off the DOM.
+ *
+ * Every other seam in this file reads the model, and on 2026-10-03 that is
+ * exactly how a whiteout went unseen for days. `notePanelTail`'s BLANK check
+ * tests `messageCount === 0`; in that defect every row was present, in the
+ * model and in the DOM, painted above the top of the panel by a scroll position
+ * that had run past the end of the content. Item count said healthy and the
+ * panel was white. A detector that cannot disagree with the model cannot catch
+ * a bug in the thing that positions the model.
+ *
+ * So this one carries a measurement rather than a count: how much of the
+ * panel's height has no row painted in it. Blank at the BOTTOM is the
+ * signature, because the content sitting too high is what leaves it, and at a
+ * full viewport of blank the panel is white.
+ *
+ * `itemCount` rides along so the record says which of the two failures it is:
+ * zero items is nothing to show, items with blank is something to show that is
+ * not on screen. They need different repairs and they look identical to a user.
+ *
+ * `contentHeight` is the guard, and it is not optional. A panel whose content
+ * is SHORTER than itself is blank below that content and perfectly healthy —
+ * a quiet filter, or the seconds after a reload while history arrives, which
+ * measured 290px of blank in a 379px panel on 2026-10-03 with nothing wrong.
+ * Only a panel that HAS enough content to fill itself and still is not filled
+ * is showing the defect, so the check says nothing until there is.
+ *
+ * Transition-only, like everything else here: it emits when a panel crosses
+ * into blank and when it comes back, never while it sits either way.
+ *
+ * @param {string} panelId
+ * @param {{blankPx: number, viewportHeight: number, contentHeight: number, paintedRows: number, itemCount: number, modelTop: number, lastEventId: number, filterKey?: string}} s
+ */
+export function notePanelPaint(panelId, s) {
+  const st = panelState(panelId)
+  if (!(s.viewportHeight > 0)) return
+  if (!(s.contentHeight >= s.viewportHeight)) {
+    // Not enough content to fill the panel: there is no blank to judge. Clear
+    // any standing report so a recovery is not swallowed by a quiet spell.
+    st.blankPainted = false
+    return
+  }
+  const share = s.blankPx / s.viewportHeight
+  const blank = share >= BLANK_PAINT_FRACTION
+  if (blank === st.blankPainted) return
+  st.blankPainted = blank
+  const detail = {
+    panelId,
+    blankPx: Math.round(s.blankPx),
+    blankShare: Math.round(share * 100) / 100,
+    viewportHeight: Math.round(s.viewportHeight),
+    contentHeight: Math.round(s.contentHeight),
+    paintedRows: s.paintedRows,
+    itemCount: s.itemCount,
+    modelTop: Math.round(s.modelTop),
+    lastEventId: s.lastEventId,
+    filterKey: s.filterKey ?? null,
+  }
+  if (blank) log.metric(NS, 'PANEL NOT PAINTED — the panel holds rows that are not on screen', detail)
+  else log.metric(NS, 'panel repainted — content is back inside the panel', detail)
 }
 
 /**

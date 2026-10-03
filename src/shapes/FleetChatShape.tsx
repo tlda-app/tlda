@@ -48,7 +48,7 @@ import { getHumanId, getHumanName, getDeviceId, isDeviceReady, updateEventById, 
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
 // BACKWARDS is exactly what that would look like.
-import { noteFollowTransition, notePanelTail } from '../fleet/chat-freeze-probe.mjs'
+import { noteFollowTransition, notePanelPaint, notePanelTail } from '../fleet/chat-freeze-probe.mjs'
 import { requestEarlierChatHistory, subscribeChat } from '../fleet/chat-subscription.mjs'
 // @ts-ignore — vanilla JS module
 import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
@@ -176,6 +176,11 @@ const ANCHORED_OVERSCAN_PX = 800
 // four pixels, which is a number that happened to work rather than a bound that
 // means anything.
 const ANCHORED_FOLLOW_GAP_MAX_FRACTION = 0.25
+
+// How often the paint probe may measure. It reads the DOM, so it is throttled
+// rather than run per render: a burst of arrivals must not turn the detector
+// into its own performance complaint.
+const ANCHORED_PAINT_PROBE_MS = 2_000
 
 // The one-sided follow pin with that ceiling. The tail may pull the reader
 // down freely; it may push him up only as far as the ceiling allows.
@@ -3190,6 +3195,59 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // persistKey labels the straddle-growth telemetry line above; it is the
     // panel's id and never changes mid-mount, so this adds no real churn.
   }, [geometry.starts, tailTop, persistKey, viewportHeight])
+
+  // What the panel is actually SHOWING, measured after paint and handed to the
+  // freeze probe's seam 8.
+  //
+  // Everything else that watches for a blank panel reads the model, and the
+  // model is what was wrong: on 2026-10-03 every row was present and painted
+  // above the top of the panel, so the item-count check reported healthy while
+  // the panel was white. Measuring the DOM is the whole point — a check that
+  // agrees with the model by construction cannot catch a bug in the thing that
+  // positions the model.
+  //
+  // One rect on the scroller and one per rendered row — two to a dozen — all
+  // inside a single animation frame, so they read a layout that has already
+  // settled rather than forcing one, and throttled so a burst of arrivals
+  // cannot turn the detector into its own performance complaint.
+  //
+  // An empty panel is skipped: nothing to show is notePanelTail's failure, and
+  // this one is about something to show that is not on screen.
+  const paintProbeThrottleRef = useRef(0)
+  useEffect(() => {
+    if (itemKeys.length === 0) return
+    const now = Date.now()
+    if (now - paintProbeThrottleRef.current < ANCHORED_PAINT_PROBE_MS) return
+    paintProbeThrottleRef.current = now
+    const frame = requestAnimationFrame(() => {
+      const el = scrollerRef.current
+      if (!el) return
+      const scroller = el.getBoundingClientRect()
+      if (!(scroller.height > 0)) return
+      // The bottom-most row the slice actually rendered: walk the model's keys
+      // from the end to the first one present. Rows lay out in flow inside the
+      // slice, so that row's bottom IS the painted bottom of the content.
+      let lastRow: HTMLDivElement | null = null
+      for (let i = itemKeys.length - 1; i >= 0 && !lastRow; i--) lastRow = rowElsRef.current.get(itemKeys[i]) ?? null
+      const contentBottom = lastRow ? lastRow.getBoundingClientRect().bottom : scroller.top
+      let painted = 0
+      for (const row of rowElsRef.current.values()) {
+        const r = row.getBoundingClientRect()
+        if (r.bottom > scroller.top && r.top < scroller.bottom) painted++
+      }
+      notePanelPaint(persistKey ?? 'unknown', {
+        blankPx: Math.max(0, scroller.bottom - contentBottom),
+        viewportHeight: scroller.height,
+        contentHeight: geometry.total,
+        paintedRows: painted,
+        itemCount: itemKeys.length,
+        modelTop: modelTopRef.current,
+        lastEventId: getLastEventId(),
+        filterKey: resetKey,
+      })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [geometry.total, geometryVersion, itemKeySignature, itemKeys, persistKey, resetKey])
 
   useLayoutEffect(() => {
     reconcileRowHeights()
