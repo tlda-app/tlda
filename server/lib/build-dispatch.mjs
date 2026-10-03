@@ -1055,6 +1055,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
     // transition(). Publications keep serializedPublication directly.
     serializeProject: async (_project, operation) => operation(),
     recordAdmission,
+    checkBeforeAdmit: refuseConflictingLiveRoots,
     recordDisposition,
     async getCurrentHead(name) {
       return (await (await sourceLifecycleStore(name)).gitRepository()).head(name)
@@ -1299,6 +1300,36 @@ export function initBuildDispatcher() {
 
 function dispatcher() { return activeDispatcher || initBuildDispatcher() }
 
+/**
+ * Refuse a proposal whose live-root snapshot conflicts with the one the
+ * revision already holds — before the queue writes anything.
+ *
+ * Position is the whole point. A conflict caught after the row exists leaves
+ * work a later drain or a restart's `recover()` can find, and the obligation is
+ * that a conflicting proposal never becomes runnable at all. Checked here, the
+ * queue is untouched: the previously accepted revision keeps its row and its
+ * terminal state, and nothing was removed to make room for a refusal.
+ *
+ * An identical set is not a conflict. The daemon re-proposes standing refs, so
+ * the same snapshot arrives repeatedly and must be idempotent.
+ */
+async function refuseConflictingLiveRoots(project, { revision, liveRoots }) {
+  if (!Array.isArray(liveRoots) || !revision) return
+  const lifecycle = await sourceLifecycleStore(project)
+  const held = lifecycle.listRevisionLifecycles(project).find(item => item.sourceRevision === revision)
+  if (!Array.isArray(held?.liveRoots)) return
+  const normalize = roots => [...new Set(roots.map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')))].sort()
+  const heldSet = normalize(held.liveRoots)
+  const incoming = normalize(liveRoots)
+  if (heldSet.join('\n') === incoming.join('\n')) return
+  throw new Error(
+    `[build:${project}] ${String(revision).slice(0, 12)} is not admitted: it already records live roots`
+    + ` [${heldSet.join(', ')}] and this proposal declares [${incoming.join(', ')}]. A revision keeps the`
+    + ' declaration it was formed against. Nothing was admitted, queued, compiled or removed, and the'
+    + ' accepted state is unchanged. Push the roots you want, which gives them a revision of their own.',
+  )
+}
+
 async function recordAdmission(job, { liveRoots = null } = {}) {
   const lifecycle = await sourceLifecycleStore(job.name)
   const row = lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
@@ -1487,38 +1518,17 @@ async function recordDisposition(job, state, result = null) {
  * superseded declaration.
  */
 export async function admitProposal(submission, options = {}) {
-  // REFUSED BEFORE ANYTHING IS RUNNABLE. Checked here, before `admitBuild`
-  // writes a row, so a conflicting proposal never becomes queued work and the
-  // prior accepted state is left exactly as it was — nothing to stop, nothing
-  // to roll back, no window in which a drain could start the old set.
-  if (Array.isArray(submission.liveRoots) && submission.revision) {
-    const lifecycle = await sourceLifecycleStore(submission.project)
-    const held = lifecycle.listRevisionLifecycles(submission.project)
-      .find(item => item.sourceRevision === submission.revision)
-    if (Array.isArray(held?.liveRoots)) {
-      const normalize = roots => [...new Set(roots.map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')))].sort().join('\n')
-      if (normalize(held.liveRoots) !== normalize(submission.liveRoots)) {
-        throw new Error(
-          `[build:${submission.project}] ${String(submission.revision).slice(0, 12)} is not admitted:`
-          + ` it already records live roots [${normalize(held.liveRoots).split('\n').join(', ')}]`
-          + ` and this proposal declares [${normalize(submission.liveRoots).split('\n').join(', ')}].`
-          + ' A revision keeps the declaration it was formed against; nothing was admitted, queued or'
-          + ' compiled, and the accepted state is unchanged. Push the roots you want, which gives them'
-          + ' a revision of their own.',
-        )
-      }
-    }
-  }
   try {
     return await dispatcher().admitBuild(submission.project, submission, options)
   } catch (error) {
     if (!/live roots|live compile roots/i.test(String(error?.message || ''))) throw error
-    // The RACE backstop, not the normal path. The pre-check above refuses a
-    // conflict before a row exists; this runs only if two proposals of the same
-    // revision with different sets interleave past it, where the lifecycle's
-    // own atomic refusal is what catches it. Narrowed to this revision: `killBuild` would settle every pending row of
-    // the project and cancel what is running, discarding unrelated accepted
-    // work because one revision's declaration conflicted.
+    // The RACE backstop, not the normal path. `checkBeforeAdmit` refuses a
+    // conflict before any row is written, so this runs only if two proposals of
+    // the same revision with different sets interleave past that check, where
+    // the lifecycle's own atomic refusal in `recordAdmission` catches it. By
+    // then a row exists, so it is stopped — narrowed to this revision, because
+    // `killBuild` would settle every pending row of the project and cancel what
+    // is running, discarding unrelated accepted work over one conflict.
     let stopped = null
     try {
       stopped = await dispatcher().killRevision(submission.project, submission.revision, 'live-root-snapshot-conflict')

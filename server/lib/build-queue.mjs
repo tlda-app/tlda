@@ -51,6 +51,10 @@ export function createBuildQueue({
   getProjectsDir,
   relayMessage,
   recordAdmission = async () => {},
+  // Called BEFORE a row is written, so a submission that must not become
+  // runnable never does. The queue stays format-blind: it does not know what is
+  // being checked, only that a throw here means do not admit.
+  checkBeforeAdmit = async () => {},
   recordDisposition = async () => {},
   getCurrentHead = async () => null,
   isAncestor = async (ancestor, descendant) => ancestor === descendant,
@@ -363,6 +367,11 @@ export function createBuildQueue({
       })
     }
     return serializeProject(project, () => transition(async () => {
+      // First, before `store.admit` and before any terminal row is removed for
+      // a retry. A throw here leaves the queue exactly as it was: no pending
+      // row to be found by a later drain or by `recover()` at startup, and no
+      // valid terminal row destroyed on the way to refusing.
+      await checkBeforeAdmit(project, { revision, liveRoots })
       let admittedRow = store.get(project, revision)
       if (admittedRow && retryTerminal && ['complete', 'failed', 'killed'].includes(admittedRow.state)) {
         store.removeTerminalRevision(project, revision)
