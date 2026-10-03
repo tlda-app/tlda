@@ -61,8 +61,8 @@ export function markForRow(
  * start of every run — and `logModified` is when it stopped, which is the one
  * that dates a failure.
  */
-export type TocBuildState = { status: string | null; lastBuild: string | null; logModified: string | null }
-export const NO_BUILD: TocBuildState = { status: null, lastBuild: null, logModified: null }
+export type TocBuildState = { status: string | null; lastBuild: string | null; logModified: string | null; reason?: string | null }
+export const NO_BUILD: TocBuildState = { status: null, lastBuild: null, logModified: null, reason: null }
 
 // A render that followed an edit by longer than this did not follow THAT edit:
 // it is a rebuild of a page nobody touched, and the gap between them measures
@@ -103,6 +103,14 @@ export type TocRowState = {
  * like is red just timing or a build error; is yellow that deoloy" — so the
  * text answers that question rather than spelling out the colour.
  */
+/** The first meaningful line of a recorded failure, for a one-line affordance. */
+function firstLine(reason: string | null | undefined): string | null {
+  if (!reason) return null
+  const line = String(reason).split('\n').map(part => part.trim()).find(Boolean)
+  if (!line) return null
+  return line.length > 160 ? `${line.slice(0, 157)}…` : line
+}
+
 export function rowState(row: TocTimingRow | undefined, build: TocBuildState, now: Date = new Date()): TocRowState | null {
   const rendered = row?.renderedAt != null ? `rendered ${timeShort(row.renderedAt, now)}` : 'never rendered'
   const edited = row?.sourceEditedAt != null ? `edited ${timeShort(row.sourceEditedAt, now)}` : null
@@ -117,10 +125,20 @@ export function rowState(row: TocTimingRow | undefined, build: TocBuildState, no
     // over is not a failure, and the row falls through to what its render
     // actually is.
     const when = build.logModified ? ` at ${timeShort(build.logModified, now)}` : ''
+    // The recorded reason when there is one, and the old wording when there is
+    // not — a build killed by the OS still arrives here with nothing stored, so
+    // the honest sentence survives for that case rather than being replaced by a
+    // confident blank.
+    //
+    // First line only: the journal's message carries the child's whole stderr,
+    // and this is a tooltip. The full text is in the build log, which the
+    // message does not tell the reader to go and read — it says what it knows.
+    const why = firstLine(build.reason)
+    const cause = why ? ` — ${why}` : ' — the system does not record why'
     return {
       light: 'red',
       caution: true,
-      title: `The last build did not succeed${when} — the system does not record why. This page: ${rendered}.`,
+      title: `The last build did not succeed${when}${cause}. This page: ${rendered}.`,
       timing: null,
     }
   }

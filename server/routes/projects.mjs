@@ -1657,6 +1657,18 @@ router.get('/:name/toc-marks', requireRead, async (req, res) => {
       status: durableStatus.status,
       lastBuild: project.lastBuild || null,
       logModified: await buildLogModifiedAsync(req.params.name),
+      // WHY IT FAILED, which the row could not say. `tocRowState` rendered "the
+      // system does not record why", and its comment explained that the runner
+      // stores neither exit code nor signal — true of the runner, and the
+      // lifecycle journal records the failure's own message, which
+      // `projectRevisionStatus` already returns as `build.result.error`. So the
+      // reason was derived one function away from the payload and never
+      // forwarded. Measured on a deliberately broken chapter: the journal held
+      // `[quarto] chapters/chapter-sampling.qmd exited with status 1` while the
+      // row said nothing was recorded.
+      //
+      // Passed whole; the display decides how much of it to show.
+      reason: durableStatus.build?.result?.error ?? null,
     },
     publishedBase,
     previewUrl: project.previewUrl || null,
