@@ -103,15 +103,12 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   const undeclared = retained.map(entry => entry.provenance.root).filter(root => !declaredRoots.includes(root))
   const report = {
     project, branch,
-    // THE SHARED ASSETS A CHAPTER NEEDS ARE NOT HANDLED YET, and this is the
-    // open gap rather than a silent one. Measured on the course's real rendered
-    // chapter: its own figures are root-scoped and already travel, but
-    // `../site_libs/*` and `../katex-assets/dist/` are `../`-relative paths
-    // baked into the HTML. A book-wide bundle was rejected -- a root built
-    // earlier must keep the assets it was built WITH, and one selected bundle
-    // substitutes the latest for every root's dependencies. The replacement is
-    // a per-root asset design and it is not written.
-    sharedAssets: 'not-handled',
+    // Each root's artifact carries its own shared assets under its build id,
+    // with the page's references rewritten to match, so the linker copies them
+    // in with everything else and no book-wide bundle exists to go stale. The
+    // constraint that killed the bundle -- a root keeps the assets it was built
+    // WITH -- holds because two builds cannot share an asset path.
+    sharedAssets: 'per-build',
     linkedAt: new Date().toISOString(),
     entries,
     ...(undeclared.length > 0 ? { undeclaredRetainedRoots: undeclared } : {}),

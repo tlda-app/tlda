@@ -1,9 +1,9 @@
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
-import { retainArtifact } from './build-artifacts.mjs'
+import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 
 /**
@@ -48,15 +48,19 @@ export async function buildQuartoProject(name, log = console.log, {
     // root failing must not cost an earlier one its artifact -- the model's
     // whole premise is that a retained result survives things that happen
     // afterwards.
+    // The build id is minted BEFORE staging, because the page's asset
+    // references are rewritten to carry it: the artifact's identity is part of
+    // its content, so it cannot be assigned afterwards.
+    const buildId = newBuildId()
     const retained = retainArtifact({
-      project: name, root, branch, storeRoot, sourceRevision, libraryRevision,
+      project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
       // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
       // Retaining `_book` wholesale gave every root an artifact containing
       // every other root's pages, so the linker would assemble each chapter
       // from a tree that also held stale copies of its siblings -- and the last
       // root retained would decide what the others looked like. Found by
       // sane-book-consultant as F19.
-      fromDir: stageRootOutput(projectDir, root, log),
+      fromDir: stageRootOutput(projectDir, root, log, buildId),
     })
     compiled.push({ ...result, buildId: retained.buildId })
     log(`[qmd] retained ${root} as ${retained.buildId} in ${result.ms}ms`)
@@ -75,6 +79,78 @@ export async function buildQuartoProject(name, log = console.log, {
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),
   }
+}
+
+/**
+ * The shared asset trees a rendered page references, and the page rewritten to
+ * find them under this build's own identity.
+ *
+ * THE CONSTRAINT THIS EXISTS FOR: a root built earlier must keep the assets it
+ * was built WITH. Measured on the course's real chapter, every shared reference
+ * is a `../`-relative path baked into the HTML -- 20 into `../site_libs/*`
+ * across 8 subtrees, plus `../katex-assets/dist/` -- so two roots built against
+ * different asset versions want the SAME path to resolve to DIFFERENT bytes.
+ * One book-wide bundle cannot do that and was rejected. Scoping each build's
+ * assets under its own immutable artifact id can, which is what this does.
+ *
+ * AN ASSET REFERENCE IS NOT A NAVIGATION LINK, and the difference is resolved
+ * rather than guessed: a reference is followed only if it resolves to a file
+ * that exists in the render and is not an `.html` page. So `../chapters/
+ * other.html` stays exactly as it is -- it is a link to a sibling chapter, and
+ * rewriting it would break the book's navigation -- while `../site_libs/x.css`
+ * is an asset this build owns. HTML is not banned as a class; being a page is
+ * what excludes it.
+ *
+ * THE WHOLE TREE TRAVELS, not the single referenced file, and that is a
+ * deliberate cost. A stylesheet references fonts and images that scanning the
+ * HTML cannot see, so copying only what the page names would leave a build
+ * missing dependencies it cannot discover. The containing top-level tree is the
+ * smallest unit that is self-contained.
+ */
+function scopedAssetPrefix(buildId) {
+  return `_assets/${buildId}`
+}
+
+function rewriteSharedAssetReferences({ rendered, pageRelative, buildId, log }) {
+  const html = readFileSync(join(rendered, pageRelative), 'utf8')
+  const pageDir = dirname(pageRelative) === '.' ? '' : dirname(pageRelative)
+  const trees = new Set()
+  let rewritten = html
+  let rewrites = 0
+
+  for (const match of html.matchAll(/(src|href)="([^"]+)"/g)) {
+    const reference = match[2]
+    if (/^(https?:|data:|mailto:|#|\/\/|\/)/i.test(reference)) continue
+    const [path] = reference.split(/[?#]/)
+    if (!path) continue
+    // Resolve against the page's own directory, inside the render.
+    const target = posixNormalize(pageDir ? `${pageDir}/${path}` : path)
+    if (!target || target.startsWith('..')) continue
+    if (/\.html?$/i.test(target)) continue           // a page: navigation, left alone
+    if (!existsSync(join(rendered, target))) continue  // nothing produced it
+    const tree = target.split('/')[0]
+    const pageTop = pageDir ? pageDir.split('/')[0] : null
+    // A reference inside the page's own directory -- its `<stem>_files` figures
+    // -- is already root-scoped and travels untouched.
+    if (pageTop && tree === pageTop) continue
+    trees.add(tree)
+    const scoped = reference.replace(tree, `${scopedAssetPrefix(buildId)}/${tree}`)
+    rewritten = rewritten.split(`${match[1]}="${reference}"`).join(`${match[1]}="${scoped}"`)
+    rewrites += 1
+  }
+  log(`[qmd] ${pageRelative}: ${rewrites} reference(s) scoped to ${buildId} across ${trees.size} shared tree(s)`)
+  return { html: rewritten, trees: [...trees] }
+}
+
+/** Normalize a posix-ish relative path, resolving `.` and `..` segments. */
+function posixNormalize(path) {
+  const out = []
+  for (const part of String(path).replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') { if (out.length === 0) return '..'; out.pop(); continue }
+    out.push(part)
+  }
+  return out.join('/')
 }
 
 /**
@@ -101,7 +177,7 @@ export async function buildQuartoProject(name, log = console.log, {
  * them once or each artifact carries a copy is a decision the first rendered
  * book settles, not one to guess now.
  */
-export function stageRootOutput(projectDir, root, log = () => {}) {
+export function stageRootOutput(projectDir, root, log = () => {}, buildId = null) {
   const rendered = join(projectDir, '_book')
   const stem = basename(root).replace(/\.qmd$/i, '')
   const relativeDir = dirname(root) === '.' ? '' : dirname(root)
@@ -117,7 +193,23 @@ export function stageRootOutput(projectDir, root, log = () => {}) {
   const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-'))
   const into = relativeDir ? join(staging, relativeDir) : staging
   mkdirSync(into, { recursive: true })
-  cpSync(page, join(into, `${stem}.html`))
+  if (buildId) {
+    // The page is written with its shared references scoped to this build, and
+    // each referenced tree is copied in under that scope. So the artifact is
+    // self-contained: whatever a later build does to the shared trees, this
+    // page keeps pointing at the bytes it was built with.
+    const { html, trees } = rewriteSharedAssetReferences({
+      rendered, pageRelative: relativeDir ? `${relativeDir}/${stem}.html` : `${stem}.html`, buildId, log,
+    })
+    writeFileSync(join(into, `${stem}.html`), html)
+    for (const tree of trees) {
+      cpSync(join(rendered, tree), join(staging, scopedAssetPrefix(buildId), tree), { recursive: true })
+    }
+  } else {
+    // No build id: the page travels unmodified. Used only by the local staging
+    // check, which exercises the root-scoping rule on its own.
+    cpSync(page, join(into, `${stem}.html`))
+  }
   const assets = join(rendered, relativeDir, `${stem}_files`)
   if (existsSync(assets)) cpSync(assets, join(into, `${stem}_files`), { recursive: true })
   // NO toc.json IS COPIED, and that is deliberate. `_book/<dir>/toc.json` is

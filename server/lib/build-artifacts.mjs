@@ -43,7 +43,7 @@ const slug = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '').r
 // second destroys an artifact something may have selected. The revision is
 // provenance; this is identity.
 let buildCounter = 0
-const newBuildId = () => `${Date.now().toString(36)}-${(buildCounter += 1).toString(36)}`
+export const newBuildId = () => `${Date.now().toString(36)}-${(buildCounter += 1).toString(36)}`
 
 /**
  * `storeRoot` is injectable for one reason: without it this module could not be
@@ -101,14 +101,17 @@ function readProvenance(dir, label) {
  * artifact under a name something may select. The previous builds of this root
  * are untouched — this adds one.
  */
-export function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, storeRoot = null }) {
+export function retainArtifact({ project, root, branch = 'main', fromDir, sourceRevision, libraryRevision = null, storeRoot = null, buildId: providedBuildId = null }) {
   if (!project || !root || !fromDir) throw new Error('retainArtifact requires project, root and fromDir')
   if (!sourceRevision) throw new Error(`[artifact] ${root}: retaining requires the source revision that produced it`)
   if (!existsSync(fromDir)) throw new Error(`[artifact] ${root}: nothing to retain at ${fromDir}`)
   if (String(fromDir).startsWith(rootStoreDir(project, root, branch, storeRoot))) {
     throw new Error(`[artifact] ${root}: cannot retain an artifact from inside its own store directory`)
   }
-  const buildId = newBuildId()
+  // The caller may supply the id when the artifact's CONTENT carries it -- a
+  // qmd page's asset references are rewritten to include its build id, so the
+  // id has to exist before the bytes are staged. Minted here otherwise.
+  const buildId = providedBuildId || newBuildId()
   const target = artifactDir(project, root, branch, buildId, storeRoot)
   if (existsSync(target)) throw new Error(`[artifact] ${root}: build id ${buildId} is already retained`)
   const staging = `${target}.incoming`
