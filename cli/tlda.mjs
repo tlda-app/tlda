@@ -3655,8 +3655,16 @@ async function cmdBuild() {
     return
   }
   const result = await callLocalDaemonLifecycle('project-rebuild', { project: name })
-  printSubmittedRevision(result)
-  console.log(green(`Build triggered for "${name}".`))
+  // The daemon reports SubmittedToBuildQueue only after the server's admission
+  // callback settles; every other result is a refusal, not a triggered build.
+  if (result?.ok === true && result.status === 'SubmittedToBuildQueue') {
+    printSubmittedRevision(result)
+    console.log(green(`Build triggered for "${name}".`))
+    return
+  }
+  const head = result?.head ? ` (accepted head ${result.head})` : ''
+  console.error(red(`Build not triggered for "${name}": ${result?.status || 'the daemon returned no submission status'}${head}`))
+  process.exit(1)
 }
 
 async function cmdErrors() {

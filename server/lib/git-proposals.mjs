@@ -70,19 +70,23 @@ export async function validateProposalUpdates({ gitDir, project, daemonId, input
       throw new Error(`proposal ${newRevision.slice(0, 12)} carries ${guarded.error}`)
     }
     if (guarded.present) {
+      // Republishing the revision that already IS the accepted head carries no
+      // new content, so the pin has nothing left to protect. Every other
+      // revision keeps the full obligation below.
+      const republishOfAcceptedHead = head !== null && newRevision === head
       if (guarded.pin === null) {
-        if (head) {
+        if (head && !republishOfAcceptedHead) {
           const error = new Error(`WrongHead ${head}`)
           error.wrongHead = head
           throw error
         }
       } else if (head !== guarded.pin) {
-        if (head) {
+        if (head && !republishOfAcceptedHead) {
           const error = new Error(`WrongHead ${head}`)
           error.wrongHead = head
           throw error
         }
-        throw new Error(`stale-base: proposal pins accepted head ${guarded.pin}, but ${project} has no accepted head`)
+        if (!head) throw new Error(`stale-base: proposal pins accepted head ${guarded.pin}, but ${project} has no accepted head`)
       }
     }
   }
