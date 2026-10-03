@@ -1438,30 +1438,45 @@ export function retainFreezeOutsideRender(outDir, addLog = () => {}) {
  * What was dropped is logged. A build that alters a document silently is the
  * failure this guards against, not one to commit.
  */
+// Iterates THE DOCUMENTS — the declared roots and the `.qmd` files they
+// include — never the filesystem. It used to walk `outDir` for every `*.qmd`
+// on disk, which is a different set and a far larger one: the course tree
+// carries 205 `.qmd` files under `scratch/` that no root declares and nothing
+// renders, so every build enumerated them and rewrote 62 of them to survive
+// references to files that were never copied. Measured 2026-10-02, one
+// homework render took 17 minutes against two to three for its neighbours,
+// and all 62 log lines named a scratch file.
+//
+// tlda versions the documents, not the repository holding them. A `.qmd` on
+// disk is not a document; one the project declares, or one a declared document
+// includes, is. Enumerating from the declaration makes those the same set.
 function dropAbsentSupportFilters(outDir, addLog) {
-  const documents = []
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
-      const full = join(dir, entry.name)
-      if (entry.isDirectory()) walk(full)
-      else if (/\.qmd$/i.test(entry.name)) documents.push(full)
+  const documents = new Set()
+  for (const root of qmdDocumentRootSet(outDir)) documents.add(normalizeChangedPath(root))
+  // An included document carries its own filter lines, so it is in scope even
+  // though it is not a root.
+  let dependencyMap
+  try { dependencyMap = qmdDocumentDependencyMap(outDir) } catch { return }
+  for (const [document, dependencies] of dependencyMap) {
+    documents.add(normalizeChangedPath(document))
+    for (const dependency of dependencies) {
+      if (/\.qmd$/i.test(dependency)) documents.add(normalizeChangedPath(dependency))
     }
   }
-  try { walk(outDir) } catch { return }
 
-  for (const document of documents) {
+  for (const rel of documents) {
+    const document = join(outDir, rel)
     let original
     try { original = readFileSync(document, 'utf8') } catch { continue }
     if (!original.includes('.qmd.support/')) continue
     const base = dirname(document)
-    const { text, dropped } = withoutAbsentSupportFilters(original, rel => existsSync(join(base, rel)))
+    const { text, dropped } = withoutAbsentSupportFilters(original, ref => existsSync(join(base, ref)))
     if (!dropped.length) continue
     try {
       writeFileSync(document, text)
-      addLog(`[qmd] ${relative(outDir, document)}: dropped ${dropped.length} absent support filter(s) the render would have died on: ${dropped.join(', ')}`)
+      addLog(`[qmd] ${rel}: dropped ${dropped.length} absent support filter(s) the render would have died on: ${dropped.join(', ')}`)
     } catch (e) {
-      addLog(`[qmd] ${relative(outDir, document)}: could not drop absent support filter(s): ${e.message}`)
+      addLog(`[qmd] ${rel}: could not drop absent support filter(s): ${e.message}`)
     }
   }
 }
