@@ -154,39 +154,38 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * refusal exists for.
  */
 /**
- * The single root a non-selecting qmd project builds.
+ * The roots an ordinary project declares, from the project record.
  *
- * `mainFile` is where an ordinary project's root lives, and the stored
- * declared-roots list is preferred when it has exactly one entry, since that is
- * the same fact written at link time. Empty when neither names one, which the
- * adapter reports rather than treating as nothing to do.
+ * `documentRoots` is the field's real name -- NOT `n`, which does not exist on a
+ * project record at all. Reading `n` made this return `[]` for every project and
+ * made the count-based discriminator it fed always false, so a book was treated
+ * as an ordinary project. book-build-advocate-jr's F27.
+ *
+ * `mainFile` is the fallback, and a BOOK has none: `createProject` stores it
+ * only when the project is not a book. That is why a book's contents come from
+ * its revision's `book.chapters` and never from here.
+ *
+ * This is current project state, so it is used ONLY where there is nothing
+ * revision-bound to prefer -- a revision whose config declares no book.
  */
 export function declaredRootOf(project) {
-  const stored = Array.isArray(project?.n) ? project.n : []
-  if (stored.length === 1) {
-    const path = typeof stored[0] === 'string' ? stored[0] : stored[0]?.path
-    if (path) return [String(path).replace(/\\/g, '/').replace(/^\.?\/+/, '')]
-  }
-  return project?.mainFile ? [String(project.mainFile).replace(/\\/g, '/').replace(/^\.?\/+/, '')] : []
+  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
+  const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
+  if (paths.length > 0) return [...new Set(paths.map(clean))]
+  return project?.mainFile ? [clean(project.mainFile)] : []
 }
 
-export function selectsAmongRoots(project) {
-  if (project?.format !== 'qmd') return false
-  // `n` is the stored declared-roots list, written at link time; a project
-  // without one declares its single `mainFile` and nothing else.
-  const declared = Array.isArray(project?.n) ? project.n : []
-  return declared.length > 1
-}
 
 export function selectLiveRootsToCompile(lifecycles, sourceRevision, changedFiles) {
   const row = (lifecycles || []).find(item => item.sourceRevision === sourceRevision)
-  if (!Array.isArray(row?.liveRoots)) {
-    throw new Error(
-      `[build-worker] ${row?.project || 'project'}: ${String(sourceRevision).slice(0, 12)} records no live compile roots,`
-      + ' so there is nothing to select from. A revision reaches a live-root build only with a declaration;'
-      + ' this one has none, and guessing one would decide what to compile on its behalf.',
-    )
-  }
+  // NULL, NOT A THROW. A revision with no declaration is an ordinary project --
+  // most of them are -- and refusing its build made every non-book qmd project
+  // unbuildable. `null` means "does not select among roots", which the adapter
+  // answers by building the roots it declares, exactly as before live roots
+  // existed. An EMPTY array is the different and meaningful case: a declaration
+  // saying nothing is live, which compiles nothing and still links.
+  if (!Array.isArray(row?.liveRoots)) return null
   const normalize = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const changed = new Set((changedFiles || []).map(normalize))
   return row.liveRoots.filter(root => changed.has(normalize(root)))
@@ -277,9 +276,16 @@ async function renderRelevance(msg, lifecycle) {
       // ordinary single-root project never reaches this and keeps its existing
       // path — latex resolves its own root from `project.mainFile`, and a qmd
       // talk or worksheet with one root has nothing to select from.
-      liveRootsToCompile: selectsAmongRoots(project)
-        ? selectLiveRootsToCompile(lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles)
-        : null,
+      // THE SNAPSHOT'S PRESENCE IS THE DISCRIMINATOR -- not the format, and not a
+      // count of roots. A count from the project record was wrong in both
+      // directions: a one-root book that explicitly declares nothing live would
+      // be treated as ordinary and rebuilt, and a stale or missing list would
+      // send a multi-root revision into "build every declared root", a full book
+      // build, silently. A revision either carries a live-root declaration or it
+      // does not, and once recorded that fact is immutable.
+      liveRootsToCompile: selectLiveRootsToCompile(
+        lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles,
+      ),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a
       // talk or worksheet has no `book.chapters` for the adapter to read -- left
@@ -287,7 +293,10 @@ async function renderRelevance(msg, lifecycle) {
       // success. A book gets `null` on purpose: its contents must come from its
       // OWN revision's config, so a later declaration edit cannot change what a
       // past revision's book contained.
-      declaredRoots: selectsAmongRoots(project) ? null : declaredRootOf(project),
+      // The project's ordinary roots, used only when the revision's config
+      // declares no book. It is what makes a standalone worksheet build the file
+      // it actually declares.
+      ordinaryRoots: declaredRootOf(project),
     }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)

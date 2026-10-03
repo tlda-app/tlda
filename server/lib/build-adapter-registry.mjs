@@ -22,6 +22,7 @@ const adapters = [
     // nothing and relinks. Coalescing them made a single-root qmd project
     // compile nothing and report success.
     liveRootsToCompile: context.liveRootsToCompile,
+    ordinaryRoots: context.ordinaryRoots ?? null,
     branch: context.branch ?? 'main',
     sourceRevision: context.sourceRevision ?? null,
   }) },

@@ -33,6 +33,7 @@ export async function buildQuartoProject(name, log = console.log, {
   outputDir,
   liveRootsToCompile = null,
   declaredRoots = null,
+  ordinaryRoots = null,
   branch = 'main',
   sourceRevision = null,
   libraryRevision = null,
@@ -47,12 +48,31 @@ export async function buildQuartoProject(name, log = console.log, {
   // changed: it compiles nothing and relinks, which is the whole point of the
   // model. Treating those two as the same thing is what made an ordinary qmd
   // project compile nothing and call it a success.
-  const declared = declaredRoots || declaredRootsOfRevision(projectDir)
+  // The revision's own book config names a book's contents; a revision with no
+  // book declares one ordinary root, which the worker supplies from the project
+  // record where `mainFile` lives. Book first, because for a book that is the
+  // revision-bound answer and current state must not override it.
+  const fromBook = declaredRootsOfRevision(projectDir)
+  const declared = declaredRoots || (fromBook.length > 0 ? fromBook : (ordinaryRoots || []))
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
-  // A project that does not select among roots and declares none has nothing
-  // this adapter could build, and saying so is the point: resolving to an empty
-  // list and returning `ok: true` is how a build reports success for work it
-  // never did.
+  // A BOOK WITHOUT A DECLARATION REFUSES. Absence of a live-root snapshot means
+  // "does not select among roots", which is true of an ordinary project and
+  // false of a book: a book that reaches here with no declaration would compile
+  // every one of its chapters, which is precisely the full rebuild the model
+  // exists to prevent, arrived at silently. The revision's own config is the
+  // classifier -- it declares a book or it does not -- so this never catches an
+  // ordinary project, which was the flaw in gating on format or on a root count.
+  if (liveRootsToCompile === null && fromBook.length > 0 && !declaredRoots) {
+    throw new Error(
+      `[qmd] ${name}: this revision declares a book of ${fromBook.length} root(s) but records no live-root`
+      + ' declaration, so there is nothing to say which of them to compile. Refusing rather than compiling'
+      + " every chapter, which is the full rebuild this model exists to avoid. Declare tlda.liveRoots in the"
+      + " revision's _quarto.yml.",
+    )
+  }
+  // An ordinary project that declares no root has nothing this adapter could
+  // build, and saying so is the point: resolving to an empty list and returning
+  // `ok: true` is how a build reports success for work it never did.
   if (liveRootsToCompile === null && declared.length === 0) {
     throw new Error(
       `[qmd] ${name}: no document root to build. Neither the project's declared roots nor`
@@ -95,6 +115,44 @@ export async function buildQuartoProject(name, log = console.log, {
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),
   }
+}
+
+/**
+ * Where this revision's render puts its output, read from its own config.
+ *
+ * NOT HARD-CODED `_book`. That is the Quarto BOOK default, and it is wrong for
+ * every other project type: a `default` project renders beside its source, a
+ * website renders to `_site`, and any project can name `project.output-dir`.
+ * Staging from `_book` regardless meant a standalone worksheet's page was looked
+ * for where it never was -- which is not the existing standalone path, and the
+ * refusal would have fired on a perfectly good render.
+ *
+ * The config is read from the build instance, so it is this revision's answer
+ * rather than current project state.
+ */
+export function renderedOutputDir(projectDir) {
+  const config = readQuartoConfig(projectDir)
+  const declared = config?.project?.['output-dir']
+  if (typeof declared === 'string' && declared.trim()) return join(projectDir, declared.trim())
+  const type = config?.project?.type
+  if (type === 'book' || config?.book) return join(projectDir, '_book')
+  if (type === 'website') return join(projectDir, '_site')
+  // A `default` project renders beside its source, so the project directory IS
+  // the output directory.
+  return projectDir
+}
+
+function readQuartoConfig(projectDir) {
+  for (const name of ['_quarto.yml', '_quarto.yaml']) {
+    const path = join(projectDir, name)
+    if (!existsSync(path)) continue
+    try {
+      return parseYaml(readFileSync(path, 'utf8'))
+    } catch (error) {
+      throw new Error(`[qmd] ${path} is not readable as YAML: ${error?.message || error}`)
+    }
+  }
+  return null
 }
 
 /**
@@ -194,7 +252,7 @@ function posixNormalize(path) {
  * book settles, not one to guess now.
  */
 export function stageRootOutput(projectDir, root, log = () => {}, buildId = null) {
-  const rendered = join(projectDir, '_book')
+  const rendered = renderedOutputDir(projectDir)
   const stem = basename(root).replace(/\.qmd$/i, '')
   const relativeDir = dirname(root) === '.' ? '' : dirname(root)
   const page = join(rendered, relativeDir, `${stem}.html`)
@@ -256,9 +314,7 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
  * its retained artifact; it is simply not compiled.
  */
 export function declaredRootsOfRevision(projectDir) {
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(projectDir, name)
-    if (!existsSync(path)) continue
+  {
     const roots = []
     const visit = value => {
       if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) {
@@ -269,12 +325,7 @@ export function declaredRootsOfRevision(projectDir) {
         if (value.chapters) visit(value.chapters)
       }
     }
-    try {
-      visit(parseYaml(readFileSync(path, 'utf8'))?.book?.chapters)
-    } catch (error) {
-      throw new Error(`[qmd] ${path} could not be read as this revision's book config: ${error?.message || error}`)
-    }
+    visit(readQuartoConfig(projectDir)?.book?.chapters)
     return [...new Set(roots)]
   }
-  return []
 }
