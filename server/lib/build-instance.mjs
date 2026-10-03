@@ -79,11 +79,24 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
 // APFS CLONE, WHICH IS THE MECHANISM SKIP NAMED: *"start in a fucking reflink
 // or whateve cow cp is called of the old one"*. `cp -Rc` clones rather than
 // copying bytes, so carrying a 357MB render tree costs metadata instead of a
-// read and a write of every file. Falls back to `cpSync` when the clone is
-// refused -- a different filesystem, or a platform without it -- because a
-// slower correct copy is better than no prior tree at all. The fallback is
-// REPORTED rather than silent: `clonedTrees`/`copiedTrees` in the timings say
-// which happened, so a build that quietly lost its cheap path is visible.
+// read and a write of every file.
+//
+// A REFUSED CLONE THROWS. There is no fallback copy: substituting a byte copy of
+// a 357MB tree is a different operation with a different cost, and choosing it
+// silently is the fallback this repository forbids -- reporting it in a timing
+// line afterwards does not authorize it. So the consequence is deliberate and
+// worth stating plainly: on a filesystem that cannot clone, qmd builds FAIL
+// rather than run slowly. `cp -Rc` was verified on both filesystems that matter
+// on the iMac -- the projects directory and the executor tmpdir -- before this
+// landed, which is a measurement of that box today rather than a guarantee.
+//
+// One subprocess per carried tree, three per build, not one per file: this
+// repository measured per-file spawning at ~8.5ms, where 800 files cost 6755ms
+// against 434ms for 49, the file COUNT being the whole expense. Node's
+// `copyFile` with `COPYFILE_FICLONE_FORCE` would avoid the spawn entirely and
+// returns ENOSYS on this box's projects filesystem and tmpdir, so it is not
+// available here -- which says that call is unsupported there, not that no
+// in-process clone could exist.
 function cloneTree(from, into) {
   mkdirSync(dirname(into), { recursive: true })
   const cloned = spawnSync('cp', ['-Rc', from, into], { encoding: 'utf8' })
