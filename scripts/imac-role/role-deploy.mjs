@@ -315,8 +315,10 @@ async function pre() {
       ['rebuild native dependencies', ['rebuild']],
       ['apply dependency patches', ['exec', 'patch-package', '--error-on-fail']],
       ['deploy guards', ['run', 'lint:guards']],
-      ['type and client build', ['run', 'build']],
     ]) await run(name, 'pnpm', args, { cwd: attempt.candidate, env: buildEnv })
+    await run('type and client build', 'pnpm', ['run', 'build'], {
+      cwd: attempt.candidate, env: { ...buildEnv, NODE_ENV: 'production' },
+    })
     await run('node-pty Mac helper permissions', 'chmod', ['u+x', join(attempt.candidate, `node_modules/node-pty/prebuilds/darwin-${process.arch}/spawn-helper`)])
     await run('native SQLite and terminal startup', process.execPath, ['-e', `
 const DB = require('better-sqlite3'); const db = new DB(':memory:');
