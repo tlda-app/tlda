@@ -224,11 +224,9 @@ export type BuildQueueSignal = {
   unit: BuildQueueUnit | null
   reason: 'changed' | 'stale' | 'queued' | null
   remainder: string[]
-  remainderTotal: number
   ok?: boolean
   stopped?: boolean
   disposition?: 'built' | 'partial' | 'failed' | 'superseded'
-  failedUnits?: string[]
   preemptedBy?: { revision?: string; acceptSeq?: number } | null
   executor?: { label: string; revision?: string | null } | null
   pendingJobs?: Array<{ revision: string; acceptSeq: number }>

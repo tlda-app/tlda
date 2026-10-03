@@ -2,10 +2,15 @@ import { shortRevision } from './build-currency.mjs'
 
 // Client-side state and text for the structured build-queue display.
 //
-// The server emits one `signal:build-queue` event per unit start, unit
-// completion, and build end. This module reduces that stream into Now /
-// Next-background / Last-result state and formats it. Pure: no React, no
-// DOM, so the pill stays a thin subscriber.
+// The server emits one `signal:build-queue` event per build start and build
+// end. This module reduces that stream into Now / Last-result state and
+// formats it. Pure: no React, no DOM, so the pill stays a thin subscriber.
+//
+// The per-unit vocabulary this carried -- `compiling 3/35 chapter-bootstrap`,
+// "this is the open document", a remainder of queued roots, `failedUnits` --
+// went with the per-document build it described. A build is one project build,
+// so progress names the revision and its executor. Nothing here is retained
+// against a producer that might return.
 
 export function initialQueueState() {
   return { current: null, last: null, lastTs: 0 }
@@ -28,10 +33,7 @@ function snapshotCurrent(signal) {
   return {
     revision: signal.revision,
     acceptSeq: signal.acceptSeq,
-    unit: signal.unit,
     reason: signal.reason,
-    remainder: [...(signal.remainder || [])],
-    remainderTotal: signal.remainderTotal ?? (signal.remainder || []).length,
     executor: signal.executor ?? null,
     pendingJobs: [...(signal.pendingJobs || [])],
     pendingCount: signal.pendingCount ?? (signal.pendingJobs || []).length,
@@ -44,7 +46,6 @@ function snapshotLast(signal) {
     revision: signal.revision,
     acceptSeq: signal.acceptSeq,
     disposition: signal.disposition,
-    failedUnits: [...(signal.failedUnits || [])],
     preemptedBy: signal.preemptedBy ?? null,
     executor: signal.executor ?? null,
     timestamp: signal.timestamp,
@@ -62,16 +63,14 @@ export function reduceQueueSignal(state, signal) {
   }
   if (signal.stage === 'completed') {
     if (!state.current || signal.acceptSeq !== state.current.acceptSeq) return state
-    // The finished unit stays the named Now until the next start arrives
-    // (milliseconds away); only the remainder moves. A stopped queue has
+    // The finished build stays the named Now until the next start arrives
+    // (milliseconds away). A stopped queue has
     // no Now — its terminal event follows with the disposition.
     if (signal.stopped) return { ...state, current: null }
     return {
       ...state,
       current: {
         ...state.current,
-        remainder: [...(signal.remainder || [])],
-        remainderTotal: signal.remainderTotal ?? (signal.remainder || []).length,
         timestamp: signal.timestamp,
       },
     }
@@ -97,17 +96,6 @@ export function normalizeClientSource(file) {
     .replace(/\\/g, '/')
     .replace(/^\.?\/+/, '')
     .replace(/\.handout\.qmd$/i, '.qmd')
-}
-
-export function isViewedUnit(unit, pageSourceFile) {
-  if (!unit?.key || !pageSourceFile) return false
-  const key = normalizeClientSource(unit.key)
-  const page = normalizeClientSource(pageSourceFile)
-  if (key === page) return true
-  // The worker reports executor-absolute roots while the page carries the
-  // project-relative source. Match on trailing segments, never on the bare
-  // filename — two chapters can share a basename.
-  return key.endsWith(`/${page}`) || page.endsWith(`/${key}`)
 }
 
 const REASON_WORDS = {
@@ -139,14 +127,13 @@ function executorFull(executor) {
   return executor?.label || null
 }
 
-// The stable one-line primary label. Active build: position, unit, reason,
-// viewed mark, queued count, executor. Recent terminal: the result.
-export function queueSummaryLabel({ current, last, viewedSourceFile, recentTerminal }) {
-  if (current?.unit) {
-    const parts = [`compiling ${current.unit.index + 1}/${current.unit.total} ${shortRoot(current.unit.root)}`]
+// The stable one-line primary label. Active build: revision, reason, queued
+// count, executor. Recent terminal: the result.
+export function queueSummaryLabel({ current, last, recentTerminal }) {
+  if (current?.revision) {
+    const parts = [`building ${shortRevision(current.revision) || current.revision}`]
     if (current.reason) parts.push(reasonWord(current.reason))
-    if (isViewedUnit(current.unit, viewedSourceFile)) parts.push('viewing')
-    if (current.remainderTotal > 0) parts.push(`+${current.remainderTotal} queued`)
+    if (current.pendingCount > 0) parts.push(`+${current.pendingCount} queued`)
     const executor = executorWord(current.executor)
     if (executor) parts.push(executor)
     return parts.join(' · ')
@@ -162,14 +149,8 @@ function terminalText(last) {
   const suffix = executor ? ` · ${executor}` : ''
   switch (last.disposition) {
     case 'built': return `done${suffix}`
-    case 'partial': {
-      const n = last.failedUnits.length
-      return `done with ${n} failed${suffix}`
-    }
-    case 'failed': {
-      const names = last.failedUnits.slice(0, 2).map(shortRoot).join(', ')
-      return `failed${names ? ` ${names}` : ''}${suffix}`
-    }
+    case 'partial': return `done with failures${suffix}`
+    case 'failed': return `failed${suffix}`
     case 'superseded': return `superseded${suffix}`
     default: return `done${suffix}`
   }
@@ -183,19 +164,15 @@ export function queueLastCompact({ last }) {
 }
 
 // The three detail sections for the expanded panel, as plain data.
-export function queueDetailSections({ current, last, viewedSourceFile }) {
-  const now = !current?.unit ? { state: 'idle', lines: ['idle — no unit rendering'] } : {
+export function queueDetailSections({ current, last }) {
+  const now = !current?.revision ? { state: 'idle', lines: ['idle — nothing building'] } : {
     state: 'active',
     lines: [
-      `${current.unit.index + 1}/${current.unit.total} ${current.unit.root} (${current.unit.kind})`,
-      `reason: ${reasonWord(current.reason)}${isViewedUnit(current.unit, viewedSourceFile) ? ' · this is the open document' : ''}`,
+      `reason: ${reasonWord(current.reason)}`,
       `revision: ${shortRevision(current.revision) || current.revision}${executorFull(current.executor) ? ` · ${executorFull(current.executor)}` : ''}`,
     ],
   }
   const nextLines = []
-  for (const root of (current?.remainder || [])) nextLines.push(root)
-  const hidden = (current?.remainderTotal ?? 0) - (current?.remainder || []).length
-  if (hidden > 0) nextLines.push(`+${hidden} more`)
   for (const job of (current?.pendingJobs || [])) {
     nextLines.push(`queued revision ${shortRevision(job.revision) || job.revision} (·${job.acceptSeq})`)
   }
@@ -208,7 +185,6 @@ export function queueDetailSections({ current, last, viewedSourceFile }) {
   if (last) {
     const when = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(last.timestamp)
     lastLines.push(`${last.disposition} · ${shortRevision(last.revision) || last.revision} · ${when}${executorFull(last.executor) ? ` · ${executorFull(last.executor)}` : ''}`)
-    if (last.failedUnits.length > 0) lastLines.push(`failed: ${last.failedUnits.join(', ')}`)
     if (last.preemptedBy) {
       const by = last.preemptedBy.revision
         ? (shortRevision(last.preemptedBy.revision) || last.preemptedBy.revision)

@@ -198,7 +198,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
 
   const hasQueue = queue.current != null || queue.last != null
   const queueSummary = hasQueue
-    ? queueSummaryLabel({ current: queue.current, last: queue.last, viewedSourceFile: viewedSource, recentTerminal })
+    ? queueSummaryLabel({ current: queue.current, last: queue.last, recentTerminal })
     : null
   const legacy = buildProgressLabel({ visible, phase, detail, activityLabel })
   const lastCompact = hasQueue ? queueLastCompact({ last: queue.last }) : null
@@ -210,7 +210,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   if (!label) return null
 
   const sections = hasQueue
-    ? queueDetailSections({ current: queue.current, last: queue.last, viewedSourceFile: viewedSource })
+    ? queueDetailSections({ current: queue.current, last: queue.last })
     : null
 
   return (

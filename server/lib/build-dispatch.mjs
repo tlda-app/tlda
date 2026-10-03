@@ -1099,9 +1099,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
         }
         if (message.m === 'buildQueue') {
           const [event] = message.a || []
-          const unit = event?.unit
           console.log(`[build:${name}] queue ${event?.stage || 'event'}`
-            + (unit?.root ? ` ${unit.root}${unit.index != null && unit.total != null ? ` ${unit.index + 1}/${unit.total}` : ''}` : '')
             + (event?.reason ? ` (${event.reason})` : '')
             + (event?.disposition ? ` ${event.disposition}` : ''))
           relayBuildQueueToRoom(name, event)
