@@ -153,6 +153,23 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * declaration still lands in the refusing branch, which is the case the
  * refusal exists for.
  */
+/**
+ * The single root a non-selecting qmd project builds.
+ *
+ * `mainFile` is where an ordinary project's root lives, and the stored
+ * declared-roots list is preferred when it has exactly one entry, since that is
+ * the same fact written at link time. Empty when neither names one, which the
+ * adapter reports rather than treating as nothing to do.
+ */
+export function declaredRootOf(project) {
+  const stored = Array.isArray(project?.n) ? project.n : []
+  if (stored.length === 1) {
+    const path = typeof stored[0] === 'string' ? stored[0] : stored[0]?.path
+    if (path) return [String(path).replace(/\\/g, '/').replace(/^\.?\/+/, '')]
+  }
+  return project?.mainFile ? [String(project.mainFile).replace(/\\/g, '/').replace(/^\.?\/+/, '')] : []
+}
+
 export function selectsAmongRoots(project) {
   if (project?.format !== 'qmd') return false
   // `n` is the stored declared-roots list, written at link time; a project
@@ -263,6 +280,14 @@ async function renderRelevance(msg, lifecycle) {
       liveRootsToCompile: selectsAmongRoots(project)
         ? selectLiveRootsToCompile(lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles)
         : null,
+      // Which roots the project declares. Supplied ONLY for a project that does
+      // not select among roots, because its root is `project.mainFile` and a
+      // talk or worksheet has no `book.chapters` for the adapter to read -- left
+      // to resolve itself, it found no roots, compiled nothing and reported
+      // success. A book gets `null` on purpose: its contents must come from its
+      // OWN revision's config, so a later declaration edit cannot change what a
+      // past revision's book contained.
+      declaredRoots: selectsAmongRoots(project) ? null : declaredRootOf(project),
     }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)

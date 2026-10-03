@@ -49,6 +49,16 @@ export async function buildQuartoProject(name, log = console.log, {
   // project compile nothing and call it a success.
   const declared = declaredRoots || declaredRootsOfRevision(projectDir)
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
+  // A project that does not select among roots and declares none has nothing
+  // this adapter could build, and saying so is the point: resolving to an empty
+  // list and returning `ok: true` is how a build reports success for work it
+  // never did.
+  if (liveRootsToCompile === null && declared.length === 0) {
+    throw new Error(
+      `[qmd] ${name}: no document root to build. Neither the project's declared roots nor`
+      + ` book.chapters in the revision's _quarto.yml names one, so there is nothing to render.`,
+    )
+  }
 
   const compiled = []
   for (const root of toCompile) {
