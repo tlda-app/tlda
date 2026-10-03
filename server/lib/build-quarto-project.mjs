@@ -2,6 +2,7 @@ import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
+import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
@@ -38,9 +39,13 @@ export async function buildQuartoProject(name, log = console.log, {
   sourceRevision = null,
   libraryRevision = null,
   storeRoot = null,
+  project = null,
 } = {}) {
   if (!projectDir || !outputDir) throw new Error(`[qmd] ${name}: a build requires projectDir and outputDir`)
   if (!sourceRevision) throw new Error(`[qmd] ${name}: a build requires its source revision, which the artifact records`)
+  // Required, not defaulted: the manifest describes this project's format axes,
+  // and inventing them would describe a different document from the one built.
+  if (!project) throw new Error(`[qmd] ${name}: a build requires the project record, which carries the manifest's format axes`)
 
   // `null` -- a project that does not select among roots -- builds every root it
   // declares, which for a single-root talk or worksheet is its one root and is
@@ -109,7 +114,30 @@ export async function buildQuartoProject(name, log = console.log, {
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
   const toc = linkBook({ project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared })
+
+  // THE MANIFEST IS NOT OPTIONAL. `buildDocument` throws "returned no manifest"
+  // for any adapter that omits it, so without this every qmd build failed after
+  // a successful render -- found in final review by sane-book-consultant, and
+  // invisible to my own end-to-end probe because that called this adapter
+  // DIRECTLY and never crossed `buildDocument`. Fourth time in this effort a
+  // check validated a function while the path around it was broken.
+  //
+  // Built from what was actually linked, and `readProject` is how every other
+  // adapter gets the project it needs -- the adapter context does not carry it.
+  const manifest = createDocumentManifest(project, toc.pages, {
+    // A book's pages are rendered HTML with no source mapping back to the qmd:
+    // the page is one root's render, and the mapping the app would need is not
+    // something this path establishes. Claiming `page-source` would advertise a
+    // capability that does not work.
+    sourceMapping: 'none',
+    view: {
+      kind: 'html-pages',
+      capabilities: { presentation: false, sourceMapping: false, searchableText: true },
+    },
+  })
+
   return {
+    manifest,
     ok: true,
     compiled,
     linked: toc.entries.length,

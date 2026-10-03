@@ -23,6 +23,7 @@ const adapters = [
     // compile nothing and report success.
     liveRootsToCompile: context.liveRootsToCompile,
     ordinaryRoots: context.ordinaryRoots ?? null,
+    project: context.project ?? null,
     branch: context.branch ?? 'main',
     sourceRevision: context.sourceRevision ?? null,
   }) },

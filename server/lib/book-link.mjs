@@ -3,6 +3,11 @@ import { join } from 'node:path'
 import { listArtifacts } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 
+// The app's page size for rendered HTML, matching `format-builders.mjs`'s html
+// path. A book's pages are HTML pages and are measured the same way.
+const HTML_PAGE_WIDTH = 800
+const HTML_PAGE_HEIGHT = 1000
+
 /**
  * Assemble the retained artifacts into the book. Cheap, and stupid.
  *
@@ -64,7 +69,12 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
     // "Chapter A". The linker has no business naming a page the page names
     // itself, and the extractor's own comment says so: *"the app cannot invent
     // a name beyond that"*. An empty title lets the heading through.
-    pages.push({ file: page, title: '' })
+    // `width`/`height` are the app's existing convention for an HTML page --
+    // `format-builders.mjs:145` writes `800 x 1000` for every html page -- and
+    // the document manifest REFUSES a page without positive dimensions, so
+    // omitting them failed the build after a good render. Not invented here;
+    // taken from the path that already serves HTML.
+    pages.push({ file: page, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT })
     entries.push({
       root,
       built: true,
@@ -103,6 +113,9 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   const undeclared = retained.map(entry => entry.provenance.root).filter(root => !declaredRoots.includes(root))
   const report = {
     project, branch,
+    // The assembled page list, so the adapter can build its document manifest
+    // from exactly what was linked rather than re-reading the file.
+    pages,
     // Each root's artifact carries its own shared assets under its build id,
     // with the page's references rewritten to match, so the linker copies them
     // in with everything else and no book-wide bundle exists to go stale. The

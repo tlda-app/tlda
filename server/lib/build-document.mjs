@@ -49,7 +49,13 @@ export async function buildDocument(project, context, services = {}) {
   // failure path appends the error to `lines` inside `withBuildLog` itself, so
   // that log had content whether or not the builder's output was captured. The
   // control proved the catch, not the wire.
-  const run = addLog => adapter.build({ ...context, log: addLog ?? context.log, view: adapter.view })
+  // `project` travels into the adapter context. It is information every adapter
+  // needs and none had: the others re-read it from the project store by name,
+  // which works only inside a running server and hides a store dependency in a
+  // builder. `buildDocument` already holds the record -- it is this function's
+  // first argument -- so passing it removes the re-read rather than adding a
+  // source of truth.
+  const run = addLog => adapter.build({ ...context, project, log: addLog ?? context.log, view: adapter.view })
   const result = adapter.ownsCompletion ? await run() : await withBuildLog(context.name, run)
 
   if (result?.disposition === 'superseded') return { adapter: adapter.id, disposition: 'superseded' }
