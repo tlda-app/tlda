@@ -106,8 +106,8 @@ On the role machine:
 ```
 
 Cancellation verifies the coordinator's PID and start identity, signals it,
-and waits for the terminal result. The coordinator kills its entire active
-child process group and rolls back if cutover began. Loss of receiving Git/SSH
+and waits for the terminal result. The coordinator measures its active child
+process trees, kills all their process groups, and rolls back if cutover began. Loss of receiving Git/SSH
 or its output pipe also cancels. Killing the pushing client alone is not proof
 that server work stopped; the cancel result and attempt log are the evidence.
 
