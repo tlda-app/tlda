@@ -92,8 +92,36 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   // `page-info.json` is the build's own pairing statement and the client reads
   // it directly, so the linker writes it for the assembled set rather than
   // leaving a stale one from whichever build ran last.
+  // WRITTEN TWICE, ON PURPOSE, and the order is the point.
+  //
+  // First with empty titles, because the extractor's order is
+  // `stripPositionPrefix(entry.title) || firstHeadingText(html) || entry.title`
+  // -- any title supplied here beats the document's own heading, and a title
+  // the linker invented is not the page's name. So the extractor derives the
+  // real one from the rendered HTML.
+  //
+  // Then again with those derived titles filled in, because `page-info.json` is
+  // read by consumers that need a page's name -- the canvas heading bridge among
+  // them, which book-build-advocate-jr found reading empty strings. Leaving them
+  // empty made every page nameless on the canvas while the TOC looked right.
   writeFileSync(join(into, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
   const toc = pages.length > 0 ? extractHtmlToc(into) : []
+  if (pages.length > 0) {
+    // A page's name is its `chapter` row, which the extractor emits first for
+    // that page number. Pages are 1-indexed there.
+    const titleForPage = new Map()
+    for (const row of toc) {
+      if (row.level === 'chapter' && !titleForPage.has(row.page)) titleForPage.set(row.page, row.title)
+    }
+    pages.forEach((page, index) => {
+      const derived = titleForPage.get(index + 1)
+      // Falls back to the page's own file stem rather than staying empty: a
+      // nameless page is the defect, and a page whose HTML carries no heading at
+      // all still needs something a consumer can show.
+      page.title = derived || page.file.split('/').pop().replace(/\.html?$/i, '')
+    })
+    writeFileSync(join(into, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
+  }
 
   // Declared roots with nothing retained, appended in the shape the two
   // existing consumers apply: `server/routes/projects.mjs:1481` keeps them with
