@@ -7,8 +7,10 @@ the canonical path, and verifies serving before Git advances the deployment ref.
 
 ## Inputs and installation
 
-The receiver's explicit loopback support must be committed on main. Tracked or
-untracked code changes refuse deployment; patches are never silently reapplied.
+The operator supplies the carried receiver patch as a named, SHA-256-pinned file
+under `config/overlays/`. Only `server/routes/preview-copy.mjs` and its test may
+be changed by that input. Missing input, wrong digest, mismatching checkout dirt,
+or an inapplicable patch refuses deployment. All unrelated code changes refuse.
 During initial configuration migration, the four original untracked YAML files
 are allowed only when they match the deployment-owned copies byte for byte.
 Private server/daemon configuration lives in four files under
@@ -24,22 +26,31 @@ and verification window. These domains are placeholders:
 {
   "testingOrigin": "https://testing.example.com",
   "previewOrigin": "https://preview.example.com:8443",
-  "verifySeconds": 240
+  "verifySeconds": 240,
+  "receiverOverlay": {
+    "name": "receiver-loopback",
+    "file": "config/overlays/receiver-loopback.patch",
+    "sha256": "<64-character SHA-256 of the operator-supplied patch>"
+  }
 }
 ```
 
 Origins have no trailing slash, credentials, query, or path. This mechanism
 preserves existing origins, tokens, publication selection, and concurrency.
 
-Land the mechanism and receiver support on main first. From the canonical main
-source tree on the role machine, run:
+Land the mechanism on main first. Transfer that main's Git objects into the
+canonical checkout without moving its checked-out branch, using the private
+`refs/deploy/bootstrap` ref. For example, fetch the operator's main bundle:
 
 ```sh
-/opt/homebrew/bin/node scripts/imac-role/role-deploy.mjs install
+git -C ~/apps/tlda/checkout fetch <main-bundle> main:refs/deploy/bootstrap
+git -C ~/apps/tlda/checkout show refs/deploy/bootstrap:scripts/imac-role/role-deploy.mjs > ~/apps/tlda/bin/role-deploy.mjs
+/opt/homebrew/bin/node ~/apps/tlda/bin/role-deploy.mjs install
 ```
 
-Installation requires clean, correctly stamped main, allowing only the four
-known untracked private config files during migration. It copies and byte-checks
+Installation requires correctly stamped main with exactly the named receiver
+overlay, allowing only the four known untracked private config files during
+migration. It verifies the installed mechanism matches the fetched main. It copies and byte-checks
 those files into deployment-owned storage and adjusts two installed role-start
 config paths while preserving its other settings. Originals remain available
 to the currently running server until the first cutover replaces its checkout.
@@ -58,11 +69,13 @@ git push <role-ssh-destination>:apps/tlda/deploy.git main:refs/heads/main
 ```
 
 Exactly one non-deletion main update is accepted. Concurrent attempts, other
-refs, missing inputs, dirty code, and unhealthy current services refuse before
+refs, missing inputs, unreviewed code, and unhealthy current services refuse before
 cutover. Logs are immediately written under `deploy.git/deploy-logs/`, named by
 timestamp and full SHA. Progress is printed throughout preparation.
 
-The candidate owns its pushed Git objects before quarantine can disappear.
+The candidate owns its pushed Git objects before quarantine can disappear and
+applies the named receiver input before building. Its stamp records the main
+SHA, dirty=true, overlay name and digest; the actual diff must match that input.
 It installs frozen pnpm dependencies, rebuilds native dependencies, applies the
 existing patches, runs deploy guards, and runs the full type/client build. It
 also restores the existing Mac terminal-helper execute permission and checks
@@ -74,7 +87,8 @@ are compared again before stopping the role.
 Cutover stops through role-stop, waits for ports to release, renames the built
 candidate into the canonical checkout, and starts through role-start.
 Verification checks both servers' exact SHA and healthy stores, loopback and
-tailnet endpoints, the executor's loaded revision, new listener PIDs, and served
+tailnet endpoints, the executor's loaded revision, all five new listener PIDs,
+the voice listener at loopback :8180, and served
 client assets against built bytes. HTTP checks are deployment evidence; exercise
 the normal browser after the first real push before claiming user-visible completion.
 
