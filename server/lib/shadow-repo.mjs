@@ -400,7 +400,31 @@ export async function readShadowSourceScope(name) {
  * this source, and without the forced commit the end sentinel rewrite is a
  * same-hash no-op that strands the viewer on the intermediate state.
  */
-export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
+export /**
+ * Stage the shadow tree, reporting what actually went wrong.
+ *
+ * `Command failed: git add -A` with empty stderr is what a timeout's SIGTERM
+ * produces, and it is indistinguishable from a git error in the message — which
+ * is how a 22.9 s staging operation read as a broken repository. A failure here
+ * now says whether it was signalled, and carries git's own stderr when there is
+ * any.
+ */
+async function stageEverything(repoDir) {
+  try {
+    await execAsync('git add -A', { cwd: repoDir })
+  } catch (error) {
+    const detail = error?.killed
+      ? `terminated by ${error.signal || 'signal'} before it finished`
+      : `exited ${error?.code ?? 'with no status'}`
+    const stderr = String(error?.stderr || '').trim()
+    throw new Error(
+      `staging the version-history tree at ${repoDir} failed: git add -A ${detail}`
+      + `${stderr ? `: ${stderr}` : ' and wrote nothing to stderr'}`,
+    )
+  }
+}
+
+async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
   // The two halves are rooted DIFFERENTLY and that is deliberate, so nobody
   // "corrects" one to match the other:
   //
@@ -468,7 +492,22 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
     )
 
     // Step 3: stage all changes (additions, modifications, deletions).
-    await execAsync('git add -A', { cwd: repoDir, timeout: 10000 })
+    //
+    // NO TIME LIMIT ON THIS ONE, measured rather than assumed. The 10 000 ms it
+    // carried killed a PROGRESSING `git add` on a real book: 445 files, 203 MB,
+    // 22.9 s to completion. The failure arrived as `Command failed: git add -A`
+    // with empty stderr, and the exact invocation reproduces that signature with
+    // `killed: true, signal: SIGTERM` — a SIGTERM from the timeout, not a git
+    // error. A larger fixed number is the same defect further out, since the cost
+    // is proportional to the project.
+    //
+    // The caller's cancellation and serialization still bound this: the build
+    // queue holds a stall watchdog and a time budget, so an actually wedged
+    // `git add` is caught there rather than by a limit that cannot tell slow
+    // from stuck. Its neighbours keep their limits — measured on the same tree,
+    // `git status --porcelain` takes 202 ms of its 5 000 and the commit 789 ms,
+    // so only this one was over budget.
+    await stageEverything(repoDir)
 
     // Nothing changed? Don't make an empty commit — unless the caller is
     // closing a two-phase publication (see forceEmpty above), in which case
