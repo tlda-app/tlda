@@ -339,6 +339,81 @@ function rewriteSharedAssetReferences({ rendered, pageRelative, buildId, log }) 
   return { html: rewritten, trees: [...trees] }
 }
 
+/**
+ * Scope the asset references the attribute rewriter CANNOT SEE.
+ *
+ * `rewriteSharedAssetReferences` matches `src="…"` and `href="…"`. The live-code
+ * runtime's shared R image is referenced by neither: it is a string literal
+ * inside a BASE64-ENCODED `ojs-module-contents` script, so the attribute
+ * rewriter cannot reach it even in principle. Measured on the deployed page --
+ * 49 console errors, all 26 live code blocks dead:
+ *
+ *   Error: Can't locate the shared WebR image. Tried:
+ *     …/docs/walk-book/chapters/site_libs/quarto-contrib/live-runtime/qtm285-shared.data.gz
+ *     …/docs/walk-book/site_libs/…
+ *     …/docs/site_libs/…
+ *
+ * That is the template's own lookup: it holds a relative path and walks UP from
+ * `document.baseURI` trying each level. Per-build scoping puts the file in a
+ * SIBLING of the page's directory, and an upward walk can never reach a sibling,
+ * so no `_assets/<buildId>/` path is ever tried. I caused that by scoping the
+ * assets; the template worked against Quarto's ordinary flat layout.
+ *
+ * THE FIX IS THE PREFIX, NOT THE WALK. The walk does reach the directory that
+ * CONTAINS `_assets/` -- that is its second step for a page one level down. So a
+ * literal rewritten from `site_libs/…` to `_assets/<buildId>/site_libs/…` is
+ * found on that step, with the template's logic untouched. Scoping stays intact,
+ * which is what the ruling requires: no unscoped copy is created, and one
+ * build's page cannot reach another build's image.
+ *
+ * Conservative on purpose, and the same rule the attribute rewriter uses: a
+ * literal is rewritten only when the file it names EXISTS in this render's
+ * output. A path that nothing produced is left exactly as it was.
+ */
+function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId, log }) {
+  let rewritten = html
+  let cells = 0
+  let rewrites = 0
+
+  for (const match of html.matchAll(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g)) {
+    const encoded = match[1]
+    let decoded = ''
+    try {
+      decoded = Buffer.from(encoded.replace(/\s+/g, ''), 'base64').toString('utf8')
+    } catch {
+      // Not decodable: left untouched rather than guessed at. A cell this cannot
+      // read is a cell it must not rewrite.
+      continue
+    }
+    let updated = decoded
+    // MATCH THE PATH, NOT ITS QUOTES. The decoded cell body is itself
+    // JSON-escaped, so a quoted path appears as `\"site_libs/…\"` and a
+    // quote-delimited pattern finds nothing -- measured against the real page:
+    // 0 rewrites while the literal was plainly present. Matching the path shape
+    // and replacing that exact substring sidesteps the escaping entirely.
+    const seen = new Set()
+    for (const literal of decoded.matchAll(/(?<![\w./-])site_libs\/[A-Za-z0-9._/-]+/g)) {
+      const target = literal[0]
+      if (seen.has(target)) continue
+      seen.add(target)
+      // The attribute rewriter's rule, unchanged: only a path this render
+      // actually produced is scoped. Anything else is left exactly as it was.
+      if (!existsSync(join(rendered, target))) continue
+      updated = updated.split(target).join(`${scopedAssetPrefix(buildId)}/${target}`)
+      rewrites += 1
+    }
+    if (updated === decoded) continue
+    const reencoded = Buffer.from(updated, 'utf8').toString('base64')
+    rewritten = rewritten.split(match[1]).join(reencoded)
+    cells += 1
+  }
+
+  if (rewrites > 0) {
+    log(`[qmd] ${pageRelative}: ${rewrites} ojs literal(s) scoped to ${buildId} across ${cells} cell(s)`)
+  }
+  return { html: rewritten, cells, rewrites }
+}
+
 /** Normalize a posix-ish relative path, resolving `.` and `..` segments. */
 function posixNormalize(path) {
   const out = []
@@ -395,8 +470,15 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
     // each referenced tree is copied in under that scope. So the artifact is
     // self-contained: whatever a later build does to the shared trees, this
     // page keeps pointing at the bytes it was built with.
-    const { html, trees } = rewriteSharedAssetReferences({
-      rendered, pageRelative: relativeDir ? `${relativeDir}/${stem}.html` : `${stem}.html`, buildId, log,
+    const pageRelative = relativeDir ? `${relativeDir}/${stem}.html` : `${stem}.html`
+    const { html: withScopedAttributes, trees } = rewriteSharedAssetReferences({
+      rendered, pageRelative, buildId, log,
+    })
+    // The second pass reaches what the first cannot: asset paths held as string
+    // literals inside base64 ojs cells. Same page, same build id, same
+    // file-must-exist rule; chained on the value rather than re-reading.
+    const { html } = rewriteOjsModuleAssetReferences({
+      html: withScopedAttributes, rendered, pageRelative, buildId, log,
     })
     writeFileSync(join(into, `${stem}.html`), html)
     for (const tree of trees) {
