@@ -137,11 +137,19 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // check confirmed the copy creates its own parents. `renameSync` on the
   // publish side does NOT, which is why the equivalent line survives there.
   //
-  // `_freeze` is the same shape and the bigger prize: Quarto's executed chunk
-  // output, keyed on the source md5. Without it every build re-runs R from
-  // scratch. It lives BESIDE `output/` rather than in it — see
-  // `stageFreezeIntoRender` in build-qmd.mjs for why — so it is a sibling here
-  // too, and never becomes part of the published or promoted tree.
+  // `_freeze` holds Quarto's executed chunk output, keyed on the source md5. It
+  // is a sibling of `output/` rather than part of it — see `stageFreezeIntoRender`
+  // in build-qmd.mjs — and never becomes part of the published or promoted tree.
+  //
+  // IT IS NOT WHAT WARMS THIS PATH, and the line that stood here said it was.
+  // Quarto documents freeze as governing a global project render, while the
+  // single-document `quarto render <root>` this build uses executes code
+  // regardless. https://quarto.org/docs/computations/caching.html
+  // Skip settled the same thing by measurement on 2026-10-02 — three identical
+  // renders at 2m43s/2m35s/2m55s with all 96 chunks re-executed — and his verdict
+  // was "freeze is bullshit". The per-document knitr cache below is the one that
+  // decides whether R re-runs. `_freeze` is carried because it is cheap and
+  // belongs to the project, not because it makes a chapter faster.
   // THE LEVEL IS THE DEFECT. These were read from `<seedProject>/<path>` and
   // written to `<project>/<path>`, one directory ABOVE the Quarto project root.
   // `_quarto.yml` lives at `<project>/source/_quarto.yml`, so Quarto writes
