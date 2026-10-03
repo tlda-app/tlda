@@ -17,7 +17,7 @@ import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../server/
 // matters because this course's `_quarto.yml` IS a symlink and dereferencing it
 // would duplicate the config.
 import { compileQuartoRoot } from '../server/lib/build-quarto-root.mjs'
-import { retainArtifact } from '../server/lib/build-artifacts.mjs'
+import { newBuildId, retainArtifact } from '../server/lib/build-artifacts.mjs'
 import { linkBook } from '../server/lib/book-link.mjs'
 import { declaredEntriesOfRevision, declaredRootsOfRevision, stageRootOutput } from '../server/lib/build-quarto-project.mjs'
 import { copySourceTreeOverSeed } from '../server/lib/qmd-deck-roots.mjs'
@@ -76,17 +76,28 @@ const result = await buildCoursePublication({
       for (const documentRoot of [...new Set(mainFiles)]) {
         // One root at a time, through the same compiler the queue uses.
         await compileQuartoRoot({ projectDir: renderSourceDir, root: documentRoot, name: 'course-publication', log: line => console.log(line) })
+        // THE SAME BUILD ID TO BOTH, as `buildQuartoProject` does. Staging
+        // without one takes the branch that copies the page unmodified and
+        // carries NO scoped shared assets, so every published page would load
+        // its stylesheet from a path the artifact does not contain.
+        const buildId = newBuildId()
         const retained = retainArtifact({
-          project: 'course-publication', root: documentRoot, branch: 'publication', storeRoot,
+          project: 'course-publication', root: documentRoot, branch: 'publication', storeRoot, buildId,
           sourceRevision: args['source-revision'] || 'publication',
-          fromDir: stageRootOutput(renderSourceDir, documentRoot, line => console.log(line)),
+          fromDir: stageRootOutput(renderSourceDir, documentRoot, line => console.log(line), buildId),
         })
         compiled.push({ root: documentRoot, buildId: retained.buildId })
       }
-      // Link the retained set into the publication's output, which writes
-      // `page-info.json` and `toc.json` through the app's own extractor.
+
+      // THE PUBLISHER'S LAYOUT, which is not the app's. `moveAppBook` renames
+      // `_book` to `book` and requires every page's `file` to start `_book/`, so
+      // the assembled tree goes in a `_book` subdirectory and the page list is
+      // rewritten to match. Adapting here rather than changing the publisher:
+      // the publisher's contract predates this replacement and is not the thing
+      // under test.
+      const bookDir = join(renderedDir, '_book')
       const linked = linkBook({
-        project: 'course-publication', branch: 'publication', into: renderedDir, storeRoot,
+        project: 'course-publication', branch: 'publication', into: bookDir, storeRoot,
         declaredRoots: [...new Set(mainFiles)],
         declaredEntries: roots.length ? declaredEntriesOfRevision(courseDir) : null,
         log: line => console.log(line),
@@ -95,7 +106,18 @@ const result = await buildCoursePublication({
       if (unbuilt.length > 0) {
         throw new Error(`[qmd] publication is incomplete: ${unbuilt.length} declared document(s) produced nothing — ${unbuilt.join(', ')}`)
       }
-      console.log(`[qmd] publication linked ${compiled.length} document(s)`)
+
+      const bookPages = JSON.parse(readFileSync(join(bookDir, 'page-info.json'), 'utf8'))
+      const publicationPages = bookPages.map(page => ({ ...page, file: `_book/${page.file}` }))
+      writeFileSync(join(renderedDir, 'page-info.json'), `${JSON.stringify(publicationPages, null, 2)}\n`)
+      writeFileSync(join(renderedDir, 'toc.json'), readFileSync(join(bookDir, 'toc.json'), 'utf8'))
+      // The native manifest the published site reads, with paths relative to the
+      // book directory as its consumers expect.
+      writeFileSync(join(bookDir, 'tlda-manifest.json'), `${JSON.stringify({
+        version: 1, kind: 'tlda',
+        pages: bookPages.map(page => ({ file: page.file, title: page.title, source: page.source })),
+      }, null, 2)}\n`)
+      console.log(`[qmd] publication linked ${compiled.length} document(s) into _book`)
     } finally {
       rmSync(storeRoot, { recursive: true, force: true })
       rmSync(renderSourceDir, { recursive: true, force: true })

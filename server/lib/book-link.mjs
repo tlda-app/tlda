@@ -87,7 +87,14 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       // `source` is the declared root this page came from, which is what the
       // course-surface consumer matches on, and `tocLevel` carries a declared
       // part through to the TOC and the manifest.
-      source: root,
+      // AN OBJECT, NOT A STRING, and the two files differ on purpose:
+      // `page-info.json` pages carry `source: { file }` -- `course-app-build.mjs`
+      // selects on `page.source.file`, and `projects.mjs` builds the same shape
+      // when it turns a toc row into a page row -- while `toc.json` rows carry
+      // `source` as a bare path string, which is what `projects.mjs:1481`
+      // filters on. I wrote a string into both, so the publication's page
+      // selection read `undefined` for every page.
+      source: { file: root },
       ...(levelFor.get(root) ? { tocLevel: levelFor.get(root) } : {}),
     })
     entries.push({
