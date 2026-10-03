@@ -31,7 +31,7 @@ const HTML_PAGE_HEIGHT = 1000
  * transaction, never one root's raw render — which is what stops a partial
  * state ever being live.
  */
-export function linkBook({ project, branch = 'main', declaredRoots = [], into, storeRoot = null, log = console.log }) {
+export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, into, storeRoot = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
   const retained = listArtifacts(project, branch, storeRoot)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
@@ -45,6 +45,14 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   // instead, which invented a shape next to the one every consumer already
   // reads. So this writes the input the extractor needs and lets it produce the
   // table of contents.
+  // A declared PART keeps its classification. `extractHtmlToc` reads
+  // `tocLevel === 'part'` to reset chapter numbering within the part, so losing
+  // it renumbers every chapter in the book -- agent-icck's `45bfcad9d` requires
+  // the declared part sources to stay Part rows in the served TOC and the page
+  // manifest. Levels come from the revision's own config, matched on the exact
+  // source path.
+  const levelFor = new Map((declaredEntries || []).map(entry => [entry.path, entry.level]))
+
   const pages = []
   const entries = []
   for (const root of declaredRoots) {
@@ -74,7 +82,14 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
     // the document manifest REFUSES a page without positive dimensions, so
     // omitting them failed the build after a good render. Not invented here;
     // taken from the path that already serves HTML.
-    pages.push({ file: page, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT })
+    pages.push({
+      file: page, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT,
+      // `source` is the declared root this page came from, which is what the
+      // course-surface consumer matches on, and `tocLevel` carries a declared
+      // part through to the TOC and the manifest.
+      source: root,
+      ...(levelFor.get(root) ? { tocLevel: levelFor.get(root) } : {}),
+    })
     entries.push({
       root,
       built: true,
@@ -109,9 +124,14 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   if (pages.length > 0) {
     // A page's name is its `chapter` row, which the extractor emits first for
     // that page number. Pages are 1-indexed there.
+    // A page's name is its first structural row for that page number. PART rows
+    // count: a part's page would otherwise keep an empty title, since its row is
+    // `level: 'part'` rather than `chapter` -- the recovered-title pass has to
+    // include them or every part page on the canvas is nameless.
     const titleForPage = new Map()
     for (const row of toc) {
-      if (row.level === 'chapter' && !titleForPage.has(row.page)) titleForPage.set(row.page, row.title)
+      const structural = row.level === 'chapter' || row.level === 'part'
+      if (structural && !titleForPage.has(row.page)) titleForPage.set(row.page, row.title)
     }
     pages.forEach((page, index) => {
       const derived = titleForPage.get(index + 1)
@@ -132,7 +152,12 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   // unbuilt root has no page by definition, and claiming one would turn a
   // frozen chapter into a failed build.
   for (const entry of entries.filter(row => !row.built)) {
-    toc.push({ title: entry.root, level: 'chapter', page: null, targetFile: entry.root, source: entry.root, unbuilt: true })
+    // An unbuilt PART stays a part row, so a frozen part does not silently
+    // become a chapter in the contents.
+    toc.push({
+      title: entry.root, level: levelFor.get(entry.root) === 'part' ? 'part' : 'chapter',
+      page: null, targetFile: entry.root, source: entry.root, unbuilt: true,
+    })
   }
 
   // Roots that were retained but are not declared on this branch: reported

@@ -127,7 +127,11 @@ export async function buildQuartoProject(name, log = console.log, {
   // Always relink, even when nothing compiled: the assembled tree is what the
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
-  const toc = linkBook({ project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared })
+  const toc = linkBook({
+    project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
+    // The part/chapter classification, from this revision's own config.
+    declaredEntries: isBook ? declaredEntriesOfRevision(projectDir) : null,
+  })
 
   // THE MANIFEST IS NOT OPTIONAL. `buildDocument` throws "returned no manifest"
   // for any adapter that omits it, so without this every qmd build failed after
@@ -407,6 +411,45 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
  * question from which roots are live. A dead root is declared and linked from
  * its retained artifact; it is simply not compiled.
  */
+/**
+ * The book's declared entries, in order, with each one's level.
+ *
+ * A PART IS A ROOT WITH A LEVEL, not a different kind of thing. In this course
+ * all four parts are `.qmd` files -- `- part: part1-one-sample.qmd` with
+ * `chapters:` nested under it -- so a part renders a page exactly as a chapter
+ * does. What distinguishes it is its classification, and that classification has
+ * to survive into the served TOC and the page manifest: `extractHtmlToc` reads
+ * `tocLevel === 'part'` to reset chapter numbering, and dropping it renumbers
+ * every chapter in the book.
+ *
+ * agent-icck's `45bfcad9d` establishes this as required behaviour alongside the
+ * symlink read. Flattening parts into a plain root list, which is what this
+ * returned before, loses it.
+ */
+export function declaredEntriesOfRevision(projectDir) {
+  const entries = []
+  const seen = new Set()
+  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const add = (path, level) => {
+    const normalized = clean(path)
+    if (seen.has(normalized)) return
+    seen.add(normalized)
+    entries.push({ path: normalized, level })
+  }
+  const visit = (value, level) => {
+    if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) add(value, level)
+    else if (Array.isArray(value)) value.forEach(item => visit(item, level))
+    else if (value && typeof value === 'object') {
+      // The part's own source first, then its chapters, so declaration order is
+      // the order the book reads in -- which is what page numbers key on.
+      if (value.part) visit(value.part, 'part')
+      if (value.chapters) visit(value.chapters, undefined)
+    }
+  }
+  visit(readQuartoConfig(projectDir)?.book?.chapters, undefined)
+  return entries
+}
+
 export function declaredRootsOfRevision(projectDir) {
   {
     const roots = []
