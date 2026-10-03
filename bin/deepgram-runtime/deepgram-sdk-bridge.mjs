@@ -4,7 +4,7 @@
 // same transcript/status JSON contract as the raw WebSocket bridge.
 //
 // Usage:
-//   node bin/deepgram-runtime/deepgram-sdk-bridge.mjs [--port 8180] [--key DEEPGRAM_API_KEY]
+//   node bin/deepgram-runtime/deepgram-sdk-bridge.mjs [--port 8180] [--host ADDR] [--key DEEPGRAM_API_KEY]
 
 import { DeepgramClient } from '@deepgram/sdk'
 import { acceptsSpeechEpoch, createEpochTransition, enqueueEpochPcm, readyEpochTransition } from './deepgram-epoch-state.mjs'
@@ -18,6 +18,14 @@ import { homedir } from 'os'
 const PORT = process.argv.includes('--port')
   ? parseInt(process.argv[process.argv.indexOf('--port') + 1])
   : 8180
+
+// Absent means every interface, which the Fly box needs: its second route in is
+// Fly's private network at tlda-voice.internal. A box on a shared LAN passes
+// --host 127.0.0.1 and puts `tailscale serve` in front, so the key it holds is
+// not usable by anyone who can reach the machine's address.
+const HOST = process.argv.includes('--host')
+  ? process.argv[process.argv.indexOf('--host') + 1]
+  : undefined
 
 function resolveApiKey() {
   if (process.argv.includes('--key')) {
@@ -173,10 +181,10 @@ if (useTls) {
     key: readFileSync(tlsKey),
   })
   wss = new WebSocketServer({ server: httpsServer })
-  httpsServer.listen(PORT)
+  httpsServer.listen(PORT, HOST)
   console.log(`[deepgram-sdk-bridge] WebSocket server on wss://localhost:${PORT}`)
 } else {
-  wss = new WebSocketServer({ port: PORT })
+  wss = new WebSocketServer({ port: PORT, host: HOST })
   console.log(`[deepgram-sdk-bridge] WebSocket server on ws://localhost:${PORT}`)
 }
 console.log(`[deepgram-sdk-bridge] Using ${KEYWORDS.length} keyterm boosts`)
