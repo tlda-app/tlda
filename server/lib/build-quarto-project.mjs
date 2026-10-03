@@ -5,7 +5,7 @@ import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 
 /**
@@ -111,6 +111,7 @@ export async function buildQuartoProject(name, log = console.log, {
     // references are rewritten to carry it: the artifact's identity is part of
     // its content, so it cannot be assigned afterwards.
     const buildId = newBuildId()
+    const stagedOutput = stageRootOutput(projectDir, root, log, buildId)
     const retainStartedAt = Date.now()
     const retained = retainArtifact({
       project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
@@ -120,8 +121,21 @@ export async function buildQuartoProject(name, log = console.log, {
       // from a tree that also held stale copies of its siblings -- and the last
       // root retained would decide what the others looked like. Found by
       // sane-book-consultant as F19.
-      fromDir: stageRootOutput(projectDir, root, log, buildId),
+      fromDir: stagedOutput,
     })
+    // The staging directory is a COPY of this root's output, made so the
+    // artifact's bytes can be rewritten without touching the render tree. Once
+    // `retainArtifact` has copied it into the store it is dead, and nothing was
+    // removing it: 117 `artifact-stage-*` directories holding 3.1G were on the
+    // box, each one a root's rendered output plus its scoped assets -- which for
+    // this book includes a 20MB R image per build.
+    try {
+      rmSync(stagedOutput, { recursive: true, force: true })
+    } catch (stagingError) {
+      // Named, not swallowed: a staging directory left behind is the leak this
+      // removes, so a failure to remove one has to be visible.
+      log(`[qmd] ${name}: could not remove the staging copy at ${stagedOutput}: ${stagingError?.message || stagingError}`)
+    }
     // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
     // two want different fixes and `result.ms` is the render alone. Staging
     // copies this root's page and its `_files` directory and rewrites the
