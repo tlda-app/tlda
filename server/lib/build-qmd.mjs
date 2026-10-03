@@ -11,6 +11,7 @@
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 import {
   normalizedBookSource,
@@ -263,6 +264,64 @@ function orderPagesByDeclaration(pages, declaredSources) {
   })
 }
 
+/**
+ * The book's declared Part sources, read from the book's `_quarto.yml`.
+ *
+ * The declaration is the only place a Part's rank exists: the page a Part
+ * renders is a page, with real identity, title and navigation, and nothing on
+ * it says it is a Part. `book.chapters` says it — `part:` names a `.qmd`
+ * source file with its member chapters nested beneath it. This visits the
+ * same config `quartoBookRoots` reads, keeping only the `part:` values, which
+ * that function flattens into its root list.
+ *
+ * Absent config is not an error: a project that declares no book tags nothing
+ * and the merge output is unchanged. A config that cannot be parsed throws —
+ * dropping the declaration silently would serve Parts as chapters with
+ * nothing anywhere saying why — and the error names the project and the file.
+ */
+function declaredBookPartSources(name) {
+  const srcDir = getSourceDir(name)
+  for (const fileName of ['_quarto.yml', '_quarto.yaml']) {
+    const path = join(srcDir, fileName)
+    if (!existsSync(path)) continue
+    let config
+    try {
+      config = parseYaml(readFileSync(path, 'utf8'))
+    } catch (error) {
+      throw new Error(`[qmd] ${name}: cannot parse the book declaration ${path}: ${error?.message || error}`)
+    }
+    const parts = new Set()
+    const visit = (value, insidePart) => {
+      if (typeof value === 'string') {
+        if (insidePart && value.toLowerCase().endsWith('.qmd')) parts.add(normalizedBookSource(value))
+      } else if (Array.isArray(value)) {
+        value.forEach(entry => visit(entry, insidePart))
+      } else if (value && typeof value === 'object') {
+        if (value.part) visit(value.part, true)
+        if (value.chapters) visit(value.chapters, false)
+      }
+    }
+    visit(config?.book?.chapters, false)
+    return parts
+  }
+  return new Set()
+}
+
+// The rank belongs to the declaration, not to the row that happens to be
+// merging: stamp every page whose source the declaration names as a Part,
+// matched by normalized source identity (the `part:` value is the source file
+// itself — never a filename shape). The page's own fields — title, file,
+// width, navigation — are untouched, so a Part row is the same page it always
+// was, at Part rank. Idempotent, and a book without declared Parts is stamped
+// not at all.
+function stampDeclaredPartLevels(pages, partSources) {
+  if (partSources.size === 0) return
+  for (const page of pages) {
+    const source = normalizedBookSource(page?.source?.file)
+    if (source && partSources.has(source)) page.tocLevel = 'part'
+  }
+}
+
 // Rewrite every live manifest from one merged page list: the page list
 // itself, the ToC the viewer panel reads, the tlda manifest, and the
 // document manifest the viewer shell reads. Same entries everywhere, so the
@@ -316,6 +375,7 @@ export async function mergeQmdChapterManifest(name, { sourceRevision, document, 
     ...entries.map(entry => ({ ...entry, sourceRevision })),
   ]
   orderPagesByDeclaration(merged, declaredSources)
+  stampDeclaredPartLevels(merged, declaredBookPartSources(name))
   await writeLiveQmdManifests(name, liveOutput, merged)
   return { pages: merged.length, merged: entries.length }
 }
