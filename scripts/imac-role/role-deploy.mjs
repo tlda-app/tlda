@@ -1,0 +1,421 @@
+#!/usr/bin/env node
+import { spawn, execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync, closeSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const [mode, roleArg] = process.argv.slice(2)
+const role = resolve(roleArg || join(homedir(), 'apps/tlda'))
+const repo = join(role, 'deploy.git')
+const checkout = join(role, 'checkout')
+const lock = join(role, 'run/deploy.json')
+const configPath = join(role, 'config/deploy.json')
+const gitEnv = { ...process.env }
+for (const key of Object.keys(gitEnv)) if (key.startsWith('GIT_')) delete gitEnv[key]
+gitEnv.PATH = `${role}/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH || ''}`
+const zero = '0'.repeat(40)
+let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
+let recentOutput = ''
+
+function readJson(path) { return JSON.parse(readFileSync(path, 'utf8')) }
+function git(path, args, env = gitEnv) {
+  return execFileSync('git', ['-C', path, ...args], { env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).trim()
+}
+function identity(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) throw new Error(`invalid process identity probe: ${pid}`)
+  const exists = () => {
+    try { process.kill(pid, 0); return true }
+    catch (error) { if (error.code === 'ESRCH') return false; throw error }
+  }
+  if (!exists()) return null
+  try { return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() }
+  catch (error) {
+    if (!exists()) return null
+    throw new Error(`pid ${pid} exists but its start identity could not be measured: ${error.message}`)
+  }
+}
+function alive(pid, signature) { return Boolean(signature) && identity(pid) === signature }
+function emit(message) {
+  const line = `${new Date().toISOString()} ${message}\n`
+  record(line)
+  if (!process.stderr.destroyed) process.stderr.write(line)
+}
+function record(bytes) {
+  if (logFd === undefined) return
+  try { writeSync(logFd, bytes) }
+  catch (error) {
+    logFd = undefined
+    abort(`deploy log write failed: ${error.message}`)
+    if (!process.stderr.destroyed) process.stderr.write(`deploy log write failed: ${error.message}\n`)
+  }
+}
+function save() {
+  const temp = `${lock}.${process.pid}`
+  writeFileSync(temp, `${JSON.stringify(attempt, null, 2)}\n`, { mode: 0o600 })
+  renameSync(temp, lock)
+}
+function stopGroups(signal) {
+  for (const pid of childGroups) {
+    try { process.kill(-pid, signal) }
+    catch (error) { if (error.code !== 'ESRCH') throw error }
+  }
+}
+function abort(reason) {
+  if (rollingBack || abortReason) return
+  abortReason = reason
+  stopGroups('SIGKILL')
+}
+function checkAbort() { if (abortReason && !rollingBack) throw new Error(abortReason) }
+function startChild(command, args, options = {}) {
+  checkAbort()
+  const child = spawn(command, args, { cwd: options.cwd || role, env: options.env || gitEnv,
+    detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  if (child.pid) childGroups.add(child.pid)
+  const output = bytes => {
+    recentOutput = (recentOutput + bytes.toString()).slice(-8000)
+    record(bytes)
+  }
+  child.stderr.on('data', output)
+  if (!options.pipeOutput) child.stdout.on('data', output)
+  child.stdin.on('error', error => { if (error.code !== 'EPIPE') abort(`child stdin: ${error.message}`) })
+  child.result = new Promise((accept, reject) => {
+    child.once('error', reject)
+    child.once('close', (code, signal) => {
+      childGroups.delete(child.pid)
+      if (code === 0) accept()
+      else reject(new Error(`${abortReason || `${command} ${args.join(' ')} exited ${code ?? signal}`}\n${recentOutput.trim()}`))
+    })
+  })
+  return child
+}
+async function run(name, command, args, options = {}) {
+  stage = name
+  recentOutput = ''
+  emit(`step: ${name}`)
+  const child = startChild(command, args, options)
+  child.stdin.end()
+  await child.result
+  checkAbort()
+}
+function digest(path) { return createHash('sha256').update(readFileSync(path)).digest('hex') }
+function inputFiles() {
+  return ['imac-testing', 'imac-preview'].flatMap(name => ['server.yaml', 'daemon.yaml'].map(file => join(role, 'config/deployments', name, file)))
+    .concat(['role-start.sh', 'role-stop.sh', 'role-ports.sh'].map(file => join(role, 'bin', file)),
+      [join(role, 'config/imac.env'), configPath])
+}
+function snapshot() {
+  const status = git(checkout, ['status', '--porcelain', '--untracked-files=all'])
+  const permitted = []
+  for (const target of inputFiles().slice(0, 4)) {
+    const relative = target.slice(join(role, 'config').length + 1)
+    const source = join(checkout, 'config', relative)
+    if (existsSync(source) && digest(source) === digest(target)) permitted.push(`?? config/${relative}`)
+  }
+  if (status.split('\n').filter(Boolean).some(line => !permitted.includes(line))) throw new Error(`canonical checkout has unreviewed changes:\n${status}`)
+  const sha = git(checkout, ['rev-parse', 'HEAD'])
+  if (git(checkout, ['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('canonical checkout must be on main')
+  const stamp = readJson(join(checkout, 'server/build-info.json'))
+  if (stamp.gitSha !== sha || stamp.sha !== sha || (stamp.dirty && !status)) throw new Error(`stamp disagrees with checkout ${sha}: gitSha=${stamp.gitSha}, sha=${stamp.sha}, dirty=${stamp.dirty}`)
+  return { sha, dirty: Boolean(stamp.dirty), status, files: Object.fromEntries(inputFiles().map(path => [path, digest(path)])), stamp: digest(join(checkout, 'server/build-info.json')) }
+}
+function loadConfig() {
+  const cfg = readJson(configPath)
+  for (const key of ['testingOrigin', 'previewOrigin']) {
+    const url = new URL(cfg[key])
+    if (url.protocol !== 'https:' || url.origin !== cfg[key]) {
+      throw new Error(`${key} must be an HTTPS origin without credentials, path, or query`)
+    }
+  }
+  if (!Number.isInteger(cfg.verifySeconds) || cfg.verifySeconds < 1 || cfg.verifySeconds > 600) throw new Error('verifySeconds must be an integer in 1..600')
+  return cfg
+}
+async function response(url) {
+  checkAbort()
+  const result = await fetch(url, { signal: AbortSignal.timeout(5000) })
+  if (!result.ok) throw new Error(`${url} returned HTTP ${result.status}`)
+  return result
+}
+async function json(url) { return (await response(url)).json() }
+async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
+  const origins = ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]
+  for (const origin of origins) {
+    const info = await json(`${origin}/api/build-info`)
+    if (info.gitSha !== sha || info.sha !== sha || info.dirty !== expectedDirty || info.branch !== 'main') throw new Error(`${origin} serves gitSha=${info.gitSha}, sha=${info.sha}, branch=${info.branch}, dirty=${info.dirty}; wanted ${sha}, main, dirty=${expectedDirty}`)
+    const health = await json(`${origin}/api/health`)
+    if (health.ok !== true || health.store !== 'up') throw new Error(`${origin} health: ${JSON.stringify(health)}`)
+  }
+  const executor = await json('http://127.0.0.1:7711/health')
+  if (executor.ok !== true || executor.revision !== sha) throw new Error(`executor health: ${JSON.stringify(executor)}; wanted ${sha}`)
+  for (const name of ['testing', 'preview', 'static', 'executor']) {
+    const pid = Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))
+    if (!identity(pid)) throw new Error(`${name} listener pid ${pid} is absent`)
+    if (requireNewProcesses && attempt.oldPids[name] === pid) throw new Error(`${name} kept its old listener pid ${pid}`)
+    const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+    const expected = { testing: 'unified-server.mjs', preview: 'unified-server.mjs', static: 'serve-static-dir.mjs', executor: 'bin/build-executor.mjs' }[name]
+    if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs ${command}, wanted ${expected}`)
+  }
+  const html = await (await response(`${cfg.testingOrigin}/`)).text()
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(match => match[1])
+  const modules = scripts.filter(path => /\/assets\/.+\.js(?:\?|$)/.test(path))
+  if (!modules.length) throw new Error(`${cfg.testingOrigin}/ has no built client module`)
+  for (const path of modules) {
+    const url = new URL(path, cfg.testingOrigin)
+    if (url.origin !== cfg.testingOrigin) throw new Error(`unexpected client asset origin ${url.origin}`)
+    const bytes = Buffer.from(await (await response(url)).arrayBuffer())
+    const local = join(checkout, 'dist', decodeURIComponent(url.pathname).replace(/^\//, ''))
+    if (createHash('sha256').update(bytes).digest('hex') !== digest(local)) throw new Error(`${url} differs from the candidate asset`)
+  }
+}
+async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = false) {
+  const deadline = Date.now() + cfg.verifySeconds * 1000
+  let failure
+  do {
+    checkAbort()
+    try { await verifyOnce(sha, cfg, requireNewProcesses, expectedDirty); emit(`verified: server, preview, executor and served client at ${sha}`); return }
+    catch (error) { failure = error; emit(`verification observation: ${error.message}`) }
+    await new Promise(done => setTimeout(done, 1000))
+  } while (Date.now() < deadline)
+  throw new Error(`verification exceeded ${cfg.verifySeconds}s: ${failure.message}`)
+}
+async function rollback(cfg) {
+  rollingBack = true
+  emit(`rollback: restoring ${attempt.before.sha}`)
+  await run('rollback stop', 'sh', [join(role, 'bin/role-stop.sh')])
+  if (existsSync(attempt.previous)) {
+    if (existsSync(checkout)) renameSync(checkout, attempt.candidate)
+    renameSync(attempt.previous, checkout)
+  } else if (git(checkout, ['rev-parse', 'HEAD']) !== attempt.before.sha) {
+    throw new Error(`original checkout is missing at ${attempt.previous}; canonical checkout does not match ${attempt.before.sha}`)
+  }
+  await run('rollback start', 'sh', [join(role, 'bin/role-start.sh')])
+  await verify(attempt.before.sha, cfg, false, attempt.before.dirty)
+  emit(`rollback: verified ${attempt.before.sha}; deployment ref unchanged`)
+}
+async function stdin() {
+  let text = ''
+  for await (const chunk of process.stdin) text += chunk
+  return text.trim().split('\n').filter(Boolean).map(line => line.trim().split(/\s+/))
+}
+async function pre() {
+  const updates = await stdin()
+  const sha = updates[0]?.[1]
+  if (!/^[a-f0-9]{40}$/.test(sha || '')) throw new Error('receive input has no full candidate SHA')
+  mkdirSync(join(repo, 'deploy-logs'), { recursive: true })
+  const log = join(repo, 'deploy-logs', `${Date.now()}-${sha}-${process.pid}.log`)
+  logFd = openSync(log, 'wx', 0o600)
+  emit(`receive: ${JSON.stringify(updates)}`)
+  checkAbort()
+  if (updates.length !== 1 || updates[0].length !== 3 || updates[0][2] !== 'refs/heads/main' || sha === zero) throw new Error('only one non-deletion update to refs/heads/main is deployable')
+  if (Number(process.env.GIT_PUSH_OPTION_COUNT || 0) !== 0) throw new Error('push options are not supported by the iMac role deploy')
+  mkdirSync(join(role, 'run'), { recursive: true })
+  attempt = { sha, log, pid: process.pid, signature: identity(process.pid), parent: process.ppid,
+    parentSignature: identity(process.ppid), phase: 'preparing', candidate: join(role, `.deploy-${sha}-${process.pid}`), previous: join(role, `.previous-${sha}-${process.pid}`) }
+  try { closeSync(openSync(lock, 'wx', 0o600)) }
+  catch (error) {
+    if (error.code === 'EEXIST') throw new Error(`role deploy is held or unresolved: ${readFileSync(lock, 'utf8') || 'lock creation in progress'}`)
+    throw error
+  }
+  save()
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => abort(`cancelled by ${signal}`))
+  process.stderr.on('error', error => abort(`pusher output closed: ${error.message}`))
+  const ancestors = []
+  let parent = process.ppid
+  while (parent > 1) {
+    const signature = identity(parent)
+    const command = execFileSync('ps', ['-o', 'command=', '-p', String(parent)], { encoding: 'utf8' }).trim()
+    if (/sshd/.test(command)) ancestors.push({ pid: parent, signature })
+    parent = Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(parent)], { encoding: 'utf8' }).trim())
+  }
+  const watcher = setInterval(() => {
+    try {
+      if (!alive(attempt.parent, attempt.parentSignature) || ancestors.some(item => !alive(item.pid, item.signature))) abort('receive-pack or SSH session exited')
+    } catch (error) { abort(`process watchdog failed: ${error.message}`) }
+  }, 1000)
+  const heartbeat = setInterval(() => emit(`progress: ${stage}, ${sha}`), 10000)
+  let cfg
+  try {
+    stage = 'preflight'
+    cfg = loadConfig()
+    attempt.before = snapshot()
+    attempt.oldPids = Object.fromEntries(['testing', 'preview', 'static', 'executor'].map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))]))
+    save()
+    await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
+    await run('clone candidate', 'git', ['clone', '--local', '--no-checkout', checkout, attempt.candidate])
+    stage = 'copy quarantined objects'
+    emit(`step: ${stage}`)
+    const producer = startChild('git', ['--git-dir', repo, 'pack-objects', '--stdout', '--revs', '--thin'], { env: { ...process.env, PATH: gitEnv.PATH }, pipeOutput: true })
+    const consumer = startChild('git', ['-C', attempt.candidate, 'index-pack', '--stdin', '--fix-thin'])
+    producer.stdout.pipe(consumer.stdin)
+    producer.stdin.end(`${sha}\n^${attempt.before.sha}\n`)
+    const packed = await Promise.allSettled([producer.result, consumer.result])
+    for (const result of packed) if (result.status === 'rejected') throw result.reason
+    await run('checkout candidate main', 'git', ['-C', attempt.candidate, 'checkout', '-B', 'main', sha])
+    await run('diff whitespace and conflict check', 'git', ['-C', attempt.candidate, 'diff', '--check', attempt.before.sha, sha])
+    let conflictScan
+    try { conflictScan = git(attempt.candidate, ['grep', '-I', '-n', '-E', '^(<<<<<<<|=======|>>>>>>>)', 'HEAD', '--', '.']) }
+    catch (error) { if (error.status !== 1) throw error }
+    if (conflictScan) throw new Error(`conflict markers in pushed tree:\n${conflictScan}`)
+    const files = git(attempt.candidate, ['ls-files', 'server', 'bin', 'shared', 'daemon', 'mcp-server', 'scripts', 'agent-launch', 'agent-runtime'])
+      .split('\n').filter(file => file.endsWith('.mjs'))
+    if (!files.some(file => file.startsWith('server/'))) throw new Error('candidate has no server .mjs files to validate')
+    for (const file of files) await run(`syntax ${file}`, process.execPath, ['--check', join(attempt.candidate, file)])
+    const receiver = readFileSync(join(attempt.candidate, 'server/routes/preview-copy.mjs'), 'utf8')
+    if (!receiver.includes('TLDA_PREVIEW_COPY_HOST') || !receiver.includes('peerCheckFor')) throw new Error('pushed main lacks the upstream loopback receiver repair; refusing patch replay')
+    writeFileSync(join(attempt.candidate, 'server/build-info.json'), `${JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: false, checkoutPath: checkout, builtAt: new Date().toISOString() }, null, 2)}\n`)
+    const buildEnv = { ...gitEnv, NODE_ENV: 'development', TLDA_CONFIG_DIR: join(role, 'config/deployments/imac-testing'), TLDA_ENV: 'testing' }
+    for (const [name, args] of [
+      ['install pinned dependencies', ['install', '--frozen-lockfile', '--ignore-scripts']],
+      ['rebuild native dependencies', ['rebuild']],
+      ['apply dependency patches', ['exec', 'patch-package', '--error-on-fail']],
+      ['deploy guards', ['run', 'lint:guards']],
+      ['type and client build', ['run', 'build']],
+    ]) await run(name, 'pnpm', args, { cwd: attempt.candidate, env: buildEnv })
+    await run('node-pty Mac helper permissions', 'chmod', ['u+x', join(attempt.candidate, `node_modules/node-pty/prebuilds/darwin-${process.arch}/spawn-helper`)])
+    await run('native SQLite and terminal startup', process.execPath, ['-e', `
+const DB = require('better-sqlite3'); const db = new DB(':memory:');
+if (db.prepare('select 1 as ok').get().ok !== 1) throw new Error('native SQLite query failed'); db.close();
+const terminal = require('node-pty').spawn('/bin/sh', ['-c', 'printf role-pty-ready'], { name: 'xterm-color', cols: 80, rows: 24 });
+let output = ''; terminal.onData(data => { output += data });
+const timer = setTimeout(() => { terminal.kill(); console.error('native terminal did not exit'); process.exit(1) }, 5000);
+terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !output.includes('role-pty-ready')) { console.error('native terminal failed', exitCode, output); process.exit(1) } console.log('native SQLite and terminal startup verified') });
+`], { cwd: attempt.candidate, env: buildEnv })
+    if (!existsSync(join(attempt.candidate, 'dist/index.html'))) throw new Error('client build did not produce dist/index.html')
+    const builtStatus = git(attempt.candidate, ['status', '--porcelain', '--untracked-files=all'])
+    if (builtStatus) throw new Error(`candidate build changed source:\n${builtStatus}`)
+    if (JSON.stringify(snapshot()) !== JSON.stringify(attempt.before)) throw new Error('current checkout or deployment inputs changed while preparing; refusing cutover')
+    checkAbort()
+    attempt.phase = 'cutover'; save()
+    await run('stop role and release ports', 'sh', [join(role, 'bin/role-stop.sh')])
+    renameSync(checkout, attempt.previous)
+    renameSync(attempt.candidate, checkout)
+    attempt.swapped = true; save()
+    await run('start candidate role', 'sh', [join(role, 'bin/role-start.sh')])
+    await verify(sha, cfg, true)
+    checkAbort()
+    attempt.phase = 'verified'; save()
+    emit(`pre-receive verified ${sha}; waiting for Git acceptance`)
+  } catch (error) {
+    emit(`push rejected during ${stage}: ${error.message}`)
+    if (attempt.phase === 'cutover') {
+      try { await rollback(cfg) }
+      catch (rollbackError) { attempt.phase = 'rollback-failed'; save(); emit(`ROLLBACK FAILED: ${rollbackError.message}; original failure: ${error.message}; retained ${lock}`); throw error }
+    }
+    rmSync(attempt.candidate, { recursive: true, force: true })
+    rmSync(lock)
+    throw error
+  } finally { clearInterval(watcher); clearInterval(heartbeat) }
+}
+async function post() {
+  const updates = await stdin()
+  attempt = readJson(lock)
+  logFd = openSync(attempt.log, 'a')
+  if (updates.length !== 1 || updates[0][1] !== attempt.sha || updates[0][2] !== 'refs/heads/main' || attempt.phase !== 'verified') throw new Error('post-receive does not match verified attempt; lock retained')
+  if (git(repo, ['rev-parse', 'refs/heads/main']) !== attempt.sha) throw new Error('Git accepted ref disagrees with verified attempt; lock retained')
+  emit(`accepted: ${attempt.sha}`)
+  checkAbort()
+  rmSync(attempt.previous, { recursive: true })
+  rmSync(lock)
+}
+async function cancel() {
+  const held = readJson(lock)
+  if (!alive(held.pid, held.signature)) throw new Error(`coordinator ${held.pid} is absent; phase=${held.phase}; use recover, not an unverified kill`)
+  process.kill(held.pid, 'SIGTERM')
+  emit(`cancellation requested: coordinator ${held.pid}; waiting for stop/rollback`)
+  const end = Date.now() + (loadConfig().verifySeconds + 60) * 1000
+  while (Date.now() < end && alive(held.pid, held.signature)) await new Promise(done => setTimeout(done, 500))
+  if (alive(held.pid, held.signature)) throw new Error(`cancellation did not complete; coordinator ${held.pid} still runs; log=${held.log}`)
+  if (existsSync(lock)) throw new Error(`coordinator stopped but attempt remains unresolved: ${readFileSync(lock, 'utf8')}`)
+  emit(`cancelled: coordinator stopped and lock released; log=${held.log}`)
+}
+async function recover() {
+  attempt = readJson(lock)
+  if (alive(attempt.pid, attempt.signature) || alive(attempt.parent, attempt.parentSignature)) throw new Error('attempt or receive-pack still runs; use cancel')
+  logFd = openSync(attempt.log, 'a')
+  const refs = git(repo, ['for-each-ref', '--format=%(objectname)', 'refs/heads/main'])
+  const accepted = refs || null
+  const cfg = loadConfig()
+  if (accepted === attempt.sha && attempt.phase === 'verified') {
+    await verify(attempt.sha, cfg)
+    rmSync(attempt.previous, { recursive: true, force: true })
+    emit(`recovered acceptance: ${attempt.sha}`)
+  } else if (['cutover', 'verified', 'rollback-failed'].includes(attempt.phase)) {
+    await rollback(cfg)
+  } else emit('recovery: preparation never reached cutover')
+  rmSync(attempt.candidate, { recursive: true, force: true })
+  rmSync(lock)
+}
+async function abortedRef() {
+  if (process.argv[4] !== 'aborted' || !existsSync(lock)) return
+  const updates = await stdin()
+  attempt = readJson(lock)
+  if (!updates.some(update => update[1] === attempt.sha && update[2] === 'refs/heads/main')) return
+  if (attempt.phase !== 'verified' || alive(attempt.pid, attempt.signature)) throw new Error('ref abort does not match a completed verifier; attempt retained')
+  logFd = openSync(attempt.log, 'a')
+  emit('Git ref transaction aborted after verification; restoring previous role')
+  await rollback(loadConfig())
+  rmSync(attempt.candidate, { recursive: true, force: true })
+  rmSync(lock)
+}
+async function install() {
+  if (role !== join(homedir(), 'apps/tlda')) throw new Error('installation requires the canonical role root ~/apps/tlda')
+  if (existsSync(repo) || existsSync(lock)) throw new Error('deploy repository or unresolved attempt already exists; refusing to overwrite')
+  loadConfig()
+  const start = join(role, 'bin/role-start.sh')
+  let script = readFileSync(start, 'utf8')
+  for (const [from, to] of [
+    ['$CHECKOUT/config/deployments/${dep%%:*}/$f', '$ROLE/config/deployments/${dep%%:*}/$f'],
+    ["$CHECKOUT/config/deployments/imac-preview", "$ROLE/config/deployments/imac-preview"],
+  ]) {
+    const oldCount = script.split(from).length - 1
+    const newCount = script.split(to).length - 1
+    if (oldCount === 1 && newCount === 0) script = script.replace(from, to)
+    else if (oldCount !== 0 || newCount !== 1) throw new Error(`installed role-start has an ambiguous deployment config path: ${from}`)
+  }
+  const moves = []
+  for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) {
+    const source = join(checkout, 'config/deployments', name, file)
+    const target = join(role, 'config/deployments', name, file)
+    if (!existsSync(source)) throw new Error(`private config migration source missing: ${source}`)
+    if (existsSync(target) && digest(source) !== digest(target)) throw new Error(`private config migration would overwrite different bytes at ${target}`)
+    moves.push({ source, target })
+  }
+  const status = git(checkout, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean)
+  const permitted = moves.map(item => `?? ${item.source.slice(checkout.length + 1)}`)
+  if (status.some(line => !permitted.includes(line))) throw new Error(`code overlay must land before installation:\n${status.join('\n')}`)
+  if (git(checkout, ['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('canonical checkout must be on main before installation')
+  const sha = git(checkout, ['rev-parse', 'HEAD'])
+  const stamp = readJson(join(checkout, 'server/build-info.json'))
+  if (stamp.gitSha !== sha || stamp.sha !== sha || (stamp.dirty && status.length === 0)) throw new Error('current stamp must describe main and only the approved config migration before installation')
+  const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+  const upstream = git(sourceRoot, ['show', 'main:scripts/imac-role/role-deploy.mjs'])
+  if (upstream !== readFileSync(fileURLToPath(import.meta.url), 'utf8').trim()) throw new Error('deploy mechanism must land on main before installation')
+  for (const { source, target } of moves) {
+    mkdirSync(dirname(target), { recursive: true })
+    if (!existsSync(target)) copyFileSync(source, target)
+    if (digest(source) !== digest(target)) throw new Error(`private config copy verification failed: ${target}`)
+  }
+  await run('seed bare deployment repository', 'git', ['clone', '--bare', '--local', checkout, repo])
+  for (const ref of git(repo, ['for-each-ref', '--format=%(refname)']).split('\n').filter(Boolean)) git(repo, ['update-ref', '-d', ref])
+  git(repo, ['update-ref', 'refs/deploy/base', git(checkout, ['rev-parse', 'HEAD'])])
+  const installed = join(role, 'bin/role-deploy.mjs')
+  if (resolve(fileURLToPath(import.meta.url)) !== installed) copyFileSync(fileURLToPath(import.meta.url), installed)
+  for (const [hook, phase] of [['pre-receive', 'pre'], ['post-receive', 'post'], ['reference-transaction', 'ref']]) {
+    const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+    writeFileSync(join(repo, 'hooks', hook), `#!/bin/sh\nexec /opt/homebrew/bin/node ${quote(installed)} ${phase} ${quote(role)} "$@"\n`, { mode: 0o755 })
+  }
+  writeFileSync(`${start}.deploy-staging`, script, { mode: 0o755 })
+  renameSync(`${start}.deploy-staging`, start)
+  snapshot()
+  emit(`installed guarded remote at ${repo}; main deployment ref absent; no services restarted`)
+}
+
+try {
+  const action = { pre, post, ref: abortedRef, cancel, recover, install }[mode]
+  if (!action) throw new Error('usage: role-deploy.mjs install|pre|post|cancel|recover [role-root]')
+  await action()
+} catch (error) {
+  emit(`FAIL: ${stage}: ${error.message}`)
+  process.exitCode = 1
+} finally { if (logFd !== undefined) closeSync(logFd) }

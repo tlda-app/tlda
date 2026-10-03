@@ -37,7 +37,7 @@ mkdir -p "$ROLE/run"
 
 for f in server.yaml daemon.yaml; do
   for dep in "imac-testing:$DATA/tlda-config" "imac-preview:$DATA/preview-store/config"; do
-    src="$CHECKOUT/config/deployments/${dep%%:*}/$f"
+    src="$ROLE/config/deployments/${dep%%:*}/$f"
     if [ ! -f "$src" ]; then
       echo "role-start: FATAL: $src is missing" >&2
       exit 1
@@ -81,7 +81,7 @@ launch() {
 }
 
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
-  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_PROJECT=qtm285-book TLDA_PREVIEW_DESTINATION='$CHECKOUT/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
+  "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_PROJECT=qtm285-book TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
   5176
 launch preview "unified-server.mjs --i-am-tlda-cli (preview)" \
   "cd '$CHECKOUT/server' && PORT=5179 TLDA_CONFIG_DIR='$DATA/preview-store/config' TLDA_FLEET_DB='$DATA/preview-store/config/fleet.db' PROJECTS_DIR='$DATA/preview-store/projects' TLDA_CLASSROOM_DB='$DATA/tlda-config/classroom.db' TLDA_LIVE_STORE_URL=http://127.0.0.1:5176 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
