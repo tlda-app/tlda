@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
+import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
@@ -1313,6 +1314,73 @@ function dispatcher() { return activeDispatcher || initBuildDispatcher() }
  * An identical set is not a conflict. The daemon re-proposes standing refs, so
  * the same snapshot arrives repeatedly and must be idempotent.
  */
+/**
+ * THE SENDER: the branch's own live-root declaration, read from the revision.
+ *
+ * Not a wire change, and not the project record. Both admission routes derive
+ * the proposal entirely from its ref name, so there is no field to carry a path
+ * list; and a field on the project record is GLOBAL ACROSS BRANCHES, which
+ * cannot express Skip's model at all -- *"Git owns relationships between
+ * roots"*, branch per chapter, one root live on each. My first attempt put it
+ * there and reintroduced the mutable-current-state hazard the revision snapshot
+ * exists to remove; sane-book-consultant stopped it.
+ *
+ * So the declaration lives in `.tlda-daemon.yaml`, the project-local tlda
+ * config the content repo already commits, and is read AT THE REVISION. That
+ * makes it per-branch and revision-bound by construction: the bytes are part of
+ * the commit, so there is no current state to drift, no second home to keep in
+ * step, and a branch that declares a different live root says so in its own
+ * tree.
+ *
+ * ONE BLOB, NOT A MATERIALIZATION. `readRevisionFile` is a single
+ * `git cat-file blob`. The admission path this replaces materialized all 747
+ * files of the revision and walked every include graph, which is the fan-out
+ * that made one edit 55 rows and timed out 81 times in a day. This must not
+ * reintroduce a cost of that kind, and a single blob read is the cheapest thing
+ * that can answer the question.
+ *
+ * And it keeps the capability with Skip rather than with an agent: he edits a
+ * committed file in the repo he is already working in, and the next proposal
+ * carries it. No command, no API call, no agent in the path.
+ */
+async function liveRootsDeclaredAt(project, revision) {
+  if (!revision) return null
+  let text
+  try {
+    const git = await (await sourceLifecycleStore(project)).gitRepository()
+    const bytes = await git.readRevisionFile(revision, '.tlda-daemon.yaml')
+    if (!bytes) return null
+    text = bytes.toString('utf8')
+  } catch (error) {
+    // Reported, not defaulted. Being unable to read the declaration is not the
+    // same as there being none, and treating it as none would compile nothing
+    // and report success -- the shape of the old aggregate failure.
+    throw new Error(
+      `${project}: could not read .tlda-daemon.yaml at ${revision} to find the live-root declaration:`
+      + ` ${error?.message || error}`,
+    )
+  }
+  let parsed
+  try {
+    parsed = parseYaml(text)
+  } catch (error) {
+    throw new Error(`${project}: .tlda-daemon.yaml at ${revision} is not readable as YAML: ${error?.message || error}`)
+  }
+  const declared = parsed?.liveRoots
+  // ABSENT AND EMPTY ARE DIFFERENT. Absent means this project does not use live
+  // roots, nothing is recorded, and every format that builds one root keeps its
+  // existing path untouched. An empty list is a branch with nothing live --
+  // real in Skip's model, compiles nothing, still links.
+  if (declared === undefined || declared === null) return null
+  if (!Array.isArray(declared) || declared.some(root => typeof root !== 'string' || !root.trim())) {
+    throw new Error(
+      `${project}: liveRoots in .tlda-daemon.yaml at ${revision} is not a list of paths`
+      + ` (${JSON.stringify(declared)}). Refusing rather than reading it as "no roots are live".`,
+    )
+  }
+  return declared.map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+}
+
 async function refuseConflictingLiveRoots(project, { revision, liveRoots }) {
   if (!Array.isArray(liveRoots) || !revision) return
   const lifecycle = await sourceLifecycleStore(project)
@@ -1518,6 +1586,12 @@ async function recordDisposition(job, state, result = null) {
  * superseded declaration.
  */
 export async function admitProposal(submission, options = {}) {
+  // Read from the revision being proposed, so the snapshot recorded against it
+  // is the declaration that revision itself carries.
+  if (!Array.isArray(submission.liveRoots)) {
+    const declared = await liveRootsDeclaredAt(submission.project, submission.revision)
+    if (declared) submission = { ...submission, liveRoots: declared }
+  }
   // No catch, and no compensating cancellation. `checkBeforeAdmit` refuses a
   // conflicting snapshot before any row is written, so there is nothing to
   // undo — and the cancellation I had here was actively destructive: a
