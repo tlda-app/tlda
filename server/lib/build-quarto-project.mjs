@@ -397,20 +397,24 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
     // occurrences the boundary had rejected and produced a doubly-prefixed path
     // when one reference was a prefix of another. Both found by
     // sane-book-consultant reading the diff.
+    // ONLY THE PROGRAM FIELDS. `contents[].source` holds the JavaScript; every
+    // other string in the payload is something else -- a name, a mode, a label --
+    // and rewriting those was over-broad. The earlier visitor walked every string
+    // value in the tree, which would have scoped a path appearing in any of them.
+    if (!Array.isArray(payload?.contents)) continue
     let changed = false
-    const visit = node => {
-      if (typeof node === 'string') {
-        const next = rewriteLiteralsIn(node, { rendered, buildId, trees, onRewrite: () => { rewrites += 1 } })
-        if (next !== node) changed = true
-        return next
-      }
-      if (Array.isArray(node)) return node.map(visit)
-      if (node && typeof node === 'object') {
-        return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, visit(value)]))
-      }
-      return node
+    const updated = {
+      ...payload,
+      contents: payload.contents.map(entry => {
+        if (!entry || typeof entry.source !== 'string') return entry
+        const next = rewriteLiteralsIn(entry.source, {
+          rendered, buildId, trees, onRewrite: () => { rewrites += 1 },
+        })
+        if (next === entry.source) return entry
+        changed = true
+        return { ...entry, source: next }
+      }),
     }
-    const updated = visit(payload)
     if (!changed) continue
 
     // Re-encoded from the parsed structure, so escaping is the serializer's job
@@ -429,37 +433,102 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
 }
 
 /**
- * Rewrite asset paths that appear as QUOTED STRING LITERALS in a JS program.
+ * Rewrite asset paths that appear as string literals in a JS program.
  *
- * Scans for literal spans rather than searching the program text, so a path
- * mentioned in a comment, built by concatenation, or appearing inside a longer
- * identifier is not touched. A literal is rewritten only when its ENTIRE value
- * is a path this render produced -- the same rule the attribute rewriter uses,
- * and the reason a partial match cannot drag a longer path with it.
+ * QUOTE SCANNING IS NOT PARSING, which is what the version before this did: it
+ * walked for quote characters, so a quoted path inside a `//` comment, a block
+ * comment, or a regex literal was treated as a reference -- while its own
+ * docstring claimed comments were safe. imac-push-to-deploy and
+ * sane-book-consultant both caught that the claim and the code disagreed.
+ *
+ * So this tracks the states that can contain a quote without it opening a
+ * string: line comments, block comments, and regex literals. The regex case uses
+ * the standard previous-significant-token test, because `/` is division or a
+ * regex depending on what came before it.
+ *
+ * A literal is rewritten only when its ENTIRE value is a path this render
+ * produced, so a path mentioned inside a sentence is not a reference.
  */
 function rewriteLiteralsIn(program, { rendered, buildId, trees, onRewrite }) {
   if (!program.includes('site_libs/')) return program
   let out = ''
   let index = 0
+  // The last character that was neither whitespace nor part of a comment, which
+  // is what decides whether `/` opens a regex or divides.
+  let previous = ''
   while (index < program.length) {
     const char = program[index]
-    if (char !== '"' && char !== "'" && char !== '`') { out += char; index += 1; continue }
-    // A literal span: from this quote to its unescaped partner.
-    const quote = char
-    let cursor = index + 1
-    let value = ''
-    let closed = false
-    while (cursor < program.length) {
-      if (program[cursor] === '\\') { value += program.slice(cursor, cursor + 2); cursor += 2; continue }
-      if (program[cursor] === quote) { closed = true; break }
-      value += program[cursor]
-      cursor += 1
+    const next = program[index + 1]
+
+    if (char === '/' && next === '/') {
+      const stop = program.indexOf('\n', index)
+      const until = stop === -1 ? program.length : stop
+      out += program.slice(index, until)
+      index = until
+      continue
     }
-    if (!closed) { out += program.slice(index); break }
-    out += quote + scopedLiteralValue(value, { rendered, buildId, trees, onRewrite }) + quote
-    index = cursor + 1
+    if (char === '/' && next === '*') {
+      const stop = program.indexOf('*/', index + 2)
+      const until = stop === -1 ? program.length : stop + 2
+      out += program.slice(index, until)
+      index = until
+      continue
+    }
+    if (char === '/' && regexCanStartAfter(previous)) {
+      // A regex literal: copied through, with character classes respected so a
+      // `/` inside `[...]` does not end it early.
+      let cursor = index + 1
+      let inClass = false
+      while (cursor < program.length) {
+        const current = program[cursor]
+        if (current === '\\') { cursor += 2; continue }
+        if (current === '[') inClass = true
+        else if (current === ']') inClass = false
+        else if (current === '/' && !inClass) break
+        else if (current === '\n') break
+        cursor += 1
+      }
+      out += program.slice(index, Math.min(cursor + 1, program.length))
+      index = cursor + 1
+      previous = '/'
+      continue
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      const quote = char
+      let cursor = index + 1
+      let value = ''
+      let closed = false
+      while (cursor < program.length) {
+        if (program[cursor] === '\\') { value += program.slice(cursor, cursor + 2); cursor += 2; continue }
+        if (program[cursor] === quote) { closed = true; break }
+        value += program[cursor]
+        cursor += 1
+      }
+      if (!closed) { out += program.slice(index); break }
+      out += quote + scopedLiteralValue(value, { rendered, buildId, trees, onRewrite }) + quote
+      index = cursor + 1
+      previous = quote
+      continue
+    }
+
+    out += char
+    if (!/\s/.test(char)) previous = char
+    index += 1
   }
   return out
+}
+
+/**
+ * Whether a `/` at this point opens a regex rather than dividing.
+ *
+ * After a value -- an identifier, a number, a closing bracket -- `/` is
+ * division. After an operator, a comma, an opening bracket or nothing at all, it
+ * opens a regex. This is the ordinary heuristic and it is why the scanner needs
+ * to remember the previous significant character.
+ */
+function regexCanStartAfter(previous) {
+  if (!previous) return true
+  return '(,=:[!&|?{};+-*%<>~^'.includes(previous)
 }
 
 /** A literal's value, scoped when it is wholly a path this render produced. */

@@ -28,10 +28,17 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
   // missing a file. Nothing removed `instanceRoot` on any of those paths, so each
   // failure left a full private instance behind for good.
   //
-  // ON A FULL DISK THAT IS SELF-REINFORCING, which is how 110G of 128G became
-  // undeleted instances: ENOSPC fails the seed copy, the half-copied instance
-  // stays, the disk is fuller, the next build is likelier to fail the same way.
-  // Located by imac-push-to-deploy and book-build-advocate-jr.
+  // On a full disk the pattern feeds itself: ENOSPC fails the seed copy, the
+  // half-copied instance stays, the disk is fuller, and the next build is
+  // likelier to fail the same way.
+  //
+  // WHAT IS ESTABLISHED, AND WHAT IS NOT. Measured by imac-push-to-deploy: a
+  // large accumulation of undeleted private instances, and one surviving
+  // instance beside one failed revision whose cause is this window. NOT
+  // established: that this window produced most of them -- a worker killed
+  // between allocation and either handler leaves an instance too, and nothing
+  // in process can cover that. So this closes a window; it does not account for
+  // the backlog, and the earlier version of this comment claimed it did.
   //
   // RETHROWN, NEVER SWALLOWED. The caller must still see exactly the failure it
   // would have seen; this adds cleanup, not tolerance, and a build that cannot
