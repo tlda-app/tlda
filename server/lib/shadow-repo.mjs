@@ -400,7 +400,7 @@ export async function readShadowSourceScope(name) {
  * this source, and without the forced commit the end sentinel rewrite is a
  * same-hash no-op that strands the viewer on the intermediate state.
  */
-export /**
+/**
  * Stage the shadow tree, reporting what actually went wrong.
  *
  * `Command failed: git add -A` with empty stderr is what a timeout's SIGTERM
@@ -424,7 +424,7 @@ async function stageEverything(repoDir) {
   }
 }
 
-async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
+export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
   // The two halves are rooted DIFFERENTLY and that is deliberate, so nobody
   // "corrects" one to match the other:
   //
