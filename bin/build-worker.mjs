@@ -500,6 +500,13 @@ process.on('message', async (msg) => {
           // live-root snapshot intersected with its change set. `null` for every
           // format that does not select among roots.
           liveRootsToCompile: relevance?.liveRootsToCompile ?? null,
+          // Dropped here until sane-book-consultant found it: `renderRelevance`
+          // computed it and the adapter consumed it, but nothing carried it
+          // across this hop, so an ordinary project arrived with no roots and
+          // refused its own build. Every field the relevance step produces has
+          // to be passed, and `.scratch/check-relevance-wiring.mjs` now fails
+          // when one is not.
+          ordinaryRoots: relevance?.ordinaryRoots ?? null,
           branch: msg.branch || 'main',
           reporter: getBuildReporter(),
           log: console.log,
