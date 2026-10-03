@@ -163,6 +163,13 @@ async function readAll(req, params, label, window = {}) {
 // ---- rendering --------------------------------------------------------------
 
 const ACTOR = { activity: 'TOOL', chat: 'MSG' }
+
+// Nesting is blockquote depth, not leading spaces. Four leading spaces is an
+// indented code block in CommonMark, so expressing the second level of
+// expansion as indentation rendered a whole nested conversation as source text.
+// A quote prefix nests, keeps the Markdown inside it live, and still reads as
+// nesting where nothing renders it at all.
+const quote = (level) => '> '.repeat(level)
 const indentBlock = (text, pad) => String(text).split('\n').map(l => `${pad}${l}`).join('\n')
 
 // A malformed metadata blob is reported and kept, never swallowed into `{}`:
@@ -178,8 +185,26 @@ function readMetadata(raw) {
 
 const anchorFor = (identity, counter) => `expansion-${counter}`
 
-function renderRow(row, ctx, indent) {
-  const pad = '  '.repeat(indent)
+// The name an id carried AT SEND TIME, which every fleet row stamps as
+// `fromName` / `toNames`, with `→now:` when the agent has since been renamed.
+// The live registry is only the fallback: it holds whoever answers to that id
+// today, and a selected-agent run holds almost nobody, so leaning on it printed
+// every other participant as `(nameless)`.
+function nameAtSend(id, periodName, nowName, ctx) {
+  if (!id) return ''
+  // Recorded name first, then the registry, then a lookup. `event-by-id`
+  // returns an event without the `fromName` stamp a search row carries, and a
+  // selected-agent run's registry holds almost nobody -- between them, a
+  // message from a perfectly well-known agent printed as `(nameless)`.
+  const recorded = periodName === undefined || periodName === null ? null : periodName
+  const nm = recorded ?? ctx.registryName(id) ?? ctx.lookupName(id)
+  let out = `${nm || '(name not recorded and id not found)'} ${id}`
+  if (nowName != null && nowName !== nm) out += ` →now:${nowName}`
+  return out
+}
+
+function renderRow(row, ctx, level) {
+  const pad = quote(level)
   const ts = String(row.timestamp ?? '(no timestamp)')
   const parts = []
 
@@ -192,8 +217,10 @@ function renderRow(row, ctx, indent) {
   } else {
     const type = row.type || 'event'
     const { metadata, note, raw } = readMetadata(row.metadata)
-    const from = ctx.nameOf(row.from_id || row.from)
-    const to = (row.recipients || []).map(ctx.nameOf).filter(Boolean).join(', ')
+    const from = nameAtSend(row.from_id || row.from, row.fromName, row.fromNameNow, ctx)
+    const to = (row.recipients || [])
+      .map((id, i) => nameAtSend(id, row.toNames?.[i], row.toNamesNow?.[i], ctx))
+      .filter(Boolean).join(', ')
     parts.push(`${pad}[${ts}] ${ACTOR[type] || type.toUpperCase()}  ${from}${to ? ` → ${to}` : ''}`
       + `${row.id != null ? `  ${type}#${row.id}` : ''}${row.task_id ? `  task=${row.task_id}` : ''}`)
     if (note) {
@@ -206,12 +233,18 @@ function renderRow(row, ctx, indent) {
 
   // The stored row, verbatim. The rendering above is a reading of it; this is
   // the record, so a field this renderer has no case for is still in the file.
-  parts.push(indentBlock('<details><summary>stored row</summary>', `${pad}  `))
-  parts.push(indentBlock('```json', `${pad}  `))
-  parts.push(indentBlock(JSON.stringify(row, null, 1), `${pad}  `))
-  parts.push(indentBlock('```', `${pad}  `))
-  parts.push(indentBlock('</details>', `${pad}  `))
-  return parts.filter(Boolean).join('\n')
+  //
+  // The blank lines are load-bearing: a fence opened on the line after
+  // `<summary>` is inside an HTML block, and CommonMark reads it as inline code
+  // rather than a code block, so the JSON came out as one long `<code>` run.
+  parts.push(`${pad}<details><summary>stored row</summary>`)
+  parts.push(pad.trimEnd() || '')
+  parts.push(indentBlock('```json', pad))
+  parts.push(indentBlock(JSON.stringify(row, null, 1), pad))
+  parts.push(indentBlock('```', pad))
+  parts.push(pad.trimEnd() || '')
+  parts.push(`${pad}</details>`)
+  return parts.filter(l => l !== null && l !== undefined).join('\n')
 }
 
 // Identity for cycle detection is the RESOLVED request, not `semanticKey`:
@@ -306,11 +339,10 @@ async function expansionRows(descriptor, ctx, label) {
   return { rows, ordered: true, note: null }
 }
 
-// `indent` is how deep the text is nested; `level` is how many expansions have
-// happened. They are not the same number -- indentation steps by more than one
-// per expansion -- and `--depth` means levels.
-async function expandRow(row, ctx, indent, level) {
-  const text = renderRow(row, ctx, indent)
+// `level` is how many expansions deep this row is, which is both the recursion
+// count `--depth` bounds and the blockquote depth it renders at.
+async function expandRow(row, ctx, level) {
+  const text = renderRow(row, ctx, level)
   if (row.source === 'session' || row.type !== 'activity' || level >= ctx.maxDepth) return text
 
   const { metadata } = readMetadata(row.metadata)
@@ -319,7 +351,7 @@ async function expandRow(row, ctx, indent, level) {
   )
   if (!descriptor) return text
 
-  const pad = '  '.repeat(indent + 1)
+  const pad = quote(level + 1)
   const identity = expansionIdentity(descriptor)
   const seenAt = ctx.expanded.get(identity)
   if (seenAt) {
@@ -352,7 +384,7 @@ async function expandRow(row, ctx, indent, level) {
   }
 
   const nested = []
-  for (const r of ordered) nested.push(await expandRow(r, ctx, indent + 2, level + 1))
+  for (const r of ordered) nested.push(await expandRow(r, ctx, level + 1))
   const cut = level + 1 >= ctx.maxDepth
     ? ` — depth ${ctx.maxDepth} reached, so calls inside these rows are not expanded`
     : ''
@@ -432,7 +464,7 @@ const main = async () => {
 
   const agentName = (a) => a.name || a.friendly_name || null
   const nameById = new Map(agents.map(a => [a.id, agentName(a) || a.id]))
-  const nameOf = (id) => (id ? `${nameById.get(id) || '(nameless)'} ${id}` : '')
+  const registryName = (id) => nameById.get(id) || null
   const projectOf = (a) => {
     const label = (a.labels || []).find(l => String(l).startsWith('project:'))
     return label ? String(label).slice('project:'.length) : NO_PROJECT
@@ -470,9 +502,36 @@ const main = async () => {
       const rows = [...fleetRows, ...sessionRows].sort((a, b) =>
         String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id)))
 
-      const ctx = { req, nameOf, maxDepth: DEPTH, expanded: new Map(), counter: 0, problem: problemHere }
+      const looked = new Map()
+      const lookupName = (id) => looked.get(id) ?? null
+      const ctx = {
+        req, registryName, lookupName, maxDepth: DEPTH,
+        expanded: new Map(), counter: 0, problem: problemHere,
+      }
+      // Resolve every id the stream mentions that the roster read did not
+      // cover, in batches the route accepts, before anything renders.
+      const mentioned = new Set()
+      for (const row of rows) {
+        for (const id of [row.from_id, row.from, row.agentId, ...(row.recipients || [])]) {
+          if (id && !nameById.has(id)) mentioned.add(id)
+        }
+      }
+      const pending = [...mentioned]
+      for (let i = 0; i < pending.length; i += 200) {
+        const batch = pending.slice(i, i + 200)
+        try {
+          const url = new URL(`${FLEET_SERVER}/api/agents/lookup`)
+          url.searchParams.set('ids', batch.join(','))
+          const res = await fetch(url)
+          if (!res.ok) throw new Error(`/api/agents/lookup answered ${res.status}`)
+          for (const a of (await res.json()).agents || []) {
+            if (a?.id) looked.set(a.id, a.friendly_name || a.name || null)
+          }
+        } catch (e) { problemHere(`name lookup for ${batch.length} id(s): ${e.message}`) }
+      }
+
       const rendered = []
-      for (const row of rows) rendered.push(await expandRow(row, ctx, 0, 0))
+      for (const row of rows) rendered.push(await expandRow(row, ctx, 0))
 
       const dir = path.join(OUT, 'projects', slug(project))
       fs.mkdirSync(dir, { recursive: true })
@@ -556,15 +615,19 @@ links to the earlier expansion instead of repeating it, so a conversation that
 read itself terminates. **An expansion that fails says so on the row and in the
 summary above; it is not silently empty.**
 
-**An expansion is a re-evaluation, not the recorded output of the call.** The
-tool's own result is not in the store, so the call's arguments are replayed
-against the database as it stands at the export cutoff. For a chronological
-thread read that reproduces the rows the call covered. For a search it does not
-reproduce a ranking: relevance is computed now, over a candidate pool the server
-caps at 2,000 rows per branch, and this dump keeps only the top \`N\` by that
-rank — growing \`N\` up to four times from the recorded page size and saying on
-the row when matches remain unread. So a nested search shows what that query
-matches today, in today's order.
+**An expansion is a re-evaluation, not a reproduction.** It replays the call's
+recorded arguments against the records as they stand at the export cutoff; it is
+not the output the call returned at the time. Whatever of that original output
+was recorded is preserved separately, in the \`TRANSCRIPT\` rows and in any
+\`result:\` an activity row carries — the expansion does not replace it.
+
+So an expanded block can differ from what the agent saw. A thread read whose
+window was open at the top gains everything written since; a message amended
+after the call reads as its current version; and a search is not re-ranked but
+ranked afresh — relevance is computed now, over a candidate pool the server caps
+at 2,000 rows per branch, and this dump keeps the top \`N\` by that rank, growing
+\`N\` up to four times from the recorded page size and saying on the row when
+matches remain unread.
 
 ## What the record does not carry
 
