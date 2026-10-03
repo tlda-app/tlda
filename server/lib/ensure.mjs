@@ -32,7 +32,7 @@ const _execRaw = promisify(execCb)
 const execAsync = (cmd, opts = {}) => _execRaw(cmd, { maxBuffer: 50 * 1024 * 1024, ...opts })
 
 import {
-  existsSync, statSync, mkdirSync, readFileSync, writeFileSync,
+  existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
   copyFileSync, renameSync, rmSync,
 } from 'fs'
 import { join, basename, dirname, resolve } from 'path'
@@ -525,6 +525,14 @@ async function buildPdfExport(ctx, target) {
   mkdirSync(ctx.outDir, { recursive: true })
 
   try {
+    const cacheDir = join(projectDir(ctx.name), 'build-cache')
+    if (existsSync(cacheDir)) {
+      for (const file of readdirSync(cacheDir)) {
+        if (/\.(aux|bbl)$/.test(file)) {
+          copyFileSync(join(cacheDir, file), join(buildDir, file))
+        }
+      }
+    }
     let execErr = null
     try {
       await execAsync(
@@ -535,7 +543,7 @@ async function buildPdfExport(ctx, target) {
           env: {
             ...process.env,
             FLEET_ID: '',
-            TEXINPUTS: `${texDir}:${ctx.srcDir}:`,
+            TEXINPUTS: `${buildDir}:${texDir}:${ctx.srcDir}:`,
             BIBINPUTS: `${texDir}:${ctx.srcDir}:`,
           },
         },
