@@ -333,10 +333,6 @@ async function renderRelevance(msg, lifecycle) {
 const moduleLoadedAt = Date.now()
 let jobReceivedAt = null
 process.on('message', async (msg) => {
-  // The JOB message specifically: it carries `name`. The previous version marked
-  // any non-`rpc-result` message, so any other traffic arriving first would have
-  // become "job receipt".
-  if (msg?.name && jobReceivedAt === null) jobReceivedAt = Date.now()
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
     if (!pending) return
@@ -350,6 +346,11 @@ process.on('message', async (msg) => {
     return
   }
   if (msg?.t !== 'build') return
+  // AFTER the rpc-result guard and after the build guard, so only an accepted
+  // build job can set it. Two earlier versions marked any non-rpc message, then
+  // any message carrying `name`, both before the guards -- `t === 'build'` is the
+  // discriminator the handler itself already uses.
+  if (jobReceivedAt === null) jobReceivedAt = Date.now()
   let instanceRoot = null
   const heartbeat = BUILD_HEARTBEAT_MS > 0
     ? setInterval(() => process.send?.({ t: 'heartbeat' }), BUILD_HEARTBEAT_MS)
@@ -568,7 +569,7 @@ process.on('message', async (msg) => {
     // publish RPC so the boundary is this line rather than a later one.
     console.log(
       `[build-worker] ${msg.name}: spans --`
-      + ` receipt→materialize ${beforeMaterializeAt - (jobReceivedAt ?? moduleLoadedAt)}ms,`
+      + ` receipt→materialize ${jobReceivedAt === null ? 'n/a' : `${beforeMaterializeAt - jobReceivedAt}ms`},`
       + ` materialize ${materializedAt - beforeMaterializeAt}ms,`
       + ` materialize→buildDocument ${beforeBuildDocumentAt === null ? 'n/a' : `${beforeBuildDocumentAt - materializedAt}ms`},`
       + ` buildDocument→publish ${afterBuildDocumentAt === null ? 'n/a' : `${Date.now() - afterBuildDocumentAt}ms`}`,
@@ -626,8 +627,8 @@ process.on('message', async (msg) => {
     // The worker's own span, so the window the phases do not cover can be split
     // rather than attributed. `done` is sent here; the cleanup below still runs.
     console.log(
-      `[build-worker] ${msg.name}: ${Date.now() - (jobReceivedAt ?? moduleLoadedAt)}ms from job receipt to done,`
-      + ` after ${(jobReceivedAt ?? moduleLoadedAt) - moduleLoadedAt}ms idle between module evaluation and job receipt`,
+      `[build-worker] ${msg.name}: ${jobReceivedAt === null ? 'n/a' : `${Date.now() - jobReceivedAt}ms`} from job receipt to done,`
+      + ` after ${jobReceivedAt === null ? 'n/a' : `${jobReceivedAt - moduleLoadedAt}ms`} idle between module evaluation and job receipt`,
     )
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
