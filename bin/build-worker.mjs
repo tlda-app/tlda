@@ -137,6 +137,30 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * alike is how a declaration that never arrived reads as a decision, and the
  * opposite default (fall back to every root) is how one edit became 55 rows.
  */
+/**
+ * Does this project choose among several roots, or does it have just the one?
+ *
+ * The question matters because `selectLiveRootsToCompile` REFUSES a revision
+ * carrying no declaration, which is right for a book — a missing or misspelled
+ * declaration must not quietly compile nothing and report success — and wrong
+ * for an ordinary qmd project, which would then refuse every build for want of
+ * a declaration it has no reason to carry. Gating on `format === 'qmd'` alone
+ * did exactly that.
+ *
+ * So the gate is the number of roots, not the format: a project with one
+ * declared root has nothing to select from and keeps its existing path, while a
+ * project with several must say which are live. A book that loses its
+ * declaration still lands in the refusing branch, which is the case the
+ * refusal exists for.
+ */
+export function selectsAmongRoots(project) {
+  if (project?.format !== 'qmd') return false
+  // `n` is the stored declared-roots list, written at link time; a project
+  // without one declares its single `mainFile` and nothing else.
+  const declared = Array.isArray(project?.n) ? project.n : []
+  return declared.length > 1
+}
+
 export function selectLiveRootsToCompile(lifecycles, sourceRevision, changedFiles) {
   const row = (lifecycles || []).find(item => item.sourceRevision === sourceRevision)
   if (!Array.isArray(row?.liveRoots)) {
@@ -232,10 +256,11 @@ async function renderRelevance(msg, lifecycle) {
       // reach back and change what this revision compiles. `null` means the
       // revision carries no snapshot, which is NOT "every root" — see
       // `selectLiveRootsToCompile`.
-      // Only computed for the format that selects among many roots. An
+      // Only computed for a project that actually selects among many roots. An
       // ordinary single-root project never reaches this and keeps its existing
-      // path — latex resolves its own root from `project.mainFile`.
-      liveRootsToCompile: project?.format === 'qmd'
+      // path — latex resolves its own root from `project.mainFile`, and a qmd
+      // talk or worksheet with one root has nothing to select from.
+      liveRootsToCompile: selectsAmongRoots(project)
         ? selectLiveRootsToCompile(lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles)
         : null,
     }

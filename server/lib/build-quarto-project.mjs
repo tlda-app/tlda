@@ -31,7 +31,7 @@ import { parse as parseYaml } from 'yaml'
 export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
-  liveRootsToCompile = [],
+  liveRootsToCompile = null,
   declaredRoots = null,
   branch = 'main',
   sourceRevision = null,
@@ -41,8 +41,17 @@ export async function buildQuartoProject(name, log = console.log, {
   if (!projectDir || !outputDir) throw new Error(`[qmd] ${name}: a build requires projectDir and outputDir`)
   if (!sourceRevision) throw new Error(`[qmd] ${name}: a build requires its source revision, which the artifact records`)
 
+  // `null` -- a project that does not select among roots -- builds every root it
+  // declares, which for a single-root talk or worksheet is its one root and is
+  // exactly the ordinary path. `[]` is a live-root project where nothing live
+  // changed: it compiles nothing and relinks, which is the whole point of the
+  // model. Treating those two as the same thing is what made an ordinary qmd
+  // project compile nothing and call it a success.
+  const declared = declaredRoots || declaredRootsOfRevision(projectDir)
+  const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
+
   const compiled = []
-  for (const root of liveRootsToCompile) {
+  for (const root of toCompile) {
     const result = await compileQuartoRoot({ projectDir, root, name, log })
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's
@@ -69,10 +78,7 @@ export async function buildQuartoProject(name, log = console.log, {
   // Always relink, even when nothing compiled: the assembled tree is what the
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
-  const toc = linkBook({
-    project: name, branch, into: outputDir, storeRoot, log,
-    declaredRoots: declaredRoots || declaredRootsOfRevision(projectDir),
-  })
+  const toc = linkBook({ project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared })
   return {
     ok: true,
     compiled,

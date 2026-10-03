@@ -16,7 +16,12 @@ const adapters = [
   { id: 'quarto', renderer: 'quarto', build: (context) => buildQuartoProject(context.name, context.log, {
     projectDir: context.projectDir,
     outputDir: context.outputDir,
-    liveRootsToCompile: context.liveRootsToCompile ?? [],
+    // NULL IS NOT AN EMPTY LIST. `null` means this project does not select
+    // among roots, so the adapter builds its declared root the ordinary way;
+    // `[]` means a live-root project where nothing live changed, which compiles
+    // nothing and relinks. Coalescing them made a single-root qmd project
+    // compile nothing and report success.
+    liveRootsToCompile: context.liveRootsToCompile,
     branch: context.branch ?? 'main',
     sourceRevision: context.sourceRevision ?? null,
   }) },
