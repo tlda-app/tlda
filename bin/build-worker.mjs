@@ -326,6 +326,10 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
+// WHEN THIS WORKER GOT THE JOB. Module load happens before any of this, so a span
+// measured from here excludes process spawn and import time -- which is itself one
+// of the places the unlocated 16.5s could be, and this cannot see it.
+const workerEntryAt = Date.now()
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -594,6 +598,9 @@ process.on('message', async (msg) => {
     if (!relevance?.skip) {
       sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state }])
     }
+    // The worker's own span, so the window the phases do not cover can be split
+    // rather than attributed. `done` is sent here; the cleanup below still runs.
+    console.log(`[build-worker] ${msg.name}: ${Date.now() - workerEntryAt}ms from job receipt to done`)
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
   } catch (e) {
