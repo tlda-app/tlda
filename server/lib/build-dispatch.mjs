@@ -578,7 +578,29 @@ function applyIncrementalItem({ liveProject, instanceProject, transaction, item,
 }
 
 export async function publishBuildInstance(name, sourceRevision, acceptSeq, instanceProject, reports = [], replacedItems = PUBLISH_REPLACED_ITEMS, reportSinks = SINKS) {
-  return serializedPublication(name, async () => {
+  // WHERE THE UNINSTRUMENTED TIME GOES. Measured end to end on two builds of the
+  // same chapter: commit to published was 56.1s and 45.1s, while admission,
+  // instance materialization, render, retention and linking together accounted
+  // for 41.5s and 32.4s -- leaving ~14.6s and ~12.7s with no owner. That
+  // remainder is larger than the whole 10-second bar, and it is the same size in
+  // both arrangements, so it is not book-specific.
+  //
+  // Three numbers, because the first question is whether the time is spent
+  // WAITING for the publication lock or DOING the publication: this call is
+  // wrapped in `serializedPublication`, so a queued build can sit here without
+  // any of its own work appearing anywhere.
+  const enteredAt = Date.now()
+  let acquiredAt = enteredAt
+  const finish = result => {
+    const now = Date.now()
+    console.log(
+      `[publish:${name}] ${sourceRevision.slice(0, 9)}: waited ${acquiredAt - enteredAt}ms for the`
+      + ` publication lock, then published in ${now - acquiredAt}ms (${now - enteredAt}ms total)`,
+    )
+    return result
+  }
+  return finish(await serializedPublication(name, async () => {
+    acquiredAt = Date.now()
     const lifecycle = await sourceLifecycleStore(name)
     /**
      * Say that this publication did not happen, and why.
@@ -915,7 +937,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       })
       throw error
     }
-  })
+  }))
 }
 
 export async function recoverBuildPublications() {
