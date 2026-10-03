@@ -2647,8 +2647,33 @@ async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = tru
 
 async function markAgentDeadAndRetire(agentId, reason = null) {
   if (!agentId) return
+  // Who to tell if a process turns up for this identity afterwards, read
+  // BEFORE the death. `markDead` retires the agent's tasks, so the party who
+  // was waiting on it stops being findable in the very motion that creates the
+  // thing they would need to be told about.
+  //
+  // Measured on the live testing server, 2026-10-03 09:52:43Z: the login notice
+  // fired correctly for `dead-login-probe`, resolved its owner from active
+  // tasks, found none because the death had just retired the only one, and
+  // reached nobody. The lifecycle event landed; the chat did not.
+  let noticeOwner = null
+  try {
+    const tasks = await fleetStore.getActiveTasksByAgent?.(agentId) || []
+    const agent = await fleetStore.getAgent?.(agentId)
+    noticeOwner = tasks[0]?.delegated_by || agent?.parent_agent_id || null
+  } catch (e) {
+    // Swallowed deliberately: this is a provenance read on the way to a death
+    // that must not fail. Losing the owner costs the notice its addressee and
+    // the lifecycle event still announces the state; failing the death instead
+    // would leave a live row the server keeps delivering to, which is the
+    // defect this whole change exists to remove.
+    console.warn(`[fleet] death notice owner for ${agentId} unresolved: ${e?.message || e}`)
+  }
   await fleetStore.markDead?.(agentId)
   await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+  if (noticeOwner) {
+    await fleetStore.updateAgentMeta?.(agentId, { retiredNoticeOwner: { id: noticeOwner, reason: reason || null } })
+  }
   await retireAgentOnOwningDaemon(agentId, reason)
 }
 

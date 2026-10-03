@@ -5110,14 +5110,18 @@ export class FleetStore {
     return this.getAgent(id);
   }
 
+  // Both keys death wrote: the notice arming flag and the owner recorded to
+  // receive it. Revival makes each untrue, and leaving the owner behind would
+  // address the next death's notice to whoever was waiting on the last one.
   clearDeadIdentityLoginNotice(id) {
     const row = this._getAgent.get(id);
     if (!row?.metadata) return;
     let metadata;
     try { metadata = JSON.parse(row.metadata); } catch { return; }
     if (typeof metadata !== 'object' || metadata === null) return;
-    if (!('deadIdentityLoginRefused' in metadata)) return;
-    delete metadata.deadIdentityLoginRefused;
+    const keys = ['deadIdentityLoginRefused', 'retiredNoticeOwner'].filter(k => k in metadata);
+    if (!keys.length) return;
+    for (const k of keys) delete metadata[k];
     this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
       .run(JSON.stringify(metadata), id);
   }

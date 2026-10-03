@@ -36,12 +36,22 @@ export function alreadyAnnounced(agent) {
   return !!(agent?.metadata && typeof agent.metadata === 'object' && agent.metadata[DEAD_LOGIN_MARKER])
 }
 
-// Who hears about it. The agent's open task names the party who is waiting on
-// it, which is the one reader for whom this is actionable; its parent is the
-// next best. With neither, the event below is the announcement -- it carries no
-// recipient and still surfaces in the monitoring views, which is why this
-// function never ends in silence.
+// Who hears about it.
+//
+// `retiredNoticeOwner` is written at death, and it is the only one of these
+// that can be relied on: death retires the agent's tasks, so by the time a
+// process turns up and gets refused, the open task that named the waiting party
+// is gone. Resolving from active tasks here looks right and reaches nobody --
+// measured on the live testing server 2026-10-03 09:52:43Z, which is why the
+// record is taken before the death rather than reconstructed after it.
+//
+// The live-task and parent lookups stay as fallbacks for a row that died before
+// this record existed. With none of the three, the lifecycle event is the
+// announcement: it carries no recipient and still surfaces in the monitoring
+// views, so this never ends in silence.
 async function resolveOwner(store, agent) {
+  const recorded = agent.metadata?.retiredNoticeOwner?.id || null
+  if (recorded) return recorded
   const tasks = await store.getActiveTasksByAgent?.(agent.id) || []
   return tasks[0]?.delegated_by || agent.parent_agent_id || null
 }
