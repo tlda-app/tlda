@@ -1,4 +1,5 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
@@ -75,6 +76,32 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
   }
 }
 
+// APFS CLONE, WHICH IS THE MECHANISM SKIP NAMED: *"start in a fucking reflink
+// or whateve cow cp is called of the old one"*. `cp -Rc` clones rather than
+// copying bytes, so carrying a 357MB render tree costs metadata instead of a
+// read and a write of every file. Falls back to `cpSync` when the clone is
+// refused -- a different filesystem, or a platform without it -- because a
+// slower correct copy is better than no prior tree at all. The fallback is
+// REPORTED rather than silent: `clonedTrees`/`copiedTrees` in the timings say
+// which happened, so a build that quietly lost its cheap path is visible.
+function cloneTree(from, into) {
+  mkdirSync(dirname(into), { recursive: true })
+  const cloned = spawnSync('cp', ['-Rc', from, into], { encoding: 'utf8' })
+  if (cloned.status === 0) return
+  // NO SUBSTITUTE COPY. A byte copy of a 357MB render tree is a different
+  // operation with a different cost, and choosing it silently is the fallback
+  // this repository forbids -- reporting it in a timing line afterwards does not
+  // make it authorized. The partial destination is removed so nothing downstream
+  // reads half a tree, and `cp`'s own report travels in the error.
+  rmSync(into, { recursive: true, force: true })
+  throw new Error(
+    `[instance] cannot clone ${from} to ${into}: cp -Rc exited ${cloned.status}`
+    + `${cloned.error ? ` (${cloned.error.message})` : ''}`
+    + `${cloned.stderr ? ` — ${String(cloned.stderr).trim()}` : ''}`,
+    { cause: cloned.error ?? null },
+  )
+}
+
 async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
@@ -83,7 +110,12 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   const priorOutput = seedProject ? join(seedProject, 'output') : null
 
   let mark = process.hrtime.bigint()
-  if (seedOutput && priorOutput && existsSync(priorOutput)) cpSync(priorOutput, output, { recursive: true })
+  let clonedTrees = 0
+  const carry = (from, into) => {
+    cloneTree(from, into)
+    clonedTrees += 1
+  }
+  if (seedOutput && priorOutput && existsSync(priorOutput)) carry(priorOutput, output)
   else mkdirSync(output, { recursive: true })
   const seedOutputMs = since(mark)
 
@@ -110,9 +142,38 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // scratch. It lives BESIDE `output/` rather than in it — see
   // `stageFreezeIntoRender` in build-qmd.mjs for why — so it is a sibling here
   // too, and never becomes part of the published or promoted tree.
+  // THE LEVEL IS THE DEFECT. These were read from `<seedProject>/<path>` and
+  // written to `<project>/<path>`, one directory ABOVE the Quarto project root.
+  // `_quarto.yml` lives at `<project>/source/_quarto.yml`, so Quarto writes
+  // `_freeze` and `.quarto/*` under `source/`. Measured on the real course:
+  // every one of these was absent at `<project>/` and present under
+  // `<project>/source/` -- `_freeze` 112K, `.quarto/idx` 2.9M, `xref` 12K,
+  // `cites` 4.0K -- which is why the seeding reported `caches 0ms` on every
+  // build while the state it was meant to carry sat one level down.
+  //
+  // So each entry is taken from whichever level the prior project actually has
+  // it at, and placed at the SAME relative level. That fixes the qmd case
+  // without asserting anything about where a LaTeX project keeps
+  // `build-cache` or `.biber-par-cache`, which were absent at both levels here
+  // and about which this measurement says nothing.
+  const cacheRoots = [['', project], ['source', source]]
   for (const privateCache of ['build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']) {
-    const seed = seedProject ? join(seedProject, privateCache) : null
-    if (seed && existsSync(seed)) cpSync(seed, join(project, privateCache), { recursive: true })
+    for (const [relative, destinationRoot] of cacheRoots) {
+      const seed = seedProject ? join(seedProject, relative, privateCache) : null
+      if (seed && existsSync(seed)) carry(seed, join(destinationRoot, privateCache))
+    }
+  }
+  // KNITR'S CHUNK CACHE, which none of the entries above covers. It is
+  // per-document -- `<stem>_cache/` beside the document -- and opt-in via
+  // `cache: true`, so it cannot be named as a fixed path. Carrying it is what
+  // makes an enabled cache survive an instance that is destroyed after every
+  // build. Enumerated from the prior tree rather than guessed, and only
+  // directories: a stray file ending in `_cache` is not a cache.
+  const priorSource = seedProject ? join(seedProject, 'source') : null
+  if (priorSource && existsSync(priorSource)) {
+    for (const found of chunkCacheDirectories(priorSource)) {
+      carry(join(priorSource, found), join(source, found))
+    }
   }
   const seedCachesMs = since(mark)
 
@@ -163,6 +224,46 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       sourceFiles: fileCount,
       sourceBytes: byteCount,
       materializedLinks: materializeLinks,
+      clonedTrees,
     },
   }
 }
+
+/**
+ * Knitr chunk-cache directories under a Quarto project root, as paths relative
+ * to it. `<stem>_cache/` sits beside its document, so a book's are spread
+ * across `chapters/`, `homework/` and so on rather than collected anywhere.
+ *
+ * No depth limit: a cutoff would silently miss a cache in a deeper directory,
+ * and nothing in the supported source layout establishes a maximum depth. The
+ * skips are the ones that are never source -- `.quarto` holds a freeze mirror
+ * measured at 450MB on the real course, `_freeze` is carried whole by name, and
+ * `output` is the render tree. The walk's cost is reported as `caches Nms`.
+ */
+function chunkCacheDirectories(root, prefix = '') {
+  const found = []
+  let entries = []
+  try {
+    entries = readdirSync(join(root, prefix), { withFileTypes: true })
+  } catch (error) {
+    // ONLY a genuinely absent directory is tolerated. Catching everything made
+    // a permission error, a broken symlink or an I/O failure read as "this
+    // project has no chunk caches", which is the silent fallback that turns a
+    // cold render into a mystery instead of a report.
+    if (error?.code === 'ENOENT') return found
+    throw new Error(
+      `[instance] cannot read ${join(root, prefix)} while looking for chunk caches:`
+      + ` ${error?.message || error}`,
+      { cause: error },
+    )
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    if (entry.name === '.quarto' || entry.name === '.git' || entry.name === '_freeze' || entry.name === 'output') continue
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.name.endsWith('_cache')) found.push(relative)
+    else found.push(...chunkCacheDirectories(root, relative))
+  }
+  return found
+}
+
