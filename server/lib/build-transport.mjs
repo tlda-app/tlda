@@ -538,9 +538,19 @@ export function createRemoteTransport({
         // transfer, and rotation (not teardown) owns deleting them.
         // Everything else staged here dies with the build.
         const snapshots = new Set([...rsyncSnapshots.values()].flat())
+        // These removals GATE `onExit`, which is what writes the row's terminal
+        // stamp, so they are inside the queue lifetime -- unlike the fire-and-forget
+        // removals elsewhere in this file.
+        const beforeStagedRemovalAt = Date.now()
         Promise.all(staged.map(dir => (
           snapshots.has(dir) ? null : rm(dir, { recursive: true, force: true }).catch(() => {})
-        ))).then(() => onExit(code, signal, output || ''))
+        ))).then(() => {
+          const elapsed = Date.now() - beforeStagedRemovalAt
+          if (staged.length > 0) {
+            console.log(`[build-transport] ${project}: removed ${staged.length} staged tree(s) in ${elapsed}ms before exit`)
+          }
+          return onExit(code, signal, output || '')
+        })
       }
 
       const fail = (message) => {

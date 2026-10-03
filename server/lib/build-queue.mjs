@@ -112,9 +112,17 @@ export function createBuildQueue({
 
   async function settle(row, state, result = null) {
     const terminal = state === 'complete' ? 'complete' : state === 'failed' ? 'failed' : 'killed'
+    // `store.settle` writes the row's terminal `updated_at`; everything after it
+    // is outside the queue lifetime any later reader can measure.
+    const beforeStoreSettleAt = Date.now()
     const saved = store.settle(row.id, terminal, result?.reason || result?.error || null)
+    const stampedAt = Date.now()
     if (!saved) return
     await recordDisposition(jobFromRow(saved), terminal, result)
+    console.log(
+      `[build-queue] ${row.project}: settle -- store write ${stampedAt - beforeStoreSettleAt}ms,`
+      + ` recordDisposition ${Date.now() - stampedAt}ms after the stamp`,
+    )
   }
 
   // Kill pending rows an admitted descendant supersedes. One pass, per project:

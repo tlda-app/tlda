@@ -326,12 +326,9 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
-// MODULE SCOPE, and imports are already evaluated by the time it runs. So the gap
-// between this and the job arriving is the wait for the message, NOT import cost
-// -- import and spawn happen before this line and remain unmeasured. The previous
-// version used this value as "job receipt", which was simply false.
+// Module scope, after imports are evaluated. The gap to job receipt is the wait
+// for work; fork and import happen before this and are unmeasured.
 const moduleLoadedAt = Date.now()
-let jobReceivedAt = null
 process.on('message', async (msg) => {
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
@@ -346,11 +343,7 @@ process.on('message', async (msg) => {
     return
   }
   if (msg?.t !== 'build') return
-  // AFTER the rpc-result guard and after the build guard, so only an accepted
-  // build job can set it. Two earlier versions marked any non-rpc message, then
-  // any message carrying `name`, both before the guards -- `t === 'build'` is the
-  // discriminator the handler itself already uses.
-  if (jobReceivedAt === null) jobReceivedAt = Date.now()
+  const jobReceivedAt = Date.now()
   let instanceRoot = null
   const heartbeat = BUILD_HEARTBEAT_MS > 0
     ? setInterval(() => process.send?.({ t: 'heartbeat' }), BUILD_HEARTBEAT_MS)
@@ -432,10 +425,8 @@ process.on('message', async (msg) => {
     // the queue, so there is no chapter row and no scope row to distinguish.
     const isQmd = acceptedProject?.format === 'qmd'
     const beforeMaterializeAt = Date.now()
-    // Declared out here because the buildDocument call sits in a nested block and
-    // the span line below has to read them. The first version referenced
-    // `globalThis.__tlda…` names nothing ever assigned, which would have reported
-    // 0ms silently.
+    // Declared here because the buildDocument call is in a nested block and the
+    // span line reads them.
     let beforeBuildDocumentAt = null
     let afterBuildDocumentAt = null
     const instance = await materializeBuildInstance({
@@ -565,16 +556,17 @@ process.on('message', async (msg) => {
     // A full project build replaces the whole published set. The unit-overlay
     // and scope-row variants went with the document coordinate.
     const replacedItems = relevance?.skip ? ['source'] : null
-    // The spans the inventory names, as the worker sees them. Printed before the
-    // publish RPC so the boundary is this line rather than a later one.
+    // Printed before the publish RPC, so that call is the boundary.
     console.log(
       `[build-worker] ${msg.name}: spans --`
-      + ` receipt→materialize ${jobReceivedAt === null ? 'n/a' : `${beforeMaterializeAt - jobReceivedAt}ms`},`
+      + ` receipt→materialize ${beforeMaterializeAt - jobReceivedAt}ms,`
       + ` materialize ${materializedAt - beforeMaterializeAt}ms,`
       + ` materialize→buildDocument ${beforeBuildDocumentAt === null ? 'n/a' : `${beforeBuildDocumentAt - materializedAt}ms`},`
+      + ` buildDocument ${beforeBuildDocumentAt === null || afterBuildDocumentAt === null ? 'n/a' : `${afterBuildDocumentAt - beforeBuildDocumentAt}ms`},`
       + ` buildDocument→publish ${afterBuildDocumentAt === null ? 'n/a' : `${Date.now() - afterBuildDocumentAt}ms`}`,
     )
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
+    const publicationReturnedAt = Date.now()
     // Refused is failed, not superseded: the tree this build produced was
     // judged unpublishable (a thin final over a manifested live tree), so
     // throwing takes the catch below — diagnostics out, nothing published,
@@ -618,17 +610,21 @@ process.on('message', async (msg) => {
     const completion = relevance?.skip
       ? { state: 'not_required', result: { ok: true } }
       : { state: 'built', result: { ok: true } }
+    const beforeRecordAt = Date.now()
     await callParent('recordBuildResult', [msg.name, msg.sourceRevision, msg.acceptSeq, completion.state, completion.result])
+    console.log(
+      `[build-worker] ${msg.name}: tail -- publication→record ${beforeRecordAt - publicationReturnedAt}ms,`
+      + ` recordBuildResult ${Date.now() - beforeRecordAt}ms`,
+    )
     // No terminal event for a source-only publish: no unit ran, so there is
     // no queue activity to report and Last result keeps its previous drain.
     if (!relevance?.skip) {
       sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state }])
     }
-    // The worker's own span, so the window the phases do not cover can be split
-    // rather than attributed. `done` is sent here; the cleanup below still runs.
+    // `done` is sent here; the cleanup in `finally` still runs after it.
     console.log(
-      `[build-worker] ${msg.name}: ${jobReceivedAt === null ? 'n/a' : `${Date.now() - jobReceivedAt}ms`} from job receipt to done,`
-      + ` after ${jobReceivedAt === null ? 'n/a' : `${jobReceivedAt - moduleLoadedAt}ms`} idle between module evaluation and job receipt`,
+      `[build-worker] ${msg.name}: ${Date.now() - jobReceivedAt}ms from job receipt to done,`
+      + ` after ${jobReceivedAt - moduleLoadedAt}ms idle between module evaluation and job receipt`,
     )
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
@@ -638,9 +634,7 @@ process.on('message', async (msg) => {
     if (heartbeat) clearInterval(heartbeat)
     if (instanceRoot) {
       setProjectPathOverride(msg.name, null)
-      // Synchronous, over the whole instance -- the source tree plus this build's
-      // output -- so it blocks the worker after `done` is sent. Timed because it
-      // is unmeasured and sits inside the window the phases do not cover.
+      // Synchronous, over the whole instance, after `done` is sent.
       const cleanupStartedAt = Date.now()
       try {
         rmSync(instanceRoot, { recursive: true, force: true })
