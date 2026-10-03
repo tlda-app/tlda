@@ -1030,7 +1030,20 @@ export function createDispatcherWithOptions(transport, options = {}) {
         job.sourceRevision,
         job.acceptSeq,
       )
-      return { ...job, scopeHeads: { publishedHead, scopeHead } }
+      // THE LIVE-ROOT SNAPSHOT TRAVELS THE SAME WAY, and for the same reason
+      // this function exists: the journal is a server-side sidecar that the
+      // executor's box never sees, so a worker-side lookup finds no row and
+      // reads as "this revision declares nothing live". Measured on the real
+      // surface -- a 43-root book refused its own build because the worker
+      // looked in a journal it cannot read. `source-lifecycle.mjs` says this in
+      // its header and I added the write path without applying it to the read.
+      //
+      // `null` when the revision records none, which is a real state (an
+      // ordinary project) and distinct from `[]` (nothing live).
+      const row = lifecycle.listRevisionLifecycles(job.name)
+        .find(entry => entry.sourceRevision === job.sourceRevision)
+      const liveRoots = Array.isArray(row?.liveRoots) ? row.liveRoots : null
+      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
       return job

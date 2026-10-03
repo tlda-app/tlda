@@ -140,8 +140,8 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
 /**
  * Does this project choose among several roots, or does it have just the one?
  *
- * The question matters because `selectLiveRootsToCompile` REFUSES a revision
- * carrying no declaration, which is right for a book — a missing or misspelled
+ * The question matters because `selectLiveRootsToCompile` returns null for a
+ * revision carrying no declaration, which is right for a book — a missing or misspelled
  * declaration must not quietly compile nothing and report success — and wrong
  * for an ordinary qmd project, which would then refuse every build for want of
  * a declaration it has no reason to carry. Gating on `format === 'qmd'` alone
@@ -177,8 +177,8 @@ export function declaredRootOf(project) {
 }
 
 
-export function selectLiveRootsToCompile(lifecycles, sourceRevision, changedFiles) {
-  const row = (lifecycles || []).find(item => item.sourceRevision === sourceRevision)
+export function selectLiveRootsToCompile(liveRoots, changedFiles) {
+  const row = { liveRoots }
   // NULL, NOT A THROW. A revision with no declaration is an ordinary project --
   // most of them are -- and refusing its build made every non-book qmd project
   // unbuildable. `null` means "does not select among roots", which the adapter
@@ -284,8 +284,15 @@ async function renderRelevance(msg, lifecycle) {
       // send a multi-root revision into "build every declared root", a full book
       // build, silently. A revision either carries a live-root declaration or it
       // does not, and once recorded that fact is immutable.
+      // FROM THE JOB, not from the journal. `operations.json` is a server-side
+      // sidecar never synced to an executor workspace, so reading it here found
+      // no row for any revision and a 43-root book refused its own build --
+      // measured on the real surface. `source-lifecycle.mjs` says exactly this
+      // in its header, and I added the write path without applying it to the
+      // read. The server resolves the snapshot and sends it, as it already does
+      // for `scopeHeads`. `forceRebuild` handling is preserved as it stands.
       liveRootsToCompile: selectLiveRootsToCompile(
-        lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, forceRebuild ? scopeChangedFiles : changedFiles,
+        msg.liveRoots, forceRebuild ? scopeChangedFiles : changedFiles,
       ),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a
