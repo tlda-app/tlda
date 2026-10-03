@@ -113,28 +113,32 @@ export async function buildQuartoProject(name, log = console.log, {
     const buildId = newBuildId()
     const stagedOutput = stageRootOutput(projectDir, root, log, buildId)
     const retainStartedAt = Date.now()
-    const retained = retainArtifact({
-      project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
-      // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
-      // Retaining `_book` wholesale gave every root an artifact containing
-      // every other root's pages, so the linker would assemble each chapter
-      // from a tree that also held stale copies of its siblings -- and the last
-      // root retained would decide what the others looked like. Found by
-      // sane-book-consultant as F19.
-      fromDir: stagedOutput,
-    })
-    // The staging directory is a COPY of this root's output, made so the
-    // artifact's bytes can be rewritten without touching the render tree. Once
-    // `retainArtifact` has copied it into the store it is dead, and nothing was
-    // removing it: 117 `artifact-stage-*` directories holding 3.1G were on the
-    // box, each one a root's rendered output plus its scoped assets -- which for
-    // this book includes a 20MB R image per build.
+    // RETENTION MAY THROW -- a missing page, a store write failure -- and the
+    // staging copy has to go either way. Cleaning only after success is the same
+    // success-path-only defect as the instance leak fixed in 7d4c71e35, which I
+    // then reproduced here.
+    let retained
     try {
-      rmSync(stagedOutput, { recursive: true, force: true })
-    } catch (stagingError) {
-      // Named, not swallowed: a staging directory left behind is the leak this
-      // removes, so a failure to remove one has to be visible.
-      log(`[qmd] ${name}: could not remove the staging copy at ${stagedOutput}: ${stagingError?.message || stagingError}`)
+      retained = retainArtifact({
+        project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
+        // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
+        // Retaining `_book` wholesale gave every root an artifact containing
+        // every other root's pages, so the linker would assemble each chapter
+        // from a tree that also held stale copies of its siblings -- and the last
+        // root retained would decide what the others looked like. Found by
+        // sane-book-consultant as F19.
+          fromDir: stagedOutput,
+      })
+    } finally {
+      // The staging copy is a duplicate of this root's output, made so the
+      // artifact's bytes can be rewritten without touching the render tree. It
+      // is dead once the store has it, and dead too if retention failed.
+      try {
+        rmSync(stagedOutput, { recursive: true, force: true })
+      } catch (stagingError) {
+        // Named, not swallowed: a leaked staging directory is what this removes.
+        log(`[qmd] ${name}: could not remove the staging copy at ${stagedOutput}: ${stagingError?.message || stagingError}`)
+      }
     }
     // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
     // two want different fixes and `result.ms` is the render alone. Staging
