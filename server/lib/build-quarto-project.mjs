@@ -203,17 +203,50 @@ export function renderedOutputDir(projectDir) {
   return projectDir
 }
 
+/**
+ * The project's Quarto config, by the app's own eligibility rule.
+ *
+ * FOUR CANDIDATE NAMES, AND THE FIRST THAT IS ACTUALLY A CONFIG WINS. In this
+ * course `_quarto.yml` is a git symlink (mode 120000) onto `_quarto_book.yml`,
+ * and a symlink's blob bytes are its target PATH -- so a reader that takes
+ * whatever `_quarto.yml` holds parses the string `_quarto_book.yml`, finds no
+ * `book`, and concludes the project declares nothing. agent-icck measured
+ * exactly that on an accepted revision in `45bfcad9d`, where the merge stamped
+ * zero Part rows while `_quarto_book.yml` carried four `part:` declarations.
+ *
+ * The eligibility test is what carries the symlink case: a pointer string is not
+ * a project file and not a book, so the name one over is read. Same rule and
+ * same order as `qmd-doc-closure.findBookConfig`, which is the app's own
+ * resolver -- not a second one invented beside it.
+ */
+const QUARTO_CONFIG_NAMES = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
+
+export function isEligibleQuartoConfig(parsed) {
+  return parsed?.project?.type === 'tlda' || parsed?.project?.type === 'book' || Boolean(parsed?.book)
+    || Boolean(parsed?.project)
+}
+
 function readQuartoConfig(projectDir) {
-  for (const name of ['_quarto.yml', '_quarto.yaml']) {
+  let firstParsed = null
+  for (const name of QUARTO_CONFIG_NAMES) {
     const path = join(projectDir, name)
     if (!existsSync(path)) continue
+    let parsed
     try {
-      return parseYaml(readFileSync(path, 'utf8'))
+      parsed = parseYaml(readFileSync(path, 'utf8'))
     } catch (error) {
       throw new Error(`[qmd] ${path} is not readable as YAML: ${error?.message || error}`)
     }
+    // A pointer string, a number, or null is not a config: keep looking. An
+    // eligible one wins immediately, so a real primary config beats the book
+    // file named after it.
+    if (isEligibleQuartoConfig(parsed)) return parsed
+    if (firstParsed === null && parsed && typeof parsed === 'object') firstParsed = parsed
   }
-  return null
+  // Nothing eligible: return the first thing that was at least an object, so a
+  // config with neither `project` nor `book` is still its own answer rather than
+  // being reported as absent.
+  return firstParsed
 }
 
 /**

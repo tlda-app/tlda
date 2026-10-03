@@ -1360,10 +1360,29 @@ async function liveRootsDeclaredAt(project, revision) {
   let text
   try {
     const git = await (await sourceLifecycleStore(project)).gitRepository()
-    const bytes = await git.readRevisionFile(revision, '_quarto.yml')
-      || await git.readRevisionFile(revision, '_quarto.yaml')
-    if (!bytes) return null
-    text = bytes.toString('utf8')
+    // FOUR CANDIDATES, because `_quarto.yml` is a git symlink in this course:
+    // mode 120000, whose blob bytes are the TARGET PATH `_quarto_book.yml`. A
+    // reader that takes the first name parses that pointer string, finds no
+    // `tlda.liveRoots`, and concludes the revision declares nothing -- which
+    // would have made every real book build refuse for want of a declaration
+    // that is one file over. agent-icck measured the same defect in the Part
+    // stamp (`45bfcad9d`); this is the same rule as
+    // `qmd-doc-closure.findBookConfig`.
+    for (const name of ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']) {
+      const bytes = await git.readRevisionFile(revision, name)
+      if (!bytes) continue
+      const candidate = bytes.toString('utf8')
+      let parsed
+      try {
+        parsed = parseYaml(candidate)
+      } catch (error) {
+        throw new Error(`${project}: ${name} at ${revision} is not readable as YAML: ${error?.message || error}`)
+      }
+      // A pointer string is not a config. An object that declares a project or a
+      // book is, and the first such wins.
+      if (parsed?.project || parsed?.book) { text = candidate; break }
+    }
+    if (text === undefined) return null
   } catch (error) {
     // Reported, not defaulted. Being unable to read the declaration is not the
     // same as there being none, and treating it as none would compile nothing
@@ -1373,13 +1392,7 @@ async function liveRootsDeclaredAt(project, revision) {
       + ` ${error?.message || error}`,
     )
   }
-  let parsed
-  try {
-    parsed = parseYaml(text)
-  } catch (error) {
-    throw new Error(`${project}: _quarto.yml at ${revision} is not readable as YAML: ${error?.message || error}`)
-  }
-  const declared = parsed?.tlda?.liveRoots
+  const declared = parseYaml(text)?.tlda?.liveRoots
   // ABSENT AND EMPTY ARE DIFFERENT. Absent means this project does not use live
   // roots, nothing is recorded, and every format that builds one root keeps its
   // existing path untouched. An empty list is a branch with nothing live --
