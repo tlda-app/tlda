@@ -134,6 +134,54 @@ export function retainArtifact({ project, root, branch = 'main', fromDir, source
 }
 
 /**
+ * Transfer a retained artifact BY REFERENCE to another branch.
+ *
+ * Skip's merge requirement, in his words: *"When source history moves through
+ * merges, the corresponding already-built artifacts should remain available to
+ * the receiving branch/workspace. This does **not** necessarily mean copying
+ * artifact bytes during a merge; artifacts can live in a shared parallel
+ * artifact store, with the project state retaining enough identity/provenance to
+ * recover the correct artifact."* And: *"when you merge into main, you explicitly
+ * only merge artifacts associated with the live shit."*
+ *
+ * So this writes a SELECTION, not bytes: the receiving branch records which
+ * branch holds the artifact and which build it is. Measured before this existed:
+ * a root built on `chapter-a` was invisible from `main` — `readArtifact` returned
+ * null for a source state that was already compiled, which is exactly the
+ * recompile the requirement forbids.
+ *
+ * It is `explicit` in his sense — a caller names the root and the branches. There
+ * is no event at which tlda learns a merge happened: his merges are ordinary git
+ * in his own repository, and `tlda project merge` is a replay of tlda's history
+ * onto a real branch rather than this. So the operation that invokes this is a
+ * surface someone has to choose; this is the primitive it needs.
+ */
+export function referenceArtifactOnBranch({ project, root, fromBranch, toBranch, buildId = null, storeRoot = null }) {
+  if (!project || !root || !fromBranch || !toBranch) {
+    throw new Error('referenceArtifactOnBranch requires project, root, fromBranch and toBranch')
+  }
+  if (fromBranch === toBranch) throw new Error(`[artifact] ${root}: cannot reference ${fromBranch} from itself`)
+  // Resolve against the SOURCE branch, so a transfer of something that is not
+  // there fails here rather than leaving a selection pointing at nothing.
+  const held = readArtifact(project, root, fromBranch, { buildId, storeRoot })
+  if (!held) {
+    throw new Error(
+      `[artifact] ${root}: nothing retained on ${fromBranch}${buildId ? ` as ${buildId}` : ''},`
+      + ' so there is no artifact to make available to ' + toBranch,
+    )
+  }
+  mkdirSync(rootStoreDir(project, root, toBranch, storeRoot), { recursive: true })
+  writeFileSync(selectionPath(project, root, toBranch, storeRoot), `${JSON.stringify({
+    buildId: held.buildId,
+    sourceRevision: held.provenance.sourceRevision,
+    // The branch whose store holds the bytes. Absent means this branch's own.
+    fromBranch,
+    selectedAt: new Date().toISOString(),
+  }, null, 2)}\n`)
+  return { root, branch: toBranch, buildId: held.buildId, fromBranch }
+}
+
+/**
  * The selected retained build of one root, or a named one.
  *
  * `null` only when nothing is retained for that root. A retained artifact whose
@@ -141,6 +189,9 @@ export function retainArtifact({ project, root, branch = 'main', fromDir, source
  */
 export function readArtifact(project, root, branch = 'main', { buildId = null, storeRoot = null } = {}) {
   let id = buildId
+  // Which branch's store holds the bytes. The branch asked for, unless its
+  // selection says the artifact lives on another one.
+  let heldOn = branch
   if (!id) {
     const path = selectionPath(project, root, branch, storeRoot)
     // ONLY genuine absence is ordinary. A selection file that exists and cannot
@@ -163,13 +214,28 @@ export function readArtifact(project, root, branch = 'main', { buildId = null, s
     }
     id = parsed?.buildId || null
     if (!id) throw new Error(`[artifact] ${root}: selection at ${path} names no build id`)
+    // A SELECTION MAY POINT AT ANOTHER BRANCH'S BYTES. That is how a merged
+    // source state keeps the artifact it already has without copying it --
+    // `referenceArtifactOnBranch` writes `fromBranch`, and the lookup follows it.
+    // Absent means this branch's own store, which is every selection a build
+    // writes.
+    if (typeof parsed?.fromBranch === 'string' && parsed.fromBranch) {
+      heldOn = parsed.fromBranch
+    }
   }
-  const dir = artifactDir(project, root, branch, id, storeRoot)
+  const dir = artifactDir(project, root, heldOn, id, storeRoot)
   const output = join(dir, 'output')
   if (!existsSync(output)) {
     throw new Error(`[artifact] ${root}: selected build ${id} has no output at ${output}`)
   }
-  return { root, branch, buildId: id, dir, output, provenance: readProvenance(dir, `${root}@${id}`) }
+  return {
+    root, branch, buildId: id, dir, output,
+    // Where the bytes actually are, which differs from `branch` for a referenced
+    // artifact. Reported rather than hidden: a reader that needs to know whether
+    // this branch built it or inherited it can ask.
+    heldOn,
+    provenance: readProvenance(dir, `${root}@${id}`),
+  }
 }
 
 /** Every retained build of one root. */
