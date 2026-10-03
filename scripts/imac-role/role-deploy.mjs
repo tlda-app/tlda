@@ -64,7 +64,17 @@ function save() {
   renameSync(temp, lock)
 }
 function stopGroups(signal) {
-  for (const pid of childGroups) {
+  const rows = execFileSync('ps', ['-Ao', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).trim().split('\n')
+    .map(line => line.trim().split(/\s+/).map(Number))
+  const descendants = new Set(childGroups)
+  let changed
+  do {
+    changed = false
+    for (const [pid, parent] of rows) if (descendants.has(parent) && !descendants.has(pid)) { descendants.add(pid); changed = true }
+  } while (changed)
+  const groups = new Set([...childGroups, ...rows.filter(([pid]) => descendants.has(pid)).map(([, , group]) => group)])
+  emit(`stopping supervised process tree: pids=${[...descendants].join(',')}; groups=${[...groups].join(',')}`)
+  for (const pid of groups) {
     try { process.kill(-pid, signal) }
     catch (error) { if (error.code !== 'ESRCH') throw error }
   }
