@@ -149,6 +149,40 @@ const ANCHORED_SENSOR_MID = ANCHORED_SENSOR_HEIGHT / 2
 const ANCHORED_SENSOR_EDGE = 1_000_000
 const ANCHORED_ESTIMATED_ROW_HEIGHT = 80
 const ANCHORED_OVERSCAN_PX = 800
+// The ceiling on the one-sided follow pin, as a share of the panel.
+//
+// While following the tail, three paths raise `modelTop` to `tailTop()` and
+// refuse to lower it, so that a shrink at the tail leaves a gap below the
+// content instead of snapping the list up under the reader (6b37c52a2,
+// d53d9ec25; Skip, 9/30: "new rows appear then bounce down and back up").
+//
+// Without a ceiling the gap is whatever `tailTop()` dropped by, and `tailTop()`
+// is `contentBottom - viewportHeight`: it falls when the panel grows taller,
+// when the 500-event buffer trims, and when a row measures shorter. Nothing
+// lowers `modelTop` again except a scroll gesture, so the gap is the whole drop
+// since its high-water mark, and past a panel height the content paints above
+// the panel and the panel is white. Measured 2026-10-03 on
+// tlda.cormorant-matrix.ts.net serving a22ef2c0c: growing the composer to 30
+// lines and clearing it left 179px of a 379px panel blank with the content
+// above it, unchanged slice transform, and a 30px wheel restored it exactly.
+// Skip: "i am so fucking sick of my chats whiting out all the time forcing me
+// to scroll slightly to bring them back".
+//
+// A share of the panel rather than a pixel count, because the thing being
+// protected is that the reader can still see his chat: at a quarter, three
+// quarters of the panel always holds content, whatever size the panel is. A
+// fixed count cannot say that — 64px was tried first and cleared the repo's own
+// canonical shrink (a row settling from 100px to 40px, chat-arrival-settle) by
+// four pixels, which is a number that happened to work rather than a bound that
+// means anything.
+const ANCHORED_FOLLOW_GAP_MAX_FRACTION = 0.25
+
+// The one-sided follow pin with that ceiling. The tail may pull the reader
+// down freely; it may push him up only as far as the ceiling allows.
+function anchoredFollowPin(currentTop: number, nextTailTop: number, viewportHeight: number): number {
+  const maxGap = Math.max(0, viewportHeight) * ANCHORED_FOLLOW_GAP_MAX_FRACTION
+  return Math.min(Math.max(currentTop, nextTailTop), nextTailTop + maxGap)
+}
 // Follow intent is direction-driven, with two radii from
 // ./anchoredBottomEps.mjs. The TIGHT radius arms and commits departures: any
 // deliberate upward scroll past it leaves follow, so a 30px read is a
@@ -2619,6 +2653,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const previousKeysRef = useRef<string[]>([])
   const [geometryVersion, setGeometryVersion] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
+  // The last height apply() was handed, kept across that effect's re-creations
+  // so a real resize can be told from a re-measure. NaN until the first pass.
+  const appliedViewportHeightRef = useRef(Number.NaN)
   const itemKeys = useMemo(() => items.map(item => String(item.key)), [items])
   const itemKeySignature = useMemo(() => itemKeys.join('\u0001'), [itemKeys])
 
@@ -2693,8 +2730,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // pinDown is the commit-effect's one-sided arrival pin (see there): the
     // position may move down-list toward the tail, never up-list away from
     // it. The clamp still floors at 0 and still ceilings a down-move at the
-    // tail; the max only refuses the up-move a shrink-commit would pin.
-    const top = opts?.pinDown ? Math.max(prevTop, clampTop(nextTop)) : clampTop(nextTop)
+    // tail; the max refuses the up-move a shrink-commit would pin, up to
+    // ANCHORED_FOLLOW_GAP_MAX_FRACTION of the panel — past that the shrink is
+    // large enough to carry the content off the panel, so the tail wins.
+    const top = opts?.pinDown ? anchoredFollowPin(prevTop, clampTop(nextTop), viewportHeight) : clampTop(nextTop)
     modelTopRef.current = top
     // One tail read for the whole decision, so the direction below compares
     // like with like even while content grows underneath the gesture.
@@ -2844,14 +2883,30 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const apply = (nextHeight: number, paddingBottom: number) => {
       tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
       departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
+      // Did the panel actually change height, or is this the same panel being
+      // re-measured? This apply() runs not only on viewport resizes but
+      // whenever tailTop()'s identity changes — i.e. after any row measuring —
+      // so it cannot tell the two apart from the fact that it ran. The height
+      // it was handed can, and the ref carries it across the effect's many
+      // re-creations.
+      const previousHeight = appliedViewportHeightRef.current
+      const viewportResized = Number.isFinite(previousHeight) && Math.abs(nextHeight - previousHeight) > 0.5
+      appliedViewportHeightRef.current = nextHeight
       setViewportHeight(nextHeight)
       const nextTailTop = tailTop(nextHeight)
-      // One-sided here too: this apply() runs not only on viewport resizes
-      // but whenever tailTop()'s identity changes — i.e. after any row
-      // measuring — so a direct pin would reintroduce the same up-snap the
-      // reconcile pin just refused (verified: the reconcile held and this
-      // overwrote it). Same rule, same gap, same closers.
-      if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = Math.max(modelTopRef.current, nextTailTop)
+      // A genuine resize is the reader's panel changing size, and following
+      // means "show me the tail", so it pins both ways — which is what the
+      // reconcile pin's comment already says this path does for it. Growing
+      // the panel lowers tailTop() by the growth, and a one-sided pin held
+      // that whole amount as blank at the bottom: measured at 179px of a 379px
+      // panel by growing and clearing the composer.
+      //
+      // A re-measure stays one-sided, so row measurement still cannot move
+      // what the reader is looking at — but bounded, so it cannot walk the
+      // content off the panel either.
+      if (tailModeRef.current && !pendingDepartureRef.current) {
+        modelTopRef.current = viewportResized ? nextTailTop : anchoredFollowPin(modelTopRef.current, nextTailTop, nextHeight)
+      }
       else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
       setGeometryVersion(version => version + 1)
     }
@@ -3083,8 +3138,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // gap below the tail instead, which the next arrival's scrollToTail —
     // or his next scroll or resize — closes. Gap-over-jump is his standing
     // rule (see the no-clamp note below); this extends it to following.
-    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = Math.max(modelTopRef.current, tailTop())
-    // No tail ceiling on this path, and that is the whole fix.
+    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = anchoredFollowPin(modelTopRef.current, tailTop(), viewportHeight)
+    // A bounded tail ceiling on this path, and that is the whole fix.
     //
     // clampTop bounds the result by tailTop(), which is `geometry.total -
     // viewportHeight` — and `total` counts every UNMEASURED row as
@@ -3116,17 +3171,25 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     //
     // The cost, stated rather than hidden: rows can measure SMALLER than the
     // guess (the same sample had a 25.9px row), so total can shrink and leave
-    // modelTop briefly past the true tail — blank space below until the next
-    // scroll or resize re-clamps. That is a transient gap at the bottom instead
-    // of the content jumping under the reader, and between those two the choice
-    // is his and he has already made it.
+    // modelTop past the true tail — blank space below until the next scroll or
+    // resize re-clamps. That is a transient gap at the bottom instead of the
+    // content jumping under the reader, and between those two the choice is his
+    // and he has already made it.
+    //
+    // What that paragraph got wrong, and it is why he spent three days watching
+    // chats white out: the gap is not transient and it is not bounded by one
+    // row. Nothing lowers modelTop while following, so the gap is the whole
+    // drop in tailTop() since its high-water mark, and past a panel height the
+    // content paints above the panel and the panel is white. The pin therefore
+    // runs through anchoredFollowPin, which holds the gap this comment wants
+    // and refuses the one it did not foresee.
     else modelTopRef.current = Math.max(0, modelTopRef.current + topAdjustment)
     setGeometryVersion(version => version + 1)
     // clampTop is deliberately no longer a dependency: this path no longer
     // clamps. It is still the right thing on scroll and on viewport resize.
     // persistKey labels the straddle-growth telemetry line above; it is the
     // panel's id and never changes mid-mount, so this adds no real churn.
-  }, [geometry.starts, tailTop, persistKey])
+  }, [geometry.starts, tailTop, persistKey, viewportHeight])
 
   useLayoutEffect(() => {
     reconcileRowHeights()
