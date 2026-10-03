@@ -547,7 +547,7 @@ export function createRemoteTransport({
         ))).then(() => {
           const elapsed = Date.now() - beforeStagedRemovalAt
           if (staged.length > 0) {
-            console.log(`[build-transport] ${job.name}: removed ${staged.length} staged tree(s) in ${elapsed}ms before the queue sees the exit`)
+            console.log(`[build-transport] ${job.name}: staged cleanup phase completed in ${elapsed}ms before queue exit handling`)
           }
           return onExit(code, signal, output || '')
         })
