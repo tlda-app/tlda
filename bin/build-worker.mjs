@@ -287,13 +287,28 @@ async function renderRelevance(msg, lifecycle) {
       // FROM THE JOB, not from the journal. `operations.json` is a server-side
       // sidecar never synced to an executor workspace, so reading it here found
       // no row for any revision and a 43-root book refused its own build --
-      // measured on the real surface. `source-lifecycle.mjs` says exactly this
-      // in its header, and I added the write path without applying it to the
-      // read. The server resolves the snapshot and sends it, as it already does
-      // for `scopeHeads`. `forceRebuild` handling is preserved as it stands.
-      liveRootsToCompile: selectLiveRootsToCompile(
-        msg.liveRoots, forceRebuild ? scopeChangedFiles : changedFiles,
-      ),
+      // measured on the real surface. The server resolves the snapshot and sends
+      // it, as it already does for `scopeHeads`.
+      //
+      // AND THE SCOPE SET, NOT THE ORDER SET. `changedFiles` diffs against the
+      // last ADMITTED revision -- this revision's own change, which decides
+      // priority. `scopeChangedFiles` diffs against the last revision that
+      // actually BUILT, and the comment above says why that is the set that
+      // decides what to render: a failed or superseded drain leaves its scope
+      // unrendered, so diffing against the admitted head "would narrow past
+      // files nobody rendered, serving them stale under a green build".
+      //
+      // Measured on the real surface: a retry of a failed accepted revision has
+      // an EMPTY own-change set, because the revision is already the admitted
+      // head. Selecting from it chose no live roots, so a book that had built
+      // nothing compiled nothing, linked 0 of 43 roots, and reported success.
+      // Selecting from the scope set compiles exactly the live roots whose bytes
+      // nobody has rendered yet -- two here, leaving 41 placeholders.
+      //
+      // This generalizes the forced-rebuild branch rather than removing it: a
+      // forced rebuild sets the scope set to the whole manifest, so it still
+      // compiles every live root.
+      liveRootsToCompile: selectLiveRootsToCompile(msg.liveRoots, scopeChangedFiles),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a
       // talk or worksheet has no `book.chapters` for the adapter to read -- left
