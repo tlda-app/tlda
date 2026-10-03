@@ -177,7 +177,20 @@ export function declaredRootOf(project) {
 }
 
 
-export function selectLiveRootsToCompile(liveRoots, changedFiles) {
+export function selectLiveRootsToCompile(liveRoots, changedFiles, { resolved = true } = {}) {
+  // A SNAPSHOT NOBODY LOOKED UP IS NOT A SNAPSHOT SAYING "NONE". The server
+  // marks the job when it resolved the declaration; an unmarked job means the
+  // lookup failed or a pre-rollout server sent it, and reading that as "this
+  // revision declares nothing live" is how a book comes to blame its own config
+  // for a server-side failure. Refusing here names the real cause.
+  if (!resolved) {
+    throw new Error(
+      '[build-worker] this build job carries no resolved live-root snapshot, so there is nothing to say which'
+      + ' roots are live. The server resolves it from its journal and marks the job; an unmarked job means that'
+      + ' lookup failed or did not run. Refusing rather than reading it as a declaration of none, which would'
+      + ' blame the project\'s config for a server-side failure.',
+    )
+  }
   const row = { liveRoots }
   // NULL, NOT A THROW. A revision with no declaration is an ordinary project --
   // most of them are -- and refusing its build made every non-book qmd project
@@ -293,6 +306,7 @@ async function renderRelevance(msg, lifecycle) {
       // for `scopeHeads`. `forceRebuild` handling is preserved as it stands.
       liveRootsToCompile: selectLiveRootsToCompile(
         msg.liveRoots, forceRebuild ? scopeChangedFiles : changedFiles,
+        { resolved: msg.liveRootsResolved === true },
       ),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a

@@ -1043,9 +1043,19 @@ export function createDispatcherWithOptions(transport, options = {}) {
       const row = lifecycle.listRevisionLifecycles(job.name)
         .find(entry => entry.sourceRevision === job.sourceRevision)
       const liveRoots = Array.isArray(row?.liveRoots) ? row.liveRoots : null
-      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
+      // `liveRootsResolved` says the lookup HAPPENED, which is a different fact
+      // from its answer. Without it, a job arriving with no `liveRoots` is
+      // indistinguishable from a revision that declares none, and the catch
+      // below fails open -- so a lookup error would make a book report "records
+      // no live-root declaration" when the truth is that nobody asked. Two
+      // causes, one message, and the misleading one points at the author's
+      // config.
+      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots, liveRootsResolved: true }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
+      // Deliberately NOT marked resolved: the worker must be able to tell that
+      // the snapshot was never looked up, and say so instead of blaming the
+      // declaration.
       return job
     }
   }
