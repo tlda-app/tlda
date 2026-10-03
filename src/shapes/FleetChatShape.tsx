@@ -3213,40 +3213,49 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   //
   // An empty panel is skipped: nothing to show is notePanelTail's failure, and
   // this one is about something to show that is not on screen.
+  //
+  // A throttled run DEFERS rather than drops. The geometry change that leaves a
+  // panel blank is the one that must be measured, and dropping it means a panel
+  // can sit blank with nothing recorded until the next change — the silence this
+  // seam exists to end. So the throttle delays the read to the end of its own
+  // window instead of skipping it.
   const paintProbeThrottleRef = useRef(0)
   useEffect(() => {
     if (itemKeys.length === 0) return
     const now = Date.now()
-    if (now - paintProbeThrottleRef.current < ANCHORED_PAINT_PROBE_MS) return
-    paintProbeThrottleRef.current = now
-    const frame = requestAnimationFrame(() => {
-      const el = scrollerRef.current
-      if (!el) return
-      const scroller = el.getBoundingClientRect()
-      if (!(scroller.height > 0)) return
-      // The bottom-most row the slice actually rendered: walk the model's keys
-      // from the end to the first one present. Rows lay out in flow inside the
-      // slice, so that row's bottom IS the painted bottom of the content.
-      let lastRow: HTMLDivElement | null = null
-      for (let i = itemKeys.length - 1; i >= 0 && !lastRow; i--) lastRow = rowElsRef.current.get(itemKeys[i]) ?? null
-      const contentBottom = lastRow ? lastRow.getBoundingClientRect().bottom : scroller.top
-      let painted = 0
-      for (const row of rowElsRef.current.values()) {
-        const r = row.getBoundingClientRect()
-        if (r.bottom > scroller.top && r.top < scroller.bottom) painted++
-      }
-      notePanelPaint(persistKey ?? 'unknown', {
-        blankPx: Math.max(0, scroller.bottom - contentBottom),
-        viewportHeight: scroller.height,
-        contentHeight: geometry.total,
-        paintedRows: painted,
-        itemCount: itemKeys.length,
-        modelTop: modelTopRef.current,
-        lastEventId: getLastEventId(),
-        filterKey: resetKey,
+    const wait = Math.max(0, ANCHORED_PAINT_PROBE_MS - (now - paintProbeThrottleRef.current))
+    let frame = 0
+    const timer = window.setTimeout(() => {
+      paintProbeThrottleRef.current = Date.now()
+      frame = requestAnimationFrame(() => {
+        const el = scrollerRef.current
+        if (!el) return
+        const scroller = el.getBoundingClientRect()
+        if (!(scroller.height > 0)) return
+        // The bottom-most row the slice actually rendered: walk the model's keys
+        // from the end to the first one present. Rows lay out in flow inside the
+        // slice, so that row's bottom IS the painted bottom of the content.
+        let lastRow: HTMLDivElement | null = null
+        for (let i = itemKeys.length - 1; i >= 0 && !lastRow; i--) lastRow = rowElsRef.current.get(itemKeys[i]) ?? null
+        const contentBottom = lastRow ? lastRow.getBoundingClientRect().bottom : scroller.top
+        let painted = 0
+        for (const row of rowElsRef.current.values()) {
+          const r = row.getBoundingClientRect()
+          if (r.bottom > scroller.top && r.top < scroller.bottom) painted++
+        }
+        notePanelPaint(persistKey ?? 'unknown', {
+          blankPx: Math.max(0, scroller.bottom - contentBottom),
+          viewportHeight: scroller.height,
+          contentHeight: geometry.total,
+          paintedRows: painted,
+          itemCount: itemKeys.length,
+          modelTop: modelTopRef.current,
+          lastEventId: getLastEventId(),
+          filterKey: resetKey,
+        })
       })
-    })
-    return () => cancelAnimationFrame(frame)
+    }, wait)
+    return () => { window.clearTimeout(timer); if (frame) cancelAnimationFrame(frame) }
   }, [geometry.total, geometryVersion, itemKeySignature, itemKeys, persistKey, resetKey])
 
   useLayoutEffect(() => {
