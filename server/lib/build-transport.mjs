@@ -297,6 +297,22 @@ export function createForkTransport(workerPath = WORKER) {
       // Present when the dispatcher resolved them; absent from pre-rollout
       // senders, which the worker tolerates via its local journal read.
       ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
+      // THE LIVE-ROOT SNAPSHOT, for the same reason and by the same route. This
+      // list is an ALLOW-LIST: a field the dispatcher attaches to the job does
+      // not reach the worker unless it is named here. The server resolved the
+      // snapshot and put it on the job, the journal held it correctly, and it
+      // was dropped on this line -- so a 43-root book reported "records no
+      // live-root declaration" with the declaration sitting in the journal.
+      // An empty array is meaningful (nothing live), so the test is for an
+      // array rather than for truthiness.
+      ...(Array.isArray(job.liveRoots) ? { liveRoots: job.liveRoots } : {}),
+      // THE BRANCH, which was never sent. A retained artifact's identity is its
+      // root AND its producing branch, and the worker fell back to `'main'` for
+      // every build -- so two branches would have shared one artifact namespace
+      // and each other's pages, which is the collision the per-branch design
+      // exists to prevent. Found by checking that every field the worker reads
+      // is actually sent, which is the check that would have caught `liveRoots`.
+      branch: job.branch,
     })
 
     return {
@@ -667,6 +683,12 @@ export function createRemoteTransport({
             // worker tolerates via its local journal read. Not the same as
             // `publishedHead` above, which is the git head for cache warmth.
             ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
+            // The live-root snapshot. Named here as well as in the local
+            // transport, because an executor on another box reads only what this
+            // envelope carries -- which is precisely why the worker cannot fall
+            // back to a journal read for it.
+            ...(Array.isArray(job.liveRoots) ? { liveRoots: job.liveRoots } : {}),
+            branch: job.branch,
           },
         }))
         socket.on('message', async raw => {
