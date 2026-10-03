@@ -374,6 +374,7 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
   let rewritten = html
   let cells = 0
   let rewrites = 0
+  const trees = new Set()
 
   for (const match of html.matchAll(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g)) {
     const encoded = match[1]
@@ -385,23 +386,33 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
       // read is a cell it must not rewrite.
       continue
     }
-    let updated = decoded
     // MATCH THE PATH, NOT ITS QUOTES. The decoded cell body is itself
     // JSON-escaped, so a quoted path appears as `\"site_libs/…\"` and a
     // quote-delimited pattern finds nothing -- measured against the real page:
     // 0 rewrites while the literal was plainly present. Matching the path shape
-    // and replacing that exact substring sidesteps the escaping entirely.
-    const seen = new Set()
-    for (const literal of decoded.matchAll(/(?<![\w./-])site_libs\/[A-Za-z0-9._/-]+/g)) {
-      const target = literal[0]
-      if (seen.has(target)) continue
-      seen.add(target)
+    // and ignoring quoting is what reaches it.
+    //
+    // REPLACED IN PLACE, PER MATCH -- not by substring. An earlier version
+    // discovered a bounded match and then did `split(target).join(scoped)`,
+    // which rewrites EVERY occurrence of those bytes in the program: including
+    // ones that failed the word-boundary test, and prefixes of longer paths. So
+    // a discovered `site_libs/a` would also have rewritten `xsite_libs/a`.
+    // A replacer function edits exactly the spans the pattern matched and
+    // nothing else, which is the precise-reference boundary this needs.
+    // Found by sane-book-consultant reading the diff.
+    const updated = decoded.replace(/(?<![\w./-])site_libs\/[A-Za-z0-9._/-]+/g, target => {
       // The attribute rewriter's rule, unchanged: only a path this render
       // actually produced is scoped. Anything else is left exactly as it was.
-      if (!existsSync(join(rendered, target))) continue
-      updated = updated.split(target).join(`${scopedAssetPrefix(buildId)}/${target}`)
+      if (!existsSync(join(rendered, target))) return target
+      // The tree this reference needs, so staging copies it. An OJS-only
+      // reference would otherwise be rewritten to a scoped path whose tree was
+      // never retained -- the attribute pass discovers trees from `src`/`href`
+      // alone, so a resource referenced ONLY from a cell would 404 under its new
+      // path. Also sane-book-consultant's finding.
+      trees.add(target.split('/')[0])
       rewrites += 1
-    }
+      return `${scopedAssetPrefix(buildId)}/${target}`
+    })
     if (updated === decoded) continue
     const reencoded = Buffer.from(updated, 'utf8').toString('base64')
     rewritten = rewritten.split(match[1]).join(reencoded)
@@ -409,9 +420,10 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
   }
 
   if (rewrites > 0) {
-    log(`[qmd] ${pageRelative}: ${rewrites} ojs literal(s) scoped to ${buildId} across ${cells} cell(s)`)
+    log(`[qmd] ${pageRelative}: ${rewrites} ojs literal(s) scoped to ${buildId} across ${cells} cell(s)`
+      + `, requiring ${[...trees].join(', ')}`)
   }
-  return { html: rewritten, cells, rewrites }
+  return { html: rewritten, trees: [...trees], cells, rewrites }
 }
 
 /** Normalize a posix-ish relative path, resolving `.` and `..` segments. */
@@ -477,11 +489,13 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
     // The second pass reaches what the first cannot: asset paths held as string
     // literals inside base64 ojs cells. Same page, same build id, same
     // file-must-exist rule; chained on the value rather than re-reading.
-    const { html } = rewriteOjsModuleAssetReferences({
+    const { html, trees: ojsTrees } = rewriteOjsModuleAssetReferences({
       html: withScopedAttributes, rendered, pageRelative, buildId, log,
     })
     writeFileSync(join(into, `${stem}.html`), html)
-    for (const tree of trees) {
+    // UNION. A tree reached only from an ojs cell must be staged too, or its
+    // rewritten path points at bytes nobody copied.
+    for (const tree of new Set([...trees, ...ojsTrees])) {
       cpSync(join(rendered, tree), join(staging, scopedAssetPrefix(buildId), tree), { recursive: true })
     }
   } else {
