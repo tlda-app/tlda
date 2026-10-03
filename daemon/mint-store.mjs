@@ -298,6 +298,25 @@ export class MintStore {
     return update()
   }
 
+  // Retirement is the server's verdict that this identity is not to run any
+  // more. It lives in `process_state` beside `alive` because it is a fact about
+  // this agent's process, and it has to be settable in both directions --
+  // `setFact` is write-once by design and conflicts on a second value, so it is
+  // the wrong tool for a flag that `reanimate` clears.
+  //
+  // Absent rather than false when cleared: a row that was never retired and a
+  // row that was retired and revived are the same state, and storing `false`
+  // would invite a reader to tell them apart on a difference that carries no
+  // meaning.
+  setRetired(mintId, retired, now = new Date().toISOString()) {
+    const row = this.get(mintId);
+    if (!row) return null;
+    const processState = { ...(row.processState || {}) };
+    if (retired) processState.retired = true;
+    else delete processState.retired;
+    return this.updateProcessState(mintId, processState, now);
+  }
+
   markJoined(mintId, now = new Date().toISOString()) {
     this.ensure(mintId, now)
     this.db.prepare(`

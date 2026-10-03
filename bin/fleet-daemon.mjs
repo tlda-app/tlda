@@ -2204,6 +2204,24 @@ async function rpcMint(params = {}) {
 async function rpcWake(params = {}) {
   const identifier = params.mint_id || params.mintId || params.fleet_id || params.fleetId || params.name
   const facts = mintStore.resolve(identifier)
+  // A retired identity does not get a process. Every wake reaches this one
+  // function -- the server RPC, the notification-symptom remedy, and the local
+  // lifecycle socket -- so refusing here closes all three, and the local socket
+  // is the one that mattered: it logs nothing on success, so on 2026-10-03 it
+  // started a process for ba-synthesis-read-opus 40s after a human killed it
+  // and left no record at all. That process then ran for 27 minutes looking
+  // awake while every login it made was refused and six of Skip's messages
+  // were dropped.
+  //
+  // Named with the verb that resolves it, because the caller cannot see the
+  // mint row: a wake refusal that said only "retired" would send the reader
+  // looking for a flag they have no way to read.
+  if (facts?.processState?.retired) {
+    throw new Error(
+      `${facts.friendlyName || identifier} is retired: the server marked this identity dead, so it does not get a process. `
+      + `Reanimate it first (lifecycle action "reanimate"), which clears the retirement and lets a wake through.`
+    )
+  }
   // Recovery for an agent that never joined. Was codex-only, which meant a
   // muse agent that missed discovery at mint time could never get it back --
   // waking it did not repair the route. Every muse agent minted before this
@@ -2294,6 +2312,44 @@ async function announceWakeBaseResolution(out) {
   }
 }
 
+// The server's retirement verdict, applied to this box's processes.
+//
+// Skip's ruling, 2026-10-03 (message 8895663, "lol yes" to "when an agent is
+// killed, should any process still running for it be stopped too? Today it
+// isn't."). Death already meant no delivery; it now also means no process, so
+// the daemon's "a process exists, therefore awake" and the server's "this
+// identity is dead" can no longer disagree forever.
+//
+// The daemon decides nothing here. The server owns `dead` and this writes down
+// what it is told, which is the same contract as the never-joined admission in
+// the other direction. Recording before killing is deliberate: the flag is what
+// stops the NEXT wake, so a kill that fails must still leave the identity
+// refusing to start rather than silently killable-but-wakeable.
+async function rpcAgentRetired(params = {}) {
+  const agentId = params.agent_id || params.agentId
+  if (!agentId) throw new Error('agent-retired requires agent_id')
+  const retired = params.retired !== false
+  const facts = mintStore.getByFleetId(agentId)
+  if (!facts?.mintId) {
+    // No mint row on this box: nothing to record and nothing of ours to kill.
+    // Reported rather than swallowed, because the server chose this daemon from
+    // a route and a route pointing at a box with no row is worth seeing.
+    log.warn(`agent-retired ${agentId}: no mint row on ${MACHINE_ID}:${ACTIVE_ENV}, nothing recorded`)
+    return { ok: true, unknown_agent: true }
+  }
+  mintStore.setRetired(facts.mintId, retired)
+  if (!retired) {
+    log.info(`agent-retired cleared: ${facts.friendlyName || agentId} may be woken again`)
+    return { ok: true, retired: false }
+  }
+  const killed = await terminalRpc.handlers['kill-session']({ agent_id: agentId })
+  log.info(
+    `agent retired: ${facts.friendlyName || agentId} session=${facts.processState?.tmux_session || '(none recorded)'} `
+    + `kill=${killed?.already_unavailable ? 'already-absent' : 'sent'}${params.reason ? ` reason=${params.reason}` : ''}`
+  )
+  return { ok: true, retired: true, killed }
+}
+
 // Kill the agent's session and bring it back, entirely inside the daemon.
 //
 // This exists so an agent can restart ITSELF. Doing it from the agent's own
@@ -2365,6 +2421,7 @@ machineRpc.register({
     jsonlIngestor.nativeSubagentRouteForToolUse(parent_agent_id, tool_use_id),
   ...terminalRpc.handlers,
   'launch-failed-server-side': rpcLaunchFailedServerSide,
+  'agent-retired': rpcAgentRetired,
   'notification-symptom': rpcNotificationSymptom,
   ...agentLauncher.handlers,
   'mint': rpcMint,

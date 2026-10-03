@@ -5098,10 +5098,28 @@ export class FleetStore {
       // deliveryDecision stays null, and the send path crashed dereferencing it.
       this._reseedMandatoryDeliverySlots(id);
     })();
+    // The dead-identity login notice is armed once per death episode, and
+    // reanimate is the operation that makes the fact it reported untrue, so
+    // clearing it here is what re-arms it. Not a clock, and not the notifier's
+    // own bookkeeping: the flag means "this agent's processes are being refused
+    // and someone has been told", which stops being true exactly now.
+    this.clearDeadIdentityLoginNotice(id);
     this._bustAgentsCache();
     this._syncAgentRegistry(id);
     this._bustSubscriptionTapCache();
     return this.getAgent(id);
+  }
+
+  clearDeadIdentityLoginNotice(id) {
+    const row = this._getAgent.get(id);
+    if (!row?.metadata) return;
+    let metadata;
+    try { metadata = JSON.parse(row.metadata); } catch { return; }
+    if (typeof metadata !== 'object' || metadata === null) return;
+    if (!('deadIdentityLoginRefused' in metadata)) return;
+    delete metadata.deadIdentityLoginRefused;
+    this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
+      .run(JSON.stringify(metadata), id);
   }
 
   // The resolvable-subscription cache is the answer to a query that JOINs

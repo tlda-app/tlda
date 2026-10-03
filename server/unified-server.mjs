@@ -125,6 +125,7 @@ import { createAgentRuntimeStatusStore, RUNTIME_KIND, RUNTIME_STATUS } from './l
 import { createHumanPresenceTracker } from './lib/human-presence.mjs'
 import { resolveSpawnMachine, SPAWN_MACHINE_PREF_KEY } from './lib/spawn-routing.mjs'
 import { admitNeverJoinedVerdict, notifyOwningDaemonOfFailure } from './lib/never-joined-admission.mjs'
+import { announceDeadIdentityLogin, deadIdentityRefusal } from './lib/dead-identity-login.mjs'
 import { admitWakeBaseResolved } from './lib/wake-base-admission.mjs'
 import { loginReturnNoticeHandover } from './lib/login-return-notice.mjs'
 import { emitAgentDiedEvent } from './lib/agent-died-event.mjs'
@@ -1235,6 +1236,11 @@ async function reanimateAgent(agentQuery) {
   // of the one flag only a request may set, and it undid what the caller had
   // just asked for.
   const revived = await fleetStore.markAlive(before.id)
+  // Clearing `dead` is the reanimate; clearing the daemon's retirement is the
+  // other half of it. Before the wake below, deliberately: `rpcWake` refuses a
+  // retired row, so a wake sent first would be refused by the flag this request
+  // is in the middle of lifting.
+  await retireAgentOnOwningDaemon(before.id, 'reanimated', { retired: false })
   broadcastState(before.id)
   let spawnResult
   try {
@@ -2593,6 +2599,59 @@ function withProjectLabel(labels, project) {
   return kept.includes(label) ? kept : [...kept, label]
 }
 
+// What death does, in one place.
+//
+// Five call sites held the identical pair -- `markDead` then a DEAD runtime
+// state -- and none of them stopped the agent's process. Skip's ruling,
+// 2026-10-03 (message 8895663, "lol yes" to "when an agent is killed, should
+// any process still running for it be stopped too? Today it isn't.") makes the
+// process part of what death means, so it belongs here rather than bolted onto
+// whichever site happens to be the one that killed something.
+//
+// The daemon is told, not asked: it owns machine-local process liveness, and
+// retirement is the server's fact about the identity. Telling it also closes
+// the wake routes, which is the half that matters -- a kill without the flag
+// leaves an identity that anything may start again, which is the 2026-10-03
+// defect exactly.
+//
+// Retirement is best-effort and the death is not: an unreachable daemon must
+// not leave an agent that the server still believes is alive and delivering to.
+// So a failure warns and the death stands, which is the weaker of the two bad
+// states -- a stopped delivery with a stray process, rather than a live row
+// nobody retired. The stray process announces itself at its next login.
+async function retireAgentOnOwningDaemon(agentId, reason = null, { retired = true } = {}) {
+  try {
+    if (!agentId || !fleetStore) return false
+    const route = await fleetStore.getAgentDaemonRoute?.(agentId)
+    const agent = route ? null : await fleetStore.getAgent?.(agentId)
+    const daemonKey = route?.daemon_key || agent?.metadata?.spawn_daemon_key || null
+    if (!daemonKey) {
+      console.warn(`[fleet] retirement for ${agentId} not sent: no owning daemon resolvable`)
+      return false
+    }
+    // Its own bound, not the launch options. Retirement is a flag write plus a
+    // kill, which a reachable daemon answers in milliseconds, and this is
+    // awaited inside request paths -- `kill-session` among them. The launch
+    // bounds are 60s per attempt and 330s total because a launch really can
+    // take minutes; borrowing them here would mean a kill hanging for five and
+    // a half minutes whenever the daemon is down, which is a worse failure than
+    // the one being fixed.
+    await sendDaemonDurable(daemonKey, 'agent-retired', { agent_id: agentId, retired, reason },
+      { attemptTimeoutMs: 10_000, totalDeadlineMs: 20_000 })
+    return true
+  } catch (e) {
+    console.warn(`[fleet] retirement for ${agentId} failed: ${e?.message || e}`)
+    return false
+  }
+}
+
+async function markAgentDeadAndRetire(agentId, reason = null) {
+  if (!agentId) return
+  await fleetStore.markDead?.(agentId)
+  await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+  await retireAgentOnOwningDaemon(agentId, reason)
+}
+
 async function failServerMintShell(agentId, reason) {
   if (!agentId) return
   spawnLibrarian.failPending(agentId, reason || 'launch-failed')
@@ -2606,8 +2665,7 @@ async function failServerMintShell(agentId, reason) {
   for (const task of await fleetStore.getActiveTasksForGoneAgent?.(agentId) || []) {
     await fleetStore.retractTask?.(task.id, { retractedBy: 'mint-launch-failed' })
   }
-  await fleetStore.markDead(agentId)
-  await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+  await markAgentDeadAndRetire(agentId, reason || 'mint-launch-failed')
   // F3(a): the launch failed server-side — tell the owning daemon so it can
   // examine its mint row now (a live process emits the P1 leaked-alive
   // verdict) rather than waiting for the sweep. Unawaited by design: the
@@ -5173,8 +5231,7 @@ app.post('/api/kill-session', requireRead, async (req, res) => {
   if (!seat) return
   try {
     const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
-    await fleetStore.markDead(agent.id)
-    await fleetStore.recordRuntimeState(agent.id, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+    await markAgentDeadAndRetire(agent.id, 'kill-session')
     const killEvent = { type: 'kill-session', from: SERVER_OWNER_ID, to: agent.id, text: `Killed ${agent.friendly_name || agent.id}` }
     await fleetStore.share(killEvent)
     broadcastState(agent.id)
@@ -6111,7 +6168,7 @@ function clearEphemeralState(agentId) {
   _contextState.delete(agentId)
 }
 const fleetRouter = createFleetRouter({
-  fleetStore, broadcastEvent, broadcastState, clearEphemeralState,
+  fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,
   enqueueDaemonMessage: (...args) => enqueueDaemonMessage(...args),
@@ -7771,8 +7828,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     const agentId = msg.agent_id || msg.agent
     if (!agentId) { error('mark-dead requires agent'); return }
     try {
-      await fleetStore.markDead(agentId)
-      await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+      await markAgentDeadAndRetire(agentId, msg.reason || 'mark-dead')
       // F4: the death emits (actor from the caller when supplied).
       await emitAgentDiedEvent({
         share: event => fleetStore.share(event),
@@ -8144,7 +8200,21 @@ async function dispatchFleetWsMessage(ws, msg) {
     let loginAgentId = agent_id || null
     if (loginAgentId) {
       const existing = await fleetStore.getAgent?.(loginAgentId)
-      if (!existing || existing.dead) { error(`No live shell for agent "${loginAgentId}". Spawn must create the shell before login.`); return }
+      if (!existing) { error(`No live shell for agent "${loginAgentId}". Spawn must create the shell before login.`); return }
+      if (existing.dead) {
+        // The refusal is correct and stays. What is new is that it no longer
+        // ends here: a process logging in for a retired identity is the only
+        // evidence the server ever gets that the two authorities disagree, and
+        // it used to be spent on an error the refused process cannot act on.
+        await announceDeadIdentityLogin({
+          store: fleetStore,
+          chat: (...args) => fleetStore.chat(...args),
+          event: record => fleetStore.insertEventRecord(record, { notify: false }),
+          log: console,
+        }, existing)
+        error(deadIdentityRefusal(existing))
+        return
+      }
       let routeProof
       try {
         routeProof = loginDaemonRouteProof(msg)
@@ -9969,8 +10039,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!seat) { error(seatError); return }
     try {
       const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
-      await fleetStore.markDead(agent.id)
-      await fleetStore.recordRuntimeState(agent.id, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+      await markAgentDeadAndRetire(agent.id, 'kill-session')
       // Killing the parent ends its native subagents too, but this handler has
       // not observed that — it has observed that it asked. The daemon's next
       // status batch establishes the parent's liveness and reconciles them from
@@ -11367,8 +11436,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       // leaves the not-dead registry — otherwise the reserved identity
       // lingers as a phantom addressable agent that will never inhabit.
       if (agent?.metadata?.shell) {
-        await fleetStore.markDead?.(agent_id)
-        await fleetStore.recordRuntimeState(agent_id, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.DEAD }, Date.now())
+        await markAgentDeadAndRetire(agent_id, reason || code || 'spawn-startup-failed')
       }
       await fleetStore.updateAgentMeta?.(agent_id, {
         startupFailure: {
