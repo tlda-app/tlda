@@ -581,9 +581,11 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
   // WHERE THE UNINSTRUMENTED TIME GOES. Measured end to end on two builds of the
   // same chapter: commit to published was 56.1s and 45.1s, while admission,
   // instance materialization, render, retention and linking together accounted
-  // for 41.5s and 32.4s -- leaving ~14.6s and ~12.7s with no owner. That
-  // remainder is larger than the whole 10-second bar, and it is the same size in
-  // both arrangements, so it is not book-specific.
+  // for 41.5s and 32.4s, leaving ~14.6s and ~12.7s that no measurement I have
+  // attributes to anything. n=1 per side, so the two remainders being close is
+  // one observation rather than a property -- I wrote "the same size in both, so
+  // it is not book-specific" here and that is a conclusion from two samples,
+  // which is the inference I was told twice today not to draw.
   //
   // Three numbers, because the first question is whether the time is spent
   // WAITING for the publication lock or DOING the publication: this call is
@@ -591,15 +593,29 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
   // any of its own work appearing anywhere.
   const enteredAt = Date.now()
   let acquiredAt = enteredAt
-  const finish = result => {
+  // SAY WHAT ACTUALLY HAPPENED, not "published" regardless. This returns
+  // `{ published: false, refused: true }` for a guard refusal and `{ stale: true }`
+  // for a superseded revision, and the first version called every one of them
+  // "published in Nms" -- a timing line asserting an outcome it had not looked at,
+  // which is the same defect as reporting success for work that did not occur. It
+  // also logged NOTHING when the callback threw, so the one case where someone is
+  // hunting a slow failure was the case with no measurement.
+  const outcomeOf = result => {
+    if (!result || typeof result !== 'object') return 'returned'
+    if (result.published) return 'published'
+    if (result.stale) return 'found the revision superseded'
+    if (result.refused) return `refused (${result.reason || 'no reason recorded'})`
+    return 'returned without publishing'
+  }
+  const report = outcome => {
     const now = Date.now()
     console.log(
       `[publish:${name}] ${sourceRevision.slice(0, 9)}: waited ${acquiredAt - enteredAt}ms for the`
-      + ` publication lock, then published in ${now - acquiredAt}ms (${now - enteredAt}ms total)`,
+      + ` publication lock, then ${outcome} after ${now - acquiredAt}ms (${now - enteredAt}ms total)`,
     )
-    return result
   }
-  return finish(await serializedPublication(name, async () => {
+  try {
+    const result = await serializedPublication(name, async () => {
     acquiredAt = Date.now()
     const lifecycle = await sourceLifecycleStore(name)
     /**
@@ -937,7 +953,15 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       })
       throw error
     }
-  }))
+      })
+    report(outcomeOf(result))
+    return result
+  } catch (error) {
+    // The throw path reports too, then rethrows unchanged: a publication that
+    // failed slowly is exactly what someone would be looking for here.
+    report(`THREW (${error?.message || error}) after`)
+    throw error
+  }
 }
 
 export async function recoverBuildPublications() {
