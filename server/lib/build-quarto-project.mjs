@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 
 /**
@@ -28,71 +28,6 @@ import { parse as parseYaml } from 'yaml'
  * what is retained. That is *"we just don't rebuild shit because the library
  * has changed"* in the one place it matters.
  */
-/**
- * The reserved artifact name for the book's shared assets.
- *
- * Measured from the course's own rendered `_book`: 15 top-level entries, of
- * which `site_libs`, `katex-assets`, `shared-assets`, `figs`,
- * `classroom-index.js`, `search.json` and `tlda-manifest.json` belong to the
- * BOOK rather than to any root. A chapter page loads them, so a chapter linked
- * without them renders unstyled and without its figures -- which is why the
- * linker cannot assemble from per-root artifacts alone.
- *
- * They are retained as their own artifact rather than copied at link time,
- * because linking must work with no render in hand: a revision that compiles
- * nothing still relinks, and *"linking must never cause compilation"*.
- */
-export const SITE_ASSETS_ROOT = '::site-assets'
-
-/**
- * Stage the book's shared assets: everything the render produced that no
- * declared root owns.
- *
- * A COMPLEMENT, NOT A NAME LIST. The owned set is each declared root's page and
- * its `<stem>_files`; everything else under `_book` is the book's. Enumerating
- * `site_libs`, `katex-assets` and the rest would be current output turned into
- * a rule, and the first new asset directory would be dropped silently -- the
- * failure this whole effort keeps finding. A complement picks up whatever the
- * render makes.
- */
-function stageSiteAssets(name, projectDir, declaredRoots, log) {
-  const rendered = join(projectDir, '_book')
-  if (!existsSync(rendered)) throw new Error(`[qmd] no rendered output at ${rendered} to take the book's shared assets from`)
-  const owned = new Set()
-  for (const root of declaredRoots) {
-    const clean = String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')
-    const stem = basename(clean).replace(/\.qmd$/i, '')
-    const dir = dirname(clean) === '.' ? '' : dirname(clean)
-    owned.add(dir ? `${dir}/${stem}.html` : `${stem}.html`)
-    owned.add(dir ? `${dir}/${stem}_files` : `${stem}_files`)
-  }
-  const staging = mkdtempSync(join(tmpdir(), 'site-assets-'))
-  let copied = 0
-  const walk = relative => {
-    const absolute = relative ? join(rendered, relative) : rendered
-    for (const entry of readdirSync(absolute, { withFileTypes: true })) {
-      const next = relative ? `${relative}/${entry.name}` : entry.name
-      if (owned.has(next)) continue
-      if (entry.isDirectory()) {
-        // Descend only where a root owns something inside, so a directory of
-        // pure assets copies in one move.
-        const hasOwnedInside = [...owned].some(path => path.startsWith(`${next}/`))
-        if (hasOwnedInside) { mkdirSync(join(staging, next), { recursive: true }); walk(next); continue }
-      }
-      cpSync(join(rendered, next), join(staging, next), { recursive: true })
-      copied += 1
-    }
-  }
-  walk('')
-  log(`[qmd] ${name}: staged ${copied} shared asset entr${copied === 1 ? 'y' : 'ies'} for the book`)
-  return staging
-}
-
-// Exported for the local staging check only: the complement rule is the part
-// most likely to be wrong against real output, and it cannot be exercised
-// through a build without a Quarto binary in the shell.
-export const __stageSiteAssetsForCheck = (name, projectDir, declaredRoots, log) => stageSiteAssets(name, projectDir, declaredRoots, log)
-
 export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,

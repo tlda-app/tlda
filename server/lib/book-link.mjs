@@ -2,7 +2,6 @@ import { cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listArtifacts } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
-import { SITE_ASSETS_ROOT } from './build-quarto-project.mjs'
 
 /**
  * Assemble the retained artifacts into the book. Cheap, and stupid.
@@ -32,19 +31,6 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   const retained = listArtifacts(project, branch, storeRoot)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   mkdirSync(into, { recursive: true })
-
-  // The book's shared assets go down FIRST, so a root's own files win any
-  // collision: a chapter's page and its figures are that chapter's, and the
-  // asset artifact holds whatever the render made that no root owns. Without
-  // these a linked chapter loads no stylesheet and no figures -- measured from
-  // the course's real `_book`, where `site_libs`, `katex-assets`,
-  // `shared-assets` and `figs` are all book-level.
-  const siteAssets = bySlug.get(SITE_ASSETS_ROOT)
-  if (siteAssets) {
-    for (const file of readdirSync(siteAssets.output)) {
-      cpSync(join(siteAssets.output, file), join(into, file), { recursive: true })
-    }
-  }
 
   // THE LINK PHASE USES THE APP'S OWN EXTRACTOR. `extractHtmlToc` is already in
   // the tree -- it survived the deletion -- and it reads `page-info.json`,
@@ -114,16 +100,18 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   // Roots that were retained but are not declared on this branch: reported
   // rather than dropped silently, since a retained artifact nothing links to is
   // either a stale declaration or a bug, and both are worth seeing.
-  const undeclared = retained.map(entry => entry.provenance.root)
-    .filter(root => root !== SITE_ASSETS_ROOT && !declaredRoots.includes(root))
+  const undeclared = retained.map(entry => entry.provenance.root).filter(root => !declaredRoots.includes(root))
   const report = {
     project, branch,
-    siteAssets: siteAssets
-      ? { buildId: siteAssets.buildId, sourceRevision: siteAssets.provenance.sourceRevision }
-      // Named rather than left to inference: a book linked with no shared
-      // assets renders unstyled, and that must be visible in the report rather
-      // than discovered in the browser.
-      : null,
+    // THE SHARED ASSETS A CHAPTER NEEDS ARE NOT HANDLED YET, and this is the
+    // open gap rather than a silent one. Measured on the course's real rendered
+    // chapter: its own figures are root-scoped and already travel, but
+    // `../site_libs/*` and `../katex-assets/dist/` are `../`-relative paths
+    // baked into the HTML. A book-wide bundle was rejected -- a root built
+    // earlier must keep the assets it was built WITH, and one selected bundle
+    // substitutes the latest for every root's dependencies. The replacement is
+    // a per-root asset design and it is not written.
+    sharedAssets: 'not-handled',
     linkedAt: new Date().toISOString(),
     entries,
     ...(undeclared.length > 0 ? { undeclaredRetainedRoots: undeclared } : {}),
