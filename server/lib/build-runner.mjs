@@ -1969,13 +1969,15 @@ export async function recordBuildVersion({
 
   const beforeCommitSnapshotAt = Date.now()
   const result = await commitSnapshot(name, sourceRevision, { forceEmpty })
-  // `commitSnapshot` is the shadow-repo commit over the settled tree. Timed
-  // because the version step is the largest unmeasured span in a build and this
-  // is the only heavy call in it.
-  console.log(
+  const afterCommitSnapshotAt = Date.now()
+  // Reported at each terminal point below rather than here: a line printed at
+  // this position covers only the prefix and leaves the sentinel write and the
+  // phase record -- the rest of the step -- unmeasured.
+  const reportVersionSpans = tail => console.log(
     `[build-version] ${name}: readProject ${afterReadProjectAt - versionStartedAt}ms,`
     + ` pre-commit ${beforeCommitSnapshotAt - afterReadProjectAt}ms,`
-    + ` commitSnapshot ${Date.now() - beforeCommitSnapshotAt}ms`,
+    + ` commitSnapshot ${afterCommitSnapshotAt - beforeCommitSnapshotAt}ms, ${tail},`
+    + ` step total ${Date.now() - versionStartedAt}ms`,
   )
   if (result.status !== 'committed') {
     // 'unchanged' and 'volatile-only' are correct and quiet — either the source
@@ -2008,6 +2010,7 @@ export async function recordBuildVersion({
         })
       }
     }
+    reportVersionSpans(`uncommitted tail ${Date.now() - afterCommitSnapshotAt}ms (status ${result.status})`)
     return { hash: current?.hash || null, committed: false, status: result.status }
   }
 
@@ -2018,9 +2021,14 @@ export async function recordBuildVersion({
   // success, and it is the same silence Skip means when he says he cannot tell
   // whether the app is working. One line, on the surface a person already reads.
   ctx.addLog(`Version ${result.hash.slice(0, 7)} recorded`)
+  const beforeSentinelAt = Date.now()
   await updateDocVersionSentinel(name, result.hash, readyAt, errors, warnings, sourceRevision, acceptSeq)
+  const afterSentinelAt = Date.now()
   await _reporter.recordRevisionPhase(name, sourceRevision, 'version', 'versioned', { shadowVersion: result.hash })
   _reporter.emitGlobalEvent('version-committed', { name, hash: result.hash, timestamp: result.timestamp })
+  reportVersionSpans(
+    `sentinel ${afterSentinelAt - beforeSentinelAt}ms, phase record ${Date.now() - afterSentinelAt}ms`,
+  )
   return { hash: result.hash, committed: true, result }
 }
 
