@@ -4,14 +4,19 @@
  * The rendered page for a Part is only distinguishable from a chapter page by
  * the book declaration: identity, title and page navigation are already on it,
  * and the Part rank exists nowhere else. `_quarto.yml` is where it lives —
- * `part:` names a source file with its member chapters nested beneath it — so
- * the merge that writes the live manifests has to carry it from there.
+ * `part:` names a source file with its member chapters nested beneath it.
  *
- * These drive that merge on a disposable book and read the artifacts it
- * serves: `page-info.json` and the panel's `toc.json`. The declaration below
- * is the course book's own shape, read from its `_quarto.yml`: `part:` naming
- * a `.qmd` file, member chapters nested, bare chapter entries after the last
- * part. The pages are a disposable subset.
+ * The declaration the merge must read is the one the accepted revision
+ * carries. The live source dir is not it: per-document publishes are
+ * sourceless ("output plus caches, no source, no head advance"), so a copy
+ * whose pages were all published by that path has an EMPTY `source/`, and a
+ * project migrated with one has a stale copy. These tests accept a real
+ * revision through the lifecycle store and leave `source/` empty (or hold a
+ * conflicting stale declaration) to prove the revision decides.
+ *
+ * The declaration shape below is the course book's own, read from its
+ * `_quarto.yml`: `part:` naming a `.qmd` file, member chapters nested, bare
+ * chapter entries after the last part. The pages are a disposable subset.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -20,7 +25,7 @@ import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { mergeQmdChapterManifest } from './build-qmd.mjs'
-import { closeProjectStore, createProject, initProjectStore } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
 
 const QUARTO_YML = `book:
   title: "Prediction, Inference, and Causality"
@@ -64,7 +69,7 @@ function writePage(outDir, entry) {
   writeFileSync(target, `<html><body><h1>${entry.title}</h1></body></html>`)
 }
 
-async function setupBook(t, { declaration = QUARTO_YML } = {}) {
+async function setupBook(t, { declaration = QUARTO_YML, liveDeclaration = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-part-ranks-'))
   await initProjectStore(root)
   t.after(async () => {
@@ -72,29 +77,44 @@ async function setupBook(t, { declaration = QUARTO_YML } = {}) {
     rmSync(root, { recursive: true, force: true })
   })
   createProject({ name: 'course', mainFile: 'index.qmd', format: 'qmd' })
-  const sourceDir = join(root, 'course', 'source')
+
+  // The accepted revision carries the declaration — the authority the merge
+  // reads. `source/` stays empty unless the test plants a stale copy in it.
+  // A null declaration still accepts a real revision, one that simply
+  // carries no `_quarto.yml`.
+  const lifecycle = await sourceLifecycleStore('course')
+  const git = await lifecycle.gitRepository()
+  const files = [{ path: 'index.qmd', content: '# Prediction, Inference, and Causality\n' }]
+  if (declaration !== null) files.push({ path: '_quarto.yml', content: declaration })
+  const revision = await git.acceptRevision({ project: 'course', files, message: 'book declaration' })
+  if (liveDeclaration !== null) {
+    writeFileSync(join(root, 'course', 'source', '_quarto.yml'), liveDeclaration)
+  }
+
   const outputDir = join(root, 'course', 'output')
-  if (declaration !== null) writeFileSync(join(sourceDir, '_quarto.yml'), declaration)
   // The live pages, plus the document being merged: the merge runs after that
   // completion's bytes applied, so its HTML is standing when it is called.
   for (const entry of [...LIVE_PAGES, PART_TWO]) writePage(outputDir, entry)
   writeFileSync(join(outputDir, 'page-info.json'), JSON.stringify(LIVE_PAGES, null, 2))
-  return { outputDir }
+  return { outputDir, revision }
 }
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
-test('the merge stamps declared Part sources with the Part rank', async (t) => {
-  const { outputDir } = await setupBook(t)
+const mergeCall = (revision) => ({
+  sourceRevision: revision,
+  document: 'part2-two-sample.qmd',
+  entries: [{ ...PART_TWO, sourceRevision: revision }],
+  declaredSources: ['part2-two-sample.qmd'],
+})
+
+test('the merge stamps declared Part sources from the accepted revision, with the live source dir empty', async (t) => {
+  const { outputDir, revision } = await setupBook(t)
+  assert.ok(revision, 'the fixture revision must be real')
 
   // Exactly the per-document call the adapter files: one part document
   // completes, its own rows stage, and the live manifest merges.
-  await mergeQmdChapterManifest('course', {
-    sourceRevision: 'rev-part-two',
-    document: 'part2-two-sample.qmd',
-    entries: [{ ...PART_TWO, sourceRevision: 'rev-part-two' }],
-    declaredSources: ['part2-two-sample.qmd'],
-  })
+  await mergeQmdChapterManifest('course', mergeCall(revision))
 
   const pages = readJson(join(outputDir, 'page-info.json'))
   const bySource = new Map(pages.map(entry => [entry.source.file, entry]))
@@ -123,15 +143,30 @@ test('the merge stamps declared Part sources with the Part rank', async (t) => {
   assert.equal(row('Sampling').title, 'Chapter 1: Sampling')
 })
 
-test('without a declared book the merge output is unchanged', async (t) => {
-  const { outputDir } = await setupBook(t, { declaration: null })
+test('a stale conflicting live declaration does not decide the rank', async (t) => {
+  // The live source holds an older copy that names only part one. The
+  // revision is the authority: its declaration names both parts, so both are
+  // stamped and the stale file's omission does not survive.
+  const stale = `book:
+  chapters:
+    - part: part1-one-sample.qmd
+      chapters:
+        - chapters/chapter-sampling.qmd
+`
+  const { outputDir, revision } = await setupBook(t, { liveDeclaration: stale })
 
-  await mergeQmdChapterManifest('course', {
-    sourceRevision: 'rev-part-two',
-    document: 'part2-two-sample.qmd',
-    entries: [{ ...PART_TWO, sourceRevision: 'rev-part-two' }],
-    declaredSources: ['part2-two-sample.qmd'],
-  })
+  await mergeQmdChapterManifest('course', mergeCall(revision))
+
+  const pages = readJson(join(outputDir, 'page-info.json'))
+  const bySource = new Map(pages.map(entry => [entry.source.file, entry]))
+  assert.equal(bySource.get('part1-one-sample.qmd').tocLevel, 'part')
+  assert.equal(bySource.get('part2-two-sample.qmd').tocLevel, 'part', 'the revision names part two; the stale live copy does not decide')
+})
+
+test('a revision carrying no declaration is legitimate no-Part', async (t) => {
+  const { outputDir, revision } = await setupBook(t, { declaration: null })
+
+  await mergeQmdChapterManifest('course', mergeCall(revision))
 
   const pages = readJson(join(outputDir, 'page-info.json'))
   assert.equal(pages.length, LIVE_PAGES.length + 1)
@@ -140,18 +175,36 @@ test('without a declared book the merge output is unchanged', async (t) => {
   assert.ok(toc.every(entry => entry.level !== 'part'), 'no declaration may emit a Part row')
 })
 
-test('a declaration that cannot be parsed fails the merge by name', async (t) => {
-  const { outputDir } = await setupBook(t, { declaration: 'book:\n  chapters:\n  - part: [unclosed\n' })
+test('a malformed declaration in the revision fails naming project, revision and file', async (t) => {
+  const { outputDir, revision } = await setupBook(t, { declaration: 'book:\n  chapters:\n  - part: [unclosed\n' })
 
   await assert.rejects(
-    mergeQmdChapterManifest('course', {
-      sourceRevision: 'rev-part-two',
-      document: 'part2-two-sample.qmd',
-      entries: [{ ...PART_TWO, sourceRevision: 'rev-part-two' }],
-      declaredSources: ['part2-two-sample.qmd'],
-    }),
+    mergeQmdChapterManifest('course', mergeCall(revision)),
     (error) => {
       assert.match(error.message, /course/)
+      assert.match(error.message, new RegExp(String(revision).slice(0, 8)))
+      assert.match(error.message, /_quarto\.yml/)
+      return true
+    },
+  )
+  // A refused merge writes nothing: the standing pages are untouched.
+  const pages = readJson(join(outputDir, 'page-info.json'))
+  assert.deepEqual(pages, LIVE_PAGES)
+})
+
+test('a revision that does not exist fails naming project, revision and files, and rewrites nothing', async (t) => {
+  // `git cat-file --batch` answers "missing" for a path in a valid revision
+  // and for every path in a revision that does not exist, so a read of the
+  // config alone cannot tell "no config" from "no revision". The readability
+  // check has to establish the revision before absence can mean anything.
+  const { outputDir } = await setupBook(t)
+  const bogus = '0'.repeat(40)
+
+  await assert.rejects(
+    mergeQmdChapterManifest('course', mergeCall(bogus)),
+    (error) => {
+      assert.match(error.message, /course/)
+      assert.match(error.message, new RegExp(bogus))
       assert.match(error.message, /_quarto\.yml/)
       return true
     },

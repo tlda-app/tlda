@@ -265,30 +265,56 @@ function orderPagesByDeclaration(pages, declaredSources) {
 }
 
 /**
- * The book's declared Part sources, read from the book's `_quarto.yml`.
+ * The book's declared Part sources, read from the accepted revision the merge
+ * carries.
  *
  * The declaration is the only place a Part's rank exists: the page a Part
  * renders is a page, with real identity, title and navigation, and nothing on
  * it says it is a Part. `book.chapters` says it — `part:` names a `.qmd`
- * source file with its member chapters nested beneath it. This visits the
- * same config `quartoBookRoots` reads, keeping only the `part:` values, which
- * that function flattens into its root list.
+ * source file with its member chapters nested beneath it — and it reaches
+ * here from the revision, never from the live source dir: the per-document
+ * publish is sourceless ("output plus caches, no source, no head advance"),
+ * so a copy whose pages were all published that way has an empty `source/`,
+ * and one migrated earlier holds a stale copy. Reading either would rank
+ * Parts from a file nobody built.
  *
- * Absent config is not an error: a project that declares no book tags nothing
- * and the merge output is unchanged. A config that cannot be parsed throws —
- * dropping the declaration silently would serve Parts as chapters with
- * nothing anywhere saying why — and the error names the project and the file.
+ * The visit keeps only the `part:` values, matching `quartoBookRoots`' rule
+ * for what names a source file; that function flattens the same config into
+ * its root list. A revision carrying no config is legitimate no-Part. A
+ * revision that cannot be read, or a config that cannot be parsed, throws
+ * naming the project, the revision and the file — dropping the declaration
+ * silently would serve Parts as chapters with nothing anywhere saying why.
  */
-function declaredBookPartSources(name) {
-  const srcDir = getSourceDir(name)
-  for (const fileName of ['_quarto.yml', '_quarto.yaml']) {
-    const path = join(srcDir, fileName)
-    if (!existsSync(path)) continue
+async function declaredBookPartSources(name, sourceRevision) {
+  const wanted = ['_quarto.yml', '_quarto.yaml']
+  if (!sourceRevision) {
+    throw new Error(`[qmd] ${name}: cannot read the book declaration: the merge carries no accepted source revision (${wanted.join(', ')})`)
+  }
+  const lifecycle = await sourceLifecycleStore(name)
+  // Establish that the revision is readable before asking it for paths:
+  // `git cat-file --batch` answers "missing" for a path in a valid revision
+  // and for every path in a revision that does not exist, so the file read
+  // alone cannot tell "no config" from "no revision". `readRevision` can —
+  // it lists the revision's tree and answers null when it cannot be read.
+  const revision = await lifecycle.readRevision(sourceRevision)
+  if (!revision) {
+    throw new Error(`[qmd] ${name}: cannot read the book declaration from revision ${sourceRevision}: the revision is unreadable (${wanted.join(', ')})`)
+  }
+  const files = await lifecycle.readRevisionFiles(sourceRevision, wanted)
+  // A path missing from the map is a failed read: the store records `null`
+  // for a path the revision does not carry, so absence always has a key.
+  const unread = wanted.filter(fileName => !files.has(fileName))
+  if (unread.length > 0) {
+    throw new Error(`[qmd] ${name}: cannot read the book declaration from revision ${sourceRevision}: the read returned no answer for ${unread.join(', ')}`)
+  }
+  for (const fileName of wanted) {
+    const bytes = files.get(fileName)
+    if (bytes == null) continue
     let config
     try {
-      config = parseYaml(readFileSync(path, 'utf8'))
+      config = parseYaml(bytes.toString('utf8'))
     } catch (error) {
-      throw new Error(`[qmd] ${name}: cannot parse the book declaration ${path}: ${error?.message || error}`)
+      throw new Error(`[qmd] ${name}: cannot parse the book declaration ${fileName} at revision ${sourceRevision}: ${error?.message || error}`)
     }
     const parts = new Set()
     const visit = (value, insidePart) => {
@@ -375,7 +401,7 @@ export async function mergeQmdChapterManifest(name, { sourceRevision, document, 
     ...entries.map(entry => ({ ...entry, sourceRevision })),
   ]
   orderPagesByDeclaration(merged, declaredSources)
-  stampDeclaredPartLevels(merged, declaredBookPartSources(name))
+  stampDeclaredPartLevels(merged, await declaredBookPartSources(name, sourceRevision))
   await writeLiveQmdManifests(name, liveOutput, merged)
   return { pages: merged.length, merged: entries.length }
 }
