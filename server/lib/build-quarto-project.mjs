@@ -377,45 +377,47 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
   const trees = new Set()
 
   for (const match of html.matchAll(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g)) {
-    const encoded = match[1]
-    let decoded = ''
+    let payload = null
     try {
-      decoded = Buffer.from(encoded.replace(/\s+/g, ''), 'base64').toString('utf8')
+      payload = JSON.parse(Buffer.from(match[1].replace(/\s+/g, ''), 'base64').toString('utf8'))
     } catch {
-      // Not decodable: left untouched rather than guessed at. A cell this cannot
-      // read is a cell it must not rewrite.
+      // Not decodable, or not the JSON this understands: left exactly as it is.
+      // A cell this cannot read is a cell it must not rewrite.
       continue
     }
-    // MATCH THE PATH, NOT ITS QUOTES. The decoded cell body is itself
-    // JSON-escaped, so a quoted path appears as `\"site_libs/…\"` and a
-    // quote-delimited pattern finds nothing -- measured against the real page:
-    // 0 rewrites while the literal was plainly present. Matching the path shape
-    // and ignoring quoting is what reaches it.
+
+    // PARSED, NOT PATTERN-MATCHED OVER TEXT. The payload is
+    // `{ contents: [ { source: "<program>" }, … ] }` -- measured on the real
+    // page, where the reference sits in `contents[52].source`. So the edit is
+    // confined twice: to a string the parser handed back, and within it to a
+    // span the literal scanner identified as a quoted JS string.
     //
-    // REPLACED IN PLACE, PER MATCH -- not by substring. An earlier version
-    // discovered a bounded match and then did `split(target).join(scoped)`,
-    // which rewrites EVERY occurrence of those bytes in the program: including
-    // ones that failed the word-boundary test, and prefixes of longer paths. So
-    // a discovered `site_libs/a` would also have rewritten `xsite_libs/a`.
-    // A replacer function edits exactly the spans the pattern matched and
-    // nothing else, which is the precise-reference boundary this needs.
-    // Found by sane-book-consultant reading the diff.
-    const updated = decoded.replace(/(?<![\w./-])site_libs\/[A-Za-z0-9._/-]+/g, target => {
-      // The attribute rewriter's rule, unchanged: only a path this render
-      // actually produced is scoped. Anything else is left exactly as it was.
-      if (!existsSync(join(rendered, target))) return target
-      // The tree this reference needs, so staging copies it. An OJS-only
-      // reference would otherwise be rewritten to a scoped path whose tree was
-      // never retained -- the attribute pass discovers trees from `src`/`href`
-      // alone, so a resource referenced ONLY from a cell would 404 under its new
-      // path. Also sane-book-consultant's finding.
-      trees.add(target.split('/')[0])
-      rewrites += 1
-      return `${scopedAssetPrefix(buildId)}/${target}`
-    })
-    if (updated === decoded) continue
-    const reencoded = Buffer.from(updated, 'utf8').toString('base64')
-    rewritten = rewritten.split(match[1]).join(reencoded)
+    // The version before this discovered a bounded path match and then
+    // substring-replaced it through the whole decoded program, which also hit
+    // occurrences the boundary had rejected and produced a doubly-prefixed path
+    // when one reference was a prefix of another. Both found by
+    // sane-book-consultant reading the diff.
+    let changed = false
+    const visit = node => {
+      if (typeof node === 'string') {
+        const next = rewriteLiteralsIn(node, { rendered, buildId, trees, onRewrite: () => { rewrites += 1 } })
+        if (next !== node) changed = true
+        return next
+      }
+      if (Array.isArray(node)) return node.map(visit)
+      if (node && typeof node === 'object') {
+        return Object.fromEntries(Object.entries(node).map(([key, value]) => [key, visit(value)]))
+      }
+      return node
+    }
+    const updated = visit(payload)
+    if (!changed) continue
+
+    // Re-encoded from the parsed structure, so escaping is the serializer's job
+    // rather than mine. The earlier text pass had to reason about `\"` itself
+    // and got it wrong: it scored 0 rewrites on the real page because the
+    // program text inside the JSON is escaped.
+    rewritten = rewritten.split(match[1]).join(Buffer.from(JSON.stringify(updated), 'utf8').toString('base64'))
     cells += 1
   }
 
@@ -424,6 +426,55 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
       + `, requiring ${[...trees].join(', ')}`)
   }
   return { html: rewritten, trees: [...trees], cells, rewrites }
+}
+
+/**
+ * Rewrite asset paths that appear as QUOTED STRING LITERALS in a JS program.
+ *
+ * Scans for literal spans rather than searching the program text, so a path
+ * mentioned in a comment, built by concatenation, or appearing inside a longer
+ * identifier is not touched. A literal is rewritten only when its ENTIRE value
+ * is a path this render produced -- the same rule the attribute rewriter uses,
+ * and the reason a partial match cannot drag a longer path with it.
+ */
+function rewriteLiteralsIn(program, { rendered, buildId, trees, onRewrite }) {
+  if (!program.includes('site_libs/')) return program
+  let out = ''
+  let index = 0
+  while (index < program.length) {
+    const char = program[index]
+    if (char !== '"' && char !== "'" && char !== '`') { out += char; index += 1; continue }
+    // A literal span: from this quote to its unescaped partner.
+    const quote = char
+    let cursor = index + 1
+    let value = ''
+    let closed = false
+    while (cursor < program.length) {
+      if (program[cursor] === '\\') { value += program.slice(cursor, cursor + 2); cursor += 2; continue }
+      if (program[cursor] === quote) { closed = true; break }
+      value += program[cursor]
+      cursor += 1
+    }
+    if (!closed) { out += program.slice(index); break }
+    out += quote + scopedLiteralValue(value, { rendered, buildId, trees, onRewrite }) + quote
+    index = cursor + 1
+  }
+  return out
+}
+
+/** A literal's value, scoped when it is wholly a path this render produced. */
+function scopedLiteralValue(value, { rendered, buildId, trees, onRewrite }) {
+  // WHOLLY, not partially: the literal must BE the path. That is what makes this
+  // a reference rather than a substring, and it is why a prefix of a longer path
+  // can no longer be rewritten on its own.
+  if (!/^site_libs\/[A-Za-z0-9._/-]+$/.test(value)) return value
+  if (!existsSync(join(rendered, value))) return value
+  // The tree this reference needs, so staging copies it. An ojs-only reference
+  // would otherwise be scoped to a path whose tree was never retained, since the
+  // attribute pass discovers trees from `src`/`href` alone.
+  trees.add(value.split('/')[0])
+  onRewrite()
+  return `${scopedAssetPrefix(buildId)}/${value}`
 }
 
 /** Normalize a posix-ish relative path, resolving `.` and `..` segments. */

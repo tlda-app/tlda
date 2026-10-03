@@ -44,7 +44,26 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
   } catch (error) {
     // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
     // lines up, so it cannot be a pre-existing instance or anything shared.
-    try { rmSync(instanceRoot, { recursive: true, force: true }) } catch { /* the throw below is the report */ }
+    try {
+      rmSync(instanceRoot, { recursive: true, force: true })
+    } catch (cleanupError) {
+      // A CLEANUP THAT FAILS IS THE DEFECT ITSELF, SO IT CANNOT BE SILENT. The
+      // first version swallowed this with a comment claiming "the throw below is
+      // the report" -- but the throw below reports the MATERIALIZATION error,
+      // not this one, so a failed removal left the orphan on disk and said
+      // nothing. That is the swallowed error this project forbids, written into
+      // a commit whose own message argued cleanup must not become tolerance.
+      //
+      // The report carries the orphan's PATH, because the reader who needs this
+      // message is the one wondering where the disk went, and the process that
+      // holds that answer is this one.
+      throw new Error(
+        `${error.message} — and its private build instance could not be removed:`
+        + ` ${cleanupError?.message || cleanupError}. It remains at ${instanceRoot}`
+        + ' and will not be cleaned up by anything else.',
+        { cause: error },
+      )
+    }
     throw error
   }
 }
