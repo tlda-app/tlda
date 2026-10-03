@@ -578,28 +578,11 @@ function applyIncrementalItem({ liveProject, instanceProject, transaction, item,
 }
 
 export async function publishBuildInstance(name, sourceRevision, acceptSeq, instanceProject, reports = [], replacedItems = PUBLISH_REPLACED_ITEMS, reportSinks = SINKS) {
-  // WHERE THE UNINSTRUMENTED TIME GOES. Measured end to end on two builds of the
-  // same chapter: commit to published was 56.1s and 45.1s, while admission,
-  // instance materialization, render, retention and linking together accounted
-  // for 41.5s and 32.4s, leaving ~14.6s and ~12.7s that no measurement I have
-  // attributes to anything. n=1 per side, so the two remainders being close is
-  // one observation rather than a property -- I wrote "the same size in both, so
-  // it is not book-specific" here and that is a conclusion from two samples,
-  // which is the inference I was told twice today not to draw.
-  //
-  // Three numbers, because the first question is whether the time is spent
-  // WAITING for the publication lock or DOING the publication: this call is
-  // wrapped in `serializedPublication`, so a queued build can sit here without
-  // any of its own work appearing anywhere.
+  // Publication is serialized per project, so time here may be spent waiting for
+  // the lock rather than doing the work. Reported separately, with the outcome,
+  // because a total cannot tell those apart.
   const enteredAt = Date.now()
   let acquiredAt = enteredAt
-  // SAY WHAT ACTUALLY HAPPENED, not "published" regardless. This returns
-  // `{ published: false, refused: true }` for a guard refusal and `{ stale: true }`
-  // for a superseded revision, and the first version called every one of them
-  // "published in Nms" -- a timing line asserting an outcome it had not looked at,
-  // which is the same defect as reporting success for work that did not occur. It
-  // also logged NOTHING when the callback threw, so the one case where someone is
-  // hunting a slow failure was the case with no measurement.
   const outcomeOf = result => {
     if (!result || typeof result !== 'object') return 'returned'
     if (result.published) return 'published'
@@ -957,9 +940,7 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     report(outcomeOf(result))
     return result
   } catch (error) {
-    // The throw path reports too, then rethrows unchanged: a publication that
-    // failed slowly is exactly what someone would be looking for here.
-    report(`THREW (${error?.message || error}) after`)
+    report(`threw (${error?.message || error})`)
     throw error
   }
 }
