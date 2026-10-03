@@ -1518,37 +1518,18 @@ async function recordDisposition(job, state, result = null) {
  * superseded declaration.
  */
 export async function admitProposal(submission, options = {}) {
-  try {
-    return await dispatcher().admitBuild(submission.project, submission, options)
-  } catch (error) {
-    if (!/live roots|live compile roots/i.test(String(error?.message || ''))) throw error
-    // The RACE backstop, not the normal path. `checkBeforeAdmit` refuses a
-    // conflict before any row is written, so this runs only if two proposals of
-    // the same revision with different sets interleave past that check, where
-    // the lifecycle's own atomic refusal in `recordAdmission` catches it. By
-    // then a row exists, so it is stopped — narrowed to this revision, because
-    // `killBuild` would settle every pending row of the project and cancel what
-    // is running, discarding unrelated accepted work over one conflict.
-    let stopped = null
-    try {
-      stopped = await dispatcher().killRevision(submission.project, submission.revision, 'live-root-snapshot-conflict')
-    } catch (killError) {
-      // Carried into the refusal, not logged past it. If the row could not be
-      // stopped it is still queued, and the obligation here is precisely that a
-      // conflict not end in a quiet build of the old set — so the caller is
-      // told it might, rather than told the admission failed and left to assume
-      // nothing ran.
-      stopped = `could not be stopped: ${killError?.message || killError}`
-    }
-    const outcome = stopped === true ? 'Its build was stopped and nothing was compiled.'
-      : stopped === false ? 'No build of it was queued, so nothing was compiled.'
-        : `WARNING: its queued build ${stopped}, so the earlier declaration may still compile.`
-    throw new Error(
-      `[build:${submission.project}] ${String(submission.revision).slice(0, 12)} was not admitted:`
-      + ` ${error?.message || error}. ${outcome}`
-      + ' Declare the roots you want and push again, which gives them a revision of their own.',
-    )
-  }
+  // No catch, and no compensating cancellation. `checkBeforeAdmit` refuses a
+  // conflicting snapshot before any row is written, so there is nothing to
+  // undo — and the cancellation I had here was actively destructive: a
+  // conflict is two proposals of the SAME revision, so stopping "this
+  // revision's" build stopped the accepted one. The refusal propagates to the
+  // caller, which reports it as a failed admission naming project and revision.
+  //
+  // If the race past that check ever happens, the lifecycle's atomic refusal
+  // throws and the row that exists carries the FIRST snapshot. Building it is
+  // correct rather than a defect: the revision keeps the declaration it was
+  // formed against, which is what immutability means here.
+  return dispatcher().admitBuild(submission.project, submission, options)
 }
 
 function requireExactRebuildRevision(project, revision) {
