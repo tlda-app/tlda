@@ -333,7 +333,10 @@ async function renderRelevance(msg, lifecycle) {
 const moduleLoadedAt = Date.now()
 let jobReceivedAt = null
 process.on('message', async (msg) => {
-  if (msg?.t !== 'rpc-result' && jobReceivedAt === null) jobReceivedAt = Date.now()
+  // The JOB message specifically: it carries `name`. The previous version marked
+  // any non-`rpc-result` message, so any other traffic arriving first would have
+  // become "job receipt".
+  if (msg?.name && jobReceivedAt === null) jobReceivedAt = Date.now()
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
     if (!pending) return
@@ -427,6 +430,13 @@ process.on('message', async (msg) => {
     // One row is one full project build. The document coordinate is gone from
     // the queue, so there is no chapter row and no scope row to distinguish.
     const isQmd = acceptedProject?.format === 'qmd'
+    const beforeMaterializeAt = Date.now()
+    // Declared out here because the buildDocument call sits in a nested block and
+    // the span line below has to read them. The first version referenced
+    // `globalThis.__tlda…` names nothing ever assigned, which would have reported
+    // 0ms silently.
+    let beforeBuildDocumentAt = null
+    let afterBuildDocumentAt = null
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
@@ -435,6 +445,7 @@ process.on('message', async (msg) => {
       seedOutput: isQmd,
       materializeLinks: isQmd,
     })
+    const materializedAt = Date.now()
     instanceRoot = instance.root
     instanceProject = instance.project
     // Say what the silent half of the build just spent. Without this the gap
@@ -514,6 +525,7 @@ process.on('message', async (msg) => {
         // superseded revision never rendered.
         console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} is ${relevance.reason}, publishing source without rendering`)
       } else {
+        beforeBuildDocumentAt = Date.now()
         const docResult = await buildDocument(project, {
           name: msg.name,
           sourceRevision: msg.sourceRevision,
@@ -541,6 +553,7 @@ process.on('message', async (msg) => {
           reporter: getBuildReporter(),
           log: console.log,
         })
+        afterBuildDocumentAt = Date.now()
         // An adapter-reported failure (a chapter whose render failed but
         // staged a standing page or stub): the publish below still runs so
         // the last good output keeps serving, and the row fails after it.
@@ -551,6 +564,15 @@ process.on('message', async (msg) => {
     // A full project build replaces the whole published set. The unit-overlay
     // and scope-row variants went with the document coordinate.
     const replacedItems = relevance?.skip ? ['source'] : null
+    // The spans the inventory names, as the worker sees them. Printed before the
+    // publish RPC so the boundary is this line rather than a later one.
+    console.log(
+      `[build-worker] ${msg.name}: spans --`
+      + ` receipt→materialize ${beforeMaterializeAt - (jobReceivedAt ?? moduleLoadedAt)}ms,`
+      + ` materialize ${materializedAt - beforeMaterializeAt}ms,`
+      + ` materialize→buildDocument ${beforeBuildDocumentAt === null ? 'n/a' : `${beforeBuildDocumentAt - materializedAt}ms`},`
+      + ` buildDocument→publish ${afterBuildDocumentAt === null ? 'n/a' : `${Date.now() - afterBuildDocumentAt}ms`}`,
+    )
     const publication = await callParent('publishBuildInstance', [msg.name, msg.sourceRevision, msg.acceptSeq, instanceProject, stagedReports, replacedItems])
     // Refused is failed, not superseded: the tree this build produced was
     // judged unpublishable (a thin final over a manifested live tree), so
