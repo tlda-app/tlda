@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { streamChildOutput, describeChildFailure, childFailureDetail } from './child-output.mjs'
+import { streamChildOutput, childFailureDetail } from './child-output.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -50,7 +50,16 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
     // How it ended leads; what it printed follows, labelled. A killed renderer
     // prints nothing, and raising its output then presents the last progress
     // line as the cause.
-    throw new Error(`[quarto] ${root} ${describeChildFailure(error)}${childFailureDetail(error)}`)
+    // `childFailureDetail` ALREADY LEADS WITH the how-it-ended description — its
+    // own doc says that part goes first and is never omitted. Concatenating the
+    // two emitted the status twice with no separator: the deployed row read
+    // `exited with status 1exited with status 1. Its last output was:`.
+    //
+    // Found by reading my own repair on the deployed surface. The row went from
+    // blank to informative and the message I had just taught it to show was
+    // malformed at its source — a first-line truncation faithfully reproduces a
+    // badly built string.
+    throw new Error(`[quarto] ${root}: ${childFailureDetail(error)}`)
   } finally {
     detach()
   }
