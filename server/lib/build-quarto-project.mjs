@@ -110,6 +110,7 @@ export async function buildQuartoProject(name, log = console.log, {
     // references are rewritten to carry it: the artifact's identity is part of
     // its content, so it cannot be assigned afterwards.
     const buildId = newBuildId()
+    const retainStartedAt = Date.now()
     const retained = retainArtifact({
       project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
       // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
@@ -120,18 +121,42 @@ export async function buildQuartoProject(name, log = console.log, {
       // sane-book-consultant as F19.
       fromDir: stageRootOutput(projectDir, root, log, buildId),
     })
-    compiled.push({ ...result, buildId: retained.buildId })
-    log(`[qmd] retained ${root} as ${retained.buildId} in ${result.ms}ms`)
+    // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
+    // two want different fixes and `result.ms` is the render alone. Staging
+    // copies this root's page and its `_files` directory and rewrites the
+    // page's asset references; retention copies that into the store. On a
+    // chapter whose assets are large, those copies are not free, and nothing
+    // recorded them -- so a build's total could exceed its render with no way
+    // to say where the difference went. Skip's bar is `edit -> screen in 10
+    // seconds or less`, and a total with no decomposition cannot be worked on.
+    const retainMs = Date.now() - retainStartedAt
+    compiled.push({ ...result, buildId: retained.buildId, retainMs })
+    log(`[qmd] retained ${root} as ${retained.buildId}: render ${result.ms}ms, stage+retain ${retainMs}ms`)
   }
 
   // Always relink, even when nothing compiled: the assembled tree is what the
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
+  const linkStartedAt = Date.now()
   const toc = linkBook({
     project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
     // The part/chapter classification, from this revision's own config.
     declaredEntries: isBook ? declaredEntriesOfRevision(projectDir) : null,
   })
+  // THE PHASE SPLIT, on one line, in the same shape as the instance timing the
+  // worker already prints. Linking is the phase Skip's model says must stay
+  // cheap -- *"Linking is cheap and should remain stupid"* -- so its cost is
+  // stated beside the renders rather than inferred from a total. A link that
+  // grows with the book is the failure this makes visible; it copies every
+  // retained root's bytes every time, which is correct and is also the part
+  // that scales with the chapter count rather than with the edit.
+  const renderMs = compiled.reduce((total, entry) => total + (entry.ms || 0), 0)
+  const retainTotalMs = compiled.reduce((total, entry) => total + (entry.retainMs || 0), 0)
+  const linkMs = Date.now() - linkStartedAt
+  log(
+    `[qmd] ${name}: phases -- render ${renderMs}ms over ${compiled.length} root(s),`
+    + ` stage+retain ${retainTotalMs}ms, link ${linkMs}ms over ${toc.entries.length} declared root(s)`,
+  )
 
   // THE MANIFEST IS NOT OPTIONAL. `buildDocument` throws "returned no manifest"
   // for any adapter that omits it, so without this every qmd build failed after
