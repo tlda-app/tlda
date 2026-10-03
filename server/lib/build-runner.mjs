@@ -2465,8 +2465,8 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
       if (isFinalPass) {
         targetMeta.push({ texBase: tBase, mainFile: mf, expectedPages: expectedPages ?? 0 })
         totalPages += expectedPages ?? 0
-        saveBuildCache(tCtx)
       }
+      saveBuildCache(tCtx)
 
       // Clean up this target's scratch build dir before the next iteration.
       try { rmSync(tBuildDir, { recursive: true, force: true }) } catch {}
