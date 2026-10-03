@@ -114,12 +114,17 @@ async function cloneTree(from, into) {
     //
     // A REFUSED CLONE STILL THROWS. No substitute byte copy: that is a different
     // operation with a different cost, and choosing it silently is the fallback
-    // this repository forbids.
+    // this repository forbids. The partial destination goes with the instance
+    // its owner removes, not from here.
     const detail = [error?.code ? `exit ${error.code}` : null, String(error?.stderr || '').trim() || error?.message]
       .filter(Boolean).join(' — ')
-    try {
-      rmSync(into, { recursive: true, force: true })
-    } catch { /* the throw below is the report; a failed cleanup must not replace it */ }
+    // NO LOCAL CLEANUP. `materializeBuildInstance` already owns the whole
+    // allocated `instanceRoot`: it catches this throw, removes that tree, and if
+    // the removal itself fails it combines the original failure with the cleanup
+    // failure and names the orphan path. A local `rmSync` here removed one
+    // subdirectory of what the owner removes anyway, and discarded its own
+    // failure in a bare `catch` — claiming the throw below reported it, which it
+    // does not. Let the owner do its job.
     throw new Error(`[instance] cannot clone ${from} to ${into}: ${detail}`, { cause: error })
   }
 }
