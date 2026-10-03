@@ -122,24 +122,35 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
 }
 
 /**
- * A root's own headings, as its render wrote them — and whether they are there.
+ * A root's own headings, as its render wrote them.
  *
- * NEVER A SILENT SHORTENING. Both failure modes return the same shape with a
- * reason, because both produce the identical visible result: a chapter listed
- * with no sections under it. An absent `toc.json` was returning `[]` with no
- * word said, so a root whose render left no contents linked as a chapter that
- * simply appears to have none — indistinguishable from a chapter that really
- * has none, and the reader has no way to tell.
+ * CORRUPT METADATA THROWS. A `toc.json` that is present but unparseable, or
+ * parses to something that is not an array, is broken required metadata — and
+ * linking anyway with an annotation is still substituting a shortened table of
+ * contents, which is the behaviour this was supposed to remove. My previous
+ * version did exactly that and called it fixed, because it added a reason to
+ * the row. A reason attached to a wrong result is still a wrong result; it
+ * fails through the ordinary build failure, with its path.
+ *
+ * ABSENCE IS A DIFFERENT QUESTION and is deliberately not equated with
+ * corruption: whether a render always writes `toc.json` is a renderer-contract
+ * fact to settle from actual output, not from my assumption. Until the real
+ * walk says, an absent file links the chapter and names the absence on the row
+ * and in the report.
  */
 function readRootToc(output) {
   const path = join(output, 'toc.json')
   if (!existsSync(path)) return { headings: [], missing: `no toc.json in the retained artifact at ${path}` }
+  const text = readFileSync(path, 'utf8')
+  let parsed
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    if (!Array.isArray(parsed)) return { headings: [], missing: `toc.json at ${path} is not an array` }
-    return { headings: parsed }
+    parsed = JSON.parse(text)
   } catch (error) {
-    return { headings: [], missing: `toc.json at ${path} is unreadable: ${error?.message || error}` }
+    throw new Error(`[link] ${path} is present but unreadable as JSON: ${error?.message || error}`)
   }
+  if (!Array.isArray(parsed)) {
+    throw new Error(`[link] ${path} is present but is ${parsed === null ? 'null' : typeof parsed}, not an array of headings`)
+  }
+  return { headings: parsed }
 }
 

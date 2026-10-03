@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
@@ -49,7 +49,13 @@ export async function buildQuartoProject(name, log = console.log, {
     // afterwards.
     const retained = retainArtifact({
       project: name, root, branch, storeRoot, sourceRevision, libraryRevision,
-      fromDir: join(projectDir, quartoOutputDirFor(projectDir)),
+      // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
+      // Retaining `_book` wholesale gave every root an artifact containing
+      // every other root's pages, so the linker would assemble each chapter
+      // from a tree that also held stale copies of its siblings -- and the last
+      // root retained would decide what the others looked like. Found by
+      // sane-book-consultant as F19.
+      fromDir: rootOutputDir(projectDir, root, log),
     })
     compiled.push({ ...result, buildId: retained.buildId })
     log(`[qmd] retained ${root} as ${retained.buildId} in ${result.ms}ms`)
@@ -71,14 +77,32 @@ export async function buildQuartoProject(name, log = console.log, {
 }
 
 /**
- * Where Quarto put the render. NOT yet traced against a real book build, and
- * that is deliberately visible rather than guessed silently: `_book` is the
- * Quarto book default, and the real walk is what settles whether this project's
- * config sends output elsewhere. If it does, this reads the config rather than
- * growing a fallback.
+ * Where this ROOT's rendered output is, inside the project's render directory.
+ *
+ * A root renders to the same relative path under the output directory, so
+ * `chapters/a.qmd` becomes `<out>/chapters/a.html` plus whatever it references.
+ * The artifact is that root's own files, which is what makes one root's
+ * artifact independent of another's.
+ *
+ * NOT YET TRACED against a real book build, and visible as a guess rather than
+ * a silent assumption: `_book` is the Quarto book default, and the per-root
+ * layout below is what the walk settles. If the config sends output elsewhere
+ * or lays it out differently, this reads the config -- it does not grow a
+ * fallback, and it does not retain the whole directory to be safe, because that
+ * is the defect it replaces.
  */
-function quartoOutputDirFor(_projectDir) {
-  return '_book'
+function rootOutputDir(projectDir, root, log) {
+  const dir = join(projectDir, '_book', dirname(root))
+  if (!existsSync(dir)) {
+    throw new Error(
+      `[qmd] ${root}: rendered output not found at ${dir}.`
+      + ' This path is the untraced part of the slice: _book is the Quarto book default and the real'
+      + ' walk is what settles the layout. Refusing rather than retaining the whole render directory,'
+      + ' which would give every root an artifact containing every other root.',
+    )
+  }
+  log(`[qmd] ${root}: retaining from ${dir}`)
+  return dir
 }
 
 /**

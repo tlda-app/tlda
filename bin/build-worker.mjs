@@ -431,6 +431,17 @@ process.on('message', async (msg) => {
           acceptSeq: msg.acceptSeq,
           changedFiles: relevance?.changedFiles,
           scopeChangedFiles: relevance?.scopeChangedFiles ?? null,
+          // The instance's own paths, so a format that needs to know where the
+          // tree is does not re-derive them from the project store under an
+          // override. The quarto adapter renders in `source` and assembles into
+          // `output`, which is the item publication replaces.
+          projectDir: join(instanceProject, 'source'),
+          outputDir: join(instanceProject, 'output'),
+          // Which roots this build may compile, already decided: the revision's
+          // live-root snapshot intersected with its change set. `null` for every
+          // format that does not select among roots.
+          liveRootsToCompile: relevance?.liveRootsToCompile ?? null,
+          branch: msg.branch || 'main',
           reporter: getBuildReporter(),
           log: console.log,
         })
