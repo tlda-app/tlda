@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
@@ -21,6 +21,35 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
   const revision = await lifecycle.readRevision(sourceRevision)
   if (!revision) throw new Error(`build instance cannot read submitted revision ${sourceRevision}`)
   const instanceRoot = mkdtempSync(join(temporaryRoot, 'tlda-build-instance-'))
+  // THE CREATOR OWNS WHAT IT ALLOCATED UNTIL IT HANDS IT BACK.
+  //
+  // Everything below can fail -- `cpSync` seeding an output or a cache, the
+  // awaits that materialize the revision, and the explicit throw for a revision
+  // missing a file. Nothing removed `instanceRoot` on any of those paths, so each
+  // failure left a full private instance behind for good.
+  //
+  // ON A FULL DISK THAT IS SELF-REINFORCING, which is how 110G of 128G became
+  // undeleted instances: ENOSPC fails the seed copy, the half-copied instance
+  // stays, the disk is fuller, the next build is likelier to fail the same way.
+  // Located by imac-push-to-deploy and book-build-advocate-jr.
+  //
+  // RETHROWN, NEVER SWALLOWED. The caller must still see exactly the failure it
+  // would have seen; this adds cleanup, not tolerance, and a build that cannot
+  // materialize its source must still refuse rather than proceed on a partial
+  // tree.
+  try {
+    return await materializeInto({
+      instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks,
+    })
+  } catch (error) {
+    // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
+    // lines up, so it cannot be a pre-existing instance or anything shared.
+    try { rmSync(instanceRoot, { recursive: true, force: true }) } catch { /* the throw below is the report */ }
+    throw error
+  }
+}
+
+async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
