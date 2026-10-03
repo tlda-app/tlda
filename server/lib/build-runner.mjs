@@ -1954,7 +1954,9 @@ export async function recordBuildVersion({
   acceptSeq,
   forceEmpty = false,
 } = {}) {
+  const versionStartedAt = Date.now()
   const project = await readProject(name)
+  const afterReadProjectAt = Date.now()
   const pages = expectedPages ?? project?.pages ?? 0
   const readyAt = svgsReadyAt ?? Date.now()
   let errors = buildErrSnapshot
@@ -1965,7 +1967,16 @@ export async function recordBuildVersion({
     warnings = warnings ?? extracted.warnings
   }
 
+  const beforeCommitSnapshotAt = Date.now()
   const result = await commitSnapshot(name, sourceRevision, { forceEmpty })
+  // `commitSnapshot` is the shadow-repo commit over the settled tree. Timed
+  // because the version step is the largest unmeasured span in a build and this
+  // is the only heavy call in it.
+  console.log(
+    `[build-version] ${name}: readProject ${afterReadProjectAt - versionStartedAt}ms,`
+    + ` pre-commit ${beforeCommitSnapshotAt - afterReadProjectAt}ms,`
+    + ` commitSnapshot ${Date.now() - beforeCommitSnapshotAt}ms`,
+  )
   if (result.status !== 'committed') {
     // 'unchanged' and 'volatile-only' are correct and quiet — either the source
     // is identical, or the only edits are inside explicitly volatile Markdown.
