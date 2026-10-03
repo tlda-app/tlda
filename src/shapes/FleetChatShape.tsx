@@ -3208,55 +3208,60 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   //
   // One rect on the scroller and one per rendered row — two to a dozen — all
   // inside a single animation frame, so they read a layout that has already
-  // settled rather than forcing one, and throttled so a burst of arrivals
-  // cannot turn the detector into its own performance complaint.
+  // settled rather than forcing one, and at most one measurement per
+  // ANCHORED_PAINT_PROBE_MS so a burst of arrivals cannot turn the detector
+  // into its own performance complaint.
+  //
+  // The pending measurement is owned by a ref and survives re-renders, and the
+  // inputs it reads are the ones current when it FIRES. Two earlier shapes were
+  // both wrong and the second is why this comment is long: dropping a throttled
+  // run loses the very geometry change that left the panel blank, and
+  // cancelling the pending timer on each re-render means a panel under
+  // continuous churn is never measured at all. Measured on the deployed
+  // 017d9aa96: one scroller read in forty seconds while the panel grew to
+  // thirty-two rows.
   //
   // An empty panel is skipped: nothing to show is notePanelTail's failure, and
   // this one is about something to show that is not on screen.
-  //
-  // A throttled run DEFERS rather than drops. The geometry change that leaves a
-  // panel blank is the one that must be measured, and dropping it means a panel
-  // can sit blank with nothing recorded until the next change — the silence this
-  // seam exists to end. So the throttle delays the read to the end of its own
-  // window instead of skipping it.
-  const paintProbeThrottleRef = useRef(0)
+  const paintInputsRef = useRef({ itemKeys, contentHeight: geometry.total, resetKey, persistKey })
+  paintInputsRef.current = { itemKeys, contentHeight: geometry.total, resetKey, persistKey }
+  const paintTimerRef = useRef(0)
   useEffect(() => {
-    if (itemKeys.length === 0) return
-    const now = Date.now()
-    const wait = Math.max(0, ANCHORED_PAINT_PROBE_MS - (now - paintProbeThrottleRef.current))
-    let frame = 0
-    const timer = window.setTimeout(() => {
-      paintProbeThrottleRef.current = Date.now()
-      frame = requestAnimationFrame(() => {
+    if (paintTimerRef.current || itemKeys.length === 0) return
+    paintTimerRef.current = window.setTimeout(() => {
+      paintTimerRef.current = 0
+      requestAnimationFrame(() => {
         const el = scrollerRef.current
         if (!el) return
         const scroller = el.getBoundingClientRect()
         if (!(scroller.height > 0)) return
+        const current = paintInputsRef.current
         // The bottom-most row the slice actually rendered: walk the model's keys
         // from the end to the first one present. Rows lay out in flow inside the
         // slice, so that row's bottom IS the painted bottom of the content.
         let lastRow: HTMLDivElement | null = null
-        for (let i = itemKeys.length - 1; i >= 0 && !lastRow; i--) lastRow = rowElsRef.current.get(itemKeys[i]) ?? null
+        for (let i = current.itemKeys.length - 1; i >= 0 && !lastRow; i--) lastRow = rowElsRef.current.get(current.itemKeys[i]) ?? null
         const contentBottom = lastRow ? lastRow.getBoundingClientRect().bottom : scroller.top
         let painted = 0
         for (const row of rowElsRef.current.values()) {
           const r = row.getBoundingClientRect()
           if (r.bottom > scroller.top && r.top < scroller.bottom) painted++
         }
-        notePanelPaint(persistKey ?? 'unknown', {
+        notePanelPaint(current.persistKey ?? 'unknown', {
           blankPx: Math.max(0, scroller.bottom - contentBottom),
           viewportHeight: scroller.height,
-          contentHeight: geometry.total,
+          contentHeight: current.contentHeight,
           paintedRows: painted,
-          itemCount: itemKeys.length,
+          itemCount: current.itemKeys.length,
           modelTop: modelTopRef.current,
           lastEventId: getLastEventId(),
-          filterKey: resetKey,
+          filterKey: current.resetKey,
         })
       })
-    }, wait)
-    return () => { window.clearTimeout(timer); if (frame) cancelAnimationFrame(frame) }
+    }, ANCHORED_PAINT_PROBE_MS)
   }, [geometry.total, geometryVersion, itemKeySignature, itemKeys, persistKey, resetKey])
+
+  useEffect(() => () => { if (paintTimerRef.current) window.clearTimeout(paintTimerRef.current) }, [])
 
   useLayoutEffect(() => {
     reconcileRowHeights()
