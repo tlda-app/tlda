@@ -195,6 +195,7 @@ async function renderRelevance(msg, lifecycle) {
   try {
     const project = await readProject(msg.name)
     const git = await lifecycle.gitRepository()
+    const forceRebuild = msg.kind === 'rebuild'
     // Stages 1+2 of the scope-heads rollout: the server sends the authoritative
     // heads in the job, because this box may not have the journal they come
     // from. Absent heads mean a pre-rollout server, and the local journal is
@@ -229,13 +230,13 @@ async function renderRelevance(msg, lifecycle) {
     // exactly then, leaving a fresh linked book scoped to its tip commit's
     // parent diff: it rendered nothing and failed the output gate with every
     // deck missing (measured 2026-10-01, two independent probes).
-    if (!scopeHead) {
+    if (forceRebuild || !scopeHead) {
       // NOT diffRevisions' null base — its `--root` lists the tree only for a
       // root commit, and on a non-root head it diffs against the parent,
       // silently dropping files nobody ever rendered. The manifest names every
       // path unconditionally.
       scopeChangedFiles = (await git.readManifest(msg.sourceRevision)).map(entry => entry.path)
-      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) from the empty tree (last built), order stays ${changedFiles.length} own change(s)`)
+      console.log(`[build-worker] ${msg.name}: scope carries ${scopeChangedFiles.length} file(s) ${forceRebuild ? 'for a forced rebuild' : 'from the empty tree (last built)'}, order stays ${changedFiles.length} own change(s)`)
     } else if (scopeHead !== publishedHead) {
       const scopeDiff = await git.diffRevisions(scopeHead, msg.sourceRevision)
       scopeChangedFiles = [...scopeDiff.changed, ...scopeDiff.deleted]
@@ -259,8 +260,8 @@ async function renderRelevance(msg, lifecycle) {
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
     return {
-      skip: outsideTree,
-      reason: decision.reason,
+      skip: outsideTree && !forceRebuild,
+      reason: forceRebuild ? 'forced-rebuild' : decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The roots this build may compile: the revision's own live-root
@@ -284,7 +285,7 @@ async function renderRelevance(msg, lifecycle) {
       // build, silently. A revision either carries a live-root declaration or it
       // does not, and once recorded that fact is immutable.
       liveRootsToCompile: selectLiveRootsToCompile(
-        lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles,
+        lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, forceRebuild ? scopeChangedFiles : changedFiles,
       ),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a

@@ -149,6 +149,35 @@ export function createSvgShapes(editor: Editor, document: SvgDocument): boolean 
     )
   }
 
+  document.pages.forEach((page, i) => {
+    const shape = editor.getShape(page.shapeId)
+    if (!shape || (shape.type as string) !== 'svg-page') return
+    const placed = shape as unknown as {
+      id: typeof page.shapeId
+      x: number
+      y: number
+      props: { w: number; h: number; pageIndex: number }
+    }
+    if (
+      placed.x === page.bounds.x &&
+      placed.y === page.bounds.y &&
+      placed.props?.w === page.bounds.w &&
+      placed.props?.h === page.bounds.h &&
+      placed.props?.pageIndex === i
+    ) {
+      return
+    }
+    editor.store.update(placed.id, (s) => {
+      const next = {
+        ...s,
+        x: page.bounds.x,
+        y: page.bounds.y,
+        props: { ...s.props, w: page.bounds.w, h: page.bounds.h, pageIndex: i },
+      }
+      return next as typeof s
+    })
+  })
+
   // Pages must always render below annotation shapes — send to back every time
   // so notes/highlights placed after initial load stay on top.
   sendDocumentPagesToBack(editor)

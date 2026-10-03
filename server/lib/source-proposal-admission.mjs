@@ -30,7 +30,7 @@ export function createSourceProposalAdmissionHandler({
       proposalFound = !!proposal
       if (!proposal) throw new Error(`${project}: proposal ref is not present`)
       hasCurrentLifecycle = lifecycle.listRevisionLifecycles(project).some(item => item.sourceRevision === revision)
-      const row = await timed('queue-admission', () => admitProposal({ project, ...proposal }, { retryTerminal: msg.retry_terminal === true || !hasCurrentLifecycle }))
+      const row = await timed('queue-admission', () => admitProposal({ project, ...proposal, ...(msg.retry_terminal === true ? { kind: 'rebuild' } : {}) }, { retryTerminal: msg.retry_terminal === true || !hasCurrentLifecycle }))
       // Stamp who caused this revision, so the build card can be addressed to
       // them. `resolveEditedBy` reads exactly this pair and requires it inside a
       // ten-minute window; nothing had written it since f6d0f9089 on 08-20, so it
