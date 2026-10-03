@@ -605,7 +605,7 @@ process.on('message', async (msg) => {
     // rather than attributed. `done` is sent here; the cleanup below still runs.
     console.log(
       `[build-worker] ${msg.name}: ${Date.now() - (jobReceivedAt ?? moduleLoadedAt)}ms from job receipt to done,`
-      + ` ${(jobReceivedAt ?? moduleLoadedAt) - moduleLoadedAt}ms of module load before it`,
+      + ` after ${(jobReceivedAt ?? moduleLoadedAt) - moduleLoadedAt}ms idle between module evaluation and job receipt`,
     )
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
