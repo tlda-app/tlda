@@ -375,69 +375,75 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
   let rewritten = html
   let cells = 0
   let rewrites = 0
-  let skipped = 0
+  const unreadable = []
   const trees = new Set()
 
-  for (const match of html.matchAll(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g)) {
+  // ONE POSITIONAL PASS. The version before this re-encoded with
+  // `rewritten.split(encoded).join(newEncoded)` -- a GLOBAL substring replace of
+  // the base64 blob across the whole page, which is the same imprecision that
+  // was rejected twice inside the program. A replacer function edits exactly the
+  // script element the pattern matched, and nothing else, with no position
+  // bookkeeping of mine to get wrong as the string changes length.
+  rewritten = html.replace(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g, (whole, encoded) => {
     let payload = null
     try {
-      payload = JSON.parse(Buffer.from(match[1].replace(/\s+/g, ''), 'base64').toString('utf8'))
+      payload = JSON.parse(Buffer.from(encoded.replace(/\s+/g, ''), 'base64').toString('utf8'))
     } catch {
-      // Not decodable, or not the JSON this understands: left exactly as it is.
-      // A cell this cannot read is a cell it must not rewrite.
-      continue
+      // Not decodable, or not the JSON this understands: returned exactly as it
+      // arrived. A cell this cannot read is a cell it must not rewrite.
+      return whole
     }
 
-    // PARSED, NOT PATTERN-MATCHED OVER TEXT. The payload is
-    // `{ contents: [ { source: "<program>" }, … ] }` -- measured on the real
-    // page, where the reference sits in `contents[52].source`. So the edit is
-    // confined twice: to a string the parser handed back, and within it to a
-    // span the literal scanner identified as a quoted JS string.
-    //
-    // The version before this discovered a bounded path match and then
-    // substring-replaced it through the whole decoded program, which also hit
-    // occurrences the boundary had rejected and produced a doubly-prefixed path
-    // when one reference was a prefix of another. Both found by
-    // sane-book-consultant reading the diff.
-    // ONLY THE PROGRAM FIELDS. `contents[].source` holds the JavaScript; every
+    // ONLY THE PROGRAM FIELDS. `contents[].source` holds the cell source; every
     // other string in the payload is something else -- a name, a mode, a label --
-    // and rewriting those was over-broad. The earlier visitor walked every string
-    // value in the tree, which would have scoped a path appearing in any of them.
-    if (!Array.isArray(payload?.contents)) continue
+    // and an earlier visitor walked all of them, which would have scoped a path
+    // appearing in any.
+    if (!Array.isArray(payload?.contents)) return whole
     let changed = false
     const updated = {
       ...payload,
-      contents: payload.contents.map(entry => {
+      contents: payload.contents.map((entry, entryIndex) => {
         if (!entry || typeof entry.source !== 'string') return entry
         const result = rewriteCellLiterals(entry.source, {
           rendered, buildId, trees, onRewrite: () => { rewrites += 1 },
         })
-        if (!result.parsed) skipped += 1
+        if (!result.parsed) {
+          // REFUSED, NOT LOGGED. This cell mentions a shared asset tree and
+          // could not be read, so its reference will not be scoped and its
+          // resource will 404 at that path -- the live blocks die exactly as
+          // they do today. A log line would let that ship looking successful,
+          // which is the failure this project has already paid for: a build
+          // reporting success while dropping an edit.
+          //
+          // Everything the reader needs is here, because this process is the
+          // only place that holds it: which page, which cell, and what the
+          // parser said.
+          unreadable.push({ index: entryIndex, reason: result.reason })
+        }
         if (result.source === entry.source) return entry
         changed = true
         return { ...entry, source: result.source }
       }),
     }
-    if (!changed) continue
-
-    // Re-encoded from the parsed structure, so escaping is the serializer's job
-    // rather than mine. The earlier text pass had to reason about `\"` itself
-    // and got it wrong: it scored 0 rewrites on the real page because the
-    // program text inside the JSON is escaped.
-    rewritten = rewritten.split(match[1]).join(Buffer.from(JSON.stringify(updated), 'utf8').toString('base64'))
+    if (!changed) return whole
     cells += 1
-  }
+    // Re-encoded from the parsed structure, so escaping is the serializer's job
+    // rather than mine. An earlier text pass reasoned about `\"` itself and got
+    // it wrong -- 0 rewrites on the real page, because the source inside the JSON
+    // is escaped.
+    return `<script type="ojs-module-contents">${Buffer.from(JSON.stringify(updated), 'utf8').toString('base64')}</script>`
+  })
 
   if (rewrites > 0) {
     log(`[qmd] ${pageRelative}: ${rewrites} ojs literal(s) scoped to ${buildId} across ${cells} cell(s)`
       + `, requiring ${[...trees].join(', ')}`)
   }
-  if (skipped > 0) {
-    // NOT SILENT. The parser reads one cell definition and some emitted sources
-    // hold two, so those are skipped -- and a reference inside one would not be
-    // scoped. Said out loud, with the count, rather than left for someone to
-    // discover from a 404.
-    log(`[qmd] ${pageRelative}: ${skipped} ojs cell(s) the Observable parser could not read, left unmodified`)
+  if (unreadable.length > 0) {
+    throw new Error(
+      `[qmd] ${pageRelative}: ${unreadable.length} ojs cell(s) reference a shared asset tree and could not be parsed,`
+      + ' so their references cannot be scoped and the resources would not resolve at the scoped path.'
+      + ` Build id ${buildId}. ${unreadable.map(cell => `contents[${cell.index}]: ${cell.reason}`).join('; ')}`,
+    )
   }
   return { html: rewritten, trees: [...trees], cells, rewrites }
 }
@@ -469,8 +475,11 @@ function rewriteCellLiterals(source, { rendered, buildId, trees, onRewrite }) {
   let ast = null
   try {
     ast = parseCell(source)
-  } catch {
-    return { source, parsed: false }
+  } catch (error) {
+    // The parser's own message travels with the refusal. The reader who needs it
+    // is the one wondering why their code blocks are dead, and this process is
+    // the only one that holds the reason.
+    return { source, parsed: false, reason: error?.message || String(error) }
   }
 
   // Collect first, rewrite last, back to front: editing by offset while walking
