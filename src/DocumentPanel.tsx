@@ -115,6 +115,8 @@ export function DocumentPanel() {
   const [open, setOpen] = useState(false)
   const [dragOpen, setDragOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
+  const openRef = useRef(open)
+  openRef.current = open
   // Exclusive open mode: button XOR hover. In button mode the hover trigger
   // strip is inert (see .doc-panel--button-mode in DocumentPanel.css); in
   // hover mode the button is not rendered (see PhoneOverlay below).
@@ -196,11 +198,10 @@ export function DocumentPanel() {
   useEffect(() => {
     function onTocToggle(e: Event) {
       const detail = (e as CustomEvent).detail as { open?: boolean } | undefined
-      setOpen(prev => {
-        const next = detail?.open ?? !prev
-        window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: next } }))
-        return next
-      })
+      const next = detail?.open ?? !openRef.current
+      openRef.current = next
+      setOpen(next)
+      window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: next } }))
     }
     window.addEventListener('toc-toggle', onTocToggle)
     return () => window.removeEventListener('toc-toggle', onTocToggle)
@@ -233,6 +234,7 @@ export function DocumentPanel() {
           stopEventPropagation(e)
           // Touch tap on collapsed strip → open
           if ((e.nativeEvent as PointerEvent).pointerType !== 'mouse' && !open) {
+            openRef.current = true
             setOpen(true)
             window.dispatchEvent(new CustomEvent('toc-open-change', { detail: { open: true } }))
           }
@@ -724,6 +726,8 @@ function PhonePageIndicator() {
 export function PhoneOverlay() {
   const doc = useContext(ProjectContext)
   const [menuOpen, setMenuOpen] = useState(false)
+  const menuOpenRef = useRef(menuOpen)
+  menuOpenRef.current = menuOpen
   const isPhone = usePhoneSizedViewport()
   const buttonMode = useSyncExternalStore(subscribePref, () => getPref('toc-button-mode'))
   const showTocButton = buttonMode || doc?.format === 'slides' || isPhone || IS_TOUCH_DEVICE
@@ -755,14 +759,15 @@ export function PhoneOverlay() {
   useEffect(() => {
     if (!showTocButton) return
     function toggleToc() {
-      setMenuOpen(prev => {
-        const next = !prev
-        window.dispatchEvent(new CustomEvent('toc-toggle', { detail: { open: next } }))
-        return next
-      })
+      const next = !menuOpenRef.current
+      menuOpenRef.current = next
+      setMenuOpen(next)
+      window.dispatchEvent(new CustomEvent('toc-toggle', { detail: { open: next } }))
     }
     function onTocOpenChange(e: Event) {
-      setMenuOpen((e as CustomEvent).detail?.open ?? false)
+      const next = (e as CustomEvent).detail?.open ?? false
+      menuOpenRef.current = next
+      setMenuOpen(next)
     }
     window.addEventListener('toc-button-toggle', toggleToc)
     window.addEventListener('toc-open-change', onTocOpenChange)
