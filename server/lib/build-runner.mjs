@@ -25,7 +25,7 @@ import {
   streamChildOutput,
   describeChildFailure,
   childFailureDetail,
-} from './incremental-qmd-build.mjs'
+} from './child-output.mjs'
 const layoutConstants = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'shared', 'layout-constants.json'), 'utf8'))
 const _execAsync = promisify(execCb)
 // Ensure TeX binaries are available (launchd doesn't inherit full shell PATH).

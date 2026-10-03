@@ -337,7 +337,7 @@ export function createBuildQueue({
     if (cancelled) handle.cancel(job.cancelReason || 'cancelled')
   }
 
-  function admitBuild(project, { revision, daemonId, branch = 'main', kind = 'build' }, { retryTerminal = false } = {}) {
+  function admitBuild(project, { revision, daemonId, branch = 'main', kind = 'build', liveRoots = null }, { retryTerminal = false } = {}) {
     if (!project || !revision || !daemonId || !branch) return Promise.reject(new Error('project, revision, daemonId, and branch are required'))
     // The Git HTTP receive path and the daemon's explicit admission message can
     // name the same proposal. Once that exact row exists, admission is already
@@ -347,11 +347,20 @@ export function createBuildQueue({
     const existing = store.get(project, revision)
     const retryingTerminal = existing && retryTerminal && ['complete', 'failed', 'killed'].includes(existing.state)
     if (existing && !retryingTerminal) {
-      void transition(async () => {
-        await recordAdmission(jobFromRow(existing))
-        if (!['complete', 'failed', 'killed'].includes(existing.state)) await drain()
-      }).catch(error => logError(project, error))
-      return Promise.resolve(existing)
+      // The duplicate's side effects used to be fire-and-forget, so that a
+      // duplicate admission's acknowledgement never waited on the publication
+      // chain. That is still true of the drain -- but NOT of the admission
+      // record, because a live-root snapshot that conflicts throws from there,
+      // and a thrown conflict resolved as a successful duplicate admission is
+      // the silent-success this exists to remove. So the record is awaited and
+      // its failure is the caller's; only the drain stays detached.
+      return transition(async () => {
+        await recordAdmission(jobFromRow(existing), { liveRoots })
+        if (!['complete', 'failed', 'killed'].includes(existing.state)) {
+          void transition(() => drain()).catch(error => logError(project, error))
+        }
+        return existing
+      })
     }
     return serializeProject(project, () => transition(async () => {
       let admittedRow = store.get(project, revision)
@@ -372,7 +381,12 @@ export function createBuildQueue({
         }).row
         if (!valid) fastRefusal = { reason: 'needs-rebase', stage: 'at-admission', head }
       }
-      await recordAdmission(jobFromRow(admittedRow))
+      // BEFORE the thin and the drain below, which is the whole point of its
+      // position: `drain()` can start a worker, and a worker that starts before
+      // the revision's live-root snapshot is recorded would refuse a revision
+      // whose declaration arrives microseconds later. Inside the serialized
+      // transition, the snapshot is there before anything can read it.
+      await recordAdmission(jobFromRow(admittedRow), { liveRoots })
       // A refusal is a disposition too: without this the revision keeps the
       // `pending` build phase the admission just wrote and reads `building`
       // forever, for a build that was never going to run.
@@ -394,6 +408,29 @@ export function createBuildQueue({
 
   async function recover() {
     return transition(() => drain())
+  }
+
+  /**
+   * Stop ONE revision's build. Narrower than `killBuild`, which settles every
+   * pending row of a project and cancels everything running for it — too broad
+   * when the reason concerns a single revision, because it would discard
+   * unrelated queued work as collateral.
+   */
+  async function killRevision(project, revision, reason = 'cancelled') {
+    return transition(async () => {
+      const row = store.get(project, revision)
+      if (!row) return false
+      if (row.state === 'pending') {
+        await settle(row, 'killed', { reason })
+        return true
+      }
+      const live = running.get(row.id)
+      if (live) {
+        live.cancel(reason)
+        return true
+      }
+      return false
+    })
   }
 
   async function killBuild(project) {
@@ -472,6 +509,7 @@ export function createBuildQueue({
     publishedHeadChanged,
     recover,
     killBuild,
+    killRevision,
     killAllDispatchedBuilds,
     removeProject,
     isBuilding,

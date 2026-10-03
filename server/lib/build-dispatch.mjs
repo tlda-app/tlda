@@ -28,10 +28,8 @@ import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
-import { mergeQmdChapterManifest, refuseStaleDocumentPublish, settleQmdManifests } from './build-qmd.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
-import { normalizedBookSource, qmdDeckRenderRoots, quartoBookRoots } from './incremental-qmd-build.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
@@ -165,7 +163,7 @@ async function regenerateBookTocs(name) {
   }
 }
 
-const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, regenerateBookTocs, reportBuildFailure, mergeChapterManifest: mergeQmdChapterManifest, settleQmdManifests }
+const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, regenerateBookTocs, reportBuildFailure }
 
 /**
  * Which RPC arguments name the project and the revision a build is FOR.
@@ -212,15 +210,10 @@ function isLiveViewingContext(context, now = Date.now()) {
  * when no source anchor resolved, and erring toward foreground never
  * wedges the queue.
  */
-export function isViewedFromViewing(viewingEntries, project, document = '') {
+export function isViewedFromViewing(viewingEntries, project) {
   const now = Date.now()
-  const key = document ? normalizedBookSource(document) : ''
   for (const [, context] of viewingEntries || []) {
-    if (!isLiveViewingContext(context, now) || context.doc !== project) continue
-    if (!key) return true
-    const sources = context.sourceFiles
-    if (!Array.isArray(sources) || sources.length === 0) return true
-    if (sources.some(file => normalizedBookSource(file) === key)) return true
+    if (isLiveViewingContext(context, now) && context.doc === project) return true
   }
   return false
 }
@@ -667,18 +660,6 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
     }
 
     const liveProject = projectDir(name)
-    // Sourceless chapter publishes carry no head advance, so the head CAS
-    // above cannot refuse them — the per-document ancestry check is the
-    // sourceless CAS, and it runs inside the serialization, before the
-    // transaction exists, so a refusal leaves nothing behind and no
-    // interleaving publish can land a newer document revision first.
-    if (!replacedItems.includes('source') && replacedItems.includes('output')) {
-      const stale = await refuseStaleDocumentPublish(name, sourceRevision, instanceProject, liveProject)
-      if (stale) {
-        await recordNotPublished('superseded', { reason: stale.reason, liveRevision: stale.liveRevision, stage: 'before-swap' })
-        return { published: false, stale: true, sourceRevision, currentHead: expectedHead }
-      }
-    }
     // `headMoved` lives out here so the recorder below can say which side of
     // the head advance a failure happened on. Everything from the instance
     // check down is inside one try: the FIRST version of this recorder sat only
@@ -1118,7 +1099,6 @@ export function createDispatcherWithOptions(transport, options = {}) {
         // to built once every required document row succeeds. Failures
         // always record — a failed document blocks its revision — and
         // legacy whole-project results record exactly as before.
-        if ((result?.document || result?.scope) && (state === 'built' || state === 'not_required')) return null
         const lifecycle = await sourceLifecycleStore(name)
         return lifecycle.recordRevisionPhase(name, sourceRevision, 'build', state, result)
       }
@@ -1319,9 +1299,15 @@ export function initBuildDispatcher() {
 
 function dispatcher() { return activeDispatcher || initBuildDispatcher() }
 
-async function recordAdmission(job) {
-  return (await sourceLifecycleStore(job.name))
-    .recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
+async function recordAdmission(job, { liveRoots = null } = {}) {
+  const lifecycle = await sourceLifecycleStore(job.name)
+  const row = lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
+  // The live-root snapshot lands in the same serialized step as the admission
+  // it belongs to, so no drain can start a worker that reads a revision whose
+  // declaration has not arrived. Throws on a conflicting set; the caller turns
+  // that into a refused admission and stops the row.
+  if (Array.isArray(liveRoots)) lifecycle.recordRevisionLiveRoots(job.name, job.sourceRevision, liveRoots)
+  return row
 }
 
 /**
@@ -1405,8 +1391,6 @@ async function recordDisposition(job, state, result = null) {
   if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
   const diagnostic = result?.errorStack ? `${reason}\n${result.errorStack}` : reason
-  const document = job.documentRoot || ''
-  const documentReason = document && !reason.includes(document) ? `${document}: ${reason}` : reason
   // The admission is written first because `recordRevisionPhase` refuses a
   // revision it has never seen; admission normally already exists from the
   // admit path, so this is a no-op that covers only the ordering gap.
@@ -1414,13 +1398,7 @@ async function recordDisposition(job, state, result = null) {
     try {
       const lifecycle = await sourceLifecycleStore(job.name)
       lifecycle.recordRevisionAdmission(job.name, job.sourceRevision, job.acceptSeq)
-      if (document) {
-        const current = lifecycle.listRevisionLifecycles(job.name).find(item => item.sourceRevision === job.sourceRevision)
-        const failedUnits = [...new Set([...(current?.build?.result?.failedUnits || []), document])]
-        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'partial', { ok: false, error: documentReason, failedUnits })
-      } else {
-        lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'build_failed', { ok: false, error: reason })
-      }
+      lifecycle.recordRevisionPhase(job.name, job.sourceRevision, 'build', 'build_failed', { ok: false, error: reason })
     } catch (e) {
       // Best effort, same as the records below: this runs from the queue's
       // settle path, where throwing would abandon the rest of the disposition
@@ -1429,7 +1407,7 @@ async function recordDisposition(job, state, result = null) {
     }
   }
   try {
-    await updateProject(job.name, { buildStatus: document ? 'partial' : 'error' })
+    await updateProject(job.name, { buildStatus: 'error' })
   } catch (e) {
     // Best effort, and deliberately not fatal: this runs from the queue's
     // settle path, where throwing would abandon the rest of the disposition and
@@ -1439,35 +1417,13 @@ async function recordDisposition(job, state, result = null) {
     console.error(`[build] could not record failed disposition for ${job.name}: ${e?.message || e}`)
   }
   // No instance: this path runs after the worker is gone and its instance has
-  // been removed, so the reason is the only account that exists.
-  if (document) {
-    // Appended, attributed, never overwritten: this document shares the
-    // project log with its siblings, and the overwrite below is what erased
-    // their failures on a fail-after-fail.
-    try {
-      const logPath = join(projectDir(job.name), 'build.log')
-      let prefix = ''
-      try {
-        const existing = readFileSync(logPath, 'utf8')
-        if (existing && !existing.endsWith('\n')) prefix = '\n'
-      } catch {
-        // No log yet: this line starts it.
-      }
-      const documentDiagnostic = documentReason + (result?.errorStack ? `\n${result.errorStack}` : '')
-      appendFileSync(logPath, `${prefix}[build] ${documentDiagnostic}\n`)
-    } catch (e) {
-      // Never let recording the reason replace the failure being recorded.
-      console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
-    }
-  } else {
-    // This is the same call the worker makes, doing the same thing with the
-    // same writer.
-    try {
-      publishBuildDiagnostics(job.name, null, diagnostic)
-    } catch (e) {
-      // Never let recording the reason replace the failure being recorded.
-      console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
-    }
+  // been removed, so the reason is the only account that exists. This is the
+  // same call the worker makes, doing the same thing with the same writer.
+  try {
+    publishBuildDiagnostics(job.name, null, diagnostic)
+  } catch (e) {
+    // Never let recording the reason replace the failure being recorded.
+    console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)
   }
   // The sentinel is the surface the pill and `tlda project errors` read, and
   // nothing above writes it on this path — lifecycle phase, buildStatus, and
@@ -1478,7 +1434,7 @@ async function recordDisposition(job, state, result = null) {
   // start-failure leaves the previous build's latex.log in place, and a stale
   // one masks the build.log line just written above on a fail-after-fail.
   try {
-    await reportBuildFailure(job.name, document ? documentReason : reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now(), documentRoot: document })
+    await reportBuildFailure(job.name, reason, job.sourceRevision, job.acceptSeq, { ignoreStaleLatexLog: Date.now() })
   } catch (e) {
     console.error(`[build] could not record failure sentinel for ${job.name}: ${e?.message || e}`)
   }
@@ -1505,8 +1461,84 @@ async function recordDisposition(job, state, result = null) {
  * None of that is replaced by a cheaper version of itself. It is gone, and
  * nothing here looks at what changed.
  */
+/**
+ * Admit one revision as one build. Every format, no exceptions.
+ *
+ * Skip's build model, 2026-10-03: the queue is *"literally the same fucking
+ * queue"*, a row is a *"full project build"*, and admission does not select
+ * documents — *"TLDA builds the root that changed. Nothing else"*, decided by
+ * the build.
+ *
+ * WHAT THIS REPLACES. Admission used to emit one row per implicated document
+ * plus a scope row, deciding which documents were implicated by materializing
+ * the whole revision into a temp directory and walking every member's include
+ * graph. The walk failed routinely and said so, reporting documents as
+ * including themselves, and a member whose walk failed was admitted anyway with
+ * empty routing text — which made it bypass the change search and be admitted
+ * whatever changed. One edit became 55 rows, inside the daemon's RPC window,
+ * and timed out 81 times in one day. None of it is replaced by a cheaper
+ * version of itself.
+ *
+ * The revision's live-root snapshot rides `submission.liveRoots` into
+ * `admitBuild`, which records it through `recordAdmission` inside the same
+ * serialized transition as the admission — before any drain can start a worker
+ * that would read it. A conflicting snapshot throws from there; this stops that
+ * revision's row and refuses, so a conflict cannot end in a quiet build of the
+ * superseded declaration.
+ */
 export async function admitProposal(submission, options = {}) {
-  return dispatcher().admitBuild(submission.project, submission, options)
+  // REFUSED BEFORE ANYTHING IS RUNNABLE. Checked here, before `admitBuild`
+  // writes a row, so a conflicting proposal never becomes queued work and the
+  // prior accepted state is left exactly as it was — nothing to stop, nothing
+  // to roll back, no window in which a drain could start the old set.
+  if (Array.isArray(submission.liveRoots) && submission.revision) {
+    const lifecycle = await sourceLifecycleStore(submission.project)
+    const held = lifecycle.listRevisionLifecycles(submission.project)
+      .find(item => item.sourceRevision === submission.revision)
+    if (Array.isArray(held?.liveRoots)) {
+      const normalize = roots => [...new Set(roots.map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')))].sort().join('\n')
+      if (normalize(held.liveRoots) !== normalize(submission.liveRoots)) {
+        throw new Error(
+          `[build:${submission.project}] ${String(submission.revision).slice(0, 12)} is not admitted:`
+          + ` it already records live roots [${normalize(held.liveRoots).split('\n').join(', ')}]`
+          + ` and this proposal declares [${normalize(submission.liveRoots).split('\n').join(', ')}].`
+          + ' A revision keeps the declaration it was formed against; nothing was admitted, queued or'
+          + ' compiled, and the accepted state is unchanged. Push the roots you want, which gives them'
+          + ' a revision of their own.',
+        )
+      }
+    }
+  }
+  try {
+    return await dispatcher().admitBuild(submission.project, submission, options)
+  } catch (error) {
+    if (!/live roots|live compile roots/i.test(String(error?.message || ''))) throw error
+    // The RACE backstop, not the normal path. The pre-check above refuses a
+    // conflict before a row exists; this runs only if two proposals of the same
+    // revision with different sets interleave past it, where the lifecycle's
+    // own atomic refusal is what catches it. Narrowed to this revision: `killBuild` would settle every pending row of
+    // the project and cancel what is running, discarding unrelated accepted
+    // work because one revision's declaration conflicted.
+    let stopped = null
+    try {
+      stopped = await dispatcher().killRevision(submission.project, submission.revision, 'live-root-snapshot-conflict')
+    } catch (killError) {
+      // Carried into the refusal, not logged past it. If the row could not be
+      // stopped it is still queued, and the obligation here is precisely that a
+      // conflict not end in a quiet build of the old set — so the caller is
+      // told it might, rather than told the admission failed and left to assume
+      // nothing ran.
+      stopped = `could not be stopped: ${killError?.message || killError}`
+    }
+    const outcome = stopped === true ? 'Its build was stopped and nothing was compiled.'
+      : stopped === false ? 'No build of it was queued, so nothing was compiled.'
+        : `WARNING: its queued build ${stopped}, so the earlier declaration may still compile.`
+    throw new Error(
+      `[build:${submission.project}] ${String(submission.revision).slice(0, 12)} was not admitted:`
+      + ` ${error?.message || error}. ${outcome}`
+      + ' Declare the roots you want and push again, which gives them a revision of their own.',
+    )
+  }
 }
 
 function requireExactRebuildRevision(project, revision) {
@@ -1587,7 +1619,7 @@ export async function rerunFailedRevision(project, expectedRevision) {
       previousState: donor.state,
       revision: sourceRevision,
       expanded: true,
-      retried: [{ document: '', id: scope.id, state: scope.state, previousState: donor.state }],
+      retried: [{ id: scope.id, state: scope.state, previousState: donor.state }],
       ...(expectedRevision !== undefined ? { submissionId: scope.id } : {}),
     }
   }

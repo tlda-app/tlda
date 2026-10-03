@@ -178,6 +178,65 @@ export function createSourceLifecycleStore({ root, project = 'project', onStatus
         .filter(lifecycle => lifecycle?.project === name)
         .sort((a, b) => (a.acceptSeq ?? 0) - (b.acceptSeq ?? 0))
     },
+    /**
+     * The live compile roots of one revision, snapshotted.
+     *
+     * WHY A SNAPSHOT AND NOT A LOOKUP. The roots a build compiles must be the
+     * ones declared when the revision was submitted. Current declaration state
+     * is mutable — `documentRoots` is refreshed from the server's record on
+     * every push (`bin/fleet-daemon.mjs`: *"The server's record is the one
+     * fact"*) — so reading it at build time would let a later edit reach back
+     * and change what an already-admitted revision compiles.
+     *
+     * FIRST WRITER WINS, like the row itself. A second, conflicting snapshot
+     * for a revision already known is refused rather than applied: the
+     * revision was formed against one declaration and that is the one it keeps.
+     *
+     * Absent is absent. There is no fallback to every declared root — a
+     * revision with no live roots recorded compiles nothing, which is the
+     * honest reading of "no root was declared live" and keeps a missing
+     * snapshot from silently meaning "build the whole book".
+     */
+    recordRevisionLiveRoots(name, sourceRevision, liveRoots) {
+      // Throws rather than returning null. A snapshot that did not record
+      // while admission reported success is the silent-success shape this
+      // whole effort exists to remove.
+      if (!sourceRevision) throw new Error(`${name}: a live-root snapshot requires a source revision`)
+      if (!Array.isArray(liveRoots)) {
+        throw new Error(`${name}: live roots for ${sourceRevision.slice(0, 12)} must be an array, got ${typeof liveRoots}`)
+      }
+      const normalize = roots => [...new Set(roots.map(root => {
+        if (typeof root !== 'string' || !root.trim()) throw new Error(`${name}: live root entries must be non-empty strings`)
+        return root.replace(/\\/g, '/').replace(/^\.?\/+/, '')
+      }))].sort()
+      const incoming = normalize(liveRoots)
+      const value = journal()
+      const existing = value.revisionLifecycle[sourceRevision]
+      if (!existing) {
+        throw new Error(`${name}: cannot snapshot live roots for ${sourceRevision.slice(0, 12)}, which has no lifecycle row`)
+      }
+      // IMMUTABLE. An identical retry is fine — the daemon re-proposes standing
+      // refs, so the same snapshot arrives more than once. A DIFFERENT set for
+      // a revision already known is refused loudly: the revision was formed
+      // against one declaration and that is the one it keeps, and accepting the
+      // second would change what an admitted revision compiles.
+      if (Array.isArray(existing.liveRoots)) {
+        const held = normalize(existing.liveRoots)
+        if (held.join('\n') === incoming.join('\n')) return existing
+        throw new Error(
+          `${name}: ${sourceRevision.slice(0, 12)} already recorded live roots [${held.join(', ')}]`
+          + ` and cannot be re-snapshotted as [${incoming.join(', ')}]`,
+        )
+      }
+      value.revisionLifecycle[sourceRevision] = {
+        ...existing,
+        liveRoots: incoming,
+        updatedAt: new Date().toISOString(),
+      }
+      atomicJson(operationsPath, value)
+      notifyStatus(value, name)
+      return value.revisionLifecycle[sourceRevision]
+    },
     recordRevisionAdmission(name, sourceRevision, acceptSeq, actor = null) {
       const value = journal()
       const existing = value.revisionLifecycle[sourceRevision]

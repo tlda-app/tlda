@@ -109,6 +109,48 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * an extra render costs time, a missed one silently serves a stale document and
  * reports success.
  */
+/**
+ * Which live roots this revision may compile.
+ *
+ * Two inputs, both already bound to the revision: its live-root snapshot, and
+ * the files it changed. The answer is the intersection, and the intersection
+ * carries no dependency graph, no staleness inference, and no cross-root
+ * invalidation — which is Skip's rule: *"shared source/code/configuration does
+ * not create a TLDA dependency graph."*
+ *
+ * KNOWN HOLE, recorded rather than glossed. Exact path equality also ignores a
+ * root's OWN include. `chapters/moments-visuals.qmd` is 38KB, was edited
+ * 2026-10-02, is included only by `chapters/chapter-random-variables-and-
+ * moments.qmd`, and is not itself a declared root — so editing it selects
+ * nothing and that chapter keeps an artifact displayed as current. That is not
+ * the shared-code exclusion Skip asked for; it is a chapter's own source.
+ *
+ * I previously wrote here that compiling only on a root's own bytes was "the
+ * model's core rule". That was my inference, not his words, and it is withdrawn.
+ * The expected behaviour is `sane-book-consultant`'s to settle; this comment
+ * will say what was decided once it is.
+ *
+ * MISSING IS NOT EMPTY, and the difference decides a build. An explicitly
+ * recorded empty set means "nothing is live here", and compiling nothing is
+ * correct. **No snapshot at all means nobody declared anything**, and that is
+ * not an answer — it throws, naming project and revision. Treating the two
+ * alike is how a declaration that never arrived reads as a decision, and the
+ * opposite default (fall back to every root) is how one edit became 55 rows.
+ */
+export function selectLiveRootsToCompile(lifecycles, sourceRevision, changedFiles) {
+  const row = (lifecycles || []).find(item => item.sourceRevision === sourceRevision)
+  if (!Array.isArray(row?.liveRoots)) {
+    throw new Error(
+      `[build-worker] ${row?.project || 'project'}: ${String(sourceRevision).slice(0, 12)} records no live compile roots,`
+      + ' so there is nothing to select from. A revision reaches a live-root build only with a declaration;'
+      + ' this one has none, and guessing one would decide what to compile on its behalf.',
+    )
+  }
+  const normalize = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const changed = new Set((changedFiles || []).map(normalize))
+  return row.liveRoots.filter(root => changed.has(normalize(root)))
+}
+
 async function renderRelevance(msg, lifecycle) {
   try {
     const project = await readProject(msg.name)
@@ -181,6 +223,21 @@ async function renderRelevance(msg, lifecycle) {
       reason: decision.reason,
       changedFiles,
       scopeChangedFiles,
+      // The roots this build may compile: the revision's own live-root
+      // snapshot, intersected with what changed. Skip's model, 02:49: "TLDA
+      // builds the root that changed. Nothing else."
+      //
+      // The snapshot is read off THIS revision's lifecycle row, not from
+      // current project state, so a declaration edited after admission cannot
+      // reach back and change what this revision compiles. `null` means the
+      // revision carries no snapshot, which is NOT "every root" — see
+      // `selectLiveRootsToCompile`.
+      // Only computed for the format that selects among many roots. An
+      // ordinary single-root project never reaches this and keeps its existing
+      // path — latex resolves its own root from `project.mainFile`.
+      liveRootsToCompile: project?.format === 'qmd'
+        ? selectLiveRootsToCompile(lifecycle.listRevisionLifecycles(msg.name), msg.sourceRevision, changedFiles)
+        : null,
     }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)
@@ -249,7 +306,7 @@ process.on('message', async (msg) => {
       e.message = `${e?.message || String(e)}; build disposition persistence failed: ${recordError?.message || recordError}`
     }
     try {
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed', failedUnits: [] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'failed' }])
     } catch {
       // Best-effort like every report: the failure records above are the
       // disposition, and a display event must never replace them.
@@ -401,7 +458,7 @@ process.on('message', async (msg) => {
       // report, no card -- a quiet done. The winner's records describe the
       // project; the staged reports were already dropped with the refusal.
       console.log(`[build-worker] ${msg.name}: ${msg.sourceRevision.slice(0, 12)} superseded, not publishing`)
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'superseded', failedUnits: [] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: 'superseded' }])
       process.send?.({ t: 'done', ok: true })
       setImmediate(() => process.exit(0))
       return
@@ -435,7 +492,7 @@ process.on('message', async (msg) => {
     // No terminal event for a source-only publish: no unit ran, so there is
     // no queue activity to report and Last result keeps its previous drain.
     if (!relevance?.skip) {
-      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state, failedUnits: [] }])
+      sendReport('buildQueue', [{ project: msg.name, revision: msg.sourceRevision, acceptSeq: msg.acceptSeq, stage: 'terminal', disposition: completion.state }])
     }
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
