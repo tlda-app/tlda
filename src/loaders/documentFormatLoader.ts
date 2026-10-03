@@ -18,7 +18,7 @@ export interface DocumentLoadRequest {
   pages?: HtmlPageEntry[]
 }
 
-export async function fetchDocumentManifest(basePath: string, signal?: AbortSignal): Promise<DocumentManifest> {
+export async function fetchDocumentManifest(basePath: string, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<DocumentManifest> {
   // Carry the reader's credentials. A bare fetch sends neither the operator
   // token nor the classroom token -- the first lives in memory and the second
   // in localStorage or the page URL, and a browser attaches neither by itself.
@@ -30,7 +30,14 @@ export async function fetchDocumentManifest(basePath: string, signal?: AbortSign
   // `requireClassroomDocumentAccess` already admits an instructor of a bearing
   // assignment, so this is the credential never reaching the gate rather than
   // the gate refusing them.
-  const response = await fetch(appendToken(`${basePath}document-manifest.json`), { signal })
+  const response = await fetch(appendToken(`${basePath}document-manifest.json`), {
+    signal,
+    // The merge reconcile re-reads this file after a rebuild; `/docs` serves it
+    // `public, max-age=3600`, and a cached response would replay the pre-merge
+    // page set. The ordinary open path keeps the default and reuses the
+    // response the cache is allowed to hold.
+    ...(options.fresh ? { cache: 'no-store' as RequestCache } : {}),
+  })
   if (!response.ok) throw new Error(`${response.status} could not load document-manifest.json`)
   return response.json()
 }
@@ -63,5 +70,9 @@ export async function loadDocumentByFormat({ name, basePath, manifest, targets, 
     view: { ...manifest.view, kind },
     source: manifest.source,
     documentFormat: manifest.document.format,
+    // A caller-supplied page list (a comparison pair of page-info documents)
+    // is a deliberate layout, not the project's publication; the reload
+    // reconcile must not replace it.
+    ...(requestedPages ? { pagesOverride: true } : {}),
   }
 }

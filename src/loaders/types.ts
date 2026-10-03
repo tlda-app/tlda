@@ -106,6 +106,8 @@ export interface SvgDocument {
   }
   source?: { format: string; renderer: string; root?: string }
   documentFormat?: string
+  /** The page list came from a caller override, not the project's manifest. */
+  pagesOverride?: boolean
   targets?: TargetInfo[]  // present for multi-target projects
   // Markdown parts (notes/scratch) attached to a non-html/markdown project —
   // e.g. a LaTeX project's scratch columns. Rendered as html-page shapes on

@@ -5,6 +5,8 @@ import {
 } from 'tldraw'
 import type { TLShapePartial, Editor, TLShape, TLShapeId } from 'tldraw'
 import { initialCameraBounds } from './loaders/pageLayout'
+import { fetchDocumentManifest } from './loaders/documentFormatLoader'
+import { pagesForView, documentViewKind } from './loaders/documentFormatRouting'
 import { getSvgText, setSvgText, svgViewBoxStore, anchorIndex, setChangeHighlights, dismissAllChanges, getPageUrl, setPageRenderHash, setBuiltPageCount } from './stores'
 import { extractTextFromSvgAsync, type PageTextData } from './TextSelectionLayer'
 import { setCurrentDocumentInfo, createSvgDocumentLayout, createHtmlDocumentFromPageInfo, type SvgDocument } from './svgDocumentLoader'
@@ -37,6 +39,8 @@ import { SPATIAL_MAP_ZOOM_STEPS } from './spatialDocumentWorld'
 export type ReloadResult = {
   failedPages: number[]
   remapResult?: { failed: number; total: number }
+  /** The page layout was reconciled from the published manifest. */
+  layoutChanged?: boolean
 }
 
 type AnnotationMeta = {
@@ -341,6 +345,11 @@ export async function fetchSvgPagesAsync(
 // Generation counter for reloadPages — prevents interleaved concurrent reloads
 let reloadGeneration = 0
 
+// Per-editor stale-request guard for the html layout reconcile. The SVG path's
+// module-wide counter must not let one document's reload cancel another's
+// publication reconcile, so this counts operations per editor instead.
+const htmlLayoutGeneration = new WeakMap<Editor, number>()
+
 type HtmlPageShapeRecord = {
   id: TLShapeId
   typeName: 'shape'
@@ -440,6 +449,55 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
   // session does not accumulate one per reload.
   void Promise.allSettled(late).then(releaseCancel)
   return { failedPages: [], remapResult }
+}
+
+/**
+ * Rebuild an html/book document's page layout from the published manifest and
+ * reconcile the surviving page shapes against it.
+ *
+ * A rebuild can change the page set or its order, and this path is the only
+ * place that notices: the mount-time and post-hydration sweeps ran against the
+ * layout of their moment, and `reloadHtmlPages` below only swaps the URLs the
+ * existing shapes already carry. Navigation resolves served page numbers
+ * through `document.pages`, so a rebuild that inserts or reorders pages would
+ * leave every click after the change pointing at the previous binding.
+ *
+ * The manifest is re-read with the fresh option because a cached response
+ * would replay the pre-rebuild page set. The layout is rebuilt through the
+ * same loader the mount uses, `document.pages` is mutated in place so every
+ * direct reader sees the new set, and the existing `createHtmlShapes`
+ * reconciles survivors, creates the new pages and deletes the stale ones.
+ * Reconciliation is unconditional — that function is idempotent and compares
+ * every field the loader consumes, including source, page identity and
+ * metadata, which a cheaper URL-and-bounds check would miss. Returns whether
+ * an applicable layout was reconciled.
+ */
+async function reconcileHtmlPageLayout(editor: Editor, document: SvgDocument, gen: number): Promise<boolean> {
+  // Deliberate override layouts are not the publication: a comparison reader
+  // holds two pages built from page-info pairs (`pagesOverride`), and the
+  // classroom surfaces build their own documents outright (no `view`).
+  // Replacing either with the project's full manifest would destroy the
+  // contract it was loaded under.
+  if (document.pagesOverride || document.view?.kind !== 'html-pages') return false
+  const basePath = document.basePath || `${import.meta.env.BASE_URL || '/'}docs/${document.name}/`
+  const manifest = await fetchDocumentManifest(basePath, undefined, { fresh: true })
+  // A reload superseded while this fetch was in flight must not mutate the
+  // layout afterwards: the newer reload owns the truth.
+  if (editor.isDisposed || htmlLayoutGeneration.get(editor) !== gen) return false
+  const pages = pagesForView(manifest.pages, documentViewKind(manifest))
+  if (pages.length === 0) {
+    // Refuse visibly through the reload path; keeping a stale binding on
+    // screen with nothing said is the failure this repair exists to end.
+    throw new Error(`the published manifest for ${document.name} carries no pages; refusing to reconcile the page layout`)
+  }
+  const fresh = createHtmlDocumentFromPageInfo(document.name, basePath, pages)
+  const previousCount = document.pages.length
+  document.pages.length = 0
+  document.pages.push(...fresh.pages)
+  document.slideInfo = fresh.slideInfo
+  createHtmlShapes(editor, document)
+  console.log(`[Reload] Page layout reconciled from the manifest (${previousCount} → ${fresh.pages.length}); book page shapes refreshed`)
+  return true
 }
 
 /**
@@ -546,7 +604,14 @@ export async function reloadPages(
     await reconcileSlideLayout(editor, document)
     return reloadHtmlPages(editor, document)
   }
-  if (HTML_PAGE_FORMATS.has(document.format || '')) return reloadHtmlPages(editor, document)
+  if (HTML_PAGE_FORMATS.has(document.format || '')) {
+    const gen = (htmlLayoutGeneration.get(editor) ?? 0) + 1
+    htmlLayoutGeneration.set(editor, gen)
+    const reconciled = await reconcileHtmlPageLayout(editor, document, gen)
+    if (editor.isDisposed || htmlLayoutGeneration.get(editor) !== gen) return { failedPages: [] }
+    const result = await reloadHtmlPages(editor, document)
+    return reconciled ? { ...result, layoutChanged: true } : result
+  }
 
   // Markdown parts attached to this project — independent of whatever this
   // document's own reload does below (own try/catch, never blocks it).
@@ -840,6 +905,7 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
   shapeIds: TLShapeId[]
   updateBounds: (bounds: any) => void
   ensurePagesAtBottom: () => void
+  refreshPageShapes: () => void
 } {
   syncDocumentShapes(editor, document)
 
@@ -1084,13 +1150,9 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
     }
   }
 
-  let isMobile = editor.getViewportScreenBounds().width < 840
-
-  react('update camera', () => {
-    const isMobileNow = editor.getViewportScreenBounds().width < 840
-    if (isMobileNow === isMobile) return
-    isMobile = isMobileNow
-    // Update constraints only — don't reset camera position (that would jump the user)
+  // Constraints only — never move the camera. Used by the viewport-size signal
+  // and by the post-merge page refresh, both of which must not jump the reader.
+  function applyPageConstraints() {
     editor.setCameraOptions({
       constraints: {
         bounds: targetBounds,
@@ -1101,6 +1163,16 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
         behavior: 'free',
       },
     })
+  }
+
+  let isMobile = editor.getViewportScreenBounds().width < 840
+
+  react('update camera', () => {
+    const isMobileNow = editor.getViewportScreenBounds().width < 840
+    if (isMobileNow === isMobile) return
+    isMobile = isMobileNow
+    // Update constraints only — don't reset camera position (that would jump the user)
+    applyPageConstraints()
   })
 
   // The zoom-out floor belongs to the spatial world, not to reading: the Map has
@@ -1141,6 +1213,23 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
       }
     },
     ensurePagesAtBottom: makeSureShapesAreAtBottom,
+    refreshPageShapes: () => {
+      // After a manifest rebuild changes the page set, the id set captured here
+      // and the camera bounds computed from the old pages describe the old set.
+      // The Set and the array are refilled in place because the handlers that
+      // close over them (lock enforcement, bottom-sort, after-create) must see
+      // the new pages; the constraints are then recomputed without moving the
+      // camera, and the z-order is re-asserted.
+      shapeIdSet.clear()
+      shapeIds.length = 0
+      for (const page of document.pages) {
+        shapeIdSet.add(page.shapeId)
+        shapeIds.push(page.shapeId)
+      }
+      targetBounds = initialCameraBounds(document.pages)
+      applyPageConstraints()
+      makeSureShapesAreAtBottom()
+    },
   }
 
   // --- Dynamic visibility CSS engine ---

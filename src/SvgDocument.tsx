@@ -712,6 +712,11 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   const shapeIdsArrayRef = useRef<TLShapeId[]>([])
   const updateCameraBoundsRef = useRef<((bounds: any) => void) | null>(null)
   const ensurePagesAtBottomRef = useRef<(() => void) | null>(null)
+  const pageShapeRefreshRef = useRef<(() => void) | null>(null)
+  // Bumped when a rebuild is reconciled into a fresh page set. It is a
+  // dependency of the panel context value below: that value maps `pages` into a
+  // snapshot, and without this the snapshot would keep describing the old set.
+  const [layoutVersion, setLayoutVersion] = useState(0)
 
   // --- Screenshot capture state ---
   const [screenshotCapture, setScreenshotCapture] = useState<import('./hooks/useYjsSignals').ScreenshotCaptureState | null>(null)
@@ -905,6 +910,13 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
         return
       }
       setReloadWarnings([])
+      if (result.layoutChanged) {
+        // The page set was rebuilt from the manifest: bump the version so the
+        // panel context re-maps the fresh pages, and refresh the captured page
+        // shape ids and camera bounds that still describe the old set.
+        setLayoutVersion(v => v + 1)
+        pageShapeRefreshRef.current?.()
+      }
       if (result.remapResult && result.remapResult.failed > 0) {
         const { failed, total } = result.remapResult
         setRemapWarnings([{
@@ -1105,7 +1117,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     })),
     targets: presentationDocument.targets,
     projectPageNumber: routedDeckFile ? undefined : routedProjectPageNumber,
-  }), [projectName, presentationDocument, routedDeckFile, routedProjectPageNumber])
+  }), [projectName, presentationDocument, routedDeckFile, routedProjectPageNumber, layoutVersion])
 
   // Volatile panel state — toggles, loading flags, history, etc.
   const panelContextValue = useMemo(() => ({
@@ -1728,6 +1740,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
           shapeIdsArrayRef.current = editorSetup.shapeIds
           updateCameraBoundsRef.current = editorSetup.updateBounds
           ensurePagesAtBottomRef.current = editorSetup.ensurePagesAtBottom
+          pageShapeRefreshRef.current = editorSetup.refreshPageShapes
 
           // onMount fires BEFORE @tldraw/sync delivers the room snapshot -- the
           // store here is pre-hydration, and the post-sync reconcile effect

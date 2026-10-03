@@ -336,8 +336,6 @@ function DocumentApp() {
     }
     if (gen !== loadGeneration) return  // superseded
 
-    const workingPages = config?.pageInfo?.filter(page => page.working === true) || []
-
     // Book format: needs full manifest to resolve member docs
     if (config && clientOpenKind(config) === 'book' && config.members) {
       let manifest: Record<string, DocConfig>
@@ -430,7 +428,7 @@ function DocumentApp() {
       }
       waitForBuild()
     }
-    if (!config || (config.pages === 0 && workingPages.length === 0)) {
+    if (!config || config.pages === 0) {
       if (!config) {
         setState({ phase: 'error', message: `Document "${projectName}" not found.`, errorType: 'not-found' })
         return
@@ -452,24 +450,7 @@ function DocumentApp() {
         ? config.basePath
         : joinServedBase(import.meta.env.BASE_URL, config.basePath)
 
-      const manifest = workingPages.length > 0
-        ? {
-          source: {
-            format: config.sourceFormat || config.format || 'qmd',
-            renderer: config.renderer || 'quarto',
-          },
-          document: { format: config.documentFormat || 'html' },
-          pages: workingPages,
-          view: {
-            kind: 'html-pages' as const,
-            capabilities: {
-              presentation: false,
-              sourceMapping: true,
-              searchableText: true,
-            },
-          },
-        }
-        : await fetchDocumentManifest(fullBasePath, signal)
+      const manifest = await fetchDocumentManifest(fullBasePath, signal)
       const targets = config.targets?.map(t => ({
         name: t.texBase,
         title: t.texBase.replace(/_/g, ' '),
@@ -506,7 +487,6 @@ function DocumentApp() {
           basePath: fullBasePath,
           manifest,
           targets,
-          ...(workingPages.length > 0 && { pages: workingPages }),
         })
       }
 

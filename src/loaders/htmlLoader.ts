@@ -21,7 +21,6 @@ export interface HtmlPageEntry {
   indexv?: number
   tabLabel?: string
   variant?: 'chapter' | 'slides'
-  working?: boolean
   slides?: DeckSlide[]
   source?: {
     type?: string
