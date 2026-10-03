@@ -1580,10 +1580,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   // HTML books use one TLDraw page per chapter or tab group. TLDraw's default
   // cap is lower than some books, which otherwise leaves later chapter shapes
   // without pages and makes their TOC targets inert.
-  const documentPageLimit = Math.max(
-    defaultTldrawOptions.maxPages,
-    new Set(document.pages.map(page => page.tldrawPageId).filter(Boolean)).size,
-  )
+  const documentPageLimit = document.format === 'html'
+    ? Infinity
+    : Math.max(
+        defaultTldrawOptions.maxPages,
+        new Set(document.pages.map(page => page.tldrawPageId).filter(Boolean)).size,
+      )
 
   return (
     <>
