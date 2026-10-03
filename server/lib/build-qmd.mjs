@@ -286,7 +286,7 @@ function orderPagesByDeclaration(pages, declaredSources) {
  * silently would serve Parts as chapters with nothing anywhere saying why.
  */
 async function declaredBookPartSources(name, sourceRevision) {
-  const wanted = ['_quarto.yml', '_quarto.yaml']
+  const wanted = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
   if (!sourceRevision) {
     throw new Error(`[qmd] ${name}: cannot read the book declaration: the merge carries no accepted source revision (${wanted.join(', ')})`)
   }
@@ -316,6 +316,7 @@ async function declaredBookPartSources(name, sourceRevision) {
     } catch (error) {
       throw new Error(`[qmd] ${name}: cannot parse the book declaration ${fileName} at revision ${sourceRevision}: ${error?.message || error}`)
     }
+    if (!(config?.project?.type === 'tlda' || config?.book)) continue
     const parts = new Set()
     const visit = (value, insidePart) => {
       if (typeof value === 'string') {

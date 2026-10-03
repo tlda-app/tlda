@@ -20,12 +20,16 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
 
 import { mergeQmdChapterManifest } from './build-qmd.mjs'
 import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
+
+const execFileAsync = promisify(execFile)
 
 const QUARTO_YML = `book:
   title: "Prediction, Inference, and Causality"
@@ -38,6 +42,13 @@ const QUARTO_YML = `book:
       chapters:
         - chapters/chapter-comparing-two-groups.qmd
     - chapters/chapter-programming-reference.qmd
+`
+
+const QUARTO_BOOK_YML = `book:
+  chapters:
+    - part: part1-one-sample.qmd
+      chapters:
+        - chapters/chapter-sampling.qmd
 `
 
 function page(sourceFile, title) {
@@ -69,7 +80,30 @@ function writePage(outDir, entry) {
   writeFileSync(target, `<html><body><h1>${entry.title}</h1></body></html>`)
 }
 
-async function setupBook(t, { declaration = QUARTO_YML, liveDeclaration = null } = {}) {
+// In this course `_quarto.yml` is a git symlink onto `_quarto_book.yml`: the
+// committed entry is mode 120000 and its blob bytes are the target path.
+// acceptRevision writes every entry as 100644, so the symlink entry is made
+// with git directly — read the base tree into a temp index, replace that path
+// with a 120000 entry carrying the same blob, and commit the tree.
+async function commitSymlinkEntry(gitDir, baseCommit, path) {
+  const git = args => execFileAsync('git', ['--git-dir', gitDir, ...args])
+  const indexFile = join(dirname(gitDir), `index-symlink-${path.replace(/[^\w]+/g, '-')}`)
+  const indexed = args => execFileAsync('git', ['--git-dir', gitDir, ...args], {
+    env: { ...process.env, GIT_INDEX_FILE: indexFile },
+  })
+  try {
+    await indexed(['read-tree', `${baseCommit}^{tree}`])
+    const sha = (await git(['rev-parse', `${baseCommit}:${path}`])).stdout.trim()
+    await indexed(['update-index', '--add', '--cacheinfo', `120000,${sha},${path}`])
+    const tree = (await indexed(['write-tree'])).stdout.trim()
+    const commit = (await git(['commit-tree', tree, '-p', baseCommit, '-m', 'symlink layer'])).stdout.trim()
+    return commit
+  } finally {
+    rmSync(indexFile, { force: true })
+  }
+}
+
+async function setupBook(t, { declaration = QUARTO_YML, shape = 'symlink', liveDeclaration = null, secondaryDeclaration = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-part-ranks-'))
   await initProjectStore(root)
   t.after(async () => {
@@ -84,9 +118,21 @@ async function setupBook(t, { declaration = QUARTO_YML, liveDeclaration = null }
   // carries no `_quarto.yml`.
   const lifecycle = await sourceLifecycleStore('course')
   const git = await lifecycle.gitRepository()
+  const gitDir = join(root, 'course', '.source-lifecycle', 'git')
   const files = [{ path: 'index.qmd', content: '# Prediction, Inference, and Causality\n' }]
-  if (declaration !== null) files.push({ path: '_quarto.yml', content: declaration })
-  const revision = await git.acceptRevision({ project: 'course', files, message: 'book declaration' })
+  if (shape === 'symlink') {
+    if (declaration !== null) {
+      files.push({ path: '_quarto_book.yml', content: declaration })
+      files.push({ path: '_quarto.yml', content: '_quarto_book.yml' })
+    }
+  } else {
+    if (declaration !== null) files.push({ path: '_quarto.yml', content: declaration })
+    if (secondaryDeclaration !== null) files.push({ path: '_quarto_book.yml', content: secondaryDeclaration })
+  }
+  const base = await git.acceptRevision({ project: 'course', files, message: 'book declaration' })
+  const revision = shape === 'symlink' && declaration !== null
+    ? await commitSymlinkEntry(gitDir, base, '_quarto.yml')
+    : base
   if (liveDeclaration !== null) {
     writeFileSync(join(root, 'course', 'source', '_quarto.yml'), liveDeclaration)
   }
@@ -143,6 +189,21 @@ test('the merge stamps declared Part sources from the accepted revision, with th
   assert.equal(row('Sampling').title, 'Chapter 1: Sampling')
 })
 
+test('a real primary book config keeps precedence over the named config', async (t) => {
+  const { outputDir, revision } = await setupBook(t, {
+    shape: 'primary',
+    declaration: QUARTO_YML,
+    secondaryDeclaration: QUARTO_BOOK_YML,
+  })
+
+  await mergeQmdChapterManifest('course', mergeCall(revision))
+
+  const pages = readJson(join(outputDir, 'page-info.json'))
+  const bySource = new Map(pages.map(entry => [entry.source.file, entry]))
+  assert.equal(bySource.get('part2-two-sample.qmd').tocLevel, 'part', 'the primary names part two and must win')
+  assert.equal(bySource.get('part1-one-sample.qmd').tocLevel, 'part')
+})
+
 test('a stale conflicting live declaration does not decide the rank', async (t) => {
   // The live source holds an older copy that names only part one. The
   // revision is the authority: its declaration names both parts, so both are
@@ -176,7 +237,7 @@ test('a revision carrying no declaration is legitimate no-Part', async (t) => {
 })
 
 test('a malformed declaration in the revision fails naming project, revision and file', async (t) => {
-  const { outputDir, revision } = await setupBook(t, { declaration: 'book:\n  chapters:\n  - part: [unclosed\n' })
+  const { outputDir, revision } = await setupBook(t, { shape: 'primary', declaration: 'book:\n  chapters:\n  - part: [unclosed\n' })
 
   await assert.rejects(
     mergeQmdChapterManifest('course', mergeCall(revision)),
