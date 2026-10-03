@@ -1,5 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+const execFileAsync = promisify(execFile)
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
@@ -90,29 +92,36 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
 // on the iMac -- the projects directory and the executor tmpdir -- before this
 // landed, which is a measurement of that box today rather than a guarantee.
 //
-// One subprocess per carried tree, three per build, not one per file: this
+// One AWAITED subprocess per carried tree, three per build, not one per file: this
 // repository measured per-file spawning at ~8.5ms, where 800 files cost 6755ms
 // against 434ms for 49, the file COUNT being the whole expense. Node's
 // `copyFile` with `COPYFILE_FICLONE_FORCE` would avoid the spawn entirely and
 // returns ENOSYS on this box's projects filesystem and tmpdir, so it is not
 // available here -- which says that call is unsupported there, not that no
 // in-process clone could exist.
-function cloneTree(from, into) {
+async function cloneTree(from, into) {
   mkdirSync(dirname(into), { recursive: true })
-  const cloned = spawnSync('cp', ['-Rc', from, into], { encoding: 'utf8' })
-  if (cloned.status === 0) return
-  // NO SUBSTITUTE COPY. A byte copy of a 357MB render tree is a different
-  // operation with a different cost, and choosing it silently is the fallback
-  // this repository forbids -- reporting it in a timing line afterwards does not
-  // make it authorized. The partial destination is removed so nothing downstream
-  // reads half a tree, and `cp`'s own report travels in the error.
-  rmSync(into, { recursive: true, force: true })
-  throw new Error(
-    `[instance] cannot clone ${from} to ${into}: cp -Rc exited ${cloned.status}`
-    + `${cloned.error ? ` (${cloned.error.message})` : ''}`
-    + `${cloned.stderr ? ` — ${String(cloned.stderr).trim()}` : ''}`,
-    { cause: cloned.error ?? null },
-  )
+  try {
+    await execFileAsync('cp', ['-Rc', from, into])
+  } catch (error) {
+    // NOTHING SYNCHRONOUS ON THE EVENT LOOP. This was `spawnSync` and the deploy
+    // guard rejected it, correctly: `bin/sync-on-event-loop-guard.mjs` forbids
+    // subprocess calls in `server/` and `daemon/` because the server is
+    // single-threaded, and Skip's own account of the cost is that it froze for
+    // 1.2-2.0s at a time and he could not get a sentence transcribed. A 357MB
+    // clone would have held the loop for every browser, every agent and the
+    // voice relay.
+    //
+    // A REFUSED CLONE STILL THROWS. No substitute byte copy: that is a different
+    // operation with a different cost, and choosing it silently is the fallback
+    // this repository forbids.
+    const detail = [error?.code ? `exit ${error.code}` : null, String(error?.stderr || '').trim() || error?.message]
+      .filter(Boolean).join(' — ')
+    try {
+      rmSync(into, { recursive: true, force: true })
+    } catch { /* the throw below is the report; a failed cleanup must not replace it */ }
+    throw new Error(`[instance] cannot clone ${from} to ${into}: ${detail}`, { cause: error })
+  }
 }
 
 async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
@@ -124,11 +133,11 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
 
   let mark = process.hrtime.bigint()
   let clonedTrees = 0
-  const carry = (from, into) => {
-    cloneTree(from, into)
+  const carry = async (from, into) => {
+    await cloneTree(from, into)
     clonedTrees += 1
   }
-  if (seedOutput && priorOutput && existsSync(priorOutput)) carry(priorOutput, output)
+  if (seedOutput && priorOutput && existsSync(priorOutput)) await carry(priorOutput, output)
   else mkdirSync(output, { recursive: true })
   const seedOutputMs = since(mark)
 
@@ -182,7 +191,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   for (const privateCache of ['build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']) {
     for (const [relative, destinationRoot] of cacheRoots) {
       const seed = seedProject ? join(seedProject, relative, privateCache) : null
-      if (seed && existsSync(seed)) carry(seed, join(destinationRoot, privateCache))
+      if (seed && existsSync(seed)) await carry(seed, join(destinationRoot, privateCache))
     }
   }
   // KNITR'S CHUNK CACHE, which none of the entries above covers. It is
@@ -194,7 +203,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   const priorSource = seedProject ? join(seedProject, 'source') : null
   if (priorSource && existsSync(priorSource)) {
     for (const found of chunkCacheDirectories(priorSource)) {
-      carry(join(priorSource, found), join(source, found))
+      await carry(join(priorSource, found), join(source, found))
     }
   }
   const seedCachesMs = since(mark)
