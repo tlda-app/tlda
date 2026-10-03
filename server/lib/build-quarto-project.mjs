@@ -125,13 +125,13 @@ export async function buildQuartoProject(name, log = console.log, {
     let removalError = null
     try {
       retained = retainArtifact({
-        project,
-        root,
-        branch,
-        buildId,
-        sourceRevision,
-        libraryRevision,
-        storeRoot,
+        project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
+        // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
+        // Retaining `_book` wholesale gave every root an artifact containing
+        // every other root's pages, so the linker would assemble each chapter
+        // from a tree that also held stale copies of its siblings -- and the last
+        // root retained would decide what the others looked like. Found by
+        // sane-book-consultant as F19.
         fromDir: stagedOutput,
       })
     } catch (error) {
