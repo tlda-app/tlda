@@ -111,46 +111,63 @@ export async function buildQuartoProject(name, log = console.log, {
     // references are rewritten to carry it: the artifact's identity is part of
     // its content, so it cannot be assigned afterwards.
     const buildId = newBuildId()
-    const stagedOutput = stageRootOutput(projectDir, root, log, buildId)
+    // The clock starts before staging so `stage+retain` measures what it says.
     const retainStartedAt = Date.now()
-    // RETENTION MAY THROW -- a missing page, a store write failure -- and the
-    // staging copy has to go either way. Cleaning only after success is the same
-    // success-path-only defect as the instance leak fixed in 7d4c71e35, which I
-    // then reproduced here.
-    let retained
+    const stagedOutput = stageRootOutput(projectDir, root, log, buildId)
+    const stageMs = Date.now() - retainStartedAt
+    // The staging copy duplicates this root's output so the artifact's bytes can
+    // be rewritten without touching the render tree. The store owns the bytes
+    // once retention returns, so the copy is dead on every path out of here --
+    // including retention failing, where leaving it behind leaks a directory per
+    // failed build.
+    let retained = null
+    let retentionError = null
+    let removalError = null
     try {
       retained = retainArtifact({
-        project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
-        // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
-        // Retaining `_book` wholesale gave every root an artifact containing
-        // every other root's pages, so the linker would assemble each chapter
-        // from a tree that also held stale copies of its siblings -- and the last
-        // root retained would decide what the others looked like. Found by
-        // sane-book-consultant as F19.
-          fromDir: stagedOutput,
+        project,
+        root,
+        branch,
+        buildId,
+        sourceRevision,
+        libraryRevision,
+        storeRoot,
+        fromDir: stagedOutput,
       })
-    } finally {
-      // The staging copy is a duplicate of this root's output, made so the
-      // artifact's bytes can be rewritten without touching the render tree. It
-      // is dead once the store has it, and dead too if retention failed.
-      try {
-        rmSync(stagedOutput, { recursive: true, force: true })
-      } catch (stagingError) {
-        // Named, not swallowed: a leaked staging directory is what this removes.
-        log(`[qmd] ${name}: could not remove the staging copy at ${stagedOutput}: ${stagingError?.message || stagingError}`)
-      }
+    } catch (error) {
+      retentionError = error
     }
-    // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
-    // two want different fixes and `result.ms` is the render alone. Staging
-    // copies this root's page and its `_files` directory and rewrites the
-    // page's asset references; retention copies that into the store. On a
-    // chapter whose assets are large, those copies are not free, and nothing
-    // recorded them -- so a build's total could exceed its render with no way
-    // to say where the difference went. Skip's bar is `edit -> screen in 10
-    // seconds or less`, and a total with no decomposition cannot be worked on.
+    try {
+      rmSync(stagedOutput, { recursive: true, force: true })
+    } catch (error) {
+      removalError = error
+    }
+    // A failed removal is a failure, not a log line: the directory it leaves is
+    // the defect. The original failure stays the cause when both go wrong, so a
+    // retention error is never reported as a cleanup problem and neither is ever
+    // reported as a successful build.
+    if (retentionError) {
+      if (removalError) {
+        throw new Error(
+          `${retentionError.message} — and its staging copy at ${stagedOutput} could not be`
+          + ` removed either: ${removalError?.message || removalError}. It remains on disk.`,
+          { cause: retentionError },
+        )
+      }
+      throw retentionError
+    }
+    if (removalError) {
+      throw new Error(
+        `[qmd] ${root}: retained as ${retained.buildId}, but its staging copy at ${stagedOutput}`
+        + ` could not be removed: ${removalError?.message || removalError}. It remains on disk,`
+        + ' and a copy left behind for every build fills the disk it is on.',
+        { cause: removalError },
+      )
+    }
     const retainMs = Date.now() - retainStartedAt
     compiled.push({ ...result, buildId: retained.buildId, retainMs })
-    log(`[qmd] retained ${root} as ${retained.buildId}: render ${result.ms}ms, stage+retain ${retainMs}ms`)
+    log(`[qmd] retained ${root} as ${retained.buildId}: render ${result.ms}ms,`
+      + ` stage ${stageMs}ms, stage+retain ${retainMs}ms`)
   }
 
   // Always relink, even when nothing compiled: the assembled tree is what the
@@ -602,7 +619,27 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
       + ' directory, which would give this root an artifact containing its siblings.',
     )
   }
+  // Everything past the allocation runs inside `stageInto`, so a throw while
+  // rewriting or copying removes the directory this function allocated instead
+  // of leaving it for nobody. The caller owns it only once it is returned.
   const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-'))
+  try {
+    return stageInto({ staging, rendered, root, stem, relativeDir, page, buildId, log })
+  } catch (error) {
+    try {
+      rmSync(staging, { recursive: true, force: true })
+    } catch (removalError) {
+      throw new Error(
+        `${error.message} — and the staging directory it allocated at ${staging} could not be`
+        + ` removed: ${removalError?.message || removalError}. It remains on disk.`,
+        { cause: error },
+      )
+    }
+    throw error
+  }
+}
+
+function stageInto({ staging, rendered, root, stem, relativeDir, page, buildId, log }) {
   const into = relativeDir ? join(staging, relativeDir) : staging
   mkdirSync(into, { recursive: true })
   if (buildId) {
