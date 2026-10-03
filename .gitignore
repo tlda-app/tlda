@@ -103,3 +103,6 @@ fleet.db
 # deleting: existing files stay on disk.
 extensions/tlda-classroom-positron/*.vsix
 /bk.html
+
+# Agent scratch notes: working state, never source.
+.scratch/
