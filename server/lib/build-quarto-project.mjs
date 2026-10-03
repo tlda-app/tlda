@@ -1,3 +1,4 @@
+import { parseCell } from '@observablehq/parser'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
@@ -374,6 +375,7 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
   let rewritten = html
   let cells = 0
   let rewrites = 0
+  let skipped = 0
   const trees = new Set()
 
   for (const match of html.matchAll(/<script type="ojs-module-contents">([A-Za-z0-9+/=\s]+)<\/script>/g)) {
@@ -407,12 +409,13 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
       ...payload,
       contents: payload.contents.map(entry => {
         if (!entry || typeof entry.source !== 'string') return entry
-        const next = rewriteLiteralsIn(entry.source, {
+        const result = rewriteCellLiterals(entry.source, {
           rendered, buildId, trees, onRewrite: () => { rewrites += 1 },
         })
-        if (next === entry.source) return entry
+        if (!result.parsed) skipped += 1
+        if (result.source === entry.source) return entry
         changed = true
-        return { ...entry, source: next }
+        return { ...entry, source: result.source }
       }),
     }
     if (!changed) continue
@@ -429,106 +432,84 @@ function rewriteOjsModuleAssetReferences({ html, rendered, pageRelative, buildId
     log(`[qmd] ${pageRelative}: ${rewrites} ojs literal(s) scoped to ${buildId} across ${cells} cell(s)`
       + `, requiring ${[...trees].join(', ')}`)
   }
+  if (skipped > 0) {
+    // NOT SILENT. The parser reads one cell definition and some emitted sources
+    // hold two, so those are skipped -- and a reference inside one would not be
+    // scoped. Said out loud, with the count, rather than left for someone to
+    // discover from a 404.
+    log(`[qmd] ${pageRelative}: ${skipped} ojs cell(s) the Observable parser could not read, left unmodified`)
+  }
   return { html: rewritten, trees: [...trees], cells, rewrites }
 }
 
 /**
- * Rewrite asset paths that appear as string literals in a JS program.
+ * Rewrite asset paths that appear as string literals in one OJS cell.
  *
- * QUOTE SCANNING IS NOT PARSING, which is what the version before this did: it
- * walked for quote characters, so a quoted path inside a `//` comment, a block
- * comment, or a regex literal was treated as a reference -- while its own
- * docstring claimed comments were safe. imac-push-to-deploy and
- * sane-book-consultant both caught that the claim and the code disagreed.
+ * PARSED BY THE OBSERVABLE PARSER, which is the only thing that reads this
+ * content. The emitted cells are OJS, not JavaScript: `viewof x = {…}` and a
+ * bare `name = {…}` are Observable syntax, and their bodies carry a top-level
+ * `return`, so a JS parser rejects them -- measured with espree, which parsed 26
+ * of 53 cells and REJECTED the one holding this reference. Two of my earlier
+ * versions scanned text instead, and each review round made the scanner bigger
+ * until it was a tokenizer with a regex-or-division heuristic. This replaces all
+ * of that.
  *
- * So this tracks the states that can contain a quote without it opening a
- * string: line comments, block comments, and regex literals. The regex case uses
- * the standard previous-significant-token test, because `/` is division or a
- * regex depending on what came before it.
+ * The node offsets land directly on the original source -- `source.slice(node.start,
+ * node.end)` is the quoted literal -- so there is no offset translation to get
+ * wrong, which is what a parse-after-rewrapping approach would have required.
  *
- * A literal is rewritten only when its ENTIRE value is a path this render
- * produced, so a path mentioned inside a sentence is not a reference.
+ * A cell the parser cannot read is LEFT UNTOUCHED AND COUNTED, never guessed at.
+ * `parseCell` reads one cell definition, and 20 of the 53 emitted sources hold
+ * two (`viewof _webr_editor_26 = {…}` then `_webr_value_26 = …`), so those are
+ * skipped. The caller reports the count, because a reference inside a skipped
+ * cell would not be scoped and that must be visible rather than silent.
  */
-function rewriteLiteralsIn(program, { rendered, buildId, trees, onRewrite }) {
-  if (!program.includes('site_libs/')) return program
-  let out = ''
-  let index = 0
-  // The last character that was neither whitespace nor part of a comment, which
-  // is what decides whether `/` opens a regex or divides.
-  let previous = ''
-  while (index < program.length) {
-    const char = program[index]
-    const next = program[index + 1]
-
-    if (char === '/' && next === '/') {
-      const stop = program.indexOf('\n', index)
-      const until = stop === -1 ? program.length : stop
-      out += program.slice(index, until)
-      index = until
-      continue
-    }
-    if (char === '/' && next === '*') {
-      const stop = program.indexOf('*/', index + 2)
-      const until = stop === -1 ? program.length : stop + 2
-      out += program.slice(index, until)
-      index = until
-      continue
-    }
-    if (char === '/' && regexCanStartAfter(previous)) {
-      // A regex literal: copied through, with character classes respected so a
-      // `/` inside `[...]` does not end it early.
-      let cursor = index + 1
-      let inClass = false
-      while (cursor < program.length) {
-        const current = program[cursor]
-        if (current === '\\') { cursor += 2; continue }
-        if (current === '[') inClass = true
-        else if (current === ']') inClass = false
-        else if (current === '/' && !inClass) break
-        else if (current === '\n') break
-        cursor += 1
-      }
-      out += program.slice(index, Math.min(cursor + 1, program.length))
-      index = cursor + 1
-      previous = '/'
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      const quote = char
-      let cursor = index + 1
-      let value = ''
-      let closed = false
-      while (cursor < program.length) {
-        if (program[cursor] === '\\') { value += program.slice(cursor, cursor + 2); cursor += 2; continue }
-        if (program[cursor] === quote) { closed = true; break }
-        value += program[cursor]
-        cursor += 1
-      }
-      if (!closed) { out += program.slice(index); break }
-      out += quote + scopedLiteralValue(value, { rendered, buildId, trees, onRewrite }) + quote
-      index = cursor + 1
-      previous = quote
-      continue
-    }
-
-    out += char
-    if (!/\s/.test(char)) previous = char
-    index += 1
+function rewriteCellLiterals(source, { rendered, buildId, trees, onRewrite }) {
+  if (!source.includes('site_libs/')) return { source, parsed: true }
+  let ast = null
+  try {
+    ast = parseCell(source)
+  } catch {
+    return { source, parsed: false }
   }
-  return out
+
+  // Collect first, rewrite last, back to front: editing by offset while walking
+  // would invalidate every later offset.
+  const edits = []
+  walkLiterals(ast, node => {
+    // A quoted string is a `Literal` carrying `.value`. A BACKTICK STRING IS A
+    // `TemplateLiteral` WITH NO `.value` AT ALL -- its text lives in `quasis` --
+    // so a walker that only reads `.value` silently skips it. Only the
+    // no-substitution case is handled: a template with expressions is built at
+    // runtime and its pieces are not a path.
+    const value = node.type === 'TemplateLiteral'
+      ? (node.expressions.length === 0 && node.quasis.length === 1 ? node.quasis[0].value.cooked : null)
+      : node.value
+    if (typeof value !== 'string') return
+    const scoped = scopedLiteralValue(value, { rendered, buildId, trees, onRewrite })
+    if (scoped === value) return
+    // The parser's own span, delimiters included, rebuilt with the delimiter the
+    // source used so a single-quoted or backtick literal stays as it was.
+    const quote = source[node.start]
+    edits.push({ start: node.start, end: node.end, text: `${quote}${scoped}${quote}` })
+  })
+  if (edits.length === 0) return { source, parsed: true }
+  let out = source
+  for (const edit of edits.sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
+  }
+  return { source: out, parsed: true }
 }
 
-/**
- * Whether a `/` at this point opens a regex rather than dividing.
- *
- * After a value -- an identifier, a number, a closing bracket -- `/` is
- * division. After an operator, a comma, an opening bracket or nothing at all, it
- * opens a regex. This is the ordinary heuristic and it is why the scanner needs
- * to remember the previous significant character.
- */
-function regexCanStartAfter(previous) {
-  if (!previous) return true
-  return '(,=:[!&|?{};+-*%<>~^'.includes(previous)
+/** Every string-literal node in a parsed cell. */
+function walkLiterals(node, visit) {
+  if (!node || typeof node !== 'object') return
+  if (node.type === 'Literal' || node.type === 'TemplateLiteral') visit(node)
+  for (const key of Object.keys(node)) {
+    const value = node[key]
+    if (Array.isArray(value)) value.forEach(entry => walkLiterals(entry, visit))
+    else if (value && typeof value === 'object' && value.type) walkLiterals(value, visit)
+  }
 }
 
 /** A literal's value, scoped when it is wholly a path this render produced. */
