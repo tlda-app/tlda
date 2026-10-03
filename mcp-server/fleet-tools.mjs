@@ -27,6 +27,7 @@ import { compactPrettyResult, indentPrettyResult } from '../shared/activity-pret
 import { observedTerminalReport } from '../shared/observed-terminal.mjs';
 import { canonicalEventReference, parseCanonicalEventReference } from '../shared/canonical-references.mjs';
 import { chatCardMarkdown } from '../src/fleet/chat-card-markdown.mjs';
+import { eventBodyMarkdown } from '../src/fleet/thread-markdown.mjs';
 import { resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs';
 import { rewriteMarkdownDepsToUrls } from '../shared/markdown-deps.mjs';
 import { listMarkdownSectionIds, selectMarkdown } from '../shared/markdown-selector.mjs';
@@ -5571,37 +5572,19 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       return {};
     };
 
-    const compactForThread = (value, max = 1200) => {
-      if (value == null || value === '') return '';
-      const text = typeof value === 'string' ? value : JSON.stringify(value);
-      return text.length > max ? `${text.slice(0, max)}... [truncated ${text.length - max} chars]` : text;
-    };
-
-    const indentForThread = (value, prefix = '  ') =>
-      String(value).split('\n').map(line => `${prefix}${line}`).join('\n');
-
-    const formatActivityForThread = (e, metadata) => {
-      const tool = metadata.tool || e.text || 'activity';
-      if (tool === '_text') return e.text || metadata.arg || '';
-
-      const description = metadata.input?.description || metadata.description || '';
-      let arg = '';
-      if (metadata.arg != null && metadata.arg !== '') arg = compactForThread(metadata.arg);
-      else if (metadata.input?.command) arg = compactForThread(metadata.input.command);
-      else if (metadata.input != null) arg = compactForThread(metadata.input);
-
-      // No id here any more: the header carries `activity#<id>`, the canonical
-      // form that reads back through `message_id`. This printed `#<id>` with a
-      // space, which is not that form, so leaving both would put the id on the
-      // row twice in two notations, only one of which resolves.
-      const lines = [`[activity] ${tool}${description ? ` — ${description}` : ''}`];
-      if (arg) lines.push(indentForThread(arg));
-      if (metadata.prettyResult) {
-        lines.push('  result:');
-        lines.push(indentPrettyResult(compactPrettyResult(metadata.prettyResult, 1000), '    '));
-      }
-      return lines.join('\n');
-    };
+    // The one emitter, shared with the behavior-audit export, so the two
+    // surfaces cannot drift in what they say about the same event. The limits
+    // are this surface's: a thread reply has a byte budget shared with the
+    // messages around it, which is why `full` is false here — the complete
+    // `input` for every call would spend the budget on tool arguments and
+    // deliver fewer messages. The export passes no limits and `full: true`.
+    //
+    // The id is gone from this line: the header now carries `activity#<id>`,
+    // the canonical form that reads back through `message_id`. This printed
+    // `#<id>` with a space, which is not that form, so leaving both would put
+    // the id on the row twice in two notations, only one of which resolves.
+    const formatActivityForThread = (e, metadata) =>
+      eventBodyMarkdown({ ...e, metadata }, { limits: { arg: 1200, result: 1000 }, full: false });
 
     // One event row → one thread message. Every read that fills `filtered`
     // shapes rows identically, so a lookup by id renders exactly as the same
