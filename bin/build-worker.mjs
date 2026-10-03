@@ -13,7 +13,7 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { isSharedLibraryPath, normalizedBookSource, qmdDeckRenderRoots, qmdDocumentRootPaths, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
+import { normalizedBookSource, qmdDeckRenderRoots, qmdDocumentRootPaths, quartoBookRoots } from '../server/lib/incremental-qmd-build.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -164,45 +164,11 @@ async function renderRelevance(msg, lifecycle) {
       changedFiles,
       anyChanged: changedFiles.length > 0,
     })
-    // A change confined to the shared library renders nothing.
-    //
-    // Skip's model, 2026-10-03: "TLDA builds the root that changed. Nothing
-    // else." A library edit changes no root — "shared code is in nobody's live
-    // root set" — so it cannot be a build trigger. The documents that read the
-    // library keep their last artifact until their own bytes change, and the
-    // library version each was built against is recorded beside it, so a
-    // document behind the library is LABELLED rather than rebuilt. On this
-    // course one library edit used to implicate 28 documents.
-    //
-    // Same predicate `qmdIncrementalRenderRoots` uses, which has held this rule
-    // under test since the strip while being reachable only from the standalone
-    // CLI. The server path never consulted it; that is the omission here.
-    //
-    // It settles through the EXISTING skip path, so the revision still
-    // publishes its source and still becomes the base the next change set is
-    // diffed against — Skip, 02:10: "acceptanece has to wait for all documents
-    // / otherwise there is no base for anything". Nothing is refused.
-    // Gated on the qmd format on purpose. `shared/` is a Quarto-book layout
-    // concept; a LaTeX paper may hold a `shared/` directory meaning something
-    // else entirely, and the same worker builds those. Ungated, a change under
-    // it would silently stop publishing a paper — a behaviour change nobody
-    // asked for, on the format that was working.
-    const libraryOnly = project?.format === 'qmd'
-      && changedFiles.length > 0
-      && changedFiles.every(isSharedLibraryPath)
     // Gated on the REASON, not on `decision.build`. `shouldBuildOnPush` answers
     // several questions and only this one is settled here; keying on the boolean
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
-    const outsideTree = decision.build === false && decision.reason === 'outside-tree'
-    return {
-      skip: libraryOnly || outsideTree,
-      reason: libraryOnly
-        ? `a shared-library change (${changedFiles.length} file(s) under shared/), which dirties no document`
-        : decision.reason,
-      changedFiles,
-      scopeChangedFiles,
-    }
+    return { skip: decision.build === false && decision.reason === 'outside-tree', reason: decision.reason, changedFiles, scopeChangedFiles }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)
   }
