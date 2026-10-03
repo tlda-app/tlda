@@ -96,6 +96,25 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       // selection read `undefined` for every page.
       source: { file: root },
       ...(levelFor.get(root) ? { tocLevel: levelFor.get(root) } : {}),
+      // WHICH BUILD PRODUCED THIS PAGE, published where a reader of
+      // `page-info.json` can reach it. The model records this in the artifact's
+      // provenance and the TOC row already carries it, but the page list did
+      // not -- so the version stamp had no per-page answer and computed one from
+      // the Yjs sentinel instead, which tracks the last SHADOW COMMIT rather
+      // than the render. A failed build still advances that sentinel, so a
+      // served page was labelled `rendered 4665d52` when `4665d52` produced
+      // nothing and the bytes came from `c8f805b`.
+      //
+      // Publishing it does not fix the stamp; it gives the stamp something true
+      // to read. Skip's invariant is that the displayed artifact's source must
+      // be identifiable, and a book's pages genuinely differ -- one document
+      // cannot have one rendered revision when its chapters came from different
+      // builds.
+      build: {
+        buildId: held.buildId,
+        sourceRevision: held.provenance.sourceRevision,
+        retainedAt: held.provenance.retainedAt,
+      },
     })
     entries.push({
       root,
