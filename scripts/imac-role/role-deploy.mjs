@@ -30,7 +30,11 @@ function identity(pid) {
   if (!Number.isInteger(pid) || pid <= 1) throw new Error(`invalid process identity probe: ${pid}`)
   const exists = () => {
     try { process.kill(pid, 0); return true }
-    catch (error) { if (error.code === 'ESRCH') return false; throw error }
+    catch (error) {
+      if (error.code === 'ESRCH') return false
+      if (error.code === 'EPERM') return true
+      throw error
+    }
   }
   if (!exists()) return null
   try { return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() }
