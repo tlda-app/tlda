@@ -1,5 +1,5 @@
 #!/bin/sh
-# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor).
+# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor + voice).
 # checkout is the config authority: committed imac-*.yaml are installed over the
 # migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
 # Supervision is one restart loop per process (nohup + pidfiles); there is no
@@ -63,7 +63,7 @@ done
 # Pidfiles alone cannot see an orphaned listener, and a second server booted
 # onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
 # every role port is free (5181 is the copy receiver inside testing).
-require_ports_free 5176 5179 5180 5181 7711 || exit 1
+require_ports_free 5176 5179 5180 5181 7711 8180 || exit 1
 
 launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"
@@ -93,4 +93,19 @@ launch executor "bin/build-executor.mjs" \
   "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 QUARTO_R=/usr/local/bin/R exec node bin/build-executor.mjs" \
   7711
 
-echo "role-start: all four loops running; publish with role-serve.sh, check with role-status.sh"
+# The Deepgram bridge, on loopback behind `tailscale serve /voice`. This box
+# cannot hold TCP to the Fly voice box (it picks a direct path to the Fly
+# machine's NAT endpoint that carries Tailscale probes but not connections),
+# so the bridge runs here. --host keeps the key it holds off the office LAN.
+# The key is read from a mode-600 file inside the loop, so it never appears on
+# a command line. Voice is not the app: a missing key leaves the app booting
+# and says plainly that voice is off.
+if [ -s "$ROLE/config/deepgram.key" ]; then
+  launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
+    "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
+    8180
+  echo "role-start: all five loops running; publish with role-serve.sh, check with role-status.sh"
+else
+  echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2
+  echo "role-start: the other four loops are running; publish with role-serve.sh, check with role-status.sh"
+fi

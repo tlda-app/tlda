@@ -8,7 +8,7 @@
 # by copying. Edit in the repo and reinstall, never fork on the box.
 set -u
 ROLE="$HOME/apps/tlda"
-ROLE_PORTS="5176 5179 5180 5181 7711"
+ROLE_PORTS="5176 5179 5180 5181 7711 8180"
 . "$ROLE/bin/role-ports.sh" || { echo "role-stop: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
 for pidfile in "$ROLE"/run/*.pid "$ROLE"/run/*.child.pid; do
   [ -e "$pidfile" ] || continue
@@ -19,6 +19,7 @@ sleep 1
 pkill -f "unified-server.mjs --i-am-tlda-cli" 2>/dev/null || true
 pkill -f "serve-static-dir.mjs" 2>/dev/null || true
 pkill -f "bin/build-executor.mjs" 2>/dev/null || true
+pkill -f "bin/deepgram-runtime/deepgram-sdk-bridge.mjs" 2>/dev/null || true
 # shellcheck disable=SC2086
 if ! wait_for_ports_free 10 $ROLE_PORTS; then
   echo "role-stop: TERM did not release every port; SIGKILLing holders" >&2
