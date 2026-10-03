@@ -56,7 +56,9 @@ export async function buildDocument(project, context, services = {}) {
   // first argument -- so passing it removes the re-read rather than adding a
   // source of truth.
   const run = addLog => adapter.build({ ...context, project, log: addLog ?? context.log, view: adapter.view })
+  const beforeAdapterAt = Date.now()
   const result = adapter.ownsCompletion ? await run() : await withBuildLog(context.name, run)
+  const afterAdapterAt = Date.now()
 
   if (result?.disposition === 'superseded') return { adapter: adapter.id, disposition: 'superseded' }
   if (!result?.manifest) throw new Error(`Build adapter ${adapter.id} returned no manifest`)
@@ -66,6 +68,7 @@ export async function buildDocument(project, context, services = {}) {
     return { adapter: adapter.id, manifest: result.manifest }
   }
 
+  const beforeVersionerAt = Date.now()
   await versioner({
     name: context.name,
     sourceRevision: context.sourceRevision,
@@ -83,8 +86,18 @@ export async function buildDocument(project, context, services = {}) {
   // completion: the caller fails the row after publishing. `ok`, the render
   // error, and the stub flag ride the return so the worker can fail
   // truthfully; adapters that predate them report success exactly as before.
+  const afterVersionerAt = Date.now()
   const documentOk = result.ok !== false
   await finalizer(context.name, { ...result, ...(documentOk ? { recordLastBuildSuccess: true } : {}) }, context.reporter)
+  const afterFinalizerAt = Date.now()
+  // The three awaited steps of this function. The adapter reports its own phases;
+  // these are the rest, and they were the unmeasured remainder inside it.
+  console.log(
+    `[build-document] ${context.name}: adapter ${afterAdapterAt - beforeAdapterAt}ms,`
+    + ` adapter→versioner ${beforeVersionerAt - afterAdapterAt}ms,`
+    + ` versioner ${afterVersionerAt - beforeVersionerAt}ms,`
+    + ` finalizer ${afterFinalizerAt - afterVersionerAt}ms`,
+  )
   if (documentOk) {
     completer(context.name, result.completion || {
       elapsed: ((Date.now() - startedAt) / 1000).toFixed(1),
