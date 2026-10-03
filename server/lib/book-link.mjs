@@ -169,5 +169,3 @@ function pageFileFor(root) {
   const clean = String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   return clean.replace(/\.qmd$/i, '.html')
 }
-
-
