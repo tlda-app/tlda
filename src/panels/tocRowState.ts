@@ -34,6 +34,8 @@ export type TocTimingRow = {
   /** The comparison's own sentence — the publication axis, carried verbatim. */
   why: string
   currency?: PageCurrency | null
+  /** The build that produced this page, when the surface reports it. */
+  build?: { sourceRevision: string; buildId?: string | null } | null
   sourceEditedAt?: number | null
   renderedAt?: number | null
   behindMs?: number | null
@@ -112,7 +114,17 @@ function firstLine(reason: string | null | undefined): string | null {
 }
 
 export function rowState(row: TocTimingRow | undefined, build: TocBuildState, now: Date = new Date()): TocRowState | null {
-  const rendered = row?.renderedAt != null ? `rendered ${timeShort(row.renderedAt, now)}` : 'never rendered'
+  // FROM WHICH BUILD, when the row carries it. This is where the producing
+  // revision is knowable: a book's chapters come from different builds, so the
+  // document-level stamp cannot name one and this row can name its own. The time
+  // alone was true but did not answer Skip's invariant — *"it should be possible
+  // to identify which source/build produced the artifact currently being
+  // displayed"* — and on a failed build the only revision on screen was the one
+  // that failed.
+  const from = row?.build?.sourceRevision ? ` from ${row.build.sourceRevision.slice(0, 7)}` : ''
+  const rendered = row?.renderedAt != null
+    ? `rendered ${timeShort(row.renderedAt, now)}${from}`
+    : 'never rendered'
   const edited = row?.sourceEditedAt != null ? `edited ${timeShort(row.sourceEditedAt, now)}` : null
 
   if (build.status === 'error') {
