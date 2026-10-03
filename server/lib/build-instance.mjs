@@ -130,12 +130,13 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // Quarto repopulates from the committed `_freeze/`. Carrying the mirror would
   // cost 450 MB per project per build to move something already on disk twice.
   //
-  // An entry may therefore be a PATH. Nothing creates `.quarto` here and
-  // nothing needs to: `cpSync` with `recursive` makes the intermediate
-  // directories itself. That was checked rather than assumed — a defensive
-  // `mkdirSync` stood here until removing it changed no test and a direct
-  // check confirmed the copy creates its own parents. `renameSync` on the
-  // publish side does NOT, which is why the equivalent line survives there.
+  // An entry may therefore be a PATH, and the parent IS created here now.
+  // `cpSync` with `recursive` makes its own intermediate directories, which is
+  // why a defensive `mkdirSync` was removed from this spot earlier; `cp -Rc`
+  // does not, so `cloneTree` creates `dirname(into)` before cloning. The
+  // measurement behind the old line still holds for `cpSync` — it is simply no
+  // longer the mechanism in use. `renameSync` on the publish side does not
+  // create parents either, which is why the equivalent line survives there.
   //
   // `_freeze` holds Quarto's executed chunk output, keyed on the source md5. It
   // is a sibling of `output/` rather than part of it — see `stageFreezeIntoRender`
