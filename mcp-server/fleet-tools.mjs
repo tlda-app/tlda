@@ -25,7 +25,8 @@ import { processMessageText } from '../shared/message-processing.mjs';
 import { announcePageTop, announcePageBottom } from '../shared/pagination-announce.mjs';
 import { compactPrettyResult, indentPrettyResult } from '../shared/activity-pretty-result.mjs';
 import { observedTerminalReport } from '../shared/observed-terminal.mjs';
-import { parseCanonicalEventReference } from '../shared/canonical-references.mjs';
+import { canonicalEventReference, parseCanonicalEventReference } from '../shared/canonical-references.mjs';
+import { chatCardMarkdown } from '../src/fleet/chat-card-markdown.mjs';
 import { resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs';
 import { rewriteMarkdownDepsToUrls } from '../shared/markdown-deps.mjs';
 import { listMarkdownSectionIds, selectMarkdown } from '../shared/markdown-selector.mjs';
@@ -5589,7 +5590,11 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       else if (metadata.input?.command) arg = compactForThread(metadata.input.command);
       else if (metadata.input != null) arg = compactForThread(metadata.input);
 
-      const lines = [`[activity${e.id ? ` #${e.id}` : ''}] ${tool}${description ? ` — ${description}` : ''}`];
+      // No id here any more: the header carries `activity#<id>`, the canonical
+      // form that reads back through `message_id`. This printed `#<id>` with a
+      // space, which is not that form, so leaving both would put the id on the
+      // row twice in two notations, only one of which resolves.
+      const lines = [`[activity] ${tool}${description ? ` — ${description}` : ''}`];
       if (arg) lines.push(indentForThread(arg));
       if (metadata.prettyResult) {
         lines.push('  result:');
@@ -6091,7 +6096,36 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const taskMark = m.task_id
         ? `  [TASK ${m.task_id} — open with \`thread({ task_id: "${m.task_id}" })\`]`
         : '';
-      const line = `[${ts}${verStr}] ${from} → ${to}${amendMark}${taskMark}\n${m.text}`;
+      // The id, in the canonical form that reads back. It is the reference
+      // `inbox()` prints, the one `chat()` returns, the one `message_id`,
+      // `amend_id` and `approval_id` take — handed out everywhere and, until
+      // here, absent from the surface history is actually read through. Only
+      // activity rows carried one, so an id was otherwise reachable just for a
+      // message that happened to have been amended.
+      //
+      // `canonicalEventReference` is the builder whose output the parser on the
+      // other side accepts, so what prints here is what a caller can paste back.
+      const ref = canonicalEventReference(m.type, m.id);
+      const refMark = ref ? ` · ${ref}` : '';
+      // The card the browser draws out of `metadata`, which `m.text` does not
+      // contain: a build card's text is the one-line title the server writes,
+      // while its errors, warnings, summary, lint findings and source list are
+      // metadata this formatter never read.
+      //
+      // The recorded text stays beside the card. A card is a reconstruction
+      // from metadata and the text is what was recorded, so dropping the text
+      // on the grounds that the card looks equivalent decides a question only
+      // the reader can — and the text routinely holds something no metadata
+      // field does, such as the page a runtime error fired on. The one
+      // suppression is a text byte-identical to the card.
+      const card = chatCardMarkdown(m, m.metadata, {
+        fromLabel: from,
+        recipientLabels: m.recipients.map((id, i) => tag(id, m.toNames?.[i], m.toNamesNow?.[i])),
+      });
+      const body = card
+        ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n${m.text}`)
+        : m.text;
+      const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${amendMark}${taskMark}\n${body}`;
       const lineBytes = Buffer.byteLength(line + SEP, 'utf8');
 
       // `lines.length > 0` exempts the first message, so MAX_BYTES cannot bind
