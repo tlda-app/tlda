@@ -1,6 +1,6 @@
 import { runBuild } from './build-runner.mjs'
 import { buildMarkdownDocument } from './build-markdown.mjs'
-import { buildSingleQmdDocument } from './build-qmd.mjs'
+import { buildQuartoProject } from './build-quarto-project.mjs'
 import { buildPdfDocument } from './build-pdf.mjs'
 import { buildHtmlDocument, buildSlidesDocument } from './format-builders.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
@@ -13,7 +13,13 @@ const adapters = [
     kind: 'svg-pages', capabilities: { presentation: false, sourceMapping: true, searchableText: false },
   }, build: (context) => runBuild(context.name, context), relevantFiles: true },
   { id: 'markdown', renderer: 'markdown', build: (context) => buildMarkdownDocument(context.name, context.log, { view: context.view }) },
-  { id: 'quarto', renderer: 'quarto', build: (context) => buildSingleQmdDocument(context.name, context.log, { documentRoot: context.documentRoot, changedFiles: context.changedFiles, scopeChangedFiles: context.scopeChangedFiles ?? null, sourceRevision: context.sourceRevision ?? null, acceptSeq: context.acceptSeq ?? null }) },
+  { id: 'quarto', renderer: 'quarto', build: (context) => buildQuartoProject(context.name, context.log, {
+    projectDir: context.projectDir,
+    outputDir: context.outputDir,
+    liveRootsToCompile: context.liveRootsToCompile ?? [],
+    branch: context.branch ?? 'main',
+    sourceRevision: context.sourceRevision ?? null,
+  }) },
   { id: 'native-pdf', renderer: 'identity', sourceFormat: 'pdf', build: (context) => buildPdfDocument(context.name, context.log) },
   { id: 'identity-slides', renderer: 'identity', documentFormat: 'slides', build: (context) => buildSlidesDocument(context.name, context.log) },
   { id: 'identity-html', renderer: 'identity', documentFormat: 'html', build: (context) => buildHtmlDocument(context.name, context.log) },

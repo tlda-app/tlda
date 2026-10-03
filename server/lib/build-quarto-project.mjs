@@ -2,7 +2,8 @@ import { join } from 'node:path'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
-import { qmdDocumentRootPaths } from '../../shared/document-roots.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { parse as parseYaml } from 'yaml'
 
 /**
  * The quarto adapter's body: compile the selected roots, retain each, link.
@@ -30,7 +31,7 @@ export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
   liveRootsToCompile = [],
-  declaredRoots = [],
+  declaredRoots = null,
   branch = 'main',
   sourceRevision = null,
   libraryRevision = null,
@@ -57,7 +58,10 @@ export async function buildQuartoProject(name, log = console.log, {
   // Always relink, even when nothing compiled: the assembled tree is what the
   // publication replaces, so it must be complete every time rather than only
   // when something changed.
-  const toc = linkBook({ project: name, branch, declaredRoots, into: outputDir, storeRoot, log })
+  const toc = linkBook({
+    project: name, branch, into: outputDir, storeRoot, log,
+    declaredRoots: declaredRoots || declaredRootsOfRevision(projectDir),
+  })
   return {
     ok: true,
     compiled,
@@ -77,4 +81,37 @@ function quartoOutputDirFor(_projectDir) {
   return '_book'
 }
 
-export { qmdDocumentRootPaths }
+/**
+ * The roots this book declares, read from THIS revision's own config.
+ *
+ * Revision-bound on purpose: the config is in the build instance, so it is the
+ * declaration as the revision carries it. Reading current project state would
+ * let a later edit change which chapters a past revision's book contains.
+ *
+ * This is the book's contents — what the TOC lists — and is a different
+ * question from which roots are live. A dead root is declared and linked from
+ * its retained artifact; it is simply not compiled.
+ */
+export function declaredRootsOfRevision(projectDir) {
+  for (const name of ['_quarto.yml', '_quarto.yaml']) {
+    const path = join(projectDir, name)
+    if (!existsSync(path)) continue
+    const roots = []
+    const visit = value => {
+      if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) {
+        roots.push(value.replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+      } else if (Array.isArray(value)) value.forEach(visit)
+      else if (value && typeof value === 'object') {
+        if (value.part) visit(value.part)
+        if (value.chapters) visit(value.chapters)
+      }
+    }
+    try {
+      visit(parseYaml(readFileSync(path, 'utf8'))?.book?.chapters)
+    } catch (error) {
+      throw new Error(`[qmd] ${path} could not be read as this revision's book config: ${error?.message || error}`)
+    }
+    return [...new Set(roots)]
+  }
+  return []
+}

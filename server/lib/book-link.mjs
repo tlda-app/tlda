@@ -47,7 +47,19 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
       // never built — Skip: *"everything but that chapter would be frozen"* —
       // and a silent gap is the one thing his authoring invariant forbids.
       entries.push({ root, built: false })
-      toc.push({ title: `${root} — not built on this branch`, level: 'chapter', page: 1, targetFile: root, unbuilt: true })
+      // THE EXISTING CONTRACT, not a flag of my own. `server/routes/projects.mjs:1481`
+      // keeps declared-but-unrendered rows with `.filter(row => row?.unbuilt &&
+      // row.source)`, and `src/panels/TocTab.tsx:799` draws `toc-item-unbuilt`
+      // from `unbuilt` while `:809` makes the title unclickable. So the row
+      // needs `source` for the server consumer and `page: null` for the reason
+      // the comment above that filter gives: a row keyed only to a page
+      // disappears when the page does. My first version carried `unbuilt` and a
+      // title string alone, so the course-surface consumer silently dropped it
+      // — the placeholder existed and was visible to nobody.
+      toc.push({
+        title: root, level: 'chapter', page: null, targetFile: root,
+        source: root, unbuilt: true,
+      })
       continue
     }
     for (const file of readdirSync(held.output)) {
@@ -56,10 +68,17 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
     // The root's own headings, from the toc.json its own render produced, so
     // the book's contents are the chapters' contents rather than a list of
     // filenames.
-    const rootToc = readRootToc(held.output)
+    const { headings: rootToc, missing: sectionsMissing } = readRootToc(held.output)
+    if (sectionsMissing) {
+      // Said out loud, and carried onto the row and into the report, so the
+      // chapter's missing sections are visible in all three places rather than
+      // inferred from their absence.
+      log(`[link] ${root}: linking without sections — ${sectionsMissing}`)
+    }
     const chapterTitle = rootToc[0]?.level === 'section' ? rootToc[0].title : root
     toc.push({
-      title: chapterTitle, level: 'chapter', page: 1, targetFile: root,
+      title: chapterTitle, level: 'chapter', page: 1, targetFile: root, source: root,
+      ...(sectionsMissing ? { sectionsMissing } : {}),
       ...(rootToc[0]?.anchor ? { anchor: rootToc[0].anchor } : {}),
       // Provenance on the row the reader is looking at, which is what makes
       // "which build produced this" answerable from the page.
@@ -71,6 +90,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
     entries.push({
       root,
       built: true,
+      ...(sectionsMissing ? { sectionsMissing } : {}),
       // The provenance travels to the page, because Skip's authoring invariant
       // asks for it: *"It should be possible to identify which source/build
       // produced the artifact currently being displayed."*
@@ -101,19 +121,25 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   return report
 }
 
-/** A root's own headings, as its render wrote them. Absent is empty. */
+/**
+ * A root's own headings, as its render wrote them — and whether they are there.
+ *
+ * NEVER A SILENT SHORTENING. Both failure modes return the same shape with a
+ * reason, because both produce the identical visible result: a chapter listed
+ * with no sections under it. An absent `toc.json` was returning `[]` with no
+ * word said, so a root whose render left no contents linked as a chapter that
+ * simply appears to have none — indistinguishable from a chapter that really
+ * has none, and the reader has no way to tell.
+ */
 function readRootToc(output) {
   const path = join(output, 'toc.json')
-  if (!existsSync(path)) return []
+  if (!existsSync(path)) return { headings: [], missing: `no toc.json in the retained artifact at ${path}` }
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    return Array.isArray(parsed) ? parsed : []
+    if (!Array.isArray(parsed)) return { headings: [], missing: `toc.json at ${path} is not an array` }
+    return { headings: parsed }
   } catch (error) {
-    // A root whose own TOC is malformed still links — its page is there and the
-    // reader can read it. Said out loud rather than swallowed, because the
-    // book's contents will be missing that chapter's sections.
-    console.error(`[link] ${output}: could not read the root's own toc.json, linking it without sections: ${error?.message || error}`)
-    return []
+    return { headings: [], missing: `toc.json at ${path} is unreadable: ${error?.message || error}` }
   }
 }
 
