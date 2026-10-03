@@ -1,6 +1,7 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { listArtifacts } from './build-artifacts.mjs'
+import { extractHtmlToc } from './html-toc-extractor.mjs'
 
 /**
  * Assemble the retained artifacts into the book. Cheap, and stupid.
@@ -31,74 +32,69 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   mkdirSync(into, { recursive: true })
 
-  // The app's own table of contents, `toc.json` in the output directory, in the
-  // shape `aggregateBookToc` writes and `src/loaders` and `routedAppPageNumber`
-  // already read: a `chapter` row per root, then that root's own headings
-  // beneath it. Written here rather than in a file of my own invention — my
-  // first version wrote `book-toc.json`, which is data beside the real
-  // representation and visible to nobody.
-  const toc = []
+  // THE LINK PHASE USES THE APP'S OWN EXTRACTOR. `extractHtmlToc` is already in
+  // the tree -- it survived the deletion -- and it reads `page-info.json`,
+  // strips position prefixes, falls back to a document's own first heading,
+  // numbers chapters inside parts, and pulls each page's real headings out of
+  // the rendered HTML. My first version hand-built chapter and subsection rows
+  // instead, which invented a shape next to the one every consumer already
+  // reads. So this writes the input the extractor needs and lets it produce the
+  // table of contents.
+  const pages = []
   const entries = []
   for (const root of declaredRoots) {
     const held = bySlug.get(root)
     if (!held) {
-      // VISIBLY unbuilt, in the TOC the reader sees, not only in a report. A
-      // root with nothing retained is a real state on a branch where it was
-      // never built — Skip: *"everything but that chapter would be frozen"* —
-      // and a silent gap is the one thing his authoring invariant forbids.
       entries.push({ root, built: false })
-      // THE EXISTING CONTRACT, not a flag of my own. `server/routes/projects.mjs:1481`
-      // keeps declared-but-unrendered rows with `.filter(row => row?.unbuilt &&
-      // row.source)`, and `src/panels/TocTab.tsx:799` draws `toc-item-unbuilt`
-      // from `unbuilt` while `:809` makes the title unclickable. So the row
-      // needs `source` for the server consumer and `page: null` for the reason
-      // the comment above that filter gives: a row keyed only to a page
-      // disappears when the page does. My first version carried `unbuilt` and a
-      // title string alone, so the course-surface consumer silently dropped it
-      // — the placeholder existed and was visible to nobody.
-      toc.push({
-        title: root, level: 'chapter', page: null, targetFile: root,
-        source: root, unbuilt: true,
-      })
       continue
     }
     for (const file of readdirSync(held.output)) {
       cpSync(join(held.output, file), join(into, file), { recursive: true })
     }
-    // The root's own headings, from the toc.json its own render produced, so
-    // the book's contents are the chapters' contents rather than a list of
-    // filenames.
-    const { headings: rootToc, missing: sectionsMissing } = readRootToc(held.output)
-    if (sectionsMissing) {
-      // Said out loud, and carried onto the row and into the report, so the
-      // chapter's missing sections are visible in all three places rather than
-      // inferred from their absence.
-      log(`[link] ${root}: linking without sections — ${sectionsMissing}`)
-    }
-    const chapterTitle = rootToc[0]?.level === 'section' ? rootToc[0].title : root
-    toc.push({
-      title: chapterTitle, level: 'chapter', page: 1, targetFile: root, source: root,
-      ...(sectionsMissing ? { sectionsMissing } : {}),
-      ...(rootToc[0]?.anchor ? { anchor: rootToc[0].anchor } : {}),
-      // Provenance on the row the reader is looking at, which is what makes
-      // "which build produced this" answerable from the page.
-      build: { buildId: held.buildId, sourceRevision: held.provenance.sourceRevision, libraryRevision: held.provenance.libraryRevision ?? null },
-    })
-    for (const heading of rootToc.slice(rootToc[0]?.level === 'section' ? 1 : 0)) {
-      toc.push({ title: heading.title, level: 'subsection', page: 1, anchor: heading.anchor, targetFile: root })
-    }
+    // The page this root produced, named as the extractor expects: a path
+    // relative to the output directory. It must exist there by now, since the
+    // artifact's bytes were just copied in -- and `extractHtmlToc` refuses a
+    // declared page whose HTML is absent, which is the check that catches a
+    // retained artifact missing its page.
+    const page = pageFileFor(root)
+    // NO TITLE. The extractor's order is
+    // `stripPositionPrefix(entry.title) || firstHeadingText(html) || entry.title`,
+    // so ANY title here wins over the document's own first heading -- measured:
+    // passing the root's stem made every chapter's TOC row read "a" instead of
+    // "Chapter A". The linker has no business naming a page the page names
+    // itself, and the extractor's own comment says so: *"the app cannot invent
+    // a name beyond that"*. An empty title lets the heading through.
+    pages.push({ file: page, title: '' })
     entries.push({
       root,
       built: true,
-      ...(sectionsMissing ? { sectionsMissing } : {}),
-      // The provenance travels to the page, because Skip's authoring invariant
-      // asks for it: *"It should be possible to identify which source/build
-      // produced the artifact currently being displayed."*
+      page,
+      // The provenance travels with the page, because Skip's authoring
+      // invariant asks for it: *"It should be possible to identify which
+      // source/build produced the artifact currently being displayed."*
       buildId: held.buildId,
       sourceRevision: held.provenance.sourceRevision,
       libraryRevision: held.provenance.libraryRevision ?? null,
       retainedAt: held.provenance.retainedAt,
     })
+  }
+
+  // `page-info.json` is the build's own pairing statement and the client reads
+  // it directly, so the linker writes it for the assembled set rather than
+  // leaving a stale one from whichever build ran last.
+  writeFileSync(join(into, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
+  const toc = pages.length > 0 ? extractHtmlToc(into) : []
+
+  // Declared roots with nothing retained, appended in the shape the two
+  // existing consumers apply: `server/routes/projects.mjs:1481` keeps them with
+  // `.filter(row => row?.unbuilt && row.source)`, and
+  // `src/panels/TocTab.tsx:799` draws `toc-item-unbuilt` from `unbuilt` while
+  // `:809` makes the title unclickable. They are NOT in `page-info.json`,
+  // because the extractor refuses a declared page that was not produced -- an
+  // unbuilt root has no page by definition, and claiming one would turn a
+  // frozen chapter into a failed build.
+  for (const entry of entries.filter(row => !row.built)) {
+    toc.push({ title: entry.root, level: 'chapter', page: null, targetFile: entry.root, source: entry.root, unbuilt: true })
   }
 
   // Roots that were retained but are not declared on this branch: reported
@@ -121,36 +117,10 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], into, s
   return report
 }
 
-/**
- * A root's own headings, as its render wrote them.
- *
- * CORRUPT METADATA THROWS. A `toc.json` that is present but unparseable, or
- * parses to something that is not an array, is broken required metadata — and
- * linking anyway with an annotation is still substituting a shortened table of
- * contents, which is the behaviour this was supposed to remove. My previous
- * version did exactly that and called it fixed, because it added a reason to
- * the row. A reason attached to a wrong result is still a wrong result; it
- * fails through the ordinary build failure, with its path.
- *
- * ABSENCE IS A DIFFERENT QUESTION and is deliberately not equated with
- * corruption: whether a render always writes `toc.json` is a renderer-contract
- * fact to settle from actual output, not from my assumption. Until the real
- * walk says, an absent file links the chapter and names the absence on the row
- * and in the report.
- */
-function readRootToc(output) {
-  const path = join(output, 'toc.json')
-  if (!existsSync(path)) return { headings: [], missing: `no toc.json in the retained artifact at ${path}` }
-  const text = readFileSync(path, 'utf8')
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch (error) {
-    throw new Error(`[link] ${path} is present but unreadable as JSON: ${error?.message || error}`)
-  }
-  if (!Array.isArray(parsed)) {
-    throw new Error(`[link] ${path} is present but is ${parsed === null ? 'null' : typeof parsed}, not an array of headings`)
-  }
-  return { headings: parsed }
+/** The page a root renders to, relative to the output directory. */
+function pageFileFor(root) {
+  const clean = String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  return clean.replace(/\.qmd$/i, '.html')
 }
+
 
