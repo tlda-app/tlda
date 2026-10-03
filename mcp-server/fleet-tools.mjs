@@ -6122,8 +6122,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         fromLabel: from,
         recipientLabels: m.recipients.map((id, i) => tag(id, m.toNames?.[i], m.toNamesNow?.[i])),
       });
+      // Blank line between the two: without it the recorded text runs straight
+      // on from the card's last bullet and reads as another item in that list.
       const body = card
-        ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n${m.text}`)
+        ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${m.text}`)
         : m.text;
       const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${amendMark}${taskMark}\n${body}`;
       const lineBytes = Buffer.byteLength(line + SEP, 'utf8');
