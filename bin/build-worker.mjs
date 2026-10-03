@@ -326,11 +326,14 @@ async function renderRelevance(msg, lifecycle) {
   }
 }
 
-// WHEN THIS WORKER GOT THE JOB. Module load happens before any of this, so a span
-// measured from here excludes process spawn and import time -- which is itself one
-// of the places the unlocated 16.5s could be, and this cannot see it.
-const workerEntryAt = Date.now()
+// MODULE SCOPE, and imports are already evaluated by the time it runs. So the gap
+// between this and the job arriving is the wait for the message, NOT import cost
+// -- import and spawn happen before this line and remain unmeasured. The previous
+// version used this value as "job receipt", which was simply false.
+const moduleLoadedAt = Date.now()
+let jobReceivedAt = null
 process.on('message', async (msg) => {
+  if (msg?.t !== 'rpc-result' && jobReceivedAt === null) jobReceivedAt = Date.now()
   if (msg?.t === 'rpc-result') {
     const pending = pendingRpc.get(msg.id)
     if (!pending) return
@@ -600,7 +603,10 @@ process.on('message', async (msg) => {
     }
     // The worker's own span, so the window the phases do not cover can be split
     // rather than attributed. `done` is sent here; the cleanup below still runs.
-    console.log(`[build-worker] ${msg.name}: ${Date.now() - workerEntryAt}ms from job receipt to done`)
+    console.log(
+      `[build-worker] ${msg.name}: ${Date.now() - (jobReceivedAt ?? moduleLoadedAt)}ms from job receipt to done,`
+      + ` ${(jobReceivedAt ?? moduleLoadedAt) - moduleLoadedAt}ms of module load before it`,
+    )
     process.send?.({ t: 'done', ok: true })
     setImmediate(() => process.exit(0))
   } catch (e) {
