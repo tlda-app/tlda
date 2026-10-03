@@ -936,6 +936,57 @@ router.get('/:name/document-roots', requireRead, async (req, res) => {
   }
 })
 
+/**
+ * Which of a project's declared roots are LIVE: compiled when their own bytes
+ * change. Everything else is declared, linked from its retained artifact, and
+ * never rebuilt -- Skip: *"everything but that chapter would be frozen. linked
+ * in a technical sense but not rebuilt ever."*
+ *
+ * On the project record beside `n`, the declared roots, because this is the same
+ * kind of fact and already has a home. The declaration is MUTABLE and the
+ * build's snapshot is not: admission freezes the current declaration onto the
+ * revision, so changing this affects the next proposal and no past one.
+ *
+ * An empty list is meaningful and accepted -- a branch with nothing live
+ * compiles nothing and still links -- which is why this does not borrow
+ * `/document-roots`'s non-empty requirement. Removing the declaration entirely
+ * is `null`, and means the project does not use live roots at all.
+ */
+router.patch('/:name/live-roots', requireOperatorWrite, async (req, res) => {
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  const incoming = req.body?.liveRoots
+  if (incoming !== null && !Array.isArray(incoming)) {
+    return res.status(400).json({ error: 'liveRoots must be an array of declared root paths, or null to remove the declaration' })
+  }
+  if (Array.isArray(incoming) && incoming.some(root => typeof root !== 'string' || !root.trim())) {
+    return res.status(400).json({ error: 'liveRoots entries must be non-empty paths' })
+  }
+  const normalize = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const liveRoots = incoming === null ? null : incoming.map(normalize)
+  if (liveRoots) {
+    // A live root must be one of the project's declared roots. A typo that
+    // names nothing would otherwise declare a root live that cannot be
+    // compiled, and the build would compile nothing and report success.
+    const declared = new Set((await projectDocumentRoots(req.params.name) || []).map(entry => normalize(entry.path || entry)))
+    const unknown = liveRoots.filter(root => !declared.has(root))
+    if (unknown.length > 0) {
+      return res.status(400).json({
+        error: `not declared roots of this project: ${unknown.join(', ')}`,
+        declaredRoots: [...declared],
+      })
+    }
+  }
+  await updateProject(req.params.name, { liveRoots })
+  res.json({ liveRoots })
+})
+
+router.get('/:name/live-roots', async (req, res) => {
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  res.json({ liveRoots: project.liveRoots ?? null })
+})
+
 router.patch('/:name/document-roots', requireOperatorWrite, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })

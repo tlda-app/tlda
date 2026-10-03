@@ -1313,6 +1313,41 @@ function dispatcher() { return activeDispatcher || initBuildDispatcher() }
  * An identical set is not a conflict. The daemon re-proposes standing refs, so
  * the same snapshot arrives repeatedly and must be idempotent.
  */
+/**
+ * The project's current live-root declaration, or `null` when it does not
+ * declare one.
+ *
+ * `null` and `[]` are different and the difference matters: `null` is a project
+ * that does not use live roots at all, and nothing is recorded for it, so every
+ * format that builds one root keeps its existing path untouched. `[]` is a
+ * project that declares NO root live -- a branch where everything is frozen --
+ * which is a real state in Skip's model and compiles nothing.
+ *
+ * It throws rather than defaulting when the stored value is the wrong shape: a
+ * malformed declaration silently read as "no live roots" would compile nothing
+ * and report success, which is the exact failure the old aggregate path had.
+ */
+async function liveRootsDeclaredFor(project) {
+  let record
+  try {
+    record = await readProject(project)
+  } catch {
+    // A project the record cannot be read for is not this function's failure to
+    // report -- admission below will fail on it with its own message.
+    return null
+  }
+  const declared = record?.liveRoots
+  if (declared === undefined || declared === null) return null
+  if (!Array.isArray(declared) || declared.some(root => typeof root !== 'string' || !root.trim())) {
+    throw new Error(
+      `${project}: the stored live-root declaration is not a list of paths`
+      + ` (${JSON.stringify(declared)}). Refusing rather than reading it as "no roots are live",`
+      + ' which would compile nothing and report success.',
+    )
+  }
+  return declared.map(root => String(root).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+}
+
 async function refuseConflictingLiveRoots(project, { revision, liveRoots }) {
   if (!Array.isArray(liveRoots) || !revision) return
   const lifecycle = await sourceLifecycleStore(project)
@@ -1518,6 +1553,27 @@ async function recordDisposition(job, state, result = null) {
  * superseded declaration.
  */
 export async function admitProposal(submission, options = {}) {
+  // THE SENDER, and it is not a wire change. I expected to add `liveRoots` to
+  // the daemon's proposal and roll it out receiver-before-sender; both
+  // admission routes derive the proposal entirely from the ref name
+  // (`listProposalRefs` returns `{...parseProposalRef(ref), ref}`), so there is
+  // no field to carry a path list and adding one would have meant inventing a
+  // channel.
+  //
+  // The declaration already has a home: the project record, where document
+  // roots live as `n`. So the snapshot is taken HERE, at admission, by reading
+  // the project's current declaration -- which is exactly the semantics the
+  // receiver was built for. The declaration is mutable, the snapshot is not:
+  // `recordRevisionLiveRoots` freezes it onto this revision inside the same
+  // serialized transition, so a later edit to the declaration cannot change
+  // what a past revision was built against.
+  //
+  // One place rather than two call sites, so both admission routes get it
+  // without either knowing about it.
+  if (!Array.isArray(submission.liveRoots)) {
+    const declared = await liveRootsDeclaredFor(submission.project)
+    if (declared) submission = { ...submission, liveRoots: declared }
+  }
   // No catch, and no compensating cancellation. `checkBeforeAdmit` refuses a
   // conflicting snapshot before any row is written, so there is nothing to
   // undo — and the cancellation I had here was actively destructive: a

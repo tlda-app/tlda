@@ -120,9 +120,18 @@ export function stageRootOutput(projectDir, root, log = () => {}) {
   cpSync(page, join(into, `${stem}.html`))
   const assets = join(rendered, relativeDir, `${stem}_files`)
   if (existsSync(assets)) cpSync(assets, join(into, `${stem}_files`), { recursive: true })
-  // The root's own table of contents, which the linker reads for its sections.
-  const rootToc = join(rendered, relativeDir, 'toc.json')
-  if (existsSync(rootToc)) cpSync(rootToc, join(staging, 'toc.json'))
+  // NO toc.json IS COPIED, and that is deliberate. `_book/<dir>/toc.json` is
+  // one file per DIRECTORY, so every root in a folder would copy the same file
+  // and the linker would then read it as that root's own headings -- the last
+  // cross-root item in the artifact, after the page and the assets were already
+  // scoped. Found by book-build-advocate-jr as F22.
+  //
+  // Where a root's own headings come from is a renderer-contract question the
+  // first real render settles, not one to guess: the linker already handles an
+  // absent `toc.json` by naming the absence on the row and in the report, so
+  // until then a chapter links with its sections reported missing rather than
+  // with a sibling's sections presented as its own. A wrong table of contents
+  // is worse than a named incomplete one.
   log(`[qmd] ${root}: staged ${stem}.html${existsSync(assets) ? ` + ${stem}_files` : ''} for retention`)
   return staging
 }
