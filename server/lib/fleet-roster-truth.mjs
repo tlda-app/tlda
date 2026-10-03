@@ -48,13 +48,43 @@ function rowForAgent(agent, now = Date.now()) {
   }
 }
 
-export function fleetRosterTotals(roster) {
-  const totals = { awake: 0, hibernating: 0, dead: 0, total: roster.length }
+// `dead` and `total` are whole-fleet facts and must not be counted from the
+// roster that happened to be loaded.
+//
+// The roster passed here is the LIVE fleet unless the caller's filter mentioned
+// dead -- the dead table is read only then, deliberately, because it is large.
+// Counting dead rows in this loop therefore answered "how many dead agents did
+// I load", and rendered it as "dead". Unfiltered that is 0; with `filter=dead`
+// it is the real number. Measured on the live fleet 2026-10-03: the same server
+// reported `dead: 0` unfiltered and `dead: 56810` with the filter, one second
+// apart, and `roster()` prints the unfiltered one in its header.
+//
+// A zero nobody measured is worse than a missing field, because it reads as a
+// finding. This is the second time it has misled someone here: the route's own
+// comment records an agent reading a capped page and telling Skip the fleet had
+// zero dead agents. It also hid a dead agent whose process was still running --
+// the state where delivery stops while every surface says awake.
+//
+// `wholeFleet` is `getAgentSummary()`, an aggregate the snapshot already
+// computes on every call, so the true count costs nothing extra here. Taking
+// `dead` and `total` from it also makes the numbers reconcile, which they did
+// not before: awake + hibernating + pending + dead now equals total, with
+// `pending` added by the route from the same snapshot.
+//
+// Without it, `dead` and `total` are reported as `null` rather than guessed.
+// A caller that cannot see the whole fleet does not know how many agents are
+// dead, and saying so is the only honest answer -- falling back to a roster
+// count would restore the exact defect this removes.
+export function fleetRosterTotals(roster, wholeFleet = null) {
+  const totals = { awake: 0, hibernating: 0 }
   for (const agent of roster) {
     const category = fleetRosterCategory(agent)
-    if (category === 'dead') totals.dead++
-    else totals[category]++
+    if (category === 'dead') continue
+    totals[category]++
   }
+  const hasWholeFleet = wholeFleet && Number.isFinite(Number(wholeFleet.dead)) && Number.isFinite(Number(wholeFleet.total))
+  totals.dead = hasWholeFleet ? Number(wholeFleet.dead) : null
+  totals.total = hasWholeFleet ? Number(wholeFleet.total) : null
   return totals
 }
 
@@ -76,9 +106,10 @@ export function summarizeFleetRosterTruth({
   limit = 50,
   machineSessions = {},
   now = Date.now(),
+  wholeFleet = null,
 } = {}) {
   const agentRoster = roster || []
-  const totals = fleetRosterTotals(agentRoster)
+  const totals = fleetRosterTotals(agentRoster, wholeFleet)
   const capped = Math.max(1, Math.min(Number(limit) || 50, 500))
   const matchedRoster = matched || agentRoster
   const rows = matchedRoster.slice(0, capped).map(a => rowForAgent(a, now))

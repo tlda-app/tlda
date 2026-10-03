@@ -6248,12 +6248,23 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const data = await res.json();
       if (data.error) return { content: [{ type: 'text', text: `roster failed: ${data.error}` }], isError: true };
 
-      const t = data.totals || { awake: 0, hibernating: 0, dead: 0, total: 0 };
+      const t = data.totals || { awake: 0, hibernating: 0, dead: null, total: null };
       const rows = data.agents || [];
       // `pending` is agents whose login never completed. Shown always, including when it
       // is zero, because its absence is what made stuck agents read as gone.
-      const header = `Fleet: ${t.awake} awake · ${t.hibernating} hibernating · ${t.pending ?? 0} pending · ${t.dead} dead · ${t.total} total`;
-      const scope = data.matched != null && data.matched !== t.total
+      //
+      // `dead` and `total` are whole-fleet counts the server takes from its own
+      // aggregate; `null` means it could not count them, and printing "not
+      // counted" is the point rather than a tidy-up. This header printed
+      // `0 dead` against a server that knew 56,810 until 2026-10-03, because the
+      // count came from whichever roster page had been loaded.
+      const countOrUnknown = value => (Number.isFinite(Number(value)) ? String(value) : 'not counted');
+      const header = `Fleet: ${t.awake} awake · ${t.hibernating} hibernating · ${t.pending ?? 0} pending · ${countOrUnknown(t.dead)} dead · ${countOrUnknown(t.total)} total`;
+      // Keyed on whether a filter was actually passed, not on `matched` differing
+      // from the total. `total` is now the whole fleet including the dead, so an
+      // unfiltered read differs from it by every dead agent and would otherwise
+      // print "filter matched 5140" with no filter in sight.
+      const scope = args.filter && data.matched != null
         ? `  (filter matched ${data.matched}${data.shown < data.matched ? `, showing ${data.shown}` : ''})`
         : '';
       const formatCountSummary = (items = []) => items
@@ -6313,7 +6324,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       // one would print a call nobody can make. Raising the limit is the
       // continuation that exists, and it tops out at 500.
       const rosterShown = Number.isFinite(data.shown) ? data.shown : rows.length;
-      const rosterTotal = Number.isFinite(data.matched) ? data.matched : t.total;
+      // The page footer counts the rows this call could return, which is the
+      // match set -- never the whole-fleet total, which now includes 56,810 dead
+      // agents this surface never serves.
+      const rosterTotal = Number.isFinite(data.matched) ? data.matched : rosterShown;
       const rosterLimit = Number(args.limit) || 50;
       const rosterFooter = announcePageBottom({
         shown: rosterShown,

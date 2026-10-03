@@ -712,7 +712,9 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
   //   ?limit=<n>          cap rows (default 50); totals are always whole-fleet
   router.get('/api/fleet-table', async (req, res) => {
     try {
-      if (!fleetStore) { res.json({ totals: { awake: 0, hibernating: 0, dead: 0, total: 0 }, agents: [], shown: 0, matched: 0 }); return }
+      // No store means nothing was counted, including the dead. `null` says so;
+      // `0` would be the same unmeasured zero this route just stopped reporting.
+      if (!fleetStore) { res.json({ totals: { awake: 0, hibernating: 0, dead: null, total: null }, agents: [], shown: 0, matched: 0 }); return }
       const now = Date.now()
       const limit = Math.max(1, Math.min(parseInt(req.query.limit) || 50, 500))
       // One store call, not three. The worker handles one message at a time, so
@@ -769,7 +771,10 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
         }
       }
 
-      const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, now })
+      // `wholeFleet` is what makes `totals.dead` true rather than "dead rows I
+      // happened to load" -- the dead table is read only when the filter asks
+      // for it, so counting the roster reported 0 on every unfiltered call.
+      const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, now, wholeFleet: snapshot.wholeFleet })
       res.json({
         resolved_elsewhere: resolvedElsewhere,
         totals: { ...summary.totals, pending: pendingShells.length },
@@ -831,11 +836,14 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
           machineSessions[machineId] = []
         }
       }))
-      const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, machineSessions, now })
+      // Read once and used twice: this response already carried the whole-fleet
+      // summary beside totals that disagreed with it.
+      const wholeFleet = await fleetStore.getAgentSummary?.() || null
+      const summary = summarizeFleetRosterTruth({ roster: servedRoster, matched: page.rows, limit, machineSessions, now, wholeFleet })
       res.json({
         ...summary,
         matched: page.matched,
-        wholeFleet: await fleetStore.getAgentSummary?.() || null,
+        wholeFleet,
         nextCursor: page.nextCursor,
         page_limited: true,
         pagination: announcePageJson({
