@@ -57,8 +57,22 @@ export async function buildQuartoProject(name, log = console.log, {
   // book declares one ordinary root, which the worker supplies from the project
   // record where `mainFile` lives. Book first, because for a book that is the
   // revision-bound answer and current state must not override it.
+  const isBook = declaresBook(projectDir)
   const fromBook = declaredRootsOfRevision(projectDir)
-  const declared = declaredRoots || (fromBook.length > 0 ? fromBook : (ordinaryRoots || []))
+  // A book's contents come from its own config and NEVER from the project
+  // record: falling back for a book would substitute one document for the whole
+  // book.
+  const declared = declaredRoots || (isBook ? fromBook : (ordinaryRoots || []))
+  // A declared book with no readable chapters is a broken declaration, not an
+  // ordinary project and not an empty book. Refusing names it; building
+  // `mainFile` instead would publish one page as the book.
+  if (isBook && fromBook.length === 0 && !declaredRoots) {
+    throw new Error(
+      `[qmd] ${name}: this revision declares a book but its chapter list is empty or unreadable,`
+      + ' so there is nothing to build or link. Refusing rather than falling back to the project record,'
+      + ' which would publish a single document as the whole book.',
+    )
+  }
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
   // A BOOK WITHOUT A DECLARATION REFUSES. Absence of a live-root snapshot means
   // "does not select among roots", which is true of an ordinary project and
@@ -67,7 +81,7 @@ export async function buildQuartoProject(name, log = console.log, {
   // exists to prevent, arrived at silently. The revision's own config is the
   // classifier -- it declares a book or it does not -- so this never catches an
   // ordinary project, which was the flaw in gating on format or on a root count.
-  if (liveRootsToCompile === null && fromBook.length > 0 && !declaredRoots) {
+  if (liveRootsToCompile === null && isBook && !declaredRoots) {
     throw new Error(
       `[qmd] ${name}: this revision declares a book of ${fromBook.length} root(s) but records no live-root`
       + ' declaration, so there is nothing to say which of them to compile. Refusing rather than compiling'
@@ -122,8 +136,9 @@ export async function buildQuartoProject(name, log = console.log, {
   // DIRECTLY and never crossed `buildDocument`. Fourth time in this effort a
   // check validated a function while the path around it was broken.
   //
-  // Built from what was actually linked, and `readProject` is how every other
-  // adapter gets the project it needs -- the adapter context does not carry it.
+  // Built from what was actually linked, using the project record the context
+  // now carries. The other adapters still call `readProject(name)` themselves,
+  // which is the re-read this removed here rather than copied.
   const manifest = createDocumentManifest(project, toc.pages, {
     // A book's pages are rendered HTML with no source mapping back to the qmd:
     // the page is one root's render, and the mapping the app would need is not
@@ -158,6 +173,24 @@ export async function buildQuartoProject(name, log = console.log, {
  * The config is read from the build instance, so it is this revision's answer
  * rather than current project state.
  */
+/**
+ * Does this revision declare a book?
+ *
+ * PRESENCE OF THE BOOK CONFIG, not a non-empty chapter list. Keying on
+ * `fromBook.length > 0` meant a declared book whose `chapters` was empty,
+ * malformed, or renamed fell through to an ordinary project and built its
+ * `mainFile` -- a book quietly treated as a single document, which is the same
+ * class of silent substitution as every other defect in this effort.
+ *
+ * `project.type` alone is not enough either: the real course declares
+ * `type: tlda` with a `book:` key, so a type check would call it ordinary. Both
+ * are consulted and either identifies a book.
+ */
+export function declaresBook(projectDir) {
+  const config = readQuartoConfig(projectDir)
+  return config?.project?.type === 'book' || Boolean(config?.book)
+}
+
 export function renderedOutputDir(projectDir) {
   const config = readQuartoConfig(projectDir)
   const declared = config?.project?.['output-dir']
