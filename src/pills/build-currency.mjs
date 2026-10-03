@@ -90,10 +90,27 @@ export function describeBuildCurrency({
   const base = `${renderedName} → ${savedName} · ${age}`
 
   if (status === 'error') {
+    // NO RENDERED REVISION HERE, and it is not a layout change: the clause was
+    // FALSE in this branch. `renderedRevision` comes from the Yjs sentinel, which
+    // is written when the SHADOW COMMIT completes — source is versioned whether
+    // or not a render succeeds, so on a failed build it names the revision that
+    // just failed. Measured: the stamp read `rendered 4665d52` while the served
+    // bytes came from `c8f805b`, and the same string also said `never built` of
+    // `4665d52`, contradicting itself.
+    //
+    // In this branch the sentinel's revision can never be the displayed render,
+    // because the displayed render is by definition an earlier success. So the
+    // clause is dropped rather than replaced with a guess at which success it
+    // was: "showing last success" already says what the reader is looking at,
+    // and the one thing that was wrong was naming it.
+    //
+    // Which success it actually is lives per page, where it is knowable: a
+    // book's chapters come from different builds, so no single revision is the
+    // document's rendered one.
     return {
       state: 'failed',
       loud: true,
-      label: `BUILD FAILED — showing last success · ${base}`,
+      label: `BUILD FAILED — showing last success · ${savedName} · ${age}`,
       title: 'The newest build failed, so these pages are the last success, not the current source.',
     }
   }
