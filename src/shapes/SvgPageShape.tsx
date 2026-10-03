@@ -278,12 +278,12 @@ function SvgPageComponent({ shape }: { shape: any }) {
     const url = getPageUrl(shape.props.pageIndex)
     if (!url) return
     const sentinel = editor.store.get('shape:doc-version--sentinel' as TLShapeId) as unknown as
-      | { type?: string; props?: { commitHash?: unknown } }
+      | { type?: string; props?: { commitHash?: unknown; buildReadyAt?: number } }
       | undefined
     const builtHash = sentinel?.type === 'doc-version' && typeof sentinel.props?.commitHash === 'string'
       ? sentinel.props.commitHash.slice(0, 7)
       : undefined
-    fetchCachedSvgPage(url, builtHash, { signal: controller.signal }).then(newText => {
+    fetchCachedSvgPage(url, builtHash, { signal: controller.signal, buildReadyAt: sentinel?.props?.buildReadyAt }).then(newText => {
       if (newText === null) return
       if (newText !== svgText) setSvgText(shape.id as string, newText)
       if (builtHash && builtHash !== 'unknown') {

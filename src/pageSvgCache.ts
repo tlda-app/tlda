@@ -2,7 +2,7 @@ const SVG_PAGE_CACHE = 'tlda-svg-pages'
 
 const inflight = new Map<string, Promise<string | null>>()
 
-type FetchCachedSvgPageOptions = RequestInit & { cold?: boolean }
+type FetchCachedSvgPageOptions = RequestInit & { cold?: boolean; buildReadyAt?: number }
 
 function withColdMarker(rawUrl: string): string {
   try {
@@ -18,17 +18,19 @@ function withColdMarker(rawUrl: string): string {
   }
 }
 
-export function versionedSvgPageUrl(rawUrl: string, buildHash?: string | null): string {
+export function versionedSvgPageUrl(rawUrl: string, buildHash?: string | null, buildReadyAt?: number): string {
   if (!buildHash || buildHash === 'unknown') return rawUrl
   try {
     const url = new URL(rawUrl, window.location.origin)
     url.searchParams.set('v', buildHash)
+    if (buildReadyAt) url.searchParams.set('build', String(buildReadyAt))
     return `${url.pathname}${url.search}${url.hash}`
   } catch {
     const [baseAndSearch, hash = ''] = rawUrl.split('#')
     const [base, search = ''] = baseAndSearch.split('?')
     const params = new URLSearchParams(search)
     params.set('v', buildHash)
+    if (buildReadyAt) params.set('build', String(buildReadyAt))
     return `${base}?${params.toString()}${hash ? `#${hash}` : ''}`
   }
 }
@@ -45,7 +47,7 @@ export async function fetchCachedSvgPage(
   // shipping — "my pages are stale despite stamp". A page fetched before the version
   // is known is fetched live every time.
   const versioned = Boolean(buildHash) && buildHash !== 'unknown'
-  const url = versionedSvgPageUrl(rawUrl, buildHash)
+  const url = versionedSvgPageUrl(rawUrl, buildHash, init?.buildReadyAt)
   const cached = versioned ? await readCachedSvgPage(url) : null
   if (cached !== null) return cached
 
@@ -57,7 +59,7 @@ export async function fetchCachedSvgPage(
   const existing = inflight.get(key)
   if (existing && init?.cold) return existing
 
-  const { cold: _cold, ...fetchInit } = init || {}
+  const { cold: _cold, buildReadyAt: _buildReadyAt, ...fetchInit } = init || {}
   const fetchUrl = init?.cold ? withColdMarker(url) : url
   const promise = fetch(fetchUrl, fetchInit)
     .then(async (response) => {

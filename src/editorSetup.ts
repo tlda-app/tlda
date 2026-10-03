@@ -252,11 +252,12 @@ async function fetchPage(
   basePath: string,
   index: number,
   buildHash?: string | null,
+  buildReadyAt?: number,
 ): Promise<{ index: number; svgDoc: Document } | null> {
   const pageBasePath = page.targetBasePath || basePath
   const pageNum = page.pageInTarget || (index + 1)
   const url = getPageUrl(index) || `${pageBasePath}page-${pageNum}.svg`
-  const svgText = await fetchCachedSvgPage(url, buildHash, { cold: true })
+  const svgText = await fetchCachedSvgPage(url, buildHash, { cold: true, buildReadyAt })
   if (svgText === null) return null
   const svgDoc = processPage(page, svgText)
   return { index, svgDoc }
@@ -306,13 +307,17 @@ export async function fetchSvgPagesAsync(
 
   const { priorityIndices, deferredIndices } = pageFetchOrder(pages, viewTop, viewBottom)
   const buildHash = currentBuiltHash(editor)
+  const sentinel = editor.store.get('shape:doc-version--sentinel' as TLShapeId) as
+    | { props?: { buildReadyAt?: number } }
+    | undefined
+  const buildReadyAt = sentinel?.props?.buildReadyAt
 
   console.log(`[FetchAsync] Loading ${pages.length} pages (${priorityIndices.length} priority, ${deferredIndices.length} deferred)`)
 
   // Phase 1: fetch priority pages — visible content appears ASAP
   const svgDocs: Array<{ index: number; svgDoc: Document }> = []
   const priorityResults = await Promise.all(
-    priorityIndices.map(i => fetchPage(pages[i], basePath, i, buildHash))
+    priorityIndices.map(i => fetchPage(pages[i], basePath, i, buildHash, buildReadyAt))
   )
   for (const r of priorityResults) {
     if (r) svgDocs.push(r)

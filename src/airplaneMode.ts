@@ -15,7 +15,7 @@ type ProjectInfo = OfflineProject & {
   pageInfo?: Array<{ file?: string; url?: string }>
 }
 
-type VersionSentinel = { props?: { commitHash?: string } }
+type VersionSentinel = { props?: { commitHash?: string; buildReadyAt?: number } }
 
 export type OfflineProgress = { complete: number; total: number }
 
@@ -43,7 +43,7 @@ export async function cacheProjectsForOffline(
   projects: OfflineProject[],
   onProgress: (progress: OfflineProgress) => void,
 ): Promise<void> {
-  const prepared: Array<{ urls: string[]; version: string | null }> = []
+  const prepared: Array<{ urls: string[]; version: string | null; buildReadyAt?: number }> = []
   for (const project of projects) {
     const response = await fetch(`/api/projects/${encodeURIComponent(project.projectName)}?include=page-info`)
     if (!response.ok) throw new Error(`${project.projectName} is not readable (${response.status})`)
@@ -63,6 +63,7 @@ export async function cacheProjectsForOffline(
       version: commitHash && commitHash !== 'unknown'
         ? commitHash.slice(0, 7)
         : info.lastBuild || info.sourceRevision || null,
+      buildReadyAt: sentinel?.props?.buildReadyAt,
     })
   }
 
@@ -71,7 +72,7 @@ export async function cacheProjectsForOffline(
   onProgress({ complete, total })
   for (const project of prepared) {
     for (const url of project.urls) {
-      const content = await fetchCachedSvgPage(url, project.version, { cold: true })
+      const content = await fetchCachedSvgPage(url, project.version, { cold: true, buildReadyAt: project.buildReadyAt })
       if (content === null) throw new Error(`Could not cache ${url}`)
       complete += 1
       onProgress({ complete, total })
