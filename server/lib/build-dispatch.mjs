@@ -1000,10 +1000,6 @@ function logPriorityChanges(changes) {
 
 export function createDispatcherWithOptions(transport, options = {}) {
   const sinks = { ...SINKS, ...(options.sinks || {}) }
-  // Viewed-ness for queue precedence and OS priority: an explicit option in
-  // tests, the server-injected presence reader in production.
-  const isViewedForJob = options.isViewedForJob
-    || (async (project, document) => isViewedProvider?.(project, document) ?? false)
   // What the queue display names as the build's executor: forked workers are
   // local, remote ones carry the executor's short host. The revision is the
   // server's own — the transport refuses a remote build whose executor
@@ -1062,7 +1058,11 @@ export function createDispatcherWithOptions(transport, options = {}) {
   queue = createBuildQueue({
     transport: scopedTransport,
     getProjectsDir,
-    getIsViewed: isViewedForJob,
+    // Project-level viewing. `isViewedFromViewing` with no document answers
+    // "is any live context looking at this project", which is the granularity
+    // the queue now orders at — one row per revision, so one lookup per
+    // distinct pending project rather than one per document row.
+    getIsViewed: options.isViewedForJob || (async project => isViewedProvider?.(project) ?? false),
     store: options.store || new BuildQueueStore(options.storePath || ':memory:'),
     // Admission never waits on the publication chain. A publication op that
     // never settles (hung copy, hung git check, unreaped worker) used to hold
@@ -1075,7 +1075,6 @@ export function createDispatcherWithOptions(transport, options = {}) {
     serializeProject: async (_project, operation) => operation(),
     recordAdmission,
     recordDisposition,
-    runAggregate: runPendingAggregates,
     async getCurrentHead(name) {
       return (await (await sourceLifecycleStore(name)).gitRepository()).head(name)
     },
@@ -1397,18 +1396,14 @@ async function recordDisposition(job, state, result = null) {
     }
     return
   }
-  // A completed row may complete its revision: chapter and scope rows publish
-  // sourceless, so the revision aggregates to its full source/head
-  // publication once every required document row succeeds. Remembered and
-  // requested, never awaited: settle runs inside a transition op, and the
-  // sweep runs after it — awaiting queue work from in here deadlocks the
-  // executor. Legacy whole-project rows advanced their own head already and
-  // no-op in the sweep.
-  if (state === 'complete') {
-    rememberAggregate(job.name, job.sourceRevision, job.acceptSeq)
-    dispatcher().requestAggregate(job.name)
-    return
-  }
+  // A completed build needs nothing further. One row is one full project
+  // build, and it advanced the head itself inside `publishBuildInstance`.
+  //
+  // The revision aggregator this replaces existed only to stitch per-document
+  // rows into a revision-level verdict, and it gated the head on EVERY
+  // document row completing — so one broken document held the project's base.
+  // There are no per-document rows.
+  if (state === 'complete') return
   if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
   const diagnostic = result?.errorStack ? `${reason}\n${result.errorStack}` : reason
@@ -1492,460 +1487,28 @@ async function recordDisposition(job, state, result = null) {
 }
 
 /**
- * Revisions awaiting their full source/head publication: chapter and scope
- * rows publish sourceless, so a wholly complete revision still needs its
- * source tree advanced, its whole phase written, and its head moved. Keyed
- * by project, then revision to the highest row acceptSeq seen — the
- * sentinel's stale-seq skip keeps the highest, so the aggregate reports
- * with it.
- */
-const pendingAggregates = new Map()
-
-function rememberAggregate(project, revision, acceptSeq) {
-  if (!project || !revision) return
-  if (!pendingAggregates.has(project)) pendingAggregates.set(project, new Map())
-  const revisions = pendingAggregates.get(project)
-  const seq = Number.isInteger(acceptSeq) ? acceptSeq : 0
-  revisions.set(revision, Math.max(revisions.get(revision) || 0, seq))
-}
-
-/**
- * Sweep one project's pending aggregates. Runs as a low executor op — after
- * the completing transition, never inside it — so the follow-up head-change
- * transition enqueues cleanly behind it. Only qmd projects aggregate;
- * anything else drops its entries.
- */
-async function runPendingAggregates(project) {
-  const revisions = pendingAggregates.get(project)
-  if (!revisions || revisions.size === 0) return
-  let record = null
-  try {
-    record = await readProject(project)
-  } catch (error) {
-    console.error(`[build] could not read ${project} for its revision aggregate: ${error?.message || error}`)
-    return
-  }
-  if (record?.format !== 'qmd') {
-    pendingAggregates.delete(project)
-    return
-  }
-  for (const [revision, acceptSeq] of [...revisions]) {
-    const outcome = await aggregateRevisionToFullPublish(project, revision, acceptSeq)
-    // Only a failed publish stays: incomplete revisions re-add on their own
-    // later completions, and everything else resolved terminally.
-    if (outcome !== 'failed') revisions.delete(revision)
-  }
-  if (revisions.size === 0) pendingAggregates.delete(project)
-}
-
-/**
- * Aggregate one revision to its full source/head publication: the same
- * source-only full publication a relevance-skipped build runs (the live
- * source tree advances; the chapter-published outputs stand untouched),
- * then the same post-publish sequence as every legacy full publish, so the
- * mirror downstream of the head behaves exactly as before.
+ * Admit one revision as one build. Every format, no exceptions.
  *
- * Returns whether the revision resolved: incomplete rows mean a later
- * completion owns it, a newer or divergent head means a newer revision
- * does (recorded `superseded`, like a lost swap race), and a failed
- * publish stays pending with its failure recorded on the revision — the
- * rows already read complete, so silence here would leave the revision
- * silently headless. The head-change kill enqueues behind this op rather
- * than awaiting inside it; awaiting a transition from inside one deadlocks
- * the executor.
+ * Skip's build model, 2026-10-03: the queue is *"literally the same fucking
+ * queue"*, a row is a *"full project build"*, and admission does not select
+ * documents — *"TLDA builds the root that changed. Nothing else"*, decided by
+ * the build, which is the only thing holding the tree it needs to decide.
+ *
+ * WHAT THIS REPLACES, because the deletion is the point. Admission used to
+ * emit one row per implicated document plus a scope row, and decide which
+ * documents were implicated by materializing the whole revision into a temp
+ * directory — 747 files for the course — and walking every member's include
+ * graph. That walk routinely failed and said so, reporting documents as
+ * including themselves, and a member whose walk failed was admitted anyway
+ * with empty routing text, which made it bypass the change search and be
+ * admitted *whatever changed*. One edit became 55 rows. The whole thing ran
+ * inside the daemon's RPC window and timed out 81 times in one day.
+ *
+ * None of that is replaced by a cheaper version of itself. It is gone, and
+ * nothing here looks at what changed.
  */
-async function aggregateRevisionToFullPublish(project, revision, acceptSeq) {
-  try {
-    const queue = dispatcher()
-    const store = queue?.store
-    if (!store || typeof store.listRevision !== 'function') {
-      console.error(`[build] cannot aggregate ${project} ${revision}: the queue exposes no revision list`)
-      return 'done'
-    }
-    const rows = store.listRevision(project, revision)
-    if (!Array.isArray(rows) || rows.length === 0) return 'done'
-    if (rows.some(row => ['pending', 'running'].includes(row.state))) return 'waiting'
-    if (!rows.every(row => row.state === 'complete')) return 'done'
-    const lifecycle = await sourceLifecycleStore(project)
-    const git = await lifecycle.gitRepository()
-    const head = await git.head(project)
-    if (head === revision) {
-      const build = lifecycle.listRevisionLifecycles(project).find(row => row.sourceRevision === revision)?.build
-      const builtAt = Date.parse(build?.updatedAt)
-      const hasDocuments = rows.some(row => (row.document_root || '') !== '')
-      const finalState = build?.state === 'built' || (!hasDocuments && build?.state === 'not_required')
-      const afterAllRows = Number.isFinite(builtAt) && rows.every(row => {
-        const completedAt = Date.parse(row.updated_at)
-        return Number.isFinite(completedAt) && completedAt < builtAt
-      })
-      if (finalState && build?.result?.ok === true && afterAllRows) return 'done'
-    }
-    if (head && !(await git.isAncestor(head, revision))) {
-      lifecycle.recordRevisionPhase(project, revision, 'build', 'superseded', {
-        ok: false,
-        reason: 'a newer revision reached the project head first',
-        head,
-      })
-      return 'done'
-    }
-    const instance = await materializeBuildInstance({
-      name: project,
-      sourceRevision: revision,
-      lifecycle,
-      materializeLinks: true,
-    })
-    try {
-      const publication = await publishBuildInstance(project, revision, acceptSeq, instance.project, [], ['source'])
-      if (!publication.published) {
-        // Refused is a failure, not a supersede: the publish already
-        // recorded build_failed for the unreadable, guard-mismatched, or
-        // unpublishable tree, and overwriting it with superseded would
-        // bless a tree the boundary rejected. Announced like the worker's
-        // refused path, and the retry stays pending like any failed
-        // publish — nothing about a refusal resolves itself.
-        if (publication.refused) {
-          const message = `revision ${revision} built but its publication was refused: ${publication.reason || 'the staged tree failed the publish boundary'}`
-          console.error(`[build] aggregate of ${project} ${revision} refused: ${publication.reason || message}`)
-          try {
-            await reportBuildFailure(project, message, revision, acceptSeq)
-          } catch (reportError) {
-            // Same failure-path rule as below: the report is a second
-            // surface for a refusal already logged and phased.
-            console.error(`[build] could not report the refused aggregate of ${project} ${revision}: ${reportError?.message || reportError}`)
-          }
-          return 'failed'
-        }
-        lifecycle.recordRevisionPhase(project, revision, 'build', 'superseded', {
-          ok: false,
-          reason: publication.reason || 'a newer revision published first',
-          head: publication.currentHead || null,
-        })
-        return 'done'
-      }
-      // The source-only publish records `not_required` — nothing rendered
-      // in THAT instance. A revision whose chapter rows rendered is `built`;
-      // a scope-only revision (an outside-tree push) keeps `not_required`,
-      // exactly like the skipped builds that publish took this path for.
-      if (rows.some(row => (row.document_root || '') !== '')) {
-        lifecycle.recordRevisionPhase(project, revision, 'build', 'built', { ok: true })
-      }
-      void queue.publishedHeadChanged(project, revision).catch(error => {
-        console.error(`[build:${project}] aggregated ${revision} but the head-change kill failed: ${error?.message || error}`)
-      })
-      // Both helpers swallow by legacy contract and return their failure;
-      // the aggregate announces it. A stale preview behind a `built`
-      // revision is a delivery failure the user must see, not a log line.
-      // Reported, not retried: the head already moved, so a retry would
-      // no-op at the head check before ever reaching the preview again.
-      const notifyError = await notifyPublishedHead(headNotifier, project, revision, acceptSeq)
-      const previewError = await refreshPreviewCopy(project)
-      if (notifyError || previewError) {
-        const parts = [
-          notifyError ? `source-room notification failed (${notifyError})` : null,
-          previewError ? `preview copy not refreshed (${previewError})` : null,
-        ].filter(Boolean)
-        try {
-          await reportBuildFailure(project, `revision ${revision} published but ${parts.join(' and ')}`, revision, acceptSeq)
-        } catch (reportError) {
-          // Same failure-path rule as the publish catch: the report is a
-          // second surface for a failure already logged by its helper.
-          console.error(`[build] could not report the delivery failure of ${project} ${revision}: ${reportError?.message || reportError}`)
-        }
-      }
-      return 'done'
-    } finally {
-      await rm(instance.root, { recursive: true, force: true })
-    }
-  } catch (error) {
-    const message = error?.message || String(error)
-    console.error(`[build] aggregate of ${project} ${revision} failed: ${message}`)
-    try {
-      const lifecycle = await sourceLifecycleStore(project)
-      lifecycle.recordRevisionPhase(project, revision, 'build', 'build_failed', { ok: false, error: message, aggregate: true })
-    } catch (phaseError) {
-      // Best-effort bookkeeping on the failure path: the log line above is
-      // already the durable account, and a recording failure must not
-      // replace the aggregate failure it describes.
-      console.error(`[build] could not record the failed aggregate of ${project} ${revision}: ${phaseError?.message || phaseError}`)
-    }
-    try {
-      await reportBuildFailure(project, `revision ${revision} built but its publication failed: ${message}`, revision, acceptSeq)
-    } catch (reportError) {
-      // Same failure-path rule: the card is a second surface for a failure
-      // already logged and phased, never a third failure to throw.
-      console.error(`[build] could not report the failed aggregate of ${project} ${revision}: ${reportError?.message || reportError}`)
-    }
-    return 'failed'
-  }
-}
-
 export async function admitProposal(submission, options = {}) {
-  const queue = dispatcher()
-  // Uncaught by design: a missing record reads null and takes the legacy
-  // single-row path, but an unreadable record must fail loudly rather than
-  // silently choose a different admission shape — a qmd revision admitted
-  // as one empty-coordinate row would settle without rendering a chapter.
-  const record = await readProject(submission.project)
-  if (record?.format !== 'qmd') {
-    return queue.admitBuild(submission.project, submission, options)
-  }
-  // One row per affected document plus the revision's scope row. The scope
-  // row is the caller's representative: daemons ack a single row id, and
-  // the scope row is the revision-level one.
-  const documents = await chapterDocumentsForRevision(submission.project, submission.revision)
-  for (const document of documents) {
-    await queue.admitBuild(submission.project, { ...submission, document }, options)
-  }
-  const scope = await queue.admitBuild(submission.project, { ...submission, document: '' }, options)
-  // The chapter policy replaces unfinished same-document work the moment a
-  // descendant arrives. Pending ancestors died in each admission's thin;
-  // running ancestors cancel here through the existing per-row cancel.
-  // Non-qmd projects never reach this loop, so TeX keeps build-then-rebase.
-  for (const document of [...documents, '']) {
-    await queue.cancelSupersededRunning(submission.project, document, submission.revision)
-  }
-  // A failed aggregate retries on the next activity, and an admission is
-  // activity: sweep the project's pending aggregates behind this one. The
-  // sweep no-ops when nothing pends, and a newer revision's own aggregate
-  // advances past whatever this one cannot.
-  queue.requestAggregate(submission.project)
-  return scope
-}
-
-// Files a render provably never reads: project meta, not render input. A
-// change confined to these implicates nothing — the scope row still completes
-// the revision, so an outside-tree push renders nothing, as before.
-// Everything else goes through the content search over member dependency
-// closures, with the admit-all backstop when nothing matches. This is a
-// denylist, not an allowlist: a render that reads a file of an extension no
-// registry names must still implicate its chapters, and the search plus the
-// backstop converge where a registry would silently underbuild. Compared
-// lowercased against the extensionless stem, so README.md and README agree.
-const QMD_RENDER_IGNORED_STEMS = new Set([
-  'readme', 'license', 'licence', 'licenses', 'contributing', 'contributors',
-  'changelog', 'changes', 'authors', 'notice', 'codeowners',
-  '.gitignore', '.gitattributes', '.editorconfig', '.ds_store', 'thumbs.db',
-])
-
-/**
- * The documents of one revision that need rows: the revision's chapter and
- * deck membership scoped by what changed since the last revision that
- * actually built. Reads the manifest, one batched blob read of the configs
- * and every walkable markdown file, and no full materialization; the
- * selectors run over a touch-tree of real text and placeholders.
- *
- * The touch-tree carries real bytes for the yamls the selectors parse
- * and every markdown-family file the dependency closure can walk into —
- * plus empty placeholders for every other manifest path including assets.
- * Manifest links
- * re-link through the materializer's own resolver rather than writing
- * their target strings as bytes, so every reader sees the linked content
- * exactly as the render materialization does.
- *
- * `members` overrides the derived membership outright when supplied. Without
- * it, membership is the authored declarations plus the main-file fallback.
- * Only members are ever admitted, so withholding is the absence of a
- * member here, not a render rule.
- */
-export async function chapterDocumentsForRevision(project, revision, { members: memberOverride = null } = {}) {
-  const lifecycle = await sourceLifecycleStore(project)
-  const git = await lifecycle.gitRepository()
-  const { scopeHead } = resolveScopeHeads(null, lifecycle.listRevisionLifecycles(project), revision, undefined)
-  const manifest = await git.readManifest(revision)
-  const manifestPaths = manifest.map(entry => entry.path)
-  const pathSet = new Set(manifestPaths.map(normalizedBookSource))
-  let changed
-  if (scopeHead) {
-    const diff = await git.diffRevisions(scopeHead, revision)
-    changed = [...(diff.changed || []), ...(diff.deleted || [])]
-  } else {
-    changed = manifestPaths
-  }
-  const ymlPaths = manifestPaths.filter(path => /^_quarto[^/]*\.ya?ml$/i.test(path.split('/').pop()))
-  // Every markdown-family file the dependency closure can walk into: the
-  // closure parses each file it reaches for further references, so a
-  // placeholder here blinds it past that file and silently drops the
-  // members only reachable through it.
-  const mdPaths = manifestPaths.filter(path => /\.(qmd|md|markdown|rst|rmd)$/i.test(path))
-  const modes = new Map(manifest.map(entry => [entry.path, entry.mode]))
-  // Every link's blob is its target string, and the touch-tree below
-  // re-links rather than writing it: link targets are bytes-cheap and the
-  // selectors must read through them, never parse them.
-  const linkPaths = manifestPaths.filter(path => modes.get(path) === '120000')
-  const wanted = [...new Set([...ymlPaths, ...mdPaths, ...linkPaths])]
-  const blobs = wanted.length ? await lifecycle.readRevisionFiles(revision, wanted) : new Map()
-  // `readRevisionFiles` fails open to an empty map; admission may not. Every
-  // wanted path came from this revision's manifest, so any miss is a failed
-  // read, and deriving membership from a partial tree would silently drop
-  // documents. Throw — but as a transport failure, not a refusal: the proposal
-  // ref stays on disk, the daemon reconciles the admission once immediately
-  // and every later push re-admits all standing refs, startup recovery
-  // re-admits them too, and the admission outcome notifier already warns the
-  // owner. Nothing is dropped; the same revision is admitted when read whole.
-  if (blobs.size < wanted.length) {
-    const missing = wanted.filter(path => !blobs.has(path))
-    throw new Error(`[build:${project}] could not read ${missing.length} revision file(s) for ${revision.slice(0, 12)} (${missing.slice(0, 5).join(', ')}${missing.length > 5 ? `, +${missing.length - 5} more` : ''}); leaving the proposal for retry`)
-  }
-  // A wanted link's target carries the bytes its selectors actually read,
-  // so file targets of wanted links join the fetch when their own path did
-  // not already want them. Directory targets resolve through the symlinked
-  // tree instead (their children materialize by their own entries), and
-  // dangling targets stay dangling for reads to fail loudly on. One
-  // bounded second read; link blobs are target strings, never content
-  // worth a third pass.
-  const manifestSet = new Set(manifestPaths)
-  const targetPaths = []
-  for (const path of wanted) {
-    if (modes.get(path) !== '120000') continue
-    const target = resolveRevisionLinkTarget(path, blobs.get(path))
-    if (!blobs.has(target) && manifestSet.has(target)) targetPaths.push(target)
-  }
-  if (targetPaths.length > 0) {
-    const uniqueTargets = [...new Set(targetPaths)]
-    const extra = await lifecycle.readRevisionFiles(revision, uniqueTargets)
-    for (const [path, bytes] of extra) blobs.set(path, bytes)
-    const missingTargets = uniqueTargets.filter(path => !blobs.has(path))
-    if (missingTargets.length > 0) {
-      throw new Error(`[build:${project}] could not read link target(s) for ${revision.slice(0, 12)} (${missingTargets.slice(0, 5).join(', ')}${missingTargets.length > 5 ? `, +${missingTargets.length - 5} more` : ''}); leaving the proposal for retry`)
-    }
-  }
-  const tmp = mkdtempSync(join(tmpdir(), `qmd-admit-${project}-`))
-  try {
-    for (const path of manifestPaths) {
-      const dest = join(tmp, path)
-      mkdirSync(dirname(dest), { recursive: true })
-      // Links re-link: a symlink blob's target string is not its document
-      // text, and the render materialization follows links — so the
-      // selectors and the search read through the same tree the render
-      // sees. Dangling links create dangling: reads fail loudly
-      // downstream with the path attached, exactly like absent files.
-      if (modes.get(path) === '120000') {
-        symlinkSync(join(tmp, resolveRevisionLinkTarget(path, blobs.get(path))), dest)
-        continue
-      }
-      // Real bytes for the yamls the selectors parse and every markdown
-      // file the dependency closure walks; empty placeholders everywhere
-      // else (existence checks only).
-      const content = blobs.get(path)
-      writeFileSync(dest, content !== undefined && (ymlPaths.includes(path) || mdPaths.includes(path)) ? content : '')
-    }
-    const selected = memberOverride
-    const members = new Set(
-      (selected ?? [...quartoBookRoots(tmp), ...qmdDeckRenderRoots(tmp)]).map(normalizedBookSource),
-    )
-    if (members.size === 0 && selected == null) {
-      // Bookless single-document project: the declared main file is the
-      // only document, when it is one of this revision's files. Only when
-      // neither an override nor the selector spoke — an empty selection is
-      // a decision, not a missing declaration. Uncaught like the
-      // admission's own format read: unreadable metadata fails loudly
-      // rather than silently admitting nothing.
-      const record = await readProject(project)
-      const main = record?.mainFile
-      if (main && main.toLowerCase().endsWith('.qmd') && pathSet.has(normalizedBookSource(main))) {
-        members.add(normalizedBookSource(main))
-      }
-    }
-    if (members.size === 0) return []
-    // Each member's searchable text is its transitive markdown closure,
-    // not its own bytes alone: an asset an include references implicates
-    // the including chapter exactly as a direct reference does. The
-    // closure walks the touch-tree's real markdown bytes.
-    //
-    // A member whose text cannot be computed is admitted anyway, with empty
-    // search text and a force-admit below. Admission selects which documents
-    // to build; it never validates whether they can build — that is the
-    // build's to error, with a log and a record, rather than this loop's to
-    // refuse with neither. The failure is said out loud here, naming member
-    // and dependency, so the substitution is visible where it happens.
-    const memberTexts = new Map()
-    const unrouted = new Set()
-    for (const member of members) {
-      try {
-        let closure = null
-        try {
-          closure = scanMarkdownDependencyClosure(member, tmp, { includeNavigationLinks: false })
-        } catch (error) {
-          throw new Error(`[qmd] cannot scan dependencies of ${member}: ${error?.message || error}`)
-        }
-        // Missing markdown the walk could not enter leaves this member's
-        // search text provably incomplete. Missing assets carry no references
-        // and change nothing about the search; the render judges them, as
-        // the seed path always has.
-        const missingDocs = (closure.missing || []).filter(entry => /\.(md|markdown|qmd)$/i.test(entry?.path || ''))
-        if (missingDocs.length > 0) {
-          const first = missingDocs[0]
-          throw new Error(`[qmd] ${member} includes ${first.path} which is absent from the revision${missingDocs.length > 1 ? ` (${missingDocs.length} missing)` : ''}`)
-        }
-        const texts = []
-        for (const rel of closure.markdown || []) {
-          if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
-            throw new Error(`[qmd] dependency ${JSON.stringify(rel)} of ${member} escapes the revision tree`)
-          }
-          try {
-            texts.push(readFileSync(join(tmp, rel), 'utf8'))
-          } catch (error) {
-            if (error?.code === 'ENOENT') throw new Error(`[qmd] dependency ${rel} of ${member} is absent from the revision`)
-            throw new Error(`[qmd] cannot read dependency ${rel} of ${member}: ${error?.message || error}`)
-          }
-        }
-        memberTexts.set(member, texts.join('\n'))
-      } catch (error) {
-        // Deliberate recovery, not a swallow: this is the per-document
-        // admission rule. A member whose closure cannot be walked used to
-        // throw here and refuse the WHOLE revision, so one missing include
-        // meant no document built at all and there was no build, no log and
-        // no error page to show for it. Admitting it instead costs its
-        // routing text — recorded by `unrouted` below, which is what makes
-        // routing admit the member rather than drop it — and the failure
-        // reaches the operator named rather than as silence.
-        console.error(`[build:${project}] ${revision.slice(0, 12)} admits ${member} without routing text: ${error?.message || error}`)
-        unrouted.add(member)
-        memberTexts.set(member, '')
-      }
-    }
-    // Unrouted members bypass the change search: with empty text no change
-    // implicates them, so routing alone would drop them exactly when they
-    // are broken. Overbuild converges; underbuild lies.
-    const docs = new Set(mapChangedFilesToDocuments(changed, { members, memberTexts }))
-    for (const member of unrouted) docs.add(member)
-    return [...docs].sort()
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
-}
-
-function mapChangedFilesToDocuments(changed, { members, memberTexts }) {
-  const docs = new Set()
-  const admitAll = () => members.forEach(member => docs.add(member))
-  for (const raw of changed) {
-    if (raw == null || raw === '') continue
-    const norm = normalizedBookSource(raw)
-    if (members.has(norm)) {
-      docs.add(norm)
-      continue
-    }
-    const base = basename(norm)
-    if (/^_quarto[^/]*\.ya?ml$/i.test(base) || norm.startsWith('_extensions/') || norm.startsWith('_filters/')) {
-      admitAll()
-      continue
-    }
-    const stem = base.slice(0, base.length - extname(base).length)
-    if (QMD_RENDER_IGNORED_STEMS.has(stem.toLowerCase())) continue
-    const needles = [base.toLowerCase(), norm.toLowerCase(), stem.toLowerCase()].filter(Boolean)
-    let hits = 0
-    for (const [member, text] of memberTexts) {
-      const lower = text.toLowerCase()
-      if (needles.some(needle => lower.includes(needle))) {
-        docs.add(member)
-        hits += 1
-      }
-    }
-    // Referenced nowhere the search can see: render everything rather
-    // than risk a silent underbuild. Overbuild converges; underbuild lies.
-    if (!hits) admitAll()
-  }
-  return [...docs].sort()
+  return dispatcher().admitBuild(submission.project, submission, options)
 }
 
 function requireExactRebuildRevision(project, revision) {
@@ -1989,9 +1552,9 @@ export async function rerunFailedRevision(project, expectedRevision) {
   }
 
   const queue = dispatcher()
-  const rows = typeof queue.store.listRevision === 'function'
-    ? queue.store.listRevision(project, sourceRevision)
-    : (queue.store.get(project, sourceRevision) ? [queue.store.get(project, sourceRevision)] : [])
+  // One row per revision, so this is that row or nothing.
+  const held = queue.store.get(project, sourceRevision)
+  const rows = held ? [held] : []
   const failed = rows.filter(row => ['failed', 'killed'].includes(row.state))
   if (failed.length === 0) {
     const reason = rows.length === 0 ? 'no-build-record'
@@ -2034,28 +1597,23 @@ export async function rerunFailedRevision(project, expectedRevision) {
   for (const row of failed) {
     const admitted = await queue.admitBuild(
       project,
-      { revision: sourceRevision, document: row.document_root || '', daemonId: row.daemon_id, branch: row.branch, kind: row.kind },
+      { revision: sourceRevision, daemonId: row.daemon_id, branch: row.branch, kind: row.kind },
       { retryTerminal: true },
     )
-    retried.push({ document: row.document_root || '', id: admitted.id, state: admitted.state, previousState: row.state })
+    retried.push({ id: admitted.id, state: admitted.state, previousState: row.state })
   }
-  // The route reads scalar `state`/`previousState`: the scope row's when it
-  // retried, else the first retried row's. The full per-document list rides
-  // `retried`. Explicit callers pin the primary attempt id.
-  const primary = retried.find(entry => entry.document === '') || retried[0]
+  const primary = retried[0]
   return {
     ok: true, state: primary.state, previousState: primary.previousState, revision: sourceRevision, retried,
     ...(expectedRevision !== undefined ? { submissionId: primary.id } : {}),
   }
 }
 
-// The retried attempt by its own id, not the scope row: a document-addressed
-// retry returns a chapter id while the scope row keeps its own, so comparing
-// against the scope row misreads a live chapter attempt as a replacement.
+// The retried attempt by its own id. One row per revision, so a mismatch means
+// the attempt was replaced rather than that a sibling document's row was read.
 function findRevisionAttempt(store, project, revision, submissionId) {
-  const rows = typeof store.listRevision === 'function'
-    ? store.listRevision(project, revision)
-    : (store.get(project, revision) ? [store.get(project, revision)] : [])
+  const held = store.get(project, revision)
+  const rows = held ? [held] : []
   return { rows, recorded: rows.find(row => row.id === submissionId) || null }
 }
 
@@ -2135,15 +1693,6 @@ export async function recoverProposalBuilds() {
             await reportAdmissionOutcome({ project: project.name, ref: proposal.ref, revision: proposal.revision, error })
           }
         }
-        // The pending-aggregate map is memory and the restart cleared it, but
-        // the durable rows survived: any revision whose rows already read
-        // complete still needs its final publication, so re-remember every
-        // complete row's revision and sweep. The sweep's own checks (wholly
-        // complete, head behind) admit only revisions that genuinely need it.
-        for (const row of queue.store.list(null, project.name)) {
-          if (row.state === 'complete') rememberAggregate(project.name, row.revision, row.id)
-        }
-        queue.requestAggregate(project.name)
         // Recovery succeeded for this project: clear any standing recovery
         // alarm. Silent when nothing stands; later projects unaffected.
         await reportAdmissionOutcome({ project: project.name, ref: null, revision: null, stage: 'startup-recovery', error: null })
