@@ -1325,12 +1325,24 @@ function dispatcher() { return activeDispatcher || initBuildDispatcher() }
  * there and reintroduced the mutable-current-state hazard the revision snapshot
  * exists to remove; sane-book-consultant stopped it.
  *
- * So the declaration lives in `.tlda-daemon.yaml`, the project-local tlda
- * config the content repo already commits, and is read AT THE REVISION. That
- * makes it per-branch and revision-bound by construction: the bytes are part of
- * the commit, so there is no current state to drift, no second home to keep in
- * step, and a branch that declares a different live root says so in its own
- * tree.
+ * So the declaration is `tlda.liveRoots` in the project's `_quarto.yml`, read
+ * AT THE REVISION. That makes it per-branch and revision-bound by
+ * construction: the bytes are part of the commit, so there is no current state
+ * to drift, no second home to keep in step, and a branch that declares a
+ * different live root says so in its own tree.
+ *
+ * NOT `.tlda-daemon.yaml`, which was my first choice and is validated by a
+ * CLOSED allow-list -- measured, not assumed: a top-level `liveRoots` there is
+ * rejected with *"project daemon override supports only regions, profiles,
+ * grants, models, default, agentConfigDir"*, so committing it would break every
+ * mint for the project. book-build-advocate-jr found it; my own lane routing
+ * card warns about exactly that and I had not checked it.
+ *
+ * AND NOT A NEW FILE, which is where I was headed. Quarto 1.9.38 accepts an
+ * unknown top-level `tlda:` key and renders clean -- measured by rendering a
+ * book with one -- so the project's existing config is a valid home and no new
+ * surface is needed. The renderer tolerating it is the dependency this takes
+ * on, and it is why that was measured rather than reasoned about.
  *
  * ONE BLOB, NOT A MATERIALIZATION. `readRevisionFile` is a single
  * `git cat-file blob`. The admission path this replaces materialized all 747
@@ -1348,7 +1360,8 @@ async function liveRootsDeclaredAt(project, revision) {
   let text
   try {
     const git = await (await sourceLifecycleStore(project)).gitRepository()
-    const bytes = await git.readRevisionFile(revision, '.tlda-daemon.yaml')
+    const bytes = await git.readRevisionFile(revision, '_quarto.yml')
+      || await git.readRevisionFile(revision, '_quarto.yaml')
     if (!bytes) return null
     text = bytes.toString('utf8')
   } catch (error) {
@@ -1356,7 +1369,7 @@ async function liveRootsDeclaredAt(project, revision) {
     // same as there being none, and treating it as none would compile nothing
     // and report success -- the shape of the old aggregate failure.
     throw new Error(
-      `${project}: could not read .tlda-daemon.yaml at ${revision} to find the live-root declaration:`
+      `${project}: could not read _quarto.yml at ${revision} to find the live-root declaration:`
       + ` ${error?.message || error}`,
     )
   }
@@ -1364,9 +1377,9 @@ async function liveRootsDeclaredAt(project, revision) {
   try {
     parsed = parseYaml(text)
   } catch (error) {
-    throw new Error(`${project}: .tlda-daemon.yaml at ${revision} is not readable as YAML: ${error?.message || error}`)
+    throw new Error(`${project}: _quarto.yml at ${revision} is not readable as YAML: ${error?.message || error}`)
   }
-  const declared = parsed?.liveRoots
+  const declared = parsed?.tlda?.liveRoots
   // ABSENT AND EMPTY ARE DIFFERENT. Absent means this project does not use live
   // roots, nothing is recorded, and every format that builds one root keeps its
   // existing path untouched. An empty list is a branch with nothing live --
@@ -1374,7 +1387,7 @@ async function liveRootsDeclaredAt(project, revision) {
   if (declared === undefined || declared === null) return null
   if (!Array.isArray(declared) || declared.some(root => typeof root !== 'string' || !root.trim())) {
     throw new Error(
-      `${project}: liveRoots in .tlda-daemon.yaml at ${revision} is not a list of paths`
+      `${project}: tlda.liveRoots in _quarto.yml at ${revision} is not a list of paths`
       + ` (${JSON.stringify(declared)}). Refusing rather than reading it as "no roots are live".`,
     )
   }
