@@ -602,8 +602,13 @@ process.on('message', async (msg) => {
     if (heartbeat) clearInterval(heartbeat)
     if (instanceRoot) {
       setProjectPathOverride(msg.name, null)
+      // Synchronous, over the whole instance -- the source tree plus this build's
+      // output -- so it blocks the worker after `done` is sent. Timed because it
+      // is unmeasured and sits inside the window the phases do not cover.
+      const cleanupStartedAt = Date.now()
       try {
         rmSync(instanceRoot, { recursive: true, force: true })
+        console.log(`[build-worker] ${msg.name}: removed the private instance in ${Date.now() - cleanupStartedAt}ms`)
       } catch (cleanupError) {
         // Cleanup failure must not replace the build's already-recorded disposition.
         console.error(`[build-worker] failed to remove private instance ${instanceRoot}: ${cleanupError?.message || cleanupError}`)
