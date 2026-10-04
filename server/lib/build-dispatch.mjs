@@ -1045,19 +1045,11 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // base), not the `publishedHead` git head the remote transport already sends
   // for the executor's cache check — last-admitted runs ahead of last-
   // published while a build is in flight, so the two must not be confused.
-  // TWO LOOKUPS, TWO POLICIES, AND THEY MUST NOT SHARE A CATCH.
-  //
-  // `withScopeHeads` swallows its own failure on purpose: a head lookup falls back to a
-  // worker-side read that works, so it must never break a build. Requirements have NO
-  // fallback — a projection that builds without the extension its document declares dies
-  // inside Quarto reporting the symptom — so a requirements failure must reach the queue's
-  // failure path.
-  //
-  // The first version of this put the requirement resolution INSIDE `withScopeHeads`' try,
-  // where its throw was caught, logged as "scope-head lookup failed", and the job shipped
-  // without requirements. Found by app-pa reading the enclosing control flow after I had
-  // verified only the catch I wrote. A refusal that cannot escape its caller is not a
-  // refusal.
+  // TWO LOOKUPS, TWO POLICIES, AND THEY MUST NOT SHARE A CATCH. `withScopeHeads` swallows
+  // its own failure deliberately: a head lookup falls back to a worker-side read that
+  // works, so it must never break a build. Requirements have no fallback — a projection
+  // built without the extension its document declares dies inside Quarto reporting the
+  // symptom — so a requirements failure must reach the queue's failure path.
   const scopedTransport = {
     ...transport,
     start: (job, handlers) => withScopeHeads(job)
@@ -1072,10 +1064,9 @@ export function createDispatcherWithOptions(transport, options = {}) {
       lifecycleFor: name => sourceLifecycleStore(name),
       statusOf: projectRevisionStatus,
     })
-    // ALWAYS A VALUE, NEVER AN ABSENCE. `{ resolved: 'none' }` says this sender looked and
-    // the document needs nothing; a MISSING field means the sender never looked, and the
-    // receiver must be able to tell those apart. An absent-field fallback is the same
-    // silent substitution as the catch above, and it was explicitly rejected.
+    // ALWAYS A VALUE. `{ resolved: 'none' }` says this sender looked and the document
+    // needs nothing; an absent field would be indistinguishable from a sender that never
+    // looked, and the receiver must be able to refuse that.
     return { ...job, requirements: resolved ?? { resolved: 'none' } }
   }
   async function withScopeHeads(job) {
@@ -1100,22 +1091,6 @@ export function createDispatcherWithOptions(transport, options = {}) {
       const row = lifecycle.listRevisionLifecycles(job.name)
         .find(entry => entry.sourceRevision === job.sourceRevision)
       const liveRoots = Array.isArray(row?.liveRoots) ? row.liveRoots : null
-      // REQUIREMENTS TRAVEL THE SAME WAY, for the same reason, and this is the third
-      // thing to need it. A projection's revision deliberately excludes `_extensions`
-      // (`quarto add` writes it; nobody authors it), so its build must be handed the
-      // extension its document's format declares — resolved from the OWNER's accepted
-      // revision, which only the journal can identify. Measured on the deployed executor
-      // 2026-10-04: both project records present, neither lifecycle journal, so the
-      // worker-side resolution returned nothing and three chapter builds died inside
-      // Quarto on a missing extension.
-      //
-      // PATHS, NOT BYTES: the live extension is 21.3 MB on the real course, so content
-      // cannot travel in a job. The worker reads these paths from the owner's git, which
-      // needs no journal.
-      //
-      // A failure here sends the job WITHOUT requirements rather than failing the build,
-      // matching this function's existing policy — the build then fails in Quarto as it
-      // does today, which is no worse than before and never blocks an unrelated build.
       return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
