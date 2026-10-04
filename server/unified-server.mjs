@@ -82,6 +82,7 @@ import { daemonHelloDecision } from '../shared/daemon-identity.mjs'
 import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
+import { createSourceGitStore } from './lib/source-git-store.mjs'
 import { chapterHeadingFor } from './lib/chapter-heading.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
@@ -11070,7 +11071,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     const helloPhaseContext = { daemon_key: daemonKey, boot_id, connection_attempt_id: ws._connectionAttemptId, ws_session_id: ws._wsSessionId }
     const projectHeadsStartedAt = performance.now()
     for (const projectRow of await listProjects()) {
-      const git = await (await sourceLifecycleStore(projectRow.name)).gitRepository()
+      const git = createSourceGitStore({ gitDir: join(getProjectsDir(), projectRow.name, '.source-lifecycle', 'git') })
       const revision = await git.head(projectRow.name)
       if (revision) ws.send(JSON.stringify({ type: 'head-changed', project: projectRow.name, revision }))
     }
