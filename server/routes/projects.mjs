@@ -1166,11 +1166,11 @@ router.get('/:name/outline', requireRead, async (req, res) => {
   if (![startLine, startCol, endLine, endCol].every(Number.isFinite)) {
     return res.status(400).json({ error: 'startLine, startCol, endLine, endCol required' })
   }
-  // The project's DECLARED documents, not a single configured file and not a
-  // guess at `main.tex`. `documentRoots` is the declaration -- it exists whether
-  // or not the project has built, and it covers every format, where `targets`
-  // only carries what a tex build recorded.
-  const roots = Array.isArray(project?.documentRoots) ? project.documentRoots : []
+  // The project's documents, COMPUTED from its branch -- not a single
+  // configured file and not a guess at `main.tex`. It exists whether or not
+  // the project has built, and it covers every format, where `targets` only
+  // carries what a tex build recorded.
+  const roots = await projectDocumentRoots(req.params.name)
   const firstRoot = roots.map(root => (typeof root === 'string' ? root : root?.path)).find(Boolean)
   const file = String(req.query.file || firstRoot || '')
   if (!file) {

@@ -83,8 +83,11 @@ function words(text) {
 const TAIL = 25
 
 async function checkProject(name, sourceDir) {
-  const project = await api(`/api/projects/${encodeURIComponent(name)}`)
-  const roots = (project?.documentRoots || []).filter(r => r?.format === 'markdown' && r.path)
+  // The project's documents are computed from its branch — the stored record
+  // field is not what the viewer serves, and a document that arrived on the
+  // branch is a root whether or not any record was written for it.
+  const computed = await api(`/api/projects/${encodeURIComponent(name)}/document-roots`)
+  const roots = (computed?.documentRoots || []).filter(r => r?.format === 'markdown' && r.path)
   const rows = []
   for (const root of roots) {
     const local = join(sourceDir, root.path)
