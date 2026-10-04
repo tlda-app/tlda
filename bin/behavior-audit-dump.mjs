@@ -93,37 +93,38 @@ function connect() {
   return { ready, req, close: () => ws.close() }
 }
 
-// Page backwards, knowing what `before` means on this operation.
+// Page FORWARD, because that is the direction this operation answers in.
 //
-// The server compares `timestamp < before` and exposes no row-id cursor here, so
-// a cursor set to the oldest timestamp a page returned DROPS every row sharing
-// that timestamp the page did not happen to include, and seen ids cannot recover
-// a row never sent. Timestamps tie here routinely.
+// `limit` with a `before` does not return the newest N below that bound; it
+// returns the OLDEST N in the window, ascending. Walking backwards from the
+// newest row therefore re-reads page one forever: the cursor moves to the
+// oldest row already in hand, the next read returns the same page, and the walk
+// stops looking complete. Measured on one agent: 500 rows and a clean stop,
+// against 705 rows for the same window read forward — a 29% loss, silent,
+// which is the exact failure this dump exists to refuse.
 //
-// So the cursor is the oldest timestamp plus one millisecond, which re-requests
-// the whole tied instant and lets id-dedup discard what was already seen. That
-// is correct unless one instant holds more rows than a page, which it cannot
-// page past -- so that case refuses rather than returning a short answer that
-// looks complete. Same for running out of pages.
+// So the cursor is `since`, advanced to the NEWEST timestamp seen minus a
+// millisecond. The server compares on timestamps and exposes no row-id cursor,
+// and timestamps tie routinely, so stepping back a millisecond re-requests the
+// whole tied instant and lets id-dedup discard what was already seen. That is
+// correct unless one instant holds more rows than a page, which it cannot page
+// past — so that case refuses rather than returning a short answer that looks
+// complete. Same for running out of pages.
 //
-// `window.until` is the call's own upper bound where it had one; otherwise the
-// run's single cutoff. `window.since` is the call's own lower bound, and the
-// global `--since` applies only to the top-level agent reads.
+// `before` stays the upper bound: the call's own `until` where it had one,
+// otherwise the run's single cutoff, whichever is earlier.
 async function readAll(req, params, label, window = {}) {
   const seen = new Map()
-  // The run's cutoff is a ceiling, not a default: a recorded call whose own
-  // `until` is later than this run would otherwise read past the instant the
-  // rest of the corpus was taken at.
   const limit = Number(params.limit) > 0 ? Number(params.limit) : PAGE
   const upper = window.until && window.until < CUTOFF ? window.until : CUTOFF
-  let before = upper
+  let since = window.since || null
   for (let page = 0; ; page++) {
     if (page >= MAX_PAGES) {
       throw new Error(`${label}: still returning rows after ${MAX_PAGES} pages of ${limit}; `
         + `refusing to report this as complete. Narrow with --since.`)
     }
-    const body = { me: ME, query: '', ...params, limit, before }
-    if (window.since) body.since = window.since
+    const body = { me: ME, query: '', ...params, limit, before: upper }
+    if (since) body.since = since
     const r = await req('fleet-search', body)
     if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
     // An absent `results` is not an empty result set: one is a reply that did
@@ -136,9 +137,9 @@ async function readAll(req, params, label, window = {}) {
     if (!rows.length) break
 
     const stamps = rows.map(x => String(x.timestamp || '')).sort()
-    const oldest = stamps[0]
-    if (rows.length >= limit && oldest === stamps[stamps.length - 1]) {
-      throw new Error(`${label}: ${rows.length} rows all carry timestamp ${oldest}, filling a page. `
+    const newest = stamps[stamps.length - 1]
+    if (rows.length >= limit && stamps[0] === newest) {
+      throw new Error(`${label}: ${rows.length} rows all carry timestamp ${newest}, filling a page. `
         + `This operation pages by timestamp only, so rows at that instant beyond the page cannot be `
         + `reached and completeness is not provable. Refusing to report partial history as whole.`)
     }
@@ -148,14 +149,14 @@ async function readAll(req, params, label, window = {}) {
       if (!seen.has(key)) { seen.set(key, row); added++ }
     }
     if (!added) break
-    const oldestMs = Date.parse(oldest)
-    if (!Number.isFinite(oldestMs)) {
-      throw new Error(`${label}: a row carries an unparseable timestamp (${JSON.stringify(oldest)}), `
+    const newestMs = Date.parse(newest)
+    if (!Number.isFinite(newestMs)) {
+      throw new Error(`${label}: a row carries an unparseable timestamp (${JSON.stringify(newest)}), `
         + `so the cursor cannot advance without risking a skipped page.`)
     }
-    const next = new Date(oldestMs + 1).toISOString()
-    if (next === before) break
-    before = next
+    const next = new Date(newestMs - 1).toISOString()
+    if (next === since) break
+    since = next
   }
   return [...seen.values()]
 }
@@ -243,12 +244,19 @@ function renderRow(row, ctx, level) {
   // The blank lines are load-bearing: a fence opened on the line after
   // `<summary>` is inside an HTML block, and CommonMark reads it as inline code
   // rather than a code block, so the JSON came out as one long `<code>` run.
+  const json = JSON.stringify(row, null, 1)
+  // A fence longer than any backtick run inside the content. Recorded messages
+  // routinely contain code fences, and a three-backtick fence around text that
+  // itself contains ``` closes early -- so the rest of the row rendered as prose
+  // and the next fence opened in the wrong place.
+  const longestRun = (json.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0)
+  const fence = '`'.repeat(Math.max(3, longestRun + 1))
   parts.push(`${pad}<details><summary>stored row</summary>`)
-  parts.push(pad.trimEnd() || '')
-  parts.push(indentBlock('```json', pad))
-  parts.push(indentBlock(JSON.stringify(row, null, 1), pad))
-  parts.push(indentBlock('```', pad))
-  parts.push(pad.trimEnd() || '')
+  parts.push(quotedBlank(level))
+  parts.push(indentBlock(`${fence}json`, pad))
+  parts.push(indentBlock(json, pad))
+  parts.push(indentBlock(fence, pad))
+  parts.push(quotedBlank(level))
   parts.push(`${pad}</details>`)
   return parts.filter(l => l !== null && l !== undefined).join('\n')
 }
@@ -304,8 +312,7 @@ async function expansionRows(descriptor, ctx, label) {
       delete filters.before
       const body = { me: ME, query: request.query, ...filters, limit: limit + 1 }
       if (window.since) body.since = window.since
-      const upper = window.until && window.until < CUTOFF ? window.until : CUTOFF
-      body.before = upper
+      body.before = window.until && window.until < CUTOFF ? window.until : CUTOFF
       const r = await ctx.req('fleet-search', body)
       if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
       if (!r || !Array.isArray(r.results)) {
@@ -674,7 +681,8 @@ was taken.
   the live fleet when unfiltered and adds the dead roster only for a filter that
   can match a dead row, so this dump reads both. \`--live-only\` omits the
   retired ones and the roster line above says which was done.
-- **\`fleet-search\` pages by timestamp only.** Where rows at a single instant
+- **\`fleet-search\` pages by timestamp only, forward.** A page is the oldest N
+  in the window, so reading is a forward walk; where rows at a single instant
   could exceed one page, completeness is not provable and the dump fails instead
   of writing a file that looks whole.
 - Agent names rotate. The \`fleet:\` id in each filename and header identifies an
