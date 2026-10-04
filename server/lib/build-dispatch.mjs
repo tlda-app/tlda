@@ -1045,9 +1045,38 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // base), not the `publishedHead` git head the remote transport already sends
   // for the executor's cache check — last-admitted runs ahead of last-
   // published while a build is in flight, so the two must not be confused.
+  // TWO LOOKUPS, TWO POLICIES, AND THEY MUST NOT SHARE A CATCH.
+  //
+  // `withScopeHeads` swallows its own failure on purpose: a head lookup falls back to a
+  // worker-side read that works, so it must never break a build. Requirements have NO
+  // fallback — a projection that builds without the extension its document declares dies
+  // inside Quarto reporting the symptom — so a requirements failure must reach the queue's
+  // failure path.
+  //
+  // The first version of this put the requirement resolution INSIDE `withScopeHeads`' try,
+  // where its throw was caught, logged as "scope-head lookup failed", and the job shipped
+  // without requirements. Found by app-pa reading the enclosing control flow after I had
+  // verified only the catch I wrote. A refusal that cannot escape its caller is not a
+  // refusal.
   const scopedTransport = {
     ...transport,
-    start: (job, handlers) => withScopeHeads(job).then(headed => transport.start(headed, handlers)),
+    start: (job, handlers) => withScopeHeads(job)
+      .then(headed => withRequirements(headed))
+      .then(prepared => transport.start(prepared, handlers)),
+  }
+  async function withRequirements(job) {
+    const record = await readProject(job.name)
+    const resolved = await resolveProjectionRequirements({
+      project: record,
+      roots: declaredRootsOf(record),
+      lifecycleFor: name => sourceLifecycleStore(name),
+      statusOf: projectRevisionStatus,
+    })
+    // ALWAYS A VALUE, NEVER AN ABSENCE. `{ resolved: 'none' }` says this sender looked and
+    // the document needs nothing; a MISSING field means the sender never looked, and the
+    // receiver must be able to tell those apart. An absent-field fallback is the same
+    // silent substitution as the catch above, and it was explicitly rejected.
+    return { ...job, requirements: resolved ?? { resolved: 'none' } }
   }
   async function withScopeHeads(job) {
     try {
@@ -1087,22 +1116,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
       // A failure here sends the job WITHOUT requirements rather than failing the build,
       // matching this function's existing policy — the build then fails in Quarto as it
       // does today, which is no worse than before and never blocks an unrelated build.
-      // NOT CAUGHT, and that is a change from how this function treats its other
-      // lookups. A scope-head failure falls back to a worker-side read that works; a
-      // requirement failure has no fallback — the build would render without the
-      // extension its document declares and die inside Quarto reporting the symptom.
-      // The resolver already separates the two facts this catch would have merged:
-      // `null` for "resolved, nothing needed" (not a projection, or no extension
-      // declared) and a throw only for "could not resolve". So there is nothing here
-      // that swallowing would rescue, and the pre-commit guard was right to refuse it.
-      const record = await readProject(job.name)
-      const requirements = await resolveProjectionRequirements({
-        project: record,
-        roots: declaredRootsOf(record),
-        lifecycleFor: name => sourceLifecycleStore(name),
-        statusOf: projectRevisionStatus,
-      })
-      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots, ...(requirements ? { requirements } : {}) }
+      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
       return job

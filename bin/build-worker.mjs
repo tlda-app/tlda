@@ -13,7 +13,8 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { declaredFormatNames, declaredRootsOf, filesUnder, requiredExtensionPaths } from '../server/lib/build-requirements.mjs'
+import { declaredRootsOf } from '../server/lib/build-requirements.mjs'
+import { createSourceGitStore } from '../server/lib/source-git-store.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -178,33 +179,56 @@ export function declaredRootOf(project) {
 
 
 /**
- * The requirement files named by the job, read from the owner's git.
+ * The requirement files named by the job, read straight from the owner's git.
  *
- * WHY THE JOB AND NOT A LOOKUP HERE. Resolving which extension a document declares needs
- * the OWNER's accepted revision, and identifying that revision needs
- * `listRevisionLifecycles` → `operations.json`, a server-side sidecar never synced to an
- * executor workspace. Measured on the deployed executor 2026-10-04: both project records
- * present, NEITHER lifecycle journal. The previous version of this function did that
- * lookup here, got an empty journal, and returned `[]` with no error — which is
- * indistinguishable from a document that needs no extension, and is why three chapter
- * builds died inside Quarto on a missing extension while the resolution logic was correct.
+ * WHY THE JOB NAMES THEM. Resolving which extension a document declares needs the OWNER's
+ * accepted revision, and identifying that revision needs `listRevisionLifecycles` →
+ * `journal()` → `operations.json`, a server-side sidecar never synced to an executor
+ * workspace. Measured on the deployed executor 2026-10-04: both project records present,
+ * NEITHER lifecycle journal. The first version of this did that lookup here, read an empty
+ * journal, and returned `[]` with no error — indistinguishable from a document that needs
+ * no extension, which is why three chapter builds died inside Quarto while the resolution
+ * logic was correct. `source-lifecycle.mjs:13-18` states the constraint and
+ * `build-dispatch.mjs` already applied it for `scopeHeads` and `liveRoots`.
  *
- * `source-lifecycle.mjs:13-18` states the constraint and `build-dispatch.mjs` already
- * applies it for `scopeHeads` and `liveRoots`. This is the third field to travel that way.
+ * NO LIFECYCLE STORE, NO PROJECT RECORD, NO JOURNAL. `sourceLifecycleStore` hydrates a
+ * project and reads the journal that does not exist here, and its `readRevisionFiles`
+ * returns an empty Map on error rather than throwing — so a cold owner would degrade to
+ * the same silence. The git store reads an immutable revision directly, which is all this
+ * needs: the executor has already fetched that exact revision into the owner's workspace
+ * under the owner's own fetch lock.
  *
- * PATHS ARRIVE, BYTES ARE READ HERE: the live extension is 21.3 MB on the real course, so
- * content cannot travel in a job. Reading blobs needs only the git store, not the journal.
- *
- * ABSENT MEANS NOTHING TO CARRY, which is how `scopeHeads` and `liveRoots` already behave:
- * a job from a server that does not send the field, or for a project that is not a
- * projection, carries nothing and builds exactly as it does today.
+ * THREE STATES, KEPT DISTINCT, because collapsing any two of them is this bug:
+ *   {owner, revision, paths}  → carry them, and refuse if any cannot be read
+ *   {resolved: 'none'}        → the sender looked and the document needs nothing
+ *   missing or malformed      → the sender never looked; a NAMED ERROR, never `[]`
  */
 async function requirementsFromJob(msg) {
   const named = msg?.requirements
-  if (!named?.owner || !named?.revision || !Array.isArray(named.paths) || !named.paths.length) return []
+  if (named && named.resolved === 'none') return []
+  const projection = Boolean(msg?.project?.sourceOwner)
+  if (!named || typeof named !== 'object' || !named.owner || !named.revision || !Array.isArray(named.paths)) {
+    // A projection cannot proceed on an absent answer: its own revision excludes the
+    // extensions its document declares, so building anyway renders without them and fails
+    // inside Quarto reporting the symptom. An absent-field fallback is the substitution
+    // this project forbids, and the record the server sent with the job is what makes the
+    // condition detectable here rather than guessable.
+    if (projection) {
+      throw new Error(
+        `${msg?.name}: the build job carried no resolved requirements for a projection of`
+        + ` ${msg.project.sourceOwner}. Requirements are resolved by the server, which has the`
+        + ' lifecycle journal this workspace does not, so this job came from a sender that did'
+        + ' not resolve them — building would render without the declared extensions.',
+      )
+    }
+    return []
+  }
   const { owner, revision, paths } = named
-  const lifecycle = await sourceLifecycleStore(owner)
-  const blobs = await lifecycle.readRevisionFiles(revision, paths)
+  if (!paths.length) return []
+
+  const gitDir = join(msg.projectsDir, owner, '.source-lifecycle', 'git')
+  const store = createSourceGitStore({ gitDir })
+  const blobs = await store.readRevisionFiles(revision, paths)
   const carried = []
   const missing = []
   for (const path of paths) {
@@ -213,16 +237,15 @@ async function requirementsFromJob(msg) {
     else carried.push({ path, bytes })
   }
   // REFUSED, NOT PARTIALLY CARRIED. The server resolved these from a revision that lists
-  // them, so an unreadable one is a failed read in this workspace rather than a file that
-  // does not exist — and a half-carried extension renders until Quarto fails on whichever
-  // piece is missing, which reports the symptom instead of the cause. `readRevisionFiles`
-  // returns an empty Map on error rather than throwing (source-lifecycle.mjs:167), so
-  // this is the only place that difference can be noticed.
+  // them and the executor fetched that revision before spawning this worker, so an
+  // unreadable one is a failed fetch or a cold workspace — not a file that does not exist.
+  // A half-carried extension renders until Quarto fails on whichever piece is missing,
+  // which reports the symptom instead of the cause.
   if (missing.length) {
     throw new Error(
       `${msg.name}: owner ${owner} revision ${revision} named ${paths.length} required file(s)`
-      + ` and ${missing.length} could not be read here (${missing.slice(0, 4).join(', ')}`
-      + `${missing.length > 4 ? ', …' : ''}).`,
+      + ` and ${missing.length} could not be read from ${gitDir}`
+      + ` (${missing.slice(0, 4).join(', ')}${missing.length > 4 ? ', …' : ''}).`,
     )
   }
   console.log(

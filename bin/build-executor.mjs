@@ -379,17 +379,26 @@ function cacheFromInstance(projectWorkspace, instanceProject, revision) {
 }
 
 
-async function materializeRevision(projectWorkspace, job) {
-  const gitDir = join(projectWorkspace, '.source-lifecycle', 'git')
+/**
+ * Fetch one project's pinned revision into its own workspace git.
+ *
+ * GENERALIZED, because a projection's build needs its OWNER's revision too: the
+ * `_extensions` its document declares live there and its own revision deliberately
+ * excludes them. The endpoint is already per-project by path and its authorization is
+ * daemon-level rather than per-project (`server/lib/git-http.mjs`), so this is the same
+ * fetch with a different name — not a second mechanism and not a new grant.
+ */
+async function fetchPinnedRevision({ workspace, git, project, sourceRevision }) {
+  const gitDir = join(workspace, '.source-lifecycle', 'git')
   if (!existsSync(join(gitDir, 'HEAD'))) {
     mkdirSync(gitDir, { recursive: true })
     await run('git', ['init', '--bare', '--quiet', gitDir])
   }
-  if (!job.git?.url) throw new Error('the job carries no git endpoint, so this executor cannot fetch its revision')
-  const remote = new URL(job.git.url)
-  remote.username = encodeURIComponent(job.git.daemonId || 'build-executor')
-  remote.password = encodeURIComponent(job.git.token || '')
-  remote.pathname = `${remote.pathname.replace(/\/$/, '')}/git/${encodeURIComponent(job.name)}`
+  if (!git?.url) throw new Error(`the job carries no git endpoint, so this executor cannot fetch ${project}`)
+  const remote = new URL(git.url)
+  remote.username = encodeURIComponent(git.daemonId || 'build-executor')
+  remote.password = encodeURIComponent(git.token || '')
+  remote.pathname = `${remote.pathname.replace(/\/$/, '')}/git/${encodeURIComponent(project)}`
   // TWO FETCHES, and the second one is not belt-and-braces.
   //
   // The refs first: `head`, `isAncestor` and `diffRevisions` all read refs this
@@ -408,12 +417,21 @@ async function materializeRevision(projectWorkspace, job) {
   await run('git', ['--git-dir', gitDir, 'fetch', '--quiet', remote.toString(), '+refs/tlda/*:refs/tlda/*'])
   await run('git', [
     '--git-dir', gitDir, 'fetch', '--quiet', remote.toString(),
-    `+${job.sourceRevision}:refs/tlda/executor-building/${encodeURIComponent(job.name)}`,
+    `+${sourceRevision}:refs/tlda/executor-building/${encodeURIComponent(project)}`,
   ])
-  const present = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', job.sourceRevision]).catch(() => '')
+  const present = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', sourceRevision]).catch(() => '')
   if (present.trim() !== 'commit') {
-    throw new Error(`fetched ${job.name} from the server but revision ${job.sourceRevision} is not in the result`)
+    throw new Error(`fetched ${project} from the server but revision ${sourceRevision} is not in the result`)
   }
+}
+
+async function materializeRevision(projectWorkspace, job) {
+  await fetchPinnedRevision({
+    workspace: projectWorkspace,
+    git: job.git,
+    project: job.name,
+    sourceRevision: job.sourceRevision,
+  })
 }
 
 function handleJob(socket, frame) {
@@ -457,6 +475,31 @@ function handleJob(socket, frame) {
       cache = reconcileCache(projectWorkspace, job.publishedHead)
       await materializeRevision(projectWorkspace, job)
     })
+    // THE OWNER'S REVISION, UNDER THE OWNER'S OWN LOCK, OUTSIDE THE PROJECTION'S.
+    //
+    // A projection's requirements name files in its owner's revision, and nothing else
+    // fetches that revision here — so on a cold ROOT the owner git is absent or empty and
+    // the worker's read comes back with nothing. Measured on the deployed executor
+    // 2026-10-04: both project records present, neither lifecycle journal. A warm owner
+    // cache was the only reason a read could have succeeded, and clearing ROOT must not
+    // change correctness.
+    //
+    // Its own `withFetchLock`, acquired after the projection's has been RELEASED rather
+    // than nested inside it. The lock serializes one workspace's fetches; holding the
+    // projection's while waiting on the owner's would let two projections of the same book
+    // wait on each other.
+    if (job.requirements?.owner && job.requirements?.revision) {
+      const ownerWorkspace = join(ROOT, job.requirements.owner)
+      mkdirSync(ownerWorkspace, { recursive: true })
+      await withFetchLock(ownerWorkspace, async () => {
+        await fetchPinnedRevision({
+          workspace: ownerWorkspace,
+          git: job.git,
+          project: job.requirements.owner,
+          sourceRevision: job.requirements.revision,
+        })
+      })
+    }
     console.log(`[build-executor] ${job.name} ${job.sourceRevision.slice(0, 12)}: ${cache.warm ? 'warm' : 'cold'} — ${cache.reason}`)
     send({ t: 'accepted', warmCache: cache.warm })
 
