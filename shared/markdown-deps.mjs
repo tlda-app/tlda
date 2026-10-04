@@ -25,6 +25,54 @@ const HTML_IMG_RE = /<img\s[^>]*\bsrc=["']([^"']+)["']/g
 const HTML_LINK_RE = /<a\s[^>]*\bhref=["']([^"']+)["']/g
 const QUARTO_INCLUDE_RE = /\{\{<\s*include\s+([^\s>]+)\s*>\}\}/g
 
+// THE WALKER RULE, Skip's, 2026-10-02: "all reads have to be literal using a
+// function in this list, which is maintained in the repo" (chat#8885540,
+// proposed), "go ahead and add those sure" (chat#8885641, approving the list),
+// "rule is literals after all" (chat#8885715). And why it is needed at all:
+// "no qmd is not raw markdown / it has special include syntax / it has R, which
+// ahs its own syntax / hence the walker rule."
+//
+// LITERAL ONLY, and that is the rule rather than a limitation: a computed path
+// is not followed, because following one would mean inferring what the code
+// does. A missing literal is reported by the caller as missing; an unfollowed
+// computed read is silent by design.
+//
+// THE LIST IS MAINTAINED HERE, in one place, because the same set already exists
+// in `server/lib/qmd-doc-closure.mjs:100` for extraction and the daemon cannot
+// import from `server/lib`. Two copies of a maintained list is the divergence
+// that produced the cache-item defect earlier tonight; when the extraction side
+// can import this, it should.
+//
+// Measured against the real course before seeding it: `read.csv` 238 uses,
+// `source` 30, `readLines` 5, `file.path` 3. `file.path` is deliberately absent —
+// it constructs a path rather than reading one, and Skip said "maybe file.path
+// can go".
+export const RECOGNISED_READ_FUNCTIONS = [
+  'read.csv', 'read.csv2', 'read.table', 'read.delim',
+  'read_csv', 'read_csv2', 'read_tsv', 'read_delim',
+  'readRDS', 'readLines', 'load', 'fread', 'source',
+]
+
+const READ_CALL_RE = new RegExp(
+  `\\b(?:${RECOGNISED_READ_FUNCTIONS.map(fn => fn.replace(/\./g, '\\.')).join('|')})\\s*\\(\\s*(['"])([^'"]+)\\1`,
+  'g',
+)
+
+/**
+ * Fenced code blocks, which is where the R lives.
+ *
+ * `withoutInlineCode` masks backtick runs so prose scanning does not read code —
+ * which is correct for prose and is exactly why literal reads were invisible to
+ * this scanner. So the code is scanned separately rather than by unmasking it:
+ * the two passes want different patterns and must not see each other's.
+ */
+function fencedCodeBlocks(content) {
+  const blocks = []
+  const re = /^[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm
+  for (const m of content.matchAll(re)) blocks.push(m[2])
+  return blocks
+}
+
 // True for refs we must NOT treat as local files: remote URLs, data URIs,
 // protocol-relative URLs.
 function isExternal(ref) {
@@ -96,6 +144,16 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   collect(HTML_IMG_RE)
   if (includeNavigationLinks) collect(HTML_LINK_RE)
   collect(QUARTO_INCLUDE_RE)
+  // The chunk pass. Its matches are the SECOND capture group -- the first is the
+  // quote character -- so it cannot share `collect`, which reads `m[1]`.
+  for (const block of fencedCodeBlocks(content)) {
+    for (const m of block.matchAll(READ_CALL_RE)) {
+      const ref = m[2].trim()
+      if (!ref || isExternal(ref) || seen.has(ref)) continue
+      seen.add(ref)
+      deps.push({ ref, abs: resolveRef(ref, baseDir) })
+    }
+  }
   return deps
 }
 
