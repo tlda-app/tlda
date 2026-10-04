@@ -170,6 +170,12 @@ const ACTOR = { activity: 'TOOL', chat: 'MSG' }
 // A quote prefix nests, keeps the Markdown inside it live, and still reads as
 // nesting where nothing renders it at all.
 const quote = (level) => '> '.repeat(level)
+// A blank line that stays inside the blockquote. It is what ENDS an HTML block:
+// without it, everything after `</details>` is still inside that block, so the
+// quote markers and the fences after it render as literal text instead of as a
+// nested conversation and its code. At level 0 a truly blank line does it; at
+// depth the line has to carry the quote markers or the blockquote ends too.
+const quotedBlank = (level) => (level ? '>'.repeat(level) : '')
 const indentBlock = (text, pad) => String(text).split('\n').map(l => `${pad}${l}`).join('\n')
 
 // A malformed metadata blob is reported and kept, never swallowed into `{}`:
@@ -355,7 +361,7 @@ async function expandRow(row, ctx, level) {
   const identity = expansionIdentity(descriptor)
   const seenAt = ctx.expanded.get(identity)
   if (seenAt) {
-    return `${text}\n${pad}↳ same ${descriptor.kind} call and window as [#${seenAt}](#${seenAt}) above — not expanded again.`
+    return `${text}\n${quotedBlank(level)}\n${pad}↳ same ${descriptor.kind} call and window as [#${seenAt}](#${seenAt}) above — not expanded again.`
   }
 
   const label = `${descriptor.kind} expansion of ${row.type}#${row.id}`
@@ -366,7 +372,7 @@ async function expandRow(row, ctx, level) {
     // Not marked expanded: the call was not read, so a later identical call is
     // not a repeat of anything.
     ctx.problem(`${label} failed: ${e.message}`)
-    return `${text}\n${pad}↳ ${descriptor.kind} expansion FAILED: ${e.message}`
+    return `${text}\n${quotedBlank(level)}\n${pad}↳ ${descriptor.kind} expansion FAILED: ${e.message}`
   }
 
   const counter = ++ctx.counter
@@ -380,7 +386,7 @@ async function expandRow(row, ctx, level) {
         || String(a.id).localeCompare(String(b.id)))
     : result.rows
   if (!ordered.length) {
-    return `${text}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned no rows when re-read.`
+    return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned no rows when re-read.`
   }
 
   const nested = []
@@ -389,9 +395,11 @@ async function expandRow(row, ctx, level) {
     ? ` — depth ${ctx.maxDepth} reached, so calls inside these rows are not expanded`
     : ''
   const note = result.note ? ` — ${result.note}` : ''
-  return `${text}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned ${ordered.length} row(s)`
-    + `${result.ordered ? '' : ', in rank order'}${note}${cut}:\n`
-    + nested.join('\n\n')
+  // Blank lines on both sides of the marker: one to leave the stored-row HTML
+  // block above, one so the first nested row starts a block of its own.
+  return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned ${ordered.length} row(s)`
+    + `${result.ordered ? '' : ', in rank order'}${note}${cut}:\n${quotedBlank(level + 1)}\n`
+    + nested.join(`\n${quotedBlank(level + 1)}\n`)
 }
 
 const slug = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'unnamed'
