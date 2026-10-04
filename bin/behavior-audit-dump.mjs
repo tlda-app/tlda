@@ -611,6 +611,9 @@ function effectiveRequest(descriptor, row) {
     typeState,
     // Context is a different quantity from the hit limit and travels as one.
     context: Number.isFinite(Number(asked.context)) ? Number(asked.context) : null,
+    // The call's own `project` argument, which takes precedence over one parsed
+    // out of the query text. Not a range key, so it arrives in `view`.
+    project: view.project || null,
     // `me` is lexically bound to the agent that ISSUED the call, so a recorded
     // `to:me` or `from:me` must evaluate in that agent's environment. Bound to
     // the exporter's own identity instead, the re-read answers a different
@@ -649,12 +652,39 @@ function expansionIdentity(descriptor, row) {
 // `effective` resolves through the canonical `parseTimestamp`, which accepts
 // seconds and THROWS on a value it cannot read, so an unreadable bound fails
 // the expansion visibly instead of silently widening it.
+// Thread measures overflow with one row past its bound; search does not.
+const measuredKind = (effective) => effective.kind !== 'search'
+
 async function boundedPage(ctx, baseFilters, effective, label, opts = {}) {
   const filters = { ...baseFilters }
   delete filters.throwOnError
   delete filters.currentProject
   delete filters.before
   delete filters.since
+  // A search sends the fields `tlda/search` sends, named one by one, because
+  // the wire contract is a list and not "whatever the filter builder returned".
+  // MCP's list (`mcp-server/fleet-tools.mjs:5166`) is query, limit, me, role,
+  // since, before, agent, agentQuery, filterExpression, eventType, cwd, project
+  // and context_window -- and `agentResolve` is absent from it, while
+  // `buildFleetSearchFilters` returns one.
+  //
+  // Forwarding `agentResolve` asks the server to resolve the NAME `me`, which
+  // matches no agent, so the read fails closed and the lexical binding in
+  // `body.me` is never consulted. Measured on the recorded `to:me & type:chat`
+  // call: with that field, 0 rows and `unresolvedNames: ["me"]`; without it, 1
+  // row -- and 8 under the exporter's own identity, which is how we know the
+  // binding decides the answer. The server diagnosed it both times and nothing
+  // here was reading it.
+  //
+  // Spelling the list out also keeps a future addition to the filter builder
+  // from silently joining the request, which is how this one arrived.
+  if (!measuredKind(effective)) {
+    const allowed = ['role', 'agent', 'agentQuery', 'filterExpression', 'eventType', 'cwd', 'project']
+    for (const k of Object.keys(filters)) if (!allowed.includes(k)) delete filters[k]
+    // `project` on a search is the call's own argument first, the one parsed
+    // out of its query second -- the precedence MCP uses.
+    if (effective.project) filters.project = effective.project
+  }
   // The type rule is `applyThreadTypeFilter`'s, by presence rather than length
   // (`mcp-server/fleet-tools.mjs:53`):
   //
@@ -683,11 +713,9 @@ async function boundedPage(ctx, baseFilters, effective, label, opts = {}) {
   // be discarded here, but the server derives its context timestamps from the
   // page it actually returned, so the context map would describe a hit this
   // export then dropped.
-  const measured = effective.kind !== 'search'
+  const measured = measuredKind(effective)
   const body = {
-    // The recorded caller, falling back to this exporter's identity only when
-    // the row carries no caller at all.
-    me: effective.me || ME,
+    // Filled in below, once it is known whether `me` is load-bearing.
     query: opts.query || '', ...filters, limit: effective.pageBound + (measured ? 1 : 0),
   }
   if (effective.since) body.since = effective.since
@@ -697,15 +725,42 @@ async function boundedPage(ctx, baseFilters, effective, label, opts = {}) {
   if (!measured && effective.context != null) {
     body.context_window = Math.min(Math.max(effective.context, 0), 20)
   }
-  // Whether `me` is load-bearing is read off the request that actually went
-  // out -- the filter expression or the query text referring to it -- rather
-  // than guessed from the kind. Only then does binding it matter to the reader.
-  const usesMe = /(^|[^\w])me([^\w]|$)/.test(`${body.filterExpression || ''} ${body.query || ''}`)
+  // Whether `me` is load-bearing is read off the PARSED FILTER EXPRESSION
+  // only. The query text is matched as words, so a search for the word "me"
+  // -- "remind me", "me too" -- needs no identity at all, and testing it would
+  // refuse reads that were never about one. `me` binds in the expression, where
+  // the parser has already turned `to:me` into a term.
+  const usesMe = /(^|[^\w])me([^\w]|$)/.test(String(body.filterExpression || ''))
+
+  // `me` is lexically bound to the agent that ISSUED the call. With no recorded
+  // caller there is no environment to evaluate it in, so the read REFUSES.
+  //
+  // Substituting this exporter's identity would answer a different question in
+  // the same words: `to:me` would return the exporter's traffic, rendered under
+  // the recorded caller's name, with nothing on the page saying whose inbox the
+  // reader is looking at. A disclosure is not enough either -- the rows would
+  // still be the wrong agent's. An unresolvable lexical binding is a read that
+  // cannot be reproduced, and that is reported, not approximated.
+  if (usesMe && !effective.me) {
+    throw new Error(`${label}: this call's filter binds \`me\`, and the recorded row carries no caller, `
+      + `so there is no identity to evaluate it as. Refusing rather than substituting ${ME}, `
+      + `which would return a different agent's rows under the recorded caller's name. `
+      + `Expression: ${JSON.stringify(`${body.filterExpression || ''} ${body.query || ''}`.trim()).slice(0, 160)}`)
+  }
+  // Safe only because `me` is not load-bearing here: the socket still needs an
+  // identity, and no part of the recorded request refers to it.
+  body.me = effective.me || ME
   const r = await ctx.req('fleet-search', body)
   if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
   if (!r || !Array.isArray(r.results)) {
     throw new Error(`${label}: fleet-search replied without a results array (${JSON.stringify(r).slice(0, 200)})`)
   }
+  // A name in the expression that matched no agent can only ever return zero
+  // rows, and zero reads as "nothing was said" rather than "nobody is called
+  // that". The server reports which name failed; this is the reader of that
+  // report. Carried onto the row rather than dropped, which is what made the
+  // `me` zero above look like an empty conversation.
+  const unresolved = Array.isArray(r.unresolvedNames) ? r.unresolvedNames.filter(Boolean) : []
   const fetched = r.results
   // Only a thread read can measure a remainder: it asked for one row past its
   // bound, so an extra row arriving IS the overflow. A ranked search carries no
@@ -722,6 +777,7 @@ async function boundedPage(ctx, baseFilters, effective, label, opts = {}) {
     // `context_window` -- so it is carried out whole and rendered apart from
     // them rather than being folded into the row count.
     context: r.context && typeof r.context === 'object' ? r.context : null,
+    unresolved,
     note: !more ? null
       : measured
         ? `the page bound this call carried was ${effective.pageBound}, and more rows matched than that`
@@ -793,7 +849,7 @@ async function expansionRows(descriptor, ctx, label, row) {
       // Rank order is the answer, so it is not re-sorted. A full page is not a
       // claim about a remainder here: ranked results carry no cursor, so the
       // most that can be said is that more matched.
-      return { rows: page.rows, ordered: false, note: page.note, context: page.context, usesMe: page.usesMe }
+      return { rows: page.rows, ordered: false, note: page.note, context: page.context, usesMe: page.usesMe, unresolved: page.unresolved }
     })
   }
 
@@ -821,7 +877,8 @@ async function expansionRows(descriptor, ctx, label, row) {
       const page = await boundedPage(ctx, params, effective, label)
       return {
         rows: page.rows, ordered: true, note: page.note,
-        context: page.context, usesMe: page.usesMe, ownerIsCurrent: task.agent,
+        context: page.context, usesMe: page.usesMe, unresolved: page.unresolved,
+        ownerIsCurrent: task.agent,
       }
     })
   }
@@ -831,7 +888,7 @@ async function expansionRows(descriptor, ctx, label, row) {
   const request = threadSearchRequest(descriptor, view.agent ? String(view.agent) : null, undefined, effective.anchorMs ?? undefined)
   return readUnlessItAlreadyFailed(expansionReadKey(descriptor, effective, { op: 'bounded', params: request.filters }), async () => {
     const page = await boundedPage(ctx, request.filters, effective, label)
-    return { rows: page.rows, ordered: true, note: page.note, context: page.context, usesMe: page.usesMe }
+    return { rows: page.rows, ordered: true, note: page.note, context: page.context, usesMe: page.usesMe, unresolved: page.unresolved }
   })
 }
 
@@ -855,8 +912,9 @@ function expansionQualifier(result) {
   if (e?.typeState === 'omitted' && e?.kind !== 'search') {
     supplied.push("the call named no event types, so this re-read applied the CURRENT conversation default, which does not establish the default it ran under")
   }
-  if (e && !e.me && result.usesMe) {
-    supplied.push("the recorded row carries no caller, so `me` in this call's own filter was evaluated as the exporter's identity rather than the caller's")
+  if (result.unresolved?.length) {
+    supplied.push(`the server could not resolve ${result.unresolved.map(nm => `\`${nm}\``).join(', ')} `
+      + 'to any agent, so those terms matched nothing — this is "nobody is called that", not "nothing was said"')
   }
   if (result.ownerIsCurrent) {
     supplied.push(`read through ${result.ownerIsCurrent}, the task's CURRENT owner, who may not be who held it then`)
@@ -1923,8 +1981,14 @@ at its own limit and carries no cursor, so a full page says only that there
 
 A recorded filter is evaluated in the environment that issued it: \`me\` binds to
 the agent that made the call, so a recorded \`to:me\` reads that agent's traffic
-rather than the exporter's. Where a row carries no caller at all, the row says
-that \`me\` was evaluated as the exporter instead.
+rather than the exporter's. Where a filter binds \`me\` and the row carries no
+caller, there is no environment to evaluate it in and **the expansion refuses**,
+naming the expression — substituting this exporter's identity would answer a
+different question in the same words.
+
+A name in a filter that matches no agent is reported as that, not left to read
+as silence: the row says which name could not be resolved, because zero rows
+otherwise reads as "nothing was said" rather than "nobody is called that".
 
 ## What the record does not carry
 
