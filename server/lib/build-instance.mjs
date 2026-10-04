@@ -51,6 +51,7 @@ export async function materializeBuildInstance({ name, sourceRevision, lifecycle
   try {
     return await materializeInto({
       instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks,
+      requirements,
     })
   } catch (error) {
     // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
@@ -130,7 +131,7 @@ async function cloneTree(from, into) {
   }
 }
 
-async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
+async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, requirements = [] }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
