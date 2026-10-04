@@ -685,9 +685,11 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
     const tasks = await fleetStore?.getActiveTasksByAgentLimited?.(agentId, MY_TASK_TASK_LIMIT) || []
     const taskCount = await fleetStore?.getActiveTaskCountByAgent?.(agentId) ?? tasks.length
     const task = tasks[0] || await fleetStore?.getTaskByAgent(agentId) || null
-    const messages = await fleetStore?.getInboxDeliveriesLimited?.(agentId, MY_TASK_DELIVERY_LIMIT) || []
+    const view = req.query.view === 'recent' ? 'recent' : 'default'
+    const messages = await fleetStore?.getInboxDeliveriesLimited?.(agentId, MY_TASK_DELIVERY_LIMIT, undefined, { view }) || []
     const messageCount = await fleetStore?.getInboxDeliveryCount?.(agentId) ?? messages.length
     res.json({
+      inbox_view: view,
       task,
       tasks: tasks.length ? tasks : (task ? [task] : []),
       messages,

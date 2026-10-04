@@ -2288,7 +2288,7 @@ export function getFleetTools() {
           view: {
             type: 'string',
             enum: INBOX_VIEWS,
-            description: 'Read-time inbox view. default = bounded NOW/BATCHED/BACKGROUND; review = reports/gates/missing evidence; monitoring = blockers/stale/incident/release gates; current-task = active task/thread first; all = broad grouped view; principal = attention index grouped by priority (URGENT/IMPORTANT/NORMAL) plus WAITING ON YOU, for PA-supported principals — non-acking like "oh fuck", safe to re-read. "oh fuck" is different in kind from the rest: fleet-wide, not your own mail — everything raised as urgent or important, anywhere, that NO recipient has read yet. Use it when you come back to a mess or suspect something broke while nobody was looking. It acknowledges nothing, so it is safe to call any time and it will not consume your inbox.',
+            description: 'Read-time inbox view. default = bounded NOW/BATCHED/BACKGROUND in historical oldest-first order; recent = newest bounded unread window, presented oldest-to-newest; review = reports/gates/missing evidence; monitoring = blockers/stale/incident/release gates; current-task = active task/thread first; all = broad grouped view; principal = attention index grouped by priority (URGENT/IMPORTANT/NORMAL) plus WAITING ON YOU, for PA-supported principals — non-acking like "oh fuck", safe to re-read. "oh fuck" is different in kind from the rest: fleet-wide, not your own mail — everything raised as urgent or important, anywhere, that NO recipient has read yet. Use it when you come back to a mess or suspect something broke while nobody was looking. It acknowledges nothing, so it is safe to call any time and it will not consume your inbox.',
           },
           hours: {
             type: 'number',
@@ -2300,7 +2300,7 @@ export function getFleetTools() {
           },
           drain: {
             type: 'boolean',
-            description: 'Read EVERY page instead of one, acknowledging as it goes, and write the whole thing to a markdown file. Returns the file path and a count. Use when the inbox is deep enough that one page is useless — paging is oldest-first, so a large backlog otherwise hides everything recent behind days of older mail. Ignored with peek.',
+            description: 'Read EVERY page instead of one in historical oldest-to-newest order, acknowledging as it goes, and write the whole thing to a markdown file. Returns the file path and a count. Use when the inbox is deep enough that one page is useless. Drain ignores the recent page-selection view. Ignored with peek.',
           },
         },
       },
@@ -3104,9 +3104,18 @@ function formatInboxBody({ mode, task, tasks, messages, counts = null, now = Dat
     const parts = [];
     if (counts.tasks_truncated) parts.push(`${activeTasks.length}/${counts.tasks} active tasks shown`);
     if (counts.messages_truncated) parts.push(`${messages.length}/${counts.messages} unread messages shown`);
-    const span = counts.messages_truncated ? inboxAgeSpan(messages, counts, now) : null;
+    const span = counts.messages_truncated && mode !== 'recent' ? inboxAgeSpan(messages, counts, now) : null;
     if (span) parts.push(span);
+    if (counts.messages_truncated && mode === 'recent') parts.push('older unread messages remain');
     lines.push(`Page-limited: ${parts.join('; ')}.`);
+  }
+
+  if (mode === 'recent') {
+    lines.push('');
+    lines.push('## RECENT UNREAD — chronological');
+    if (!count) lines.push('- No unread messages.');
+    pushInboxEntries(lines, messages, m => inboxDefaultLine(m, now));
+    return lines.join('\n');
   }
 
   if (mode === 'default') {
@@ -4829,7 +4838,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
 
     // The "oh fuck" view is a query, not a delivery, so it returns before any
     // of the delivery machinery below and NEVER acks. That is not a courtesy:
-    // the other five views are exhaustive over the rows they were sent because
+    // the other six views are exhaustive over the rows they were sent because
     // reading acks every fetched row, so a view that shows a subset would mark
     // the rest read and destroy them. This one is a subset by construction, and
     // it is safe only because it consumes nothing. Non-acking by construction
@@ -4916,7 +4925,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           resolveImages: resolveInboxImages,
         })));
         sections.push(formatInboxText({
-          mode: view,
+          mode: view === 'recent' ? 'default' : view,
           task: page.task || null,
           tasks: page.tasks || null,
           messages: resolved,
@@ -4966,9 +4975,13 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
 
     let data;
     try {
-      data = await mcpFleetTransport.ephemeral('my-task', { agent: activeAgentId(), peek: !!args?.peek });
+      data = await mcpFleetTransport.ephemeral('my-task', { agent: activeAgentId(), peek: !!args?.peek, view });
     } catch (e) {
       return { content: [{ type: 'text', text: `Fleet transport failed before ACK. This read was not completed: ${e.message}` }], isError: true };
+    }
+    if (view === 'recent' && data.inbox_view !== 'recent') {
+      const retry = `inbox({ view: "recent"${args?.peek ? ', peek: true' : ''} })`;
+      return { content: [{ type: 'text', text: `The connected fleet server did not confirm inbox_view="recent". No messages were acknowledged. Update the server and retry ${retry}.` }], isError: true };
     }
 
     const messages = await Promise.all((data.messages || []).map(m => resolveInboxMessage(m, {

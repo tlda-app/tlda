@@ -9782,14 +9782,16 @@ async function dispatchFleetWsMessage(ws, msg) {
     const tasks = await fleetStore.getActiveTasksByAgentLimited?.(agentId, MY_TASK_TASK_LIMIT) || []
     const taskCount = await fleetStore.getActiveTaskCountByAgent?.(agentId) ?? tasks.length
     const task = tasks[0] || await fleetStore.getTaskByAgent?.(agentId) || null
-    const messages = await fleetStore.getInboxDeliveriesLimited?.(agentId, MY_TASK_DELIVERY_LIMIT) || []
+    const view = msg.view === 'recent' ? 'recent' : 'default'
+    const messages = await fleetStore.getInboxDeliveriesLimited?.(agentId, MY_TASK_DELIVERY_LIMIT, undefined, { view }) || []
     const messageCount = await fleetStore.getInboxDeliveryCount?.(agentId) ?? messages.length
     // Only when the page is short of the backlog: the header's "newest unshown"
     // has nothing to describe otherwise, and this is one extra query.
-    const newestUnreadAt = messageCount > messages.length
+    const newestUnreadAt = view !== 'recent' && messageCount > messages.length
       ? await fleetStore.getNewestUnreadAt?.(agentId) ?? null
       : null
     reply({
+      inbox_view: view,
       task,
       tasks: tasks.length ? tasks : (task ? [task] : []),
       messages,

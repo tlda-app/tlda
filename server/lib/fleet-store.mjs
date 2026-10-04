@@ -1724,6 +1724,14 @@ export class FleetStore {
       LIMIT ?
     `);
 
+    this._getInboxDeliveriesRecentLimited = this.db.prepare(`
+      SELECT ${this._EVTE} FROM recipients r
+      JOIN events e ON e.id = r.event_id
+      WHERE r.agent_id = ? AND r.read = 0
+      ORDER BY r.timestamp DESC, r.event_id DESC
+      LIMIT ?
+    `);
+
     this._getInboxDeliveryCount = this.db.prepare(`
       SELECT COUNT(*) AS c FROM recipients WHERE agent_id = ? AND read = 0
     `);
@@ -6308,12 +6316,14 @@ export class FleetStore {
   // be deliverable, or it would sit at the head of the unread set forever and
   // wedge the inbox behind it.
   //
-  // The budget walks forward from the oldest, so what gets dropped is the
-  // newer tail of the window -- which is the correct end to drop, because
-  // those rows stay unread and arrive on the next call in order.
-  getInboxDeliveriesLimited(agentId, limit = 50, charBudget = 24000) {
+  // The default budget walks from the oldest and leaves a newer tail unread.
+  // The separate recent view walks from the newest and leaves older rows
+  // unread. Both return the selected page in chronological order so callers
+  // can acknowledge exactly what they received without reversing history.
+  getInboxDeliveriesLimited(agentId, limit = 50, charBudget = 24000, options = {}) {
     const n = Math.max(1, Math.min(Number.parseInt(String(limit), 10) || 50, 200));
-    const rows = this._query(this._getInboxDeliveriesLimited, agentId, n);
+    const recent = options?.view === 'recent';
+    const rows = this._query(recent ? this._getInboxDeliveriesRecentLimited : this._getInboxDeliveriesLimited, agentId, n);
     const budget = Math.max(1, Number.parseInt(String(charBudget), 10) || 24000);
     const page = [];
     let used = 0;
@@ -6322,7 +6332,7 @@ export class FleetStore {
       used += row?.text?.length || 0;
       page.push(row);
     }
-    return page;
+    return recent ? page.reverse() : page;
   }
 
   getInboxDeliveryCount(agentId) {

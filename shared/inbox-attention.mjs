@@ -3,15 +3,13 @@ export const INBOX_STATUSES = ['available', 'busy', 'dnd']
 // moment rather than the data. A view called `urgent` drifts into meaning
 // `recent`, which is the thing this one must not become.
 //
-// Two more views are specified and unbuilt, both his, both deliberately left
-// for whoever actually hits the problem they solve. A recent-end view -- "then
-// have a view that you don't have to read to the end" -- and a threaded one,
-// keyed on the participant set. The threaded design is written up with his
-// words and its constraints in
-// scratch/threaded-inbox-view-design-2026-08-09.md. Neither belongs in
-// `default`; that is the mistake that was made and reverted the night they
-// were specified.
-export const INBOX_VIEWS = ['default', 'review', 'monitoring', 'current-task', 'all', 'oh fuck']
+// The recent-end view -- "then have a view that you don't have to read to the
+// end" -- selects a bounded unread window at the new end and presents it in
+// historical order. It is separate from `default`, whose oldest-first order
+// remains unchanged. The threaded view is still unbuilt; its design is written
+// up with his words and constraints in
+// scratch/threaded-inbox-view-design-2026-08-09.md.
+export const INBOX_VIEWS = ['default', 'recent', 'review', 'monitoring', 'current-task', 'all', 'oh fuck']
 export const MESSAGE_PRIORITIES = ['normal', 'important', 'urgent']
 export const DELIVERY_CHANNELS = ['channel', 'tmux']
 export const DEFAULT_SUBSCRIPTION_BATCH_MS = 5 * 60 * 1000
