@@ -13,7 +13,7 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { declaredFormatNames, filesUnder, requiredExtensionPaths } from '../server/lib/build-requirements.mjs'
+import { declaredFormatNames, declaredRootsOf, filesUnder, requiredExtensionPaths } from '../server/lib/build-requirements.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -170,139 +170,66 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * revision-bound to prefer -- a revision whose config declares no book.
  */
 export function declaredRootOf(project) {
-  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
-  const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
-  const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
-  if (paths.length > 0) return [...new Set(paths.map(clean))]
-  return project?.mainFile ? [clean(project.mainFile)] : []
+  // Delegates, so the worker and job dispatch cannot disagree about what a project's
+  // roots are. The body moved to `build-requirements.mjs`; this name stays because the
+  // worker's other callers use it.
+  return declaredRootsOf(project)
 }
 
 
 /**
- * The requirement files a projection's build needs from its owner's revision.
+ * The requirement files named by the job, read from the owner's git.
  *
- * `[]` for a project that is not a projection: an owner's revision already carries
- * everything, so there is nothing to carry and nothing to resolve.
+ * WHY THE JOB AND NOT A LOOKUP HERE. Resolving which extension a document declares needs
+ * the OWNER's accepted revision, and identifying that revision needs
+ * `listRevisionLifecycles` → `operations.json`, a server-side sidecar never synced to an
+ * executor workspace. Measured on the deployed executor 2026-10-04: both project records
+ * present, NEITHER lifecycle journal. The previous version of this function did that
+ * lookup here, got an empty journal, and returned `[]` with no error — which is
+ * indistinguishable from a document that needs no extension, and is why three chapter
+ * builds died inside Quarto on a missing extension while the resolution logic was correct.
  *
- * NEAREST FORMAT DECLARATION WINS, read from the owner's revision because that is the
- * one place every input exists at a version. Measured on Skip's course:
- * `_quarto.yml` declares `format: live-html` project-wide and
- * `homework/_metadata.yml` overrides it to `html`, so every chapter needs the live
- * extension and no homework does — which is why `homework-bootstrap` built clean
- * without it while `chapter-standard-deviation` could not.
+ * `source-lifecycle.mjs:13-18` states the constraint and `build-dispatch.mjs` already
+ * applies it for `scopeHeads` and `liveRoots`. This is the third field to travel that way.
  *
- * Narrow on purpose. Carrying every extension would be simpler and would hide a
- * resolution bug behind a success; if this resolves nothing for a document that needs
- * something, the build fails loudly with Quarto's own message.
+ * PATHS ARRIVE, BYTES ARE READ HERE: the live extension is 21.3 MB on the real course, so
+ * content cannot travel in a job. Reading blobs needs only the git store, not the journal.
  *
- * EVERY EMPTINESS HERE REFUSES, because none of them means "this document needs
- * nothing" and all of them look identical from outside: a projection has an owner by
- * construction, an owner that accepted a revision lists files in it, and a path the
- * revision lists is a path the revision can read. A build that carries nothing renders
- * and then dies inside Quarto on a missing extension, which says nothing about the
- * lookup that actually failed. That is a deliberate behaviour change with a radius of
- * every projection, and the trade is a named cause against a misleading one.
- *
- * ANY unreadable config refuses, not only all of them. Precedence makes a partial read
- * WRONG rather than incomplete: if a document's own front matter cannot be read, the
- * walk falls through to `_quarto.yml` and silently adopts the project-wide
- * `live-html` in place of the document's own `html`. That carries the wrong answer
- * confidently, which is worse than carrying none.
+ * ABSENT MEANS NOTHING TO CARRY, which is how `scopeHeads` and `liveRoots` already behave:
+ * a job from a server that does not send the field, or for a project that is not a
+ * projection, carries nothing and builds exactly as it does today.
  */
-async function projectionRequirements(project, ownLifecycle) {
-  const owner = project?.sourceOwner
-  if (!owner) return []
-  const label = project.name || 'projection'
-
-  const seen = { revision: null, ownerFiles: 0, roots: [], configsRead: [], formats: [], extensionDirs: [], carrying: 0 }
-  try {
-    const ownerLifecycle = await sourceLifecycleStore(owner)
-    const status = revisionStatusOf(ownerLifecycle.listRevisionLifecycles(owner))
-    if (!status?.sourceRevision) {
-      throw new Error(
-        `owner ${owner} has no accepted source revision, so the requirements its documents`
-        + ' declare cannot be resolved',
-      )
-    }
-    seen.revision = status.sourceRevision
-    const ownerRevision = await ownerLifecycle.readRevision(status.sourceRevision)
-    const ownerPaths = (ownerRevision?.files || []).map(entry => entry.path).filter(Boolean)
-    seen.ownerFiles = ownerPaths.length
-    if (!ownerPaths.length) {
-      throw new Error(
-        `owner ${owner} revision ${status.sourceRevision} read back with no files; an accepted`
-        + ' revision lists what it carries, so this is a failed read rather than an empty revision',
-      )
-    }
-
-    seen.roots = declaredRootOf(project)
-    if (!seen.roots.length) {
-      throw new Error(`${label} declares no document root, so there is nothing to resolve requirements for`)
-    }
-
-    // The document, its `_metadata.yml` chain nearest-first, then the project config —
-    // the order Quarto resolves them in.
-    const configNames = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
-    const wanted = new Set()
-    for (const root of seen.roots) {
-      const chain = []
-      let dir = root.includes('/') ? root.slice(0, root.lastIndexOf('/')) : ''
-      for (;;) {
-        for (const name of ['_metadata.yml', '_metadata.yaml']) chain.push(dir ? `${dir}/${name}` : name)
-        if (!dir) break
-        dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
-      }
-      const ordered = [root, ...chain, ...configNames].filter(path => ownerPaths.includes(path))
-      seen.configsRead.push(...ordered)
-      const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, ordered)
-      const unreadable = ordered.filter(path => !blobs.get(path))
-      if (unreadable.length) {
-        throw new Error(
-          `owner ${owner} revision ${status.sourceRevision} lists ${ordered.length} configuration`
-          + ` file(s) for ${root} and could not read ${unreadable.length} of them`
-          + ` (${unreadable.join(', ')}). Precedence makes a partial read wrong rather than`
-          + " incomplete: the walk would fall through to a lower-priority config and adopt a"
-          + ' format the document overrides',
-        )
-      }
-      const formats = declaredFormatNames(ordered.map(path => blobs.get(path).toString('utf8')))
-      for (const name of formats) if (!seen.formats.includes(name)) seen.formats.push(name)
-      for (const dir of requiredExtensionPaths(ownerPaths, formats)) wanted.add(dir)
-    }
-
-    seen.extensionDirs = [...wanted]
-    const paths = filesUnder(ownerPaths, seen.extensionDirs)
-    seen.carrying = paths.length
-    if (!paths.length) return []
-    const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, paths)
-    const carried = []
-    for (const path of paths) {
-      const bytes = blobs.get(path)
-      if (!bytes) {
-        throw new Error(
-          `owner ${owner} revision ${status.sourceRevision} is missing required ${path}`,
-        )
-      }
-      carried.push({ path, bytes })
-    }
-    return carried
-  } catch (error) {
-    // ONE PLACE PUTS THE PROJECT ON EVERY REFUSAL. Each throw above describes what went
-    // wrong with the owner; none of them says which projection was being built, and that
-    // is the first thing the reader of a failed build needs.
-    throw new Error(`${label}: ${error.message}`, { cause: error })
-  } finally {
-    // IN `finally`, SO IT REPORTS THE REFUSALS TOO. Every throw above describes one
-    // emptiness; this line carries all the inputs together, which is what distinguishes
-    // a carry that worked from a resolution that found nothing — indistinguishable from
-    // outside the process, and the reason three builds could not be diagnosed.
-    console.log(
-      `[requirements] ${label} owner=${owner} revision=${seen.revision}`
-      + ` ownerFiles=${seen.ownerFiles} roots=${JSON.stringify(seen.roots)}`
-      + ` configsRead=${JSON.stringify(seen.configsRead)} formats=${JSON.stringify(seen.formats)}`
-      + ` extensionDirs=${JSON.stringify(seen.extensionDirs)} carrying=${seen.carrying}`,
+async function requirementsFromJob(msg) {
+  const named = msg?.requirements
+  if (!named?.owner || !named?.revision || !Array.isArray(named.paths) || !named.paths.length) return []
+  const { owner, revision, paths } = named
+  const lifecycle = await sourceLifecycleStore(owner)
+  const blobs = await lifecycle.readRevisionFiles(revision, paths)
+  const carried = []
+  const missing = []
+  for (const path of paths) {
+    const bytes = blobs.get(path)
+    if (!bytes) missing.push(path)
+    else carried.push({ path, bytes })
+  }
+  // REFUSED, NOT PARTIALLY CARRIED. The server resolved these from a revision that lists
+  // them, so an unreadable one is a failed read in this workspace rather than a file that
+  // does not exist — and a half-carried extension renders until Quarto fails on whichever
+  // piece is missing, which reports the symptom instead of the cause. `readRevisionFiles`
+  // returns an empty Map on error rather than throwing (source-lifecycle.mjs:167), so
+  // this is the only place that difference can be noticed.
+  if (missing.length) {
+    throw new Error(
+      `${msg.name}: owner ${owner} revision ${revision} named ${paths.length} required file(s)`
+      + ` and ${missing.length} could not be read here (${missing.slice(0, 4).join(', ')}`
+      + `${missing.length > 4 ? ', …' : ''}).`,
     )
   }
+  console.log(
+    `[requirements] ${msg.name} owner=${owner} revision=${revision} carrying=${carried.length}`
+    + ` bytes=${carried.reduce((sum, file) => sum + file.bytes.length, 0)}`,
+  )
+  return carried
 }
 
 export function selectLiveRootsToCompile(liveRoots, changedFiles) {
@@ -572,7 +499,7 @@ process.on('message', async (msg) => {
     //
     // From the OWNER'S REVISION rather than the checkout, so a build depends on a
     // version and not on disk state.
-    const requirements = await projectionRequirements(acceptedProject, lifecycle)
+    const requirements = await requirementsFromJob(msg)
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,

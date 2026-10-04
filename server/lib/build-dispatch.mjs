@@ -31,6 +31,7 @@ import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
+import { declaredRootsOf, resolveProjectionRequirements } from './build-requirements.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
@@ -1070,7 +1071,38 @@ export function createDispatcherWithOptions(transport, options = {}) {
       const row = lifecycle.listRevisionLifecycles(job.name)
         .find(entry => entry.sourceRevision === job.sourceRevision)
       const liveRoots = Array.isArray(row?.liveRoots) ? row.liveRoots : null
-      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots }
+      // REQUIREMENTS TRAVEL THE SAME WAY, for the same reason, and this is the third
+      // thing to need it. A projection's revision deliberately excludes `_extensions`
+      // (`quarto add` writes it; nobody authors it), so its build must be handed the
+      // extension its document's format declares — resolved from the OWNER's accepted
+      // revision, which only the journal can identify. Measured on the deployed executor
+      // 2026-10-04: both project records present, neither lifecycle journal, so the
+      // worker-side resolution returned nothing and three chapter builds died inside
+      // Quarto on a missing extension.
+      //
+      // PATHS, NOT BYTES: the live extension is 21.3 MB on the real course, so content
+      // cannot travel in a job. The worker reads these paths from the owner's git, which
+      // needs no journal.
+      //
+      // A failure here sends the job WITHOUT requirements rather than failing the build,
+      // matching this function's existing policy — the build then fails in Quarto as it
+      // does today, which is no worse than before and never blocks an unrelated build.
+      // NOT CAUGHT, and that is a change from how this function treats its other
+      // lookups. A scope-head failure falls back to a worker-side read that works; a
+      // requirement failure has no fallback — the build would render without the
+      // extension its document declares and die inside Quarto reporting the symptom.
+      // The resolver already separates the two facts this catch would have merged:
+      // `null` for "resolved, nothing needed" (not a projection, or no extension
+      // declared) and a throw only for "could not resolve". So there is nothing here
+      // that swallowing would rescue, and the pre-commit guard was right to refuse it.
+      const record = await readProject(job.name)
+      const requirements = await resolveProjectionRequirements({
+        project: record,
+        roots: declaredRootsOf(record),
+        lifecycleFor: name => sourceLifecycleStore(name),
+        statusOf: projectRevisionStatus,
+      })
+      return { ...job, scopeHeads: { publishedHead, scopeHead }, liveRoots, ...(requirements ? { requirements } : {}) }
     } catch (error) {
       console.error(`[build:${job.name}] scope-head lookup failed, sending job without heads: ${error?.message || error}`)
       return job
