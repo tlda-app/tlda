@@ -20,7 +20,7 @@ import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/com
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false }) {
+export async function materializeBuildInstance({ name, sourceRevision, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, requirements = [] }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
   const revision = await lifecycle.readRevision(sourceRevision)
   if (!revision) throw new Error(`build instance cannot read submitted revision ${sourceRevision}`)
@@ -248,6 +248,28 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   }
   const writeSourceMs = since(mark)
 
+  // REQUIREMENTS, WRITTEN AFTER THE REVISION SO A MEMBER ALWAYS WINS.
+  //
+  // These are files the build needs that the revision deliberately does not carry —
+  // for a projection, the `_extensions` its document's format declares, taken from the
+  // OWNER's revision. Skip's `.closure` excludes `_extensions` because `quarto add`
+  // writes it and nobody authors it, so it must reach the build without becoming
+  // authored content. `carry` above already does this for knitr caches and the prior
+  // output; this is the same category with a different source.
+  //
+  // Ordered after the revision write, and skipped where the revision already supplied
+  // the path, so a requirement can never shadow a member. For an owner's own build
+  // `requirements` is empty, because its revision already holds everything.
+  let requirementCount = 0
+  for (const { path: requirementPath, bytes } of requirements || []) {
+    const destination = join(source, requirementPath)
+    if (existsSync(destination)) continue
+    mkdirSync(dirname(destination), { recursive: true })
+    writeFileSync(destination, bytes)
+    requirementCount += 1
+    byteCount += bytes.length
+  }
+
   return {
     root: instanceRoot,
     project,
@@ -255,6 +277,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     output,
     // Counts as well as milliseconds: a slow phase and a large phase want
     // different fixes, and "13 seconds" alone cannot tell you which this is.
+    requirementFiles: requirementCount,
     timings: {
       seedOutputMs,
       seedCachesMs,
