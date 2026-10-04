@@ -234,6 +234,42 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   // A LINKED document is not an include: it is its own page, rendered separately, and
   // its relative refs resolve against itself. So the base travels through includes
   // only, which is why deps carry a kind.
+  // A SYMLINK MEMBER NEEDS ITS TARGET, or the materialized tree holds a link pointing
+  // at nothing. `revision-tree-materializer` writes a tracked symlink AS A LINK
+  // (entry.mode 120000 -> symlink), which is right — copying the bytes would put two
+  // files where git has one and leave nobody able to say which is authoritative. But a
+  // link whose target is not in the revision dangles, and the render then reports
+  // `could not find <the link's own path>`: a file that exists and resolves to nothing.
+  //
+  // Measured on Skip's course: `homework/ga-turnout.qmd` is a tracked symlink to
+  // `../shared/ga-turnout.qmd`. The walk follows it to read content and admits the
+  // link, so the closure says `missing: none` truthfully, while the build fails on it.
+  // 36 include sites for that file and 30 for `ca-income.qmd`.
+  //
+  // The target is admitted as an ordinary member. When it resolves into library that is
+  // the intended outcome — carried so the render works, and non-triggering because
+  // invalidation only compiles a root that is itself in the change set.
+  //
+  // An EXCLUDED target is not admitted: the project said it is not content, and that
+  // statement wins. The resulting dangling link is the build-provisioning gap reported
+  // separately for `_extensions`, not something to paper over here.
+  const realRoot = (() => { try { return fs.realpathSync(root) } catch { return root } })()
+  const admitLinkTarget = rel => {
+    const abs = path.resolve(root, rel)
+    let real
+    try {
+      if (!fs.lstatSync(abs).isSymbolicLink()) return
+      real = fs.realpathSync(abs)
+    } catch {
+      return
+    }
+    const targetRel = path.relative(realRoot, real).replace(/\\/g, '/')
+    if (!targetRel || targetRel.startsWith('..') || path.isAbsolute(targetRel)) return
+    if (targetRel === rel || excluded(targetRel)) return
+    if (isMarkdownPath(targetRel)) markdown.add(targetRel)
+    else assets.add(targetRel)
+  }
+
   const queue = [{ rel: main, base: path.dirname(main) }]
 
   while (queue.length > 0) {
@@ -248,6 +284,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       continue
     }
     markdown.add(rel)
+    admitLinkTarget(rel)
     const content = fs.readFileSync(abs, 'utf8')
     // The carried base, not this file's own directory — see the note above the queue.
     const scanBase = path.resolve(root, currentBase)
@@ -272,6 +309,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
         }
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
+        admitLinkTarget(targetRel)
       }
     }
   }
