@@ -9,6 +9,7 @@
 
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
 import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
+import { sourceClosureOf } from '../shared/document-roots.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
@@ -177,7 +178,7 @@ export function declaredRootOf(project) {
 }
 
 
-export function selectLiveRootsToCompile(liveRoots, changedFiles) {
+export function selectLiveRootsToCompile(liveRoots, changedFiles, closures = null) {
   const row = { liveRoots }
   // NULL, NOT A THROW. A revision with no declaration is an ordinary project --
   // most of them are -- and refusing its build made every non-book qmd project
@@ -188,7 +189,72 @@ export function selectLiveRootsToCompile(liveRoots, changedFiles) {
   if (!Array.isArray(row?.liveRoots)) return null
   const normalize = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
   const changed = new Set((changedFiles || []).map(normalize))
-  return row.liveRoots.filter(root => changed.has(normalize(root)))
+  // A CHANGE BELONGS TO A ROOT IF THE ROOT'S OWN SOURCE REACHES IT, not only if
+  // it IS the root. Exact path equality meant an edit to an included file matched
+  // nothing, the root was not compiled, and the author's edit silently did not
+  // appear -- which is the one thing Skip's model names as forbidden: "TLDA
+  // should never silently continue displaying an old artifact for the active
+  // root." An author splitting a chapter into includes is inside the one
+  // functional dev workflow, so this is that workflow rather than an extension of
+  // it.
+  //
+  // `closures` is a Map of root -> Set of the files that root's source reaches,
+  // computed by `sourceClosureOf` at the call site where a reader exists. This
+  // function stays pure: it is given the closures or it is not.
+  //
+  // WITHOUT closures it falls back to path equality, which is the previous
+  // behaviour. That is deliberate and NOT a silent fallback: the caller decides
+  // whether to supply them, and a caller that cannot has no reader -- there is
+  // nothing to be silent about, because no closure was ever computed. An include
+  // edit then behaves as it did before this change rather than worse.
+  //
+  // NOT A CROSS-ROOT GRAPH. Each root is asked about its own source only. Two
+  // roots including the same file each reach it independently; a shared file
+  // dirties exactly the roots whose source includes it, which is the existing
+  // closure relation and not an invalidation rule layered on top.
+  return row.liveRoots.filter(root => {
+    const at = normalize(root)
+    if (changed.has(at)) return true
+    const closure = closures?.get(root) ?? closures?.get(at)
+    if (!closure) return false
+    for (const file of changed) {
+      if (closure.has(file)) return true
+    }
+    return false
+  })
+}
+
+/**
+ * Each live root's own source closure, so a change to a file a root INCLUDES
+ * selects that root. Without this the selector matches paths exactly and an
+ * author who splits a chapter into includes gets no rebuild and no error.
+ *
+ * The reader is this revision's own, which is the point: the closure is computed
+ * against the source state being built rather than against whatever is on disk
+ * now, so a file added or removed since admission cannot change what this
+ * revision compiles. That mirrors the live-root snapshot's own rule two
+ * comments down.
+ *
+ * Returns null rather than an empty Map when there is nothing to compute, so the
+ * selector takes its path-equality path explicitly instead of consulting an empty
+ * closure and concluding nothing belongs to anything.
+ */
+async function liveRootClosures(msg, lifecycle) {
+  if (!Array.isArray(msg?.liveRoots) || msg.liveRoots.length === 0) return null
+  const read = async file => {
+    const blobs = await lifecycle.readRevisionFiles(msg.sourceRevision, [file])
+    const bytes = blobs?.get(file)
+    return bytes ? bytes.toString('utf8') : null
+  }
+  const closures = new Map()
+  for (const root of msg.liveRoots) {
+    // Sequential across roots, breadth-first within one: a book has a couple of
+    // live roots and each walk is a handful of reads, so this is bounded by depth
+    // rather than by the project's file count -- which is the cost this repository
+    // measured at 6,755ms for 800 files when work was done per file.
+    closures.set(root, await sourceClosureOf(root, read))
+  }
+  return closures
 }
 
 async function renderRelevance(msg, lifecycle) {
@@ -308,7 +374,7 @@ async function renderRelevance(msg, lifecycle) {
       // This generalizes the forced-rebuild branch rather than removing it: a
       // forced rebuild sets the scope set to the whole manifest, so it still
       // compiles every live root.
-      liveRootsToCompile: selectLiveRootsToCompile(msg.liveRoots, scopeChangedFiles),
+      liveRootsToCompile: selectLiveRootsToCompile(msg.liveRoots, scopeChangedFiles, await liveRootClosures(msg, lifecycle)),
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a
       // talk or worksheet has no `book.chapters` for the adapter to read -- left
@@ -453,7 +519,16 @@ process.on('message', async (msg) => {
         + `source ${t.writeSourceMs}ms`
         + `, ${t.sourceFiles} files / ${Math.round(t.sourceBytes / 1024)}KB`
         + (t.materializedLinks ? ', links materialized' : '')
-        + ')',
+        // WHICH TREES WERE CLONED. A copy-on-write clone costs metadata and a
+        // byte copy costs the tree, so a build that silently lost the clone is a
+        // performance change with no account of itself. Each refusal names its
+        // reason, which `materializeInto` returns rather than logging nowhere.
+        + (t.clonedTrees ? `, ${t.clonedTrees} tree(s) cloned` : '')
+        + (t.copiedTrees ? `, ${t.copiedTrees} copied` : '')
+        + ')'
+        + ((t.cloneFallbacks || []).length > 0
+          ? `\n[build-worker] ${msg.name}: clone refused, copied instead — ${t.cloneFallbacks.join('; ')}`
+          : ''),
       )
     }
     setProjectPathOverride(msg.name, instanceProject)

@@ -175,6 +175,60 @@ async function edgesFrom(file, read) {
  * Returns `[{ path, format }]`, in the order the listing gave, so the result is
  * stable between calls rather than dependent on scan order.
  */
+/**
+ * Every file one root's own source reaches, including the root itself.
+ *
+ * WHAT IT IS FOR. `selectLiveRootsToCompile` matches a changed path against a
+ * live root by exact equality, so an edit to a file the root *includes* matches
+ * nothing and the root is not compiled — the author's edit silently does not
+ * appear. Skip's model forbids exactly that: *"TLDA should never silently
+ * continue displaying an old artifact for the active root."* This answers "does
+ * this change belong to this root" so the selector can stop asking "is this
+ * change literally this root".
+ *
+ * WHY IT IS NOT A CROSS-ROOT DEPENDENCY GRAPH, which his non-goals rule out. An
+ * include is part of one root's own source — the same relation `documentRoots`
+ * uses to decide that an included file is not itself a root. Two roots including
+ * the same file each reach it independently; nothing here relates one root to
+ * another, and a shared library file reached this way dirties only the roots
+ * whose own source includes it. That is the existing closure, not a new notion:
+ * `AGENTS.md` defines a project's synchronized source as the transitive
+ * dependency closure of its declared roots, and this walks the same edges
+ * `documentRootsIn` already walks via `edgesFrom`.
+ *
+ * `read` is the caller's, exactly as `documentRootsIn` takes it — the sync path
+ * passes a checkout reader, the project store passes `readFile`, and a build can
+ * pass the revision's own. Unreadable files contribute no edges rather than
+ * throwing, which is `edgesFrom`'s existing contract and the honest answer: a
+ * file nothing can read cannot be shown to include anything.
+ *
+ * BREADTH-FIRST BY LEVEL, one `read` round per depth rather than per file,
+ * because this repository has already measured what per-file work costs at this
+ * scale — 800 files took 6,755ms against 434ms for 49, the file COUNT being the
+ * whole expense.
+ */
+export async function sourceClosureOf(root, read) {
+  const start = normalize(root)
+  const reached = new Set([start])
+  let frontier = [start]
+  while (frontier.length > 0) {
+    const edges = await Promise.all(frontier.map(file => edgesFrom(file, read)))
+    const next = []
+    for (const target of edges.flat()) {
+      if (!target) continue
+      const at = normalize(target)
+      // A cycle is not an error here. `documentRootsIn` tolerates self-inclusion
+      // as a broken document rather than a non-root, and a closure that threw on
+      // one would refuse to answer for a document that still renders.
+      if (reached.has(at)) continue
+      reached.add(at)
+      next.push(at)
+    }
+    frontier = next
+  }
+  return reached
+}
+
 export async function documentRootsIn(files, read) {
   const candidates = files.filter(file => DOCUMENT_EXTENSION_FORMATS.has(path.extname(file).toLowerCase()))
   if (candidates.length === 0) return []
