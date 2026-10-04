@@ -160,9 +160,25 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   return deps
 }
 
+/**
+ * A reference as a path to resolve, or null when it is not one.
+ *
+ * A LEADING SLASH IS PROJECT-RELATIVE, NOT DISCARDED. Quarto resolves `/shared/x.qmd`
+ * from the project root regardless of where it is written — measured with quarto 1.9.38
+ * from both a top-level document and an included file, both landing on the root copy —
+ * and it rewrites an asset's leading-slash path for the output page's location
+ * (`![](/shared/pic.png)` renders as `src="../shared/pic.png"`).
+ *
+ * This used to return null for those, so the file was neither a member NOR a reported
+ * gap: a closure quietly missing every project-relative reference. Nothing in Skip's
+ * course used the form yet, so it was a trap rather than live damage — and it is the
+ * canonical form, so the trap was about to be stepped in.
+ *
+ * `~/` stays excluded: that is a home-directory path, not a project one.
+ */
 function projectRelativeRef(raw) {
   const ref = String(raw || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
-  if (!ref || isExternal(ref) || ref.startsWith('/') || ref.startsWith('~/')) return null
+  if (!ref || isExternal(ref) || ref.startsWith('~/')) return null
   return ref.replace(/\\/g, '/')
 }
 
@@ -241,7 +257,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     for (const dep of scanMarkdownDeps(content, scanBase, { includeNavigationLinks })) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
-      const targetAbs = path.resolve(scanBase, ref)
+      // A leading slash means the project root, whatever the current base is.
+      const targetAbs = ref.startsWith('/') ? path.resolve(root, `.${ref}`) : path.resolve(scanBase, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
       // Before the existence check: an excluded reference is not a missing one.
