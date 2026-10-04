@@ -200,10 +200,34 @@ async function projectionRequirements(project, ownLifecycle) {
   if (!owner) return []
   const ownerLifecycle = await sourceLifecycleStore(owner)
   const status = revisionStatusOf(ownerLifecycle.listRevisionLifecycles(owner))
-  if (!status?.sourceRevision) return []
+  // BOTH OF THESE REFUSE RATHER THAN RETURNING NOTHING, and the distinction is the whole
+  // defect. A projection that carries nothing renders and then fails inside Quarto with
+  // a message about an extension, which says nothing about the owner lookup that
+  // actually failed. These two emptinesses are not "this document needs nothing" —
+  // a projection HAS an owner by construction, and an owner that has accepted a
+  // revision lists files in it.
+  //
+  // This is a deliberate behaviour change with a blast radius: a projection whose owner
+  // lookup fails now fails its build loudly instead of rendering without requirements.
+  // That is the trade AGENTS.md names — a loud failure beats a silent substitution — and
+  // it is why the diagnostic line below is unconditional.
+  if (!status?.sourceRevision) {
+    throw new Error(
+      `${project.name || 'projection'}: owner ${owner} has no accepted source revision, so the`
+      + ' requirements its documents declare cannot be resolved. Without them the render'
+      + ' would proceed and fail inside Quarto on a missing extension instead.',
+    )
+  }
   const ownerRevision = await ownerLifecycle.readRevision(status.sourceRevision)
   const ownerPaths = (ownerRevision?.files || []).map(entry => entry.path)
-  if (!ownerPaths.length) return []
+  if (!ownerPaths.length) {
+    throw new Error(
+      `${project.name || 'projection'}: owner ${owner} revision ${status.sourceRevision} read back`
+      + ' with no files. An accepted revision lists what it carries, so this is a failed read'
+      + ' rather than an empty revision — note that readRevisionFiles and readRevision'
+      + ' return empty on error (source-lifecycle.mjs:167) rather than reporting it.',
+    )
+  }
 
   const roots = declaredRootOf(project)
   // The document, its `_metadata.yml` chain nearest-first, then the project config —
