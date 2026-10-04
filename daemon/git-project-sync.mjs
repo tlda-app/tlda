@@ -327,6 +327,17 @@ export function createGitProjectSync({
       // nobody authored, includes for content no walk can find. The app reads it and
       // holds no opinion about any particular project's layout.
       const closureConfig = readClosureConfig(extracted)
+      // THE BOOK'S MANIFEST ITEMS, which are the other half of the dead boundary. A
+      // reference from the live root into ANOTHER manifest item is dead (SPEC §3), and
+      // §5 is explicit that this is active suppression rather than a missing edge: the
+      // item stays a book root with its own retained artifact, it just does not join
+      // this live project.
+      //
+      // Keyed on MANIFEST MEMBERSHIP, never on "is a qmd" or "is a chapter", because
+      // §12 makes additional roots outside the manifest ordinary and live. Deadness
+      // comes only from the manifest and the library.
+      const manifestConfig = findQuartoProjectConfigSync(extracted, { eligible: isAnyProjectConfig, fallback: true })
+      const manifestItems = manifestConfig ? bookRootsFrom(manifestConfig.parsed) : []
       const bookConfig = qmdRoots.length
         ? findQuartoProjectConfigSync(extracted, { eligible: isAnyProjectConfig, fallback: true })
         : null
@@ -352,7 +363,18 @@ export function createGitProjectSync({
           // `decks/_metadata.yml` and two `bin/` checkers.
           // The exclude is the walker's, not a filter on its result: an excluded
           // file's own references must not enter the closure either.
-          const closure = scanMarkdownDependencyClosure(candidate, extracted, { exclude: closureConfig.excludes })
+          // SUPPRESSED IN THE WALK, not filtered from its result, which is what §5
+          // means by "active suppression": the walk does not traverse across the edge,
+          // so neither the other item NOR anything only it reaches joins this project.
+          // Filtering the result afterwards would leave a sibling chapter's own
+          // dependencies behind in the closure.
+          //
+          // The candidate itself is never excluded — it is this project's live root,
+          // and it is a manifest item too.
+          const deadItems = manifestItems.filter(item => item !== candidate)
+          const closure = scanMarkdownDependencyClosure(candidate, extracted, {
+            exclude: [...closureConfig.excludes, ...deadItems],
+          })
           for (const item of closure.missing || []) {
             log.info?.(fs.existsSync(path.join(sourceDir, item.path))
               ? `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
@@ -376,6 +398,9 @@ export function createGitProjectSync({
           for (const declared of closureConfig.includes) {
             if (fs.existsSync(path.join(extracted, declared))) live.add(declared)
             else log.info?.(`${project}: .closure declares ${declared} a member, but it is not in the settled tree — leaving it out`)
+          }
+          if (deadItems.length) {
+            log.info?.(`${project}: ${candidate} is the live root; ${deadItems.length} other manifest item(s) are dead for it and are not traversed`)
           }
           if (cutToLibrary.length) {
             log.info?.(`${project}: ${candidate} reaches ${cutToLibrary.length} library file(s) across a dead boundary — not expanding the live project: ${cutToLibrary.slice(0, 6).join(', ')}${cutToLibrary.length > 6 ? ', …' : ''}`)
