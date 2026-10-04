@@ -828,6 +828,10 @@ const main = async () => {
         + `enumeration, so a participant is here because it has rows here`
       console.log(`window: ${globalRows.length} row(s) — ${fleetTotal} fleet, ${sessionTotal} transcript`)
       console.log(`participants derived from those rows: ${streams.size}`)
+      // The streams hold every row this array does, and the totals above are
+      // already computed, so nothing reads it again. Holding the array as well
+      // keeps the whole window reachable for the entire write phase.
+      globalRows = null
     }
 
     const resolved = await lookupParticipants([...streams.keys()], problem)
@@ -920,6 +924,14 @@ const main = async () => {
         fleet: fleetRows.length, transcript: sessionRows.length, expansions: ctx.counter,
       })
       console.log(`${agent.name || agent.id}  ${project}  ${fleetRows.length} fleet + ${sessionRows.length} transcript, ${ctx.counter} expansion(s) -> ${file}`)
+
+      // This participant's file and counts are written, so its rows are not
+      // read again. Dropping the stream lets a row go when no UNFINISHED
+      // participant still holds it -- a row in two streams stays until the
+      // second one is written, which is why this frees less than the row count
+      // suggests. `selected` was taken before the loop, so deleting here does
+      // not disturb the iteration.
+      streams.delete(agentId)
     }
   } finally {
     close()
