@@ -75,21 +75,6 @@ export async function buildQuartoProject(name, log = console.log, {
     )
   }
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
-  // A BOOK WITHOUT A DECLARATION REFUSES. Absence of a live-root snapshot means
-  // "does not select among roots", which is true of an ordinary project and
-  // false of a book: a book that reaches here with no declaration would compile
-  // every one of its chapters, which is precisely the full rebuild the model
-  // exists to prevent, arrived at silently. The revision's own config is the
-  // classifier -- it declares a book or it does not -- so this never catches an
-  // ordinary project, which was the flaw in gating on format or on a root count.
-  if (liveRootsToCompile === null && isBook && !declaredRoots) {
-    throw new Error(
-      `[qmd] ${name}: this revision declares a book of ${fromBook.length} root(s) but records no live-root`
-      + ' declaration, so there is nothing to say which of them to compile. Refusing rather than compiling'
-      + " every chapter, which is the full rebuild this model exists to avoid. Declare tlda.liveRoots in the"
-      + " revision's _quarto.yml.",
-    )
-  }
   // An ordinary project that declares no root has nothing this adapter could
   // build, and saying so is the point: resolving to an empty list and returning
   // `ok: true` is how a build reports success for work it never did.
