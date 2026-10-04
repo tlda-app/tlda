@@ -39,7 +39,7 @@
 // on this renderer having a case for it.
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { getFleetServerUrl, getServerUrl } from '../shared/config.mjs'
 import { ResilientWS, startWsRequest } from '../shared/fleet-transport.mjs'
 import { eventBodyMarkdown, NO_LIMITS } from '../src/fleet/thread-markdown.mjs'
@@ -763,22 +763,41 @@ function compactRow(row, ctx, level, marker = '') {
   return clipped ? `${head}\n${quote(level)}> ${clipped}` : head
 }
 
-// Lines in a file, counted by streaming: the files here reach hundreds of
-// megabytes and reading one whole is the ceiling this already removed once.
-function countLines(file) {
+// A digest over every line of a file EXCEPT the given line numbers, hashing
+// raw bytes including terminators, streamed a megabyte at a time -- the files
+// here reach hundreds of megabytes and reading one whole is the ceiling this
+// already removed once.
+//
+// This exists so the claim "nothing outside the marker lines changed" is a
+// comparison of the two files rather than an inference from what the writing
+// loop meant to do.
+function digestOutsideLines(file, skipLines) {
   const fd = fs.openSync(file, 'r')
-  const buf = Buffer.alloc(1 << 20)
-  let lines = 0, read = 0, lastByte = 0
+  const chunk = Buffer.alloc(1 << 20)
+  const hash = createHash('sha256')
+  let held = Buffer.alloc(0)
+  let lines = 0, hashedLines = 0, read = 0
+  const takeLine = (buf) => {
+    lines++
+    if (skipLines.has(lines)) return
+    hashedLines++
+    hash.update(buf)
+  }
   try {
-    while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      for (let i = 0; i < read; i++) if (buf[i] === 0x0A) lines++
-      lastByte = buf[read - 1]
+    while ((read = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      held = held.length ? Buffer.concat([held, chunk.subarray(0, read)]) : Buffer.from(chunk.subarray(0, read))
+      let at
+      while ((at = held.indexOf(0x0A)) !== -1) {
+        takeLine(held.subarray(0, at + 1))
+        held = held.subarray(at + 1)
+      }
     }
+    // A final line with no terminator is still a line.
+    if (held.length) takeLine(held)
   } finally {
     fs.closeSync(fd)
   }
-  // A final line with no terminator still counts.
-  return lastByte === 0x0A ? lines : lines + 1
+  return { digest: hash.digest('hex'), lines, hashedLines }
 }
 
 const slug = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'unnamed'
@@ -1161,7 +1180,7 @@ const main = async () => {
       }
 
       const TOKEN = EMITTED_MARKER
-      let resolvedTokens = 0, citedRows = 0, uncited = 0
+      let resolvedTokens = 0, citedRows = 0, uncited = 0, bytesProven = 0
 
       // Split a line's bytes into its content and its terminator, so a
       // replacement keeps whatever ended the line -- LF, CRLF, or nothing at
@@ -1246,15 +1265,25 @@ const main = async () => {
             + `${missed.join(',') || 'none'} that did. Refusing to rename a file whose other bytes `
             + `may have moved.`)
         }
-        const beforeLines = lineNo
-        const afterLines = countLines(tmp)
-        if (beforeLines !== afterLines) {
-          throw new Error(`resolving citations changed ${path.relative(OUT, file)} from ${beforeLines} `
-            + `to ${afterLines} line(s), which invalidates every line number already recorded.`)
+        // Both files are still on disk, so this compares them rather than
+        // trusting the loop: identical bytes on every line that held no marker,
+        // and the same number of lines.
+        const was = digestOutsideLines(file, expectedLines)
+        const now = digestOutsideLines(tmp, expectedLines)
+        if (was.lines !== now.lines) {
+          throw new Error(`resolving citations changed ${path.relative(OUT, file)} from ${was.lines} `
+            + `to ${now.lines} line(s), which invalidates every line number already recorded.`)
         }
+        if (was.digest !== now.digest) {
+          throw new Error(`resolving citations altered bytes outside the ${expectedLines.size} marker `
+            + `line(s) of ${path.relative(OUT, file)}: ${was.hashedLines} line(s) hashed either side, `
+            + `digest ${was.digest.slice(0, 16)} became ${now.digest.slice(0, 16)}. Refusing to rename.`)
+        }
+        bytesProven += was.hashedLines
         fs.renameSync(tmp, file)
       }
-      console.log(`resolved ${resolvedTokens} citation(s) covering ${citedRows} row(s)`
+      console.log(`resolved ${resolvedTokens} citation(s) covering ${citedRows} row(s); `
+        + `${bytesProven} line(s) verified byte-identical outside the markers`
         + `${uncited ? `; ${uncited} could not be located and say so` : ''}`)
       // A corpus with unresolved markers or unlocatable rows is not a usable
       // citation corpus: a reader follows a token to nothing, or a record is
