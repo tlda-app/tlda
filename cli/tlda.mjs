@@ -1091,28 +1091,31 @@ async function cmdBookLinkManifest() {
   console.log(`Book manifest: ${dim(config.rel)} — ${items.length} item(s)`)
   console.log(`Owner project: ${owner}  ${dim(dir)}`)
 
-  // THE OWNER MUST DECLARE THE WHOLE MANIFEST, and this is the step whose absence
-  // breaks everything downstream. A link filters the checkout's branch to its
-  // declared roots' closure and leaves the rest as untracked files on disk — so an
-  // owner linked with one root tracks one chapter, and every other manifest item is
-  // absent from the settled tree. Its projection then fails with "configured
-  // document root is absent", which is true and reads like a missing file.
-  //
-  // Measured on a 493-file course copy: linking the owner with `index.qmd` alone left
-  // 27 files tracked, and 16 of 43 items could not be bound.
-  //
-  // Declaring all the items makes the owner's branch carry every item's closure,
-  // which is what the book IS. A roots change triggers the refilter that repopulates
-  // it, so this is the supported path rather than a second mechanism.
-  const ownerMetadata = await api('GET', `/api/projects/${owner}`)
-  await callLocalDaemonLifecycle('project-source-link', {
-    project: owner,
-    sourceDir: dir,
-    projectMetadata: ownerMetadata,
-    documentRoots: items,
-    server: getFlag('server') || null,
-  })
-  console.log(dim(`  owner now declares all ${items.length} manifest items as roots`))
+  // THE OWNER MUST TRACK THE WHOLE MANIFEST, AND FILTERING IS ONE-WAY. A link filters
+  // the checkout's branch to its declared roots' closure and leaves everything else as
+  // untracked files on disk. Measured on the 493-file course copy: an owner linked
+  // with `index.qmd` alone tracked 27 files, and declaring all 43 roots AFTERWARDS did
+  // not recover them — the branch stayed at 27, because a refilter filters the settled
+  // tree and the other 466 files are no longer in it. So the order is not a detail:
+  // the owner has to be linked with every manifest item, or the items it does not
+  // track cannot be bound at all and each reports `configured document root is absent`,
+  // which reads like a missing file rather than an untracked one.
+  const trackedAtOwner = new Set(
+    execFileSync('git', ['ls-files', '-z'], { cwd: dir, maxBuffer: 1 << 28 })
+      .toString().split('\0').filter(Boolean))
+  const untracked = items.filter(item => !trackedAtOwner.has(item))
+  if (untracked.length) {
+    console.error(red(`${owner} does not track ${untracked.length} of the ${items.length} manifest items, so they cannot be bound.`))
+    for (const item of untracked.slice(0, 6)) console.error(dim(`    ${item}`))
+    if (untracked.length > 6) console.error(dim(`    … and ${untracked.length - 6} more`))
+    console.error('')
+    console.error(red('A link filters the branch to its declared roots and leaves the rest untracked;'))
+    console.error(red('that cannot be undone by declaring the roots now. Link the owner with the whole'))
+    console.error(red('manifest in the first place:'))
+    console.error(dim(`    tlda project link ${owner} $(node -e "…manifest items…")`))
+    console.error(dim(`  or run this against a checkout that still tracks all ${items.length} items.`))
+    process.exit(1)
+  }
 
   const created = []
   const existing = []
