@@ -963,16 +963,8 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     // on disk. A branch rewritten to one root's closure cannot merge with another branch of the
     // same repository, which is what a branch per item is for.
     //
-    // NOT THE ONLY REWRITE, and an earlier version of this comment claimed it was. The
-    // not-on-the-branch path inside `standOnWorkBranch` also filters — it runs `settledCommit`,
-    // then `filteredProjectCommit`, then points the work branch at the filtered commit. So an
-    // ordinary link from `main` still rewrites its branch, and this change does not touch that.
-    // What it fixes is the case a worktree per item actually takes: a checkout created ON its
-    // own branch.
-    //
-    // The closure is not lost by leaving the branch alone: it is a revision, written to
-    // `refs/tlda/project/<project>` by the settle path. Git versions the repository; tlda
-    // versions the document closure.
+    // Neither path rewrites it now: the not-on-the-branch path in `standOnWorkBranch` stopped
+    // filtering too, so a link moves a checkout to its work branch and leaves its tree alone.
     : await sourceSync.standOnWorkBranch(project)
       .catch(error => ({ ok: false, status: 'error', reason: error.message }))
   if (!workBranch.ok) log.warn?.(`${project}: linked, but this checkout is not on its work branch — ${workBranch.reason || workBranch.status}`)

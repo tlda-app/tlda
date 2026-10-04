@@ -263,7 +263,7 @@ export function createGitProjectSync({
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
-  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false } = {}) {
+  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null } = {}) {
     const archiveDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-project-tree-'))
     const archive = path.join(archiveDir, 'tree.tar')
     const extracted = path.join(archiveDir, 'tree')
@@ -561,6 +561,11 @@ export function createGitProjectSync({
       const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(workingCommit) : null
       const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', actorMessageBody([...members])]
       if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
+      // CARRIED THROUGH THE FILTER. A revision derived from a commit that carried a guarded
+      // source pin must still carry it: filtering writes this message from scratch, so a trailer
+      // the caller put on the source commit is dropped unless it is handed over. `exact: true` on
+      // the push does not carry it — that is the client's expectation, not the server's pin.
+      if (extraTrailers) args.push('-m', extraTrailers)
       const remoteParent = await rev('refs/tlda/remote/observed')
       const parents = []
       for (const candidate of [parent, workingCommit, remoteParent, acceptedParent]) {
@@ -912,45 +917,19 @@ export function createGitProjectSync({
       // ALSO rejected, the head moved again while we were working, and the next
       // edit cluster will settle it. Retrying here would spin against a project
       // somebody else is actively pushing to.
-      if (combined) return { ok: false, status: 'WrongHead', head: match[1], revision }
-
-      const accepted = (await rev(fetchedRef)) || match[1]
-      const merge = await combineWithAcceptedHead(accepted, revision)
-      if (!merge.ok) {
-        if (merge.status === 'unrelated-histories') {
-          // No merge can exist: the accepted head shares no history with this
-          // checkout (a relink preserved server history the checkout never
-          // descended from). Adopting one lineage over the other is an
-          // operator act, not this code's -- name the state and point at the
-          // recovery; the refusal channel carries it with its all-clear.
-          const reason = `${project}: the accepted source shares no history with this checkout (accepted ${accepted.slice(0, 7)}); relink adopting local history to resume sync`
-          log.warn?.(reason)
-          return { ok: false, status: 'unrelated-histories', head: accepted, revision, reason }
-        }
-        // HELD, and named as what it is. Both sides are recoverable: the
-        // person's work is their own commit on their branch, and the accepted
-        // head is parked at fetchedRef. Nothing is discarded and no winner is
-        // picked -- choosing one is not this code's decision to make.
-        log.warn?.(`${project}: holding — the accepted source and this checkout both changed ${merge.conflicted?.join(', ') || 'the same content'}`)
-        return {
-          ok: false,
-          status: 'conflict-held',
-          head: accepted,
-          revision,
-          conflicted: merge.conflicted || [],
-        }
-      }
-
-      // A two-parent commit whose tree is the combination. The accepted head is
-      // a parent, so the server's ancestry rule is satisfied; our revision is
-      // the other, so nothing of the person's is orphaned. It is created as a
-      // loose object and pushed -- no local ref, no branch move, no checkout.
-      const combinedRevision = (await git([
-        'commit-tree', merge.tree, '-p', accepted, '-p', revision,
-        '-m', `combine ${revision.slice(0, 7)} with accepted ${accepted.slice(0, 7)}`,
-        '-m', actorMessageBody(members),
-      ])).stdout.trim()
-      return pushRevision(combinedRevision, { forceRebuild, members, combined: true, pushTarget })
+      // WRONGHEAD IS RETURNED, NEVER COMBINED HERE.
+      //
+      // This built a combined revision — a merge of the accepted head with this one — and pushed
+      // it. That is a NEW revision commit, and a new revision must name the build tree it was
+      // formed against. It cannot: the merged tree belongs to neither side's branch commit, and
+      // carrying the incoming trailer forward would associate it with a tree it was not built
+      // from — the substitution this whole field exists to prevent.
+      //
+      // Pushing it and refusing later in assembly is not the same outcome: the submission exists,
+      // the queue admits it, and the failure arrives under the wrong subject. Returning WrongHead
+      // leaves the caller to settle again against the accepted head, which is what the person's
+      // own next save does anyway.
+      return { ok: false, status: 'WrongHead', head: match[1], revision }
     }
   }
 
@@ -1350,7 +1329,10 @@ export function createGitProjectSync({
       // The baseline stays reachable through the branch commit, as before, never through a ref of
       // its own.
       await git(['update-ref', workBranchRef, candidate])
-      const roomRevision = await filteredProjectCommit(candidate, { namesBuildTree: true })
+      const roomRevision = await filteredProjectCommit(candidate, {
+        namesBuildTree: true,
+        extraTrailers: hasExpectedRevision ? formatGuardedSourcePinTrailer(pin) : null,
+      })
       await git(['update-ref', localRef, roomRevision.commit])
       // Materialize narrowly: requested paths unconditionally, plus genuine
       // merged pin-side changes only where the workdir still holds baseline
@@ -1483,11 +1465,14 @@ export function createGitProjectSync({
         // status reports MM. Disk untouched.
         await git(['reset', '-q', '--mixed'])
       }
-      if (candidate === lastSubmittedRevision) {
+      // THE SUBMITTED IDENTITY, not the branch commit. The settle path dedups on the revision it
+      // pushes; this compared the candidate, so a watcher echo of a room submit could resubmit the
+      // same revision under a different comparison.
+      if (roomRevision.commit === lastSubmittedRevision) {
         return { ok: true, status: 'already-submitted', revision: candidate, dropped: [] }
       }
       const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: candidate })
-      if (submitted?.ok) lastSubmittedRevision = candidate
+      if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
       return { ...submitted, dropped: [] }
     } finally {
       await fs.promises.rm(scratchDir, { recursive: true, force: true })
@@ -1733,10 +1718,8 @@ export function createGitProjectSync({
           // build changes. What changes is that the person's branch keeps their files.
           const linkedSource = await settledCommit()
           await git(['update-ref', workBranchRef, linkedSource.commit])
-          // Point HEAD at the already-created project branch without rewriting
-          // the working directory. Files outside the project become ordinary
-          // untracked checkout contents; link must not delete them merely to
-          // make the branch contain less.
+          // Point HEAD at the project branch without rewriting the working directory. The branch
+          // carries the whole tracked tree, so nothing of theirs becomes untracked by linking.
           await git(['symbolic-ref', 'HEAD', workBranchRef])
           await git(['reset', '-q', '--mixed'])
         }

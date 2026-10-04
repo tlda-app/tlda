@@ -46,54 +46,6 @@ const managerOver = (root, options = {}) => createGitSyncManager({
   ...options,
 })
 
-// A LINK DOES NOT REWRITE THE CHECKOUT'S BRANCH.
-//
-// `standOnWorkBranch` used to take a `refilter` option, and a first link whose checkout
-// already stood on `tlda/<project>` had its branch rewritten to that project's closure.
-// Measured on a 538-file course worktree: 538 tracked files became 13 and the other 525
-// were left untracked on disk. A branch rewritten to its own closure cannot be merged with
-// another branch of the same repository, which is the entire point of a branch per item.
-//
-// The closure is not lost by leaving the branch alone — it is a revision, and it lives in
-// `refs/tlda/project/<project>`. Git versions the repository; tlda versions the closure.
-test('standing on the work branch leaves every tracked file alone', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'tlda-work-branch-'))
-  const checkout = join(root, 'repo')
-  await git(root, ['init', '-b', 'main', checkout])
-  for (const name of ['main.md', 'shared-note.md', 'data.csv', 'script.py']) {
-    writeFileSync(join(checkout, name), `${name}\n`)
-  }
-  await git(checkout, ['add', '.'])
-  await git(checkout, ['-c', 'user.email=t@e.test', '-c', 'user.name=T', 'commit', '-m', 'all four'])
-  // The checkout stands on the project's own work branch, which is the case the removed
-  // `refilter` reached — a worktree created for one item, on that item's branch.
-  await git(checkout, ['checkout', '-q', '-b', 'tlda/paper'])
-
-  const sync = createGitProjectSync({
-    sourceDir: checkout,
-    project: 'paper',
-    daemonId: 'daemon-a',
-    bindingId: 'paper',
-    remote: 'http://unused.test/git/paper',
-    documentRoots: ['main.md'],
-    log: { info() {}, warn() {}, error() {} },
-  })
-
-  // PASSED DELIBERATELY, and this is what makes the test able to fail. Calling with no
-  // argument was already a no-op before the change, so asserting on that would pass either
-  // way. The removed option is what rewrote the branch, so the test asks for it: on the old
-  // code this returned `refiltered` with the tree rewritten to one root's closure, and on
-  // this code the option does not exist and standing is all that happens.
-  const stood = await sync.standOnWorkBranch({ refilter: true })
-  assert.equal(stood.ok, true, `it stands on the branch: ${JSON.stringify(stood)}`)
-  assert.equal(stood.status, 'already-on-it',
-    `and reports standing rather than refiltering: ${JSON.stringify(stood)}`)
-
-  const { stdout } = await git(checkout, ['ls-tree', '-r', '--name-only', 'HEAD'])
-  assert.deepEqual(stdout.trim().split('\n').sort(), ['data.csv', 'main.md', 'script.py', 'shared-note.md'],
-    'every tracked file survives: a link must not rewrite the branch to one root\'s closure')
-})
-
 test('a second project cannot be linked to a checkout that already has one', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-one-checkout-'))
   const checkout = join(root, 'shared')

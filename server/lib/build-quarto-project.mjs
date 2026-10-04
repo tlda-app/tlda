@@ -83,8 +83,8 @@ export async function buildQuartoProject(name, log = console.log, {
   // `ok: true` is how a build reports success for work it never did.
   if (liveRootsToCompile === null && declared.length === 0) {
     throw new Error(
-      `[qmd] ${name}: no document root to build. Neither the project's declared roots nor`
-      + ` book.chapters in the revision's _quarto.yml names one, so there is nothing to render.`,
+      `[qmd] ${name}: no document root to build. The project declares no document root, so there`
+      + ' is nothing to render.',
     )
   }
 
@@ -132,10 +132,17 @@ export async function buildQuartoProject(name, log = console.log, {
   const toc = linkBook({
     project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
     // The part/chapter classification, from this revision's own config.
-    // NO BOOK ENTRIES. These came from the same book config the root selection above stopped
-    // consulting, and an item project has none to declare: it links one artifact. Keeping them
-    // would hand every item the whole book's entry list, which is the defect one line up.
-    declaredEntries: null,
+    // Read from the config directly, rather than gated on whether this project "is a book".
+    //
+    // `book-link.mjs:54` builds `levelFor` from these and then iterates `declaredRoots`, so an
+    // entry supplies the LEVEL of a root it was given and never the set or the order. That is
+    // what separates this read from the build-root read that was deleted: the build asked "does
+    // a tree declare a book, so am I the book", which is false for every item, while the linker
+    // asks "what level is this root", which the config answers for whatever roots it is handed.
+    //
+    // So an item linking one root gets that root's level when the config names it and nothing
+    // otherwise. No item is handed the book's root set — that defect was in the set.
+    declaredEntries: declaredEntriesOfRevision(projectDir),
   })
   // THE PHASE SPLIT, on one line, in the same shape as the instance timing the
   // worker already prints. Linking is the phase Skip's model says must stay

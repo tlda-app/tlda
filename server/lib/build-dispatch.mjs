@@ -1071,8 +1071,9 @@ export function createDispatcherWithOptions(transport, options = {}) {
     const git = await lifecycle.gitRepository()
     const meta = await git.readCommitMeta(job.sourceRevision)
     const buildTree = parseBuildTreeTrailer(meta?.message)
-    // No trailer is the ordinary case and means assemble the revision: the two trees were one
-    // commit, or the revision predates this field. Not distinguishable, and not a decision.
+    // A revision with no trailer is passed through unchanged and the assembler refuses it by
+    // name. Nothing is decided here: this stage reads what the revision says and does not
+    // substitute a tree for one that says nothing.
     return buildTree ? { ...job, buildTree } : job
   }
   async function withScopeHeads(job) {

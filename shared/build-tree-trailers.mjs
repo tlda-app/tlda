@@ -18,11 +18,12 @@
 // version `quarto add` output and make one library edit rebuild every book root. So the
 // revision names a second, fuller commit for assembly and keeps its own identity.
 //
-// ABSENCE IS NOT A SIGNAL. A revision carries no trailer when its tree and its branch's tree
-// are the same commit — a commit cannot name its own sha — and also when it predates this
-// field, or when the daemon that wrote it does. None of those is distinguishable from the
-// others and none needs to be: a reader with no trailer assembles the revision, which is
-// what every build did before this existed.
+// ABSENCE IS NOT A SIGNAL, AND NOT A PERMISSION. A reader that finds no trailer cannot
+// assemble anything: it does not know whether this revision's tree is sufficient, and finding
+// out by building it is how a render produces the wrong source and then fails on a missing
+// extension, pointing at the wrong cause. Every writer that forms a revision names its build
+// tree, so absence means a writer that has not been brought under that rule — including every
+// revision written before this field existed.
 
 /** `Tlda-Build-Tree: <sha>`, on its own line, surrounding whitespace ignored. */
 /** Any line claiming to be this trailer, however malformed its value. */
