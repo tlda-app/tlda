@@ -11178,16 +11178,22 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     } finally {
       projectListTimer?.({ project_count: projectRows?.length ?? null })
     }
+    const sourceBoundProjects = new Set(
+      (Array.isArray(source_bindings) ? source_bindings : [])
+        .map(binding => binding?.project)
+        .filter(project => typeof project === 'string'),
+    )
     let projectIndex = 0
     for (const projectRow of projectRows) {
+      const currentProjectIndex = projectIndex++
+      if (!sourceBoundProjects.has(projectRow.name)) continue
       const git = createSourceGitStore({ gitDir: join(getProjectsDir(), projectRow.name, '.source-lifecycle', 'git') })
       const headTimer = startHelloOperationTiming(projectHeadTrace, 'git.head', {
         phase: 'project-heads',
         project: projectRow.name,
-        project_index: projectIndex,
+        project_index: currentProjectIndex,
         project_count: projectRows.length,
       })
-      projectIndex += 1
       let revision
       try {
         revision = await git.head(projectRow.name)
