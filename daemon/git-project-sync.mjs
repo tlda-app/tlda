@@ -13,7 +13,6 @@ import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
-import { resolvesIntoBookLibrary } from '../shared/book-library.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
 
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
@@ -380,18 +379,25 @@ export function createGitProjectSync({
               ? `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
               : `${project}: ${candidate} references ${item.path}, which is not in the project — leaving it out of the revision`)
           }
-          const live = new Set()
-          const cutToLibrary = []
-          for (const file of closure.files) {
-            if (file === candidate) { live.add(file); continue }
-            // THE DEAD BOUNDARY (SPEC §3, §5), on RESOLVED paths. The chapter really
-            // does `{{< include >}}` `chapters/shared-code.qmd`, so the walk is right
-            // to find it; what removes it is that it resolves into `root/shared`.
-            // Skip: *"being in root/shared ... is what makes it library"*, *"or
-            // root/data"* — and vendored material is library too, *"it's not code"*.
-            if (resolvesIntoBookLibrary(extracted, file)) { cutToLibrary.push(file); continue }
-            live.add(file)
-          }
+          // LIBRARY IS PRESENT AND DEAD, NOT ABSENT. Skip, 2026-10-04: *"it's present
+          // but dead."* Cutting it from the closure broke a real render — his
+          // chapter-standard-deviation does `{{< include shared/shared-code.qmd >}}` on
+          // line 6, and the build failed with `could not find file …/shared/shared-code.qmd`
+          // because the file was no longer a member. Present so the include resolves.
+          //
+          // THE DEAD HALF NEEDS NOTHING HERE, because it already exists at invalidation.
+          // `selectLiveRootsToCompile` (bin/build-worker.mjs:180) compiles a live root
+          // only when THE ROOT ITSELF is in the change set:
+          //
+          //     return row.liveRoots.filter(root => changed.has(normalize(root)))
+          //
+          // A library file is not a root, so editing one already triggers no compile.
+          // SPEC §8 — *"we just don't rebuild shit because the library has changed"* —
+          // is enforced where invalidation happens, and membership was never the place
+          // for it. The cross-item cut above is different: it keeps a sibling chapter's
+          // whole subtree out of this project, and nothing includes a manifest item, so
+          // it cannot break a render the way this did.
+          const live = new Set(closure.files)
           // Declared members: content no walk can find, because nothing in the text
           // refers to it. Reported when a declaration names something absent, rather
           // than silently adding a path that is not there.
@@ -401,9 +407,6 @@ export function createGitProjectSync({
           }
           if (deadItems.length) {
             log.info?.(`${project}: ${candidate} is the live root; ${deadItems.length} other manifest item(s) are dead for it and are not traversed`)
-          }
-          if (cutToLibrary.length) {
-            log.info?.(`${project}: ${candidate} reaches ${cutToLibrary.length} library file(s) across a dead boundary — not expanding the live project: ${cutToLibrary.slice(0, 6).join(', ')}${cutToLibrary.length > 6 ? ', …' : ''}`)
           }
           closures.set(candidate, live)
           continue
