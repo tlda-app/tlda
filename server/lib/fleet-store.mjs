@@ -325,7 +325,7 @@ const ACTIVITY_FTS_PRUNE_BATCH_MAX = envNumber('TLDA_ACTIVITY_FTS_PRUNE_BATCH_MA
 
 const DAEMON_OUTBOX_LEDGER_RETENTION_MS =
   Number(process.env.TLDA_DAEMON_OUTBOX_LEDGER_RETENTION_DAYS || 7) * 24 * 60 * 60 * 1000
-// And the sweep itself is time-boxed, so it never lands on a per-envelope path.
+// Once an hourly prune is due, processed marks drain bounded batches until one is short.
 const DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS =
   Number(process.env.TLDA_DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS || 60 * 60 * 1000)
 const DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX = 100
