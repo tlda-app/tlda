@@ -686,7 +686,10 @@ async function expandRow(row, ctx, level) {
     // second pass replaces the text WITHIN that line -- adding and removing no
     // lines, so every recorded line number stays valid.
     const token = nextToken('fold')
-    ctx.folds.set(token, { kind: 'fold', ids: elided.map(r => `${r.source}:${r.id}`), count: elided.length, pad: quote(level + 1) })
+    ctx.folds.set(token, {
+      kind: 'fold', ids: elided.map(r => `${r.source}:${r.id}`), count: elided.length,
+      pad: quote(level + 1), anchor,
+    })
     nested.push(`${quote(level + 1)}<!--${token}-->`)
     elided = []
   }
@@ -1166,6 +1169,7 @@ const main = async () => {
           groups.get(at.file).push(at)
         }
         const cites = []
+        const runsByFile = []
         for (const [target, entries] of [...groups].sort()) {
           entries.sort((a, b) => a.ordinal - b.ordinal)
           const runs = []
@@ -1174,13 +1178,30 @@ const main = async () => {
             if (last && e.ordinal === last.lastOrdinal + 1) { last.end = e.end; last.lastOrdinal = e.ordinal }
             else runs.push({ start: e.start, end: e.end, lastOrdinal: e.ordinal })
           }
+          runsByFile.push({ target, runs })
           cites.push(`${target}:${runs.map(r => `${r.start}-${r.end}`).join(',')}`)
         }
-        return { text: cites.join(' · '), missing, located: fold.ids.length - missing }
+        // Structured, because the formatted text cannot be reparsed safely: a
+        // participant file name contains hyphens, so counting hyphens counted
+        // file names as ranges.
+        return {
+          text: cites.join(' · '),
+          missing,
+          located: fold.ids.length - missing,
+          fileCount: runsByFile.length,
+          rangeCount: runsByFile.reduce((n, g) => n + g.runs.length, 0),
+          runsByFile,
+        }
       }
 
       const TOKEN = EMITTED_MARKER
-      let resolvedTokens = 0, citedRows = 0, uncited = 0, bytesProven = 0
+      let resolvedTokens = 0, citedRows = 0, uncited = 0, bytesProven = 0, appendixEntries = 0
+      // A direct citation wider than this is unreadable on a line, so its
+      // complete mapping goes to an appendix in the same file and the fold line
+      // points at it. The test is the rendered width, not the row count: three
+      // rows in three files is short, and hundreds of rows in one run is one
+      // range.
+      const DIRECT_CITATION_WIDTH = 240
 
       // Split a line's bytes into its content and its terminator, so a
       // replacement keeps whatever ended the line -- LF, CRLF, or nothing at
@@ -1192,6 +1213,56 @@ const main = async () => {
           return [buf.subarray(0, buf.length - (crlf ? 2 : 1)), buf.subarray(buf.length - (crlf ? 2 : 1))]
         }
         return [buf, Buffer.alloc(0)]
+      }
+
+      // Citations are computed before anything is written, so a file's appendix
+      // can be appended and its line spans recorded before the fold lines that
+      // point at it are patched.
+      const citations = new Map()
+      for (const [token, fold] of pendingFolds) {
+        citations.set(token, { fold, ...citationFor(fold) })
+      }
+
+      // Appending moves no existing line, so every own-row span already
+      // recorded stays true and the appendix's own spans are recorded as it is
+      // written.
+      const appendixAt = new Map()
+      for (const file of byFile.keys()) {
+        const long = [...citations].filter(([, c]) => c.fold.file === file && c.fold.kind === 'fold'
+          && c.text.length > DIRECT_CITATION_WIDTH)
+        // Keyed by TOKEN, never by anchor: an expansion anchor repeats across
+        // participant files, and one expansion flushes a separate fold for each
+        // run of elided rows around an uncitable one -- so several folds in the
+        // same file can carry the same anchor.
+        if (!long.length) continue
+        let at = digestOutsideLines(file, new Set()).lines
+        const handle = fs.openSync(file, 'a')
+        try {
+          const write = (text) => { fs.writeFileSync(handle, `${text}\n`); at += 1 }
+          write('')
+          write('## Citation locations')
+          write('')
+          write('The complete line ranges for expansions whose mapping is too wide to read on')
+          write('one line. Every range is here; none was dropped or merged.')
+          for (const [token, c] of long) {
+            write('')
+            const start = at + 1
+            write(`### ${c.fold.anchor} · ${c.fold.count} row(s) · ${c.rangeCount} range(s)`)
+            // (3) The target named once, then one range per line. Putting every
+            // range on one line reproduced the wall this appendix exists to
+            // remove. Every range is here; none is capped or merged.
+            for (const g of c.runsByFile) {
+              write('')
+              write(`${g.target}`)
+              for (const r of g.runs) write(`- ${r.start}-${r.end}`)
+            }
+            appendixAt.set(token, { start, end: at })
+            appendixEntries++
+          }
+          write('')
+        } finally {
+          fs.closeSync(handle)
+        }
       }
 
       for (const file of byFile.keys()) {
@@ -1224,12 +1295,21 @@ const main = async () => {
             fs.writeFileSync(out, buf)
             return
           }
-          const { text: where, missing, located } = citationFor(fold)
+          const { text: where, missing, located } = citations.get(m[1])
           citedRows += located
           uncited += missing
+          const spot = fold.kind === 'fold' ? appendixAt.get(m[1]) : null
+          // An appendix pointer is deliberately shaped unlike a record range:
+          // it names no file and says where in THIS file to read the mapping,
+          // so the two are told apart when they are verified.
+          const cite = citations.get(m[1])
+          const body = spot
+            ? `${fold.pad}⋯ ${fold.count} row(s) ⋯  ${cite.fileCount} file(s), `
+              + `${cite.rangeCount} range(s) — listed in this file at lines ${spot.start}-${spot.end}`
+            : `${fold.pad}⋯ ${fold.count} row(s) ⋯${where ? `  ${where}` : ''}${missing ? `  (${missing} not located)` : ''}`
           const replacement = fold.kind === 'loc'
             ? text.replace(TOKEN, where ? `· ${where}` : '· (not located)')
-            : `${fold.pad}⋯ ${fold.count} row(s) ⋯${where ? `  ${where}` : ''}${missing ? `  (${missing} not located)` : ''}`
+            : body
           if (replacement.includes('\n')) {
             throw new Error(`resolving a citation produced a newline at ${path.relative(OUT, file)}:${lineNo}, `
               + `which would shift every line number already recorded. Refusing to corrupt the citations.`)
@@ -1284,6 +1364,7 @@ const main = async () => {
       }
       console.log(`resolved ${resolvedTokens} citation(s) covering ${citedRows} row(s); `
         + `${bytesProven} line(s) verified byte-identical outside the markers`
+        + `${appendixEntries ? `; ${appendixEntries} mapping(s) listed in a citation appendix` : ''}`
         + `${uncited ? `; ${uncited} could not be located and say so` : ''}`)
       // A corpus with unresolved markers or unlocatable rows is not a usable
       // citation corpus: a reader follows a token to nothing, or a record is
