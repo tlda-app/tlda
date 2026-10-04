@@ -328,6 +328,7 @@ const DAEMON_OUTBOX_LEDGER_RETENTION_MS =
 // And the sweep itself is time-boxed, so it never lands on a per-envelope path.
 const DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS =
   Number(process.env.TLDA_DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS || 60 * 60 * 1000)
+const DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX = 100
 
 export class FleetStore {
   constructor(dbPath, options = {}) {
@@ -6543,11 +6544,18 @@ export class FleetStore {
   _pruneDaemonOutboxLedger() {
     const now = Date.now();
     if (now - (this._lastOutboxLedgerPrune || 0) < DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS) return;
-    this._lastOutboxLedgerPrune = now;
     const cutoff = new Date(now - DAEMON_OUTBOX_LEDGER_RETENTION_MS).toISOString();
     this._daemonOutboxProcessedPrune ||= this.db.prepare(
-      'DELETE FROM daemon_outbox_processed WHERE processed_at < ?');
-    const removed = this._daemonOutboxProcessedPrune.run(cutoff).changes;
+      `DELETE FROM daemon_outbox_processed
+       WHERE id IN (
+         SELECT id
+         FROM daemon_outbox_processed
+         WHERE processed_at < ?
+         ORDER BY processed_at ASC
+         LIMIT ?
+       )`);
+    const removed = this._daemonOutboxProcessedPrune.run(cutoff, DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX).changes;
+    if (removed < DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX) this._lastOutboxLedgerPrune = now;
     if (removed > 0) console.log(`[fleet-store] pruned ${removed} daemon outbox ledger rows older than ${cutoff}`);
   }
 
