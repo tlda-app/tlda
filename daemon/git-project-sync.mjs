@@ -1523,6 +1523,12 @@ export function createGitProjectSync({
       return false
     }
     await git(['merge', '--ff-only', fetched])
+    // The member ref follows the branch, as it does on every settle
+    // (`commitSettledTree` moves both together). `members()` — the watcher's
+    // gate and the recovery sweep's filter — reads `localRef`, so without this
+    // a document the accepted head just brought in stays invisible to the
+    // watcher until some later settle happens to advance it.
+    await git(['update-ref', localRef, fetched])
     return true
   }
 
