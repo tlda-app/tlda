@@ -1041,21 +1041,25 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
   }
 
-  // Report height to parent
-  function reportHeight() {
-    // Prefer <main> bottom to avoid hidden Quarto sidebar/nav inflating height
+  // Prefer <main> bottom to avoid hidden Quarto sidebar/nav inflating height,
+  // and because body/documentElement scrollHeight include the height the parent
+  // sets on the embed — they stay put while the page reflows.
+  function contentHeight() {
     var main = document.querySelector('main');
-    var h;
     if (main) {
       var rect = main.getBoundingClientRect();
-      h = Math.ceil(rect.bottom + window.scrollY);
-    } else {
-      h = Math.max(
-        document.body.scrollHeight,
-        document.body.offsetHeight,
-        document.documentElement.scrollHeight
-      );
+      return Math.ceil(rect.bottom + window.scrollY);
     }
+    return Math.max(
+      document.body.scrollHeight,
+      document.body.offsetHeight,
+      document.documentElement.scrollHeight
+    );
+  }
+
+  // Report height to parent
+  function reportHeight() {
+    var h = contentHeight();
     if (h > 0 && window.parent !== window) {
       window.parent.postMessage({
         type: 'tlda-resize',
@@ -1506,7 +1510,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(function() {
-      var h = document.body.scrollHeight;
+      var h = contentHeight();
       if (Math.abs(h - lastHeight) > 10) {
         lastHeight = h;
         reportHeight();
