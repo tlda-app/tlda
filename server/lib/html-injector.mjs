@@ -1192,6 +1192,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var img = fig.querySelector('img[src$=".svg"]');
       if (!img) return;
       if (fig.closest('.image-toggle')) return;
+      // The index is the figure's position among ALL candidates in document
+      // order — figures skipped for an inactive tab pane still take their
+      // number, so a later report cannot re-address a figure that an earlier
+      // one already shaped under the same index.
+      var figIndex = globalIdx++;
       var tabPane = fig.closest('.tab-pane');
       if (tabPane && !tabPane.classList.contains('active')) return;
       var rect = fig.getBoundingClientRect();
@@ -1206,8 +1211,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         h: rect.height,
         id: img.id || fig.id || null,
         caption: (fig.querySelector('figcaption') || {}).textContent || null,
-        index: globalIdx++,
+        index: figIndex,
         group: tabset ? (tabset.id || 'tabset-' + tabset.dataset.group || null) : null,
+        pane: tabPane ? (tabPane.id || null) : null,
       });
     });
 
@@ -1218,6 +1224,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     inlineSvgs.forEach(function(svg) {
       var wrapper = svg.parentElement;
       if (wrapper.closest('.image-toggle')) return;
+      var figIndex = globalIdx++;
       var tabPane = wrapper.closest('.tab-pane');
       if (tabPane && !tabPane.classList.contains('active')) return;
       // Fix case-sensitive viewBox attribute (svglite outputs lowercase "viewbox")
@@ -1236,7 +1243,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var wrapperRect = wrapper.getBoundingClientRect();
       if (wrapperRect.height < 10) return;
       // Tag wrapper for transform messages and set up clipping
-      wrapper.dataset.figureIdx = String(globalIdx);
+      wrapper.dataset.figureIdx = String(figIndex);
       wrapper.style.overflow = 'hidden';
       var tabset = wrapper.closest('.panel-tabset');
       var figEl = wrapper.closest('figure');
@@ -1249,8 +1256,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         h: wrapperRect.height,
         id: (figEl && figEl.id) || wrapper.id || null,
         caption: figEl ? (figEl.querySelector('figcaption') || {}).textContent || null : null,
-        index: globalIdx++,
-        group: tabset ? (tabset.id || 'tabset-' + (tabset.dataset.group || globalIdx)) : null,
+        index: figIndex,
+        group: tabset ? (tabset.id || 'tabset-' + (tabset.dataset.group || figIndex)) : null,
+        pane: tabPane ? (tabPane.id || null) : null,
       });
     });
 

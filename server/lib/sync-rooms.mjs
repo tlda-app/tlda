@@ -172,6 +172,7 @@ const customShapeSchemas = {
       caption: T.optional(T.string),
       group: T.optional(T.string),
       figureIdx: T.optional(T.number),
+      paneId: T.optional(T.string),
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.svg-figure',

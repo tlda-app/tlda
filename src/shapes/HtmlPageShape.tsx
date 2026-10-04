@@ -1347,6 +1347,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
             svgUrl: string; inline?: boolean; offsetX?: number; offsetY: number; w: number; h: number;
             id: string | null; caption: string | null; index: number;
             group?: string | null;
+            pane?: string | null;
           }>
           // Batch: collect all new shapes, create in one call
           const toCreate: any[] = []
@@ -1368,20 +1369,26 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                   offsetY: fig.offsetY,
                   caption: fig.caption || undefined,
                   group: fig.group || undefined,
+                  paneId: fig.pane || undefined,
                   figureIdx: fig.inline ? fig.index : undefined,
                 },
               })
             } else {
+              const existingPane = (existing as any).props.paneId || null
+              const incomingPane = fig.pane || null
               const newX = current.x + (fig.offsetX || 0)
               const newY = current.y + fig.offsetY
+              // pane identity rides the update path too: shapes created before
+              // the field existed still receive it here, with no delete/recreate.
               if (Math.abs((existing as any).x - newX) > 3 ||
                   Math.abs((existing as any).y - newY) > 3 ||
-                  Math.abs((existing as any).props.h - fig.h) > 3) {
+                  Math.abs((existing as any).props.h - fig.h) > 3 ||
+                  existingPane !== incomingPane) {
                 editor.store.update(figShapeId, (s: any) => ({
                   ...s,
                   x: newX,
                   y: newY,
-                  props: { ...s.props, w: fig.w, h: fig.h },
+                  props: { ...s.props, w: fig.w, h: fig.h, paneId: fig.pane || undefined },
                 }))
               }
             }
