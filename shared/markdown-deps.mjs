@@ -235,12 +235,9 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   // its relative refs resolve against itself. So the base travels through includes
   // only, which is why deps carry a kind.
   const queue = [{ rel: main, base: path.dirname(main) }]
-  const basedOn = new Map([[main, path.dirname(main)]])
 
   while (queue.length > 0) {
-    const entry = queue.shift()
-    const current = typeof entry === 'string' ? entry : entry.rel
-    const currentBase = typeof entry === 'string' ? path.dirname(current) : entry.base
+    const { rel: current, base: currentBase } = queue.shift()
     if (!current || markdown.has(current)) continue
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
@@ -271,7 +268,6 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
         if (!markdown.has(targetRel)) {
           // An include keeps the current base; anything else starts from itself.
           const childBase = dep.kind === 'include' ? currentBase : path.dirname(targetRel)
-          basedOn.set(targetRel, childBase)
           queue.push({ rel: targetRel, base: childBase })
         }
       } else if (isReferencedAsset(targetRel)) {
