@@ -35,7 +35,7 @@ import {
   existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync,
   copyFileSync, renameSync, rmSync,
 } from 'fs'
-import { join, basename, dirname, resolve } from 'path'
+import { join, dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { availableParallelism, tmpdir } from 'os'
 
@@ -318,40 +318,28 @@ async function buildCurrentDvi(ctx) {
 }
 
 /**
- * Where a target's `.tex` actually lives, asked of the project's declared
- * document roots.
+ * Where a target's `.tex` actually lives, asked of the build's own record.
  *
- * Both callers below used to do this instead: take the project's `mainFile`,
- * and if its basename didn't match the target, GUESS `<texBase>.tex` at the
- * checkout root. That guess is wrong for any project whose roots sit in a
+ * Both callers below used to GUESS `<texBase>.tex` at the checkout root for a
+ * non-primary target, which is wrong for any project whose documents sit in a
  * subdirectory — a second root at `revision/appendix.tex` was looked for at
- * `appendix.tex`, which is not there, so the target's historical compile could
- * not run at all. The primary root worked and every other root did not.
+ * `appendix.tex`, and the target's historical compile could not run at all.
+ * The per-target record the build writes carries the real path, so ask it. No
+ * default: a texBase that has no build target is a caller bug, and it says so
+ * rather than compiling something else or looking in the wrong place.
  *
- * The roots are the declaration and they carry the real path, so ask them. No
- * default: a texBase that is not a declared root is a caller bug, and it says
- * so rather than compiling something else or looking in the wrong place.
+ * The stored document-root declaration is deliberately not consulted: it is
+ * not entry-point authority — the build's per-target record is.
  */
 async function targetMainFile(name, texBase) {
   const project = await readProject(name)
 
-  // The declaration first.
-  const roots = Array.isArray(project?.documentRoots) ? project.documentRoots : []
-  const root = roots.find(r => r?.path && basename(r.path).replace(/\.tex$/, '') === texBase)
-  if (root) return root.path
-
-  // Then what the last build recorded per target. This is NOT a hypothetical
-  // branch and not an invented default: measured on the live box, 8 of the 21
-  // LaTeX projects have an EMPTY documentRoots and all 8 carry a complete
-  // targets[] with {texBase, mainFile}. Dropping this would have thrown on
-  // every historical page of all eight.
   const targets = Array.isArray(project?.targets) ? project.targets : []
   const target = targets.find(t => t?.texBase === texBase && t?.mainFile)
   if (target) return target.mainFile
 
   throw new Error(
-    `no document root or build target named "${texBase}" in ${name} — ` +
-    `roots: ${roots.map(r => r?.path).filter(Boolean).join(', ') || '(none)'}; ` +
+    `no build target named "${texBase}" in ${name} — ` +
     `targets: ${targets.map(t => t?.texBase).filter(Boolean).join(', ') || '(none)'}`,
   )
 }
