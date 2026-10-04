@@ -955,9 +955,23 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   // worse outcome than a link that says which branch to check out.
   const workBranch = sourceOwner
     ? { ok: true, status: 'owned-by', project: sourceOwner }
-    : await sourceSync.standOnWorkBranch(project, {
-      refilter: !status.alreadyLinked,
-    }).catch(error => ({ ok: false, status: 'error', reason: error.message }))
+    // A LINK NO LONGER REWRITES THE CHECKOUT'S BRANCH.
+    //
+    // This used to pass `refilter: !status.alreadyLinked`, so a first link whose checkout
+    // already stood on `tlda/<project>` had its branch rewritten to the project's closure.
+    // Measured on a 538-file course worktree: 538 tracked files became 13, and the other
+    // 525 were left untracked on disk.
+    //
+    // That is the projection model's filtered view applied to a real branch, and it breaks
+    // merging between branches — the whole point of a branch per item is that
+    // `chapter-1 → main → chapter-2` works, which it cannot between trees rewritten to
+    // their own closures.
+    //
+    // The closure is not lost by leaving the branch alone: it is a revision, written to
+    // `refs/tlda/project/<project>` by the settle path, which is where a tlda revision
+    // belongs. Git versions the repository; tlda versions the document closure.
+    : await sourceSync.standOnWorkBranch(project)
+      .catch(error => ({ ok: false, status: 'error', reason: error.message }))
   if (!workBranch.ok) log.warn?.(`${project}: linked, but this checkout is not on its work branch — ${workBranch.reason || workBranch.status}`)
   // The caller's server and token ride the same one-shot seam as the seed
   // push above: the proposal push remote is otherwise fixed at sync

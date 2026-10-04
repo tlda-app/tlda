@@ -1606,19 +1606,15 @@ export function createGitProjectSync({
    *                          has something here we must not overwrite, so the
    *                          refusal is reported verbatim rather than forced.
    */
-  async function standOnWorkBranch({ refilter = false } = {}) {
+  async function standOnWorkBranch() {
     const adopted = await adoptWorkBranch()
     if (!adopted?.ok) return { ok: false, status: adopted?.reason || 'adoption-failed', branch: workBranchRef }
     const head = await currentBranchRef()
-    if (head === workBranchRef && !refilter) return { ok: true, status: 'already-on-it', branch: workBranchRef }
-    if (head === workBranchRef) {
-      const linkedSource = await settledCommit()
-      const filtered = await filteredProjectCommit(linkedSource.commit)
-      await git(['update-ref', localRef, filtered.commit])
-      await git(['update-ref', workBranchRef, filtered.commit])
-      await git(['reset', '-q', '--mixed'])
-      return { ok: true, status: 'refiltered', branch: workBranchRef }
-    }
+    // ALREADY ON IT MEANS DONE. The `refilter` option that used to rewrite this branch to
+    // the project's closure is gone with its only caller: a branch is the repository's
+    // history and a closure is a tlda revision, and this function's job is standing the
+    // checkout on its branch rather than deciding what that branch contains.
+    if (head === workBranchRef) return { ok: true, status: 'already-on-it', branch: workBranchRef }
     const shortBranch = `tlda/${projectPart}`
     const branchTip = await rev(workBranchRef)
     try {
