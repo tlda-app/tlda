@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
+import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -543,7 +544,14 @@ export function createGitProjectSync({
       // own workingCommit is already a parent candidate below.
       const parent = await rev(localRef)
       if (parent && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
+      // THE BUILD TREE THIS REVISION NAMES. `workingCommit` is the branch's commit — the whole
+      // tracked tree — and `tree` above is this revision's closure. When they differ, the
+      // revision records which commit a build must be assembled from, because the closure
+      // deliberately omits files the render needs. When they do not differ there is nothing to
+      // record, and a commit cannot name its own sha in any case.
+      const buildTreeTrailer = buildTreeMessageBody(workingCommit)
       const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', actorMessageBody([...members])]
+      if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
       const remoteParent = await rev('refs/tlda/remote/observed')
       const parents = []
       for (const candidate of [parent, workingCommit, remoteParent, acceptedParent]) {

@@ -20,10 +20,33 @@ import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/com
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, requirements = [] }) {
+export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, requirements = [] }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
-  const revision = await lifecycle.readRevision(sourceRevision)
-  if (!revision) throw new Error(`build instance cannot read submitted revision ${sourceRevision}`)
+  // THE TREE A BUILD IS ASSEMBLED FROM IS NOT ALWAYS ITS IDENTITY.
+  //
+  // `sourceRevision` stays the submission's identity: it is what provenance records, what
+  // `shadow-repo.mjs` versions, and what the scope read triggers on. For a project whose
+  // closure deliberately excludes files the render needs — a theme, filters, `_extensions` —
+  // the submission also names the fuller commit its branch carried, and THAT is what the
+  // render must see.
+  //
+  // ABSENT MEANS UNCHANGED BEHAVIOUR, and deliberately not "the trees were equal". A
+  // submission carries no build tree for more than one reason: the two commits were equal,
+  // the revision predates this field, or the daemon that sent it does. None of those is
+  // distinguishable here and none needs to be — materializing the revision is what every
+  // build did before this existed, so absence changes nothing rather than choosing a
+  // fallback.
+  //
+  // What is NOT tolerated is a named tree that cannot be read. That means the commit never
+  // reached this workspace, and assembling the closure instead would silently produce a
+  // different artifact than the submission describes.
+  const treeRevision = buildTree || sourceRevision
+  const revision = await lifecycle.readRevision(treeRevision)
+  if (!revision) {
+    throw new Error(buildTree
+      ? `build instance cannot read build tree ${buildTree} named by revision ${sourceRevision}`
+      : `build instance cannot read submitted revision ${sourceRevision}`)
+  }
   const instanceRoot = mkdtempSync(join(temporaryRoot, 'tlda-build-instance-'))
   // THE CREATOR OWNS WHAT IT ALLOCATED UNTIL IT HANDS IT BACK.
   //
