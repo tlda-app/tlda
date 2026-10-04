@@ -38,7 +38,10 @@ export function projectForCwd(cwd, { configDir, envName } = {}) {
   } catch {
     return null
   }
-  const entries = Object.entries(bindings || {}).map(([project, dir]) => [project, resolve(String(dir))])
+  const entries = Object.entries(bindings || {}).flatMap(([project, binding]) => {
+    const dir = typeof binding === 'string' ? binding : binding?.sourceDir
+    return typeof dir === 'string' && dir.length > 0 ? [[project, resolve(dir)]] : []
+  })
   const here = resolve(cwd)
 
   // The innermost binding containing the directory wins. A project bound to a
