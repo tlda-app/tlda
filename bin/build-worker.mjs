@@ -210,6 +210,8 @@ async function projectionRequirements(project, ownLifecycle) {
   // the order Quarto resolves them in.
   const configNames = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
   const wanted = new Set()
+  const readConfigs = []
+  const declaredFormats = new Set()
   for (const root of roots) {
     const chain = []
     let dir = root.includes('/') ? root.slice(0, root.lastIndexOf('/')) : ''
@@ -219,12 +221,52 @@ async function projectionRequirements(project, ownLifecycle) {
       dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
     }
     const ordered = [root, ...chain, ...configNames].filter(path => ownerPaths.includes(path))
+    readConfigs.push(...ordered)
     const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, ordered)
     const sources = ordered.map(path => blobs.get(path)?.toString('utf8') ?? null)
-    for (const dir of requiredExtensionPaths(ownerPaths, declaredFormatNames(sources))) wanted.add(dir)
+    // AN UNREADABLE SOURCE IS NOT AN EMPTY DECLARATION, and nothing below could tell
+    // them apart. `readRevisionFiles` swallows every failure into an empty Map
+    // (`source-lifecycle.mjs:167`), so a wrong revision, an unreachable repository and a
+    // document that declares no format all arrive here as "no formats declared" — which
+    // resolves to no requirements and renders until Quarto fails on the missing
+    // extension. That is the silent substitution this project forbids, reached through a
+    // dependency rather than written here, and it is what made 77357/77361/77363 fail
+    // with the original error under a runtime that carried the fix.
+    //
+    // `ordered` holds only paths the owner's revision LISTS, so every one of them must
+    // be readable. None readable means the read failed, not that the author declared
+    // nothing.
+    if (ordered.length && sources.every(text => text === null)) {
+      throw new Error(
+        `${project.name || 'projection'}: owner ${owner} revision ${status.sourceRevision}`
+        + ` lists ${ordered.length} configuration file(s) for ${root} and none could be read`
+        + ` (${ordered.join(', ')}). The build cannot tell which extensions this document`
+        + ' declares, so it would render without them and fail on a missing extension.',
+      )
+    }
+    const formats = declaredFormatNames(sources)
+    for (const name of formats) declaredFormats.add(name)
+    for (const dir of requiredExtensionPaths(ownerPaths, formats)) wanted.add(dir)
   }
 
   const paths = filesUnder(ownerPaths, [...wanted])
+  // ONE LINE NAMING EVERY INPUT, EMITTED WHETHER OR NOT ANYTHING IS CARRIED.
+  //
+  // Three candidate causes for carrying nothing are all invisible from outside the
+  // process — what `declaredRootOf` returned, whether the owner had an accepted
+  // revision, and which configuration files matched — and each produces the same
+  // outcome as a document that genuinely needs no extension. The reader who needs this
+  // line is the one holding a Quarto error about a missing extension, so it carries the
+  // state rather than telling anyone where to look.
+  //
+  // Not conditional on failure: a carry that worked must be distinguishable from a
+  // resolution that found nothing, and only this line can do that.
+  console.log(
+    `[requirements] ${project.name || 'projection'} owner=${owner} revision=${status.sourceRevision}`
+    + ` roots=${JSON.stringify(roots)} ownerFiles=${ownerPaths.length}`
+    + ` configsRead=${JSON.stringify(readConfigs)} formats=${JSON.stringify([...declaredFormats])}`
+    + ` extensionDirs=${JSON.stringify([...wanted])} carrying=${paths.length}`,
+  )
   if (!paths.length) return []
   const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, paths)
   const carried = []
