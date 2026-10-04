@@ -1483,7 +1483,24 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // Observe DOM mutations (webR output, MathJax rendering, etc.)
   var lastHeight = 0;
   var debounceTimer = null;
-  var observer = new MutationObserver(function() {
+  var observer = new MutationObserver(function(mutations) {
+    // A tab pane becoming active changes which figures are on screen, and the
+    // load-time reports only ever covered the pane that was active at load —
+    // nothing else publishes figures afterwards, so a pane opened later would
+    // keep whatever record an earlier report left at its figures' indices.
+    // Re-report here instead. Only a class change on a pane that is active now
+    // counts, so figure style writes (which never touch a pane's class) cannot
+    // re-enter this.
+    for (var mi = 0; mi < mutations.length; mi++) {
+      var mt = mutations[mi];
+      if (mt.type === 'attributes' && mt.attributeName === 'class' &&
+          mt.target && mt.target.classList &&
+          mt.target.classList.contains('tab-pane') &&
+          mt.target.classList.contains('active')) {
+        reportFigures();
+        break;
+      }
+    }
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(function() {
       var h = document.body.scrollHeight;
