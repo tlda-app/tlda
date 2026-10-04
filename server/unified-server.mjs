@@ -758,6 +758,25 @@ function traceGate1(stage, detail) {
   console.log(`[gate1-trace] ${stage} ${JSON.stringify({ ts: new Date().toISOString(), ...detail })}`)
 }
 
+function startHelloOperationTiming(helloTrace, operation, detail = {}) {
+  const operationTimings = helloTrace?.operationTimings
+  if (!Array.isArray(operationTimings)) return null
+  const timingContext = { ...helloTrace }
+  delete timingContext.operationTimings
+  delete timingContext.daemon_key
+  delete timingContext.boot_id
+  delete timingContext.connection_attempt_id
+  delete timingContext.ws_session_id
+  const startedAt = performance.now()
+  return (completionDetail = {}) => operationTimings.push({
+    ...timingContext,
+    ...detail,
+    ...completionDetail,
+    operation,
+    await_wall_ms: performance.now() - startedAt,
+  })
+}
+
 // Runtime status truth. Positive process evidence remains true until the daemon
 // explicitly reports absence/death. A missing heartbeat, a daemon disconnect,
 // or copied route state does not fabricate hibernation.
@@ -3450,9 +3469,19 @@ async function reportFleetIncident({ severity = 'warning', component, operation,
   return event
 }
 
-async function reconcileActivityHealthIncident(agent, health) {
+async function reconcileActivityHealthIncident(agent, health, helloTrace = null) {
   if (!fleetStore || !agent || !health) return agent
-  const fresh = await fleetStore.getAgent?.(agent.id) || agent
+  const freshTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgent', {
+    phase: 'transport-health',
+    step: 'incident-reconciliation-read',
+    agent_id: agent.id,
+  })
+  let fresh
+  try {
+    fresh = await fleetStore.getAgent?.(agent.id) || agent
+  } finally {
+    freshTimer?.()
+  }
   const metadata = fresh.metadata || {}
   const incidents = { ...(metadata.activityHealthIncidents || {}) }
   const now = new Date()
@@ -3463,7 +3492,17 @@ async function reconcileActivityHealthIncident(agent, health) {
     for (const key of decision.clearKeys) {
       const incident = incidents[key]
       incidents[key] = { ...incident, clearedAt: health.ts || now.toISOString(), clearBoundary: health.boundary || null }
-      updatedAgent = await fleetStore.updateAgentActivityHealthIncidents?.(agent.id, incidents) || updatedAgent
+      const clearTimer = startHelloOperationTiming(helloTrace, 'fleetStore.updateAgentActivityHealthIncidents', {
+        phase: 'transport-health',
+        step: 'clear-incident',
+        agent_id: agent.id,
+        incident_key: key,
+      })
+      try {
+        updatedAgent = await fleetStore.updateAgentActivityHealthIncidents?.(agent.id, incidents) || updatedAgent
+      } finally {
+        clearTimer?.()
+      }
     }
     return updatedAgent
   } else {
@@ -3480,7 +3519,18 @@ async function reconcileActivityHealthIncident(agent, health) {
         clearedAt: null,
         pending: false,
       }
-      const updatedAgent = await fleetStore.updateAgentActivityHealthIncidents?.(agent.id, incidents) || fresh
+      const raiseTimer = startHelloOperationTiming(helloTrace, 'fleetStore.updateAgentActivityHealthIncidents', {
+        phase: 'transport-health',
+        step: 'raise-incident',
+        agent_id: agent.id,
+        incident_key: key,
+      })
+      let updatedAgent
+      try {
+        updatedAgent = await fleetStore.updateAgentActivityHealthIncidents?.(agent.id, incidents) || fresh
+      } finally {
+        raiseTimer?.()
+      }
       return updatedAgent
     }
   }
@@ -3488,9 +3538,19 @@ async function reconcileActivityHealthIncident(agent, health) {
   return fresh
 }
 
-async function updateAgentActivityHealth(agentId, patch) {
+async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   if (!fleetStore || !agentId) return null
-  const existing = await fleetStore.getAgent?.(agentId)
+  const readTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgent', {
+    phase: 'transport-health',
+    step: 'pre-health-read',
+    agent_id: agentId,
+  })
+  let existing
+  try {
+    existing = await fleetStore.getAgent?.(agentId)
+  } finally {
+    readTimer?.()
+  }
   if (!existing) return null
   const previousHealth = existing.metadata?.activityHealth || null
   const health = normalizeActivityHealth({
@@ -3501,17 +3561,54 @@ async function updateAgentActivityHealth(agentId, patch) {
     lastKnownGoodAt: patch.lastKnownGoodAt || previousHealth?.lastKnownGoodAt || null,
     lastActivityAt: patch.lastActivityAt || previousHealth?.lastActivityAt || null,
   })
-  const updated = (await fleetStore.updateAgentActivityHealth(agentId, health))?.agent || await fleetStore.getAgent(agentId)
-  const withIncidentState = await reconcileActivityHealthIncident(updated, health)
+  const writeTimer = startHelloOperationTiming(helloTrace, 'fleetStore.updateAgentActivityHealth', {
+    phase: 'transport-health',
+    step: 'health-write',
+    agent_id: agentId,
+  })
+  let writeResult
+  try {
+    writeResult = await fleetStore.updateAgentActivityHealth(agentId, health)
+  } finally {
+    writeTimer?.()
+  }
+  let updated = writeResult?.agent
+  if (!updated) {
+    const fallbackTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgent', {
+      phase: 'transport-health',
+      step: 'health-write-fallback-read',
+      agent_id: agentId,
+    })
+    try {
+      updated = await fleetStore.getAgent(agentId)
+    } finally {
+      fallbackTimer?.()
+    }
+  }
+  const withIncidentState = await reconcileActivityHealthIncident(updated, health, helloTrace)
   broadcastState(withIncidentState?.id || agentId)
   return withIncidentState
 }
 
-async function updateDaemonActivityTransportHealth(daemonKey, patch) {
+async function updateDaemonActivityTransportHealth(daemonKey, patch, helloTrace = null) {
   if (!fleetStore || !daemonKey) return
-  const agents = await fleetStore.getAgentsByDaemonKey?.(daemonKey) || []
+  const agentsTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgentsByDaemonKey', {
+    phase: 'transport-health',
+  })
+  let agents
+  try {
+    agents = await fleetStore.getAgentsByDaemonKey?.(daemonKey) || []
+  } finally {
+    agentsTimer?.()
+  }
+  if (helloTrace) helloTrace.agent_count = agents.length
+  let agentIndex = 0
   for (const agent of agents) {
-    await updateAgentActivityHealth(agent.id, patch)
+    const agentTrace = helloTrace
+      ? { ...helloTrace, agent_id: agent.id, agent_index: agentIndex, agent_count: agents.length }
+      : null
+    agentIndex += 1
+    await updateAgentActivityHealth(agent.id, patch, agentTrace)
   }
 }
 
@@ -11070,12 +11167,42 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     }
     const helloPhaseContext = { daemon_key: daemonKey, boot_id, connection_attempt_id: ws._connectionAttemptId, ws_session_id: ws._wsSessionId }
     const projectHeadsStartedAt = performance.now()
-    for (const projectRow of await listProjects()) {
+    const projectHeadTrace = { ...helloPhaseContext, phase: 'project-heads', operationTimings: [] }
+    const projectListTimer = startHelloOperationTiming(projectHeadTrace, 'listProjects', {
+      phase: 'project-heads',
+      step: 'list-projects',
+    })
+    let projectRows
+    try {
+      projectRows = await listProjects()
+    } finally {
+      projectListTimer?.({ project_count: projectRows?.length ?? null })
+    }
+    let projectIndex = 0
+    for (const projectRow of projectRows) {
       const git = createSourceGitStore({ gitDir: join(getProjectsDir(), projectRow.name, '.source-lifecycle', 'git') })
-      const revision = await git.head(projectRow.name)
+      const headTimer = startHelloOperationTiming(projectHeadTrace, 'git.head', {
+        phase: 'project-heads',
+        project: projectRow.name,
+        project_index: projectIndex,
+        project_count: projectRows.length,
+      })
+      projectIndex += 1
+      let revision
+      try {
+        revision = await git.head(projectRow.name)
+      } finally {
+        headTimer?.()
+      }
       if (revision) ws.send(JSON.stringify({ type: 'head-changed', project: projectRow.name, revision }))
     }
-    traceGate1('hello-project-heads-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - projectHeadsStartedAt })
+    traceGate1('hello-project-heads-complete', {
+      ...helloPhaseContext,
+      elapsed_ms: performance.now() - projectHeadsStartedAt,
+      project_count: projectRows.length,
+      operation_count: projectHeadTrace.operationTimings.length,
+      operation_timings: projectHeadTrace.operationTimings,
+    })
     const runtimeRoutesStartedAt = performance.now()
     await refreshRuntimeRoutesForDaemon(daemonKey)
     traceGate1('hello-runtime-routes-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - runtimeRoutesStartedAt })
@@ -11086,14 +11213,21 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       console.error(`[fleet-daemon] routability invariant failed after welcome setup: daemon=${daemonKey}`)
     }
     const transportHealthStartedAt = performance.now()
+    const transportHealthTrace = { ...helloPhaseContext, phase: 'transport-health', agent_count: null, operationTimings: [] }
     await updateDaemonActivityTransportHealth(daemonKey, {
       state: ACTIVITY_HEALTH_OK,
       boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
       reason: 'daemon websocket connected',
       ts: new Date().toISOString(),
       lastKnownGoodAt: new Date().toISOString(),
+    }, transportHealthTrace)
+    traceGate1('hello-transport-health-complete', {
+      ...helloPhaseContext,
+      elapsed_ms: performance.now() - transportHealthStartedAt,
+      agent_count: transportHealthTrace.agent_count,
+      operation_count: transportHealthTrace.operationTimings.length,
+      operation_timings: transportHealthTrace.operationTimings,
     })
-    traceGate1('hello-transport-health-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - transportHealthStartedAt })
     console.log(`[fleet-daemon] connected: daemon=${daemonKey} user=${user}@${hostname} v=${version} boot_id=${boot_id}`)
 
     // Resume any active terminal watches for agents on this machine.
