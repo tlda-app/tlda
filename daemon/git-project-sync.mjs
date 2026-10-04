@@ -543,12 +543,22 @@ export function createGitProjectSync({
       // revision with no local ancestor is a root commit instead; the person's
       // own workingCommit is already a parent candidate below.
       const parent = await rev(localRef)
-      if (parent && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
+      // THE UNCHANGED-CLOSURE GATE, which does not apply to a guarded request.
+      //
+      // An unchanged closure reuses the accepted revision and triggers nothing — that is the
+      // ordinary case and it stays. But a guarded request asks for a revision carrying THIS
+      // requested pin, and the parent carries whatever pin it was written with, or none. Reusing
+      // it would answer a pinned request with a revision pinned to something else, which is the
+      // guarantee the room's guarded path depends on rather than a trailer detail.
+      if (!extraTrailers && parent && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
+        return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
+      }
       // THE BUILD TREE THIS REVISION NAMES. `workingCommit` is the branch's commit — the whole
       // tracked tree — and `tree` above is this revision's closure. When they differ, the
       // revision records which commit a build must be assembled from, because the closure
-      // deliberately omits files the render needs. When they do not differ there is nothing to
-      // record, and a commit cannot name its own sha in any case.
+      // deliberately omits files the render needs. An IDENTICAL tree is named too: a revision is
+      // always a distinct commit from the branch commit, so there is always a sha to name and the
+      // self-reference never arises.
       // ONLY WHEN THE CALLER SAYS SO. `workingCommit` is this project's own branch commit on the
       // settle path, and the OWNER's revision on the projection path — where naming it would make
       // a projection assemble its owner's whole tree. Nothing here can tell the two callers apart,
@@ -809,7 +819,7 @@ export function createGitProjectSync({
    * `commit-tree`, no recursion. The caller learns the named revision is not
    * publishable and decides what to do, which is not this function's call.
    */
-  async function pushRevision(revision, { forceRebuild = false, members = null, combined = false, exact = false, pushTarget = null, buildTree = null } = {}) {
+  async function pushRevision(revision, { forceRebuild = false, members = null, exact = false, pushTarget = null, buildTree = null } = {}) {
     // A per-call push target is one-shot: the proposal push carries it as the
     // remote argument, never as a stored remote. The boundary is that the
     // sync's `remote` is fixed at `initialize` from the daemon's values, so
@@ -1469,7 +1479,9 @@ export function createGitProjectSync({
       // pushes; this compared the candidate, so a watcher echo of a room submit could resubmit the
       // same revision under a different comparison.
       if (roomRevision.commit === lastSubmittedRevision) {
-        return { ok: true, status: 'already-submitted', revision: candidate, dropped: [] }
+        // The identity actually compared, which is the revision. Reporting the candidate here
+        // would name a commit the caller never submitted.
+        return { ok: true, status: 'already-submitted', revision: roomRevision.commit, dropped: [] }
       }
       const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: candidate })
       if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
