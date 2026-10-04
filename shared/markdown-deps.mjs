@@ -175,8 +175,26 @@ function isReferencedAsset(targetRel) {
   return MARKDOWN_DEPENDENCY_EXTENSIONS.has(path.extname(targetRel).toLowerCase())
 }
 
-export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true } = {}) {
+/**
+ * `exclude` — project-relative path prefixes the walk does not follow or report.
+ *
+ * Skip asked for this rather than a rule inside the walker, 2026-10-04: *"just like
+ * have a fucking exclude pattern"*, *"for the walker"*. The case is `_extensions/`:
+ * 25 chapters really do `{{< include ../_extensions/r-wasm/live/_knitr.qmd >}}`, so
+ * the reference is genuine, but the directory is `quarto add` output — *"extensions
+ * are build in the sense that they're like 'requirements specified'"* — and that one
+ * include exists for *"some stupid fucking bug in quarto live"*, which he was not
+ * sure still exists (*"or maybe there was idk"*).
+ *
+ * An excluded path is not a missing dependency and is not reported as one: it is
+ * material the caller has said is not its concern, so neither the file nor anything
+ * it would have pulled in appears. That is the difference between an exclude and a
+ * post-filter on the result — the latter leaves whatever the excluded file itself
+ * referenced in the closure.
+ */
+export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavigationLinks = true, exclude = [] } = {}) {
   const root = path.resolve(sourceDir)
+  const excluded = rel => exclude.some(prefix => rel === prefix || rel.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const markdown = new Set()
   const assets = new Set()
@@ -189,6 +207,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
+    if (excluded(rel)) continue
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
       missing.push({ from: current, ref: current, path: rel })
       continue
@@ -201,6 +220,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       const targetAbs = path.resolve(path.dirname(abs), ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
+      // Before the existence check: an excluded reference is not a missing one.
+      if (excluded(targetRel)) continue
       if (!fs.existsSync(targetAbs) || !fs.statSync(targetAbs).isFile()) {
         missing.push({ from: rel, ref: dep.ref, path: targetRel })
         continue

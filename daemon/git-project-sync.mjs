@@ -14,6 +14,8 @@ import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { resolvesIntoBookLibrary } from '../shared/book-library.mjs'
+import { readClosureConfig } from '../shared/closure-config.mjs'
+
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 import { atomicWrite } from '../shared/atomic-write.mjs'
@@ -320,6 +322,11 @@ export function createGitProjectSync({
       // `.md` has always had. The old rule gave BOTH cases one answer — the whole
       // format — which was wrong for a book (every chapter got the entire course) and
       // wrong for a standalone paper (a one-document project got its neighbours).
+      // WHAT THIS PROJECT SAYS ABOUT ITS OWN CLOSURE. `.closure` is the project's
+      // file, in the project's repository: excludes for material a walk reaches that
+      // nobody authored, includes for content no walk can find. The app reads it and
+      // holds no opinion about any particular project's layout.
+      const closureConfig = readClosureConfig(extracted)
       const bookConfig = qmdRoots.length
         ? findQuartoProjectConfigSync(extracted, { eligible: isAnyProjectConfig, fallback: true })
         : null
@@ -330,37 +337,45 @@ export function createGitProjectSync({
 
       const closures = new Map()
       for (const candidate of candidates) {
-        if (/\.qmd$/i.test(candidate) && declaredBookItems.has(candidate)) {
-          // `requireComplete: false` because membership tolerates what extraction
-          // must refuse: a chapter linking to `homework/x.html` names a render
-          // output, legitimately absent from source. Reported below exactly as the
-          // ordinary path reports it, never swallowed.
-          const closure = await computeDocClosure(extracted, candidate, qmdClosureDeps, { requireComplete: false })
-          for (const item of closure.missing || []) {
-            log.info?.(fs.existsSync(path.join(sourceDir, item.path || item.ref))
-              ? `${project}: ${candidate} references ${item.path || item.ref}, which is present but untracked — it joins the revision once it is staged`
-              : `${project}: ${candidate} references ${item.path || item.ref}, which is not in the project — leaving it out of the revision`)
-          }
-          // THE DEAD BOUNDARY (SPEC §3, §5). The walk above is ordinary TLDA
-          // semantics and correctly finds `chapters/shared-code.qmd`, which the
-          // chapter really does `{{< include >}}`. This cut is the book-specific
-          // primitive: a reference RESOLVING into the repo's `shared/` or `data/` is
-          // dead, so it does not expand the live project — even though the document
-          // refers to it. §21: "mark the appropriate links dead, then let normal TLDA
-          // machinery do the rest."
+        if (/\.qmd$/i.test(candidate)) {
+          // A QMD DOCUMENT GETS THE ORDINARY WALK, the same one `.md` has always had.
+          // Skip settled what a member is on 2026-10-04: *"it's not referred to by
+          // code, it's referred to by the fucking spec files"*. A file named only by
+          // `_quarto.yml` or a `_metadata.yml` — the theme, the katex bundle, lua
+          // filters — is a REQUIREMENT the build satisfies, not content the author
+          // wrote, so it is not a project member. That is why this does not use the
+          // extraction closure: that closure deliberately follows spec references,
+          // because materializing a standalone project needs them.
           //
-          // The candidate itself is never cut. A chapter can BE a library symlink —
-          // `chapters/ca-income.qmd` resolves into `shared/` — and cutting the root
-          // would empty its own closure. Deadness is about what a root reaches, not
-          // about where the root lives.
+          // His test, run on the course: no `.qmd` mentions `katex-assets` at all. Its
+          // only referrers are `_quarto_book.yml`, `_quarto-linear.yml`,
+          // `decks/_metadata.yml` and two `bin/` checkers.
+          // The exclude is the walker's, not a filter on its result: an excluded
+          // file's own references must not enter the closure either.
+          const closure = scanMarkdownDependencyClosure(candidate, extracted, { exclude: closureConfig.excludes })
+          for (const item of closure.missing || []) {
+            log.info?.(fs.existsSync(path.join(sourceDir, item.path))
+              ? `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
+              : `${project}: ${candidate} references ${item.path}, which is not in the project — leaving it out of the revision`)
+          }
           const live = new Set()
           const cutToLibrary = []
           for (const file of closure.files) {
-            if (file !== candidate && resolvesIntoBookLibrary(extracted, file)) {
-              cutToLibrary.push(file)
-              continue
-            }
+            if (file === candidate) { live.add(file); continue }
+            // THE DEAD BOUNDARY (SPEC §3, §5), on RESOLVED paths. The chapter really
+            // does `{{< include >}}` `chapters/shared-code.qmd`, so the walk is right
+            // to find it; what removes it is that it resolves into `root/shared`.
+            // Skip: *"being in root/shared ... is what makes it library"*, *"or
+            // root/data"* — and vendored material is library too, *"it's not code"*.
+            if (resolvesIntoBookLibrary(extracted, file)) { cutToLibrary.push(file); continue }
             live.add(file)
+          }
+          // Declared members: content no walk can find, because nothing in the text
+          // refers to it. Reported when a declaration names something absent, rather
+          // than silently adding a path that is not there.
+          for (const declared of closureConfig.includes) {
+            if (fs.existsSync(path.join(extracted, declared))) live.add(declared)
+            else log.info?.(`${project}: .closure declares ${declared} a member, but it is not in the settled tree — leaving it out`)
           }
           if (cutToLibrary.length) {
             log.info?.(`${project}: ${candidate} reaches ${cutToLibrary.length} library file(s) across a dead boundary — not expanding the live project: ${cutToLibrary.slice(0, 6).join(', ')}${cutToLibrary.length > 6 ? ', …' : ''}`)
