@@ -131,3 +131,35 @@ export async function findQuartoProjectConfig(root, { eligible = isBookConfig, f
   }
   return firstObject
 }
+
+/**
+ * The `.qmd` roots a book config declares, in manifest order, deduped.
+ *
+ * Quarto's book list is `book.chapters`, where an entry is a path, a nested list,
+ * or a `{ part, chapters }` object — so this descends into `part` and `chapters`
+ * and collects every string ending `.qmd`. Non-qmd entries (an `index.md`, a part
+ * title) are not roots and are skipped rather than reported.
+ *
+ * WHY IT IS HERE rather than in the build adapter: this was
+ * `build-quarto-project.mjs`'s `declaredRootsOfRevision`, whose only impurity was
+ * reading the config. Taking the parsed config as an argument makes it pure, which
+ * is what lets the closure adapter stop importing the BUILD adapter — a dependency
+ * that would otherwise have dragged the build system into `shared/` behind it.
+ *
+ * The manifest is not a dependency graph (SPEC §2). This answers which roots exist
+ * and in what order; nothing here implies anything builds.
+ */
+export function bookRootsFrom(parsed) {
+  const roots = []
+  const visit = value => {
+    if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) {
+      roots.push(value.replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+    } else if (Array.isArray(value)) value.forEach(visit)
+    else if (value && typeof value === 'object') {
+      if (value.part) visit(value.part)
+      if (value.chapters) visit(value.chapters)
+    }
+  }
+  visit(parsed?.book?.chapters)
+  return [...new Set(roots)]
+}

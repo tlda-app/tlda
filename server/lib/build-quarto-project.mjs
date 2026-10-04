@@ -5,6 +5,7 @@ import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
+import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 
@@ -667,18 +668,9 @@ export function declaredEntriesOfRevision(projectDir) {
 }
 
 export function declaredRootsOfRevision(projectDir) {
-  {
-    const roots = []
-    const visit = value => {
-      if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) {
-        roots.push(value.replace(/\\/g, '/').replace(/^\.?\/+/, ''))
-      } else if (Array.isArray(value)) value.forEach(visit)
-      else if (value && typeof value === 'object') {
-        if (value.part) visit(value.part)
-        if (value.chapters) visit(value.chapters)
-      }
-    }
-    visit(readQuartoConfig(projectDir)?.book?.chapters)
-    return [...new Set(roots)]
-  }
+  // The walk lives in `shared/quarto-project-config.mjs` so the closure adapter can
+  // ask the same question without importing this module. `readQuartoConfig` stays
+  // here and stays synchronous: this function's callers are sync, and the shared
+  // walk takes the parsed config rather than reading it.
+  return bookRootsFrom(readQuartoConfig(projectDir))
 }

@@ -20,7 +20,7 @@
  *   draws the build/bundle line; this is the bundle side of it with the
  *   chapter-pulling edge removed.
  * - `qmdChunkSourcedFiles` (qmd-deck-roots.mjs) for `source(...)` edges.
- * - `quartoBookRoots` / `qmdDeckRenderRoots` to confirm the selected file is a
+ * - `bookRootsFrom` (shared) / `qmdDeckRenderRoots` to confirm the selected file is a
  *   declared chapter or deck.
  * - `isSourceFilePath`/`isQuartoRenderOutput` (shared/source-manifest.mjs) for
  *   admission: everything beside the document except what a render produced.
@@ -54,12 +54,11 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
-import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, findQuartoProjectConfig, metadataChainFor } from '../../shared/quarto-project-config.mjs'
+import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfig, isAnyProjectConfig, metadataChainFor } from '../../shared/quarto-project-config.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../../shared/source-manifest.mjs'
 // The engine is deleted; these three declared-source readers were carried out of
 // it, because the closure tool's questions are not build machinery.
-import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml']
@@ -604,7 +603,16 @@ export class DocClosureBuilder {
     }
     if (!/\.qmd$/i.test(this.doc)) this.fail(`not a .qmd document: ${this.doc}`)
 
-    const chapters = quartoBookRoots(this.root)
+    // The book's declared roots, read through `shared/` rather than through the
+    // BUILD adapter. Importing `build-quarto-project.mjs` for this one call is what
+    // would drag the build system behind this module if it ever moved to `shared/`.
+    // `isAnyProjectConfig` with the fallback matches what the build adapter's own
+    // reader accepts, so the root list is the same one it computes.
+    const bookConfig = await findQuartoProjectConfig(this.root, {
+      eligible: isAnyProjectConfig,
+      fallback: true,
+    })
+    const chapters = bookRootsFrom(bookConfig?.parsed)
     const decks = qmdDeckRenderRoots(this.root, () => {})
     let isChapter = chapters.includes(this.doc)
     let isDeck = decks.includes(this.doc)
