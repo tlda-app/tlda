@@ -550,9 +550,14 @@ export function createGitProjectSync({
       // deliberately omits files the render needs. When they do not differ there is nothing to
       // record, and a commit cannot name its own sha in any case.
       // ONLY WHEN THE CALLER SAYS SO. `workingCommit` is this project's own branch commit on the
-      // settle path, and the OWNER's revision on the projection path — where naming it would
-      // make a projection assemble its owner's whole tree. Nothing here can tell the two callers
-      // apart, so the caller declares which it is.
+      // settle path, and the OWNER's revision on the projection path — where naming it would make
+      // a projection assemble its owner's whole tree. Nothing here can tell the two callers apart,
+      // so the caller declares which it is.
+      //
+      // A projection therefore names no build tree, and its build refuses by name rather than
+      // assembling something. That is the designed consequence: a projection is the one-branch
+      // pretence this replaces, its retained artifacts stay served, and the way to build one again
+      // is to re-link it as an item project on its own worktree.
       const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(workingCommit) : null
       const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', actorMessageBody([...members])]
       if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
@@ -1704,9 +1709,18 @@ export function createGitProjectSync({
           // on that already-filtered branch. Capture tracked edits made before
           // link first; they are part of the source being linked. Saves advance
           // the resulting branch directly.
+          // LINKING DOES NOT REWRITE THE BRANCH, on this path either.
+          //
+          // This filtered the checkout's tracked tree down to the project's closure and pointed the
+          // work branch at that filtered commit — the second of two rewrite paths, and the one an
+          // ordinary link from `main` takes. A branch rewritten to one root's closure cannot merge
+          // with another branch of the same repository, which is what a branch per item is for.
+          //
+          // The settle still commits the tracked tree and still files the closure as the revision at
+          // `refs/tlda/project/<project>`, so nothing about what is versioned or what triggers a
+          // build changes. What changes is that the person's branch keeps their files.
           const linkedSource = await settledCommit()
-          const filtered = await filteredProjectCommit(linkedSource.commit)
-          await git(['update-ref', workBranchRef, filtered.commit])
+          await git(['update-ref', workBranchRef, linkedSource.commit])
           // Point HEAD at the already-created project branch without rewriting
           // the working directory. Files outside the project become ordinary
           // untracked checkout contents; link must not delete them merely to

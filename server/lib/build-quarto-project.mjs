@@ -60,26 +60,23 @@ export async function buildQuartoProject(name, log = console.log, {
   // changed: it compiles nothing and relinks, which is the whole point of the
   // model. Treating those two as the same thing is what made an ordinary qmd
   // project compile nothing and call it a success.
-  // The revision's own book config names a book's contents; a revision with no
-  // book declares one ordinary root, which the worker supplies from the project
-  // record where `mainFile` lives. Book first, because for a book that is the
-  // revision-bound answer and current state must not override it.
-  const isBook = declaresBook(projectDir)
-  const fromBook = declaredRootsOfRevision(projectDir)
-  // A book's contents come from its own config and NEVER from the project
-  // record: falling back for a book would substitute one document for the whole
-  // book.
-  const declared = declaredRoots || (isBook ? fromBook : (ordinaryRoots || []))
-  // A declared book with no readable chapters is a broken declaration, not an
-  // ordinary project and not an empty book. Refusing names it; building
-  // `mainFile` instead would publish one page as the book.
-  if (isBook && fromBook.length === 0 && !declaredRoots) {
-    throw new Error(
-      `[qmd] ${name}: this revision declares a book but its chapter list is empty or unreadable,`
-      + ' so there is nothing to build or link. Refusing rather than falling back to the project record,'
-      + ' which would publish a single document as the whole book.',
-    )
-  }
+  // THE DECLARED ROOTS, UNIFORMLY. A build renders what its project declares, and nothing
+  // about the tree it was given decides that.
+  //
+  // This asked whether the build tree's `_quarto.yml` declared a book and, if so, took roots
+  // from `book.chapters` instead of the project record — "a book's contents come from its own
+  // config and NEVER from the project record". That held while a project whose tree contained
+  // a book config WAS the book.
+  //
+  // Under a worktree per manifest item it is wrong for every item: each item's tree carries
+  // the same `_quarto.yml`, because a chapter cannot render without it, so every item read as
+  // the whole book. Measured — `chapter-standard-deviation` rendered the book under its own
+  // project name.
+  //
+  // `ordinaryRoots` is the project record's roots, which the worker already supplies from
+  // `declaredRootOf`. So this is a deletion, and what remains is the rule every other format
+  // already follows.
+  const declared = declaredRoots || (ordinaryRoots || [])
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
   // An ordinary project that declares no root has nothing this adapter could
   // build, and saying so is the point: resolving to an empty list and returning
@@ -135,7 +132,10 @@ export async function buildQuartoProject(name, log = console.log, {
   const toc = linkBook({
     project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
     // The part/chapter classification, from this revision's own config.
-    declaredEntries: isBook ? declaredEntriesOfRevision(projectDir) : null,
+    // NO BOOK ENTRIES. These came from the same book config the root selection above stopped
+    // consulting, and an item project has none to declare: it links one artifact. Keeping them
+    // would hand every item the whole book's entry list, which is the defect one line up.
+    declaredEntries: null,
   })
   // THE PHASE SPLIT, on one line, in the same shape as the instance timing the
   // worker already prints. Linking is the phase Skip's model says must stay
@@ -204,37 +204,6 @@ async function generateSharedCode(projectDir, name, log) {
     detach()
   }
   log(`[qmd] ${name}: generated shared code`)
-}
-
-/**
- * Where this revision's render puts its output, read from its own config.
- *
- * NOT HARD-CODED `_book`. That is the Quarto BOOK default, and it is wrong for
- * every other project type: a `default` project renders beside its source, a
- * website renders to `_site`, and any project can name `project.output-dir`.
- * Staging from `_book` regardless meant a standalone worksheet's page was looked
- * for where it never was -- which is not the existing standalone path, and the
- * refusal would have fired on a perfectly good render.
- *
- * The config is read from the build instance, so it is this revision's answer
- * rather than current project state.
- */
-/**
- * Does this revision declare a book?
- *
- * PRESENCE OF THE BOOK CONFIG, not a non-empty chapter list. Keying on
- * `fromBook.length > 0` meant a declared book whose `chapters` was empty,
- * malformed, or renamed fell through to an ordinary project and built its
- * `mainFile` -- a book quietly treated as a single document, which is the same
- * class of silent substitution as every other defect in this effort.
- *
- * `project.type` alone is not enough either: the real course declares
- * `type: tlda` with a `book:` key, so a type check would call it ordinary. Both
- * are consulted and either identifies a book.
- */
-export function declaresBook(projectDir) {
-  const config = readQuartoConfig(projectDir)
-  return config?.project?.type === 'book' || Boolean(config?.book)
 }
 
 export function renderedOutputDir(projectDir) {

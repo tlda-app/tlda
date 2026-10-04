@@ -25,6 +25,9 @@
 // what every build did before this existed.
 
 /** `Tlda-Build-Tree: <sha>`, on its own line, surrounding whitespace ignored. */
+/** Any line claiming to be this trailer, however malformed its value. */
+const KEY_RE = /^Tlda-Build-Tree:/i
+
 const BUILD_TREE_RE = /^Tlda-Build-Tree:\s*([0-9a-f]{40})\s*$/i
 
 /**
@@ -41,21 +44,36 @@ export function buildTreeMessageBody(commit) {
 }
 
 /**
- * The build-tree commit a revision message names, or `null`.
+ * The build-tree commit a revision message names, or `null` when it names none.
  *
- * Line-wise like `parseActorTrailers`, so the trailer need not be in the final paragraph —
- * the revision commit already carries its actor trailers in a paragraph of their own and
- * neither should have to care where the other sits.
+ * REFUSES RATHER THAN CHOOSING. A message carrying two of these, or one whose value is not a
+ * commit sha, is malformed — and the first valid line is not a safe answer to a malformed
+ * message: it decides which of two trees a build assembles by whichever happens to be
+ * earlier, and the build then succeeds against the wrong source while reporting the right
+ * revision.
  *
- * The FIRST match wins and later ones are ignored, matching the actor parser: a message with
- * two different build trees is malformed, and taking the first is at least deterministic
- * rather than dependent on how the message was assembled.
+ * Line-wise like `parseActorTrailers`, so the trailer need not sit in the final paragraph —
+ * the revision commit already carries its actor trailers in a paragraph of their own.
+ *
+ * `null` only for a message with no such line at all. That is distinct from a malformed one
+ * and the caller must treat it as such: absence means this revision names no build tree,
+ * which is a fact about the revision, while malformation means the message cannot be read.
  */
 export function parseBuildTreeTrailer(message) {
   if (typeof message !== 'string') return null
-  for (const line of message.split('\n')) {
-    const match = BUILD_TREE_RE.exec(line.trim())
-    if (match) return match[1].toLowerCase()
+  const found = []
+  for (const raw of message.split('\n')) {
+    const line = raw.trim()
+    if (!KEY_RE.test(line)) continue
+    const match = BUILD_TREE_RE.exec(line)
+    if (!match) throw new Error(`malformed Tlda-Build-Tree trailer: ${line}`)
+    found.push(match[1].toLowerCase())
   }
-  return null
+  if (found.length > 1) {
+    const unique = [...new Set(found)]
+    throw new Error(unique.length === 1
+      ? `Tlda-Build-Tree is repeated ${found.length} times`
+      : `Tlda-Build-Tree names ${unique.length} different commits: ${unique.join(', ')}`)
+  }
+  return found[0] ?? null
 }

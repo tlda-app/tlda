@@ -30,22 +30,16 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   // the submission also names the fuller commit its branch carried, and THAT is what the
   // render must see.
   //
-  // ABSENCE REFUSES. It does not default to the revision.
+  // ABSENCE REFUSES, and the message says what was observed rather than why.
   //
-  // A revision written by this daemon always names its build tree: `buildTreeMessageBody`
-  // returns null only for a non-40-hex input, and the commit it is given is
-  // `filteredProjectCommit`'s own parameter, which is always a real commit. So a missing
-  // trailer means the revision was written by something older — and assembling the revision
-  // instead would silently produce an artifact from the closure while the submission
-  // describes a build of the branch.
+  // A revision that names no build tree cannot be assembled: this code cannot know whether
+  // its tree happens to be sufficient, and assembling the revision to find out is how a
+  // build renders the wrong source and then fails inside Quarto on a missing extension,
+  // pointing at the wrong cause. A pre-release revision is exactly that case.
   //
-  // `buildTree || sourceRevision` was that silent default, and the test offered as proof the
-  // change was narrowly scoped — "assembled without it: 2 files" — was the default executing.
-  // A test that shows other projects unaffected and a test that exercises a silent fallback
-  // were the same test.
-  //
-  // The message reports what was observed and not why: a revision lacking the trailer is a
-  // fact, and "written by an older daemon" is an inference this code cannot check.
+  // So there is no inference here about who wrote it or what they meant. The fact is that
+  // the tree to assemble is not named, and one settle under a daemon that names it is the
+  // whole remedy.
   if (!buildTree) {
     throw new Error(`${name}: revision ${sourceRevision} lacks Tlda-Build-Tree, so the tree to assemble is not named`)
   }
