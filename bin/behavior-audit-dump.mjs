@@ -10,14 +10,23 @@
 // inside the stream and groups nothing.
 //
 // Retrieval is the `fleet-search` operation, the same one the chat cards, the
-// search shape, `search()` and `thread()` issue. Two queries per agent, because
-// one does not reach both corpora:
+// search shape, `search()` and `thread()` issue. Two ways in, chosen by whether
+// agents were named:
 //
-//   fleet events   filterExpression `involving:<id>`, historyOnly + eventOnly.
-//                  Conversation, delegations, and the agent's tool calls.
-//   session rows   `agent: <id>`. The harness transcript. A filter expression
-//                  returns none of these, which is why this is a second query
-//                  rather than a flag.
+//   --agent <name|id>   The selected path. The roster filter resolves the name,
+//                       including a retired one, then that agent's own history
+//                       is read: `involving:<id>` with historyOnly + eventOnly
+//                       for the conversation and its tool calls, and
+//                       `agent: <id>` for the harness transcript. Two queries,
+//                       because a filter expression reaches no session rows.
+//
+//   no --agent          The whole window. One pass over it with no agent term
+//                       returns both corpora together, and the participants are
+//                       derived from the rows: a fleet row belongs to its sender
+//                       and each recipient, a session row to its `agentId`. The
+//                       roster is the wrong end of this question — it holds
+//                       every identity the fleet ever had, while a window holds
+//                       a handful of them.
 //
 // Recursion: an activity row whose tool is a thread or a search stood for rows,
 // and the browser draws those rows inside the card. The same descriptor is
@@ -59,7 +68,10 @@ const LIVE_ONLY = has('live-only')
 const LIMIT_AGENTS = Number(flag('limit-agents', '0')) || 0
 const DEPTH = Math.max(0, Number(flag('depth', '2')) || 0)
 const PAGE = 500
-const MAX_PAGES = 400
+// The roster is bounded and its pages are uniform, so a ceiling here is a real
+// guard rather than a limit on a legitimate read. The history walk's ceiling is
+// the one that had to go.
+const ROSTER_MAX_PAGES = 400
 const NO_PROJECT = '_no-project'
 
 // One cutoff for the whole run. Every read is bounded above by this instant, so
@@ -162,9 +174,14 @@ async function readAll(req, params, label, window = {}) {
     let since = lower
     let before = upper
     for (let page = 0; ; page++) {
-      if (page >= MAX_PAGES) {
-        throw new Error(`${label}: ${direction} walk still returning rows after ${MAX_PAGES} pages `
-          + `of ${limit}; refusing to report this as complete. Narrow with --since.`)
+      // No page-count ceiling. It protected nothing the two guards below do not
+      // already cover -- a cursor that cannot advance refuses, and an instant
+      // that fills a page refuses -- while its one live effect was to refuse a
+      // legitimately large read. A whole-window read is exactly that, and a
+      // count ceiling would stop the walk short and fail the dump rather than
+      // cover the window. A long walk reports progress instead of going quiet.
+      if (page > 0 && page % 50 === 0) {
+        console.error(`  ${label}: ${direction} walk at page ${page}, ${seen.size} row(s) so far`)
       }
       const body = { me: ME, query: '', ...params, limit, before }
       if (since) body.since = since
@@ -515,8 +532,8 @@ async function readAgentTable(filter = null) {
   let pagesRead = 0
   let lastMatched = null
   for (let page = 0; ; page++) {
-    if (page >= MAX_PAGES) {
-      throw new Error(`/api/fleet-table still paging after ${MAX_PAGES} pages; refusing to treat `
+    if (page >= ROSTER_MAX_PAGES) {
+      throw new Error(`/api/fleet-table still paging after ${ROSTER_MAX_PAGES} pages; refusing to treat `
         + `${out.length} agents as the whole roster.`)
     }
     const url = new URL(`${FLEET_SERVER}/api/fleet-table`)
@@ -536,105 +553,184 @@ async function readAgentTable(filter = null) {
   return { agents: out, pages: pagesRead, matched: lastMatched }
 }
 
-// ---- main -------------------------------------------------------------------
+// Who actually appears in the window, taken from the rows themselves.
+//
+// The roster is the wrong end of this. It holds every identity the fleet has
+// ever had, nearly all of them with nothing in any given window, so asking each
+// of them two questions spends tens of thousands of queries to find the handful
+// that appear. The window is read ONCE instead, globally, with no agent term,
+// and the participants fall out of the rows.
+//
+// Membership matches the `involving:` predicate the per-agent reads used, which
+// desugars to `from:X OR to:X`: a fleet row belongs to its sender and to each of
+// its recipients. A session row belongs to its `agentId`. A fleet row's own
+// `agent_id` (the subject of a register or lifecycle event) is NOT a membership
+// term for `involving:`, so it does not assign a stream — it stays in the
+// row's preserved JSON like every other recorded field.
+//
+// A row can belong to several streams. That is the same row appearing in two
+// agents' histories, which is what the per-agent reads did too.
+function streamsFromRows(rows) {
+  const streams = new Map()
+  const push = (id, row) => {
+    if (!id) return
+    let list = streams.get(id)
+    if (!list) { list = []; streams.set(id, list) }
+    list.push(row)
+  }
+  for (const row of rows) {
+    if (row.source === 'session') { push(row.agentId, row); continue }
+    // One row, one entry per participant. An activity row is addressed to its
+    // own agent, so sender and recipient are the same id, and pushing both put
+    // the row in that stream twice -- which `involving:` never does, because a
+    // row either matches the predicate or does not.
+    const members = new Set()
+    if (row.from) members.add(row.from)
+    for (const to of (row.recipients || [])) if (to) members.add(to)
+    for (const id of members) push(id, row)
+  }
+  return streams
+}
+
+// Identity and labels for the participants, in batches the route accepts.
+//
+// `/api/agents/lookup` takes at most 200 ids and has no alive predicate, so a
+// retired participant resolves, with `dead: true` and its name. Labels are NOT
+// guaranteed on a retired identity — some carry a project label and some carry
+// none — and an absent label is a real absence, so that participant is grouped
+// under the no-project directory with its durable id rather than given an
+// invented project.
+//
+// An id that does not resolve at all is the different case and is reported.
+async function lookupParticipants(ids, onProblem) {
+  const resolved = new Map()
+  for (let i = 0; i < ids.length; i += 200) {
+    const batch = ids.slice(i, i + 200)
+    try {
+      const url = new URL(`${FLEET_SERVER}/api/agents/lookup`)
+      url.searchParams.set('ids', batch.join(','))
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`/api/agents/lookup answered ${res.status}`)
+      for (const a of (await res.json()).agents || []) if (a?.id) resolved.set(a.id, a)
+    } catch (e) {
+      onProblem(`identity lookup for ${batch.length} id(s) failed: ${e.message}`)
+    }
+  }
+  return resolved
+}
 
 const main = async () => {
-  // Retired identities are part of the corpus: most of the fleet's history
-  // belongs to agents that are now dead, and `/api/fleet-table` adds the dead
-  // roster only when the filter can match a dead row. `--live-only` opts out.
-  //
-  // `--agent` resolves through that same filter rather than by reading the whole
-  // roster and discarding it: the roster is thousands of rows, and a filtered
-  // read also reaches dead agents and pending shells, so a named agent is found
-  // whether or not it is still alive.
-  // `(dead | !dead)` is not a tautology to the route: the dead roster joins the
-  // candidate set only for a filter that MENTIONS dead, so naming an agent
-  // without it silently cannot return a retired one.
-  const selector = ONLY_AGENT ? `${ONLY_AGENT} & ${LIVE_ONLY ? '!dead' : '(dead | !dead)'}` : null
-  const live = selector ? await readAgentTable(selector) : await readAgentTable()
-  const dead = (selector || LIVE_ONLY) ? { agents: [], pages: 0, matched: null } : await readAgentTable('dead')
-  const byId = new Map()
-  for (const a of [...live.agents, ...dead.agents]) if (!byId.has(a.id)) byId.set(a.id, a)
-  const agents = [...byId.values()]
-
-  // The roster moves while it is read -- registrations land mid-enumeration --
-  // so the count and the server's final `matched` can differ. The cause of a
-  // given difference is not established here; it is reported as a difference.
-  const rosterNote = `${agents.length} agent(s) over ${live.pages + dead.pages} roster page(s)`
-    + (selector ? `, resolved by the filter ${JSON.stringify(selector)} rather than a whole-roster read`
-      : LIVE_ONLY ? ', live only (--live-only was passed, so retired identities are absent)'
-      : ', live plus retired')
-    + (Number.isFinite(live.matched) && live.matched !== live.agents.length
-      ? `; the live read returned ${live.agents.length} rows against a final reported count of ${live.matched}`
-      : '')
-  console.log(`roster: ${rosterNote}`)
-
-  const agentName = (a) => a.name || a.friendly_name || null
-  const nameById = new Map(agents.map(a => [a.id, agentName(a) || a.id]))
-  const registryName = (id) => nameById.get(id) || null
-  const projectOf = (a) => {
-    const label = (a.labels || []).find(l => String(l).startsWith('project:'))
-    return label ? String(label).slice('project:'.length) : NO_PROJECT
-  }
-
-  let selected = agents
-  if (ONLY_AGENT) selected = agents.filter(a => a.id === ONLY_AGENT || agentName(a) === ONLY_AGENT)
-  if (ONLY_PROJECT) selected = selected.filter(a => projectOf(a) === ONLY_PROJECT)
-  if (LIMIT_AGENTS) selected = selected.slice(0, LIMIT_AGENTS)
-  if (!selected.length) throw new Error('no agents matched the selection')
-
+  const topWindow = { since: SINCE || undefined, until: CUTOFF }
   const { ready, req, close } = connect()
   await ready
   const counts = []
+  // Read after the try block, by the README write, so it cannot be declared
+  // inside it: a successful export otherwise ends in a ReferenceError.
+  let enumerationNote = 'enumeration did not run'
   try {
-    for (const agent of selected) {
-      const project = projectOf(agent)
-      const topWindow = { since: SINCE || undefined, until: CUTOFF }
+    // Two ways in, and which one is right depends on what was asked for.
+    //
+    // Naming agents is a bounded question, and the existing path answers it
+    // directly: resolve them through the roster filter, then read each one's own
+    // history. Making a named agent walk the whole corpus to find itself is
+    // strictly more work for the same answer.
+    //
+    // Only the whole-window case inverts, because there the roster is the wrong
+    // end: it holds every identity the fleet ever had and the window holds a
+    // handful of them.
+    const selectedAgents = ONLY_AGENT ? [ONLY_AGENT] : []
+    let streams
+    let globalRows = null
+    if (selectedAgents.length) {
+      // `(dead | !dead)` is not a tautology to the route: the dead roster joins
+      // the candidate set only for a filter that MENTIONS dead, so naming an
+      // agent without it silently cannot return a retired one.
+      const selector = `${ONLY_AGENT} & ${LIVE_ONLY ? '!dead' : '(dead | !dead)'}`
+      const roster = await readAgentTable(selector)
+      const picked = roster.agents.filter(a => a.id === ONLY_AGENT || (a.name || a.friendly_name) === ONLY_AGENT)
+      if (!picked.length) throw new Error(`no agent matched ${JSON.stringify(ONLY_AGENT)}`)
+      streams = new Map()
+      for (const a of picked) {
+        const fleetRows = await readAll(req, {
+          filterExpression: `involving:${a.id}`, historyOnly: true, eventOnly: true,
+        }, `fleet events for ${a.id}`, topWindow)
+        const sessionRows = (await readAll(req, { agent: a.id }, `session rows for ${a.id}`, topWindow))
+          .filter(r => r.source === 'session')
+        streams.set(a.id, [...fleetRows, ...sessionRows])
+      }
+      enumerationNote = `${picked.length} agent(s) resolved by the roster filter ${JSON.stringify(selector)} `
+        + `and read per agent, the selected path — no whole-window enumeration`
+      console.log(`selected: ${enumerationNote}`)
+    } else {
+      // One walk over the whole window, both corpora, no agent term.
+      globalRows = await readAll(req, { historyOnly: true }, 'global window', topWindow)
+      streams = streamsFromRows(globalRows)
+      const fleetTotal = globalRows.filter(r => r.source === 'fleet').length
+      const sessionTotal = globalRows.length - fleetTotal
+      enumerationNote = `${streams.size} participant(s) derived from ${globalRows.length} row(s) `
+        + `(${fleetTotal} fleet, ${sessionTotal} transcript) read in one pass over the window — no roster `
+        + `enumeration, so a participant is here because it has rows here`
+      console.log(`window: ${globalRows.length} row(s) — ${fleetTotal} fleet, ${sessionTotal} transcript`)
+      console.log(`participants derived from those rows: ${streams.size}`)
+    }
+
+    const resolved = await lookupParticipants([...streams.keys()], problem)
+    const unresolved = [...streams.keys()].filter(id => !resolved.has(id))
+    if (unresolved.length) {
+      problem(`${unresolved.length} participant id(s) did not resolve through /api/agents/lookup; `
+        + `they keep their durable id and no project: ${unresolved.slice(0, 8).join(', ')}`
+        + (unresolved.length > 8 ? ' …' : ''))
+    }
+    const agentName = (id) => {
+      const a = resolved.get(id)
+      return a ? (a.friendly_name || a.name || null) : null
+    }
+    const registryName = (id) => agentName(id)
+    const projectOfId = (id) => {
+      const label = (resolved.get(id)?.labels || []).find(l => String(l).startsWith('project:'))
+      return label ? String(label).slice('project:'.length) : NO_PROJECT
+    }
+
+    // Selection narrows the derived participants; it does not change how they
+    // were found. `--agent` matches a durable id or a resolved name.
+    let selected = [...streams.keys()]
+    if (ONLY_PROJECT) selected = selected.filter(id => projectOfId(id) === ONLY_PROJECT)
+    if (LIVE_ONLY) selected = selected.filter(id => !resolved.get(id)?.dead)
+    if (LIMIT_AGENTS) selected = selected.slice(0, LIMIT_AGENTS)
+    if (!selected.length) throw new Error('no participants in this window matched the selection')
+    console.log(`writing ${selected.length} of ${streams.size} participant(s)`)
+
+    for (const agentId of selected) {
+      const project = projectOfId(agentId)
       // A reader may open one file and never see the corpus README, so each file
       // states its own partiality.
       const fileProblems = []
       const problemHere = (what) => { fileProblems.push(what); problem(what) }
-      let fleetRows = []
-      let sessionRows = []
-      try {
-        fleetRows = await readAll(req, {
-          filterExpression: `involving:${agent.id}`, historyOnly: true, eventOnly: true,
-        }, `fleet events for ${agent.id}`, topWindow)
-      } catch (e) { problemHere(`fleet events for ${agent.id}: ${e.message}`) }
-      try {
-        sessionRows = (await readAll(req, { agent: agent.id }, `session rows for ${agent.id}`, topWindow))
-          .filter(r => r.source === 'session')
-      } catch (e) { problemHere(`session rows for ${agent.id}: ${e.message}`) }
+      const agent = { id: agentId, name: agentName(agentId), labels: resolved.get(agentId)?.labels || [] }
+      const own = streams.get(agentId) || []
+      const fleetRows = own.filter(r => r.source === 'fleet')
+      const sessionRows = own.filter(r => r.source === 'session')
 
-      const rows = [...fleetRows, ...sessionRows].sort((a, b) =>
+      const rows = [...own].sort((a, b) =>
         String(a.timestamp || '').localeCompare(String(b.timestamp || '')) || String(a.id).localeCompare(String(b.id)))
 
-      const looked = new Map()
-      const lookupName = (id) => looked.get(id) ?? null
-      const ctx = {
-        req, registryName, lookupName, maxDepth: DEPTH,
-        expanded: new Map(), counter: 0, problem: problemHere,
-      }
-      // Resolve every id the stream mentions that the roster read did not
-      // cover, in batches the route accepts, before anything renders.
+      // Names for ids a row MENTIONS without being a participant of it -- a
+      // recipient of a nested expansion, say. The participant set is already
+      // resolved; this only extends it, in batches the route accepts, before
+      // anything renders.
       const mentioned = new Set()
-      for (const row of rows) {
-        for (const id of [row.from_id, row.from, row.agentId, ...(row.recipients || [])]) {
-          if (id && !nameById.has(id)) mentioned.add(id)
+      for (const row of own) {
+        for (const id of [row.from, row.agentId, ...(row.recipients || [])]) {
+          if (id && !resolved.has(id)) mentioned.add(id)
         }
       }
-      const pending = [...mentioned]
-      for (let i = 0; i < pending.length; i += 200) {
-        const batch = pending.slice(i, i + 200)
-        try {
-          const url = new URL(`${FLEET_SERVER}/api/agents/lookup`)
-          url.searchParams.set('ids', batch.join(','))
-          const res = await fetch(url)
-          if (!res.ok) throw new Error(`/api/agents/lookup answered ${res.status}`)
-          for (const a of (await res.json()).agents || []) {
-            if (a?.id) looked.set(a.id, a.friendly_name || a.name || null)
-          }
-        } catch (e) { problemHere(`name lookup for ${batch.length} id(s): ${e.message}`) }
+      if (mentioned.size) {
+        const extra = await lookupParticipants([...mentioned], problemHere)
+        for (const [id, a] of extra) resolved.set(id, a)
+      }
+      const ctx = {
+        req, registryName, lookupName: registryName, maxDepth: DEPTH,
+        expanded: new Map(), counter: 0, problem: problemHere,
       }
 
       const rendered = []
@@ -642,9 +738,9 @@ const main = async () => {
 
       const dir = path.join(OUT, 'projects', slug(project))
       fs.mkdirSync(dir, { recursive: true })
-      const file = path.join(dir, `${slug(agentName(agent) || agent.id)}--${slug(agent.id)}.md`)
+      const file = path.join(dir, `${slug(agent.name || agent.id)}--${slug(agent.id)}.md`)
       fs.writeFileSync(file, [
-        `# ${agentName(agent) || '(nameless)'} · ${agent.id}`,
+        `# ${agent.name || '(nameless)'} · ${agent.id}`,
         '',
         `- project: ${project === NO_PROJECT ? 'none recorded' : project}`,
         `- labels: ${(agent.labels || []).join(', ') || 'none'}`,
@@ -664,17 +760,17 @@ const main = async () => {
       ].join('\n'))
 
       counts.push({
-        agent: agentName(agent) || agent.id, project,
+        agent: agent.name || agent.id, project,
         fleet: fleetRows.length, transcript: sessionRows.length, expansions: ctx.counter,
       })
-      console.log(`${agentName(agent) || agent.id}  ${project}  ${fleetRows.length} fleet + ${sessionRows.length} transcript, ${ctx.counter} expansion(s) -> ${file}`)
+      console.log(`${agent.name || agent.id}  ${project}  ${fleetRows.length} fleet + ${sessionRows.length} transcript, ${ctx.counter} expansion(s) -> ${file}`)
     }
   } finally {
     close()
   }
 
   fs.mkdirSync(OUT, { recursive: true })
-  fs.writeFileSync(path.join(OUT, 'README.md'), corpusReadme(counts, rosterNote))
+  fs.writeFileSync(path.join(OUT, 'README.md'), corpusReadme(counts, enumerationNote))
   console.log(`\n${counts.length} agent file(s). Corpus notes: ${path.join(OUT, 'README.md')}`)
   if (problems.length) {
     console.error(`\n${problems.length} problem(s) during the dump; the corpus is PARTIAL:`)
@@ -683,7 +779,7 @@ const main = async () => {
   }
 }
 
-function corpusReadme(counts, rosterNote) {
+function corpusReadme(counts, enumerationNote) {
   const projects = [...new Set(counts.map(c => c.project))].sort()
   return `# Behavior-audit corpus
 
@@ -691,7 +787,7 @@ One file per agent, under \`projects/<project>/\`. An agent carrying no project
 label is under \`projects/${NO_PROJECT}/\`.
 
 Dumped ${CUTOFF} — ${counts.length} agent(s) across ${projects.length} project group(s): ${projects.join(', ')}.
-Recursion depth ${DEPTH}. Roster read: ${rosterNote}.
+Recursion depth ${DEPTH}. Enumeration: ${enumerationNote}.
 ${problems.length ? `\n**This corpus is PARTIAL.** ${problems.length} read(s) failed:\n${problems.map(p => `- ${p}`).join('\n')}\n` : ''}
 ## What a file contains
 
@@ -699,12 +795,29 @@ One ordered stream per agent, oldest first, with full recorded timestamps, from
 the two corpora the app itself reads:
 
 - \`MSG\`, \`DELEGATE\`, \`TOOL\` and the other event rows come from the fleet
-  event store, read with \`involving:<agent-id>\` — the filter \`thread()\` uses.
-- \`TRANSCRIPT\` rows come from the harness session index, read with
-  \`agent:<agent-id>\`, each carrying the \`role\` the harness recorded. A
-  \`role=user\` entry is whatever the harness put in a user-role message, which
-  includes tool results but also prompts and injected context; the role is
-  printed as recorded and is not a claim about what the entry is.
+  event store.
+- \`TRANSCRIPT\` rows come from the harness session index, each carrying the
+  \`role\` the harness recorded. A \`role=user\` entry is whatever the harness put
+  in a user-role message, which includes tool results but also prompts and
+  injected context; the role is printed as recorded and is not a claim about
+  what the entry is.
+
+**How those rows were read**, since it decides what the file can be complete
+about. A run without \`--agent\` reads the **whole window once**, with no agent
+term, which returns both corpora together, and groups the rows by the same
+membership the per-agent filters express: a fleet row belongs to its sender and
+to each of its recipients, counted once per row, and a session row belongs to
+its \`agentId\`. A fleet row's own \`agent_id\` — the subject of a register or
+lifecycle event — is not a membership term for \`involving:\`, so it assigns no
+stream and stays in the row's preserved JSON. A run **with** \`--agent\` instead
+reads that agent's own history directly, \`involving:<agent-id>\` for the events
+and \`agent:<agent-id>\` for the transcript, which is two queries because a
+filter expression reaches no session rows.
+
+The two routes were checked to return the same records: over one fixed
+ten-minute window, each participant's grouped \`source:id\` set was identical to
+what its own per-agent queries returned, with nothing missing and nothing
+extra.
 
 Every row also carries its stored JSON under a \`stored row\` fold, so a field
 this renderer has no case for is still present.
@@ -769,10 +882,15 @@ was taken.
 - **A project is a mutable label on the agent**, not a field on the event. The
   grouping is the label held at dump time and nothing here infers a historic
   project. An agent that changed project brings its whole history with it.
-- **Retired identities are included by default.** \`/api/fleet-table\` returns
-  the live fleet when unfiltered and adds the dead roster only for a filter that
-  can match a dead row, so this dump reads both. \`--live-only\` omits the
-  retired ones and the roster line above says which was done.
+- **Retired participants are included.** A whole-window run never consults the
+  roster, so a participant appears because it has rows here, retired or not; its
+  identity and labels come from \`/api/agents/lookup\`, which has no alive
+  predicate. A retired identity resolves but its labels are not guaranteed, and
+  an absent project label is a real absence — that participant is grouped under
+  the no-project directory with its durable id rather than given an invented
+  project. A \`--agent\` run resolves the name through the roster filter, which
+  reaches a retired agent only because the filter mentions dead. \`--live-only\`
+  omits retired participants and the enumeration line above says which was done.
 - **\`fleet-search\` pages by timestamp only, and this reads both directions.**
   It exposes no row-id cursor, and which end of the window a page comes from is
   a property of the route rather than of the operation — the deployed fleet
