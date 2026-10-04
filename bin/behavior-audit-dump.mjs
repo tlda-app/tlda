@@ -1115,4 +1115,7 @@ ${counts.map(c => `| ${c.agent} | ${c.project} | ${c.fleet} | ${c.transcript} | 
 `
 }
 
-main().catch(e => { console.error(`dump failed: ${e.message}`); process.exit(1) })
+// The stack, not just the message. `Invalid string length` can come from the
+// whole-file join or from expandRow's own subtree concatenation, and the
+// message cannot tell them apart -- which cost a round of guessing.
+main().catch(e => { console.error(`dump failed: ${e?.stack || e?.message || String(e)}`); process.exit(1) })
