@@ -18,9 +18,10 @@ import { execFile } from 'child_process'
 import { createHash, randomUUID } from 'crypto'
 import { access, mkdir, readFile, readdir, rm, unlink, writeFile } from 'fs/promises'
 import { existsSync, readFileSync, readdirSync, mkdirSync, statSync, writeFileSync } from 'fs'
-import { join, basename, dirname, resolve } from 'path'
+import { join, basename, dirname, resolve, sep } from 'path'
 import { promisify } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
+import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
 import { answerThreadAccess } from '../../shared/classroom-rooms.mjs'
 import { threadAuthorBelongsToAnswer, threadLayerAuthor } from '../../shared/thread-layer-author.mjs'
 import {
@@ -54,7 +55,7 @@ import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
-import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
+import { resolveLiveProjectDocument, liveDocumentForBranchPath } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeOwnerInterval, writePublishedRecording } from '../lib/recording-publication.mjs'
@@ -629,25 +630,19 @@ async function adoptClickedFileAsDocumentRoot(req, name, sourcePath) {
     if (!answer?.tracked || !answer.path) return { adopted: false, reason: 'untracked', path: answer?.path || null }
   }
 
-  const existing = normalizeDocumentRoots(project.documentRoots, {
-    mainFile: project.mainFile,
-    format: project.format,
-  })
-  if (existing.some(root => root.path === answer.path)) {
-    return { adopted: false, reason: 'already-a-root', path: answer.path }
-  }
-  // The format comes from the file, not from a literal. This appended
-  // `format: 'markdown'` for whatever was clicked, so adopting a `.tex` root
-  // recorded it as markdown -- and the membership walk then chose the markdown
-  // closure for it, losing its figures by a second route.
+  // The stored-root append this used to do is gone. Skip, 2026-10-04: *"the
+  // fucking document roots are the fucknig roots in the fucking project
+  // branch"* -- roots are computed from the branch now, so writing the path
+  // into `project.documentRoots` recorded a second, stale answer to a question
+  // the branch already answers.
   //
-  // A path that is not a document at all is not adopted as one.
+  // The STAGING above is kept, and it is the whole remaining point of this
+  // function: an untracked file inside the project's own checkout is `git
+  // add`ed so the settled tree carries it, after which the computed roots see
+  // it. A path that is not a document at all is still not made one.
   const format = formatForDocumentPath(answer.path)
   if (!format) return { adopted: false, reason: 'not-a-document', path: answer.path }
-  const documentRoots = [...existing, { path: answer.path, format }]
-  await updateProject(name, { documentRoots })
-  emitGlobalEvent('project-changed', { name })
-  return { adopted: true, path: answer.path }
+  return { adopted: true, staged: true, path: answer.path }
 }
 
 // Resolve a clicked file chip to a live versioned document of this project:
@@ -655,15 +650,132 @@ async function adoptClickedFileAsDocumentRoot(req, name, sourcePath) {
 // match it against the declared markdown roots. Frozen byte-copies were
 // removed from this route -- a file that is not a live document fails loudly
 // instead of snapshotting into parts/.
+/**
+ * Add a clicked chat document to THIS project's branch.
+ *
+ * Skip, 2026-10-04: *"it should be added to whatever fucking project i click on
+ * it from"* and *"the fucking document roots are the fucknig roots in the
+ * fucking project branch"*. So a shared Markdown file that is not already a
+ * document of the project the reader is looking at is added to THAT project's
+ * branch through the ordinary revision-checked source transaction, and the
+ * project's roots are computed from the branch afterwards. Nothing is appended
+ * to the stored `documentRoots`, and nothing is written into `parts/` -- the
+ * frozen-copy path stays dead.
+ *
+ * The bytes come from the upload the server already holds for that chat
+ * attachment, and ONLY from there: the path must resolve inside
+ * RESOLVED_UPLOAD_DIR, the same guard `GET /api/file` applies. The sender's own
+ * absolute path is never read, because it names a file on a different machine.
+ *
+ * It refuses rather than overwrites. A name already present in the branch is
+ * somebody else's document; a re-click of a file that is already a document
+ * never reaches here, because the resolve above it succeeds.
+ */
+async function addClickedDocumentToProjectBranch(req, name, body) {
+  const daemon = req.app?.locals?.sourceRoomDaemon
+  if (!daemon?.submitFiles) return { added: false, reason: 'no-source-room' }
+
+  const rawUrl = String(body?.sourceUrl || '')
+  if (!rawUrl) return { added: false, reason: 'no-source-url' }
+  let uploadPath = null
+  try {
+    const parsed = new URL(rawUrl, 'https://tlda.invalid')
+    if (parsed.pathname !== '/api/file') return { added: false, reason: 'not-an-uploaded-file' }
+    uploadPath = parsed.searchParams.get('path')
+  } catch {
+    return { added: false, reason: 'unreadable-source-url' }
+  }
+  if (!uploadPath) return { added: false, reason: 'not-an-uploaded-file' }
+
+  const resolvedUpload = resolve(uploadPath)
+  const inUploads = resolvedUpload === RESOLVED_UPLOAD_DIR
+    || resolvedUpload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)
+  if (!inUploads) return { added: false, reason: 'outside-upload-dir' }
+
+  // Keep the sender's last directory as well as the filename. A bare basename
+  // makes the tail match in `liveProjectDocumentPath` far too loose -- any
+  // `notes.md` anywhere would resolve against this one -- and two segments cost
+  // nothing while making a re-click of THIS file match specifically.
+  const senderPath = String(body?.sourcePath || resolvedUpload).replace(/\\/g, '/')
+  const segments = senderPath.split('/').filter(Boolean).slice(-2)
+  const branchPath = segments.join('/')
+  const leaf = segments[segments.length - 1] || ''
+  if (!branchPath || segments.some(part => part.startsWith('.')) || !/\.(md|markdown)$/i.test(leaf)) {
+    return { added: false, reason: 'unusable-name', branchPath }
+  }
+
+  // The head is read BEFORE the collision check, and the write is pinned to it,
+  // so the pin covers the whole window. Reading it afterwards would leave a gap:
+  // a writer who takes this name between the two reads would move the head, the
+  // pin would match their new head, and their file would be overwritten.
+  // Head first, then the collision check AT THAT HEAD, then a write pinned to
+  // it. Reading the head afterwards would leave a gap: a writer who took this
+  // name in between would move the head, the pin would match theirs, and their
+  // file would be overwritten. Taking both from one revision closes it.
+  //
+  // The occupancy question is asked of the branch tree, not of the working copy
+  // and not of `listSourceFiles` -- that one intersects the disk walk with the
+  // client source manifest and answers `[]` for a project that has no manifest,
+  // which is the trap documented in project-artifact-materializer.mjs. A read
+  // failure STOPS: treating it as "no file there" would overwrite a document.
+  let expectedRevision
+  let occupied
+  try {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    expectedRevision = (await git.head(name)) || null
+    const manifest = expectedRevision ? await git.readManifest(expectedRevision) : []
+    occupied = manifest.some(entry => String(entry?.path || entry) === branchPath)
+  } catch (error) {
+    return { added: false, reason: 'branch-tree-unreadable', branchPath, detail: error.message }
+  }
+  if (occupied) return { added: false, reason: 'name-taken', branchPath }
+
+  let content
+  try {
+    content = await readFile(resolvedUpload, 'utf8')
+  } catch (error) {
+    return { added: false, reason: 'unreadable-upload', detail: error.message }
+  }
+
+  const submitted = await daemon.submitFiles(name, {
+    files: [{ path: branchPath, content, encoding: 'utf8' }],
+    expectedRevision,
+  })
+  if (submitted?.status >= 400) {
+    return { added: false, reason: 'submit-refused', status: submitted.status, detail: submitted?.body?.error || null }
+  }
+  return { added: true, branchPath, revision: submitted?.body?.revision || null }
+}
+
 router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const adoption = await adoptClickedFileAsDocumentRoot(req, req.params.name, req.body?.sourcePath)
-    const result = await resolveLiveProjectDocument({
+    let result = await resolveLiveProjectDocument({
       project: req.params.name,
       sourcePath: req.body?.sourcePath,
       title: req.body?.title,
       provenance: req.body?.provenance,
     })
+    // Not a document of THIS project yet. Skip, 2026-10-04: *"it should be added
+    // to whatever fucking project i click on it from"*. So add it to this
+    // project's branch and resolve again; roots are computed from the branch, so
+    // nothing is appended to the stored list.
+    let branchAdd = null
+    if (!result.ready) {
+      branchAdd = await addClickedDocumentToProjectBranch(req, req.params.name, req.body)
+      if (branchAdd.added) {
+        // The exact path it was filed under, resolved directly. Going back
+        // through `resolveLiveProjectDocument` would re-enter the author-
+        // absolute-path guard and the tail match, and we already know precisely
+        // which branch file this is.
+        result = liveDocumentForBranchPath({
+          project: req.params.name,
+          projectPath: branchAdd.branchPath,
+          title: req.body?.title,
+          provenance: req.body?.provenance,
+        })
+      }
+    }
     if (!result.ready) {
       const status = /no project resolved/i.test(result.error || '') ? 404 : 400
       // The adoption attempt is reported on failure for the same reason it is on
@@ -672,9 +784,9 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       // from not-in-repo, untracked, track-failed, no-daemon-answer,
       // already-a-root or not-a-document -- and no client, and no client log,
       // can ever recover which one it was.
-      return res.status(status).json({ ok: false, error: result.error, ...result, ...(adoption ? { adoption } : {}) })
+      return res.status(status).json({ ok: false, error: result.error, ...result, ...(adoption ? { adoption } : {}), ...(branchAdd ? { branchAdd } : {}) })
     }
-    res.json({ ok: true, ...result, ...(adoption ? { adoption } : {}), outputFile: markdownColumnFileForSource(result.projectPath) })
+    res.json({ ok: true, ...result, ...(adoption ? { adoption } : {}), ...(branchAdd ? { branchAdd } : {}), outputFile: markdownColumnFileForSource(result.projectPath) })
   } catch (e) {
     const message = e?.message || String(e)
     res.status(500).json({ ok: false, error: message })

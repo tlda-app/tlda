@@ -10,9 +10,8 @@ import { existsSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 
-import { readProject, listProjects, projectPartsRoot } from './project-store.mjs'
+import { readProject, listProjects, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
 import { referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
-import { normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 
 export async function resolveLiveProjectDocument({ project = null, sourcePath = null, title = null, provenance = null } = {}) {
   const resolved = await resolveArtifactProject({ project })
@@ -105,9 +104,18 @@ export function resolveProjectCwd(cwd) {
  * match always has a live column, whatever the parent project's own format is.
  * A markdown file that is merely reachable is not a document here.
  *
- * `normalizeDocumentRoots` rather than `project.documentRoots`: a project whose
- * roots were never declared explicitly has none stored, and its main file is
- * its document. That is the same normalization `/:name/files` applies.
+ * Computed from the branch rather than read from `project.documentRoots`: the
+ * stored field is written once at link time and never recomputed, so it is a
+ * snapshot of whenever somebody linked the project. `projectDocumentRoots`
+ * walks the project's own tree and returns its roots, which is what makes a
+ * document added to the branch resolvable here.
+ *
+ * NOTE FOR REVIEW: the stored path previously normalized a project with no
+ * declared roots so that its MAIN FILE counted as its document. The computed
+ * walk returns the main file as a root whenever it is a document extension and
+ * nothing includes it, which covers that case for every project I checked --
+ * but it is a behaviour difference and not a refactor, and it is the one place
+ * in this change that deserves a second pair of eyes.
  *
  * NOT `listSourceFiles`, which is the trap next door. It intersects the disk
  * walk with the CLIENT SOURCE MANIFEST, so a project pushed before that manifest
@@ -133,19 +141,21 @@ async function liveProjectDocumentPath(projectName, sourcePath) {
 
   const project = await readProject(projectName)
   if (!project) return null
-  const candidates = declaredMarkdownRootPaths(project)
+  // Roots come from the BRANCH, not from the stored snapshot. Skip, 2026-10-04:
+  // *"the fucking document roots are the fucknig roots in the fucking project
+  // branch"*. `projectDocumentRoots` computes them from the project's own tree,
+  // which is what lets a document added to that branch resolve without anything
+  // being appended to the stored `documentRoots`.
+  const candidates = markdownRootPaths(await projectDocumentRoots(projectName))
   if (candidates.length === 0) return null
 
   const [match] = referencedRootsFromPaths([expandHome(normalized)], candidates)
   return match || null
 }
 
-function declaredMarkdownRootPaths(project) {
-  return normalizeDocumentRoots(project?.documentRoots, {
-    mainFile: project?.mainFile,
-    format: project?.format,
-  })
-    .filter(root => root.format === 'markdown')
+function markdownRootPaths(roots) {
+  return (roots || [])
+    .filter(root => root?.format === 'markdown')
     .map(root => normalizeProjectPath(root.path))
     .filter(path => path && /\.(md|markdown)$/i.test(path))
 }
@@ -160,6 +170,19 @@ function declaredMarkdownRootPaths(project) {
  * `props.source` resolves to the real source file rather than to a part
  * under `parts/`.
  */
+/**
+ * The live document for a path we already know is in the project's branch.
+ *
+ * `resolveLiveProjectDocument` answers the question "is this author-absolute
+ * path a document of this project", and to do that it refuses a path with no
+ * directory and then tail-matches. Neither applies when the caller has just
+ * filed the file itself and holds its exact branch-relative path, so this is
+ * the direct form rather than a second trip through those guards.
+ */
+export function liveDocumentForBranchPath({ project, projectPath, title = null, provenance = null }) {
+  return liveDocumentPayload({ project, projectPath, title, provenance })
+}
+
 function liveDocumentPayload({ project, projectPath, title, provenance }) {
   return {
     kind: 'project-document',

@@ -3795,7 +3795,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   useEffect(() => { docRef.current = doc }, [doc])
   const shapeContainerRef = useRef<HTMLDivElement | null>(null)
 
-  const openMarkdownColumn = useCallback((title: string, sourceEl: HTMLElement, source?: { path?: string; section?: string }) => {
+  const openMarkdownColumn = useCallback((title: string, sourceEl: HTMLElement, source?: { path?: string; section?: string; url?: string }) => {
     return openChatMarkdownColumn({
       editor,
       sourceShapeId: shape.id,
@@ -3803,6 +3803,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       sourceEl,
       placementEl: shapeContainerRef.current,
       sourcePath: source?.path,
+      sourceUrl: source?.url,
       logPrefix: 'fleet-chat',
       showError: (message) => addToast({ title: message, severity: 'error' }),
     })

@@ -12,6 +12,7 @@ type MarkdownColumnOptions = {
   sourceEl: HTMLElement
   placementEl?: HTMLElement | null
   sourcePath?: string
+  sourceUrl?: string
   logPrefix: string
   showError?: (message: string) => void
 }
@@ -19,6 +20,7 @@ type MarkdownColumnOptions = {
 type ChipSource = {
   path?: string
   section?: string
+  url?: string
 }
 
 type OpenMarkdownChipOptions = {
@@ -89,7 +91,7 @@ function managedViewportSize() {
  * uploaded, or stored anywhere along the way.
  */
 export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
-  const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, logPrefix, showError } = options
+  const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
   const sourceRect = sourceEl.getBoundingClientRect()
   const left = Math.max(12, sourceRect.left)
   const top = Math.max(12, sourceRect.bottom + 8)
@@ -108,7 +110,11 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
     : fetch(`/api/projects/${projectName}/parts`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sourcePath, title }),
+        // The server cannot read the sender's absolute path -- it names a file
+        // on another machine -- so the chip's uploaded copy travels with the
+        // request. It is the only route to the bytes when the clicked document
+        // has to be added to this project's branch.
+        body: JSON.stringify({ sourcePath, title, sourceUrl }),
       }).then(async (res) => {
         const result = await res.json().catch(() => null)
         if (!res.ok || !result?.ok || !result?.outputFile) {
@@ -189,7 +195,7 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
     void Promise.resolve()
       .then(() => {
         if (!chipPath) throw new Error('source chip has no path')
-        return openMarkdownColumn(title, mdChip, { path: chipPath, section: chipSection })
+        return openMarkdownColumn(title, mdChip, { path: chipPath, section: chipSection, url: chipUrl })
       })
       .catch(err => {
         log.error('chat-chip', 'source chip failed to open; opening no document', {
@@ -214,7 +220,7 @@ export function openMarkdownChipFromTarget(options: OpenMarkdownChipOptions): bo
   // the server, and fabricating a "Failed to load" document out of that made a
   // delivery failure look like a broken file.
   void Promise.resolve()
-    .then(() => openMarkdownColumn(title, mdChip, { path: chipPath }))
+    .then(() => openMarkdownColumn(title, mdChip, { path: chipPath, url: chipUrl }))
     .catch(err => {
       log.error('chat-chip', 'file chip failed to open; opening no document', {
         title, path: chipPath, url: chipUrl,
