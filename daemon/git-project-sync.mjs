@@ -263,7 +263,7 @@ export function createGitProjectSync({
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
-  async function filteredProjectCommit(workingCommit, { acceptedParent = null } = {}) {
+  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false } = {}) {
     const archiveDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-project-tree-'))
     const archive = path.join(archiveDir, 'tree.tar')
     const extracted = path.join(archiveDir, 'tree')
@@ -549,7 +549,11 @@ export function createGitProjectSync({
       // revision records which commit a build must be assembled from, because the closure
       // deliberately omits files the render needs. When they do not differ there is nothing to
       // record, and a commit cannot name its own sha in any case.
-      const buildTreeTrailer = buildTreeMessageBody(workingCommit)
+      // ONLY WHEN THE CALLER SAYS SO. `workingCommit` is this project's own branch commit on the
+      // settle path, and the OWNER's revision on the projection path — where naming it would
+      // make a projection assemble its owner's whole tree. Nothing here can tell the two callers
+      // apart, so the caller declares which it is.
+      const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(workingCommit) : null
       const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', actorMessageBody([...members])]
       if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
       const remoteParent = await rev('refs/tlda/remote/observed')
@@ -672,7 +676,7 @@ export function createGitProjectSync({
     // `build-worker.mjs`'s scope read. A full-tree revision would version `_extensions` and
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
-    const filtered = await filteredProjectCommit(settled)
+    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true })
     await git(['update-ref', localRef, filtered.commit])
     await git(['update-ref', workBranchRef, settled])
     // Bring the author's index up to the commit we just made under them.
@@ -846,22 +850,13 @@ export function createGitProjectSync({
     const hasGuardedPin = pinInCommit.present
     try {
       const result = await pushProposalRef()
-      // THE BUILD TREE, AFTER the proposal and never instead of it.
-      //
-      // The revision is the closure, and a build needs the whole tracked tree — the theme,
-      // the filters, `_extensions` — which membership deliberately excludes. So the branch's
-      // commit travels too, under a ref keyed by its own sha.
-      //
-      // SHA-KEYED, not the branch ref, because a moving pointer would let a build queued now
-      // and run in twenty minutes assemble a tree the submission never named. That is the
-      // same class as a status true about the record and false about the world, and it is why
-      // the proposal refs are sha-keyed already.
-      //
-      // Pushed only when the caller named one, and a failure here is NOT swallowed: a build
-      // that cannot reach its tree must fail loudly rather than render something else.
-      if (buildTree && buildTree !== revision) {
-        await git(['push', '--porcelain', target, `${buildTree}:refs/tlda/build-tree/${buildTree}`])
-      }
+      // THE BUILD TREE NEEDS NO PUSH OF ITS OWN. `filteredProjectCommit` parents this
+      // revision on the branch commit, so the build tree is an ANCESTOR and the proposal push
+      // carries it. Measured: a clean bare repo given only `<revision>:refs/tlda/proposals/…`
+      // has the build-tree commit and can read its tree, and a cold executor fetching the
+      // revision by sha has it too. A sha-keyed ref beside it added a second transport for an
+      // object git already delivered — and `git-proposals.mjs` would have rejected it, because
+      // a proposal push may only write the authenticated daemon namespace.
       const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, buildTree, output: `${result.stdout || ''}${result.stderr || ''}` }
       if (onSubmitted) await onSubmitted({ ...submitted, forceRebuild, members })
       return { ok: true, ...submitted }

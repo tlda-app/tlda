@@ -414,31 +414,6 @@ async function materializeRevision(projectWorkspace, job) {
   if (present.trim() !== 'commit') {
     throw new Error(`fetched ${job.name} from the server but revision ${job.sourceRevision} is not in the result`)
   }
-  // THE BUILD TREE, when the submission named one.
-  //
-  // A project whose closure excludes files the render needs — a theme, filters,
-  // `_extensions` — submits two commits: the revision, which is its identity and what gets
-  // versioned, and the fuller commit its branch carried, which the render must see. Both
-  // live in this project's own repository, so this is the same endpoint and the same
-  // pinned-sha fetch as the revision, with a different sha.
-  //
-  // By sha and not by ref: the object is what matters, and fetching it by sha is why the
-  // revision above is fetched that way too — a ref fetch brings whatever the server
-  // advertises, which is not a guarantee about this commit.
-  //
-  // Verified as the revision is verified, and a failure is NAMED rather than tolerated: a
-  // build that cannot reach its declared tree must not quietly assemble the closure and
-  // report success for a different artifact.
-  if (job.buildTree && job.buildTree !== job.sourceRevision) {
-    await run('git', [
-      '--git-dir', gitDir, 'fetch', '--quiet', remote.toString(),
-      `+${job.buildTree}:refs/tlda/executor-build-tree/${encodeURIComponent(job.name)}`,
-    ])
-    const treePresent = await run('git', ['--git-dir', gitDir, 'cat-file', '-t', job.buildTree]).catch(() => '')
-    if (treePresent.trim() !== 'commit') {
-      throw new Error(`fetched ${job.name} from the server but build tree ${job.buildTree}, named by revision ${job.sourceRevision}, is not in the result`)
-    }
-  }
 }
 
 function handleJob(socket, frame) {

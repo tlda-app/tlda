@@ -30,22 +30,28 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   // the submission also names the fuller commit its branch carried, and THAT is what the
   // render must see.
   //
-  // ABSENT MEANS UNCHANGED BEHAVIOUR, and deliberately not "the trees were equal". A
-  // submission carries no build tree for more than one reason: the two commits were equal,
-  // the revision predates this field, or the daemon that sent it does. None of those is
-  // distinguishable here and none needs to be — materializing the revision is what every
-  // build did before this existed, so absence changes nothing rather than choosing a
-  // fallback.
+  // ABSENCE REFUSES. It does not default to the revision.
   //
-  // What is NOT tolerated is a named tree that cannot be read. That means the commit never
-  // reached this workspace, and assembling the closure instead would silently produce a
-  // different artifact than the submission describes.
-  const treeRevision = buildTree || sourceRevision
-  const revision = await lifecycle.readRevision(treeRevision)
+  // A revision written by this daemon always names its build tree: `buildTreeMessageBody`
+  // returns null only for a non-40-hex input, and the commit it is given is
+  // `filteredProjectCommit`'s own parameter, which is always a real commit. So a missing
+  // trailer means the revision was written by something older — and assembling the revision
+  // instead would silently produce an artifact from the closure while the submission
+  // describes a build of the branch.
+  //
+  // `buildTree || sourceRevision` was that silent default, and the test offered as proof the
+  // change was narrowly scoped — "assembled without it: 2 files" — was the default executing.
+  // A test that shows other projects unaffected and a test that exercises a silent fallback
+  // were the same test.
+  //
+  // The message reports what was observed and not why: a revision lacking the trailer is a
+  // fact, and "written by an older daemon" is an inference this code cannot check.
+  if (!buildTree) {
+    throw new Error(`${name}: revision ${sourceRevision} lacks Tlda-Build-Tree, so the tree to assemble is not named`)
+  }
+  const revision = await lifecycle.readRevision(buildTree)
   if (!revision) {
-    throw new Error(buildTree
-      ? `build instance cannot read build tree ${buildTree} named by revision ${sourceRevision}`
-      : `build instance cannot read submitted revision ${sourceRevision}`)
+    throw new Error(`build instance cannot read build tree ${buildTree} named by revision ${sourceRevision}`)
   }
   const instanceRoot = mkdtempSync(join(temporaryRoot, 'tlda-build-instance-'))
   // THE CREATOR OWNS WHAT IT ALLOCATED UNTIL IT HANDS IT BACK.

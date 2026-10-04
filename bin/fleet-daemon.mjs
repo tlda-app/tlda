@@ -957,19 +957,22 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     ? { ok: true, status: 'owned-by', project: sourceOwner }
     // A LINK NO LONGER REWRITES THE CHECKOUT'S BRANCH.
     //
-    // This used to pass `refilter: !status.alreadyLinked`, so a first link whose checkout
-    // already stood on `tlda/<project>` had its branch rewritten to the project's closure.
-    // Measured on a 538-file course worktree: 538 tracked files became 13, and the other
-    // 525 were left untracked on disk.
+    // This used to pass `refilter: !status.alreadyLinked`, so a first link whose checkout already
+    // stood on `tlda/<project>` had its branch rewritten to the project's closure. Measured on a
+    // 538-file course worktree: 538 tracked files became 13, with the other 525 left untracked
+    // on disk. A branch rewritten to one root's closure cannot merge with another branch of the
+    // same repository, which is what a branch per item is for.
     //
-    // That is the projection model's filtered view applied to a real branch, and it breaks
-    // merging between branches — the whole point of a branch per item is that
-    // `chapter-1 → main → chapter-2` works, which it cannot between trees rewritten to
-    // their own closures.
+    // NOT THE ONLY REWRITE, and an earlier version of this comment claimed it was. The
+    // not-on-the-branch path inside `standOnWorkBranch` also filters — it runs `settledCommit`,
+    // then `filteredProjectCommit`, then points the work branch at the filtered commit. So an
+    // ordinary link from `main` still rewrites its branch, and this change does not touch that.
+    // What it fixes is the case a worktree per item actually takes: a checkout created ON its
+    // own branch.
     //
     // The closure is not lost by leaving the branch alone: it is a revision, written to
-    // `refs/tlda/project/<project>` by the settle path, which is where a tlda revision
-    // belongs. Git versions the repository; tlda versions the document closure.
+    // `refs/tlda/project/<project>` by the settle path. Git versions the repository; tlda
+    // versions the document closure.
     : await sourceSync.standOnWorkBranch(project)
       .catch(error => ({ ok: false, status: 'error', reason: error.message }))
   if (!workBranch.ok) log.warn?.(`${project}: linked, but this checkout is not on its work branch — ${workBranch.reason || workBranch.status}`)
