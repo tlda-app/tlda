@@ -666,7 +666,13 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     })
     if (!result.ready) {
       const status = /no project resolved/i.test(result.error || '') ? 404 : 400
-      return res.status(status).json({ ok: false, error: result.error, ...result })
+      // The adoption attempt is reported on failure for the same reason it is on
+      // success: the server already holds it. Without it the response names a
+      // stage and not a cause, so "not a live document" cannot be told apart
+      // from not-in-repo, untracked, track-failed, no-daemon-answer,
+      // already-a-root or not-a-document -- and no client, and no client log,
+      // can ever recover which one it was.
+      return res.status(status).json({ ok: false, error: result.error, ...result, ...(adoption ? { adoption } : {}) })
     }
     res.json({ ok: true, ...result, ...(adoption ? { adoption } : {}), outputFile: markdownColumnFileForSource(result.projectPath) })
   } catch (e) {
