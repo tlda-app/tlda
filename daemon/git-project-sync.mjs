@@ -1336,10 +1336,22 @@ export function createGitProjectSync({
         for (const parent of parents) args.push('-p', parent)
         candidate = (await git(args)).stdout.trim()
       }
-      // One ref move, directly to the candidate — the baseline is reachable
-      // through it, never through a ref of its own.
-      await git(['update-ref', localRef, candidate])
+      // TWO COMMITS, like the daemon's settle, because a revision is not a branch commit.
+      //
+      // This wrote ONE commit to both refs, so a browser edit's revision was also its own build
+      // tree — and a commit cannot name its own sha, so that revision named none and a build of
+      // it refuses. The daemon's settle already writes the pair: the tracked tree on the work
+      // branch, then a distinct revision commit whose trailer names it.
+      //
+      // The candidate IS the branch commit here and the revision is derived from it. An identical
+      // tree is expected and fine: a distinct commit with the same tree is always available, and
+      // that is what lets a revision always name its build tree without naming itself.
+      //
+      // The baseline stays reachable through the branch commit, as before, never through a ref of
+      // its own.
       await git(['update-ref', workBranchRef, candidate])
+      const roomRevision = await filteredProjectCommit(candidate, { namesBuildTree: true })
+      await git(['update-ref', localRef, roomRevision.commit])
       // Materialize narrowly: requested paths unconditionally, plus genuine
       // merged pin-side changes only where the workdir still holds baseline
       // bytes. Every other active file — including edits that arrived after
@@ -1474,7 +1486,7 @@ export function createGitProjectSync({
       if (candidate === lastSubmittedRevision) {
         return { ok: true, status: 'already-submitted', revision: candidate, dropped: [] }
       }
-      const submitted = await pushRevision(candidate, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision })
+      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: candidate })
       if (submitted?.ok) lastSubmittedRevision = candidate
       return { ...submitted, dropped: [] }
     } finally {
