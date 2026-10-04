@@ -904,11 +904,53 @@ async function lookupParticipants(ids, onProblem) {
   return resolved
 }
 
+// Verification evidence written beside the corpus: where every own-row landed,
+// and where every citation was emitted and what it claims. A checker reading
+// the Markdown alone cannot tell an emitted citation from the corpus quoting
+// one of its own -- this corpus records its own documentation -- so emitted
+// status has to come from the writer rather than be inferred by the reader.
+//
+// It is evidence, not an authority: nothing in the corpus depends on it, and a
+// reader never needs it. A checker that cannot find it, or finds it unfinished,
+// must fail rather than fall back on inference.
+const EVIDENCE = 'citation-evidence.jsonl'
+function openEvidence(dir) {
+  fs.mkdirSync(dir, { recursive: true })
+  const handle = fs.openSync(path.join(dir, EVIDENCE), 'w')
+  const write = (record) => fs.writeFileSync(handle, `${JSON.stringify(record)}\n`)
+  write({ kind: 'run', cutoff: CUTOFF, since: SINCE || null, depth: DEPTH, nonce: RUN_NONCE })
+  // Counted from the writes themselves. A sidecar that lost a record in the
+  // middle but kept its terminator would otherwise read as complete, so the
+  // terminator carries what was actually written, per file.
+  const rows = new Map()
+  const cites = new Map()
+  const bump = (m, k) => m.set(k, (m.get(k) || 0) + 1)
+  return {
+    row: (file, sourceId, start, end, ordinal) => {
+      bump(rows, file)
+      write({ kind: 'row', file, id: sourceId, start, end, ordinal })
+    },
+    cite: (rec) => { bump(cites, rec.file); write({ kind: 'cite', ...rec }) },
+    // Written only after the corpus and its index are on disk: a terminator
+    // ahead of that would have evidence calling an aborted export complete.
+    done: (extra) => {
+      write({
+        kind: 'complete',
+        ...extra,
+        perFile: [...new Set([...rows.keys(), ...cites.keys()])].sort()
+          .map(file => ({ file, rows: rows.get(file) || 0, citations: cites.get(file) || 0 })),
+      })
+      fs.closeSync(handle)
+    },
+  }
+}
+
 const main = async () => {
   const topWindow = { since: SINCE || undefined, until: CUTOFF }
   const { ready, req, close } = connect()
   await ready
   const counts = []
+  const evidence = openEvidence(OUT)
   // Read after the try block, by the README write, so it cannot be declared
   // inside it: a successful export otherwise ends in a ReferenceError.
   let enumerationNote = 'enumeration did not run'
@@ -1112,7 +1154,9 @@ const main = async () => {
           }
           const own = rows[i]
           if (own && own.id != null) {
-            rowIndex.set(`${own.source}:${own.id}`, { file: rel, start: line, end: line + span - 1, ordinal: i })
+            const at = { file: rel, start: line, end: line + span - 1, ordinal: i }
+            rowIndex.set(`${own.source}:${own.id}`, at)
+            evidence.row(rel, `${own.source}:${own.id}`, at.start, at.end, at.ordinal)
           }
           line += span - 1
         }
@@ -1316,6 +1360,12 @@ const main = async () => {
           }
           resolvedTokens++
           rewritten.add(lineNo)
+          evidence.cite({
+            file: path.relative(OUT, file), line: lineNo, token: m[1], foldKind: fold.kind,
+            claimed: fold.count, ids: fold.ids, anchor: fold.anchor || null,
+            appendix: spot ? { start: spot.start, end: spot.end } : null,
+            ranges: cite.runsByFile.map(g => ({ target: g.target, runs: g.runs.map(r => [r.start, r.end]) })),
+          })
           pendingFolds.delete(m[1])
           fs.writeFileSync(out, Buffer.concat([Buffer.from(replacement, 'utf8'), terminator]))
         }
@@ -1384,6 +1434,8 @@ const main = async () => {
 
   fs.mkdirSync(OUT, { recursive: true })
   fs.writeFileSync(path.join(OUT, 'README.md'), corpusReadme(counts, enumerationNote))
+  // Only now: the corpus and its index are written, so the evidence may say so.
+  evidence.done({ participants: counts.length })
   console.log(`\n${counts.length} agent file(s). Corpus notes: ${path.join(OUT, 'README.md')}`)
   // Reported apart from the problems, because a recovered entry does not mean
   // rows are missing. An unrecovered one can still appear: the cap ends THAT
