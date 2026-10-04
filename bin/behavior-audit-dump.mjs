@@ -1467,6 +1467,8 @@ label is under \`projects/${NO_PROJECT}/\`.
 
 Dumped ${CUTOFF} — ${counts.length} agent(s) across ${projects.length} project group(s): ${projects.join(', ')}.
 Recursion depth ${DEPTH}. Enumeration: ${enumerationNote}.
+
+- window: ${SINCE ? `since ${SINCE}, ` : ''}up to ${CUTOFF}
 ${cancellations.length ? `\n**${cancellations.length} page read(s) were cancelled by a shared-worker restart, with bounded re-read attempts.** `
   + `A search worker runs one child, so a query that exceeds its bound is stopped by killing that child, and other `
   + `reads in flight on it are cancelled too. ${cancellations.filter(c => c.recovered).length} were recovered by `
