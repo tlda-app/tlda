@@ -286,9 +286,25 @@ class MaintainedView<T extends Rec> implements LiveView<T> {
     } else if (was && !now) {
       this.current = removeById(this.current, prev.id)
     } else {
-      this.current = this.compare
-        ? insertSorted(removeById(this.current, prev.id), rec, this.compare)
-        : replaceById(this.current, rec)
+      if (this.compare) {
+        const index = this.current.findIndex((item) => item.id === prev.id)
+        const before = index > 0 ? this.current[index - 1] : undefined
+        const after = index >= 0 ? this.current[index + 1] : undefined
+        const staysAtIndex =
+          prev.id === rec.id &&
+          index >= 0 &&
+          (before === undefined || this.compare(rec, before) >= 0) &&
+          (after === undefined || this.compare(rec, after) < 0)
+        if (staysAtIndex) {
+          const updated = this.current.slice()
+          updated[index] = rec
+          this.current = updated
+        } else {
+          this.current = insertSorted(removeById(this.current, prev.id), rec, this.compare)
+        }
+      } else {
+        this.current = replaceById(this.current, rec)
+      }
     }
     this.atom.set(this.current)
     return true
