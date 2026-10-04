@@ -75,7 +75,7 @@ const result = await buildCoursePublication({
       const compiled = []
       for (const documentRoot of [...new Set(mainFiles)]) {
         // One root at a time, through the same compiler the queue uses.
-        await compileQuartoRoot({ projectDir: renderSourceDir, root: documentRoot, name: 'course-publication', log: line => console.log(line) })
+        const result = await compileQuartoRoot({ projectDir: renderSourceDir, root: documentRoot, name: 'course-publication', log: line => console.log(line) })
         // THE SAME BUILD ID TO BOTH, as `buildQuartoProject` does. Staging
         // without one takes the branch that copies the page unmodified and
         // carries NO scoped shared assets, so every published page would load
@@ -84,7 +84,7 @@ const result = await buildCoursePublication({
         const retained = retainArtifact({
           project: 'course-publication', root: documentRoot, branch: 'publication', storeRoot, buildId,
           sourceRevision: args['source-revision'] || 'publication',
-          fromDir: stageRootOutput(renderSourceDir, documentRoot, line => console.log(line), buildId),
+          fromDir: stageRootOutput(renderSourceDir, documentRoot, result.outputPath, line => console.log(line), buildId),
         })
         compiled.push({ root: documentRoot, buildId: retained.buildId })
       }

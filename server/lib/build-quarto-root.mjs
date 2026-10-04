@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, statSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
 
@@ -14,6 +14,45 @@ async function quartoBinary() {
   const path = found.stdout.trim()
   if (!path) throw new Error('quarto is not installed on this machine')
   return path
+}
+
+function outputPathFromStderr(stderr, { projectDir, root }) {
+  const prefix = 'Output created: '
+  const records = String(stderr ?? '').split(/\r?\n/)
+    .filter(line => line.startsWith(prefix))
+    .map(line => line.slice(prefix.length))
+  if (records.length !== 1) {
+    const found = records.length ? `: ${records.map(record => JSON.stringify(record)).join(', ')}` : ''
+    throw new Error(
+      `[quarto] ${root}: expected exactly one bare "Output created: <path>" record on stderr;`
+      + ` found ${records.length}${found}`,
+    )
+  }
+
+  const reportedPath = records[0]
+  if (!reportedPath || /[\u0000-\u001f\u007f]/.test(reportedPath)) {
+    throw new Error(`[quarto] ${root}: Quarto reported a malformed output path ${JSON.stringify(reportedPath)}`)
+  }
+  const outputPath = resolve(dirname(resolve(projectDir, root)), reportedPath)
+  if (!['.html', '.htm'].includes(extname(outputPath).toLowerCase())) {
+    throw new Error(
+      `[quarto] ${root}: Quarto reported non-HTML output ${JSON.stringify(reportedPath)}`
+      + ` at ${outputPath}`,
+    )
+  }
+  if (!existsSync(outputPath)) {
+    throw new Error(
+      `[quarto] ${root}: Quarto reported output ${JSON.stringify(reportedPath)}`
+      + ` at ${outputPath}, but that file does not exist`,
+    )
+  }
+  if (!statSync(outputPath).isFile()) {
+    throw new Error(
+      `[quarto] ${root}: Quarto reported output ${JSON.stringify(reportedPath)}`
+      + ` at ${outputPath}, but it is not a file`,
+    )
+  }
+  return outputPath
 }
 
 /**
@@ -44,8 +83,9 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
   // Streamed, not buffered: a render runs for minutes and a build that narrates
   // to a buffer nobody reads is indistinguishable from a stalled one.
   const detach = streamChildOutput(running.child, name)
+  let output
   try {
-    await running
+    output = await running
   } catch (error) {
     // How it ended leads; what it printed follows, labelled. A killed renderer
     // prints nothing, and raising its output then presents the last progress
@@ -63,5 +103,6 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
   } finally {
     detach()
   }
-  return { root, ms: Date.now() - startedAt }
+  const outputPath = outputPathFromStderr(output.stderr, { projectDir, root })
+  return { root, ms: Date.now() - startedAt, outputPath }
 }

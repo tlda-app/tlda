@@ -1,6 +1,6 @@
 import { parseCell } from '@observablehq/parser'
 import { execFile } from 'node:child_process'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
@@ -110,7 +110,7 @@ export async function buildQuartoProject(name, log = console.log, {
       // from a tree that also held stale copies of its siblings -- and the last
       // root retained would decide what the others looked like. Found by
       // sane-book-consultant as F19.
-      fromDir: stageRootOutput(projectDir, root, log, buildId),
+      fromDir: stageRootOutput(projectDir, root, result.outputPath, log, buildId),
     })
     // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
     // two want different fixes and `result.ms` is the render alone. Staging
@@ -121,7 +121,7 @@ export async function buildQuartoProject(name, log = console.log, {
     // to say where the difference went. Skip's bar is `edit -> screen in 10
     // seconds or less`, and a total with no decomposition cannot be worked on.
     const retainMs = Date.now() - retainStartedAt
-    compiled.push({ ...result, buildId: retained.buildId, retainMs })
+    compiled.push({ root, ms: result.ms, buildId: retained.buildId, retainMs })
     log(`[qmd] retained ${root} as ${retained.buildId}: render ${result.ms}ms, stage+retain ${retainMs}ms`)
   }
 
@@ -211,18 +211,6 @@ async function generateSharedCode(projectDir, name, log) {
     detach()
   }
   log(`[qmd] ${name}: generated shared code`)
-}
-
-export function renderedOutputDir(projectDir) {
-  const config = readQuartoConfig(projectDir)
-  const declared = config?.project?.['output-dir']
-  if (typeof declared === 'string' && declared.trim()) return join(projectDir, declared.trim())
-  const type = config?.project?.type
-  if (type === 'book' || config?.book) return join(projectDir, '_book')
-  if (type === 'website') return join(projectDir, '_site')
-  // A `default` project renders beside its source, so the project directory IS
-  // the output directory.
-  return projectDir
 }
 
 /**
@@ -563,19 +551,37 @@ function posixNormalize(path) {
  * them once or each artifact carries a copy is a decision the first rendered
  * book settles, not one to guess now.
  */
-export function stageRootOutput(projectDir, root, log = () => {}, buildId = null) {
-  const rendered = renderedOutputDir(projectDir)
-  const stem = basename(root).replace(/\.qmd$/i, '')
-  const relativeDir = dirname(root) === '.' ? '' : dirname(root)
-  const page = join(rendered, relativeDir, `${stem}.html`)
-  if (!existsSync(page)) {
+export function stageRootOutput(projectDir, root, outputPath, log = () => {}, buildId = null) {
+  if (typeof outputPath !== 'string' || !outputPath) {
+    throw new Error(`[qmd] ${root}: the renderer did not provide its output path`)
+  }
+  const page = resolve(outputPath)
+  const outputDirectory = dirname(page)
+  const rootDirectory = dirname(resolve(projectDir, root))
+  const rootRelativeDirectory = relative(resolve(projectDir), rootDirectory)
+  if (rootRelativeDirectory === '..' || rootRelativeDirectory.startsWith(`..${sep}`)) {
     throw new Error(
-      `[qmd] ${root}: no rendered page at ${page}.`
-      + ' This layout is the untraced part of the slice — _book and <stem>.html are the Quarto'
-      + ' defaults and the real walk confirms them. Refusing rather than retaining a wider'
-      + ' directory, which would give this root an artifact containing its siblings.',
+      `[qmd] ${root}: Quarto reported output ${page}, but the requested root directory`
+      + ` ${rootDirectory} is outside project ${resolve(projectDir)}`,
     )
   }
+  const depth = rootRelativeDirectory ? rootRelativeDirectory.split(sep).length : 0
+  const rendered = resolve(outputDirectory, ...Array.from({ length: depth }, () => '..'))
+  if (resolve(rendered, rootRelativeDirectory || '.') !== outputDirectory) {
+    throw new Error(
+      `[qmd] ${root}: Quarto reported output ${page}, whose parent ${outputDirectory}`
+      + ` cannot be mapped to the requested root directory ${rootRelativeDirectory || '.'}`,
+    )
+  }
+  const sourcePageRelative = relative(rendered, page)
+  if (sourcePageRelative === '..' || sourcePageRelative.startsWith(`..${sep}`)) {
+    throw new Error(
+      `[qmd] ${root}: Quarto reported output ${page}, which is outside inferred render root ${rendered}`,
+    )
+  }
+  const pageRelative = sourcePageRelative.replace(/\\/g, '/')
+  const stem = basename(root).replace(/\.qmd$/i, '')
+  const relativeDir = dirname(root) === '.' ? '' : dirname(root)
   const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-'))
   const into = relativeDir ? join(staging, relativeDir) : staging
   mkdirSync(into, { recursive: true })
@@ -584,7 +590,6 @@ export function stageRootOutput(projectDir, root, log = () => {}, buildId = null
     // each referenced tree is copied in under that scope. So the artifact is
     // self-contained: whatever a later build does to the shared trees, this
     // page keeps pointing at the bytes it was built with.
-    const pageRelative = relativeDir ? `${relativeDir}/${stem}.html` : `${stem}.html`
     const { html: withScopedAttributes, trees } = rewriteSharedAssetReferences({
       rendered, pageRelative, buildId, log,
     })
