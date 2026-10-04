@@ -2758,11 +2758,12 @@ export class FleetStore {
     if (!agent) {
       this._agentRegistry.remove(id);
       this._aliveAgentRegistry.remove(id);
-      return;
+      return agent;
     }
     this._agentRegistry.upsert(agent);
     if (!isFleetRosterAgent(agent)) this._aliveAgentRegistry.remove(id);
     else this._aliveAgentRegistry.upsert(agent);
+    return agent;
   }
 
   // ---- Resolved sets ----
@@ -5207,8 +5208,8 @@ export class FleetStore {
     metadata.activityHealth = health;
     this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
       .run(JSON.stringify(metadata), id);
-    this._syncAgentRegistry(id);
-    return { agent: this.getAgent(id), previous, health };
+    const agent = this._syncAgentRegistry(id);
+    return { agent, previous, health };
   }
 
   updateAgentActivityHealthIncidents(id, incidents) {
