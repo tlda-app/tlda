@@ -190,7 +190,7 @@ export class DocClosureBuilder {
    * Checked here, loudly. A missing reader would otherwise surface as a
    * `TypeError` deep in the walk, naming a property rather than the contract.
    */
-  constructor(courseDir, docRel, deps) {
+  constructor(courseDir, docRel, deps, options = {}) {
     for (const name of ['deriveCourseBookSpec', 'qmdDeckRenderRoots', 'qmdChunkSourcedFiles']) {
       if (typeof deps?.[name] !== 'function') {
         throw new DocClosureError(
@@ -199,6 +199,14 @@ export class DocClosureBuilder {
       }
     }
     this.deps = deps
+    // EXTRACTION REFUSES AN INCOMPLETE CLOSURE; MEMBERSHIP MUST NOT. Extraction is
+    // materializing a tree that has to build, so a reference resolving to nothing is
+    // fatal. Membership answers "what belongs to this project", where a link to a
+    // render output — `index.qmd` -> `homework/homework-calibration.html` — is
+    // ordinary and the file is legitimately absent from source. Same walk, opposite
+    // disposition, so the disposition is the caller's. Default refuses, so extraction
+    // is unchanged by this existing.
+    this.requireComplete = options.requireComplete !== false
     this.root = resolve(courseDir)
     this.rootReal = realpathSync(this.root)
     this.doc = normalizeRel(docRel)
@@ -782,7 +790,7 @@ export class DocClosureBuilder {
       const lines = this.outside.map(entry => `  ${entry.from} → ${entry.ref} escapes to ${entry.real}`)
       this.fail(`closure escapes the course root:\n${lines.join('\n')}`)
     }
-    if (this.missing.length > 0) {
+    if (this.missing.length > 0 && this.requireComplete) {
       const seen = new Set()
       const lines = []
       for (const entry of this.missing) {
@@ -800,12 +808,12 @@ export class DocClosureBuilder {
       .sort()
     const sources = {}
     for (const rel of files) sources[rel] = this.sources.get(rel)
-    return { kind, doc: this.doc, courseDir: this.root, quartoYml, metadataFiles, files, sources, warnings: this.warnings }
+    return { kind, doc: this.doc, courseDir: this.root, quartoYml, metadataFiles, files, sources, missing: this.missing, warnings: this.warnings }
   }
 }
 
-export function computeDocClosure(courseDir, docRel, deps) {
-  return new DocClosureBuilder(courseDir, docRel, deps).build()
+export function computeDocClosure(courseDir, docRel, deps, options = {}) {
+  return new DocClosureBuilder(courseDir, docRel, deps, options).build()
 }
 
 /**
