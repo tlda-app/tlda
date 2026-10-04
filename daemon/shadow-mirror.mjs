@@ -268,8 +268,21 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
           && !qmdRoots.some(root => isQuartoRenderOutput(file, root)))
         : []
     for (const root of roots) {
+      // A QMD ROOT ABSENT FROM THE TREE MUST THROW, like every other format here.
+      // This arm returned `missing: []` unconditionally, so a root that is not in the
+      // settled tree sailed through and the seed filtered on a path that matches
+      // nothing. Measured 2026-10-04: a 715-character run-on root (20 paths joined by
+      // a shell that did not split them) reached `git-filter-repo --path` and produced
+      // an EMPTY history, which then failed much later as `configured document root is
+      // absent: index.qmd` — a true message about the wrong file, pointing at the one
+      // root that was fine.
+      //
+      // The existence check matches the fallback arm below rather than inventing one.
       const closure = /\.qmd$/i.test(root)
-        ? { files: qmdFiles, missing: [] }
+        ? {
+            files: qmdFiles,
+            missing: fs.existsSync(path.join(treeDir, root)) ? [] : [{ path: root }],
+          }
         : /\.tex$/i.test(root)
           ? scanTexDependencyClosure(root, treeDir)
           : /\.(?:md|markdown)$/i.test(root)
