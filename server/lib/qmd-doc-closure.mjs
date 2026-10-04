@@ -54,6 +54,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
+import { BOOK_NAMES, METADATA_NAMES, QUARTO_NAMES, findQuartoProjectConfig, metadataChainFor } from '../../shared/quarto-project-config.mjs'
 import { deriveCourseBookSpec } from './course-book-spec.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../../shared/source-manifest.mjs'
 // The engine is deleted; these three declared-source readers were carried out of
@@ -62,9 +63,6 @@ import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-proje
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const QMD_PROFILE_NAMES = ['_quarto-slides.yml', '_quarto-slides.yaml']
-const QUARTO_NAMES = ['_quarto.yml', '_quarto.yaml']
-const BOOK_NAMES = ['_quarto_book.yml', '_quarto_book.yaml']
-const METADATA_NAMES = ['_metadata.yml', '_metadata.yaml']
 const MARKDOWN_EXT = /\.(?:md|markdown|qmd)$/i
 const FILE_EXT_REF = /\.(?:lua|py|js|mjs|css|scss|sass|html|tex|bib|csl|json|yml|yaml)$/i
 
@@ -422,19 +420,11 @@ export class DocClosureBuilder {
   }
 
   metadataChain() {
-    const chain = []
-    let dir = dirname(this.doc)
-    for (;;) {
-      for (const name of METADATA_NAMES) {
-        const rel = normalizeRel(dir === '.' ? name : `${dir}/${name}`)
-        if (existsSync(join(this.root, rel))) {
-          chain.push(rel)
-          this.addFile(rel, realpathSync(join(this.root, rel)))
-        }
-      }
-      if (!dir || dir === '.' || dir === '/') break
-      dir = dirname(dir)
-    }
+    // The WALK moved to `shared/quarto-project-config.mjs` so the daemon can ask
+    // the same question; the `addFile` stays here because the file set is this
+    // class's. Same chain, same order.
+    const chain = metadataChainFor(this.root, this.doc)
+    for (const rel of chain) this.addFile(rel, realpathSync(join(this.root, rel)))
     return chain
   }
 
@@ -599,17 +589,12 @@ export class DocClosureBuilder {
     }
   }
 
-  findBookConfig() {
-    // The book config behind the project file: `_quarto.yml` is a link onto
-    // `_quarto_book.yml` in this course, and either name is acceptable.
-    for (const name of [...QUARTO_NAMES, ...BOOK_NAMES]) {
-      const abs = join(this.root, name)
-      if (existsSync(abs) && statSync(abs).isFile()) {
-        const parsed = readYamlFile(abs)
-        if (parsed?.project?.type === 'tlda' || parsed?.book) return { rel: name, parsed }
-      }
-    }
-    return null
+  async findBookConfig() {
+    // Moved to `shared/quarto-project-config.mjs`; the daemon needs the same
+    // answer and cannot import from here. Async now because the shared version
+    // reads the file asynchronously -- `build()` already awaits, so this is the
+    // only caller affected.
+    return findQuartoProjectConfig(this.root)
   }
 
   async build() {
@@ -651,7 +636,7 @@ export class DocClosureBuilder {
       const parsed = readYamlFile(join(this.root, profile))
       if (parsed) this.collectQuartoRefs(profile, parsed)
     } else {
-      const book = this.findBookConfig()
+      const book = await this.findBookConfig()
       if (!book) this.fail(`no book config (_quarto.yml/_quarto_book.yml with project type tlda) in ${this.root}`)
       // Only the render inputs are scanned AND carried: the book list, the
       // pre-render assembly, and publication resources stay with the course.
