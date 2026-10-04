@@ -8549,6 +8549,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           before: msg.before || null,
           historyOnly: !!msg.historyOnly,
           eventOnly: !!msg.eventOnly,
+          excludeToolActivity: !!msg.excludeToolActivity,
         },
       }
       const noMatch = '__fleet_search_no_match__'
@@ -8768,6 +8769,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         agentOnly: msg.agentOnly ?? (!hasText && !!searchAgent),
         historyOnly: msg.historyOnly,
         eventOnly: msg.eventOnly,
+        excludeToolActivity: !!msg.excludeToolActivity,
         fromOnly: msg.fromOnly,
         between: betweenPair,
         messageFilterAst: messageFilter,
@@ -8796,6 +8798,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             agentOnly: !naturalTextQuery,
             historyOnly: msg.historyOnly,
             eventOnly: msg.eventOnly,
+            excludeToolActivity: !!msg.excludeToolActivity,
             _requestContext: searchRequestContext,
           })
           const seen = new Set(results.map(r => `${r.source}:${r.id}`))

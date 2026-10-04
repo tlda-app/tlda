@@ -7406,7 +7406,7 @@ export class FleetStore {
     }
   }
 
-  _searchAllOnce(query, { limit = 50, agent, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null } = {}) {
+  _searchAllOnce(query, { limit = 50, agent, agentSpans = null, role, type, types, since, before, agentOnly, historyOnly, eventOnly, fromOnly, between = null, messageFilterAst = null, excludeToolActivity = false } = {}) {
     const messageFilterSql = messageFilterAst
       ? messageFilterSqlCompiler(messageFilterAst, node => node.spans || [])
       : null;
@@ -7501,9 +7501,22 @@ export class FleetStore {
         params: [...sent.params, ...received.params, ...owned.params],
       };
     }
+    // `metadata` reaches this guard already parsed from one call site and could
+    // reach it as the raw column from another, so read it either way rather
+    // than assume: guessing wrong here silently keeps every activity row.
+    const rowToolName = (metadata) => {
+      if (!metadata) return null;
+      if (typeof metadata === 'object') return metadata.tool ?? null;
+      try { return JSON.parse(metadata)?.tool ?? null; } catch { return null; }
+    };
     function eventRowMatches(row) {
       if (excludeNotificationAttempts && row.type === 'notification_attempt') return false;
       if (searchedEventTypes && !searchedEventTypes.includes(row.type)) return false;
+      // A tool call and an agent's own terminal prose are the SAME event type.
+      // Both are `activity`; only `metadata.tool` separates them, so a caller
+      // that wants the conversation without the tool traffic cannot say so with
+      // a type list. This is the one predicate that can.
+      if (excludeToolActivity && row.type === 'activity' && rowToolName(row.metadata) !== '_text') return false;
       if (since && row.timestamp < since) return false;
       if (before && row.timestamp >= before) return false;
       if (hasAgent) {
@@ -7659,6 +7672,9 @@ export class FleetStore {
         } else if (excludeNotificationAttempts) {
           eClauses.push('e.type != ?');
           eParams.push('notification_attempt');
+        }
+        if (excludeToolActivity) {
+          eClauses.push(`(e.type != 'activity' OR json_extract(e.metadata, '$.tool') = '_text')`);
         }
         if (since) { eClauses.push('e.timestamp >= ?'); eParams.push(since); }
         if (before) { eClauses.push('e.timestamp < ?'); eParams.push(before); }
