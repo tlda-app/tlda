@@ -5,6 +5,7 @@ const execFileAsync = promisify(execFile)
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
+import { CACHED_ITEMS, CACHE_LEVELS, chunkCacheDirectories } from '../../shared/compiler-cache-items.mjs'
 
 // Timing is reported because this phase is HALF the wall clock of a build and
 // it logs nothing. Measured 2026-09-12 on a chapter edit: 93s from save to
@@ -192,8 +193,9 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // without asserting anything about where a LaTeX project keeps
   // `build-cache` or `.biber-par-cache`, which were absent at both levels here
   // and about which this measurement says nothing.
-  const cacheRoots = [['', project], ['source', source]]
-  for (const privateCache of ['build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']) {
+  const cacheRoots = CACHE_LEVELS.map(level => [level, level === 'source' ? source : project])
+  // `output` is seeded separately above, by its own flag, so it is excluded here.
+  for (const privateCache of CACHED_ITEMS.filter(item => item !== 'output')) {
     for (const [relative, destinationRoot] of cacheRoots) {
       const seed = seedProject ? join(seedProject, relative, privateCache) : null
       if (seed && existsSync(seed)) await carry(seed, join(destinationRoot, privateCache))
@@ -265,40 +267,3 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   }
 }
 
-/**
- * Knitr chunk-cache directories under a Quarto project root, as paths relative
- * to it. `<stem>_cache/` sits beside its document, so a book's are spread
- * across `chapters/`, `homework/` and so on rather than collected anywhere.
- *
- * No depth limit: a cutoff would silently miss a cache in a deeper directory,
- * and nothing in the supported source layout establishes a maximum depth. The
- * skips are the ones that are never source -- `.quarto` holds a freeze mirror
- * measured at 450MB on the real course, `_freeze` is carried whole by name, and
- * `output` is the render tree. The walk's cost is reported as `caches Nms`.
- */
-function chunkCacheDirectories(root, prefix = '') {
-  const found = []
-  let entries = []
-  try {
-    entries = readdirSync(join(root, prefix), { withFileTypes: true })
-  } catch (error) {
-    // ONLY a genuinely absent directory is tolerated. Catching everything made
-    // a permission error, a broken symlink or an I/O failure read as "this
-    // project has no chunk caches", which is the silent fallback that turns a
-    // cold render into a mystery instead of a report.
-    if (error?.code === 'ENOENT') return found
-    throw new Error(
-      `[instance] cannot read ${join(root, prefix)} while looking for chunk caches:`
-      + ` ${error?.message || error}`,
-      { cause: error },
-    )
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    if (entry.name === '.quarto' || entry.name === '.git' || entry.name === '_freeze' || entry.name === 'output') continue
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
-    if (entry.name.endsWith('_cache')) found.push(relative)
-    else found.push(...chunkCacheDirectories(root, relative))
-  }
-  return found
-}

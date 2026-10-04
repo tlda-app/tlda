@@ -65,6 +65,7 @@ import { createForkTransport } from '../server/lib/build-transport.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
+import { CACHED_ITEMS, CACHE_LEVELS, chunkCacheDirectories } from '../shared/compiler-cache-items.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
@@ -96,7 +97,6 @@ continuousProfiler.start().catch(error => {
 // list and that one are the same set said twice — if they diverge, the seed
 // silently stops carrying something and every build gets slower with nothing to
 // read about it.
-const CACHED_ITEMS = ['output', 'build-cache', '.biber-par-cache', '_freeze', '.quarto/xref', '.quarto/idx', '.quarto/cites']
 const SEED_MARKER = '.executor-seed.json'
 const WORKSPACE_LOCKFILE = '.executor-fetch.lock'
 
@@ -290,7 +290,24 @@ function reconcileCache(projectWorkspace, publishedHead) {
   if (marker?.revision && publishedHead && marker.revision === publishedHead) {
     return { warm: true, reason: `cache holds ${publishedHead.slice(0, 12)}` }
   }
-  for (const item of CACHED_ITEMS) rmSync(join(projectWorkspace, item), { recursive: true, force: true })
+  // CLEARED AT BOTH LEVELS, symmetric with `cacheFromInstance`. That function
+  // writes each item at whichever level the instance had it — `output` at the top,
+  // `_freeze` and `.quarto/*` under `source/` where Quarto puts them — so
+  // clearing only the top level would leave a stale `source/` cache from a
+  // DIFFERENT revision in place while the marker says the cache is cold. A render
+  // seeded from that is wrong rather than slow, which is the one failure mode
+  // worth more than the whole optimisation.
+  for (const item of CACHED_ITEMS) {
+    for (const relative of CACHE_LEVELS) {
+      rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
+    }
+  }
+  // And the per-document chunk caches, which `CACHED_ITEMS` cannot name. Stale
+  // knitr entries are exactly the kind that reproduce an old computation under a
+  // new revision's prose.
+  for (const relative of chunkCacheDirectories(join(projectWorkspace, 'source'))) {
+    rmSync(join(projectWorkspace, 'source', relative), { recursive: true, force: true })
+  }
   rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
   return {
     warm: false,
@@ -322,10 +339,18 @@ function cacheFromInstance(projectWorkspace, instanceProject, revision) {
   // written to the same relative level, so a format whose cache sits at the top
   // is unchanged.
   for (const item of CACHED_ITEMS) {
-    for (const relative of ['', 'source']) {
+    for (const relative of CACHE_LEVELS) {
       const from = join(instanceProject, relative, item)
-      if (!existsSync(from)) continue
       const to = join(projectWorkspace, relative, item)
+      // ABSENCE IS REPRESENTED, not skipped. `continue` on a missing source left
+      // the destination copy from an EARLIER build in place, so the cache could
+      // hold an item this revision does not produce and the seed could not tell
+      // the difference. Skip-on-absent and remove-on-absent are different
+      // contracts; the cache must mirror the instance, so absent means removed.
+      if (!existsSync(from)) {
+        rmSync(to, { recursive: true, force: true })
+        continue
+      }
       rmSync(to, { recursive: true, force: true })
       mkdirSync(join(to, '..'), { recursive: true })
       cpSync(from, to, { recursive: true, verbatimSymlinks: true })
@@ -336,7 +361,14 @@ function cacheFromInstance(projectWorkspace, instanceProject, revision) {
   // enabled `cache: true` buys nothing across builds, because the instance that
   // wrote it is destroyed. Enumerated from the instance's own source tree,
   // directories only.
-  for (const relative of chunkCacheDirectories(join(instanceProject, 'source'))) {
+  // MIRROR, not merge. Every chunk cache the workspace holds and the instance does
+  // not is removed first, for the same reason as above: a cache this revision did
+  // not produce must not survive to seed the next build.
+  const produced = new Set(chunkCacheDirectories(join(instanceProject, 'source')))
+  for (const stale of chunkCacheDirectories(join(projectWorkspace, 'source'))) {
+    if (!produced.has(stale)) rmSync(join(projectWorkspace, 'source', stale), { recursive: true, force: true })
+  }
+  for (const relative of produced) {
     const from = join(instanceProject, 'source', relative)
     const to = join(projectWorkspace, 'source', relative)
     rmSync(to, { recursive: true, force: true })
@@ -346,37 +378,6 @@ function cacheFromInstance(projectWorkspace, instanceProject, revision) {
   writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
 }
 
-/**
- * Knitr chunk-cache directories under a project root, relative to it.
- *
- * Only ENOENT is tolerated: catching every error would make a permission or I/O
- * failure read as "this project has no chunk caches" and hand back nothing with
- * no account of why. Skips the trees that are never source — `.quarto` holds a
- * freeze mirror measured at 450MB on the real course, `_freeze` is carried whole
- * by name, and `output` is the render tree.
- */
-function chunkCacheDirectories(root, prefix = '') {
-  const found = []
-  let entries = []
-  try {
-    entries = readdirSync(join(root, prefix), { withFileTypes: true })
-  } catch (error) {
-    if (error?.code === 'ENOENT') return found
-    throw new Error(
-      `[executor] cannot read ${join(root, prefix)} while looking for chunk caches:`
-      + ` ${error?.message || error}`,
-      { cause: error },
-    )
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    if (entry.name === '.quarto' || entry.name === '.git' || entry.name === '_freeze' || entry.name === 'output') continue
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
-    if (entry.name.endsWith('_cache')) found.push(relative)
-    else found.push(...chunkCacheDirectories(root, relative))
-  }
-  return found
-}
 
 async function materializeRevision(projectWorkspace, job) {
   const gitDir = join(projectWorkspace, '.source-lifecycle', 'git')
