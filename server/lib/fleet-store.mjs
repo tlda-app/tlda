@@ -27,6 +27,7 @@ import { DEFAULT_SUBSCRIPTION_QUERY, DEFAULT_SUBSCRIPTION_POLICY } from '../../s
 import { allTermFtsQuery, anyTermFtsQuery, ftsQueryTerms } from '../../shared/fts-query.mjs';
 import { parseUnifiedFilter } from '../../shared/unified-filter-grammar.mjs';
 import { setRecipientAttachmentState } from '../../shared/inbox-reference-materialization.mjs';
+import { normalizeActivityHealth } from '../../shared/activity-health.mjs';
 
 // isFleetRosterAgent only. fleetRosterCategory went with the count's move:
 // the store no longer categorises an agent, it is told which ids are alive and
@@ -5188,18 +5189,26 @@ export class FleetStore {
     this._syncAgentRegistry(id);
   }
 
-  updateAgentActivityHealth(id, health) {
+  updateAgentActivityHealth(id, patch) {
     const row = this._getAgent.get(id);
     if (!row) return null;
     let metadata;
     try { metadata = row.metadata ? JSON.parse(row.metadata) : {}; } catch (e) { console.warn(`[fleet-store] corrupt metadata JSON for agent ${id}, resetting: ${e.message}`); metadata = {}; }
     if (typeof metadata !== 'object' || metadata === null) metadata = {};
     const previous = metadata.activityHealth || null;
+    const health = normalizeActivityHealth({
+      state: patch.state,
+      boundary: patch.boundary,
+      reason: patch.reason,
+      ts: patch.ts,
+      lastKnownGoodAt: patch.lastKnownGoodAt || previous?.lastKnownGoodAt || null,
+      lastActivityAt: patch.lastActivityAt || previous?.lastActivityAt || null,
+    });
     metadata.activityHealth = health;
     this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
       .run(JSON.stringify(metadata), id);
     this._syncAgentRegistry(id);
-    return { agent: this.getAgent(id), previous };
+    return { agent: this.getAgent(id), previous, health };
   }
 
   updateAgentActivityHealthIncidents(id, incidents) {

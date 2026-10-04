@@ -204,7 +204,6 @@ import {
   activityHealthKey,
   activityHealthIncidentDecision,
   isActivityHealthOk,
-  normalizeActivityHealth,
 } from '../shared/activity-health.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -3540,27 +3539,6 @@ async function reconcileActivityHealthIncident(agent, health, helloTrace = null)
 
 async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   if (!fleetStore || !agentId) return null
-  const readTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgent', {
-    phase: 'transport-health',
-    step: 'pre-health-read',
-    agent_id: agentId,
-  })
-  let existing
-  try {
-    existing = await fleetStore.getAgent?.(agentId)
-  } finally {
-    readTimer?.()
-  }
-  if (!existing) return null
-  const previousHealth = existing.metadata?.activityHealth || null
-  const health = normalizeActivityHealth({
-    state: patch.state,
-    boundary: patch.boundary,
-    reason: patch.reason,
-    ts: patch.ts,
-    lastKnownGoodAt: patch.lastKnownGoodAt || previousHealth?.lastKnownGoodAt || null,
-    lastActivityAt: patch.lastActivityAt || previousHealth?.lastActivityAt || null,
-  })
   const writeTimer = startHelloOperationTiming(helloTrace, 'fleetStore.updateAgentActivityHealth', {
     phase: 'transport-health',
     step: 'health-write',
@@ -3568,24 +3546,12 @@ async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   })
   let writeResult
   try {
-    writeResult = await fleetStore.updateAgentActivityHealth(agentId, health)
+    writeResult = await fleetStore.updateAgentActivityHealth(agentId, patch)
   } finally {
     writeTimer?.()
   }
-  let updated = writeResult?.agent
-  if (!updated) {
-    const fallbackTimer = startHelloOperationTiming(helloTrace, 'fleetStore.getAgent', {
-      phase: 'transport-health',
-      step: 'health-write-fallback-read',
-      agent_id: agentId,
-    })
-    try {
-      updated = await fleetStore.getAgent(agentId)
-    } finally {
-      fallbackTimer?.()
-    }
-  }
-  const withIncidentState = await reconcileActivityHealthIncident(updated, health, helloTrace)
+  if (!writeResult?.agent) return null
+  const withIncidentState = await reconcileActivityHealthIncident(writeResult.agent, writeResult.health, helloTrace)
   broadcastState(withIncidentState?.id || agentId)
   return withIncidentState
 }
