@@ -11067,18 +11067,24 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       traceGate1('welcome-sent', { daemon_key: daemonKey, boot_id, connection_attempt_id: ws._connectionAttemptId, ws_session_id: ws._wsSessionId, ok: false, error: e.message })
       return
     }
+    const helloPhaseContext = { daemon_key: daemonKey, boot_id, connection_attempt_id: ws._connectionAttemptId, ws_session_id: ws._wsSessionId }
+    const projectHeadsStartedAt = performance.now()
     for (const projectRow of await listProjects()) {
       const git = await (await sourceLifecycleStore(projectRow.name)).gitRepository()
       const revision = await git.head(projectRow.name)
       if (revision) ws.send(JSON.stringify({ type: 'head-changed', project: projectRow.name, revision }))
     }
+    traceGate1('hello-project-heads-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - projectHeadsStartedAt })
+    const runtimeRoutesStartedAt = performance.now()
     await refreshRuntimeRoutesForDaemon(daemonKey)
+    traceGate1('hello-runtime-routes-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - runtimeRoutesStartedAt })
     notifyDaemonReady(daemonKey) // wake any control-op RPCs waiting to retry across this reconnect
     clearServerDaemonOutboxInflightForDaemon(daemonKey)
     daemonWelcomeSeenAt.set(daemonKey, Date.now())
     if (daemonConnections.get(daemonKey) !== ws) {
       console.error(`[fleet-daemon] routability invariant failed after welcome setup: daemon=${daemonKey}`)
     }
+    const transportHealthStartedAt = performance.now()
     await updateDaemonActivityTransportHealth(daemonKey, {
       state: ACTIVITY_HEALTH_OK,
       boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_CONNECTED,
@@ -11086,11 +11092,13 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       ts: new Date().toISOString(),
       lastKnownGoodAt: new Date().toISOString(),
     })
+    traceGate1('hello-transport-health-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - transportHealthStartedAt })
     console.log(`[fleet-daemon] connected: daemon=${daemonKey} user=${user}@${hostname} v=${version} boot_id=${boot_id}`)
 
     // Resume any active terminal watches for agents on this machine.
     // The browser-side watcher set is server-held; the daemon comes back
     // empty after a restart so we re-fire start-terminal-watch.
+    const watchResumeStartedAt = performance.now()
     if (fleetStore) {
       const watchedAgentIds = [...terminalWatchers.keys()]
       for (const { agent: a, seat } of await agentsForTerminalWatchResume({
@@ -11106,6 +11114,7 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       }
     }
 
+    traceGate1('hello-watch-resume-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - watchResumeStartedAt })
     void flushServerDaemonOutbox(daemonKey)
 
     return
