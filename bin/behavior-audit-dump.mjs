@@ -899,7 +899,17 @@ const main = async () => {
       const dir = path.join(OUT, 'projects', slug(project))
       fs.mkdirSync(dir, { recursive: true })
       const file = path.join(dir, `${slug(agent.name || agent.id)}--${slug(agent.id)}.md`)
-      fs.writeFileSync(file, [
+      // Written a piece at a time rather than assembled. One participant's
+      // whole file as a single string reached V8's maximum string length and
+      // threw `Invalid string length`, so the join was a ceiling on how much
+      // recorded history a participant could have. Writing it incrementally
+      // removes the ceiling instead of raising it.
+      //
+      // The bytes are the ones the join produced: the header lines joined by a
+      // newline, then a newline, then the rows separated by a blank line, then
+      // a trailing newline. Rendering is already finished here, so `ctx.counter`
+      // and `fileProblems` are final and the header still states them.
+      const headerLines = [
         `# ${agent.name || '(nameless)'} · ${agent.id}`,
         '',
         `- project: ${project === NO_PROJECT ? 'none recorded' : project}`,
@@ -915,9 +925,22 @@ const main = async () => {
         'Ordered interaction stream, oldest first, with full recorded timestamps.',
         'See `../../README.md` for what the record does and does not carry.',
         '',
-        rendered.join('\n\n'),
-        '',
-      ].join('\n'))
+      ]
+      // `writeFileSync` on the descriptor rather than `writeSync`: the latter
+      // returns a byte count and may write less than it was given, and ignoring
+      // that return would truncate a chunk silently. `writeFileSync` writes all
+      // of it, which is what the single-string write did.
+      const handle = fs.openSync(file, 'w')
+      try {
+        fs.writeFileSync(handle, `${headerLines.join('\n')}\n`)
+        for (const [i, row] of rendered.entries()) {
+          if (i) fs.writeFileSync(handle, '\n\n')
+          fs.writeFileSync(handle, row)
+        }
+        fs.writeFileSync(handle, '\n')
+      } finally {
+        fs.closeSync(handle)
+      }
 
       counts.push({
         agent: agent.name || agent.id, project,
@@ -1115,7 +1138,7 @@ ${counts.map(c => `| ${c.agent} | ${c.project} | ${c.fleet} | ${c.transcript} | 
 `
 }
 
-// The stack, not just the message. `Invalid string length` can come from the
-// whole-file join or from expandRow's own subtree concatenation, and the
-// message cannot tell them apart -- which cost a round of guessing.
+// The stack, not just the message. A string-length failure can come from the
+// file writer or from expandRow's own subtree concatenation, and the message
+// alone names neither.
 main().catch(e => { console.error(`dump failed: ${e?.stack || e?.message || String(e)}`); process.exit(1) })
