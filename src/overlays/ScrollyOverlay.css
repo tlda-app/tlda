@@ -91,11 +91,16 @@ html[data-theme="dark"] .scrolly-figure,
   color: rgba(255, 255, 255, 0.88);
 }
 
-/* Close button — top-right */
+/* Close button — top-right. Portaled to document.body and fixed at the
+   viewport corner, one step above the chrome's top controls: from inside the
+   backdrop it is capped by .bottom-panels' stacking context and can never win
+   its hit test against the TOC controls at this corner. Same place and look;
+   the fade matches the backdrop's. */
 .scrolly-close {
-  position: absolute;
+  position: fixed;
   top: 16px;
   right: 16px;
+  z-index: var(--tlda-z-top-control-popover);
   width: 40px;
   height: 40px;
   border: none;
@@ -111,6 +116,7 @@ html[data-theme="dark"] .scrolly-figure,
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: scrolly-fade-in 0.3s ease;
   transition: background 0.15s ease;
 }
 

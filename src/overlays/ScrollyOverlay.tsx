@@ -4,6 +4,7 @@
  * 2. Dismissed: no overlay, figures visible in document, click step text to reopen
  */
 import { useEffect, useRef, useState, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { react } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { htmlScrollyRegions, type ScrollyRegion } from '../shapes/HtmlPageShape'
@@ -134,34 +135,42 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
   const step = activeRegion.steps[activeStep]
   if (!step?.imageUrl) return null
 
+  // Portaled to document.body so the button can out-stack the chrome's top
+  // controls; inside the backdrop, .bottom-panels' stacking context caps it and
+  // the TOC controls win this corner's hit test (see ScrollyOverlay.css).
   return (
-    <div className="scrolly-backdrop">
-      <div className="scrolly-figure-wrap">
-        <img
-          ref={imgRef}
-          className="scrolly-figure"
-          src={step.imageUrl}
-          alt={step.label}
-          key={step.imageUrl}
-          onLoad={e => noteFigureAspect(e.currentTarget)}
-        />
-      </div>
-      {(step.label || step.text) && (
-        <div className="scrolly-text">
-          <span className="scrolly-label">{step.label}</span>
-          <span className="scrolly-step-counter">
-            {activeStep + 1}/{activeRegion.steps.length}
-          </span>
-          {step.text && <p>{step.text}</p>}
+    <>
+      <div className="scrolly-backdrop">
+        <div className="scrolly-figure-wrap">
+          <img
+            ref={imgRef}
+            className="scrolly-figure"
+            src={step.imageUrl}
+            alt={step.label}
+            key={step.imageUrl}
+            onLoad={e => noteFigureAspect(e.currentTarget)}
+          />
         </div>
+        {(step.label || step.text) && (
+          <div className="scrolly-text">
+            <span className="scrolly-label">{step.label}</span>
+            <span className="scrolly-step-counter">
+              {activeStep + 1}/{activeRegion.steps.length}
+            </span>
+            {step.text && <p>{step.text}</p>}
+          </div>
+        )}
+      </div>
+      {createPortal(
+        <button
+          className="scrolly-close"
+          onPointerDown={handleDismiss}
+          title="Dismiss"
+        >
+          &times;
+        </button>,
+        document.body,
       )}
-      <button
-        className="scrolly-close"
-        onPointerDown={handleDismiss}
-        title="Dismiss"
-      >
-        &times;
-      </button>
-    </div>
+    </>
   )
 }
