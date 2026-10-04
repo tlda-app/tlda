@@ -649,11 +649,23 @@ export function createGitProjectSync({
     const settledState = await settledCommit()
     if (!settledState) return { ok: false, status: 'empty-checkout' }
     const { commit: settled, members } = settledState
-    // Link and document-add are where a checkout is filtered into its project
-    // branch. Once that branch is checked out, its settled commit already is the
-    // project revision; rebuilding another projection on every save only repeats
-    // work whose result is already embodied by the branch.
-    await git(['update-ref', localRef, settled])
+    // THE BRANCH AND THE REVISION ARE TWO DIFFERENT TREES, and keeping them apart is the
+    // whole point of this function now.
+    //
+    // The comment that stood here said the settled commit "already is the project revision",
+    // and that was true only because a link had filtered the BRANCH down to the project's
+    // closure first. That filtering is gone — a branch is the repository's history and must
+    // stay a full branch, or `chapter-1 -> main -> chapter-2` cannot merge — so the closure
+    // is computed here instead of inherited from a rewritten branch.
+    //
+    // WHY THE REVISION MUST STAY THE CLOSURE. Its manifest is read as the VERSIONED set by
+    // `shadow-repo.mjs`'s `versionedFiles` — "a file is versioned here if it is versioned in
+    // the revision being built, and nothing else decides" — and as the TRIGGER set by
+    // `build-worker.mjs`'s scope read. A full-tree revision would version `_extensions` and
+    // the library, and would make one library edit trigger rebuilds across every book root,
+    // which the spec forbids by name.
+    const filtered = await filteredProjectCommit(settled)
+    await git(['update-ref', localRef, filtered.commit])
     await git(['update-ref', workBranchRef, settled])
     // Bring the author's index up to the commit we just made under them.
     //
@@ -676,7 +688,18 @@ export function createGitProjectSync({
     // and may be sitting anywhere, and resetting an index against a branch the
     // tree is not on would be a corruption rather than a repair.
     if (await currentBranchRef() === workBranchRef) await git(['reset', '-q', '--mixed'])
-    return { ok: true, revision: settled, changed: true, roots: configuredRoots, members, dropped: [] }
+    // `buildTree` is the branch's commit: the tree a build must be assembled from, because the
+    // closure deliberately excludes files the render needs. It is NOT the revision and must
+    // never be used as its identity.
+    return {
+      ok: true,
+      revision: filtered.commit,
+      buildTree: settled,
+      changed: true,
+      roots: configuredRoots,
+      members: filtered.members || members,
+      dropped: filtered.dropped || [],
+    }
   }
 
   // `members` rides along so the caller can say WHO edited. The daemon knows --
