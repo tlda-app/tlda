@@ -759,7 +759,20 @@ function compactRow(row, ctx, level, marker = '') {
   if (row.source === 'session') preview = String(row.text ?? '')
   else {
     const { metadata } = readMetadata(row.metadata)
-    preview = eventBodyMarkdown({ ...row, metadata }, { limits: NO_LIMITS, full: true }) || ''
+    // An agent's terminal prose is rendered as a `[said]` label with the
+    // recorded text indented beneath it, so the body's first line is the label
+    // and a preview taken from it tells the reader nothing. Read the recorded
+    // text by the same rule the renderer uses instead.
+    //
+    // Scoped to that one renderer-generated label. Skipping bracketed first
+    // lines generally would drop a recorded `[note]` or `[warning]` the author
+    // actually wrote, which is filtering the record.
+    // `row.type === 'activity'` as well, because that is the only type whose
+    // body carries this label -- the condition should say the scope the comment
+    // claims rather than rely on the tool field appearing nowhere else.
+    preview = (row.type === 'activity' && metadata?.tool === '_text')
+      ? String(row.text ?? metadata.arg ?? '')
+      : eventBodyMarkdown({ ...row, metadata }, { limits: NO_LIMITS, full: true }) || ''
   }
   const firstLine = String(preview).split('\n').map(l => l.replace(/^[>\s]+/, '').trim()).find(Boolean) || ''
   const clipped = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine
