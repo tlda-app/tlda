@@ -203,10 +203,16 @@ export function declaredRootOf(project) {
  *   {resolved: 'none'}        → the sender looked and the document needs nothing
  *   missing or malformed      → the sender never looked; a NAMED ERROR, never `[]`
  */
-async function requirementsFromJob(msg) {
+async function requirementsFromJob(msg, project) {
   const named = msg?.requirements
   if (named && named.resolved === 'none') return []
-  const projection = Boolean(msg?.project?.sourceOwner)
+  // THE RECORD THE WORKER ALREADY READ, NOT A FIELD ON THE WIRE. `msg.project` is sent by
+  // the executor transport and NOT by the local fork transport, so reading it here made a
+  // missing-requirements job return `[]` silently on the local path — the absent-field
+  // fallback this repair exists to remove, surviving in one of two transports. Found by
+  // app-pa checking both payload blocks. `readProject(msg.name)` is already called by the
+  // caller on both paths, so the condition is answerable without widening the wire.
+  const projection = Boolean(project?.sourceOwner)
   if (!named || typeof named !== 'object' || !named.owner || !named.revision || !Array.isArray(named.paths)) {
     // A projection cannot proceed on an absent answer: its own revision excludes the
     // extensions its document declares, so building anyway renders without them and fails
@@ -216,7 +222,7 @@ async function requirementsFromJob(msg) {
     if (projection) {
       throw new Error(
         `${msg?.name}: the build job carried no resolved requirements for a projection of`
-        + ` ${msg.project.sourceOwner}. Requirements are resolved by the server, which has the`
+        + ` ${project.sourceOwner}. Requirements are resolved by the server, which has the`
         + ' lifecycle journal this workspace does not, so this job came from a sender that did'
         + ' not resolve them — building would render without the declared extensions.',
       )
@@ -522,7 +528,7 @@ process.on('message', async (msg) => {
     //
     // From the OWNER'S REVISION rather than the checkout, so a build depends on a
     // version and not on disk state.
-    const requirements = await requirementsFromJob(msg)
+    const requirements = await requirementsFromJob(msg, acceptedProject)
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
