@@ -34,14 +34,27 @@ export const CACHED_ITEMS = [
   '.quarto/cites',
 ]
 
+
 /**
- * The levels each named item is looked for at, relative to a project directory.
+ * The levels a given item is carried at.
  *
- * Both, in this order, because an item is taken from whichever level the tree
- * actually has it at and written to the SAME relative level. A format whose cache
- * sits at the top is therefore unchanged by the Quarto fix.
+ * Everything keeps its pre-existing top-level behaviour. Only Quarto's crossref
+ * and index state gains the `source/` level, because that is where Quarto writes
+ * it and where the seed needs to find it.
+ *
+ * `_freeze` IS DELIBERATELY TOP-LEVEL ONLY. Carrying `source/_freeze` would add
+ * storage for a mechanism that does not warm this path at all: Quarto documents
+ * freeze as governing a global project render, while the single-document
+ * `quarto render <root>` these builds use executes code regardless, and Skip
+ * measured exactly that on 2026-10-02 — three identical renders, all 96 chunks
+ * re-executed. The cache that decides whether R re-runs is knitr's per-document
+ * one, carried by `chunkCacheDirectories`. So this is a bounded exclusion rather
+ * than an oversight, and widening it needs a reason beyond symmetry.
  */
-export const CACHE_LEVELS = ['', 'source']
+export function levelsFor(item) {
+  if (item === '.quarto/xref' || item === '.quarto/idx' || item === '.quarto/cites') return ['', 'source']
+  return ['']
+}
 
 /**
  * Knitr chunk-cache directories under a Quarto project root, relative to it.

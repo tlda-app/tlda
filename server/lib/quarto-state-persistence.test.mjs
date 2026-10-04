@@ -152,9 +152,15 @@ test('compiler state written under the Quarto project root is carried at that le
       '{"real":true}',
       'the crossref index must arrive under source/, where Quarto reads it',
     )
-    assert.equal(
-      readFileSync(join(instance.source, '_freeze', 'chapters', 'a.json'), 'utf8'),
-      '{"frozen":true}',
+    // `source/_freeze` is DELIBERATELY NOT carried. Freeze governs a global
+    // project render, not the single-document invocation these builds use, so
+    // carrying it would add storage for a mechanism that cannot warm this path —
+    // sane-book-consultant's bounded direction, and consistent with Skip's own
+    // measurement that freeze left all 96 chunks re-executing. Top-level
+    // `_freeze` keeps its pre-existing behaviour.
+    assert.ok(
+      !existsSync(join(instance.source, '_freeze')),
+      'source/_freeze must not be carried: freeze does not warm a single-document render',
     )
     // And the revision's own write lands on top without removing it: the write
     // is additive, which is why seeding the whole prior source tree would
@@ -214,9 +220,12 @@ test('a clone that cannot be performed fails instead of copying', async () => {
   const root = mkdtempSync(join(tmpdir(), 'clone-refused-'))
   try {
     const live = join(root, 'live')
-    mkdirSync(join(live, 'source', '_freeze'), { recursive: true })
-    writeFileSync(join(live, 'source', '_freeze', 'f.json'), '{}')
-    chmodSync(join(live, 'source', '_freeze'), 0o000)
+    // Driven through `.quarto/idx`, which IS carried at the source level —
+    // `source/_freeze` is excluded, so chmod'ing it would prove nothing. The test
+    // has to deny a path the code actually reads.
+    mkdirSync(join(live, 'source', '.quarto', 'idx'), { recursive: true })
+    writeFileSync(join(live, 'source', '.quarto', 'idx', 'f.json'), '{}')
+    chmodSync(join(live, 'source', '.quarto', 'idx'), 0o000)
     await assert.rejects(
       () => materializeBuildInstance({
         name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
@@ -225,7 +234,7 @@ test('a clone that cannot be performed fails instead of copying', async () => {
       /cannot clone/,
       'a refused clone must surface, not be replaced by a copy',
     )
-    chmodSync(join(live, 'source', '_freeze'), 0o755)
+    chmodSync(join(live, 'source', '.quarto', 'idx'), 0o755)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

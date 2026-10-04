@@ -5,7 +5,7 @@ const execFileAsync = promisify(execFile)
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
-import { CACHED_ITEMS, CACHE_LEVELS, chunkCacheDirectories } from '../../shared/compiler-cache-items.mjs'
+import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
 
 // Timing is reported because this phase is HALF the wall clock of a build and
 // it logs nothing. Measured 2026-09-12 on a chapter edit: 93s from save to
@@ -193,10 +193,11 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   // without asserting anything about where a LaTeX project keeps
   // `build-cache` or `.biber-par-cache`, which were absent at both levels here
   // and about which this measurement says nothing.
-  const cacheRoots = CACHE_LEVELS.map(level => [level, level === 'source' ? source : project])
+  const rootForLevel = level => (level === 'source' ? source : project)
   // `output` is seeded separately above, by its own flag, so it is excluded here.
   for (const privateCache of CACHED_ITEMS.filter(item => item !== 'output')) {
-    for (const [relative, destinationRoot] of cacheRoots) {
+    for (const relative of levelsFor(privateCache)) {
+      const destinationRoot = rootForLevel(relative)
       const seed = seedProject ? join(seedProject, relative, privateCache) : null
       if (seed && existsSync(seed)) await carry(seed, join(destinationRoot, privateCache))
     }
@@ -266,4 +267,3 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     },
   }
 }
-

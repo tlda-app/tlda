@@ -65,7 +65,7 @@ import { createForkTransport } from '../server/lib/build-transport.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
-import { CACHED_ITEMS, CACHE_LEVELS, chunkCacheDirectories } from '../shared/compiler-cache-items.mjs'
+import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../shared/compiler-cache-items.mjs'
 import { run } from '../server/lib/build-executor-run.mjs'
 import { createContinuousProfiler } from '../server/lib/continuous-profiler.mjs'
 
@@ -298,7 +298,7 @@ function reconcileCache(projectWorkspace, publishedHead) {
   // seeded from that is wrong rather than slow, which is the one failure mode
   // worth more than the whole optimisation.
   for (const item of CACHED_ITEMS) {
-    for (const relative of CACHE_LEVELS) {
+    for (const relative of levelsFor(item)) {
       rmSync(join(projectWorkspace, relative, item), { recursive: true, force: true })
     }
   }
@@ -339,7 +339,7 @@ function cacheFromInstance(projectWorkspace, instanceProject, revision) {
   // written to the same relative level, so a format whose cache sits at the top
   // is unchanged.
   for (const item of CACHED_ITEMS) {
-    for (const relative of CACHE_LEVELS) {
+    for (const relative of levelsFor(item)) {
       const from = join(instanceProject, relative, item)
       const to = join(projectWorkspace, relative, item)
       // ABSENCE IS REPRESENTED, not skipped. `continue` on a missing source left
