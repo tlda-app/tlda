@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile, symlink } from 'node:fs/promises'
 import { dirname, posix } from 'node:path'
 
 function admittedPath(value) {
@@ -66,7 +66,46 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
       if (entry.mode === '120000') {
         const bytes = readBlob(target)
         if (!bytes) throw new Error(`accepted revision is missing ${target}`)
-        return materialize(resolveRevisionLinkTarget(target, bytes), outputPath, [...stack, target])
+        const linkTarget = resolveRevisionLinkTarget(target, bytes)
+        // A LINK TO SOMETHING THE REVISION DOES NOT CARRY IS NOT A REFUSAL.
+        //
+        // Skip settled this on 2026-10-02: "why is anything refusing a build at
+        // all?" / "isn't it on the build to error?", and accepted the rule that
+        // nothing upstream of the build may veto it — selection is admission's
+        // job, never validation. His generated-file rule is the case that makes
+        // it concrete: "and then generate a webr version---that's not versioned",
+        // so `shared/shared-code_generated/shared-code-webr.qmd` is produced by
+        // `bin/generate-shared-code.py` during the build and is deliberately
+        // absent from the revision. Dereferencing a link to it threw
+        // "source link target is not admitted", which failed the build before
+        // quarto ran — a failure with no artifact, no log and nothing for the
+        // index to error-page, which is why it was invisible.
+        //
+        // So the link is written AS A LINK, exactly as the source tree has it.
+        // Generate then produces the target beside it and the link resolves. If
+        // the target is never produced, quarto fails on a named file and a line,
+        // which is the error Skip asked for instead of a refusal.
+        if (!entries.has(linkTarget) && ![...entries.keys()].some(path => path.startsWith(`${linkTarget}/`))) {
+          await mkdir(dirname(outputPath), { recursive: true })
+          const literal = bytes.toString('utf8')
+          try {
+            await symlink(literal, outputPath)
+          } catch (error) {
+            // EEXIST only: a link already written by an earlier pass over the same
+            // path is the same link. Anything else is a real failure and says which
+            // link and which target it could not create.
+            if (error?.code !== 'EEXIST') {
+              throw new Error(
+                `could not write source link ${target} -> ${literal}: ${error?.message || error}`,
+                { cause: error },
+              )
+            }
+          }
+          fileCount += 1
+          byteCount += bytes.length
+          return
+        }
+        return materialize(linkTarget, outputPath, [...stack, target])
       }
       if (entry.mode !== '100644' && entry.mode !== '100755') {
         throw new Error(`source member is not a regular file: ${target}`)
