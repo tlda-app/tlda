@@ -19,17 +19,25 @@
  * already refuses — an unmatched name yields an impossible id so a typo returns
  * nothing rather than everything — and widening is the more dangerous
  * direction of the two.
+ *
+ * `anchorMs` moves "now" and every relative span to a different instant, for a
+ * reader re-evaluating a call that ran earlier: `'2h'` recorded then meant two
+ * hours before THAT call, not two hours before this reading. It defaults to the
+ * current time, so a live caller is unaffected. One parser either way — a
+ * second implementation would accept a different set of units, and a unit this
+ * one rejects is a bound that silently disappears.
  */
-export function parseTimestamp(val) {
+export function parseTimestamp(val, anchorMs = Date.now()) {
   if (val == null) return null;
+  const anchor = Number.isFinite(anchorMs) ? anchorMs : Date.now();
   const s = String(val).trim().toLowerCase();
-  if (s === 'now') return new Date(Date.now()).toISOString();
+  if (s === 'now') return new Date(anchor).toISOString();
   const m = s.match(/^-?(\d+(?:\.\d+)?)\s*(s(?:ec(?:s|onds?)?)?|m(?:in(?:utes?)?)?|h(?:r(?:s)?|ours?)?|d(?:ays?)?)$/);
   if (m) {
     const n = parseFloat(m[1]);
     const unit = m[2][0]; // 's', 'm', 'h', or 'd'
     const ms = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[unit];
-    return new Date(Date.now() - n * ms).toISOString();
+    return new Date(anchor - n * ms).toISOString();
   }
   const d = new Date(val);
   if (!Number.isNaN(d.getTime())) return d.toISOString();

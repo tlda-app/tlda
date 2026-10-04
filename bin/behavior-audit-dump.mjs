@@ -44,7 +44,12 @@ import { getFleetServerUrl, getServerUrl } from '../shared/config.mjs'
 import { ResilientWS, startWsRequest } from '../shared/fleet-transport.mjs'
 import { eventBodyMarkdown, NO_LIMITS } from '../src/fleet/thread-markdown.mjs'
 import { semanticOperationDescriptor } from '../src/fleet/activity-render.mjs'
-import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../src/fleet/thread-search-request.mjs'
+import { semanticSearchRequest, threadSearchRequest } from '../src/fleet/thread-search-request.mjs'
+// The canonical time-bound parser, the one MCP itself uses, with the recorded
+// call's instant as the anchor. It accepts seconds, which `threadWindow`'s own
+// matcher does not, and it THROWS on a value it cannot read rather than
+// returning no bound -- a dropped bound is a silently widened read.
+import { parseTimestamp } from '../mcp-server/lib/parse-timestamp.mjs'
 
 const argv = process.argv.slice(2)
 const flag = (name, fallback = null) => {
@@ -104,15 +109,33 @@ if (!FLEET_SERVER) fail('no fleet server URL resolved from the tlda configuratio
 // marker, its cause, and its place in the problem accounting.
 const failedExpansionReads = new Map()
 
+// `THREAD_CONVERSATION_TYPES` as `applyThreadTypeFilter` applies it when a call
+// names no types (`mcp-server/fleet-tools.mjs:44`). `activity` is in the list
+// because terminal prose is an activity row; `excludeToolActivity` then removes
+// the tool traffic, since prose and tool calls share that one type and no type
+// list can separate them.
+const THREAD_CONVERSATION_TYPES = ['chat', 'amend', 'delegate', 'report', 'task_update', 'task_done', 'activity']
+
 // Every field that can change what the server returns goes in the key, or two
 // different reads would collide and one would be reported as the other.
-const expansionReadKey = (descriptor, window, request) => JSON.stringify([
+//
+// The same effective fields as `expansionIdentity`, for the same reason: keyed
+// on a recorded page size alone, two calls over one window with different
+// explicit limits key identically, and the first one's failure is reported as
+// the second's. A search passes its OWN effective object, whose `pageBound` is
+// the search limit rather than a thread page size.
+const expansionReadKey = (descriptor, effective, request) => JSON.stringify([
   descriptor.kind,
   descriptor.semanticKey,
   descriptor.caller || '',
-  window.since ?? null,
-  window.until ?? null,
-  window.pageSize ?? null,
+  effective.since ?? null,
+  effective.until ?? null,
+  effective.ceilingAdded ?? false,
+  effective.pageBound ?? null,
+  effective.typeState ?? null,
+  effective.types ?? null,
+  effective.context ?? null,
+  effective.me ?? null,
   CUTOFF,
   request,
 ])
@@ -512,34 +535,219 @@ function renderRow(row, ctx, level) {
   return parts.filter(l => l !== null && l !== undefined).join('\n')
 }
 
-// Identity for cycle detection is the RESOLVED request, not `semanticKey`:
-// `semanticOperationDescriptor` keeps the range keys out of `semanticKey`, so
-// two reads of one conversation over different windows share a key while
-// standing for different rows. The thread view's own cache key makes the same
-// correction, appending project and the anchored window.
-function expansionIdentity(descriptor) {
-  const { since, until, pageSize } = threadWindow(descriptor)
-  return JSON.stringify([descriptor.kind, descriptor.semanticKey, descriptor.caller || '', since, until, pageSize])
+// What the recorded call actually asked for, computed from its own recorded
+// input. Every number here comes from the call; none is invented.
+//
+// The range keys live in `descriptor.inspected`, not `descriptor.view`:
+// `semanticOperationDescriptor` splits them by `SEMANTIC_RANGE_KEYS`, which is
+// since, after, before, until, page, page_size, pageSize, limit, cursor,
+// nextCursor and the context keys. Reading them from `view` finds none of them
+// and defaults every bound -- which is how one call's page of 200 became a read
+// of 823,281 rows.
+//
+// Two orderings matter:
+//
+//   1. The DEFAULT page size is decided from the bounds the call SUPPLIED,
+//      before the ceiling below is added. MCP thread uses
+//      `page_size || limit || (bothBounds ? 10_000 : 200)`, so adding a ceiling
+//      first makes a since-only call look two-bounded and raises its default
+//      from 200 to 10,000 -- a bound the caller never asked for.
+//   2. A relative time resolves against the RECORDED CALL TIME. `2h` meant two
+//      hours before that call, not before this export.
+//
+// A bound that cannot be read throws rather than vanishing, which is what
+// `parseTimestamp` exists to guarantee: a dropped bound is a silently widened
+// query, and widening is the dangerous direction.
+function effectiveRequest(descriptor, row) {
+  const asked = descriptor.inspected || {}
+  const view = descriptor.view || {}
+  const calledAt = String(row?.timestamp || descriptor.generatedAt || '')
+  const anchorMs = calledAt ? Date.parse(calledAt) : NaN
+  const at = (v) => parseTimestamp(v ?? null, anchorMs)
+  const suppliedSince = at(asked.since ?? asked.after)
+  const suppliedUntil = at(asked.until ?? asked.before)
+  const bothSupplied = !!(suppliedSince && suppliedUntil)
+
+  const askedPage = Number(asked.page_size ?? asked.pageSize)
+  const askedLimit = Number(asked.limit)
+  const ownLimit = Number.isFinite(askedLimit) && askedLimit > 0 ? askedLimit : null
+
+  // The bound is per TOOL, computed here and nowhere else. Computed in one
+  // place for the request and another for the keys, a search's real limit (20
+  // or 500, from its own `limit`) and a thread's page default (200) disagreed,
+  // so two different reads keyed identically while one of them asked the server
+  // for something else entirely.
+  const pageBound = descriptor.kind === 'search'
+    // `min(limit||500,500)` bounded, `min(limit||20,100)` unbounded. Never a
+    // thread `page_size`: that is a different parameter of a different tool.
+    ? (bothSupplied ? Math.min(ownLimit || 500, 500) : Math.min(ownLimit || 20, 100))
+    // `page_size || limit || (bothBounds ? 10_000 : 200)`.
+    : (Number.isFinite(askedPage) && askedPage > 0 ? askedPage
+      : ownLimit != null ? ownLimit
+      : (bothSupplied ? 10_000 : 200))
+
+  // An explicit selection and an explicit empty list are facts about the call.
+  // An omitted key is not: the omitted-type default is TODAY's, and the default
+  // the call ran under is not recorded.
+  const types = Array.isArray(view.types) ? view.types : null
+  const typeState = types === null ? 'omitted' : types.length ? 'explicit' : 'empty'
+
+  return {
+    // Carried so the request builder, the type default and the qualifier all
+    // branch on the same recorded kind rather than on a passed-in opinion.
+    kind: descriptor.kind,
+    calledAt,
+    anchorMs: Number.isFinite(anchorMs) ? anchorMs : null,
+    since: suppliedSince || null,
+    suppliedUntil: suppliedUntil || null,
+    // A call that named no upper bound asked an open-ended question at the
+    // moment it ran, so the re-read ceilings it there rather than at this
+    // export's cutoff.
+    until: suppliedUntil || calledAt || null,
+    ceilingAdded: !suppliedUntil && !!calledAt,
+    bothSupplied,
+    pageBound,
+    types,
+    typeState,
+    // Context is a different quantity from the hit limit and travels as one.
+    context: Number.isFinite(Number(asked.context)) ? Number(asked.context) : null,
+    // `me` is lexically bound to the agent that ISSUED the call, so a recorded
+    // `to:me` or `from:me` must evaluate in that agent's environment. Bound to
+    // the exporter's own identity instead, the re-read answers a different
+    // question with the same words -- the reader sees someone else's inbox
+    // under the recorded caller's name. The thread builder already binds this;
+    // the search path did not.
+    me: descriptor.caller || null,
+  }
+}
+
+// Identity for cycle detection is the EFFECTIVE request, not `semanticKey` and
+// not the recorded window alone. Keyed on the original `until`/`pageSize`, two
+// calls made at different moments -- and a `page_size` call beside its
+// `limit`-alias twin -- key identically, so the file says "same call and window
+// as above" about reads that were not the same. A false statement produced by
+// the cycle detector rather than by any read.
+function expansionIdentity(descriptor, row) {
+  const e = effectiveRequest(descriptor, row)
+  return JSON.stringify([
+    descriptor.kind, descriptor.semanticKey, descriptor.caller || '',
+    e.since, e.until, e.ceilingAdded, e.pageBound, e.typeState, e.types, e.context, e.me,
+  ])
 }
 
 // What the recorded call asked the server for, by the route the component uses
 // for that kind. A `message_id` thread call is an event lookup, not a search --
 // `thread()` resolves it with `event-by-id` -- so sending it through the filter
 // builder produces an empty read and reads as an empty thread.
-async function expansionRows(descriptor, ctx, label) {
+// One request, carrying the bound the recorded call carried. Asks for one row
+// beyond it so a remainder is MEASURED rather than guessed, which is what MCP
+// thread does with `page_size + 1`.
+//
+// The bounds here are `effective`'s, not the ones `threadWindow` computed: that
+// helper resolves relative spans with its own `m|h|d` matcher and returns null
+// on anything else, so a recorded `since:'30s'` becomes no lower bound at all.
+// `effective` resolves through the canonical `parseTimestamp`, which accepts
+// seconds and THROWS on a value it cannot read, so an unreadable bound fails
+// the expansion visibly instead of silently widening it.
+async function boundedPage(ctx, baseFilters, effective, label, opts = {}) {
+  const filters = { ...baseFilters }
+  delete filters.throwOnError
+  delete filters.currentProject
+  delete filters.before
+  delete filters.since
+  // The type rule is `applyThreadTypeFilter`'s, by presence rather than length
+  // (`mcp-server/fleet-tools.mjs:53`):
+  //
+  //   types given, one       -> eventType
+  //   types given, several   -> eventTypes
+  //   types given, EMPTY     -> no filter at all, which has always meant every type
+  //   types ABSENT           -> the conversation default + excludeToolActivity
+  //
+  // Sending no filter for an absent `types` was wrong in the other direction:
+  // it returned tool traffic the call itself would not have received. The
+  // default applied here is TODAY's, and the row says so, because the default
+  // the call ran under is not recorded.
+  //
+  // The list is duplicated rather than imported because its home is the MCP
+  // server module, which cannot be loaded from a CLI without starting it. If
+  // that list changes there, this one has to change with it.
+  if (effective.typeState === 'explicit') {
+    if (effective.types.length === 1) filters.eventType = effective.types[0]
+    else filters.eventTypes = effective.types
+  } else if (effective.typeState === 'omitted' && effective.kind !== 'search') {
+    filters.eventTypes = [...THREAD_CONVERSATION_TYPES]
+    filters.excludeToolActivity = true
+  }
+  // Thread asks for one row beyond its bound so overflow is MEASURED by the
+  // extra row arriving. Search asks for exactly its limit: an extra hit would
+  // be discarded here, but the server derives its context timestamps from the
+  // page it actually returned, so the context map would describe a hit this
+  // export then dropped.
+  const measured = effective.kind !== 'search'
+  const body = {
+    // The recorded caller, falling back to this exporter's identity only when
+    // the row carries no caller at all.
+    me: effective.me || ME,
+    query: opts.query || '', ...filters, limit: effective.pageBound + (measured ? 1 : 0),
+  }
+  if (effective.since) body.since = effective.since
+  body.before = effective.until && effective.until < CUTOFF ? effective.until : CUTOFF
+  // The search wire field is `context_window`, clamped 0..20 server-side. The
+  // reply's `context` map is carried back out below and rendered on the row.
+  if (!measured && effective.context != null) {
+    body.context_window = Math.min(Math.max(effective.context, 0), 20)
+  }
+  // Whether `me` is load-bearing is read off the request that actually went
+  // out -- the filter expression or the query text referring to it -- rather
+  // than guessed from the kind. Only then does binding it matter to the reader.
+  const usesMe = /(^|[^\w])me([^\w]|$)/.test(`${body.filterExpression || ''} ${body.query || ''}`)
+  const r = await ctx.req('fleet-search', body)
+  if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
+  if (!r || !Array.isArray(r.results)) {
+    throw new Error(`${label}: fleet-search replied without a results array (${JSON.stringify(r).slice(0, 200)})`)
+  }
+  const fetched = r.results
+  // Only a thread read can measure a remainder: it asked for one row past its
+  // bound, so an extra row arriving IS the overflow. A ranked search carries no
+  // cursor and was fetched once at its own limit, so a full page means only
+  // that it may have been truncated.
+  const more = measured ? fetched.length > effective.pageBound : fetched.length >= effective.pageBound
+  const rows = fetched.slice(0, effective.pageBound)
+  return {
+    rows,
+    more,
+    usesMe,
+    // The returned context is kept, not counted. It is a separate quantity from
+    // the hits -- rows either side of a match, which the call asked for with
+    // `context_window` -- so it is carried out whole and rendered apart from
+    // them rather than being folded into the row count.
+    context: r.context && typeof r.context === 'object' ? r.context : null,
+    note: !more ? null
+      : measured
+        ? `the page bound this call carried was ${effective.pageBound}, and more rows matched than that`
+        : `this is the full ${effective.pageBound} the call's own limit allowed, so there may be more`,
+  }
+}
+
+async function expansionRows(descriptor, ctx, label, row) {
   const view = descriptor.view || {}
-  const window = threadWindow(descriptor)
+  const effective = effectiveRequest(descriptor, row)
 
   if (descriptor.kind === 'thread' && (view.message_id != null && view.message_id !== '')) {
     const rawId = String(view.message_id).trim()
     const id = Number(rawId.includes('#') ? rawId.split('#').pop() : rawId)
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`message_id ${JSON.stringify(view.message_id)} is not an id`)
-    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'event-by-id', event_id: id }), async () => {
+    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, effective, { op: 'event-by-id', event_id: id }), async () => {
       const r = await ctx.req('event-by-id', { event_id: id })
       if (r?._error) throw new Error(`event-by-id: ${JSON.stringify(r._error).slice(0, 200)}`)
       const event = r?.event
       if (!event) throw new Error(`no event ${id} in this environment`)
-      return { rows: [{ source: 'fleet', ...event }], ordered: true, note: null }
+      // An id lookup, so none of the window, bound or type qualifications
+      // apply: `event-by-id` takes the id and nothing else.
+      return {
+        rows: [{ source: 'fleet', ...event }], ordered: true, note: null,
+        effective: { ...effective, kind: 'event-by-id', idLookup: true },
+      }
     })
   }
 
@@ -554,36 +762,38 @@ async function expansionRows(descriptor, ctx, label) {
     // Same thing here, a bounded number of times, keeping the server's rank
     // order and every source it returned. When the extra row still arrives at
     // the ceiling, the result is the top N by rank and says so.
-    const firstRequest = semanticSearchRequest(descriptor, (window.pageSize || PAGE) + 1, undefined, null)
-    const searchKey = expansionReadKey(descriptor, window, {
-      op: 'fleet-search', query: firstRequest.query, filters: firstRequest.filters,
+    // The recorded call got ONE ranked page at its own limit, so that is what is
+    // re-read. The loop that used to sit here grew the limit by 4x up to four
+    // times, read up to 256 times as many rows as the call did, and labelled the
+    // total as what the call returned.
+    //
+    // MCP search's limit: `isBoundedSearch ? min(limit||500,500) :
+    // min(limit||20,100)`, where `isBoundedSearch` needs BOTH `sinceTs` and
+    // `beforeTs`, and those come only from the `since`/`before` PARAMETERS.
+    // A `since:` written inside the query is a term in the filter expression --
+    // `parseSearchQuery` pushes it into `filterParts` and never lifts it out --
+    // so a query-only bound leaves the search unbounded at 20.
+    // `effective.pageBound` IS the search limit here -- `effectiveRequest`
+    // computes it from the call's own `limit` because it knows the kind. Asked
+    // for exactly, not plus one: an extra hit would be discarded, and the
+    // server derives its context timestamps from the page it returned.
+    //
+    // Relative time terms inside the recorded query resolve against the moment
+    // the query RAN, through the anchor the parser now accepts. Without it,
+    // `since:30m` recorded on Tuesday would mean thirty minutes before this
+    // export.
+    const request = semanticSearchRequest(descriptor, effective.pageBound, undefined, null, effective.anchorMs ?? undefined)
+    const searchKey = expansionReadKey(descriptor, effective, {
+      op: 'fleet-search', query: request.query, filters: request.filters,
     })
     return readUnlessItAlreadyFailed(searchKey, async () => {
-    let limit = window.pageSize || PAGE
-    let rows = []
-    let more = false
-    for (let grow = 0; grow < 4; grow++) {
-      const request = semanticSearchRequest(descriptor, limit + 1, undefined, null)
-      const filters = { ...request.filters }
-      delete filters.throwOnError
-      delete filters.currentProject
-      delete filters.before
-      const body = { me: ME, query: request.query, ...filters, limit: limit + 1 }
-      if (window.since) body.since = window.since
-      body.before = window.until && window.until < CUTOFF ? window.until : CUTOFF
-      const r = await ctx.req('fleet-search', body)
-      if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
-      if (!r || !Array.isArray(r.results)) {
-        throw new Error(`${label}: fleet-search replied without a results array (${JSON.stringify(r).slice(0, 200)})`)
-      }
-      const fetched = r.results
-      more = fetched.length > limit
-      rows = fetched.slice(0, limit)
-      if (!more) break
-      limit *= 4
-    }
-    // Rank order is the answer, so it is not re-sorted.
-    return { rows, ordered: false, note: more ? `top ${rows.length} by relevance; more matches exist and were not read` : null }
+      const page = await boundedPage(ctx, request.filters, effective, label, {
+        query: request.query,
+      })
+      // Rank order is the answer, so it is not re-sorted. A full page is not a
+      // claim about a remainder here: ranked results carry no cursor, so the
+      // most that can be said is that more matched.
+      return { rows: page.rows, ordered: false, note: page.note, context: page.context, usesMe: page.usesMe }
     })
   }
 
@@ -598,22 +808,60 @@ async function expansionRows(descriptor, ctx, label) {
     const task = (await ctx.req('task-by-id', { task_id: view.task_id }))?.task
     if (!task?.agent) throw new Error(`task ${view.task_id} not found, so its owner's history cannot be read`)
     const params = { agent: task.agent, agentOnly: true, historyOnly: true, eventOnly: true }
-    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'readAll', params }), async () => ({
-      rows: await readAll(ctx.req, params, label, { since: window.since, until: window.until }),
-      ordered: true,
-      note: null,
-    }))
+    // `task.agent` is who owns the task NOW. Ownership moves, and the activity
+    // row records the call rather than the owner it resolved to, so a re-read
+    // can land on a different person's history than the call did. The row says
+    // so rather than presenting this as the conversation that was read.
+    //
+    // Bounded by the call's own page size: this is the read that went looking
+    // for one ~200-row page and came back with 823,281 rows, because an
+    // unbounded drain of a current owner's whole history was standing in for a
+    // single page.
+    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, effective, { op: 'bounded', params }), async () => {
+      const page = await boundedPage(ctx, params, effective, label)
+      return {
+        rows: page.rows, ordered: true, note: page.note,
+        context: page.context, usesMe: page.usesMe, ownerIsCurrent: task.agent,
+      }
+    })
   }
 
-  const request = threadSearchRequest(descriptor, view.agent ? String(view.agent) : null, undefined)
-  const filters = { ...request.filters }
-  delete filters.throwOnError
-  delete filters.currentProject
-  return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'readAll', params: filters }), async () => ({
-    rows: await readAll(ctx.req, filters, label, { since: window.since, until: window.until }),
-    ordered: true,
-    note: null,
-  }))
+  // The anchor reaches the filter parser so a `since:` term inside a recorded
+  // filter expression counts back from when that filter ran.
+  const request = threadSearchRequest(descriptor, view.agent ? String(view.agent) : null, undefined, effective.anchorMs ?? undefined)
+  return readUnlessItAlreadyFailed(expansionReadKey(descriptor, effective, { op: 'bounded', params: request.filters }), async () => {
+    const page = await boundedPage(ctx, request.filters, effective, label)
+    return { rows: page.rows, ordered: true, note: page.note, context: page.context, usesMe: page.usesMe }
+  })
+}
+
+// What this re-read rests on that the RECORD does not carry, named on the row.
+//
+// Built once and used by both the empty and the non-empty fold: an empty
+// re-read is exactly when a reader needs to know that a ceiling, a substituted
+// type default or a current owner shaped the result, because there are no rows
+// to suggest it. An id lookup takes none of these -- `event-by-id` is given an
+// id and nothing else -- so it carries only its own.
+function expansionQualifier(result) {
+  const e = result.effective
+  if (e?.idLookup) return ' — an id lookup, so no window, bound or type filter applied'
+  const supplied = []
+  if (e?.ceilingAdded) {
+    supplied.push('the call named no upper bound, so this re-read stops at the moment it ran')
+  }
+  // Thread only: `boundedPage` applies the conversation default to a thread
+  // read and NOT to a search, so claiming it on a search describes a filter
+  // that was never sent.
+  if (e?.typeState === 'omitted' && e?.kind !== 'search') {
+    supplied.push("the call named no event types, so this re-read applied the CURRENT conversation default, which does not establish the default it ran under")
+  }
+  if (e && !e.me && result.usesMe) {
+    supplied.push("the recorded row carries no caller, so `me` in this call's own filter was evaluated as the exporter's identity rather than the caller's")
+  }
+  if (result.ownerIsCurrent) {
+    supplied.push(`read through ${result.ownerIsCurrent}, the task's CURRENT owner, who may not be who held it then`)
+  }
+  return supplied.length ? ` — ${supplied.join('; ')}` : ''
 }
 
 // `level` is how many expansions deep this row is, which is both the recursion
@@ -629,16 +877,25 @@ async function expandRow(row, ctx, level) {
   if (!descriptor) return text
 
   const pad = quote(level + 1)
-  const identity = expansionIdentity(descriptor)
-  const seenAt = ctx.expanded.get(identity)
-  if (seenAt) {
-    return `${text}\n${quotedBlank(level)}\n${pad}↳ same ${descriptor.kind} call and window as [#${seenAt}](#${seenAt}) above — not expanded again.`
-  }
-
   const label = `${descriptor.kind} expansion of ${row.type}#${row.id}`
+
+  // Resolving the recorded bounds can THROW -- `parseTimestamp` refuses a value
+  // it cannot read rather than returning no bound -- so it happens inside the
+  // protected path. Computed above the try, one unreadable bound in one
+  // recorded call would abort the whole export instead of marking that row
+  // FAILED, which is a run-ending defect rather than a rendering one.
+  //
+  // The exception is not converted into a default or an unbounded read: the row
+  // fails, visibly, with the cause.
+  let identity
   let result
   try {
-    result = await expansionRows(descriptor, ctx, label)
+    identity = expansionIdentity(descriptor, row)
+    const seenAt = ctx.expanded.get(identity)
+    if (seenAt) {
+      return `${text}\n${quotedBlank(level)}\n${pad}↳ same ${descriptor.kind} request and effective window as [#${seenAt}](#${seenAt}) above — not re-read again.`
+    }
+    result = await expansionRows(descriptor, ctx, label, row)
   } catch (e) {
     // Not marked expanded: the call was not read, so a later identical call is
     // not a repeat of anything.
@@ -654,6 +911,11 @@ async function expandRow(row, ctx, level) {
     return `${text}\n${quotedBlank(level)}\n${pad}↳ ${descriptor.kind} expansion FAILED${repeated}: ${e.message}`
   }
 
+  // A branch that computed its own effective request -- search, whose bound is
+  // its own `limit` -- keeps it. Only a branch that did not get one is filled
+  // in here, so this can no longer overwrite a search's limit with a thread's.
+  if (!result.effective) result.effective = effectiveRequest(descriptor, row)
+
   const counter = ++ctx.counter
   const anchor = anchorFor(identity, counter)
   ctx.expanded.set(identity, anchor)
@@ -665,7 +927,7 @@ async function expandRow(row, ctx, level) {
         || String(a.id).localeCompare(String(b.id)))
     : result.rows
   if (!ordered.length) {
-    return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned no rows when re-read.`
+    return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} re-read during this export: no rows${expansionQualifier(result)}. That is this export's result, not the call's.`
   }
 
   // A returned row is NOT copied in here when this corpus already holds it in
@@ -712,15 +974,53 @@ async function expandRow(row, ctx, level) {
   }
   flush()
 
+  // The context the call asked for with `context_window`: the rows either side
+  // of each hit. Rendered in its own block and counted on its own, because
+  // these are NOT hits -- folding them into the row count would overstate what
+  // the call matched, and dropping them would discard records the call asked
+  // for. Each keeps the same citation treatment as a hit, so a record the
+  // corpus already holds is pointed at rather than copied again.
+  //
+  // Context rows are not expanded further. They were returned to situate a
+  // hit, not as calls to re-read, and recursing into them would multiply reads
+  // the original call never made.
+  const contextRows = []
+  const seenContext = new Set()
+  for (const ts of Object.keys(result.context || {}).sort()) {
+    const entry = result.context[ts] || {}
+    for (const side of ['before', 'after']) {
+      for (const r of Array.isArray(entry[side]) ? entry[side] : []) {
+        const row = r && r.source ? r : { source: 'fleet', ...r }
+        const key = `${row.source}:${row.id}`
+        // One row can be context for two adjacent hits; it is rendered once.
+        if (seenContext.has(key)) continue
+        seenContext.add(key)
+        if (citableIn(row, ctx.ownRowIds)) {
+          const token = nextToken('loc')
+          ctx.folds.set(token, { kind: 'loc', ids: [key], count: 1, pad: '' })
+          contextRows.push(compactRow(row, ctx, level + 1, `<!--${token}-->`))
+        } else {
+          contextRows.push(renderRow(row, ctx, level + 1))
+        }
+      }
+    }
+  }
+  const contextBlock = contextRows.length
+    ? `\n${quotedBlank(level + 1)}\n${quote(level + 1)}↳ plus ${contextRows.length} context row(s) the call asked for around its hits, which are not hits themselves:`
+      + `\n${quotedBlank(level + 1)}\n` + contextRows.join(`\n${quotedBlank(level + 1)}\n`)
+    : ''
+
   const cut = level + 1 >= ctx.maxDepth
     ? ` — depth ${ctx.maxDepth} reached, so calls inside the rows held inline here are not expanded`
     : ''
   const note = result.note ? ` — ${result.note}` : ''
+  const qualifier = expansionQualifier(result)
   // Blank lines on both sides of the marker: one to leave the stored-row HTML
   // block above, one so the first nested row starts a block of its own.
-  return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned ${ordered.length} row(s)`
-    + `${result.ordered ? '' : ', in rank order'}${note}${cut}:\n${quotedBlank(level + 1)}\n`
+  return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} re-read during this export: ${ordered.length} row(s)`
+    + `${result.ordered ? '' : ', in rank order'}${note}${qualifier}${cut}:\n${quotedBlank(level + 1)}\n`
     + nested.join(`\n${quotedBlank(level + 1)}\n`)
+    + contextBlock
 }
 
 // The header line of a row, used both by the full record and by the compact
@@ -1583,21 +1883,57 @@ not the output the call returned at the time. Whatever of that original output
 was recorded is preserved separately, in the \`TRANSCRIPT\` rows and in any
 \`result:\` an activity row carries — the expansion does not replace it.
 
-So an expanded block can differ from what the agent saw. A thread read whose
-window was open at the top gains everything written since; a message amended
-after the call reads as its current version; and a search is not re-ranked but
-ranked afresh — relevance is computed now, over a candidate pool the server caps
-at 2,000 rows per branch, and this dump keeps the top \`N\` by that rank, growing
-\`N\` up to four times from the recorded page size and saying on the row when
-matches remain unread.
+**Each re-read carries the bound the recorded call carried, and no more.** The
+page size the call passed, or the limit it passed, or the default that applied to
+the bounds it supplied — 10,000 where the call gave both a start and an end, 200
+otherwise; for a search, its own limit, or 500 bounded and 20 unbounded. A call
+that named no upper bound asked an open-ended question **at the moment it ran**,
+so the re-read stops there rather than sweeping everything written since.
+
+Relative times resolve against the call's own instant: \`2h\` meant two hours
+before that call. A bound that cannot be read fails the expansion and says so,
+rather than quietly becoming no bound — the dangerous direction, since a dropped
+bound widens the read instead of narrowing it.
+
+So an expanded block can still differ from what the agent saw. A message amended
+after the call reads as its current version; a task read goes through the task's
+**current** owner, who may not be who held it then; and a search is not re-ranked
+but ranked afresh — relevance is computed now, over a candidate pool the server
+caps at 2,000 rows per branch, and this dump keeps the top \`N\` by that rank at
+the limit the call itself used. Where a re-read rests on something this export
+supplied rather than on the record — the call-time ceiling, the type default
+standing in for one the record does not carry, the current owner — **the row
+says which one.**
+
+A thread call that named no event types is re-read under the **current**
+conversation default, tool traffic excluded, because sending no filter at all
+would return traffic outside the CURRENT default. That default is today's and
+the row says so; it does not establish the one the call ran under. An explicitly
+empty list still means every type, and a search is not given the thread default
+at all.
+
+Context a search asked for with its context window is kept and shown in its own
+block, counted apart from the hits, since those rows are what the call asked for
+around a match rather than matches themselves.
+
+A full page is not a claim about a remainder. A thread re-read asks for one row
+beyond its bound, so "more matched" is measured; a ranked search is fetched once
+at its own limit and carries no cursor, so a full page says only that there
+**may be more**.
+
+A recorded filter is evaluated in the environment that issued it: \`me\` binds to
+the agent that made the call, so a recorded \`to:me\` reads that agent's traffic
+rather than the exporter's. Where a row carries no caller at all, the row says
+that \`me\` was evaluated as the exporter instead.
 
 ## What the record does not carry
 
 Limits of the store, applied before anything read it. This dump adds no
 truncation of its own and refuses rather than silently shortening, but it is
 bounded in three ways of its own, named here: the recursion depth above, the
-search top-N cap described in the previous section, and the run cutoff
-${CUTOFF}, which every read is bounded above by.
+per-call bounds each expansion inherits from the call it re-reads, described in
+the previous section, and the run cutoff ${CUTOFF}, which every read is bounded
+above by.
 
 That cutoff bounds recorded TIMESTAMPS; it is not a database snapshot. Rows
 written during the run with earlier timestamps, backfilled transcript entries,

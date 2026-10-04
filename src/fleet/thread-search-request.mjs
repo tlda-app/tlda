@@ -55,7 +55,10 @@ export function threadWindow(descriptor) {
 // that was made: an agent read is the caller/agent conversation, a filter read
 // is the normalized message filter, and event types stay unset unless the call
 // named them.
-export function threadSearchRequest(descriptor, agent, currentProject) {
+// `anchorMs` reaches the query parser for the same reason it does in
+// `semanticSearchRequest`: a recorded filter can carry `since:30m`, and that
+// span meant thirty minutes before the call that wrote it. Omitted, unchanged.
+export function threadSearchRequest(descriptor, agent, currentProject, anchorMs = undefined) {
   const view = descriptor?.view || {}
   const agentRequest = threadAgentRequest(descriptor, agent, currentProject)
   const filters = agentRequest?.filters || { eventOnly: true, historyOnly: true, currentProject, throwOnError: true }
@@ -90,7 +93,7 @@ export function threadSearchRequest(descriptor, agent, currentProject) {
     const raw = decodeFilterEntities(String(view.filter || descriptor?.filterExpression || ''))
     let filterExpression = ''
     try {
-      const parsed = parseSearchQuery(raw)
+      const parsed = parseSearchQuery(raw, { anchorMs })
       if (!parsed.query && parsed.filters?.filterExpression) filterExpression = String(parsed.filters.filterExpression)
     } catch {
       filterExpression = ''
@@ -116,13 +119,17 @@ export function threadSearchRequest(descriptor, agent, currentProject) {
   return { query: '', limit, filters }
 }
 
-export function semanticSearchRequest(descriptor, limit, currentProject, before) {
+// `anchorMs` is handed to the query parser so a recorded query's relative time
+// terms count back from the moment that query ran rather than from now. Omitted,
+// the parser resolves against the current time and every existing caller is
+// unchanged. The terms stay inside the filter expression; nothing is lifted out.
+export function semanticSearchRequest(descriptor, limit, currentProject, before, anchorMs = undefined) {
   const view = descriptor?.view || {}
   const rawQuery = String(descriptor?.query || descriptor?.arg || view.query || '')
   let query = rawQuery
   let filters = {}
   try {
-    const parsed = parseSearchQuery(rawQuery)
+    const parsed = parseSearchQuery(rawQuery, { anchorMs })
     query = parsed.query
     const parsedFilters = { ...(parsed.filters || {}) }
     delete parsedFilters.since

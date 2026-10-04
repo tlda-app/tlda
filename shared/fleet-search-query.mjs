@@ -38,7 +38,11 @@ const FILTER_OPERATORS = new Set(['&', '|', '!', '(', ')'])
 // leaves it off, so a query sent programmatically is rejected rather than
 // quietly rewritten — there is one language, and only the box is forgiving about
 // how you type it.
-export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = false } = {}) {
+// `anchorMs` is passed straight through to `resolveTimeFilter`, so a caller
+// re-evaluating a recorded query can have its relative time terms count back
+// from the moment that query ran. Omitted, every term resolves against now,
+// exactly as before.
+export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = false, anchorMs = undefined } = {}) {
   const quotedAt = new Set()
   const parts = splitSearchTokens(raw, quotedAt)
   const filters = {}
@@ -152,7 +156,10 @@ export function parseSearchQuery(raw, { agentSelector = null, autoConjoin = fals
       if (key === 'since' || key === 'after' || key === 'before') {
         noteFilterOperandStart(i)
         const raw = token.slice(token.indexOf(':') + 1)
-        const resolved = resolveTimeFilter(raw)
+        // Resolved against `anchorMs` when the caller supplied one, so a
+        // recorded query's spans count back from when it ran. The term stays a
+        // term in the expression -- nothing is lifted out of it.
+        const resolved = resolveTimeFilter(raw, anchorMs)
         if (!resolved) throw new Error(`"${token}" is not a time I can read. Use an ISO timestamp, "now", "today", "yesterday", or a relative span like 30s, 30m, 2h, 3d, 1w, 3mo.`)
         filterParts.push(`${key === 'after' ? 'since' : key}:${resolved}`)
         syncFilterEmit(true)
@@ -449,8 +456,14 @@ export function groupFleetSearchResults(results) {
   return groups.filter(group => group.results.length > 0)
 }
 
-export function resolveTimeFilter(val) {
-  const now = new Date()
+// `anchorMs` moves "now", "today", "yesterday" and every relative span to a
+// different instant, for a reader re-evaluating a query that ran earlier:
+// `since:30m` recorded then meant thirty minutes before THAT call, not before
+// this reading. Omitted, it is the current time, so every existing caller is
+// unchanged. The units, the Boolean term handling and the search-limit contract
+// are untouched — only the instant the spans count back from.
+export function resolveTimeFilter(val, anchorMs = Date.now()) {
+  const now = Number.isFinite(anchorMs) ? new Date(anchorMs) : new Date()
   const lower = String(val || '').toLowerCase()
   if (lower === 'now') return now.toISOString()
   if (lower === 'today') {
