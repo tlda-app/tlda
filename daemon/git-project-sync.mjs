@@ -5,10 +5,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
-import { markdownReferencedSeedPaths, scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError } from '../shared/redact-url-credentials.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
+import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
+import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 import { atomicWrite } from '../shared/atomic-write.mjs'
@@ -304,23 +308,39 @@ export function createGitProjectSync({
       // has an empty `qmdRoots` and is untouched.
       const candidates = computedRoots.filter(file =>
         !(/\.html?$/i.test(file) && qmdRoots.some(root => isQuartoRenderOutput(file, root))))
-      // A PDF a chapter includes is a member by reference (the tex rule),
-      // not junk: without these the everything-rule below drops every PDF
-      // figure from the revision.
-      const qmdReferenced = qmdRoots.length ? markdownReferencedSeedPaths(qmdRoots, extracted, paths) : []
-      const qmdFiles = qmdRoots.length
-        ? paths.filter(file =>
-            isSourceFilePath(file, { format: 'qmd', mainFile: qmdRoots[0], referencedRoots: qmdReferenced })
-            && !qmdRoots.some(root => isQuartoRenderOutput(file, root)))
-        : []
       const htmlRoots = candidates.filter(file => /\.html?$/i.test(file))
       const htmlFiles = htmlRoots.length
         ? paths.filter(file => isSourceFilePath(file, { format: 'html', mainFile: htmlRoots[0] }))
         : []
+      // WHICH BRANCH A QMD CANDIDATE TAKES IS A FACT ABOUT THE PROJECT, asked before
+      // the adapter is called rather than discovered by catching its refusal. A book
+      // config that declares this document means the qmd adapter can answer; anything
+      // else is an ordinary markdown project and gets the ordinary walk, the same one
+      // `.md` has always had. The old rule gave BOTH cases one answer — the whole
+      // format — which was wrong for a book (every chapter got the entire course) and
+      // wrong for a standalone paper (a one-document project got its neighbours).
+      const bookConfig = qmdRoots.length
+        ? findQuartoProjectConfigSync(extracted, { eligible: isAnyProjectConfig, fallback: true })
+        : null
+      const declaredBookItems = bookConfig
+        ? new Set([...bookRootsFrom(bookConfig.parsed), ...qmdDeckRenderRoots(extracted, () => {})])
+        : new Set()
+      const qmdClosureDeps = { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles }
+
       const closures = new Map()
       for (const candidate of candidates) {
-        if (/\.qmd$/i.test(candidate)) {
-          closures.set(candidate, new Set(qmdFiles))
+        if (/\.qmd$/i.test(candidate) && declaredBookItems.has(candidate)) {
+          // `requireComplete: false` because membership tolerates what extraction
+          // must refuse: a chapter linking to `homework/x.html` names a render
+          // output, legitimately absent from source. Reported below exactly as the
+          // ordinary path reports it, never swallowed.
+          const closure = await computeDocClosure(extracted, candidate, qmdClosureDeps, { requireComplete: false })
+          for (const item of closure.missing || []) {
+            log.info?.(fs.existsSync(path.join(sourceDir, item.path || item.ref))
+              ? `${project}: ${candidate} references ${item.path || item.ref}, which is present but untracked — it joins the revision once it is staged`
+              : `${project}: ${candidate} references ${item.path || item.ref}, which is not in the project — leaving it out of the revision`)
+          }
+          closures.set(candidate, new Set(closure.files))
           continue
         }
         if (/\.html?$/i.test(candidate)) {
