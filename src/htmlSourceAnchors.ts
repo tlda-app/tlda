@@ -25,9 +25,9 @@ function unanchoredHtmlAnchor(
  * Where a rendered block says which source line it came from.
  *
  * `id="line-N"` is what tlda's own markdown renderer emits. Quarto renders its
- * own HTML and emits nothing, so `server/lib/quarto-source-lines.mjs` marks its
- * blocks with `data-source-line` at build time — the attribute `htmlSelection`
- * already reads. Both spellings are the same fact, so both are read here.
+ * own HTML and emits nothing; where its blocks carry `data-source-line` — the
+ * attribute `htmlSelection` already reads — both spellings are the same fact,
+ * so both are read here.
  */
 const SOURCE_LINE_SELECTOR = '[id^="line-"], [data-source-line]'
 
