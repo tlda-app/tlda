@@ -1378,18 +1378,20 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               const incomingPane = fig.pane || null
               const newX = current.x + (fig.offsetX || 0)
               const newY = current.y + fig.offsetY
-              // pane identity rides the update path too: shapes created before
-              // the field existed still receive it here, with no delete/recreate.
+              // pane identity rides the update path too, and the key is deleted when
+              // the figure is not in a pane: a patch turns an added undefined into
+              // null on the wire and the schema rejects it (creation's full put
+              // drops undefined keys; patches do not).
               if (Math.abs((existing as any).x - newX) > 3 ||
                   Math.abs((existing as any).y - newY) > 3 ||
                   Math.abs((existing as any).props.h - fig.h) > 3 ||
                   existingPane !== incomingPane) {
-                editor.store.update(figShapeId, (s: any) => ({
-                  ...s,
-                  x: newX,
-                  y: newY,
-                  props: { ...s.props, w: fig.w, h: fig.h, paneId: fig.pane || undefined },
-                }))
+                editor.store.update(figShapeId, (s: any) => {
+                  const nextProps: any = { ...s.props, w: fig.w, h: fig.h }
+                  if (incomingPane) nextProps.paneId = incomingPane
+                  else if ('paneId' in (s.props || {})) delete nextProps.paneId
+                  return { ...s, x: newX, y: newY, props: nextProps }
+                })
               }
             }
           }
