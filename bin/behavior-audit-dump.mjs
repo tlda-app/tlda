@@ -737,10 +737,17 @@ was taken.
   the live fleet when unfiltered and adds the dead roster only for a filter that
   can match a dead row, so this dump reads both. \`--live-only\` omits the
   retired ones and the roster line above says which was done.
-- **\`fleet-search\` pages by timestamp only, forward.** A page is the oldest N
-  in the window, so reading is a forward walk; where rows at a single instant
-  could exceed one page, completeness is not provable and the dump fails instead
-  of writing a file that looks whole.
+- **\`fleet-search\` pages by timestamp only, and this reads both directions.**
+  It exposes no row-id cursor, and which end of the window a page comes from is
+  a property of the route rather than of the operation — the deployed fleet
+  route answers with the oldest rows in the window, a local canonical path with
+  the newest. So each window is walked from both boundaries into one shared set
+  of rows deduplicated by id: whichever direction a route answers in, one walk
+  does the work and the other finds nothing new. Each walk steps one millisecond
+  past the boundary it just read, so a tied instant is re-read rather than
+  skipped. Where a single instant fills a whole page, no timestamp cursor can
+  cross it, completeness is not provable, and the dump fails instead of writing
+  a file that looks whole.
 - Agent names rotate. The \`fleet:\` id in each filename and header identifies an
   agent across renames.
 
