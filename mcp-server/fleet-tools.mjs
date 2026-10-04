@@ -28,6 +28,37 @@ import { observedTerminalReport } from '../shared/observed-terminal.mjs';
 import { canonicalEventReference, parseCanonicalEventReference } from '../shared/canonical-references.mjs';
 import { chatCardMarkdown } from '../src/fleet/chat-card-markdown.mjs';
 import { eventBodyMarkdown } from '../src/fleet/thread-markdown.mjs';
+
+// What a thread read is FOR, when the caller did not say otherwise.
+//
+// Skip, on the MCP default: "but yes i think chat should be the mcp's default",
+// then "idk if like terminal messages are called chat" / "thoes too" -- so the
+// conversation plus what agents say in their own terminal, with tool calls and
+// results opt-in.
+//
+// `activity` is in the list because terminal prose IS an activity row; the tool
+// traffic is then removed by `excludeToolActivity`, because prose and tool calls
+// share that one type and no type list can separate them. `amend` is in because
+// it carries corrected chat text. `login`, `register` and `lifecycle` are out:
+// they are not conversation.
+const THREAD_CONVERSATION_TYPES = ['chat', 'amend', 'delegate', 'report', 'task_update', 'task_done', 'activity'];
+
+// An explicit `types` from the caller overrides the default completely and
+// brings tool activity back; that is the opt-in.
+//
+// Presence decides that, not length. An explicitly empty array has always meant
+// every type -- neither of the length tests below matched it, so no filter was
+// sent -- and reading it as "the caller said nothing" would quietly convert that
+// into the conversation default. Only an ABSENT `types` takes the default.
+function applyThreadTypeFilter(params, types) {
+  if (types !== undefined) {
+    if (types.length === 1) params.eventType = types[0];
+    else if (types.length > 1) params.eventTypes = types;
+    return;
+  }
+  params.eventTypes = THREAD_CONVERSATION_TYPES;
+  params.excludeToolActivity = true;
+}
 import { resolveFilePath, uploadFileToServer } from '../shared/chat-file-processing.mjs';
 import { rewriteMarkdownDepsToUrls } from '../shared/markdown-deps.mjs';
 import { listMarkdownSectionIds, selectMarkdown } from '../shared/markdown-selector.mjs';
@@ -2355,7 +2386,7 @@ export function getFleetTools() {
           since: { type: 'string', description: 'ISO timestamp or relative shorthand — "30s", "20m", "2h", "1d". Only messages after this time. An unreadable value is an error, not an unbounded read; weeks and months are query-only, so write 7d or 90d here.' },
           until: { type: 'string', description: 'ISO timestamp, relative shorthand ("30s", "20m", "2h", "1d"), or the literal "now" — only messages before this time.' },
           include_delegations: { type: 'boolean', description: 'Include task delegations (default true).' },
-          types: { type: 'array', items: { type: 'string' }, description: 'Filter to specific event types. Valid values: chat, delegate, task_done, task_update, report, login, register, lifecycle. Example: ["chat"] returns only chat messages. Omit for all types.' },
+          types: { type: 'array', items: { type: 'string' }, description: 'Filter to specific event types. Valid values: chat, amend, delegate, task_done, task_update, report, activity, login, register, lifecycle. OMIT for the default, which is the conversation plus what agents said in their own terminal — chat, amend, delegations, reports, task transitions, and the prose half of activity — with tool calls and their results left out. Naming types yourself replaces that default entirely, so types: ["activity"] is how you ask for the tool calls and an empty array means every type, and reading one `message_id` always returns exactly that event whatever its type.' },
           page_size: { type: 'number', description: 'Max messages per page (default 200; when both since and until are set, the default is the whole window). To get the next page, call again with `since` set to the last returned timestamp. Always honoured when you pass it — a bounded read will not flood you with the whole window if you asked for less.' },
           limit: { type: 'number', description: 'Alias of page_size — the fleet-wide spelling (search and roster both use limit). page_size wins when both are given.' },
           project: { type: 'string', description: 'Project name — when provided, each message is annotated with the shadow repo version hash active at that time.' },
@@ -5645,8 +5676,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       };
       if (resolvedSince) params.since = resolvedSince;
       if (resolvedUntil) params.before = resolvedUntil;
-      if (args.types?.length === 1) params.eventType = args.types[0];
-      else if (args.types?.length > 1) params.eventTypes = args.types;
+      applyThreadTypeFilter(params, args.types);
       const data = await mcpFleetTransport.ephemeral('fleet-search', params, { makeDeadlineError: threadReadDeadlineError });
       if (!data) return;
       for (const e of (data.results || []).filter(r => r.source === 'fleet')) {
@@ -5669,8 +5699,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       };
       if (resolvedSince) params.since = resolvedSince;
       if (resolvedUntil) params.before = resolvedUntil;
-      if (args.types?.length === 1) params.eventType = args.types[0];
-      else if (args.types?.length > 1) params.eventTypes = args.types;
+      applyThreadTypeFilter(params, args.types);
       const data = await mcpFleetTransport.ephemeral('fleet-search', params, { makeDeadlineError: threadReadDeadlineError });
       if (!data) return;
       threadUnresolvedNames = data.unresolvedNames || [];
