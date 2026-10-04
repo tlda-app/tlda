@@ -211,6 +211,59 @@ function connect() {
 // single instant holds more rows than a page, which no timestamp cursor can get
 // past -- so that case refuses rather than returning a short answer that looks
 // complete. Same for running out of pages.
+// A page cancelled by a shared-worker restart is re-read. Only that.
+//
+// The search client runs each worker as one child holding a synchronous SQLite
+// scan, so a query that exceeds the bound can only be stopped by killing the
+// child -- and every other request in flight on it dies too
+// (`server/lib/fleet-search-client.mjs`, `_recycle` and `_onChildExit`). A
+// whole-window read is many sequential pages, so without this one cancellation
+// anywhere in the sequence discards the entire read.
+//
+// The waiter that actually exceeded the bound is rejected with its own message
+// and removed from the pending set BEFORE the child is killed, so this template
+// reaches only a waiter that did not time out. Receiving it means this page was
+// collateral.
+const CANCELLED_HEAD = 'the fleet search child was restarted because '
+const CANCELLED_TAIL = '; searches in flight on that child were cancelled with it'
+
+// The server offers no structured code for this: it is a plain Error whose
+// message crosses the wire either as an object or as a bare value
+// (`server/unified-server.mjs` sends both shapes). So the text is the
+// discriminator, read from whichever shape arrived.
+function errorText(err) {
+  if (typeof err === 'string') return err
+  if (err && typeof err === 'object') {
+    if (typeof err.message === 'string') return err.message
+    return JSON.stringify(err)
+  }
+  return String(err)
+}
+
+// Deliberately narrow. A request that exceeded the bound itself is NOT retried:
+// the search client says so where it builds that error -- the same query will
+// probably take the same time -- and a retry spends the shared worker to learn
+// it again. An exit nobody ordered is an infrastructure fault, not a
+// cancellation. Every other error, including a genuine query error, must fail.
+const isSharedWorkerCancellation = (err) => {
+  const text = errorText(err)
+  return text.startsWith(CANCELLED_HEAD) && text.endsWith(CANCELLED_TAIL)
+}
+
+const PAGE_RETRIES = 3
+const PAGE_RETRY_DELAY_MS = 2000
+const RUN_RETRY_CEILING = 25
+
+// Recovered cancellations are observations, not missing reads: a page that was
+// re-read successfully covered its window, so it does not make the run partial.
+// Kept separate from `problems` for exactly that reason, and bounded.
+const cancellations = []
+let retriesUsed = 0
+
+const recordCancellation = (entry) => {
+  if (cancellations.length < RUN_RETRY_CEILING) cancellations.push(entry)
+}
+
 async function readAll(req, params, label, window = {}) {
   const seen = new Map()
   const limit = Number(params.limit) > 0 ? Number(params.limit) : PAGE
@@ -232,8 +285,39 @@ async function readAll(req, params, label, window = {}) {
       }
       const body = { me: ME, query: '', ...params, limit, before }
       if (since) body.since = since
-      const r = await req('fleet-search', body)
-      if (r?._error) throw new Error(`${label} (${direction}): ${JSON.stringify(r._error).slice(0, 400)}`)
+      // Same page, identical body, cursor unchanged, rows already in `seen`
+      // kept. A retry re-reads; it never advances or narrows anything.
+      let r = null
+      // References to the entries THIS page attempt added. Matching on
+      // label/direction/page would relabel a different read as recovered: the
+      // same expansion label recurs across files, with different windows and
+      // task owners behind it.
+      const thisPage = []
+      for (let attempt = 1; ; attempt++) {
+        r = await req('fleet-search', body)
+        if (!r?._error) break
+        if (!isSharedWorkerCancellation(r._error)) {
+          throw new Error(`${label} (${direction}): ${JSON.stringify(r._error).slice(0, 400)}`)
+        }
+        const reason = errorText(r._error)
+        if (attempt >= PAGE_RETRIES || retriesUsed >= RUN_RETRY_CEILING) {
+          throw new Error(`${label} (${direction}): page ${page} was cancelled by a shared-worker `
+            + `restart on ${attempt} attempt(s)`
+            + `${retriesUsed >= RUN_RETRY_CEILING ? ` and this run has used its ${RUN_RETRY_CEILING} retries` : ''}`
+            + `, so the read stops here rather than returning a short answer. Server said: ${reason}`)
+        }
+        retriesUsed += 1
+        console.error(`  ${label}: ${direction} page ${page} cancelled by a shared-worker restart `
+          + `(${seen.size} row(s) held), re-reading the same page, attempt ${attempt + 1} of ${PAGE_RETRIES} `
+          + `[run retries ${retriesUsed}/${RUN_RETRY_CEILING}] -- ${reason}`)
+        const entry = {
+          label, direction, page, rowsHeld: seen.size, attempt: attempt + 1, reason,
+          observedAt: new Date().toISOString(), recovered: false,
+        }
+        recordCancellation(entry)
+        thisPage.push(entry)
+        await new Promise(resolve => setTimeout(resolve, PAGE_RETRY_DELAY_MS))
+      }
       // An absent `results` is not an empty result set: one is a reply that did
       // not answer and the other is an answer of none, and `|| []` reads the
       // first as the second.
@@ -241,6 +325,10 @@ async function readAll(req, params, label, window = {}) {
         throw new Error(`${label} (${direction}): fleet-search replied without a results array `
           + `(${JSON.stringify(r).slice(0, 200)})`)
       }
+      // The page answered with a results array, so this page's own
+      // cancellations were recovered. A reply without one is not a success and
+      // has already thrown above.
+      for (const entry of thisPage) entry.recovered = true
       const rows = r.results
       if (!rows.length) break
 
@@ -840,6 +928,20 @@ const main = async () => {
   fs.mkdirSync(OUT, { recursive: true })
   fs.writeFileSync(path.join(OUT, 'README.md'), corpusReadme(counts, enumerationNote))
   console.log(`\n${counts.length} agent file(s). Corpus notes: ${path.join(OUT, 'README.md')}`)
+  // Reported apart from the problems, because a recovered entry does not mean
+  // rows are missing. An unrecovered one can still appear: the cap ends THAT
+  // read, and `readAll` is used inside `expandRow` too, where a terminal
+  // failure is caught into that row's explicit nested FAILED and makes the file
+  // partial. In the global read it aborts the dump.
+  if (cancellations.length) {
+    const recovered = cancellations.filter(c => c.recovered).length
+    console.error(`\n${cancellations.length} page read(s) cancelled by a shared-worker restart, `
+      + `with bounded re-read attempts; ${recovered} recovered:`)
+    for (const c of cancellations) {
+      console.error(`  - ${c.label} (${c.direction}) page ${c.page}, ${c.rowsHeld} row(s) held, `
+        + `attempt ${c.attempt}, observed ${c.observedAt} — ${c.recovered ? 'RECOVERED' : 'not recovered'} — ${c.reason}`)
+    }
+  }
   if (problems.length) {
     console.error(`\n${problems.length} problem(s) during the dump; the corpus is PARTIAL:`)
     for (const p of problems) console.error(`  - ${p}`)
@@ -856,7 +958,15 @@ label is under \`projects/${NO_PROJECT}/\`.
 
 Dumped ${CUTOFF} — ${counts.length} agent(s) across ${projects.length} project group(s): ${projects.join(', ')}.
 Recursion depth ${DEPTH}. Enumeration: ${enumerationNote}.
-${problems.length ? `\n**This corpus is PARTIAL.** ${problems.length} read(s) failed:\n${problems.map(p => `- ${p}`).join('\n')}\n` : ''}
+${cancellations.length ? `\n**${cancellations.length} page read(s) were cancelled by a shared-worker restart, with bounded re-read attempts.** `
+  + `A search worker runs one child, so a query that exceeds its bound is stopped by killing that child, and other `
+  + `reads in flight on it are cancelled too. ${cancellations.filter(c => c.recovered).length} were recovered by `
+  + `re-reading the same page with the same bounds, and **a recovered entry does not mean rows are missing.** `
+  + `A page still cancelled after ${PAGE_RETRIES} attempts ends that read: in the whole-window read that aborts the `
+  + `dump, and in an expansion it becomes that row's explicit nested failure, which is marked where it happened and `
+  + `makes the file partial. So an entry below marked *not recovered* is a real gap, named at its own row.\n`
+  + cancellations.map(c => `- ${c.label} (${c.direction}) page ${c.page}, ${c.rowsHeld} row(s) held, attempt ${c.attempt}`
+    + `, observed ${c.observedAt} — ${c.recovered ? 'recovered' : 'not recovered'} — ${c.reason}`).join('\n') + '\n' : ''}${problems.length ? `\n**This corpus is PARTIAL.** ${problems.length} read(s) failed:\n${problems.map(p => `- ${p}`).join('\n')}\n` : ''}
 ## What a file contains
 
 One ordered stream per agent, oldest first, with full recorded timestamps, from
