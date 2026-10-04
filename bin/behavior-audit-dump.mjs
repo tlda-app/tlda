@@ -82,6 +82,53 @@ const CUTOFF = new Date().toISOString()
 const FLEET_SERVER = getFleetServerUrl?.() || getServerUrl()
 if (!FLEET_SERVER) fail('no fleet server URL resolved from the tlda configuration.')
 
+// A bounded read that already FAILED this run is not read again.
+//
+// The same recorded call appears in many participants' streams, and each file
+// re-evaluated it. On a broad recorded query that cost the SHARED search child:
+// the server kills and restarts it on a timeout, and the restart cancels other
+// searches in flight on that same worker.
+//
+// Only failures are remembered. A successful expansion stays on its existing
+// path and is read again for each occurrence, so no run holds every expanded
+// row set for every file.
+//
+// This is reuse of one observation of one bounded read inside a single run. It
+// is not a claim that a failing query could never succeed: nothing is
+// persisted, and a later run reads it again.
+//
+// What it does not do: it does not change recursion depth, drop a record, omit
+// a successful expansion, or share a file's anchors. Every occurrence renders
+// its own full original record, and a failure keeps its explicit per-file
+// marker, its cause, and its place in the problem accounting.
+const failedExpansionReads = new Map()
+
+// Every field that can change what the server returns goes in the key, or two
+// different reads would collide and one would be reported as the other.
+const expansionReadKey = (descriptor, window, request) => JSON.stringify([
+  descriptor.kind,
+  descriptor.semanticKey,
+  descriptor.caller || '',
+  window.since ?? null,
+  window.until ?? null,
+  window.pageSize ?? null,
+  CUTOFF,
+  request,
+])
+
+async function readUnlessItAlreadyFailed(key, read) {
+  const seen = failedExpansionReads.get(key)
+  if (seen) {
+    throw Object.assign(new Error(seen.cause), { alreadyFailedThisRunAt: seen.at })
+  }
+  try {
+    return await read()
+  } catch (e) {
+    failedExpansionReads.set(key, { cause: e.message, at: new Date().toISOString() })
+    throw e
+  }
+}
+
 const problems = []
 const problem = (what) => { problems.push(what); console.error(`! ${what}`) }
 
@@ -392,11 +439,13 @@ async function expansionRows(descriptor, ctx, label) {
     const rawId = String(view.message_id).trim()
     const id = Number(rawId.includes('#') ? rawId.split('#').pop() : rawId)
     if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`message_id ${JSON.stringify(view.message_id)} is not an id`)
-    const r = await ctx.req('event-by-id', { event_id: id })
-    if (r?._error) throw new Error(`event-by-id: ${JSON.stringify(r._error).slice(0, 200)}`)
-    const event = r?.event
-    if (!event) throw new Error(`no event ${id} in this environment`)
-    return { rows: [{ source: 'fleet', ...event }], ordered: true, note: null }
+    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'event-by-id', event_id: id }), async () => {
+      const r = await ctx.req('event-by-id', { event_id: id })
+      if (r?._error) throw new Error(`event-by-id: ${JSON.stringify(r._error).slice(0, 200)}`)
+      const event = r?.event
+      if (!event) throw new Error(`no event ${id} in this environment`)
+      return { rows: [{ source: 'fleet', ...event }], ordered: true, note: null }
+    })
   }
 
   if (descriptor.kind === 'search') {
@@ -410,6 +459,11 @@ async function expansionRows(descriptor, ctx, label) {
     // Same thing here, a bounded number of times, keeping the server's rank
     // order and every source it returned. When the extra row still arrives at
     // the ceiling, the result is the top N by rank and says so.
+    const firstRequest = semanticSearchRequest(descriptor, (window.pageSize || PAGE) + 1, undefined, null)
+    const searchKey = expansionReadKey(descriptor, window, {
+      op: 'fleet-search', query: firstRequest.query, filters: firstRequest.filters,
+    })
+    return readUnlessItAlreadyFailed(searchKey, async () => {
     let limit = window.pageSize || PAGE
     let rows = []
     let more = false
@@ -435,6 +489,7 @@ async function expansionRows(descriptor, ctx, label) {
     }
     // Rank order is the answer, so it is not re-sorted.
     return { rows, ordered: false, note: more ? `top ${rows.length} by relevance; more matches exist and were not read` : null }
+    })
   }
 
   if (view.task_id && !view.agent) {
@@ -447,18 +502,23 @@ async function expansionRows(descriptor, ctx, label) {
     // and is reported as a finding, not repaired from this task.
     const task = (await ctx.req('task-by-id', { task_id: view.task_id }))?.task
     if (!task?.agent) throw new Error(`task ${view.task_id} not found, so its owner's history cannot be read`)
-    const rows = await readAll(ctx.req, {
-      agent: task.agent, agentOnly: true, historyOnly: true, eventOnly: true,
-    }, label, { since: window.since, until: window.until })
-    return { rows, ordered: true, note: null }
+    const params = { agent: task.agent, agentOnly: true, historyOnly: true, eventOnly: true }
+    return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'readAll', params }), async () => ({
+      rows: await readAll(ctx.req, params, label, { since: window.since, until: window.until }),
+      ordered: true,
+      note: null,
+    }))
   }
 
   const request = threadSearchRequest(descriptor, view.agent ? String(view.agent) : null, undefined)
   const filters = { ...request.filters }
   delete filters.throwOnError
   delete filters.currentProject
-  const rows = await readAll(ctx.req, filters, label, { since: window.since, until: window.until })
-  return { rows, ordered: true, note: null }
+  return readUnlessItAlreadyFailed(expansionReadKey(descriptor, window, { op: 'readAll', params: filters }), async () => ({
+    rows: await readAll(ctx.req, filters, label, { since: window.since, until: window.until }),
+    ordered: true,
+    note: null,
+  }))
 }
 
 // `level` is how many expansions deep this row is, which is both the recursion
@@ -487,8 +547,16 @@ async function expandRow(row, ctx, level) {
   } catch (e) {
     // Not marked expanded: the call was not read, so a later identical call is
     // not a repeat of anything.
+    //
+    // When the same bounded read already failed earlier in this run, the row
+    // says so and still carries the cause. The note is about THIS RUN, not
+    // about a place in another file: a reader of one file cannot follow a
+    // pointer into a file they may not have.
+    const repeated = e.alreadyFailedThisRunAt
+      ? ` — same read already failed during this run at ${e.alreadyFailedThisRunAt}`
+      : ''
     ctx.problem(`${label} failed: ${e.message}`)
-    return `${text}\n${quotedBlank(level)}\n${pad}↳ ${descriptor.kind} expansion FAILED: ${e.message}`
+    return `${text}\n${quotedBlank(level)}\n${pad}↳ ${descriptor.kind} expansion FAILED${repeated}: ${e.message}`
   }
 
   const counter = ++ctx.counter
@@ -830,7 +898,19 @@ thread, \`semanticSearchRequest\` for a search, \`event-by-id\` for a
 \`message_id\` read — and printed beneath it after a \`↳\` line.
 
 The browser mounts one such level. This file expands ${DEPTH} level(s) and says
-where it stops. A call already expanded — same call, same resolved window —
+where it stops.
+
+**A read that already failed in this run is not retried.** A recorded call
+appears in many participants' streams, and re-reading one that times out costs
+the shared search worker — the server kills and restarts that worker on a
+timeout, cancelling other searches in flight on it. So rather than repeat an
+expensive failed read within one run, a bounded request whose read failed, keyed
+on its kind, filters, caller, resolved window and this run's cutoff, is not read
+again in this run; the row still carries its explicit failure, its cause, and a
+note that the same read already failed during the run, with the time it was
+first observed. **Successful expansions are not cached** and are read again for
+each occurrence. Nothing is persisted between runs, and nothing here claims a
+failing query could never succeed. A call already expanded — same call, same resolved window —
 links to the earlier expansion instead of repeating it, so a conversation that
 read itself terminates. **An expansion that fails says so on the row and in the
 summary above; it is not silently empty.**
