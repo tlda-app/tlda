@@ -30,8 +30,8 @@
 // on this renderer having a case for it.
 import fs from 'node:fs'
 import path from 'node:path'
-import WebSocket from 'ws'
 import { getFleetServerUrl, getServerUrl } from '../shared/config.mjs'
+import { ResilientWS, startWsRequest } from '../shared/fleet-transport.mjs'
 import { eventBodyMarkdown, NO_LIMITS } from '../src/fleet/thread-markdown.mjs'
 import { semanticOperationDescriptor } from '../src/fleet/activity-render.mjs'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../src/fleet/thread-search-request.mjs'
@@ -76,21 +76,57 @@ const problem = (what) => { problems.push(what); console.error(`! ${what}`) }
 // ---- retrieval --------------------------------------------------------------
 
 function connect() {
-  const ws = new WebSocket(`${FLEET_SERVER.replace(/^http/, 'ws')}/ws/fleet?agent=${encodeURIComponent(ME)}`)
   const waiters = new Map()
   let n = 0
-  ws.on('message', (buf) => {
-    let m; try { m = JSON.parse(buf.toString()) } catch { return }
-    if (m.id && waiters.has(m.id)) { waiters.get(m.id)(m.result ?? { _error: m.error }); waiters.delete(m.id) }
+  let readySettled = false
+  let resolveReady
+  let rejectReady
+  let transport
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve
+    rejectReady = reject
   })
-  const ready = new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej) })
-  const req = (type, body, timeoutMs = 120_000) => new Promise((res, rej) => {
+  const failBeforeOpen = (reason) => {
+    if (readySettled) return
+    readySettled = true
+    rejectReady(new Error(`Fleet WebSocket did not open (${reason})`))
+    queueMicrotask(() => transport?.close())
+  }
+
+  transport = new ResilientWS({
+    url: () => `${FLEET_SERVER.replace(/^http/, 'ws')}/ws/fleet?agent=${encodeURIComponent(ME)}`,
+    label: 'behavior-audit-dump',
+    log: (message) => console.error(message),
+    onOpen: () => {
+      if (readySettled) return
+      readySettled = true
+      resolveReady()
+    },
+    onMessage: (message) => {
+      const pending = message.id && waiters.get(message.id)
+      if (pending) pending.resolve(message.result ?? { _error: message.error })
+    },
+    onClose: (reason, _attemptId, { established }) => {
+      if (!established) failBeforeOpen(reason)
+    },
+    onRetryScheduled: (attemptId) => {
+      failBeforeOpen(`attempt ${attemptId ?? 'unknown'} failed`)
+    },
+  })
+  transport.connect()
+
+  const req = (type, body, timeoutMs = 120_000) => {
     const id = `d${++n}`
-    const t = setTimeout(() => { waiters.delete(id); rej(new Error(`${type} did not answer within ${timeoutMs}ms`)) }, timeoutMs)
-    waiters.set(id, r => { clearTimeout(t); res(r) })
-    ws.send(JSON.stringify({ type, id, ...body }))
-  })
-  return { ready, req, close: () => ws.close() }
+    return startWsRequest({
+      pending: waiters,
+      id,
+      type,
+      deadlineMs: timeoutMs,
+      makeDeadlineError: () => new Error(`${type} did not answer within ${timeoutMs}ms`),
+      send: () => transport.send({ type, id, ...body }),
+    })
+  }
+  return { ready, req, close: () => transport.close() }
 }
 
 // Read a window with BOTH boundary walks, sharing one set of seen rows.
