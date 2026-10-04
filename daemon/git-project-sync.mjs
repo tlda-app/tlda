@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
-import { redactProcessError } from '../shared/redact-url-credentials.mjs'
+import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
@@ -789,7 +789,11 @@ export function createGitProjectSync({
           const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
           const wrongHead = /WrongHead\s+[0-9a-f]{40}/i.test(output)
           const retry = !wrongHead && attempt < PROPOSAL_PUSH_ATTEMPTS && isTransientPushFailure(error, durationMs)
-          log.warn?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} failed in ${durationMs}ms (${wrongHead ? 'wrong-head' : retry ? 'transient, retrying' : 'terminal'})`)
+          // `error.code` is the child's exit status when numeric, or a spawn
+          // error code when a string — never an HTTP status; whatever status
+          // Git printed stays where it printed it, in stderr.
+          const redactedStderr = redactUrlCredentials(String(error.stderr || '')).trim()
+          log.warn?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} failed in ${durationMs}ms (${wrongHead ? 'wrong-head' : retry ? 'transient, retrying' : 'terminal'}) code=${error.code ?? '-'} signal=${error.signal ?? '-'} stderr=${redactedStderr || '-'}`)
           if (!retry) break
         }
       }
@@ -831,12 +835,13 @@ export function createGitProjectSync({
           log.warn?.(`${project}: proposal push reported failure but revision ${revision.slice(0, 12)} is admitted; continuing`)
           return { ok: true, status: 'SubmittedToBuildQueue', revision, proposalRef, output }
         } catch (reconcileError) {
-          // Both facts survive: the admission refusal is the exact reason
-          // the revision is unqueued, and the transport failure is the
+          // Both facts survive: this branch runs whenever confirmation throws,
+          // including a caller timeout, so it must not assert server refusal —
+          // the admission is unconfirmed, and the transport failure is the
           // evidence of what the push itself did. The transport error stays
           // on `cause` with its stdout/stderr for any output scraper.
           const combined = new Error(
-            `${project}: proposal ${revision.slice(0, 12)} refused admission: ${reconcileError?.message || reconcileError} (proposal push also failed: ${error?.message || error})`
+            `${project}: proposal ${revision.slice(0, 12)} admission unconfirmed: ${reconcileError?.message || reconcileError} (proposal push also failed: ${error?.message || error})`
           )
           combined.cause = error
           throw combined

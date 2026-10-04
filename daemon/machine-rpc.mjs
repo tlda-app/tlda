@@ -180,12 +180,13 @@ export function createMachineRpc({
   function requestWithReply(obj, { timeoutMs = 15000 } = {}) {
     const id = `daemon:${getPid()}:${++requestSeq}`
     const type = obj?.type || 'unknown'
+    const deadlineAtUtc = new Date(Date.now() + timeoutMs).toISOString()
     return startWsRequest({
       pending: pendingReplies,
       id,
       type,
       deadlineMs: timeoutMs,
-      makeDeadlineError: () => new Error(`daemon request timed out: ${type}`),
+      makeDeadlineError: () => new Error(`daemon request timed out: ${type} id=${id} deadlineAtUtc=${deadlineAtUtc} timedOutAtUtc=${new Date().toISOString()}`),
       makeSendError: () => new Error('daemon websocket is not connected'),
       send: () => sendMsg({ ...obj, id }),
     })

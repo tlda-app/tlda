@@ -19,6 +19,7 @@ export function createSourceProposalAdmissionHandler({
     }
     let ok = false
     let error = null
+    let submissionId = null
     try {
       const parsed = parseDaemonProposalRef(ref, ws._daemonKey)
       if (!parsed || parsed.revision !== revision) throw new Error(`invalid proposal ref for ${ws._daemonKey || 'unknown daemon'}`)
@@ -31,6 +32,7 @@ export function createSourceProposalAdmissionHandler({
       if (!proposal) throw new Error(`${project}: proposal ref is not present`)
       hasCurrentLifecycle = lifecycle.listRevisionLifecycles(project).some(item => item.sourceRevision === revision)
       const row = await timed('queue-admission', () => admitProposal({ project, ...proposal, ...(msg.retry_terminal === true ? { kind: 'rebuild' } : {}) }, { retryTerminal: msg.retry_terminal === true || !hasCurrentLifecycle }))
+      submissionId = row.id
       // Stamp who caused this revision, so the build card can be addressed to
       // them. `resolveEditedBy` reads exactly this pair and requires it inside a
       // ten-minute window; nothing had written it since f6d0f9089 on 08-20, so it
@@ -57,9 +59,16 @@ export function createSourceProposalAdmissionHandler({
       error = e
       if (msg.id) ws.send(JSON.stringify({ id: msg.id, error: e.message }))
     } finally {
-      const detail = { project, ref, revision, queuedMs: startedAt - receivedAt, totalMs: performanceNow() - receivedAt, stages, proposalCount, proposalFound, hasCurrentLifecycle, ok, ...(error ? { error: error.message, errorStage: activeStage } : {}) }
+      // The admission record is how a server-side admission is tied back to the
+      // caller that sent it: the RPC id echoes the caller's in-flight request,
+      // the recorded UTC time places the event in an interval, and the socket
+      // identity names the daemon connection generation it arrived on.
+      const detail = { project, ref, revision, requestId: msg.id, recordedAtUtc: new Date(nowMs()).toISOString(), daemonKey: ws._daemonKey, bootId: ws._bootId, connectionAttemptId: ws._connectionAttemptId, wsSessionId: ws._wsSessionId, queuedMs: startedAt - receivedAt, totalMs: performanceNow() - receivedAt, stages, proposalCount, proposalFound, hasCurrentLifecycle, ...(submissionId ? { submissionId } : {}), ok, ...(error ? { error: error.message, errorStage: activeStage } : {}) }
       recordServerPerfEvent('source-proposal-admit', detail)
-      if (!ok || detail.totalMs >= slowThresholdMs) log(`[source-proposal-admit] ${JSON.stringify(detail)}`)
+      // An addressed admission always persists its line: a fast success here can
+      // still be the receipt for a caller that timed out, and the perf ring is
+      // too small for that join to wait on. Unaddressed fast frames stay quiet.
+      if (msg.id || !ok || detail.totalMs >= slowThresholdMs) log(`[source-proposal-admit] ${JSON.stringify(detail)}`)
     }
   }
 }
