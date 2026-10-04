@@ -3,7 +3,7 @@
 // expanding a recorded thread or search call into the rows it returned.
 //
 //   FLEET_ID=fleet:<id> node bin/behavior-audit-dump.mjs --out <dir>
-//       [--project <name>] [--agent <name|id>[,<name|id>...]] [--since <iso>]
+//       [--project <name>] [--agent <name|id>] [--since <iso>]
 //       [--limit-agents <n>] [--depth <n>] [--live-only]
 //
 // One file per agent, in a directory per project. A task id stays a reference
@@ -443,12 +443,7 @@ const main = async () => {
   // `(dead | !dead)` is not a tautology to the route: the dead roster joins the
   // candidate set only for a filter that MENTIONS dead, so naming an agent
   // without it silently cannot return a retired one.
-  // `--agent` takes one name or several, comma-separated, and they resolve in a
-  // single filtered read rather than a whole-roster read per agent.
-  const named = ONLY_AGENT ? ONLY_AGENT.split(',').map(x => x.trim()).filter(Boolean) : []
-  const selector = named.length
-    ? `(${named.join(' | ')}) & ${LIVE_ONLY ? '!dead' : '(dead | !dead)'}`
-    : null
+  const selector = ONLY_AGENT ? `${ONLY_AGENT} & ${LIVE_ONLY ? '!dead' : '(dead | !dead)'}` : null
   const live = selector ? await readAgentTable(selector) : await readAgentTable()
   const dead = (selector || LIVE_ONLY) ? { agents: [], pages: 0, matched: null } : await readAgentTable('dead')
   const byId = new Map()
@@ -476,7 +471,7 @@ const main = async () => {
   }
 
   let selected = agents
-  if (named.length) selected = agents.filter(a => named.includes(a.id) || named.includes(agentName(a)))
+  if (ONLY_AGENT) selected = agents.filter(a => a.id === ONLY_AGENT || agentName(a) === ONLY_AGENT)
   if (ONLY_PROJECT) selected = selected.filter(a => projectOf(a) === ONLY_PROJECT)
   if (LIMIT_AGENTS) selected = selected.slice(0, LIMIT_AGENTS)
   if (!selected.length) throw new Error('no agents matched the selection')
