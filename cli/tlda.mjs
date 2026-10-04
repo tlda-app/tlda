@@ -106,6 +106,7 @@ const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
 const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
+  ['book', 'link a Quarto book: one project per manifest item'],
   ['classroom', 'set up classroom courses and assignments'],
   ['server', 'run/manage the tlda server'],
   ['daemon', 'fleet daemon (source watch + activity)'],
@@ -215,6 +216,19 @@ const command = args[0]
 // reject the bare form and point at the noun. (Docs/callers use the noun forms.)
 {
   const REDIRECT = { watch: 'daemon', 'watch-all': 'daemon', attach: 'agent attach' }
+  // `book` is a top-level noun AND a project sub, so it is handled before the
+  // moved-to-a-noun rejection below. Skip, 2026-10-04, on seeing `tlda project book
+  // link` in the help: a book is not a project — the items are projects, the book is
+  // the manifest over them. `tlda project book <name> --members` keeps working: that
+  // one groups existing projects, which is a different operation.
+  if (!_nounUsed && command === 'book') {
+    const sub = args[1]
+    if (sub === 'link') { _nounUsed = 'book' }
+    else {
+      console.error(sub ? `Unknown tlda book subcommand: ${sub}` : 'Usage: tlda book link [dir] [--owner <project>]')
+      process.exit(1)
+    }
+  }
   if (!_nounUsed && command) {
     if (PROJECT_SUBS.has(command)) { console.error(`\`tlda ${command}\` moved — use: tlda project ${command}`); process.exit(1) }
     if (CONFIG_SUBS.has(command)) { console.error(`\`tlda ${command}\` moved — use: tlda config ${command}`); process.exit(1) }
