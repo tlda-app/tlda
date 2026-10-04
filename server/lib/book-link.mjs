@@ -1,6 +1,6 @@
 import { cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { listArtifacts } from './build-artifacts.mjs'
+import { listArtifacts, readArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 
 // The app's page size for rendered HTML, matching `format-builders.mjs`'s html
@@ -31,9 +31,14 @@ const HTML_PAGE_HEIGHT = 1000
  * transaction, never one root's raw render — which is what stops a partial
  * state ever being live.
  */
-export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, into, storeRoot = null, log = console.log }) {
+export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, into, storeRoot = null, items = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
-  const retained = listArtifacts(project, branch, storeRoot)
+  const retained = items === null
+    ? listArtifacts(project, branch, storeRoot)
+    : items.map(({ project: itemProject, root, branch: itemBranch }) => {
+      if (!itemProject || !root || !itemBranch) throw new Error('linkBook items require project, root and branch')
+      return readArtifact(itemProject, root, itemBranch, { storeRoot })
+    }).filter(Boolean)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   mkdirSync(into, { recursive: true })
 
