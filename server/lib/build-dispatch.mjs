@@ -31,7 +31,6 @@ import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
 import { resolveRevisionLinkTarget } from './revision-tree-materializer.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
-import { declaredRootsOf, resolveProjectionRequirements } from './build-requirements.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { readBuildInfo } from './build-info.mjs'
 import { createBuildQueue } from './build-queue.mjs'
@@ -1045,29 +1044,9 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // base), not the `publishedHead` git head the remote transport already sends
   // for the executor's cache check — last-admitted runs ahead of last-
   // published while a build is in flight, so the two must not be confused.
-  // TWO LOOKUPS, TWO POLICIES, AND THEY MUST NOT SHARE A CATCH. `withScopeHeads` swallows
-  // its own failure deliberately: a head lookup falls back to a worker-side read that
-  // works, so it must never break a build. Requirements have no fallback — a projection
-  // built without the extension its document declares dies inside Quarto reporting the
-  // symptom — so a requirements failure must reach the queue's failure path.
   const scopedTransport = {
     ...transport,
-    start: (job, handlers) => withScopeHeads(job)
-      .then(headed => withRequirements(headed))
-      .then(prepared => transport.start(prepared, handlers)),
-  }
-  async function withRequirements(job) {
-    const record = await readProject(job.name)
-    const resolved = await resolveProjectionRequirements({
-      project: record,
-      roots: declaredRootsOf(record),
-      lifecycleFor: name => sourceLifecycleStore(name),
-      statusOf: projectRevisionStatus,
-    })
-    // ALWAYS A VALUE. `{ resolved: 'none' }` says this sender looked and the document
-    // needs nothing; an absent field would be indistinguishable from a sender that never
-    // looked, and the receiver must be able to refuse that.
-    return { ...job, requirements: resolved ?? { resolved: 'none' } }
+    start: (job, handlers) => withScopeHeads(job).then(headed => transport.start(headed, handlers)),
   }
   async function withScopeHeads(job) {
     try {

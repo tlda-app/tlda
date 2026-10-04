@@ -297,12 +297,6 @@ export function createForkTransport(workerPath = WORKER) {
       // Present when the dispatcher resolved them; absent from pre-rollout
       // senders, which the worker tolerates via its local journal read.
       ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
-      // UNCONDITIONAL, because the value itself carries the distinction now:
-      // `{owner,revision,paths}` or `{resolved:'none'}`. Sending it only when truthy
-      // would reintroduce the absence the receiver must be able to refuse — and a field
-      // the worker reads but the transport drops is exactly how `liveRoots` and `branch`
-      // were lost on these same lines.
-      requirements: job.requirements ?? null,
       // THE LIVE-ROOT SNAPSHOT, for the same reason and by the same route. This
       // list is an ALLOW-LIST: a field the dispatcher attaches to the job does
       // not reach the worker unless it is named here. The server resolved the
@@ -699,12 +693,6 @@ export function createRemoteTransport({
             // worker tolerates via its local journal read. Not the same as
             // `publishedHead` above, which is the git head for cache warmth.
             ...(job.scopeHeads ? { scopeHeads: job.scopeHeads } : {}),
-      // UNCONDITIONAL, because the value itself carries the distinction now:
-      // `{owner,revision,paths}` or `{resolved:'none'}`. Sending it only when truthy
-      // would reintroduce the absence the receiver must be able to refuse — and a field
-      // the worker reads but the transport drops is exactly how `liveRoots` and `branch`
-      // were lost on these same lines.
-      requirements: job.requirements ?? null,
             // The live-root snapshot. Named here as well as in the local
             // transport, because an executor on another box reads only what this
             // envelope carries -- which is precisely why the worker cannot fall

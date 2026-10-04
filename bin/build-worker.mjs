@@ -13,8 +13,7 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { declaredRootsOf } from '../server/lib/build-requirements.mjs'
-import { createSourceGitStore } from '../server/lib/source-git-store.mjs'
+import { declaredFormatNames, filesUnder, requiredExtensionPaths } from '../server/lib/build-requirements.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -171,71 +170,71 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * revision-bound to prefer -- a revision whose config declares no book.
  */
 export function declaredRootOf(project) {
-  // Delegates, so the worker and job dispatch cannot disagree about what a project's
-  // roots are. The body moved to `build-requirements.mjs`; this name stays because the
-  // worker's other callers use it.
-  return declaredRootsOf(project)
+  const clean = value => String(value).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const stored = Array.isArray(project?.documentRoots) ? project.documentRoots : []
+  const paths = stored.map(entry => (typeof entry === 'string' ? entry : entry?.path)).filter(Boolean)
+  if (paths.length > 0) return [...new Set(paths.map(clean))]
+  return project?.mainFile ? [clean(project.mainFile)] : []
 }
 
 
 /**
- * The requirement files named by the job, read from the owner's git.
+ * The requirement files a projection's build needs from its owner's revision.
  *
- * WHY THE JOB NAMES THEM. Resolving which extension a document declares needs the OWNER's
- * accepted revision, and identifying that revision needs the lifecycle journal —
- * `operations.json`, a server-side sidecar never synced to an executor workspace
- * (`source-lifecycle.mjs:13-18`). A worker-side lookup reads an empty journal and finds
- * nothing, which is indistinguishable from a document that needs no extension. The server
- * resolves it and sends it, as it already does for `scopeHeads` and `liveRoots`.
+ * `[]` for a project that is not a projection: an owner's revision already carries
+ * everything, so there is nothing to carry and nothing to resolve.
  *
- * NO LIFECYCLE STORE. `sourceLifecycleStore` hydrates a project and reads that journal, and
- * its `readRevisionFiles` returns an empty Map on error rather than throwing. The git store
- * reads the fetched immutable revision directly, which is all this needs: the executor has
- * already fetched that revision under the owner's fetch lock.
+ * NEAREST FORMAT DECLARATION WINS, read from the owner's revision because that is the
+ * one place every input exists at a version. Measured on Skip's course:
+ * `_quarto.yml` declares `format: live-html` project-wide and
+ * `homework/_metadata.yml` overrides it to `html`, so every chapter needs the live
+ * extension and no homework does — which is exactly why `homework-bootstrap` built
+ * clean without it while `chapter-standard-deviation` could not.
  *
- * ONLY `{resolved:'none'}` RETURNS EMPTY. Every dispatched job carries either that or a
- * nonempty pinned descriptor, so any other value — absent, malformed, or an empty path
- * list — is a sender that did not resolve, and that is an error rather than a reason to
- * build without the extensions a document declares.
+ * Narrow on purpose. Carrying every extension would be simpler and would hide a
+ * resolution bug behind a success; if this resolves nothing for a document that needs
+ * something, the build fails loudly with Quarto's own message.
  */
-async function requirementsFromJob(msg, project) {
-  const named = msg?.requirements
-  if (named?.resolved === 'none') return []
-  if (!named || !named.owner || !named.revision || !Array.isArray(named.paths) || !named.paths.length) {
-    throw new Error(
-      `${msg?.name}: the build job carried no resolved requirements`
-      + `${project?.sourceOwner ? ` (a projection of ${project.sourceOwner})` : ''}.`
-      + ' Requirements are resolved by the server, which holds the lifecycle journal this'
-      + ' workspace does not; building would render without any extensions the document'
-      + ` declares. Received: ${JSON.stringify(named ?? null)}`,
-    )
+async function projectionRequirements(project, ownLifecycle) {
+  const owner = project?.sourceOwner
+  if (!owner) return []
+  const ownerLifecycle = await sourceLifecycleStore(owner)
+  const status = revisionStatusOf(ownerLifecycle.listRevisionLifecycles(owner))
+  if (!status?.sourceRevision) return []
+  const ownerRevision = await ownerLifecycle.readRevision(status.sourceRevision)
+  const ownerPaths = (ownerRevision?.files || []).map(entry => entry.path)
+  if (!ownerPaths.length) return []
+
+  const roots = declaredRootOf(project)
+  // The document, its `_metadata.yml` chain nearest-first, then the project config —
+  // the order Quarto resolves them in.
+  const configNames = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
+  const wanted = new Set()
+  for (const root of roots) {
+    const chain = []
+    let dir = root.includes('/') ? root.slice(0, root.lastIndexOf('/')) : ''
+    for (;;) {
+      for (const name of ['_metadata.yml', '_metadata.yaml']) chain.push(dir ? `${dir}/${name}` : name)
+      if (!dir) break
+      dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
+    }
+    const ordered = [root, ...chain, ...configNames].filter(path => ownerPaths.includes(path))
+    const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, ordered)
+    const sources = ordered.map(path => blobs.get(path)?.toString('utf8') ?? null)
+    for (const dir of requiredExtensionPaths(ownerPaths, declaredFormatNames(sources))) wanted.add(dir)
   }
-  const { owner, revision, paths } = named
-  const gitDir = join(msg.projectsDir, owner, '.source-lifecycle', 'git')
-  const blobs = await createSourceGitStore({ gitDir }).readRevisionFiles(revision, paths)
+
+  const paths = filesUnder(ownerPaths, [...wanted])
+  if (!paths.length) return []
+  const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, paths)
   const carried = []
-  const missing = []
   for (const path of paths) {
     const bytes = blobs.get(path)
-    if (!bytes) missing.push(path)
-    else carried.push({ path, bytes })
+    // A requirement the owner's revision cannot supply is reported, not skipped: the
+    // render would fail on it later with a message about Quarto rather than about us.
+    if (!bytes) throw new Error(`${project.name || 'projection'}: owner ${owner} revision ${status.sourceRevision} is missing required ${path}`)
+    carried.push({ path, bytes })
   }
-  // REFUSED, NOT PARTIALLY CARRIED. The server resolved these from a revision that lists
-  // them and the executor fetched that revision before spawning this worker, so an
-  // unreadable one is a failed fetch or a cold workspace rather than a file that does not
-  // exist. A half-carried extension renders until Quarto fails on whichever piece is
-  // missing, which reports the symptom instead of the cause.
-  if (missing.length) {
-    throw new Error(
-      `${msg.name}: owner ${owner} revision ${revision} named ${paths.length} required file(s)`
-      + ` and ${missing.length} could not be read from ${gitDir}`
-      + ` (${missing.slice(0, 4).join(', ')}${missing.length > 4 ? ', …' : ''}).`,
-    )
-  }
-  console.log(
-    `[requirements] ${msg.name} owner=${owner} revision=${revision} carrying=${carried.length}`
-    + ` bytes=${carried.reduce((sum, file) => sum + file.bytes.length, 0)}`,
-  )
   return carried
 }
 
@@ -506,7 +505,7 @@ process.on('message', async (msg) => {
     //
     // From the OWNER'S REVISION rather than the checkout, so a build depends on a
     // version and not on disk state.
-    const requirements = await requirementsFromJob(msg, acceptedProject)
+    const requirements = await projectionRequirements(acceptedProject, lifecycle)
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
