@@ -1378,16 +1378,34 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               const incomingPane = fig.pane || null
               const newX = current.x + (fig.offsetX || 0)
               const newY = current.y + fig.offsetY
-              // pane identity rides the update path too, and the key is deleted when
-              // the figure is not in a pane: a patch turns an added undefined into
-              // null on the wire and the schema rejects it (creation's full put
-              // drops undefined keys; patches do not).
+              // The report defines what figure lives at this index, so the record is
+              // kept agreeing with it: identity and content fields are rewritten with
+              // position, exactly as creation writes them, and a slot a later report
+              // re-uses shows the reported figure rather than a stale one. Absent
+              // optional keys are deleted, never written undefined: a patch turns an
+              // added undefined into null on the wire and the schema rejects it
+              // (creation's full put drops undefined keys; patches do not).
+              const p = (existing as any).props || {}
+              const identityDiffers =
+                (p.svgUrl || '') !== (fig.svgUrl || '') ||
+                (p.offsetY || 0) !== fig.offsetY ||
+                (p.caption || null) !== (fig.caption || null) ||
+                (p.group || null) !== (fig.group || null) ||
+                ((p.figureIdx ?? null) !== (fig.inline ? fig.index : null))
               if (Math.abs((existing as any).x - newX) > 3 ||
                   Math.abs((existing as any).y - newY) > 3 ||
                   Math.abs((existing as any).props.h - fig.h) > 3 ||
-                  existingPane !== incomingPane) {
+                  Math.abs((existing as any).props.w - fig.w) > 3 ||
+                  existingPane !== incomingPane ||
+                  identityDiffers) {
                 editor.store.update(figShapeId, (s: any) => {
-                  const nextProps: any = { ...s.props, w: fig.w, h: fig.h }
+                  const nextProps: any = { ...s.props, w: fig.w, h: fig.h, svgUrl: fig.svgUrl, offsetY: fig.offsetY }
+                  if (fig.caption) nextProps.caption = fig.caption
+                  else if ('caption' in (s.props || {})) delete nextProps.caption
+                  if (fig.group) nextProps.group = fig.group
+                  else if ('group' in (s.props || {})) delete nextProps.group
+                  if (fig.inline) nextProps.figureIdx = fig.index
+                  else if ('figureIdx' in (s.props || {})) delete nextProps.figureIdx
                   if (incomingPane) nextProps.paneId = incomingPane
                   else if ('paneId' in (s.props || {})) delete nextProps.paneId
                   return { ...s, x: newX, y: newY, props: nextProps }
