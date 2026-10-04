@@ -170,13 +170,27 @@ async function readAll(req, params, label, window = {}) {
         throw new Error(`${label} (${direction}): a row carries an unparseable timestamp `
           + `(${JSON.stringify(edge)}), so the cursor cannot advance without risking a skipped page.`)
       }
+      // A cursor that cannot move is only safe to stop on when the page was
+      // short. On a FULL page it means this timestamp holds at least a page of
+      // rows and the cursor can never get past them, which is unprovable rather
+      // than finished -- the same refusal the all-one-timestamp check makes,
+      // reached by the other route.
+      const stuck = (what) => {
+        if (rows.length >= limit) {
+          throw new Error(`${label} (${direction}): the cursor cannot advance past ${what} on a full `
+            + `page of ${limit}, so rows beyond it are unreachable by a timestamp cursor and `
+            + `completeness is not provable. Refusing to report partial history as whole.`)
+        }
+      }
       if (direction === 'forward') {
         const next = new Date(edgeMs - 1).toISOString()
-        if (next === since || (lower && next < lower)) break
+        if (next === since) { stuck(`since=${since}`); break }
+        if (lower && next < lower) break
         since = next
       } else {
         const next = new Date(edgeMs + 1).toISOString()
-        if (next === before || next > upper) break
+        if (next === before) { stuck(`before=${before}`); break }
+        if (next > upper) break
         before = next
       }
     }
