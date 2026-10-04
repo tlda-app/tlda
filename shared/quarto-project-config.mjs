@@ -62,18 +62,53 @@ export function metadataChainFor(root, doc) {
 }
 
 /**
+ * A tlda BOOK's config: `project.type: tlda`, or any config carrying a `book` key.
+ *
+ * This is extraction's question — *"is this a tlda book"* — and it is deliberately
+ * strict. Widening it would make extraction accept an ordinary Quarto project as a
+ * book and then fail further in, where the error no longer names the cause.
+ */
+export function isBookConfig(parsed) {
+  return parsed?.project?.type === 'tlda' || Boolean(parsed?.book)
+}
+
+/**
+ * ANY Quarto project config, which is membership's question.
+ *
+ * Membership runs for every qmd project, not only books, so an ordinary paper
+ * whose config has a `project` key and no `book` must still resolve. This mirrors
+ * `build-quarto-project.mjs`'s `isEligibleQuartoConfig`, which is the reader the
+ * build adapter has always used.
+ */
+export function isAnyProjectConfig(parsed) {
+  return parsed?.project?.type === 'tlda' || parsed?.project?.type === 'book'
+    || Boolean(parsed?.book) || Boolean(parsed?.project)
+}
+
+/**
  * The project config a document renders under, or null.
  *
  * `_quarto.yml` is a link onto `_quarto_book.yml` in this course, and either name
- * is acceptable — so both lists are searched, in that order. A config counts only
- * when it declares `project.type: tlda` or carries a `book` key, which is what
- * distinguishes a tlda book's config from an unrelated Quarto file.
+ * is acceptable — so both lists are searched, in that order.
+ *
+ * TWO CALLERS ASK TWO DIFFERENT QUESTIONS, and that is why eligibility is a
+ * parameter rather than a constant. Extraction asks *"is this a tlda book"* and
+ * must keep answering null for anything else. Membership asks *"what config does
+ * this project have"* and must answer for an ordinary qmd paper — a `project` key
+ * with no `book` — which the strict test reports as absent. Collapsing them into
+ * one predicate breaks whichever caller did not win.
+ *
+ * `fallback` is the other half of `build-quarto-project.mjs`'s behaviour: with
+ * nothing eligible, return the first config that was at least an object, so a
+ * config with neither `project` nor `book` is still its own answer rather than
+ * being reported as missing. Off by default, because extraction depends on null.
  *
  * Returns `{ rel, parsed }`. Async because reading and parsing a config is I/O
  * and this is a shared module: the extraction caller is already async, and the
  * daemon's settle path is too.
  */
-export async function findQuartoProjectConfig(root) {
+export async function findQuartoProjectConfig(root, { eligible = isBookConfig, fallback = false } = {}) {
+  let firstObject = null
   for (const name of [...QUARTO_NAMES, ...BOOK_NAMES]) {
     const abs = join(root, name)
     if (!existsSync(abs)) continue
@@ -86,7 +121,13 @@ export async function findQuartoProjectConfig(root) {
       // config is merely malformed — a wrong answer in place of a nameable one.
       throw new Error(`${abs}: unparseable YAML: ${error.message}`, { cause: error })
     }
-    if (parsed?.project?.type === 'tlda' || parsed?.book) return { rel: name, parsed }
+    // An eligible config wins immediately, so a real primary config beats the book
+    // file named after it — and the scan stops, which is what keeps a malformed
+    // LATER config from throwing on a project whose config was already found.
+    if (eligible(parsed)) return { rel: name, parsed }
+    if (fallback && firstObject === null && parsed && typeof parsed === 'object') {
+      firstObject = { rel: name, parsed }
+    }
   }
-  return null
+  return firstObject
 }
