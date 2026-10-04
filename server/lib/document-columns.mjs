@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { readProject, sourceDir as getSourceDir, projectPartsRoot } from './project-store.mjs'
+import { readProject, sourceDir as getSourceDir, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
 import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
 import { scanMarkdownDependencyClosureAsync } from '../../shared/markdown-deps.mjs'
 
@@ -64,7 +64,7 @@ export async function listLazyMarkdownColumns(name, { project = null, srcDir = g
   project ||= await readProject(name)
   if (!project) return []
   if (project.format === 'markdown') return listDocumentColumns(name, { project, srcDir })
-  const roots = (await Promise.all((project.documentRoots || [])
+  const roots = (await Promise.all((await projectDocumentRoots(name))
     .filter(root => root?.format === 'markdown')
     .map(root => markdownProjectRootColumn(name, root.path, { srcDir }))))
     .filter(Boolean)

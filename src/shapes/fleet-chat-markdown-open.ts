@@ -81,15 +81,7 @@ function managedViewportSize() {
   }
 }
 
-/**
- * Open a clicked Markdown chip as a live versioned document column.
- *
- * Frozen byte-copies were removed from this path: the chip's path resolves
- * server-side (adopt-then-match against the project's declared markdown
- * roots), and a path that is not a live document fails loudly with
- * CHIP_OPEN_FAILED instead of snapshotting. No message bytes are fetched,
- * uploaded, or stored anywhere along the way.
- */
+/** Open a chip as a live document of the currently open project. */
 export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
   const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
   const sourceRect = sourceEl.getBoundingClientRect()

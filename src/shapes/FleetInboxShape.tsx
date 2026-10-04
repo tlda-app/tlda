@@ -737,6 +737,7 @@ function FleetInboxInner({ shape }: { shape: any }) {
       sourceEl,
       placementEl: containerRef.current,
       sourcePath: tag.path,
+      sourceUrl: tag.url,
       logPrefix: 'fleet-inbox',
       showError,
     })
