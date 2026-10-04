@@ -1,13 +1,18 @@
 import { parseCell } from '@observablehq/parser'
+import { execFile } from 'node:child_process'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
+import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 /**
  * The quarto adapter's body: compile the selected roots, retain each, link.
@@ -85,6 +90,8 @@ export async function buildQuartoProject(name, log = console.log, {
       + ` book.chapters in the revision's _quarto.yml names one, so there is nothing to render.`,
     )
   }
+
+  if (toCompile.length > 0) await generateSharedCode(projectDir, name, log)
 
   const compiled = []
   for (const root of toCompile) {
@@ -174,6 +181,29 @@ export async function buildQuartoProject(name, log = console.log, {
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),
   }
+}
+
+async function generateSharedCode(projectDir, name, log) {
+  const script = join(projectDir, 'bin/generate-shared-code.py')
+  if (!existsSync(script)) return
+
+  log(`[qmd] ${name}: generate shared code`)
+  const running = execFileAsync('python3', ['bin/generate-shared-code.py'], {
+    cwd: projectDir,
+    maxBuffer: 32 * 1024 * 1024,
+  })
+  const detach = streamChildOutput(running.child, name)
+  try {
+    await running
+  } catch (error) {
+    throw new Error(
+      `[qmd] ${name}: bin/generate-shared-code.py ${childFailureDetail(error)}`,
+      { cause: error },
+    )
+  } finally {
+    detach()
+  }
+  log(`[qmd] ${name}: generated shared code`)
 }
 
 /**
