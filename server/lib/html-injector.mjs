@@ -926,6 +926,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (a.hasAttribute('data-tlda-app-shell')) return;
       // Download links must retain the browser's native file-download behavior.
       if (a.hasAttribute('download')) return;
+      // Tab controls are not document navigation: the element switches its own
+      // pane through data-bs-target. Quarto's nav fixup rewrites a tab's empty
+      // href attribute to this page's own URL, which the anchor path below
+      // would reduce to an all-null navigate — the page-top jump on a tab click.
+      if (a.getAttribute('role') === 'tab' || a.getAttribute('data-bs-toggle') === 'tab') return;
       var href = a.getAttribute('href');
       if (!href || href.startsWith('javascript:') || href.startsWith('mailto:')) return;
       // External links: open in new tab
