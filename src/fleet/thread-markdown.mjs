@@ -65,11 +65,19 @@ function activityBody(event, metadata, limits, full) {
   // alias would lose which tool actually ran.
   const name = human === rawTool ? rawTool : `${human} (${rawTool})`
   const description = metadata.input?.description || metadata.description || ''
-  const marks = [
-    metadata.status,
-    metadata.correlationId,
-    metadata.duration != null ? `${metadata.duration}ms` : null,
-  ].filter(Boolean)
+  // `duration` reaches the store through the generic payload bounder, so it is
+  // not guaranteed to be a number. Interpolating an object yields
+  // `[object Object]ms`, and the key is rendered here rather than in the raw
+  // block, so the recorded value would have been lost in both places.
+  const duration = metadata.duration
+  const durationMark = duration == null
+    ? null
+    // A number is milliseconds and gets the unit; a string already carries its
+    // own, so appending one produced `1.2sms`.
+    : typeof duration === 'number' ? `${duration}ms`
+    : typeof duration === 'string' ? duration
+    : `duration=${JSON.stringify(duration)}`
+  const marks = [metadata.status, metadata.correlationId, durationMark].filter(Boolean)
 
   const parts = [`[tool] ${name}${description ? ` — ${description}` : ''}${marks.length ? `  (${marks.join(' · ')})` : ''}`]
 

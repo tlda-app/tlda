@@ -93,71 +93,97 @@ function connect() {
   return { ready, req, close: () => ws.close() }
 }
 
-// Page FORWARD, because that is the direction this operation answers in.
+// Read a window with BOTH boundary walks, sharing one set of seen rows.
 //
-// `limit` with a `before` does not return the newest N below that bound; it
-// returns the OLDEST N in the window, ascending. Walking backwards from the
-// newest row therefore re-reads page one forever: the cursor moves to the
-// oldest row already in hand, the next read returns the same page, and the walk
-// stops looking complete. Measured on one agent: 500 rows and a clean stop,
-// against 705 rows for the same window read forward — a 29% loss, silent,
-// which is the exact failure this dump exists to refuse.
+// The direction a page comes back in is a property of the route, not of this
+// operation. The deployed fleet route answers with the OLDEST N in the window
+// ascending; a local canonical SQL path, and possibly the session route, answer
+// with the newest. A walk in one direction therefore terminates early against
+// the other ordering: the cursor moves to a row already in hand, the next read
+// returns the same page, and the walk stops looking complete. Measured once, on
+// one worker thread, a backward-only walk returned 500 rows against 705 for the
+// same window read forward -- that number is one measurement on one thread, not
+// a rate to apply to anything else, but the shape of the loss is the point and
+// it is silent.
 //
-// So the cursor is `since`, advanced to the NEWEST timestamp seen minus a
-// millisecond. The server compares on timestamps and exposes no row-id cursor,
-// and timestamps tie routinely, so stepping back a millisecond re-requests the
-// whole tied instant and lets id-dedup discard what was already seen. That is
-// correct unless one instant holds more rows than a page, which it cannot page
-// past — so that case refuses rather than returning a short answer that looks
+// So both walks run and both fill the same `seen`. Whichever direction the route
+// answers in, one walk does the work and the other finds nothing new and stops.
+//
+// Neither walk can step by row id, because the operation exposes no id cursor
+// and compares on timestamps, which tie routinely. Each therefore steps one
+// millisecond PAST the boundary it just read, re-requesting the whole tied
+// instant and letting id-dedup discard the overlap. That is correct unless a
+// single instant holds more rows than a page, which no timestamp cursor can get
+// past -- so that case refuses rather than returning a short answer that looks
 // complete. Same for running out of pages.
-//
-// `before` stays the upper bound: the call's own `until` where it had one,
-// otherwise the run's single cutoff, whichever is earlier.
 async function readAll(req, params, label, window = {}) {
   const seen = new Map()
   const limit = Number(params.limit) > 0 ? Number(params.limit) : PAGE
   const upper = window.until && window.until < CUTOFF ? window.until : CUTOFF
-  let since = window.since || null
-  for (let page = 0; ; page++) {
-    if (page >= MAX_PAGES) {
-      throw new Error(`${label}: still returning rows after ${MAX_PAGES} pages of ${limit}; `
-        + `refusing to report this as complete. Narrow with --since.`)
-    }
-    const body = { me: ME, query: '', ...params, limit, before: upper }
-    if (since) body.since = since
-    const r = await req('fleet-search', body)
-    if (r?._error) throw new Error(`${label}: ${JSON.stringify(r._error).slice(0, 400)}`)
-    // An absent `results` is not an empty result set: one is a reply that did
-    // not answer and the other is an answer of none, and `|| []` reads the
-    // first as the second.
-    if (!r || !Array.isArray(r.results)) {
-      throw new Error(`${label}: fleet-search replied without a results array (${JSON.stringify(r).slice(0, 200)})`)
-    }
-    const rows = r.results
-    if (!rows.length) break
+  const lower = window.since || null
 
-    const stamps = rows.map(x => String(x.timestamp || '')).sort()
-    const newest = stamps[stamps.length - 1]
-    if (rows.length >= limit && stamps[0] === newest) {
-      throw new Error(`${label}: ${rows.length} rows all carry timestamp ${newest}, filling a page. `
-        + `This operation pages by timestamp only, so rows at that instant beyond the page cannot be `
-        + `reached and completeness is not provable. Refusing to report partial history as whole.`)
+  const walk = async (direction) => {
+    let since = lower
+    let before = upper
+    for (let page = 0; ; page++) {
+      if (page >= MAX_PAGES) {
+        throw new Error(`${label}: ${direction} walk still returning rows after ${MAX_PAGES} pages `
+          + `of ${limit}; refusing to report this as complete. Narrow with --since.`)
+      }
+      const body = { me: ME, query: '', ...params, limit, before }
+      if (since) body.since = since
+      const r = await req('fleet-search', body)
+      if (r?._error) throw new Error(`${label} (${direction}): ${JSON.stringify(r._error).slice(0, 400)}`)
+      // An absent `results` is not an empty result set: one is a reply that did
+      // not answer and the other is an answer of none, and `|| []` reads the
+      // first as the second.
+      if (!r || !Array.isArray(r.results)) {
+        throw new Error(`${label} (${direction}): fleet-search replied without a results array `
+          + `(${JSON.stringify(r).slice(0, 200)})`)
+      }
+      const rows = r.results
+      if (!rows.length) break
+
+      const stamps = rows.map(x => String(x.timestamp || '')).sort()
+      const oldest = stamps[0]
+      const newest = stamps[stamps.length - 1]
+      if (rows.length >= limit && oldest === newest) {
+        throw new Error(`${label} (${direction}): ${rows.length} rows all carry timestamp ${newest}, `
+          + `filling a page. This operation pages by timestamp only, so rows at that instant beyond `
+          + `the page cannot be reached and completeness is not provable. Refusing to report partial `
+          + `history as whole.`)
+      }
+
+      let added = 0
+      for (const row of rows) {
+        const key = `${row.source}:${row.id}`
+        if (!seen.has(key)) { seen.set(key, row); added++ }
+      }
+      // A full page that added nothing is a region already covered by the other
+      // walk, not the end of the range -- so the cursor advances through it
+      // rather than stopping. A SHORT page that added nothing is the end.
+      if (!added && rows.length < limit) break
+
+      const edge = direction === 'forward' ? newest : oldest
+      const edgeMs = Date.parse(edge)
+      if (!Number.isFinite(edgeMs)) {
+        throw new Error(`${label} (${direction}): a row carries an unparseable timestamp `
+          + `(${JSON.stringify(edge)}), so the cursor cannot advance without risking a skipped page.`)
+      }
+      if (direction === 'forward') {
+        const next = new Date(edgeMs - 1).toISOString()
+        if (next === since || (lower && next < lower)) break
+        since = next
+      } else {
+        const next = new Date(edgeMs + 1).toISOString()
+        if (next === before || next > upper) break
+        before = next
+      }
     }
-    let added = 0
-    for (const row of rows) {
-      const key = `${row.source}:${row.id}`
-      if (!seen.has(key)) { seen.set(key, row); added++ }
-    }
-    if (!added) break
-    const newestMs = Date.parse(newest)
-    if (!Number.isFinite(newestMs)) {
-      throw new Error(`${label}: a row carries an unparseable timestamp (${JSON.stringify(newest)}), `
-        + `so the cursor cannot advance without risking a skipped page.`)
-    }
-    const next = new Date(newestMs - 1).toISOString()
-    if (next === since) break
-    since = next
   }
+
+  await walk('forward')
+  await walk('backward')
   return [...seen.values()]
 }
 
@@ -196,11 +222,20 @@ function sealFences(text) {
   const lines = String(text).split('\n')
   let open = null
   for (const line of lines) {
-    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    const m = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line)
     if (!m) continue
-    const marker = m[1]
-    if (open === null) open = marker
-    else if (marker[0] === open[0] && marker.length >= open.length) open = null
+    const [, marker, rest] = m
+    if (open === null) {
+      // A backtick fence's info string may not contain a backtick.
+      if (marker[0] === '`' && rest.includes('`')) continue
+      open = marker
+      continue
+    }
+    // A CLOSING fence carries no info string and is at least as long as the
+    // one it closes. Counting any same-marker line as a close read a second
+    // ```js opener as the close of the first, so a body with two openers and
+    // no closer looked balanced and its fence still escaped.
+    if (marker[0] === open[0] && marker.length >= open.length && rest.trim() === '') open = null
   }
   return open === null ? String(text) : `${String(text)}\n${open}`
 }
