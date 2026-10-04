@@ -1,20 +1,18 @@
 #!/usr/bin/env node
 /**
- * `tlda project add` puts a file into a project WITHOUT reseeding it.
+ * `tlda project add` puts a file into a project by putting it on the project's
+ * branch — staged, submitted, and nothing re-declared.
  *
  * Skip, 2026-09-02 02:28:21 EDT: *"do we not need an add when we want to like,
- * pull a new file from main into our tlda project?"*, and on the shape of it:
- * *"i mean it's effectively unlink and link with a new set of roots yes?"*
- * (02:28:59), *"like an unlink link hack is fine"* (02:38:14).
+ * pull a new file from main into our tlda project?"*
  *
- * WHAT THIS HAS TO CATCH, and it is the whole reason the test exists rather
- * than a unit test of the append: an unlink/link implementation reaches the
- * same declared root set and destroys the thing the command is for. The
- * project's tlda branch and its history are what `tlda project merge` maps back
- * out; a relink re-runs the history seed. So the assertions are not only "the
- * root is declared" — they are that `refs/heads/tlda/<project>` is at the SAME
- * commit with the SAME ancestry afterwards, and that the daemon was never asked
- * to unlink anything.
+ * WHAT THIS HAS TO CATCH. The command must NOT write the stored declaration:
+ * a project's documents are the ones on its branch, and the re-declare path
+ * (PATCH /document-roots and the propagation it fed) is deleted. It must not
+ * unlink or reseed either — the project's tlda branch and its history are what
+ * `tlda project merge` maps back out — and it must stage an untracked file,
+ * because the settle carries tracked changes only. And an explicit root change
+ * on the already-existing project must be REFUSED, not silently ignored.
  *
  * REAL EVERYTHING. The express router from server/routes/projects.mjs is
  * mounted and listening, the project store is initialised the way a server
@@ -83,8 +81,9 @@ await initProjectStore(projectsDir)
 const projectRoutes = (await import('../server/routes/projects.mjs')).default
 
 // Every write the CLI makes to the record goes through the real router, and
-// this counts them, because "is it idempotent" is a question about whether a
-// second run WRITES — not about what the record looks like afterwards.
+// this counts them, because "it never writes the declaration" is checked
+// against what the command actually did rather than against a reading of the
+// source.
 let documentRootPatches = 0
 const app = express()
 app.use(express.json({ limit: '10mb' }))
@@ -187,16 +186,19 @@ function ok(name, cond, detail = '') {
 }
 
 try {
-  console.log('\na new file in the checkout becomes a document root')
+  console.log('\na new file in the checkout joins the project by its branch')
   writeFileSync(join(authorRepo, 'appendix.tex'), '\\section{Appendix}\n')
   const added = await runCli(['project', 'add', 'appendix.tex'])
   ok('the CLI succeeds', added.status === 0, `exit ${added.status}\n${added.stdout}\n${added.stderr}`)
-  ok('it says what it added', /Added appendix\.tex/.test(added.stdout), added.stdout)
-  ok('the project declares both roots, the existing one first',
-    (await roots()).join(', ') === 'main.tex:svg, appendix.tex:svg', (await roots()).join(', '))
   ok('the untracked file was staged', tracked().includes('appendix.tex'), tracked().join(' '))
   ok('it said so', /staged appendix\.tex/.test(added.stdout), added.stdout)
   ok('it submitted through the daemon', /Submitted/.test(added.stdout), added.stdout)
+  ok('nothing wrote the stored declaration', documentRootPatches === 0,
+    `${documentRootPatches} patch(es) reached the record`)
+  ok('the daemon was never handed a root list', daemonOps.every(op => op.params.documentRoots == null),
+    JSON.stringify(daemonOps.map(o => o.params.documentRoots)))
+  ok('the stored record is untouched — the branch is the record now',
+    (await roots()).join(', ') === 'main.tex:svg', (await roots()).join(', '))
 
   console.log('\nthe project keeps the branch and history it already had')
   ok('the tlda branch is at the same commit',
@@ -214,23 +216,17 @@ try {
     JSON.stringify(daemonOps.map(o => ({ b: o.params.seedBranch, r: o.params.seedRevision }))))
 
   console.log('\nrunning it again adds nothing')
-  const patchesAfterFirst = documentRootPatches
   const again = await runCli(['project', 'add', 'appendix.tex', '--project', projectName])
   ok('the second run succeeds', again.status === 0, `${again.stdout}\n${again.stderr}`)
-  ok('it says the file is already a root', /already a document root/.test(again.stdout), again.stdout)
-  ok('it wrote nothing to the record', documentRootPatches === patchesAfterFirst,
-    `${documentRootPatches} patches, expected ${patchesAfterFirst}`)
-  ok('the roots are unchanged',
-    (await roots()).join(', ') === 'main.tex:svg, appendix.tex:svg', (await roots()).join(', '))
+  ok('it still wrote nothing to the record', documentRootPatches === 0,
+    `${documentRootPatches} patch(es) reached the record`)
+  ok('the stored record is still untouched', (await roots()).join(', ') === 'main.tex:svg', (await roots()).join(', '))
 
   console.log('\n--from pulls a file that is only on another branch')
-  const beforeFrom = await roots()
   const pulled = await runCli(['project', 'add', 'notes.md', '--from', 'main', '--project', projectName])
   ok('the CLI succeeds', pulled.status === 0, `exit ${pulled.status}\n${pulled.stdout}\n${pulled.stderr}`)
   ok('it says where it took the file from', /took notes\.md from main/.test(pulled.stdout), pulled.stdout)
   ok('the file is in the working tree and tracked', tracked().includes('notes.md'), tracked().join(' '))
-  ok('it is a root, with the format the FILE says, not the project\'s',
-    (await roots()).join(', ') === `${beforeFrom.join(', ')}, notes.md:markdown`, (await roots()).join(', '))
   ok('the tlda branch still has not moved',
     git(authorRepo, 'rev-parse', 'refs/heads/tlda/a-throwaway-project') === branchTipBefore)
 
@@ -254,6 +250,16 @@ try {
   ok('a path outside the working copy is refused', outside.status !== 0)
   ok('it says why', /outside/.test(outside.stderr), outside.stderr)
 
+  console.log('\nan explicit root change on the existing project is refused')
+  const redeclare = await runCli(['project', 'link', projectName, '--root', 'appendix.tex'])
+  ok('the relink is refused', redeclare.status !== 0,
+    `exit ${redeclare.status}\n${redeclare.stdout}\n${redeclare.stderr}`)
+  ok('it says the documents are the ones on the branch',
+    /its documents are the ones on its tlda branch/.test(redeclare.stderr), redeclare.stderr)
+  ok('it names the way to add a document', /tlda project add/.test(redeclare.stderr), redeclare.stderr)
+  ok('and it wrote nothing to the record', documentRootPatches === 0,
+    `${documentRootPatches} patch(es) reached the record`)
+
   ok('no refusal wrote to the record', documentRootPatches === patchesBeforeRefusals,
     `${documentRootPatches} patches, expected ${patchesBeforeRefusals}`)
   ok('and none of them unlinked anything',
@@ -266,5 +272,5 @@ try {
   rmSync(root, { recursive: true, force: true })
 }
 
-console.log(failures ? `\n${failures} check(s) failed` : '\nPASS project add expands roots')
+console.log(failures ? `\n${failures} check(s) failed` : '\nPASS project add puts the file on the branch')
 process.exit(failures ? 1 : 0)

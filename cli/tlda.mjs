@@ -1688,11 +1688,9 @@ async function cmdCreate() {
   if (!mainFile) { console.error(`No .tex file with \\documentclass found in ${dir}`); process.exit(1) }
   // AN EXISTING PROJECT'S EMPTY DECLARATION IS AN ANSWER, NOT A GAP.
   //
-  // This fell back to deriving roots from the main file whenever none were
-  // supplied, and the relink path then PATCHes the result -- so relinking a
-  // project that declares no roots wrote one in on its behalf. Making the roots
-  // argument optional got past the usage gate and walked straight into this:
-  // the invention moved one step later rather than going away.
+  // Deriving roots from the main file whenever none were supplied meant
+  // relinking a project that declares no roots wrote one in on its behalf --
+  // the invention lived one step later than the usage gate.
   //
   // Only relinking is affected. Creating a project still derives roots from the
   // main file, because a new project has no declaration to preserve.
@@ -1714,11 +1712,30 @@ async function cmdCreate() {
     console.log(green(`Created project "${name}".`))
   } catch (e) {
     if (e.message.includes('already exists')) {
-      // An existing project that declares nothing keeps declaring nothing: the
-      // way to keep an empty declaration is not to write one.
-      const alreadyDeclares = ((existingRecord?.documentRoots) || []).length > 0
-      if (rootArgs.length || alreadyDeclares) {
-        await api('PATCH', `/api/projects/${name}/document-roots`, { documentRoots: effectiveDocumentRoots })
+      // A project's documents are the ones on its tlda branch. A relink that
+      // carries an EXPLICIT root list is asking to re-declare them, and nothing
+      // reads a stored declaration any more — silently accepting it would leave
+      // the caller believing it did something. Compared against the COMPUTED
+      // branch roots, not the stored record: the branch is what opens.
+      if (rootArgs.length && !sourceOwner) {
+        // The lookup failing must STOP and say so: treating it as an empty root
+        // set would turn a live project into a refusal, blaming the caller for
+        // a read that never happened.
+        let computed
+        try {
+          computed = await api('GET', `/api/projects/${encodeURIComponent(name)}/document-roots`)
+        } catch (error) {
+          console.error(red(`Could not read the branch document roots for "${name}": ${error.message}`))
+          process.exit(1)
+        }
+        const current = new Set((computed?.documentRoots || []).map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean))
+        const requested = new Set(documentRoots)
+        const sameSet = current.size === requested.size && [...requested].every(path => current.has(path))
+        if (!sameSet) {
+          console.error(red(`"${name}" already exists — its documents are the ones on its tlda branch now.`))
+          console.error('  Add a document with `tlda project add <file>`; a relink root list is not read.')
+          process.exit(1)
+        }
       }
       updatedExistingProject = true
       console.log(`Project "${name}" exists, pushing files.`)
@@ -1833,40 +1850,31 @@ async function cmdUnlink() {
 
 /**
  * `tlda project add <file...>` — put a file into a project this checkout is
- * already linked to, as a document root.
+ * already linked to, by putting it on the project's branch.
  *
  * Skip, 2026-09-02 02:28:21 EDT: *"do we not need an add when we want to like,
- * pull a new file from main into our tlda project?"* — and, on how: *"i mean
- * it's effectively unlink and link with a new set of roots yes?"* (02:28:59),
- * *"like an unlink link hack is fine"* (02:38:14).
+ * pull a new file from main into our tlda project?"*
  *
- * IT DOES NOT UNLINK. The unlink/link phrasing is a description of the effect —
- * the same checkout, a wider root set — and unlink/link is one way to get there.
- * It is not the way taken here, because relinking re-runs the history seed and
- * `cmdCreate`'s create-or-update path, and the thing that must survive is the
- * project's existing tlda branch and history. Appending to the declaration
- * reaches the stated effect and cannot lose those, so there is nothing for a
- * reseed to buy. This is the shape `adoptClickedFileAsDocumentRoot` in
- * server/routes/projects.mjs already uses for the chat click, for the same
- * reason: it is a read-modify-write on the record, and it appends.
+ * IT DOES NOT UNLINK AND IT DOES NOT RE-DECLARE. The project's documents ARE
+ * the documents on its tlda branch — roots are a computed property of that
+ * branch, not a stored list — so getting a file in is putting it on the branch.
+ * Relinking would re-run the history seed, and the thing that must survive is
+ * the project's existing tlda branch and history, so there is nothing for a
+ * reseed to buy.
  *
- * THREE STEPS, AND THE ORDER IS LOAD-BEARING.
+ * TWO STEPS, AND THE ORDER IS LOAD-BEARING.
  *
  *   1. get the file into the working tree — it may only exist on another
  *      branch, which is the `--from` case and literally "pull a new file from
  *      main"
- *   2. stage it, if it is untracked. The settle stages tracked changes only
- *      (`git add -u` in daemon/git-project-sync.mjs `settledCommit`), so an
- *      untracked file is not in the settled tree — and `filteredProjectCommit`
- *      throws `configured document root is absent` for a declared root that is
- *      not there, which is caught at warn and stops the project syncing AT ALL.
- *      Stage, THEN declare. Skip chose staging over refusing on 2026-08-24.
- *   3. declare it, and submit, so the file is in the project now rather than at
- *      whatever moment something else happens to settle.
+ *   2. stage it, if it is untracked, and submit. The settle stages tracked
+ *      changes only (`git add -u` in daemon/git-project-sync.mjs
+ *      `settledCommit`), so an untracked file is not in the settled tree; the
+ *      `git add` is what lets the settle carry it onto the branch, where it is
+ *      a root because nothing includes it.
  *
- * IDEMPOTENT. A file that is already a root is reported and written nowhere; a
- * file that is already tracked is not re-staged. Running it twice changes
- * nothing the second time.
+ * IDEMPOTENT. A file that is already tracked is not re-staged, and a submit
+ * whose tree already equals the branch's submits nothing.
  */
 async function cmdProjectAdd() {
   const files = getPositionals()
@@ -1904,9 +1912,6 @@ async function cmdProjectAdd() {
     } catch { return false }
   }
 
-  const existing = normalizeDocumentRoots(project.documentRoots, { mainFile: project.mainFile, format: project.format })
-  const additions = []
-  const alreadyRoots = []
   for (const file of files) {
     const absolute = resolve(dir, file)
     const path = relative(repoRoot, absolute).replace(/\\/g, '/')
@@ -1956,37 +1961,17 @@ async function cmdProjectAdd() {
       git('add', '--', path)
       console.log(dim(`  staged ${path}`))
     }
-
-    if (existing.some(root => root.path === path) || additions.some(root => root.path === path)) {
-      alreadyRoots.push(path)
-      continue
-    }
-    additions.push({ path, format })
   }
-
-  for (const path of alreadyRoots) console.log(dim(`${path} is already a document root of "${name}".`))
-
-  if (!additions.length) {
-    console.log(`Nothing to add: "${name}" already declares ${alreadyRoots.length === 1 ? 'it' : 'them'}.`)
-    return
-  }
-
-  // Append. The existing entries, their order and their formats are untouched,
-  // which is what makes this non-destructive rather than a rewrite of the
-  // declaration.
-  const documentRoots = [...existing, ...additions]
-  await api('PATCH', `/api/projects/${encodeURIComponent(name)}/document-roots`, { documentRoots })
-  for (const root of additions) console.log(green(`Added ${root.path} to "${name}" (${root.format}).`))
 
   // Submit now, through the same daemon call `tlda project push` makes, so the
   // file is in the project when this command returns. Without it the file waits
   // for whatever settles next, and the person is told it was added while the
   // document is not there.
   //
-  // ONLY THIS STEP RETRIES. The staging and the append above are not re-runnable
-  // in a loop — `--from` refuses a file that is already in the tree, which is
-  // exactly the state a retry would find. Resubmitting is, and it is the step
-  // that flakes, so the retry goes around it and nothing else.
+  // ONLY THIS STEP RETRIES. The staging above is not re-runnable in a loop --
+  // `--from` refuses a file that is already in the tree, which is exactly the
+  // state a retry would find. Resubmitting is, and it is the step that flakes,
+  // so the retry goes around it and nothing else.
   const linked = await finishCliOperation('project add submission', async () => {
     const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
     return callLocalDaemonLifecycle('project-source-link', {

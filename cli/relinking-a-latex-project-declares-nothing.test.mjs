@@ -17,17 +17,19 @@
  * receives that as `supplied` and correctly passes it through. Right function,
  * wrong input — so the check has to run against the real CLI and a real record.
  *
- * **And why LaTeX specifically.** The markdown branch never PATCHes
- * document-roots at all: on already-exists it logs and pushes. Only the
- * LaTeX/svg branch PATCHes. A sweep of six markdown projects and one LaTeX one
- * passed six times and then wrote `main.tex` onto the seventh — the six proved
- * nothing about this path, because they never reached it.
+ * **And why LaTeX specifically.** The markdown branch never wrote
+ * document-roots at all: on already-exists it logged and pushed. Only the
+ * LaTeX/svg branch wrote them. A sweep of six markdown projects and one LaTeX
+ * one passed six times and then wrote `main.tex` onto the seventh — the six
+ * proved nothing about this path, because they never reached it.
  *
- * Measured 2026-08-26 on a real project: `absent -> [{"path":"main.tex",
- * "format":"svg"}]`, and the API cannot put it back — `PATCH
- * /document-roots {documentRoots: []}` answers `400 documentRoots must be a
- * non-empty array`. **The state is reachable and not settable**, which is what
- * makes this worth an end-to-end gate rather than a note.
+ * The write path is deleted now — a project's documents are the ones on its
+ * branch, and a stored root declaration is not read any more. What this file
+ * gates is what survives: a relink reaches its stages without writing anything
+ * to the record, and an explicit root list that differs from the branch is
+ * refused rather than silently ignored (proved with a daemon in
+ * `bin/project-add-expands-roots-test.mjs`; the daemonless harness here cannot
+ * reach the refusal, so it is not asserted here).
  */
 import assert from 'node:assert/strict'
 import { execFile as execFileCb, spawn } from 'node:child_process'
@@ -166,28 +168,20 @@ test('relinking a LaTeX project that declares no roots still declares none', asy
 
 test('relinking a LaTeX project that HAS roots keeps exactly those', async () => {
   // The other half, and it is what stops the repair from becoming "never write
-  // roots". A project that declares something must still declare it afterwards,
-  // or the fix trades an invention for a deletion.
+  // roots". The record's declaration comes from the create call; nothing on the
+  // relink path writes it, so the property to keep is that it survives
+  // untouched — including the file that is only in the checkout.
   const name = 'latex-declared'
   const checkout = await latexProjectDeclaringNothing(name, { mainFile: 'main.tex' })
   writeFileSync(join(checkout, 'chapter.tex'), 'chapter\n')
   await git(checkout, ['add', '-A'])
   await git(checkout, ['commit', '-m', 'chapter'])
 
-  // The declaration must include the project's mainFile -- the server rejects
-  // one that does not ("documentRoots must include the project mainFile"), so a
-  // chapter-only declaration is not a state this project can be in.
-  const set = await fetch(`${base}/api/projects/${name}/document-roots`, {
-    method: 'PATCH', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ documentRoots: [{ path: 'main.tex', format: 'svg' }, { path: 'chapter.tex', format: 'svg' }] }),
-  })
-  assert.equal(set.status, 200, await set.text())
-
   const relink = await cliUntil(checkout, ['project', 'link', name], base,
     /Usage: tlda project link|local fleet daemon is unavailable|exists, pushing files|Submitting |Submitted /)
   assert.equal(relink.reason, 'reached-stage', `the CLI reached a known stage:\n${relink.out}`)
 
   const after = rootsOf(await (await fetch(`${base}/api/projects/${name}`)).json())
-  assert.deepEqual(after.roots.map(entry => entry.path ?? entry), ['main.tex', 'chapter.tex'],
-    `the existing declaration survives the relink unchanged:\n${relink.out}`)
+  assert.deepEqual(after.roots.map(entry => entry.path ?? entry), ['main.tex'],
+    `the existing declaration survives the relink unchanged, and the checkout-only file is not written in:\n${relink.out}`)
 })

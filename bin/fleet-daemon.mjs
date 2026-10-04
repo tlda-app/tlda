@@ -816,56 +816,6 @@ function applyProjectWorldOwnership(reason) {
   log.info(`project ownership applied (${reason}): ${projects.length}/${serverProjects.length} projects in ${ACTIVE_ENV}`)
 }
 
-/**
- * Carry a document-roots change from the server into the RUNNING binding.
- *
- * `applyProjectWorldOwnership` below calls `sourceSync.sync(projects)`, and
- * `start()` returns the existing runtime untouched when one is already up. So
- * before this, the only thing that ever reached `setDocumentRoots` on a live
- * runtime was `bindSource` with explicit roots -- which happens at link time.
- * A root added afterwards updated the server, arrived here as
- * `project-metadata-changed`, and stopped one step short of the sync that needed
- * it. The list the daemon computed its closure from stayed the list the project
- * had on the day it was linked, for as long as the daemon stayed up.
- *
- * That is the same defect the comment at `linkProject` records and repairs at
- * BIND time, and this is the other half of it: the bind-time repair only helps a
- * daemon that restarts.
- *
- * Scoped identically, and for the reason stated there: only a binding that
- * ALREADY declares roots is refreshed. A binding with none syncs every tracked
- * `.tex`/`.md`/`.qmd` in the tree, and handing it a declared list would NARROW
- * what it syncs -- a change to the 92 of 102 bindings on this machine that
- * nobody asked for. The bug is the stale list, so only the stale list is fixed.
- */
-function refreshBoundDocumentRoots(project) {
-  const status = sourceSync.bindingStatus(project, sourceSync.getSourceDir(project) || '')
-  const binding = status?.binding
-  if (!binding?.sourceDir) return
-  if (!Array.isArray(binding.documentRoots) || binding.documentRoots.length === 0) return
-  const metadata = serverProjects.find(item => item?.name === project)
-  const roots = Array.isArray(metadata?.documentRoots)
-    ? metadata.documentRoots.map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
-    : null
-  if (!roots?.length) return
-  const unchanged = roots.length === binding.documentRoots.length
-    && roots.every((root, index) => root === binding.documentRoots[index])
-  if (unchanged) return
-  try {
-    sourceSync.bindSource(project, binding.sourceDir, { documentRoots: roots })
-    log.info(`${project}: document roots refreshed from the server: ${roots.join(', ')}`)
-  } catch (error) {
-    // Swallowed on purpose: this runs inside the server-message handler, and a
-    // binding that refuses a rebind must not take the daemon's message loop
-    // down with it. Nothing is lost by not throwing — the refresh is a
-    // convergence, not a one-shot. It re-derives the whole list from the server
-    // record on the next `project-metadata-changed`, and `bindSource` re-reads
-    // it at link time besides, so a failure here costs one settle rather than
-    // wedging the list until somebody notices.
-    log.warn(`${project}: document roots could not be refreshed: ${error.message}`)
-  }
-}
-
 async function loadLocallyBoundProjects() {
   return loadBoundProjectMetadata({
     boundProjectNames: () => sourceSync.boundProjectNames(),
@@ -962,39 +912,11 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
     }
   }
 
-  // The binding's document roots were written at link time and never again.
-  // `tlda project push` does not pass `documentRoots` — it passes
-  // `projectMetadata`, which carries the project's CURRENT roots — so a root
-  // added later (PATCH /document-roots) updated the server and never reached
-  // here. The daemon then computed its closure from the roots the project had
-  // on the day it was linked, and the new document was absent from every
-  // revision while the server, the CLI and the push all reported success.
-  //
-  // The server's record is the one fact. An explicit `documentRoots` argument
-  // still wins, because `project link` passes the roots it is creating before
-  // the server knows them.
-  // Scoped deliberately to bindings that ALREADY declare roots — this refreshes
-  // a stale list, it does not give a list to a binding that has none. 92 of the
-  // 102 bindings on this machine record no roots at all, and for those the sync
-  // falls back to every .tex/.md/.qmd in the tree. Handing them a declared list
-  // would narrow what they sync, and a declared root that is absent from the
-  // working tree makes the whole settle throw — caught and logged at warn, so
-  // the project would silently stop syncing anything. That is a change to 92
-  // projects nobody asked for; the bug is the stale list, so only the stale
-  // list is fixed.
-  const metadataRoots = Array.isArray(projectMetadata?.documentRoots)
-    ? projectMetadata.documentRoots.map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
-    : null
-  const boundRoots = Array.isArray(status.binding?.documentRoots)
-    ? status.binding.documentRoots.map(root => (typeof root === 'string' ? root : root?.path)).filter(Boolean)
-    : []
-  const bindingHasRoots = boundRoots.length > 0
-  const rootsChanged = status.alreadyLinked && Array.isArray(metadataRoots)
-    ? JSON.stringify(boundRoots) !== JSON.stringify(metadataRoots)
-    : false
-  const effectiveRoots = Array.isArray(documentRoots)
-    ? documentRoots
-    : (bindingHasRoots && metadataRoots?.length ? metadataRoots : null)
+  // An explicit `documentRoots` argument is the link-time selection and the
+  // only root input this path reads: `project link --root` and a book item
+  // pass the roots they are creating before the server knows them. After the
+  // link the branch is the project, and nothing here re-reads a stored list.
+  const effectiveRoots = Array.isArray(documentRoots) ? documentRoots : null
   const result = sourceSync.bindSource(project, sourceDir, {
     kind,
     remote,
@@ -1034,7 +956,7 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
   const workBranch = sourceOwner
     ? { ok: true, status: 'owned-by', project: sourceOwner }
     : await sourceSync.standOnWorkBranch(project, {
-      refilter: !status.alreadyLinked || rootsChanged,
+      refilter: !status.alreadyLinked,
     }).catch(error => ({ ok: false, status: 'error', reason: error.message }))
   if (!workBranch.ok) log.warn?.(`${project}: linked, but this checkout is not on its work branch — ${workBranch.reason || workBranch.status}`)
   // The caller's server and token ride the same one-shot seam as the seed
@@ -2803,7 +2725,6 @@ async function handleServerMessage(msg, wsAttemptId) {
   if (msg.type === 'project-metadata-changed') {
     if (!sourceSync.boundProjectNames().includes(msg.project)) return
     serverProjects = await loadLocallyBoundProjects()
-    refreshBoundDocumentRoots(msg.project)
     applyProjectWorldOwnership('project-metadata-changed')
     return
   }

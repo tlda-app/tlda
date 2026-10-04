@@ -32,7 +32,7 @@ import {
   projectPartsRoot, readProjectPartsManifest, writeProjectPartsManifest, referencedSourcePaths,
   projectDocumentRoots,
   listDocumentAssociations,
-  isClientOwnedSourcePath, readClientSourceManifest, validateSourceFilePath,
+  isClientOwnedSourcePath, readClientSourceManifest,
   beginProjectSourceTransaction,
   updateClientSourceManifest,
   replaceSourceFilesAsync,
@@ -890,29 +890,6 @@ router.get('/:name/document-roots', requireRead, async (req, res) => {
     res.json({ documentRoots: await projectDocumentRoots(req.params.name) })
   } catch (e) {
     res.status(500).json({ error: `Could not read the source tree for "${req.params.name}": ${e.message}` })
-  }
-})
-
-router.patch('/:name/document-roots', requireOperatorWrite, async (req, res) => {
-  const project = await readProject(req.params.name)
-  if (!project) return res.status(404).json({ error: 'Project not found' })
-  if (!Array.isArray(req.body?.documentRoots) || req.body.documentRoots.length === 0) {
-    return res.status(400).json({ error: 'documentRoots must be a non-empty array' })
-  }
-  try {
-    const documentRoots = normalizeDocumentRoots(req.body.documentRoots, {
-      mainFile: project.mainFile,
-      format: project.format,
-    })
-    for (const root of documentRoots) validateSourceFilePath(req.params.name, root.path)
-    if (!documentRoots.some(root => root.path === project.mainFile)) {
-      return res.status(400).json({ error: 'documentRoots must include the project mainFile' })
-    }
-    const updated = await updateProject(req.params.name, { documentRoots })
-    emitGlobalEvent('project-changed', { name: req.params.name })
-    res.json({ ok: true, project: updated })
-  } catch (error) {
-    res.status(400).json({ error: error.message })
   }
 })
 
