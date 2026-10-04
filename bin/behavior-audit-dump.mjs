@@ -219,41 +219,6 @@ const quote = (level) => '> '.repeat(level)
 const quotedBlank = (level) => (level ? '>'.repeat(level) : '')
 const indentBlock = (text, pad) => String(text).split('\n').map(l => `${pad}${l}`).join('\n')
 
-// Close a code fence a recorded body left open.
-//
-// Bodies are emitted as Markdown, because a fenced block in a message is
-// supposed to render as a fenced block -- that is what the chat shows. But a
-// body whose fences do not balance leaves one open, and it then swallows
-// everything after it: the next row's header, its stored-row fold, the whole
-// structure, until some later body happens to close it. Across one real file
-// 462 fence lines sat in recorded bodies, balanced over the file as a whole and
-// therefore not balanced per body.
-//
-// The body's own bytes are untouched. A terminator is appended AFTER them when
-// one is needed, which is a repair to the document's structure rather than an
-// edit to the record.
-function sealFences(text) {
-  const lines = String(text).split('\n')
-  let open = null
-  for (const line of lines) {
-    const m = /^\s{0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line)
-    if (!m) continue
-    const [, marker, rest] = m
-    if (open === null) {
-      // A backtick fence's info string may not contain a backtick.
-      if (marker[0] === '`' && rest.includes('`')) continue
-      open = marker
-      continue
-    }
-    // A CLOSING fence carries no info string and is at least as long as the
-    // one it closes. Counting any same-marker line as a close read a second
-    // ```js opener as the close of the first, so a body with two openers and
-    // no closer looked balanced and its fence still escaped.
-    if (marker[0] === open[0] && marker.length >= open.length && rest.trim() === '') open = null
-  }
-  return open === null ? String(text) : `${String(text)}\n${open}`
-}
-
 // A malformed metadata blob is reported and kept, never swallowed into `{}`:
 // an empty object renders as an event with no detail, which cannot be told from
 // an event that genuinely had none.
@@ -287,6 +252,18 @@ function nameAtSend(id, periodName, nowName, ctx) {
 
 function renderRow(row, ctx, level) {
   const pad = quote(level)
+  // The readable body sits one blockquote level deeper than its own row.
+  //
+  // A recorded body is emitted as Markdown, because a fenced block in a message
+  // is meant to render as one -- that is what the chat shows. But a body whose
+  // fences do not balance leaves one open, and at the row's own level that open
+  // fence swallows what follows: the row's stored-row fold, the next row's
+  // header, the structure. A child blockquote bounds it. Whatever the body
+  // does inside its own scope, the scope ends when the quote prefix drops back
+  // to the row's level, so nothing a message contains can reach the document
+  // around it -- and the bytes are untouched, which counting fences and
+  // appending a terminator was not.
+  const bodyPad = quote(level + 1)
   const ts = String(row.timestamp ?? '(no timestamp)')
   const parts = []
 
@@ -295,7 +272,7 @@ function renderRow(row, ctx, level) {
     // is not translated into a claim about what the entry is.
     parts.push(`${pad}[${ts}] TRANSCRIPT  role=${row.role ?? '?'}  agent=${row.agentId ?? '?'}`
       + `  session=${row.sessionId ?? '?'}  session#${row.id}`)
-    parts.push(indentBlock(String(row.text ?? ''), `${pad}  `))
+    parts.push(indentBlock(String(row.text ?? ''), bodyPad))
   } else {
     const type = row.type || 'event'
     const { metadata, note, raw } = readMetadata(row.metadata)
@@ -306,19 +283,20 @@ function renderRow(row, ctx, level) {
     parts.push(`${pad}[${ts}] ${ACTOR[type] || type.toUpperCase()}  ${from}${to ? ` → ${to}` : ''}`
       + `${row.id != null ? `  ${type}#${row.id}` : ''}${row.task_id ? `  task=${row.task_id}` : ''}`)
     if (note) {
-      parts.push(indentBlock(`!! ${note}`, `${pad}  `))
-      parts.push(indentBlock(raw, `${pad}    `))
+      parts.push(indentBlock(`!! ${note}`, bodyPad))
+      parts.push(indentBlock(raw, bodyPad))
     }
     const body = eventBodyMarkdown({ ...row, metadata }, { limits: NO_LIMITS, full: true })
-    if (body) parts.push(indentBlock(body, `${pad}  `))
+    if (body) parts.push(indentBlock(body, bodyPad))
   }
 
   // The stored row, verbatim. The rendering above is a reading of it; this is
   // the record, so a field this renderer has no case for is still in the file.
   //
-  // The blank lines are load-bearing: a fence opened on the line after
-  // `<summary>` is inside an HTML block, and CommonMark reads it as inline code
-  // rather than a code block, so the JSON came out as one long `<code>` run.
+  // Close the body's child blockquote at the row's own level, so the fold below
+  // is outside whatever the body did inside its scope.
+  parts.push(quotedBlank(level))
+
   const json = JSON.stringify(row, null, 1)
   // A fence longer than any backtick run inside the content. Recorded messages
   // routinely contain code fences, and a three-backtick fence around text that
@@ -326,6 +304,9 @@ function renderRow(row, ctx, level) {
   // and the next fence opened in the wrong place.
   const longestRun = (json.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0)
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
+  // The blank lines around the fence are load-bearing: a fence opened on the
+  // line straight after `<summary>` is still inside that HTML block, and
+  // CommonMark reads it as inline code rather than as a code block.
   parts.push(`${pad}<details><summary>stored row</summary>`)
   parts.push(quotedBlank(level))
   parts.push(indentBlock(`${fence}json`, pad))
