@@ -340,11 +340,30 @@ export function createBuildQueue({
       },
     }
     running.set(row.id, entry)
-    handle = await transport.start({
-      ...job,
-      projectsDir: getProjectsDir(),
-      osPriority: buildPriority,
-    }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
+    try {
+      handle = await transport.start({
+        ...job,
+        projectsDir: getProjectsDir(),
+        osPriority: buildPriority,
+      }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
+    } catch (error) {
+      // `transport.start` rejected, so nothing will call `onExit` on its own and the failure
+      // would otherwise go unreported — no disposition written, no account of why.
+      //
+      // The REAL error becomes `workerFailure`, as the stall and overrun paths above do, so
+      // `onExit` reports it with its own message and stack. Passing it as `output` instead
+      // makes `onExit` render a worker exit and a last-output account for a worker that may
+      // never have started.
+      //
+      // NOT AWAITED: `onExit` awaits `relays` and then drains, and awaiting it from inside
+      // this transition deadlocks. Its own failure goes to `logError`, because an error
+      // raised while reporting an error has nowhere further to go.
+      workerFailure = error instanceof Error ? error : new Error(String(error))
+      queueMicrotask(() => {
+        onExit(1, null, undefined).catch(reportError => logError(job.name, reportError))
+      })
+      return
+    }
     entry.handle = handle
     if (cancelled) handle.cancel(job.cancelReason || 'cancelled')
   }
