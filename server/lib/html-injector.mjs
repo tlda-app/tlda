@@ -1200,6 +1200,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var tabset = fig.closest('.panel-tabset');
       result.push({
         svgUrl: img.src,
+        offsetX: getOffsetX(fig),
         offsetY: getOffsetY(fig),
         w: rect.width,
         h: rect.height,
