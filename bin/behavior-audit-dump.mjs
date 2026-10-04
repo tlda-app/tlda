@@ -298,10 +298,10 @@ function renderRow(row, ctx, level) {
   parts.push(quotedBlank(level))
 
   const json = JSON.stringify(row, null, 1)
-  // A fence longer than any backtick run inside the content. Recorded messages
-  // routinely contain code fences, and a three-backtick fence around text that
-  // itself contains ``` closes early -- so the rest of the row rendered as prose
-  // and the next fence opened in the wrong place.
+  // A fence longer than any backtick run inside the content. This is a guard,
+  // not a fix for anything observed: a backtick run inside a JSON string value
+  // cannot close a fence, because the encoding escapes the newlines a closing
+  // fence would need to start a line. It costs nothing and removes the question.
   const longestRun = (json.match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0)
   const fence = '`'.repeat(Math.max(3, longestRun + 1))
   // The blank lines around the fence are load-bearing: a fence opened on the
