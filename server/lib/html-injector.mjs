@@ -561,9 +561,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (content) {
       content.style.display = 'block';
     }
-    // Add padding to approximate default article margins (1in each side at 800/612 scale)
+    // Article side margins live in the injected stylesheet below — the
+    // published layout's own gutter schedule.
     document.body.style.margin = '0';
-    document.body.style.padding = '0 90px';
     document.body.style.overflow = 'visible';
     document.body.style.background = 'transparent';
     document.documentElement.style.background = 'transparent';
@@ -1007,6 +1007,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       '.image-toggle-sidebar .image-toggle-steps > * { margin-bottom: 1em; padding: 0.5em 0.75em; border-radius: 6px; border-left: 3px solid rgba(100, 100, 200, 0.12); font-size: 0.95em; line-height: 1.5; cursor: pointer; transition: border-color 0.2s ease, background 0.2s ease; }',
       '.image-toggle-sidebar .image-toggle-steps > *:hover { background: rgba(100, 100, 200, 0.06); }',
       '.image-toggle-sidebar .image-toggle-steps > *.scrolly-active { border-left-color: rgba(80, 100, 200, 0.6); background: rgba(100, 100, 200, 0.06); }',
+      // Article side margins: the published layout's gutter schedule and its
+      // 799px content cap, viewport-relative (this page is its own viewport).
+      'body { padding: 0 1.5em; }',
+      '@media (min-width: 768px) { body { padding: 0 3em; } }',
+      '@media (min-width: 992px) { body { padding: 0 max(calc(3em + 70px), calc((100vw - 799px) / 2)); } }',
       // Dark mode: CSS invert on html element, counter-rotate semantic color classes.
       // invert(0.92) lands body text at soft off-white; semantic color counter-filter
       // uses invert(0.92) which isn't a perfect identity but keeps colors recognizable.
