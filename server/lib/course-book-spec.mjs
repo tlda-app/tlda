@@ -7,7 +7,7 @@ import { parseDocument } from 'yaml'
 // The engine that used to hold these is deleted. Both questions survive it: the
 // declared book roots are read by the surviving config reader, and the declared
 // decks by the module that carried that responsibility out.
-import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../../shared/quarto-project-config.mjs'
 import { qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -36,7 +36,7 @@ export async function deriveCourseBookSpec(courseDir) {
     })
     return JSON.parse(stdout)
   }
-  const documents = quartoBookRoots(root)
+  const documents = bookRootsFrom(findQuartoProjectConfigSync(root, { eligible: isAnyProjectConfig, fallback: true })?.parsed)
   if (!documents.includes('index.qmd') && existsSync(join(root, 'index.qmd'))) {
     documents.unshift('index.qmd')
   }

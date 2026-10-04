@@ -1,7 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
-import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../../shared/quarto-project-config.mjs'
 
 /**
  * The declared-source questions that outlived the book build engine.
@@ -70,7 +70,7 @@ export function qmdDeckRenderRoots(dir, addLog = () => {}) {
     const entries = Array.isArray(config?.project?.render) ? config.project.render : []
     // In declaration order, which is the order the chapters are read in, so a
     // deck sits where its chapter does rather than where the alphabet puts it.
-    const chapterStems = quartoBookRoots(dir).map((chapter) => basename(chapter).replace(/\.qmd$/i, ''))
+    const chapterStems = bookRootsFrom(findQuartoProjectConfigSync(dir, { eligible: isAnyProjectConfig, fallback: true })?.parsed).map((chapter) => basename(chapter).replace(/\.qmd$/i, ''))
     const roots = []
     for (const entry of entries) {
       const rel = String(entry).replace(/\\/g, '/').replace(/^\.?\/+/, '')

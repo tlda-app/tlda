@@ -20,8 +20,7 @@
 // what it references; this asks Quarto where a document's configuration lives.
 // Teaching a markdown scanner about Quarto project layout is the book-specific
 // system the spec's §21 says to stop for.
-import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
@@ -107,14 +106,29 @@ export function isAnyProjectConfig(parsed) {
  * and this is a shared module: the extraction caller is already async, and the
  * daemon's settle path is too.
  */
-export async function findQuartoProjectConfig(root, { eligible = isBookConfig, fallback = false } = {}) {
+export async function findQuartoProjectConfig(root, options = {}) {
+  // Async wrapper over the sync core. Kept async because `qmd-doc-closure`'s
+  // `build()` awaits it, and because a shared module should not force every future
+  // caller to care that the read happens to be synchronous.
+  return findQuartoProjectConfigSync(root, options)
+}
+
+/**
+ * The synchronous core, for callers that are themselves synchronous.
+ *
+ * `qmdDeckRenderRoots` and `declaredRootsOfRevision` are sync and are called from
+ * sync paths, so an async-only reader would force an await up through code that
+ * has no other reason to be async. Reading at most four small files is what the
+ * build adapter has always done here.
+ */
+export function findQuartoProjectConfigSync(root, { eligible = isBookConfig, fallback = false } = {}) {
   let firstObject = null
   for (const name of [...QUARTO_NAMES, ...BOOK_NAMES]) {
     const abs = join(root, name)
     if (!existsSync(abs)) continue
     let parsed
     try {
-      parsed = parseYaml(await readFile(abs, 'utf8')) ?? null
+      parsed = parseYaml(readFileSync(abs, 'utf8')) ?? null
     } catch (error) {
       // Thrown rather than skipped: an unparseable config is a broken project,
       // and treating it as absent would report "no book config" for a book whose
