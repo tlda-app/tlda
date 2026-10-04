@@ -39,6 +39,7 @@ import { listProposalRefs } from './git-proposals.mjs'
 import { fileURLToPath } from 'node:url'
 import { assemblePreviewCopy, copyBuildOutputToPreview, sendPreviewCopy } from './publish-copy.mjs'
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
+import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 
 /**
@@ -1046,7 +1047,33 @@ export function createDispatcherWithOptions(transport, options = {}) {
   // published while a build is in flight, so the two must not be confused.
   const scopedTransport = {
     ...transport,
-    start: (job, handlers) => withScopeHeads(job).then(headed => transport.start(headed, handlers)),
+    start: (job, handlers) => withScopeHeads(job)
+      .then(headed => withBuildTree(headed))
+      .then(prepared => transport.start(prepared, handlers)),
+  }
+  /**
+   * The commit a build must be assembled from, when its revision names one.
+   *
+   * READ HERE RATHER THAN STORED. The revision commit is immutable and the trailer is part of
+   * it, so reading it when the job is built is deterministic and needs no queue column, no
+   * journal field and no admission change — `liveRoots` is stored because it is a snapshot
+   * taken at admission that a later read could not reproduce, and this is the opposite: a
+   * fact the revision carries forever.
+   *
+   * ITS OWN STAGE, not folded into `withScopeHeads`, because that function swallows its own
+   * failure on purpose — a head lookup falls back to a worker-side read that works. A missing
+   * build tree has no fallback: assembling the closure instead would render a different
+   * artifact than the submission describes, so this failure must reach the queue's failure
+   * path. Two policies must not share one catch, which is a lesson from today.
+   */
+  async function withBuildTree(job) {
+    const lifecycle = await sourceLifecycleStore(job.name)
+    const git = await lifecycle.gitRepository()
+    const meta = await git.readCommitMeta(job.sourceRevision)
+    const buildTree = parseBuildTreeTrailer(meta?.message)
+    // No trailer is the ordinary case and means assemble the revision: the two trees were one
+    // commit, or the revision predates this field. Not distinguishable, and not a decision.
+    return buildTree ? { ...job, buildTree } : job
   }
   async function withScopeHeads(job) {
     try {

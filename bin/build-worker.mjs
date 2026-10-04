@@ -509,6 +509,9 @@ process.on('message', async (msg) => {
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
+      // The tree to assemble, when the revision named one. `sourceRevision` stays the
+      // identity: provenance, versioning and scope all keep reading it.
+      buildTree: msg.buildTree || null,
       lifecycle,
       seedProject: liveProject,
       seedOutput: isQmd,

@@ -291,6 +291,9 @@ export function createForkTransport(workerPath = WORKER) {
       name: job.name,
       kind: job.kind,
       sourceRevision: job.sourceRevision,
+      // Sent wherever the revision is sent. A field the worker reads and the transport drops
+      // is how `liveRoots` and `branch` were each lost on these lines.
+      ...(job.buildTree ? { buildTree: job.buildTree } : {}),
       acceptSeq: job.acceptSeq,
       projectsDir: job.projectsDir,
       documentRoot: job.documentRoot,
@@ -681,6 +684,9 @@ export function createRemoteTransport({
             name: job.name,
             kind: job.kind,
             sourceRevision: job.sourceRevision,
+      // Sent wherever the revision is sent. A field the worker reads and the transport drops
+      // is how `liveRoots` and `branch` were each lost on these lines.
+      ...(job.buildTree ? { buildTree: job.buildTree } : {}),
             acceptSeq: job.acceptSeq,
             osPriority: job.osPriority,
             project,

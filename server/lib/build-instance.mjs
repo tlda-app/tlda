@@ -255,8 +255,13 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     // measured ~8.5ms on testing, so the cost was the project's file count and
     // not the edit. This branch serves non-qmd projects and had the identical
     // defect; fixing only the branch that was measured would leave it here.
+    // THE SAME COMMIT THE MANIFEST CAME FROM. `revision.id` rather than `sourceRevision`,
+    // because when a submission names a build tree the manifest above is that tree's and
+    // these blobs must be too. Reading the manifest from one commit and the bytes from
+    // another asks for paths the second commit does not have — measured, it failed on the
+    // first file the closure excludes.
     const blobs = await lifecycle.readRevisionFiles(
-      sourceRevision,
+      revision.id || sourceRevision,
       (revision.files || []).map(entry => entry.path),
     )
     for (const entry of revision.files || []) {
