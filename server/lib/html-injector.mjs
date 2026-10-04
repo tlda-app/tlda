@@ -1174,7 +1174,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   }
 
   // Report figure positions and hide originals (replaced by TLDraw shapes on canvas)
-  var figuresReported = false;
   function getOffsetY(el) {
     var y = 0;
     while (el) {
@@ -1274,7 +1273,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     if (result.length > 0 && window.parent !== window) {
       window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figures: result }, '*');
-      figuresReported = true;
     }
   }
 
@@ -1514,7 +1512,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         reportHeight();
         reportHeadings();
         reportScrollyRegions();
-        if (!figuresReported) reportFigures();
+        // A height change means the page reflowed — a callout or code fold, an
+        // image settling — and the figures moved with their text, so re-report
+        // them; otherwise the canvas plates keep covering the spot the text
+        // has flowed into.
+        reportFigures();
         reportMermaidDiagrams();
       }
     }, 300);
