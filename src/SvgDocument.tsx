@@ -1339,10 +1339,24 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     },
   }), [])
 
+  // The navigator element rendered by SlideNavSlot in chrome. Memoized on
+  // its true inputs so ambient parent renders do not even reconcile the
+  // navigator; the element renders inside the Tldraw tree, so the wrappers'
+  // useEditor/useValue resolve there. Same mount conditions as before this
+  // move (solo/routed vs embedded book). It sits above the sync-error return
+  // below because it is a hook and that return is not allowed to skip any.
+  const slideNavContent = useMemo(
+    () => (isPresentation
+      ? <SlideNavWrapper document={presentationDocument} />
+      : <BookDeckNavWrapper document={document} />),
+    [isPresentation, presentationDocument, document],
+  )
+
   // --- Sync error handling ---
   // When the sync store hits an error (e.g. ValidationError from unknown shape types),
-  // show an error screen instead of an infinite spinner. Keep this after all hooks
-  // in SvgDocumentEditor so a later sync error does not change the hook count.
+  // show an error screen instead of an infinite spinner. Keep this after EVERY hook in
+  // SvgDocumentEditor: a hook below this return changes the hook count when the error
+  // state is entered, and React error #300 then replaces this screen instead.
   //
   // The ToC panel's copy of the emergency exit is unreachable from here: DocumentPanel
   // is a <Tldraw> components override, and this branch returns before <Tldraw> renders.
@@ -1564,18 +1578,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   const agentPillContent = null
 
   const versionStampContent = <VersionStamp document={document} />
-
-  // The navigator element rendered by SlideNavSlot in chrome. Memoized on
-  // its true inputs so ambient parent renders do not even reconcile the
-  // navigator; the element renders inside the Tldraw tree, so the wrappers'
-  // useEditor/useValue resolve there. Same mount conditions as before this
-  // move (solo/routed vs embedded book).
-  const slideNavContent = useMemo(
-    () => (isPresentation
-      ? <SlideNavWrapper document={presentationDocument} />
-      : <BookDeckNavWrapper document={document} />),
-    [isPresentation, presentationDocument, document],
-  )
 
   // HTML books use one TLDraw page per chapter or tab group. TLDraw's default
   // cap is lower than some books, which otherwise leaves later chapter shapes
