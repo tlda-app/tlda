@@ -787,7 +787,7 @@ export function createGitProjectSync({
    * `commit-tree`, no recursion. The caller learns the named revision is not
    * publishable and decides what to do, which is not this function's call.
    */
-  async function pushRevision(revision, { forceRebuild = false, members = null, combined = false, exact = false, pushTarget = null } = {}) {
+  async function pushRevision(revision, { forceRebuild = false, members = null, combined = false, exact = false, pushTarget = null, buildTree = null } = {}) {
     // A per-call push target is one-shot: the proposal push carries it as the
     // remote argument, never as a stored remote. The boundary is that the
     // sync's `remote` is fixed at `initialize` from the daemon's values, so
@@ -838,7 +838,23 @@ export function createGitProjectSync({
     const hasGuardedPin = pinInCommit.present
     try {
       const result = await pushProposalRef()
-      const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, output: `${result.stdout || ''}${result.stderr || ''}` }
+      // THE BUILD TREE, AFTER the proposal and never instead of it.
+      //
+      // The revision is the closure, and a build needs the whole tracked tree — the theme,
+      // the filters, `_extensions` — which membership deliberately excludes. So the branch's
+      // commit travels too, under a ref keyed by its own sha.
+      //
+      // SHA-KEYED, not the branch ref, because a moving pointer would let a build queued now
+      // and run in twenty minutes assemble a tree the submission never named. That is the
+      // same class as a status true about the record and false about the world, and it is why
+      // the proposal refs are sha-keyed already.
+      //
+      // Pushed only when the caller named one, and a failure here is NOT swallowed: a build
+      // that cannot reach its tree must fail loudly rather than render something else.
+      if (buildTree && buildTree !== revision) {
+        await git(['push', '--porcelain', target, `${buildTree}:refs/tlda/build-tree/${buildTree}`])
+      }
+      const submitted = { status: 'SubmittedToBuildQueue', revision, proposalRef, buildTree, output: `${result.stdout || ''}${result.stderr || ''}` }
       if (onSubmitted) await onSubmitted({ ...submitted, forceRebuild, members })
       return { ok: true, ...submitted }
     } catch (error) {
@@ -981,7 +997,7 @@ export function createGitProjectSync({
     }
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.
-    const submitted = await pushRevision(committed.revision, { members: committed.members })
+    const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree })
     // The SETTLED revision, not the pushed one: on the WrongHead path the push
     // that lands is a combined commit, but the settled content is inside it,
     // so a later settle yielding this revision is still a duplicate.
@@ -1468,7 +1484,7 @@ export function createGitProjectSync({
     if (!options.forceRebuild && committed.revision === lastSubmittedRevision) {
       return { ok: true, status: 'already-submitted', revision: committed.revision, dropped: committed.dropped }
     }
-    const submitted = await pushRevision(committed.revision, options)
+    const submitted = await pushRevision(committed.revision, { ...options, buildTree: committed.buildTree })
     if (submitted?.ok) lastSubmittedRevision = committed.revision
     return { ...submitted, dropped: committed.dropped }
   }
