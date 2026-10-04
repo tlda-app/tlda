@@ -3546,9 +3546,9 @@ async function updateAgentActivityHealth(agentId, patch, helloTrace = null) {
   })
   let writeResult
   try {
-    writeResult = await fleetStore.updateAgentActivityHealth(agentId, patch)
+    writeResult = await fleetStore.updateAgentActivityHealth(agentId, patch, Boolean(writeTimer))
   } finally {
-    writeTimer?.()
+    writeTimer?.(writeResult?.health_write_timing ? { health_write_timing: writeResult.health_write_timing } : {})
   }
   if (!writeResult?.agent) return null
   const withIncidentState = await reconcileActivityHealthIncident(writeResult.agent, writeResult.health, helloTrace)

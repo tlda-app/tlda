@@ -94,6 +94,8 @@ export class FleetStoreClient {
       }
       const waiter = this._pending.get(msg.id)
       if (!waiter) return
+      const healthTiming = waiter.method === 'updateAgentActivityHealth' && msg.result?.health_write_timing
+      const receivedAt = healthTiming ? performance.now() : null
       this._pending.delete(msg.id)
       this._recordSettled(waiter, msg.runMs)
       if (msg.error) {
@@ -103,6 +105,13 @@ export class FleetStoreClient {
         err.workerStack = msg.error.stack
         waiter.reject(err)
       } else {
+        if (healthTiming) {
+          healthTiming.queued_to_received_ms = receivedAt - waiter.queuedAt
+          if (Number.isFinite(msg.runMs)) {
+            healthTiming.worker_run_ms = msg.runMs
+            healthTiming.outside_worker_ms = healthTiming.queued_to_received_ms - msg.runMs
+          }
+        }
         waiter.resolve(msg.result)
       }
     })

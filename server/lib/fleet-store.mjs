@@ -2748,21 +2748,27 @@ export class FleetStore {
   // which is why the cache needs no registry, journal or event stream of its
   // own. A 17th call site inherits invalidation for free; a mutation that
   // bypasses this one serves stale sets silently.
-  _syncAgentRegistry(id) {
+  _syncAgentRegistry(id, markTiming = null) {
     if (!id) return;
     // Before the registry guard below: an unloaded registry is not a reason to
     // keep a stale cache entry.
     this._invalidateResolvedSetsFor(id);
+    markTiming?.('resolved_set_invalidation');
     if (!this._agentRegistry || !this._aliveAgentRegistry) return;
     const agent = this.getAgent(id);
+    markTiming?.('registry_after_image_read');
     if (!agent) {
       this._agentRegistry.remove(id);
+      markTiming?.('all_agent_registry_update');
       this._aliveAgentRegistry.remove(id);
+      markTiming?.('alive_roster_registry_update');
       return agent;
     }
     this._agentRegistry.upsert(agent);
+    markTiming?.('all_agent_registry_update');
     if (!isFleetRosterAgent(agent)) this._aliveAgentRegistry.remove(id);
     else this._aliveAgentRegistry.upsert(agent);
+    markTiming?.('alive_roster_registry_update');
     return agent;
   }
 
@@ -5190,8 +5196,17 @@ export class FleetStore {
     this._syncAgentRegistry(id);
   }
 
-  updateAgentActivityHealth(id, patch) {
+  updateAgentActivityHealth(id, patch, helloTiming = false) {
+    const startedAt = helloTiming ? performance.now() : null;
+    const timing = helloTiming ? { stage_ms: {}, skipped_stages: [] } : null;
+    let stageStartedAt = startedAt;
+    const markTiming = timing ? stage => {
+      const now = performance.now();
+      timing.stage_ms[stage] = now - stageStartedAt;
+      stageStartedAt = now;
+    } : null;
     const row = this._getAgent.get(id);
+    markTiming?.('current_row_read');
     if (!row) return null;
     let metadata;
     try { metadata = row.metadata ? JSON.parse(row.metadata) : {}; } catch (e) { console.warn(`[fleet-store] corrupt metadata JSON for agent ${id}, resetting: ${e.message}`); metadata = {}; }
@@ -5206,9 +5221,23 @@ export class FleetStore {
       lastActivityAt: patch.lastActivityAt || previous?.lastActivityAt || null,
     });
     metadata.activityHealth = health;
-    this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?')
-      .run(JSON.stringify(metadata), id);
-    const agent = this._syncAgentRegistry(id);
+    markTiming?.('metadata_preparation');
+    const statement = this.db.prepare('UPDATE agents SET metadata = ? WHERE id = ?');
+    markTiming?.('statement_preparation');
+    const serializedMetadata = JSON.stringify(metadata);
+    markTiming?.('metadata_serialization');
+    statement.run(serializedMetadata, id);
+    markTiming?.('update_execution');
+    const agent = this._syncAgentRegistry(id, markTiming);
+    if (timing) {
+      timing.skipped_stages = [
+        'current_row_read', 'metadata_preparation', 'statement_preparation',
+        'metadata_serialization', 'update_execution', 'resolved_set_invalidation',
+        'registry_after_image_read', 'all_agent_registry_update', 'alive_roster_registry_update',
+      ].filter(stage => !Object.hasOwn(timing.stage_ms, stage));
+      timing.store_method_ms = performance.now() - startedAt;
+      return { agent, previous, health, health_write_timing: timing };
+    }
     return { agent, previous, health };
   }
 
