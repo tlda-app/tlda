@@ -31,6 +31,7 @@ import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { surfaceServesPublishRawApp } from './lib/publish-capability.mjs'
 import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl } from './lib/share-url.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { planLaunchdApply } from './lib/config-apply-plan.mjs'
 import { assertOwnerCapableLaunchdManager, transitionLaunchdJob } from './lib/config-apply-transition.mjs'
 import { declaredLaunchdEnvNames, formatMissingLaunchdEnvWarning, renderEnvironmentPlist, resolveLaunchdEnv } from './lib/config-apply-env.mjs'
@@ -224,7 +225,7 @@ const command = args[0]
 // Per-command help (shown with --help)
 const COMMAND_HELP = {
   scratch: 'tlda project scratch <file.md> [--title "Title"] [--book fleet-workspace]\n\n  Publish a scratch markdown file as a page in a book.\n  Creates a markdown project, pushes the file, and auto-joins the book.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)\n  --book     Book to join (default: fleet-workspace)',
-  book:    'tlda project book <name> --members project1,project2,project3,...\n\n  Create a book that groups existing projects together.\n  Each member keeps its own sync room and annotations.\n  The viewer shows one member at a time with a tab bar to switch.',
+  book:    'tlda project book <name> --members project1,project2,project3,...\n  tlda project book link [dir] [--owner <project>]\n\n  `link` reads the Quarto book manifest in [dir] and creates one project per manifest\n  item, each a projection of the project that owns the checkout, with that item as its\n  live root. Append-only: an item whose project exists is left alone, and a project is\n  never removed when its item leaves the manifest.\n\n  Create a book that groups existing projects together.\n  Each member keeps its own sync room and annotations.\n  The viewer shows one member at a time with a tab bar to switch.',
   link:    'tlda project link <name> <root> [root ...] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  An existing different binding is refused until it is explicitly unlinked.',
   unlink:  'tlda project unlink <name> <source>\n\n  Detach exactly the local checkout currently linked to the project. The source must match the existing binding.',
   add:     'tlda project add <file> [file ...] [--project <name>] [--from <branch>]\n\n  Add files to the project this checkout is linked to, as document roots.\n\n  The project keeps the branch and history it already has: this appends to the\n  declared document roots and never unlinks, reseeds, or moves the tlda branch.\n  Running it twice adds nothing the second time.\n\n  A file that is present but untracked is staged with `git add` first, because a\n  declared root that is not in the settled tree stops the project syncing.\n  --from  Take a file that is not in this working tree from another branch\n          (`git checkout <branch> -- <file>`), which is how you pull a file\n          that only exists on main into the project.',
@@ -1013,7 +1014,179 @@ async function cmdPublish() {
   }
 }
 
+/**
+ * `tlda project book link [dir]` — one project per manifest item.
+ *
+ * Skip's design: *"you have a like, quarto book. you can say like tlda book link or
+ * whatever it is"*, *"that creates projects for each element in the manifest"*,
+ * *"each branch has a manifest item [chatper, hw, deck] as the live root"*,
+ * *"everything else is a dead root"*.
+ *
+ * ONE CHECKOUT, N PROJECTS, through the mechanism that already exists for it. Each
+ * item becomes a PROJECTION of the owner project bound to this checkout —
+ * `bindSource`'s `sourceOwner` branch, which never reaches the one-project-per-
+ * checkout refusal because the owner stays the sole watcher. That refusal is a real
+ * invariant (`6e3833169`: a checkout stands on one work branch, so N independent
+ * projects leave N-1 silently unsynced — measured at 2 of 27 syncing), and nothing
+ * here weakens it. The owner settles; `publishProjections` recomputes each
+ * projection's own filtered branch from that settle.
+ *
+ * APPEND-ONLY, which is his word for it: *"append only obviously; when something gets
+ * stripped out of the manifest the project remains it's just not in the book"*. An
+ * item whose project exists is left exactly as it is — not recreated, not rebound,
+ * not deleted when it leaves the manifest.
+ */
+async function cmdBookLinkManifest() {
+  const dirArg = getPositional(1) || '.'
+  let dir
+  try {
+    dir = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: resolve(dirArg) })
+      .toString().trim()
+  } catch (error) {
+    // The git error is carried, not discarded: "not a git repository" and a broken
+    // git install read identically without it, and the reader is the person whose
+    // command just refused.
+    console.error(red(`${resolve(dirArg)} is not inside a Git repository: ${error?.message || error}`))
+    process.exit(1)
+  }
+
+  // The owner is the project this checkout already belongs to. The checkout says so
+  // itself: the daemon stands it on `tlda/<project>`, so the branch name is the
+  // answer and no daemon state has to be consulted. `--owner` overrides for a
+  // checkout parked elsewhere.
+  let owner = getFlag('owner') || null
+  if (!owner) {
+    let branch = ''
+    let branchError = null
+    try {
+      branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir }).toString().trim()
+    } catch (error) {
+      // Tolerated, because an unborn branch is a real state here and not a fault: a
+      // freshly initialised repository has no HEAD to read. The reason is kept and
+      // reported below, so it cannot be mistaken for "the branch is not a tlda one".
+      branchError = error
+    }
+    const match = /^tlda\/(.+)$/.exec(branch)
+    if (!match) {
+      console.error(red(branchError
+        ? `${dir}: cannot read the current branch: ${branchError?.message || branchError}`
+        : `${dir} is on branch "${branch}", not a tlda/<project> branch, so the owning project cannot be read from it.`))
+      console.error(dim('  Link the book project to this checkout first, or name it with --owner <project>.'))
+      process.exit(1)
+    }
+    owner = match[1]
+  }
+
+  const config = findQuartoProjectConfigSync(dir, { eligible: isAnyProjectConfig, fallback: true })
+  if (!config) {
+    console.error(red(`No Quarto project config in ${dir} (_quarto.yml, _quarto.yaml, _quarto_book.yml or _quarto_book.yaml).`))
+    process.exit(1)
+  }
+  const items = bookRootsFrom(config.parsed)
+  if (!items.length) {
+    console.error(red(`${config.rel} declares no book items: book.chapters is empty or absent.`))
+    process.exit(1)
+  }
+
+  console.log(`Book manifest: ${dim(config.rel)} — ${items.length} item(s)`)
+  console.log(`Owner project: ${owner}  ${dim(dir)}`)
+
+  // THE OWNER MUST DECLARE THE WHOLE MANIFEST, and this is the step whose absence
+  // breaks everything downstream. A link filters the checkout's branch to its
+  // declared roots' closure and leaves the rest as untracked files on disk — so an
+  // owner linked with one root tracks one chapter, and every other manifest item is
+  // absent from the settled tree. Its projection then fails with "configured
+  // document root is absent", which is true and reads like a missing file.
+  //
+  // Measured on a 493-file course copy: linking the owner with `index.qmd` alone left
+  // 27 files tracked, and 16 of 43 items could not be bound.
+  //
+  // Declaring all the items makes the owner's branch carry every item's closure,
+  // which is what the book IS. A roots change triggers the refilter that repopulates
+  // it, so this is the supported path rather than a second mechanism.
+  const ownerMetadata = await api('GET', `/api/projects/${owner}`)
+  await callLocalDaemonLifecycle('project-source-link', {
+    project: owner,
+    sourceDir: dir,
+    projectMetadata: ownerMetadata,
+    documentRoots: items,
+    server: getFlag('server') || null,
+  })
+  console.log(dim(`  owner now declares all ${items.length} manifest items as roots`))
+
+  const created = []
+  const existing = []
+  const failed = []
+  for (const item of items) {
+    const name = bookItemProjectName(item)
+    let alreadyThere = false
+    try {
+      await api('GET', `/api/projects/${name}`)
+      alreadyThere = true
+    } catch (error) {
+      if (retryableCliOperationError(error)) throw error
+    }
+    if (alreadyThere) {
+      // Append-only: an existing project is this item's project already. Rebinding it
+      // would rewrite a declared root someone may have changed deliberately.
+      existing.push(name)
+      console.log(`  ${dim('=')} ${name} ${dim(`(exists, left alone) ${item}`)}`)
+      continue
+    }
+    try {
+      await createProjectApi({ name, title: bookItemTitle(item), format: 'qmd', mainFile: item })
+      await api('PATCH', `/api/projects/${name}/source-owner`, { sourceOwner: owner })
+      const projectMetadata = await api('GET', `/api/projects/${name}`)
+      await callLocalDaemonLifecycle('project-source-link', {
+        project: name,
+        sourceDir: dir,
+        projectMetadata,
+        documentRoots: [item],
+        sourceOwner: owner,
+        server: getFlag('server') || null,
+      })
+      created.push(name)
+      console.log(`  ${green('+')} ${name} ${dim(`live root ${item}`)}`)
+    } catch (error) {
+      if (retryableCliOperationError(error)) throw error
+      failed.push({ name, item, message: error?.message || String(error) })
+      console.log(`  ${red('x')} ${name} ${dim(item)} — ${error?.message || error}`)
+    }
+  }
+
+  console.log('')
+  console.log(`${created.length} created, ${existing.length} already existed, ${failed.length} failed.`)
+  if (created.length) {
+    console.log(dim('Each projection gets its own filtered branch on the owner\'s next settle:'))
+    console.log(dim(`  git -C ${dir} ls-tree -r --name-only refs/heads/tlda/<project> | wc -l`))
+  }
+  // A failure is reported as a failure. Half a book is not a linked book, and the
+  // exit status is what a script or a person reads.
+  if (failed.length) process.exit(1)
+}
+
+/**
+ * Project name for a manifest item: its filename without the extension.
+ *
+ * `chapters/chapter-sampling.qmd` becomes `chapter-sampling`. Names are the
+ * addressable thing a person types, so the directory is dropped rather than slugged
+ * into them — and a collision between two items with the same basename surfaces as
+ * "exists, left alone" rather than silently rebinding the first one.
+ */
+function bookItemProjectName(item) {
+  return basename(String(item)).replace(/\.[^.]+$/, '')
+}
+
+/** Title from the item name: hyphens to spaces, words capitalised. */
+function bookItemTitle(item) {
+  return bookItemProjectName(item).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+}
+
 async function cmdBook() {
+  // `book link` is a different operation from `book <name> --members`: it reads a
+  // Quarto book's manifest and makes one project per item. The existing form needs
+  // both a name and --members, so a bare `link` could never have been valid there.
+  if (getPositional(0) === 'link') return cmdBookLinkManifest()
   const name = getPositional(0)
   const membersArg = getFlag('members')
   if (!name || !membersArg) {
