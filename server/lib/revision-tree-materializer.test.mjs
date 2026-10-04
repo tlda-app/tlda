@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -41,11 +41,49 @@ test('materializes relative file and directory links from admitted revision byte
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('refuses escaping, external, unadmitted, cyclic, and special link targets', async () => {
+// A link whose dereferenced materialization would itself contain a kept link —
+// a directory alias, or a file alias chained onto one — must be kept whole too.
+// Otherwise the copy carries a spelling whose target is generated once,
+// through the canonical path, and the copy's spelling resolves to a directory
+// nothing writes. Measured on the course book: `chapters/shared -> ../shared`
+// copied the whole subtree, and `chapters/shared/shared-code-webr.qmd` could
+// not see the file `bin/generate-shared-code.py` produced under `shared/`.
+test('keeps a link whole when its subtree depends on build-generated content', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-revision-alias-'))
+  try {
+    const f = fixture([
+      ['shared/shared-code.qmd', '100644', 'code\n'],
+      // Generated during the build; deliberately not carried. Kept as a link,
+      // so generation beside it resolves.
+      ['shared/shared-code-webr.qmd', '120000', 'generated/shared-code-webr.qmd'],
+      // The aliases: a directory link and a file link whose materializations
+      // would each contain the kept link above.
+      ['chapters/shared', '120000', '../shared'],
+      ['chapters/shared-code-webr.qmd', '120000', '../shared/shared-code-webr.qmd'],
+    ])
+    await materializeAcceptedRevision({ ...f, destination: root })
+    // Generation writes through the canonical path; every alias must see it.
+    mkdirSync(join(root, 'shared/generated'), { recursive: true })
+    writeFileSync(join(root, 'shared/generated/shared-code-webr.qmd'), 'generated\n')
+    assert.equal(lstatSync(join(root, 'shared/shared-code-webr.qmd')).isSymbolicLink(), true)
+    assert.equal(lstatSync(join(root, 'chapters/shared')).isSymbolicLink(), true)
+    assert.equal(lstatSync(join(root, 'chapters/shared-code-webr.qmd')).isSymbolicLink(), true)
+    assert.equal(readFileSync(join(root, 'chapters/shared/shared-code.qmd'), 'utf8'), 'code\n')
+    assert.equal(readFileSync(join(root, 'chapters/shared/shared-code-webr.qmd'), 'utf8'), 'generated\n')
+    assert.equal(readFileSync(join(root, 'chapters/shared-code-webr.qmd'), 'utf8'), 'generated\n')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('refuses escaping, external, cyclic, and special link targets', async () => {
+  // `['link', '120000', 'missing']` was in this list until it was measured
+  // against the committed materializer: a link to content the revision does
+  // not carry is PRESERVED as a link since the 2026-10-02 ruling ("A LINK TO
+  // SOMETHING THE REVISION DOES NOT CARRY IS NOT A REFUSAL"), so its rejection
+  // had been failing since that landed. The preserved form is asserted in the
+  // alias test above.
   for (const files of [
     [['link', '120000', '../outside']],
     [['link', '120000', '/outside']],
-    [['link', '120000', 'missing']],
     [['a', '120000', 'b'], ['b', '120000', 'a']],
     [['link', '120000', 'target'], ['target', '160000', 'gitlink']],
   ]) {
