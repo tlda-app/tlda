@@ -6,21 +6,39 @@ import test from 'node:test'
 
 import { scanMarkdownDependencyClosure, scanMarkdownDeps, RECOGNISED_READ_FUNCTIONS } from './markdown-deps.mjs'
 
-test('Quarto include shortcodes join the recursive document closure', () => {
+// A NESTED INCLUDE RESOLVES FROM THE TOP-LEVEL DOCUMENT, NOT THE INCLUDING FILE.
+//
+// This test previously asserted the opposite and it was asserting a bug. Measured with
+// quarto 1.9.38 on exactly this shape — `lectures/lecture.qmd` includes
+// `../shared-code.qmd` at the project root, which includes `fragments/setup.qmd`, with
+// BOTH candidates planted:
+//
+//   fragments/setup.qmd            SETUP-AT-PROJECT-ROOT   (the including file's dir)
+//   lectures/fragments/setup.qmd   SETUP-AT-LECTURES       (the root document's dir)
+//
+// the render contains SETUP-AT-LECTURES. So the old closure admitted a file the render
+// never asks for and omitted the one it does. On Skip's course that cost a failed build:
+// `shared/shared-code.qmd` includes `shared/shared-style.qmd`, which Quarto reads from
+// `chapters/` and the walk read from `chapters/shared/`.
+//
+// Both candidates are planted here too, so this fails if anyone restores the rebasing.
+test('a nested include resolves against the top-level document, not the including file', () => {
   const source = mkdtempSync(join(tmpdir(), 'tlda-qmd-deps-'))
   mkdirSync(join(source, 'lectures'))
+  mkdirSync(join(source, 'fragments'))
+  mkdirSync(join(source, 'lectures', 'fragments'))
   writeFileSync(join(source, 'lectures', 'lecture.qmd'), '{{< include ../shared-code.qmd >}}\n')
   writeFileSync(join(source, 'shared-code.qmd'), '{{< include fragments/setup.qmd >}}\n')
-  mkdirSync(join(source, 'fragments'))
-  writeFileSync(join(source, 'fragments', 'setup.qmd'), '# Setup\n')
+  writeFileSync(join(source, 'fragments', 'setup.qmd'), '# At the project root\n')
+  writeFileSync(join(source, 'lectures', 'fragments', 'setup.qmd'), '# At the root document\n')
 
   const closure = scanMarkdownDependencyClosure('lectures/lecture.qmd', source)
 
   assert.deepEqual(closure.files, [
-    'fragments/setup.qmd',
+    'lectures/fragments/setup.qmd',
     'lectures/lecture.qmd',
     'shared-code.qmd',
-  ])
+  ], 'the nested include must resolve from lectures/, the top-level document\'s directory')
   assert.deepEqual(closure.missing, [])
 })
 

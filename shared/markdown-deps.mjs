@@ -123,7 +123,7 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   const prose = withoutInlineCode(content)
   const seen = new Set()
   const deps = []
-  const collect = (re) => {
+  const collect = (re, kind = 'ref') => {
     for (const m of prose.matchAll(re)) {
       const raw = m[1].trim()
       const target = raw.startsWith('<') && raw.includes('>')
@@ -132,7 +132,7 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
       const ref = target.split(/[#?]/)[0].trim()
       if (!ref || isExternal(ref) || seen.has(ref)) continue
       seen.add(ref)
-      deps.push({ ref, abs: resolveRef(ref, baseDir) })
+      deps.push({ ref, kind, abs: resolveRef(ref, baseDir) })
     }
   }
   collect(MD_IMAGE_RE)
@@ -143,7 +143,10 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   if (includeNavigationLinks) collect(MD_LINK_RE)
   collect(HTML_IMG_RE)
   if (includeNavigationLinks) collect(HTML_LINK_RE)
-  collect(QUARTO_INCLUDE_RE)
+  // Tagged, because the closure must treat an include differently from a link:
+  // Quarto resolves relative paths inside an INCLUDED file against the top-level
+  // document's directory, while a linked document is its own page with its own base.
+  collect(QUARTO_INCLUDE_RE, 'include')
   // The chunk pass. Its matches are the SECOND capture group -- the first is the
   // quote character -- so it cannot share `collect`, which reads `m[1]`.
   for (const block of fencedCodeBlocks(content)) {
@@ -199,10 +202,29 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   const markdown = new Set()
   const assets = new Set()
   const missing = []
-  const queue = [main]
+  // QUARTO DOES NOT REBASE INSIDE AN INCLUDE, so neither can this walk. Measured with
+  // quarto 1.9.38 on a fixture planting both candidates: a document at
+  // `chapters/doc.qmd` including `shared/inner.qmd`, where `inner.qmd` includes
+  // `sibling.qmd`, renders `chapters/sibling.qmd` — the TOP-LEVEL document's
+  // directory — not `chapters/shared/sibling.qmd`. An image inside the included file
+  // resolves the same way and renders clean when the file is at neither location, so
+  // the same wrong base produces a silently broken asset rather than an error.
+  //
+  // Rebasing to each file's own directory therefore admitted a path the render never
+  // asks for. On Skip's course that cost a failed build: `shared/shared-code.qmd`
+  // includes `shared/shared-style.qmd`, which Quarto reads from `chapters/` and this
+  // walk read from `chapters/shared/`, looking for `chapters/shared/shared/…`.
+  //
+  // A LINKED document is not an include: it is its own page, rendered separately, and
+  // its relative refs resolve against itself. So the base travels through includes
+  // only, which is why deps carry a kind.
+  const queue = [{ rel: main, base: path.dirname(main) }]
+  const basedOn = new Map([[main, path.dirname(main)]])
 
   while (queue.length > 0) {
-    const current = queue.shift()
+    const entry = queue.shift()
+    const current = typeof entry === 'string' ? entry : entry.rel
+    const currentBase = typeof entry === 'string' ? path.dirname(current) : entry.base
     if (!current || markdown.has(current)) continue
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
@@ -214,10 +236,12 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
     }
     markdown.add(rel)
     const content = fs.readFileSync(abs, 'utf8')
-    for (const dep of scanMarkdownDeps(content, path.dirname(abs), { includeNavigationLinks })) {
+    // The carried base, not this file's own directory — see the note above the queue.
+    const scanBase = path.resolve(root, currentBase)
+    for (const dep of scanMarkdownDeps(content, scanBase, { includeNavigationLinks })) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
-      const targetAbs = path.resolve(path.dirname(abs), ref)
+      const targetAbs = path.resolve(scanBase, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
       // Before the existence check: an excluded reference is not a missing one.
@@ -227,7 +251,12 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
         continue
       }
       if (isMarkdownPath(targetRel)) {
-        if (!markdown.has(targetRel)) queue.push(targetRel)
+        if (!markdown.has(targetRel)) {
+          // An include keeps the current base; anything else starts from itself.
+          const childBase = dep.kind === 'include' ? currentBase : path.dirname(targetRel)
+          basedOn.set(targetRel, childBase)
+          queue.push({ rel: targetRel, base: childBase })
+        }
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
       }
