@@ -55,7 +55,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, cpSync } from 'node:fs'
 import lockfile from 'proper-lockfile'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -311,15 +311,71 @@ function reconcileCache(projectWorkspace, publishedHead) {
  * this executor believes it did.
  */
 function cacheFromInstance(projectWorkspace, instanceProject, revision) {
+  // THE LEVEL. `output` sits at `<instanceProject>/output`, but Quarto writes
+  // `_freeze` and `.quarto/*` under the PROJECT ROOT, which is
+  // `<instanceProject>/source` — `_quarto.yml` lives there. So reading every
+  // item at the top level cached `output` and silently skipped every cache item,
+  // which is why the seed found nothing to carry and `caches 0ms` survived the
+  // seeding repair: nothing was ever handed back to seed FROM.
+  //
+  // Each item is taken from whichever level the instance actually has it at and
+  // written to the same relative level, so a format whose cache sits at the top
+  // is unchanged.
   for (const item of CACHED_ITEMS) {
-    const from = join(instanceProject, item)
-    if (!existsSync(from)) continue
-    const to = join(projectWorkspace, item)
+    for (const relative of ['', 'source']) {
+      const from = join(instanceProject, relative, item)
+      if (!existsSync(from)) continue
+      const to = join(projectWorkspace, relative, item)
+      rmSync(to, { recursive: true, force: true })
+      mkdirSync(join(to, '..'), { recursive: true })
+      cpSync(from, to, { recursive: true, verbatimSymlinks: true })
+    }
+  }
+  // KNITR'S CHUNK CACHE, which `CACHED_ITEMS` cannot name: it is
+  // `<stem>_cache/` beside each document and opt-in per document. Without it an
+  // enabled `cache: true` buys nothing across builds, because the instance that
+  // wrote it is destroyed. Enumerated from the instance's own source tree,
+  // directories only.
+  for (const relative of chunkCacheDirectories(join(instanceProject, 'source'))) {
+    const from = join(instanceProject, 'source', relative)
+    const to = join(projectWorkspace, 'source', relative)
     rmSync(to, { recursive: true, force: true })
     mkdirSync(join(to, '..'), { recursive: true })
     cpSync(from, to, { recursive: true, verbatimSymlinks: true })
   }
   writeFileSync(join(projectWorkspace, SEED_MARKER), JSON.stringify({ version: 1, revision }))
+}
+
+/**
+ * Knitr chunk-cache directories under a project root, relative to it.
+ *
+ * Only ENOENT is tolerated: catching every error would make a permission or I/O
+ * failure read as "this project has no chunk caches" and hand back nothing with
+ * no account of why. Skips the trees that are never source — `.quarto` holds a
+ * freeze mirror measured at 450MB on the real course, `_freeze` is carried whole
+ * by name, and `output` is the render tree.
+ */
+function chunkCacheDirectories(root, prefix = '') {
+  const found = []
+  let entries = []
+  try {
+    entries = readdirSync(join(root, prefix), { withFileTypes: true })
+  } catch (error) {
+    if (error?.code === 'ENOENT') return found
+    throw new Error(
+      `[executor] cannot read ${join(root, prefix)} while looking for chunk caches:`
+      + ` ${error?.message || error}`,
+      { cause: error },
+    )
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    if (entry.name === '.quarto' || entry.name === '.git' || entry.name === '_freeze' || entry.name === 'output') continue
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.name.endsWith('_cache')) found.push(relative)
+    else found.push(...chunkCacheDirectories(root, relative))
+  }
+  return found
 }
 
 async function materializeRevision(projectWorkspace, job) {
