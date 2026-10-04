@@ -463,7 +463,12 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   const [history, setHistory] = useState<Array<{ hash: string; timestamp: number }>>([])
   const [activeIdx, setActiveIdx] = useState(0)
   const [hovering, setHovering] = useState(false)
-  const [saved, setSaved] = useState<{ sourceRevision: string | null; acceptSeq: number | null; buildStatus: string | null } | null>(null)
+  const [saved, setSaved] = useState<{
+    sourceRevision: string | null
+    acceptSeq: number | null
+    buildStatus: string | null
+    lastBuild: string | null
+  } | null>(null)
   const prevHashRef = useRef<string | null>(null)
 
   // Watch the Yjs sentinel — updates exactly when the shadow git commit completes.
@@ -516,6 +521,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
           sourceRevision: config.sourceRevision ?? null,
           acceptSeq: typeof config.acceptSeq === 'number' ? config.acceptSeq : null,
           buildStatus: config.buildStatus ?? null,
+          lastBuild: config.lastBuild ?? null,
         })
       } catch {
         // A failed refresh leaves the last reading rather than blanking:
@@ -542,6 +548,7 @@ function VersionStamp({ document }: { document: SvgDocument }) {
     savedRevision: saved?.sourceRevision ?? null,
     savedSeq: saved?.acceptSeq ?? null,
     status: saved?.buildStatus ?? null,
+    lastBuild: saved?.lastBuild ?? null,
   })
   // The wheel gains one entry, red-little in the same styling, when the
   // latest save is not what the wheel shows: the save has no build (or its

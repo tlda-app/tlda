@@ -22,10 +22,14 @@
 
 /** @param {unknown} revision */
 export function shortRevision(revision) {
+  const value = revisionValue(revision)
+  return value ? value.slice(0, 7) : null
+}
+
+function revisionValue(revision) {
   if (revision == null) return null
-  const s = String(revision).trim()
-  if (!s || s === 'unknown') return null
-  return s.slice(0, 7)
+  const value = String(revision).trim()
+  return value && value !== 'unknown' ? value : null
 }
 
 /** @param {unknown} lastBuild @param {number} [now] */
@@ -45,12 +49,12 @@ export function buildAgeLabel(lastBuild, now = Date.now()) {
 }
 
 function diverged(renderedRevision, renderedSeq, savedRevision, savedSeq) {
+  const rendered = revisionValue(renderedRevision)
+  const saved = revisionValue(savedRevision)
+  if (rendered && saved) return rendered !== saved
   if (Number.isInteger(renderedSeq) && Number.isInteger(savedSeq)) {
     return renderedSeq !== savedSeq
   }
-  const r = shortRevision(renderedRevision)
-  const s = shortRevision(savedRevision)
-  if (r && s) return r !== s
   // One side names a sequence and the other does not: that is a lag the
   // display can see, not a match it can claim.
   if (Number.isInteger(savedSeq) && !Number.isInteger(renderedSeq)) return true
