@@ -39,6 +39,7 @@
 // on this renderer having a case for it.
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { getFleetServerUrl, getServerUrl } from '../shared/config.mjs'
 import { ResilientWS, startWsRequest } from '../shared/fleet-transport.mjs'
 import { eventBodyMarkdown, NO_LIMITS } from '../src/fleet/thread-markdown.mjs'
@@ -128,6 +129,18 @@ async function readUnlessItAlreadyFailed(key, read) {
     throw e
   }
 }
+
+// Tokens are allocated once for the whole run, never per file: a per-file
+// counter plus a row id can repeat across participant files, and a collision
+// would overwrite one fold's pending entry and leave its placeholder unresolved.
+let tokenSeq = 0
+// The marker carries a nonce minted for this run. The corpus records its own
+// prior output, so a literal `<!--fold-1-->` sitting in somebody's recorded
+// message would otherwise be mistaken for a live marker: the replacement would
+// corrupt that record and the real marker would never resolve.
+const RUN_NONCE = randomUUID().replace(/-/g, '').slice(0, 12)
+const EMITTED_MARKER = new RegExp(`<!--(tlda-(?:fold|loc):${RUN_NONCE}:\\d+)-->`)
+const nextToken = (kind) => `tlda-${kind}:${RUN_NONCE}:${++tokenSeq}`
 
 const problems = []
 const problem = (what) => { problems.push(what); console.error(`! ${what}`) }
@@ -458,18 +471,12 @@ function renderRow(row, ctx, level) {
   if (row.source === 'session') {
     // The role is the harness's own label on the entry, printed as recorded. It
     // is not translated into a claim about what the entry is.
-    parts.push(`${pad}[${ts}] TRANSCRIPT  role=${row.role ?? '?'}  agent=${row.agentId ?? '?'}`
-      + `  session=${row.sessionId ?? '?'}  session#${row.id}`)
+    parts.push(rowHeader(row, ctx, pad))
     parts.push(indentBlock(String(row.text ?? ''), bodyPad))
   } else {
     const type = row.type || 'event'
     const { metadata, note, raw } = readMetadata(row.metadata)
-    const from = nameAtSend(row.from_id || row.from, row.fromName, row.fromNameNow, ctx)
-    const to = (row.recipients || [])
-      .map((id, i) => nameAtSend(id, row.toNames?.[i], row.toNamesNow?.[i], ctx))
-      .filter(Boolean).join(', ')
-    parts.push(`${pad}[${ts}] ${ACTOR[type] || type.toUpperCase()}  ${from}${to ? ` → ${to}` : ''}`
-      + `${row.id != null ? `  ${type}#${row.id}` : ''}${row.task_id ? `  task=${row.task_id}` : ''}`)
+    parts.push(rowHeader(row, ctx, pad))
     if (note) {
       parts.push(indentBlock(`!! ${note}`, bodyPad))
       parts.push(indentBlock(raw, bodyPad))
@@ -661,10 +668,49 @@ async function expandRow(row, ctx, level) {
     return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned no rows when re-read.`
   }
 
+  // A returned row is NOT copied in here when this corpus already holds it in
+  // full: the fold shows the first and last row compactly and cites where the
+  // rest live, which is what makes the artifact readable. Inlining every
+  // returned row rendered the same records many times over, so a participant's
+  // file grew with the traffic it merely observed.
+  //
+  // A row no participant holds -- `source: "project"`, or outside the window --
+  // keeps its complete record inline and still expands its own calls, because
+  // nothing else in the corpus carries it.
   const nested = []
-  for (const r of ordered) nested.push(await expandRow(r, ctx, level + 1))
+  let elided = []
+  const flush = () => {
+    if (!elided.length) return
+    // The citation needs line numbers, which do not exist until the target
+    // files are written. So a token goes in now, on a line of its own, and the
+    // second pass replaces the text WITHIN that line -- adding and removing no
+    // lines, so every recorded line number stays valid.
+    const token = nextToken('fold')
+    ctx.folds.set(token, { kind: 'fold', ids: elided.map(r => `${r.source}:${r.id}`), count: elided.length, pad: quote(level + 1) })
+    nested.push(`${quote(level + 1)}<!--${token}-->`)
+    elided = []
+  }
+  for (const [i, r] of ordered.entries()) {
+    const isEdge = i === 0 || i === ordered.length - 1
+    if (!isEdge && citableIn(r, ctx.ownRowIds)) { elided.push(r); continue }
+    flush()
+    // An edge row is shown compactly because the corpus holds it elsewhere; an
+    // uncitable row is shown whole because it does not.
+    if (citableIn(r, ctx.ownRowIds)) {
+      // An edge row is compact, so it needs its own pointer -- otherwise a
+      // result of one or two rows cites nothing and the reader has no way back
+      // to the record.
+      const token = nextToken('loc')
+      ctx.folds.set(token, { kind: 'loc', ids: [`${r.source}:${r.id}`], count: 1, pad: '' })
+      nested.push(compactRow(r, ctx, level + 1, `<!--${token}-->`))
+    } else {
+      nested.push(await expandRow(r, ctx, level + 1))
+    }
+  }
+  flush()
+
   const cut = level + 1 >= ctx.maxDepth
-    ? ` — depth ${ctx.maxDepth} reached, so calls inside these rows are not expanded`
+    ? ` — depth ${ctx.maxDepth} reached, so calls inside the rows held inline here are not expanded`
     : ''
   const note = result.note ? ` — ${result.note}` : ''
   // Blank lines on both sides of the marker: one to leave the stored-row HTML
@@ -672,6 +718,67 @@ async function expandRow(row, ctx, level) {
   return `${text}\n${quotedBlank(level)}\n${pad}<a id="${anchor}"></a>↳ ${descriptor.kind} returned ${ordered.length} row(s)`
     + `${result.ordered ? '' : ', in rank order'}${note}${cut}:\n${quotedBlank(level + 1)}\n`
     + nested.join(`\n${quotedBlank(level + 1)}\n`)
+}
+
+// The header line of a row, used both by the full record and by the compact
+// form a fold shows for its first and last row. One construction, so the two
+// cannot drift apart.
+function rowHeader(row, ctx, pad) {
+  const ts = String(row.timestamp ?? '(no timestamp)')
+  if (row.source === 'session') {
+    return `${pad}[${ts}] TRANSCRIPT  role=${row.role ?? '?'}  agent=${row.agentId ?? '?'}`
+      + `  session=${row.sessionId ?? '?'}  session#${row.id}`
+  }
+  const type = row.type || 'event'
+  const from = nameAtSend(row.from_id || row.from, row.fromName, row.fromNameNow, ctx)
+  const to = (row.recipients || [])
+    .map((id, i) => nameAtSend(id, row.toNames?.[i], row.toNamesNow?.[i], ctx))
+    .filter(Boolean).join(', ')
+  return `${pad}[${ts}] ${ACTOR[type] || type.toUpperCase()}  ${from}${to ? ` → ${to}` : ''}`
+    + `${row.id != null ? `  ${type}#${row.id}` : ''}${row.task_id ? `  task=${row.task_id}` : ''}`
+}
+
+// A row is citable when THIS EXACT row is somebody's own-row in this corpus.
+//
+// Membership is the wrong test and loses records: an out-of-window row sent by a
+// participant who IS in the corpus passes a membership check, gets elided, and
+// then has no location -- so its record is in no file at all. Project-source
+// rows fail both tests, but only this one is right about the first case.
+const citableIn = (row, ownRowIds) => ownRowIds.has(`${row.source}:${row.id}`)
+
+// What a fold shows for its first and last row: the real header line, and the
+// first line of the body that carries text, truncated. Not a summary -- the
+// row's own file holds it whole, and the fold cites where.
+function compactRow(row, ctx, level, marker = '') {
+  const pad = quote(level)
+  const head = `${rowHeader(row, ctx, pad)}${marker ? `  ${marker}` : ''}`
+  let preview = ''
+  if (row.source === 'session') preview = String(row.text ?? '')
+  else {
+    const { metadata } = readMetadata(row.metadata)
+    preview = eventBodyMarkdown({ ...row, metadata }, { limits: NO_LIMITS, full: true }) || ''
+  }
+  const firstLine = String(preview).split('\n').map(l => l.replace(/^[>\s]+/, '').trim()).find(Boolean) || ''
+  const clipped = firstLine.length > 160 ? `${firstLine.slice(0, 160)}…` : firstLine
+  return clipped ? `${head}\n${quote(level)}> ${clipped}` : head
+}
+
+// Lines in a file, counted by streaming: the files here reach hundreds of
+// megabytes and reading one whole is the ceiling this already removed once.
+function countLines(file) {
+  const fd = fs.openSync(file, 'r')
+  const buf = Buffer.alloc(1 << 20)
+  let lines = 0, read = 0, lastByte = 0
+  try {
+    while ((read = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      for (let i = 0; i < read; i++) if (buf[i] === 0x0A) lines++
+      lastByte = buf[read - 1]
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+  // A final line with no terminator still counts.
+  return lastByte === 0x0A ? lines : lines + 1
 }
 
 const slug = (s) => String(s || '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'unnamed'
@@ -860,6 +967,30 @@ const main = async () => {
     if (!selected.length) throw new Error('no participants in this window matched the selection')
     console.log(`writing ${selected.length} of ${streams.size} participant(s)`)
 
+    // Snapshotted here because the loop releases each stream as it finishes, so
+    // `streams.keys()` shrinks underneath it. A fold asks this set whether a
+    // returned row is held anywhere in the corpus.
+    // Every own-row id this corpus will hold, taken before the loop releases
+    // any stream. This -- not the participant set -- is what makes a row
+    // citable, so a row that exists nowhere here keeps its record inline.
+    const ownRowIds = new Set()
+    for (const agentId of selected) {
+      for (const r of (streams.get(agentId) || [])) {
+        if (r && r.id != null) ownRowIds.add(`${r.source}:${r.id}`)
+      }
+    }
+    // Where every own-row landed: file, its first and last line, and its
+    // ordinal in that file. The ordinal is what makes an exact contiguous run
+    // computable, so a citation never spans rows the expansion did not return.
+    const rowIndex = new Map()
+    // token -> { file, line } for every marker this run emitted.
+    const markerSites = new Map()
+    // token -> { file, line, ids, count, pad }, resolved after every file
+    // exists. The emitted line is recorded so resolution can require a marker
+    // to appear exactly where it was written, and so the bytes outside those
+    // lines can be checked.
+    const pendingFolds = new Map()
+
     for (const agentId of selected) {
       const project = projectOfId(agentId)
       // A reader may open one file and never see the corpus README, so each file
@@ -891,6 +1022,10 @@ const main = async () => {
       const ctx = {
         req, registryName, lookupName: registryName, maxDepth: DEPTH,
         expanded: new Map(), counter: 0, problem: problemHere,
+        // Every own-row id this corpus holds, so a fold can tell a row it may
+        // cite from one whose record it must keep inline. Folds are per file:
+        // the second pass resolves them against the line index.
+        ownRowIds, folds: new Map(),
       }
 
       const rendered = []
@@ -930,16 +1065,48 @@ const main = async () => {
       // returns a byte count and may write less than it was given, and ignoring
       // that return would truncate a chunk silently. `writeFileSync` writes all
       // of it, which is what the single-string write did.
+      const rel = path.relative(OUT, file)
+      // Line numbers are counted as they are written rather than read back:
+      // the header occupies its own lines, then each row, separated by one
+      // blank line. A row's span is what a citation points at.
+      // The header's own line count, counted rather than assumed: a per-file
+      // problem carries an error message, which can contain newlines.
+      const headerText = headerLines.join('\n')
+      let line = headerText.split('\n').length + 1
       const handle = fs.openSync(file, 'w')
       try {
-        fs.writeFileSync(handle, `${headerLines.join('\n')}\n`)
+        fs.writeFileSync(handle, `${headerText}\n`)
         for (const [i, row] of rendered.entries()) {
-          if (i) fs.writeFileSync(handle, '\n\n')
+          if (i) { fs.writeFileSync(handle, '\n\n'); line += 2 }
           fs.writeFileSync(handle, row)
+          const rowLines = String(row).split('\n')
+          const span = rowLines.length
+          // Where each marker actually landed. Resolution requires this exact
+          // file and line, so a marker-shaped string anywhere else in the
+          // corpus cannot be mistaken for one of ours.
+          for (const [k, l] of rowLines.entries()) {
+            const m = l.match(EMITTED_MARKER)
+            if (m) markerSites.set(m[1], { file: rel, line: line + k })
+          }
+          const own = rows[i]
+          if (own && own.id != null) {
+            rowIndex.set(`${own.source}:${own.id}`, { file: rel, start: line, end: line + span - 1, ordinal: i })
+          }
+          line += span - 1
         }
         fs.writeFileSync(handle, '\n')
       } finally {
         fs.closeSync(handle)
+      }
+      for (const [token, fold] of ctx.folds) {
+        const site = markerSites.get(token)
+        if (!site) {
+          // A marker that was registered but never written is a rendering bug,
+          // not a citation that can be resolved later.
+          throw new Error(`citation marker ${token} was registered for `
+            + `${path.relative(OUT, file)} but does not appear in the file that was written`)
+        }
+        pendingFolds.set(token, { ...fold, file, line: site.line })
       }
 
       counts.push({
@@ -955,6 +1122,151 @@ const main = async () => {
       // suggests. `selected` was taken before the loop, so deleting here does
       // not disturb the iteration.
       streams.delete(agentId)
+    }
+    // ---- second pass: resolve the citations -------------------------------
+    //
+    // Only now do line numbers exist for every file, so only now can a fold say
+    // where its elided rows are. Each token sits alone on a line; replacing the
+    // text within that line adds and removes no lines, so every number in
+    // `rowIndex` stays true.
+    if (pendingFolds.size) {
+      const byFile = new Map()
+      for (const [token, fold] of pendingFolds) {
+        if (!byFile.has(fold.file)) byFile.set(fold.file, true)
+      }
+      // Where an elided or compact row lives, as exact runs. Grouped by target
+      // file, and split wherever the rows are not adjacent in it -- a single
+      // range across a gap would silently include rows the call never returned.
+      const citationFor = (fold) => {
+        const groups = new Map()
+        let missing = 0
+        for (const id of fold.ids) {
+          const at = rowIndex.get(id)
+          if (!at) { missing++; continue }
+          if (!groups.has(at.file)) groups.set(at.file, [])
+          groups.get(at.file).push(at)
+        }
+        const cites = []
+        for (const [target, entries] of [...groups].sort()) {
+          entries.sort((a, b) => a.ordinal - b.ordinal)
+          const runs = []
+          for (const e of entries) {
+            const last = runs[runs.length - 1]
+            if (last && e.ordinal === last.lastOrdinal + 1) { last.end = e.end; last.lastOrdinal = e.ordinal }
+            else runs.push({ start: e.start, end: e.end, lastOrdinal: e.ordinal })
+          }
+          cites.push(`${target}:${runs.map(r => `${r.start}-${r.end}`).join(',')}`)
+        }
+        return { text: cites.join(' · '), missing, located: fold.ids.length - missing }
+      }
+
+      const TOKEN = EMITTED_MARKER
+      let resolvedTokens = 0, citedRows = 0, uncited = 0
+
+      // Split a line's bytes into its content and its terminator, so a
+      // replacement keeps whatever ended the line -- LF, CRLF, or nothing at
+      // end of file. Reading through readline instead would turn a recorded
+      // CRLF into an LF and change bytes no marker touches.
+      const splitTerminator = (buf) => {
+        if (buf.length && buf[buf.length - 1] === 0x0A) {
+          const crlf = buf.length > 1 && buf[buf.length - 2] === 0x0D
+          return [buf.subarray(0, buf.length - (crlf ? 2 : 1)), buf.subarray(buf.length - (crlf ? 2 : 1))]
+        }
+        return [buf, Buffer.alloc(0)]
+      }
+
+      for (const file of byFile.keys()) {
+        const tmp = `${file}.resolving`
+        const out = fs.openSync(tmp, 'w')
+        const input = fs.createReadStream(file)
+        let held = Buffer.alloc(0)
+        let lineNo = 0
+        // The lines this file's markers were written on, and the lines actually
+        // rewritten. If those two sets differ, something outside a marker line
+        // changed and the citations cannot be trusted.
+        const expectedLines = new Set()
+        for (const fold of pendingFolds.values()) if (fold.file === file) expectedLines.add(fold.line)
+        const rewritten = new Set()
+        const emitLine = (buf) => {
+          lineNo++
+          const [content, terminator] = splitTerminator(buf)
+          const text = content.toString('utf8')
+          const m = text.match(TOKEN)
+          if (!m) { fs.writeFileSync(out, buf); return }
+          const fold = pendingFolds.get(m[1])
+          // A marker is resolved only where it was written: right file, right
+          // line, still pending. Anything else is left exactly as it is and
+          // reported -- replacing it would rewrite recorded content or resolve
+          // one file's citation into another's.
+          if (!fold || fold.file !== file || fold.line !== lineNo) {
+            problem(`${path.relative(OUT, file)}:${lineNo} carries marker ${m[1]}`
+              + `${!fold ? ' with no pending citation' : fold.file !== file
+                ? ' belonging to another file' : ` emitted at line ${fold.line}`}`)
+            fs.writeFileSync(out, buf)
+            return
+          }
+          const { text: where, missing, located } = citationFor(fold)
+          citedRows += located
+          uncited += missing
+          const replacement = fold.kind === 'loc'
+            ? text.replace(TOKEN, where ? `· ${where}` : '· (not located)')
+            : `${fold.pad}⋯ ${fold.count} row(s) ⋯${where ? `  ${where}` : ''}${missing ? `  (${missing} not located)` : ''}`
+          if (replacement.includes('\n')) {
+            throw new Error(`resolving a citation produced a newline at ${path.relative(OUT, file)}:${lineNo}, `
+              + `which would shift every line number already recorded. Refusing to corrupt the citations.`)
+          }
+          resolvedTokens++
+          rewritten.add(lineNo)
+          pendingFolds.delete(m[1])
+          fs.writeFileSync(out, Buffer.concat([Buffer.from(replacement, 'utf8'), terminator]))
+        }
+        try {
+          for await (const chunk of input) {
+            held = held.length ? Buffer.concat([held, chunk]) : chunk
+            let at
+            while ((at = held.indexOf(0x0A)) !== -1) {
+              emitLine(held.subarray(0, at + 1))
+              held = held.subarray(at + 1)
+            }
+          }
+          if (held.length) emitLine(held)
+        } finally {
+          fs.closeSync(out)
+          input.destroy()
+        }
+        // Checked against the file still on disk, before the rename: the lines
+        // rewritten are exactly the lines markers were written on, the line
+        // count is unchanged, and every other line was written back as the same
+        // bytes it was read as.
+        const missed = [...expectedLines].filter(l => !rewritten.has(l))
+        const extra = [...rewritten].filter(l => !expectedLines.has(l))
+        if (missed.length || extra.length) {
+          throw new Error(`resolving citations in ${path.relative(OUT, file)} rewrote lines `
+            + `${extra.join(',') || 'none'} that held no marker and missed lines `
+            + `${missed.join(',') || 'none'} that did. Refusing to rename a file whose other bytes `
+            + `may have moved.`)
+        }
+        const beforeLines = lineNo
+        const afterLines = countLines(tmp)
+        if (beforeLines !== afterLines) {
+          throw new Error(`resolving citations changed ${path.relative(OUT, file)} from ${beforeLines} `
+            + `to ${afterLines} line(s), which invalidates every line number already recorded.`)
+        }
+        fs.renameSync(tmp, file)
+      }
+      console.log(`resolved ${resolvedTokens} citation(s) covering ${citedRows} row(s)`
+        + `${uncited ? `; ${uncited} could not be located and say so` : ''}`)
+      // A corpus with unresolved markers or unlocatable rows is not a usable
+      // citation corpus: a reader follows a token to nothing, or a record is
+      // neither inline nor anywhere to be found. Neither is a note.
+      if (uncited) {
+        throw new Error(`${uncited} elided row(s) had no location in the corpus. An elided row is only `
+          + `elided because this corpus holds it, so this means the index and the fold disagree.`)
+      }
+      if (pendingFolds.size) {
+        throw new Error(`${pendingFolds.size} citation marker(s) were never resolved, so the corpus `
+          + `contains markers a reader would follow to nothing.`)
+      }
     }
   } finally {
     close()
@@ -1044,6 +1356,34 @@ thread, \`semanticSearchRequest\` for a search, \`event-by-id\` for a
 
 The browser mounts one such level. This file expands ${DEPTH} level(s) and says
 where it stops.
+
+**An expansion cites its rows instead of copying them.** A call that returned
+many rows shows its first and last row compactly and then an ellipsis giving the
+file and exact line ranges where the remaining rows are held:
+
+    ⋯ 79 row(s) ⋯  projects/tlda/some-agent--fleet-abc123.md:12840-18992,19004-19060
+
+Each range is a run of rows that are adjacent in that file, so a range never
+covers rows the call did not return. Several ranges, or several files, appear
+when the returned rows are not one run.
+
+**Where a cited row's own record and its own expansions are.** A cited row is an
+own-row of the participant whose file is named, and that file holds its complete
+stored record and expands the calls recorded in it. So following a citation
+reaches the full treatment of that row; the fold does not reproduce it. **The
+depth bound of ${DEPTH} therefore applies to the rows this corpus keeps
+inline** — rows that no participant here holds — rather than to rows that are
+cited, which continue through their own location.
+
+**A returned row that no participant holds keeps its full record inline**, with
+its own calls expanded, because nothing else in the corpus carries it. That is
+how project-source rows and rows from outside the window are kept: what decides
+it is whether this exact row is some participant's own row here, not its
+timestamp and not whether its participants appear.
+
+Nothing in a fold is a summary. The first and last rows are the real header line
+and the first line of recorded text; the rest are counted and located, never
+described.
 
 **A read that already failed in this run is not retried.** A recorded call
 appears in many participants' streams, and re-reading one that times out costs
