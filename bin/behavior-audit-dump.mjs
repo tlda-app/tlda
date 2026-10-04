@@ -179,6 +179,32 @@ const quote = (level) => '> '.repeat(level)
 const quotedBlank = (level) => (level ? '>'.repeat(level) : '')
 const indentBlock = (text, pad) => String(text).split('\n').map(l => `${pad}${l}`).join('\n')
 
+// Close a code fence a recorded body left open.
+//
+// Bodies are emitted as Markdown, because a fenced block in a message is
+// supposed to render as a fenced block -- that is what the chat shows. But a
+// body whose fences do not balance leaves one open, and it then swallows
+// everything after it: the next row's header, its stored-row fold, the whole
+// structure, until some later body happens to close it. Across one real file
+// 462 fence lines sat in recorded bodies, balanced over the file as a whole and
+// therefore not balanced per body.
+//
+// The body's own bytes are untouched. A terminator is appended AFTER them when
+// one is needed, which is a repair to the document's structure rather than an
+// edit to the record.
+function sealFences(text) {
+  const lines = String(text).split('\n')
+  let open = null
+  for (const line of lines) {
+    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    if (!m) continue
+    const marker = m[1]
+    if (open === null) open = marker
+    else if (marker[0] === open[0] && marker.length >= open.length) open = null
+  }
+  return open === null ? String(text) : `${String(text)}\n${open}`
+}
+
 // A malformed metadata blob is reported and kept, never swallowed into `{}`:
 // an empty object renders as an event with no detail, which cannot be told from
 // an event that genuinely had none.
