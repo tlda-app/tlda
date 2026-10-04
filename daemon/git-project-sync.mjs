@@ -13,6 +13,7 @@ import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
 import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
+import { resolvesIntoBookLibrary } from '../shared/book-library.mjs'
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
 import { formatGuardedSourcePinTrailer, parseGuardedSourcePinTrailer } from '../shared/guarded-source-pin-trailers.mjs'
 import { atomicWrite } from '../shared/atomic-write.mjs'
@@ -340,7 +341,31 @@ export function createGitProjectSync({
               ? `${project}: ${candidate} references ${item.path || item.ref}, which is present but untracked — it joins the revision once it is staged`
               : `${project}: ${candidate} references ${item.path || item.ref}, which is not in the project — leaving it out of the revision`)
           }
-          closures.set(candidate, new Set(closure.files))
+          // THE DEAD BOUNDARY (SPEC §3, §5). The walk above is ordinary TLDA
+          // semantics and correctly finds `chapters/shared-code.qmd`, which the
+          // chapter really does `{{< include >}}`. This cut is the book-specific
+          // primitive: a reference RESOLVING into the repo's `shared/` or `data/` is
+          // dead, so it does not expand the live project — even though the document
+          // refers to it. §21: "mark the appropriate links dead, then let normal TLDA
+          // machinery do the rest."
+          //
+          // The candidate itself is never cut. A chapter can BE a library symlink —
+          // `chapters/ca-income.qmd` resolves into `shared/` — and cutting the root
+          // would empty its own closure. Deadness is about what a root reaches, not
+          // about where the root lives.
+          const live = new Set()
+          const cutToLibrary = []
+          for (const file of closure.files) {
+            if (file !== candidate && resolvesIntoBookLibrary(extracted, file)) {
+              cutToLibrary.push(file)
+              continue
+            }
+            live.add(file)
+          }
+          if (cutToLibrary.length) {
+            log.info?.(`${project}: ${candidate} reaches ${cutToLibrary.length} library file(s) across a dead boundary — not expanding the live project: ${cutToLibrary.slice(0, 6).join(', ')}${cutToLibrary.length > 6 ? ', …' : ''}`)
+          }
+          closures.set(candidate, live)
           continue
         }
         if (/\.html?$/i.test(candidate)) {
