@@ -6916,7 +6916,7 @@ export class FleetStore {
   // alias. It belongs in `tail` with the type and time bounds for one reason:
   // everything in `tail` is applied before `LIMIT`, and a filter applied after
   // it turns a page budget into a silent cut. See message-filter-sql.mjs.
-  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null }) {
+  _queryAgentEventsForSearch({ agent, types = null, excludeTypes = null, sinceTs = null, untilTs = null, afterId = 0, beforeId = null, limit = 200, filterSql = null, excludeToolActivity = false }) {
     // Aliased back to the bare names the outer UNION and hydrateEvents expect.
     // Qualifying is required, not tidiness: the received branch joins
     // `recipients`, which has its own `timestamp`, and an unqualified one there
@@ -6931,6 +6931,13 @@ export class FleetStore {
     // an ambiguous column, and the sent branch reads the same either way.
     if (types && types.length) { tail.push(`events.type IN (${types.map(() => '?').join(',')})`); tailParams.push(...types); }
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
+    // A tool call and an agent's own terminal prose are the SAME event type, so
+    // a caller that wants the conversation cannot say so with a type list. This
+    // predicate is the only thing that separates them, and it has to be on
+    // EVERY event path the search takes: a thread read reaches this one, not
+    // the generic branch, which is how the first attempt looked implemented and
+    // changed nothing.
+    if (excludeToolActivity) { tail.push(`(events.type != 'activity' OR json_extract(events.metadata, '$.tool') = '_text')`); }
     if (filterSql) { tail.push(`(${filterSql.sql})`); tailParams.push(...filterSql.params); }
     let order;
     let recvOrder;
@@ -7066,7 +7073,7 @@ export class FleetStore {
    * inside the query, so both directions are their own branch here, each
    * bounded on its own index the way the sent/received union already is.
    */
-  _queryPairEventsForSearch({ aIds, bIds, types = null, excludeTypes = null, sinceTs = null, untilTs = null, limit = 200 }) {
+  _queryPairEventsForSearch({ aIds, bIds, types = null, excludeTypes = null, sinceTs = null, untilTs = null, limit = 200, excludeToolActivity = false }) {
     const a = [...new Set(aIds || [])];
     const b = [...new Set(bIds || [])];
     if (!a.length || !b.length) return [];
@@ -7077,6 +7084,13 @@ export class FleetStore {
     const tailParams = [];
     if (types && types.length) { tail.push(`events.type IN (${types.map(() => '?').join(',')})`); tailParams.push(...types); }
     if (excludeTypes && excludeTypes.length) { tail.push(`events.type NOT IN (${excludeTypes.map(() => '?').join(',')})`); tailParams.push(...excludeTypes); }
+    // A tool call and an agent's own terminal prose are the SAME event type, so
+    // a caller that wants the conversation cannot say so with a type list. This
+    // predicate is the only thing that separates them, and it has to be on
+    // EVERY event path the search takes: a thread read reaches this one, not
+    // the generic branch, which is how the first attempt looked implemented and
+    // changed nothing.
+    if (excludeToolActivity) { tail.push(`(events.type != 'activity' OR json_extract(events.metadata, '$.tool') = '_text')`); }
     if (sinceTs) { tail.push('events.timestamp > ?'); tailParams.push(sinceTs); }
     if (untilTs) { tail.push('events.timestamp <= ?'); tailParams.push(untilTs); }
     const tailSql = tail.length ? ' AND ' + tail.join(' AND ') : '';
@@ -7604,6 +7618,7 @@ export class FleetStore {
             bIds: between.b,
             types: eventTypes,
             excludeTypes: excludeNotificationAttempts ? ['notification_attempt'] : null,
+            excludeToolActivity,
             sinceTs: since,
             untilTs: before,
             limit,
@@ -7627,6 +7642,7 @@ export class FleetStore {
               agent: span.id,
               types: eventTypes,
               excludeTypes: excludeNotificationAttempts ? ['notification_attempt'] : null,
+              excludeToolActivity,
               sinceTs,
               untilTs,
               limit,
