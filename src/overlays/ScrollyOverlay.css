@@ -7,9 +7,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(40px);
-  -webkit-backdrop-filter: blur(40px);
+  background: rgba(10, 12, 18, 0.35);
+  backdrop-filter: blur(60px);
+  -webkit-backdrop-filter: blur(60px);
   pointer-events: none;
   animation: scrolly-fade-in 0.3s ease;
 }
@@ -21,7 +21,7 @@
 
 /* Figure — centered, sized to leave room for text */
 .scrolly-figure-wrap {
-  max-width: 55%;
+  max-width: 92vw;
   max-height: calc(100vh - 200px);
   background: #0f0f1a;
   overflow: hidden;
@@ -31,16 +31,29 @@
    rather than being inverted to suit one. An <img> inherits nothing and themes
    nothing; the plate is the only lever, and it is the same one the figure
    shapes use. Padding because this figure stands alone rather than sitting in
-   a page, so its edges want air. */
+   a page, so its edges want air.
+
+   The width is the largest that fits the viewport with the caption's room,
+   from the figure's own aspect (--fig-ar, set on load). A max-width/max-height
+   pair cannot do this: the clamped axis leaves the other where it was, so a
+   portrait window letterboxes the plate. */
 .scrolly-figure {
-  max-width: 100%;
-  max-height: calc(100vh - 200px);
+  width: min(92vw, calc((100vh - 224px) * var(--fig-ar, 1) + 24px));
+  height: auto;
   display: block;
   object-fit: contain;
   transition: opacity 0.25s ease;
   background: var(--tlda-figure-plate);
   padding: 12px;
   border-radius: 6px;
+}
+
+/* Dark mode: the field stays light — colours and axes read as authored — but
+   at a paper tone instead of full white. Scoped to this overlay; canvas
+   figure shapes keep --tlda-figure-plate. */
+html[data-theme="dark"] .scrolly-figure,
+.tl-theme__dark .scrolly-figure {
+  background: #f2efe7;
 }
 
 .scrolly-figure[data-fading] {

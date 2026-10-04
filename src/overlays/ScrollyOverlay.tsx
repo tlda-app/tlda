@@ -108,11 +108,18 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
   // Crossfade: briefly fade out on image change
   const imgRef = useRef<HTMLImageElement>(null)
   const prevImgUrl = useRef<string | null>(null)
+  // The fit formula in ScrollyOverlay.css needs the figure's own aspect.
+  const noteFigureAspect = useCallback((img: HTMLImageElement | null) => {
+    if (img && img.naturalWidth && img.naturalHeight) {
+      img.style.setProperty('--fig-ar', String(img.naturalWidth / img.naturalHeight))
+    }
+  }, [])
   useEffect(() => {
     if (!activeRegion || !visible || dismissed) return
     const step = activeRegion.steps[activeStep]
     if (!step?.imageUrl || step.imageUrl === prevImgUrl.current) return
     const img = imgRef.current
+    noteFigureAspect(img)
     if (img && prevImgUrl.current !== null) {
       img.setAttribute('data-fading', '')
       requestAnimationFrame(() => {
@@ -120,7 +127,7 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
       })
     }
     prevImgUrl.current = step.imageUrl
-  }, [activeRegion, activeStep, visible, dismissed])
+  }, [activeRegion, activeStep, visible, dismissed, noteFigureAspect])
 
   if (!activeRegion || !visible || dismissed) return null
 
@@ -136,6 +143,7 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
           src={step.imageUrl}
           alt={step.label}
           key={step.imageUrl}
+          onLoad={e => noteFigureAspect(e.currentTarget)}
         />
       </div>
       {(step.label || step.text) && (
