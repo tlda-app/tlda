@@ -39,6 +39,22 @@ const cap = (value, limit) => {
 const indent = (value, prefix = '  ') =>
   String(value).split('\n').map(line => `${prefix}${line}`).join('\n')
 
+// A recorded tool argument, result or metadata blob is a LITERAL -- a shell
+// command, a diff, a JSON object. Emitted as prose it is interpreted: a command
+// that happens to contain HTML has its tags injected into the document, and one
+// containing Markdown gets formatted. The browser's own tool card shows these
+// as code for the same reason, so this fences them.
+//
+// The fence is longer than the longest backtick run in the content, because a
+// recorded command can contain a fence of its own and a three-backtick wrapper
+// around one closes early.
+function literalBlock(value, info = '') {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 1)
+  const longest = (String(text).match(/`+/g) || []).reduce((m, r) => Math.max(m, r.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}${info}\n${text}\n${fence}`
+}
+
 
 // Recorded and rendered above, so a raw dump of the rest is not a duplicate of
 // them. Everything outside this set goes out verbatim under `full`.
@@ -88,30 +104,30 @@ function activityBody(event, metadata, limits, full) {
   if (!arg && metadata.input != null) {
     arg = cap(metadata.input.command ?? metadata.input, limits?.arg)
   }
-  if (arg) parts.push(indent(arg))
+  if (arg) parts.push(literalBlock(arg))
 
   if (full && metadata.input != null) {
     // Both go in: the summary renders real newlines and reads, the JSON escapes
     // them and is exact. Suppressed only when they are the same string.
     const input = cap(metadata.input, limits?.input)
-    if (input && input !== arg) parts.push('  input:', indent(input, '    '))
+    if (input && input !== arg) parts.push('input:', literalBlock(input, 'json'))
   }
 
   // Presence, not truthiness: a recorded result of `""`, `0` or `false` is a
   // result, and `if (prettyResult)` would report it as missing.
   const hasResult = metadata.prettyResult !== undefined && metadata.prettyResult !== null
   if (hasResult) {
-    parts.push('  result:', indent(cap(metadata.prettyResult, limits?.result), '    '))
+    parts.push('result:', literalBlock(cap(metadata.prettyResult, limits?.result)))
   } else if (metadata.status === 'completed') {
     // `completed` is a recorded completion state, not a successful outcome, and
     // this says only what the event does or does not hold.
-    parts.push('  result: not present in this recorded event')
+    parts.push('result: not present in this recorded event')
   }
 
   if (full) {
     const rest = Object.entries(metadata).filter(([k]) => !RENDERED_METADATA_KEYS.has(k))
     if (rest.length) {
-      parts.push('  metadata:', indent(JSON.stringify(Object.fromEntries(rest), null, 1), '    '))
+      parts.push('metadata:', literalBlock(JSON.stringify(Object.fromEntries(rest), null, 1), 'json'))
     }
   }
   return parts.join('\n')
