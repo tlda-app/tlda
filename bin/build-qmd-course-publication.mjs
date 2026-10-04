@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 
 import { buildCoursePublication } from '../server/lib/course-publication-build.mjs'
 import { deriveCourseAppSpec } from '../server/lib/course-app-build.mjs'
-import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../server/lib/course-book-spec.mjs'
+import { deriveCourseBookSpec, applyCourseBookRenderSelection } from '../shared/course-book-spec.mjs'
 // MIGRATED, not deleted. This CLI used to reach into the book build engine for
 // nine internals and drive a render itself. The engine is gone, and the
 // replacement primitives do the same three things in the same order: compile one
@@ -20,7 +20,7 @@ import { compileQuartoRoot } from '../server/lib/build-quarto-root.mjs'
 import { newBuildId, retainArtifact } from '../server/lib/build-artifacts.mjs'
 import { linkBook } from '../server/lib/book-link.mjs'
 import { declaredEntriesOfRevision, declaredRootsOfRevision, stageRootOutput } from '../server/lib/build-quarto-project.mjs'
-import { copySourceTreeOverSeed } from '../server/lib/qmd-deck-roots.mjs'
+import { copySourceTreeOverSeed } from '../shared/qmd-deck-roots.mjs'
 
 function usage() {
   return 'usage: node bin/build-qmd-course-publication.mjs --source <course-checkout> --index <index-md> --output <dir> --static-builder <build-site.py> [--static-python <python>] [--figure-stamp N] [--source-revision <40-hex-sha>]'

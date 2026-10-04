@@ -224,7 +224,7 @@ test('qmd scope derivation falls back to declared book membership on empty manif
     // deck to its chapter for the per-document queue, which no longer exists --
     // so the deck roots themselves are what this mirrors now.
     const { declaredRootsOfRevision } = await import('./build-quarto-project.mjs')
-    const { qmdDeckRenderRoots } = await import('./qmd-deck-roots.mjs')
+    const { qmdDeckRenderRoots } = await import('../../shared/qmd-deck-roots.mjs')
     const project = await store.readProject(name)
     let scope = manifest.filter((rel) => existsSync(join(src, rel)))
     if (scope.length === 0) {

@@ -7,7 +7,7 @@ import { parseDocument } from 'yaml'
 // The engine that used to hold these is deleted. Both questions survive it: the
 // declared book roots are read by the surviving config reader, and the declared
 // decks by the module that carried that responsibility out.
-import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../../shared/quarto-project-config.mjs'
+import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from './quarto-project-config.mjs'
 import { qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const execFileAsync = promisify(execFile)

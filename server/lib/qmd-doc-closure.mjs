@@ -15,8 +15,8 @@ import {
   DocClosureError,
   computeDocClosure as computeDocClosureWith,
 } from '../../shared/qmd-doc-closure.mjs'
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
-import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
+import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
+import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 import { isQuartoRenderOutput } from '../../shared/source-manifest.mjs'
 
 // The three readers the adapter cannot import, in one place. A second consumer

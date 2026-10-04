@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { assembleCourseAppSite, copyCourseAppAssets, deriveCourseAppSpec, mergeStaticScheduleLinks } from './course-app-build.mjs'
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'course-app-build-'))

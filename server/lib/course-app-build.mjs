@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { declaredRootsOfRevision as quartoBookRoots } from './build-quarto-project.mjs'
 
 // Images are page dependencies that Quarto already owns.  They are not

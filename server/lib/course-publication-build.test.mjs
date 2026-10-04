@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 import { assembleCoursePublication, buildCoursePublication, linkIdenticalStaticToApp, publicationMetadata, seedCoursePublicationRender } from './course-publication-build.mjs'
-import { deriveCourseBookSpec } from './course-book-spec.mjs'
+import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { deriveCourseAppSpec } from './course-app-build.mjs'
 
 function fixture() {
