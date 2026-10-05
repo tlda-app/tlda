@@ -301,8 +301,12 @@ function MarkedPair({
       // only exists while the draft holds shapes, so nothing copied means the
       // copy failed — and that has to read as a failure here rather than as a
       // green count, which is what it did while delivering nothing.
-      setReturnStatus(returnedMarks
-        ? { pairKey, text: returnedLayerId ? `Returned ${returnedMarks} + voice` : `Returned ${returnedMarks}`, error: false }
+      const delivered = returnedMarks || returnedLayerId
+      const text = returnedMarks && returnedLayerId ? `Returned ${returnedMarks} + voice`
+        : returnedLayerId ? 'Returned voice'
+        : `Returned ${returnedMarks}`
+      setReturnStatus(delivered
+        ? { pairKey, text, error: false }
         : { pairKey, text: 'Returned nothing — the student received no marks', error: true })
       if (returnedLayerId) onLayerRecorded()
     } catch (error) {
