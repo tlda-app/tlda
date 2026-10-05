@@ -6,6 +6,7 @@ import { frameFromHudPresence } from '../wm/fleet-interaction-frame'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { loadLookup, clearLookupCache, loadHtmlToc, loadPageInfo, type LookupEntry, type HtmlTocEntry } from '../synctexLookup'
+import { aggregateDerivedBookToc } from '../bookCollection'
 import { deckNavIndex, enrichTocWithPageInfo } from '../routedAppPageNumber'
 import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
@@ -104,6 +105,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
+  const [derivedTocError, setDerivedTocError] = useState<string | null>(null)
   const [localAirplaneState, setLocalAirplaneState] = useState<AirplaneState>('off')
   const [localAirplaneProgress, setLocalAirplaneProgress] = useState<OfflineProgress>({ complete: 0, total: 0 })
   const [localAirplaneError, setLocalAirplaneError] = useState('')
@@ -373,6 +375,29 @@ export function TocTab({ query = '' }: { query?: string }) {
     setHeadings([])
     setHtmlToc(null)
     setCollapsed(null)
+    // A derived book has no book output of its own: its TOC aggregates the
+    // member outputs in collection order, with unlinked members as unbuilt
+    // rows. A failed aggregation names owner/revision/cause in the panel and
+    // never resolves as loaded-blank. Legacy books keep the book-output read
+    // below exactly as before.
+    if (book.derived) {
+      const collection = book.collection ?? []
+      const rev = book.manifestRev ? `@${book.manifestRev.slice(0, 8)}` : ''
+      setDerivedTocError(null)
+      void (async () => {
+        try {
+          const toc = await aggregateDerivedBookToc(collection)
+          if (cancelled) return
+          setHtmlToc(toc)
+          setTocLoaded(true)
+        } catch (error) {
+          if (cancelled) return
+          const cause = error instanceof Error ? error.message : String(error)
+          setDerivedTocError(`Whole-book contents unavailable for ${book.bookName}${rev}: ${cause}`)
+        }
+      })()
+      return () => { cancelled = true }
+    }
     void (async () => {
       try {
         const toc = await loadHtmlToc(book.bookName)
@@ -557,9 +582,11 @@ export function TocTab({ query = '' }: { query?: string }) {
   const [tocDragOver, setTocDragOver] = useState(false)
   const [tocAdding, setTocAdding] = useState<string | null>(null)
 
-  // Shared chapter-add logic: create markdown project from content, add to book
+  // Shared chapter-add logic: create markdown project from content, add to book.
+  // Legacy books only — a derived book's membership comes from the served
+  // manifest collection and is never written through the members endpoint.
   async function addChapterFromContent(title: string, text: string) {
-    if (!book) return
+    if (!book || book.derived) return
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'chapter'
     setTocAdding(title)
     try {
@@ -597,7 +624,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   }
 
   function handleTocDragOver(e: ReactDragEvent) {
-    if (!book) return
+    if (!book || book.derived) return
     const types = e.dataTransfer?.types
     if (!types?.includes('text/plain')) return
     e.preventDefault()
@@ -612,7 +639,7 @@ export function TocTab({ query = '' }: { query?: string }) {
 
   async function handleTocDrop(e: ReactDragEvent) {
     setTocDragOver(false)
-    if (!book) return
+    if (!book || book.derived) return
 
     // Parse drop payload from a canvas chapter-note.
     let item: Record<string, any> | null = null
@@ -631,7 +658,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     }
   }
 
-  const tocDropProps = book ? {
+  const tocDropProps = book && !book.derived ? {
     onDragOver: handleTocDragOver,
     onDragLeave: handleTocDragLeave,
     onDrop: handleTocDrop,
@@ -846,6 +873,9 @@ export function TocTab({ query = '' }: { query?: string }) {
       )}
       {tocLoaded && !normalizedQuery && items.length === 0 && (
         <div className="panel-empty">No headings found</div>
+      )}
+      {derivedTocError && !normalizedQuery && items.length === 0 && (
+        <div className="panel-empty">{derivedTocError}</div>
       )}
       {/* TOC */}
       {items.map((h, i) => {

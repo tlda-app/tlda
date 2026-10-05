@@ -923,6 +923,35 @@ body.tlda-pan-mode * {
   font-family: 'SF Mono', Menlo, Consolas, monospace;
 }
 
+/* Manifest-derived book containers. The container opens the continuous book
+   view; the fold triangle unfolds the chapter children beneath it. Children
+   indent one step to show the nesting; unlinked chapters are inert. */
+.book-container-fold {
+  display: inline-block;
+  margin-right: 6px;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: middle;
+}
+
+.book-child-row .project-index-name {
+  padding-left: 28px;
+}
+
+.book-unlinked-row {
+  cursor: default;
+}
+
+.book-unlinked-row:hover {
+  background: none;
+}
+
+/* A failed book-collections read names itself above the rows instead of
+   rendering a bookless index that looks complete. */
+.project-index-books-error {
+  padding: 4px 12px 8px;
+}
+
 .picker-archive {
   width: 2rem;
   text-align: center;

@@ -120,6 +120,50 @@ export async function fetchDocConfig(projectName: string, includePageInfo = fals
   }
 }
 
+// A book collection, derived live by the server from an owner's accepted
+// manifest. `members` is in manifest order; `state` says whether the computed
+// name resolves to a project bound to that root. Unresolved members are part
+// of the collection — the container shows them, it never drops them.
+export interface BookCollectionMember {
+  item: string
+  name: string
+  title: string
+  state: 'linked' | 'no-project' | 'root-mismatch'
+}
+
+export interface BookCollection {
+  owner: string
+  manifestRev: string
+  members: BookCollectionMember[]
+}
+
+export interface BookCollectionError {
+  owner: string
+  revision: string | null
+  cause: string
+}
+
+// Fetch book collections at runtime. A published copy has no server to derive
+// them, so files mode returns empty — the only silent empty this function
+// produces. In store mode every failure (HTTP, network, malformed payload)
+// throws: an index that cannot read its books says so visibly instead of
+// rendering a bookless index that looks complete.
+export async function fetchBookCollections(): Promise<{ collections: BookCollection[]; errors: BookCollectionError[] }> {
+  if (PAGES_FROM === 'files') return { collections: [], errors: [] }
+  const resp = await fetch(`${ASSET_BASE}/api/projects/book-collections`)
+  if (resp.status === 401 || resp.status === 403) {
+    throw new Error('Authentication required. Add ?token=TOKEN to the URL.')
+  }
+  if (!resp.ok) {
+    throw new Error(`Book collections unavailable: HTTP ${resp.status}`)
+  }
+  const data = await resp.json()
+  if (!data || typeof data !== 'object' || !Array.isArray(data.collections) || !Array.isArray(data.errors)) {
+    throw new Error('Book collections unavailable: malformed response')
+  }
+  return { collections: data.collections, errors: data.errors }
+}
+
 // Fetch document manifest at runtime — derives basePath from key
 export async function fetchManifest(bustCache = false): Promise<Record<string, DocConfig>> {
   try {

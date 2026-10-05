@@ -29,6 +29,8 @@ import { documentAxes } from '../../shared/document-formats.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { documentRootsIn, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
+import { BOOK_NAMES, QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
+import { parse as parseYaml } from 'yaml'
 
 let projectsDir = null
 let projectFilesDb = null
@@ -128,6 +130,43 @@ export async function readProject(name) {
   // `documentAxes` prefers axes already on the record, so an explicitly-declared
   // project keeps its own answer and this only fills the gap.
   return { ...sharedProject, ...documentAxes(sharedProject) }
+}
+
+/**
+ * The Quarto project config a revision carries, or null when it carries none.
+ *
+ * ONE batched blob read, not a materialization: the four candidate names go in
+ * one `readRevisionFiles` call. The name order and the pointer rule are the
+ * same rule `liveRootsDeclaredAt` (build-dispatch.mjs) reads by — `_quarto.yml`
+ * is a git symlink in this course (mode 120000, whose bytes are the target
+ * path), so a pointer string is not a config and the first object declaring a
+ * project or a book wins.
+ *
+ * Throws naming project/revision/cause when the read itself fails or the bytes
+ * are not YAML. Absence (no revision, no candidates, no declaring config)
+ * returns null and is a valid no-book answer, not an error.
+ */
+export async function readQuartoConfigAtRevision(project, revision) {
+  if (!revision) return null
+  const names = [...QUARTO_NAMES, ...BOOK_NAMES]
+  let blobs
+  try {
+    blobs = await (await sourceLifecycleStore(project)).readRevisionFiles(revision, names)
+  } catch (error) {
+    throw new Error(`${project}: could not read its accepted manifest at ${revision}: ${error?.message || error}`)
+  }
+  for (const name of names) {
+    const bytes = blobs.get(name)
+    if (!bytes) continue
+    let parsed
+    try {
+      parsed = parseYaml(bytes.toString('utf8'))
+    } catch (error) {
+      throw new Error(`${project}: ${name} at ${revision} is not readable as YAML: ${error?.message || error}`)
+    }
+    if (parsed?.project || parsed?.book) return { rel: name, parsed }
+  }
+  return null
 }
 
 // No default for mainFile. A caller that does not name one does not know one,

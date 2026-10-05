@@ -147,6 +147,27 @@ export function findQuartoProjectConfigSync(root, { eligible = isBookConfig, fal
 }
 
 /**
+ * Project name for a manifest item: its filename without the extension.
+ *
+ * `chapters/chapter-sampling.qmd` becomes `chapter-sampling`. Names are the
+ * addressable thing a person types, so the directory is dropped rather than slugged
+ * into them — and a collision between two items with the same basename surfaces as
+ * "exists, left alone" rather than silently rebinding the first one.
+ *
+ * Moved here from `cli/tlda.mjs` so the CLI creator and the book-collection
+ * reader compute the same name from the same rule. It computes a CANDIDATE name;
+ * it never proves an existing same-name project is bound to that root.
+ */
+export function bookItemProjectName(item) {
+  return String(item).split('/').pop().replace(/\.[^.]+$/, '')
+}
+
+/** Title from the item name: hyphens to spaces, words capitalised. */
+export function bookItemTitle(item) {
+  return bookItemProjectName(item).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+}
+
+/**
  * The `.qmd` roots a book config declares, in manifest order, deduped.
  *
  * Quarto's book list is `book.chapters`, where an entry is a path, a nested list,

@@ -43,6 +43,7 @@ import {
   liveProjectDir,
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
+import { deriveBookCollections } from '../lib/book-collections.mjs'
 import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
@@ -412,6 +413,22 @@ router.get('/events/stream', requireRead, async (req, res) => {
 router.get('/archived', requireRead, async (req, res) => {
   const projects = (await listProjects()).filter(p => p.archived)
   res.json({ projects })
+})
+
+// Book collections, derived live from accepted manifests.
+//
+// A collection is a project whose accepted revision carries a manifest
+// declaring book items, with those items in manifest order and each one's
+// project binding validated. Read-only and additive like `/:name/document-roots`:
+// it computes from existing state and stores nothing. `errors` carries one
+// entry per owner whose manifest could not be read or parsed; a valid
+// no-book declaration appears in neither array.
+router.get('/book-collections', requireRead, async (req, res) => {
+  try {
+    res.json(await deriveBookCollections())
+  } catch (e) {
+    res.status(500).json({ error: e.message })
+  }
 })
 
 // Create project

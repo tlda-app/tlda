@@ -31,7 +31,7 @@ import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { surfaceServesPublishRawApp } from './lib/publish-capability.mjs'
 import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl } from './lib/share-url.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
-import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
+import { bookItemProjectName, bookItemTitle, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { planLaunchdApply } from './lib/config-apply-plan.mjs'
 import { assertOwnerCapableLaunchdManager, transitionLaunchdJob } from './lib/config-apply-transition.mjs'
 import { declaredLaunchdEnvNames, formatMissingLaunchdEnvWarning, renderEnvironmentPlist, resolveLaunchdEnv } from './lib/config-apply-env.mjs'
@@ -1180,23 +1180,6 @@ async function cmdBookLinkManifest() {
   // A failure is reported as a failure. Half a book is not a linked book, and the
   // exit status is what a script or a person reads.
   if (failed.length) process.exit(1)
-}
-
-/**
- * Project name for a manifest item: its filename without the extension.
- *
- * `chapters/chapter-sampling.qmd` becomes `chapter-sampling`. Names are the
- * addressable thing a person types, so the directory is dropped rather than slugged
- * into them — and a collision between two items with the same basename surfaces as
- * "exists, left alone" rather than silently rebinding the first one.
- */
-function bookItemProjectName(item) {
-  return basename(String(item)).replace(/\.[^.]+$/, '')
-}
-
-/** Title from the item name: hyphens to spaces, words capitalised. */
-function bookItemTitle(item) {
-  return bookItemProjectName(item).replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
 }
 
 async function cmdBook() {

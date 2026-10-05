@@ -15,7 +15,7 @@ import { SvgDocumentEditor } from './SvgDocument'
 import { fetchDocumentManifest, loadDocumentByFormat, projectInfoUrl } from './loaders/documentFormatLoader'
 import { STORE_HTTP } from './activeConfig'
 import { clearDocumentStores } from './stores'
-import { BookContext, type BookMember, type BookContextValue } from './BookContext'
+import { BookContext, type BookMember, type BookContextValue, type DerivedCollectionMember } from './BookContext'
 import { LayersContext } from './classroom/layersContext'
 import { useDocumentLayers } from './classroom/useDocumentLayers'
 import { findBookMemberIndex } from './bookMemberNavigation'
@@ -42,6 +42,9 @@ interface BookViewerProps {
   bookName: string
   members: BookMember[]
   onEditorMount?: (editor: Editor | null) => void
+  derived?: boolean
+  collection?: DerivedCollectionMember[]
+  manifestRev?: string
 }
 
 /**
@@ -104,7 +107,7 @@ function attemptFleetCarry(editor: Editor, snapshot: FleetCarrySnapshot) {
   }
 }
 
-export function BookViewer({ bookName, members, onEditorMount }: BookViewerProps) {
+export function BookViewer({ bookName, members, onEditorMount, derived, collection, manifestRev }: BookViewerProps) {
   const [activeIndex, setActiveIndex] = useState(0)
   const [activeVariant, setActiveVariant] = useState<'slides' | null>(null)
   const [document, setDocument] = useState<SvgDocument | null>(null)
@@ -306,30 +309,39 @@ export function BookViewer({ bookName, members, onEditorMount }: BookViewerProps
     return () => window.removeEventListener('message', handleMessage)
   }, [members, activeIndex, activeVariant, switchTo])
 
-  // Handle fleet-open-doc events: add member to book and switch to it
+  // Handle fleet-open-doc events: switch to a known member, or add the doc and
+  // switch to it. Membership is immutable for a derived book, but navigation
+  // is not — the known-member branch below runs for both kinds, and only the
+  // add-unknown PATCH is legacy-only. The legacy observable behavior is
+  // unchanged: same claims, same switches, same PATCH payloads.
   useEffect(() => {
     function handleOpenDoc(e: Event) {
       const { docName, book } = (e as CustomEvent).detail
       if (book && book !== bookName) return // wrong book — let it open in new tab
-      e.preventDefault() // signal we handled it
       const idx = members.findIndex(m => m.key === docName || m.name === docName)
       if (idx !== -1) {
+        e.preventDefault() // signal we handled it
         switchTo(idx)
-      } else {
-        // New member — add via API, then reload members (App.tsx watches manifest)
-        fetch(`/api/projects/${encodeURIComponent(bookName)}/members`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ add: docName }),
-        }).then(() => {
-          // Trigger manifest reload by updating URL hash
-          window.location.hash = docName
-        }).catch(console.error)
+        return
       }
+      // Unknown doc in a derived book: membership comes from the served
+      // manifest collection, so this viewer does not claim it — it opens
+      // elsewhere, as if this viewer were not a book at all.
+      if (derived) return
+      e.preventDefault() // signal we handled it
+      // New member — add via API, then reload members (App.tsx watches manifest)
+      fetch(`/api/projects/${encodeURIComponent(bookName)}/members`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ add: docName }),
+      }).then(() => {
+        // Trigger manifest reload by updating URL hash
+        window.location.hash = docName
+      }).catch(console.error)
     }
     window.addEventListener('fleet-open-doc', handleOpenDoc)
     return () => window.removeEventListener('fleet-open-doc', handleOpenDoc)
-  }, [bookName, members, switchTo])
+  }, [bookName, members, switchTo, derived])
 
   // After a cross-member switch completes, navigate to pending anchor
   useEffect(() => {
@@ -377,7 +389,8 @@ export function BookViewer({ bookName, members, onEditorMount }: BookViewerProps
     airplaneProgress,
     airplaneError,
     toggleAirplaneMode,
-  }), [bookName, members, activeIndex, switchTo, airplaneState, airplaneProgress, airplaneError, toggleAirplaneMode])
+    ...(derived ? { derived: true as const, collection, manifestRev } : {}),
+  }), [bookName, members, activeIndex, switchTo, airplaneState, airplaneProgress, airplaneError, toggleAirplaneMode, derived, collection, manifestRev])
 
   // The book's editor, kept so the overlay above it can follow its camera and
   // its tool selection. Passed on to the original caller unchanged.

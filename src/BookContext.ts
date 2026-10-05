@@ -17,6 +17,13 @@ export interface BookMember {
   sessionAt?: number  // timestamp of last push with session tag (for hot session)
 }
 
+export interface DerivedCollectionMember {
+  name: string
+  title: string
+  item: string
+  linked: boolean
+}
+
 export interface BookContextValue {
   bookName: string
   members: BookMember[]
@@ -26,6 +33,20 @@ export interface BookContextValue {
   airplaneProgress: OfflineProgress
   airplaneError: string
   toggleAirplaneMode: () => void
+  // Manifest-derived books only. Absent means the legacy book project: members
+  // from stored config, TOC from the book's own output, membership mutable
+  // through the members endpoint. Derived books resolve members from the
+  // served collection, aggregate the TOC from member outputs, and never write
+  // membership — every derived-only branch keys on this flag, and the legacy
+  // path behaves exactly as before.
+  derived?: boolean
+  // The full ordered collection for a derived book, including unlinked members
+  // the viewer cannot load but the TOC still lists. Legacy books leave this
+  // absent and TocTab reads the book output as before.
+  collection?: DerivedCollectionMember[]
+  // The accepted manifest revision the derived collection was read from.
+  // Surfaced in failures so a stale or broken read names its revision.
+  manifestRev?: string
 }
 
 export const BookContext = createContext<BookContextValue | null>(null)
