@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
-import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
+import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -1299,6 +1299,24 @@ export function createGitProjectSync({
       })
     const baselineState = await settledCommit({ extraAdd: preserve })
     const baseline = baselineState ? baselineState.commit : null
+    let mergePin = pin
+    if (hasExpectedRevision && pin !== null) {
+      let pinMessage = null
+      try {
+        pinMessage = (await git(['log', '-1', '--format=%B', pin])).stdout
+      } catch (error) {
+        return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} cannot be read in this checkout: ${error?.message || error}` }
+      }
+      const named = parseBuildTreeTrailer(pinMessage)
+      if (!named) {
+        return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} names no build tree; refusing to merge its filtered tree against the full baseline` }
+      }
+      try {
+        mergePin = (await git(['rev-parse', '--verify', `${named}^{commit}`])).stdout.trim()
+      } catch (error) {
+        return { ok: false, status: 'pin-unavailable', reason: `the pinned revision ${pin} names build tree ${named}, which is not available in this checkout: ${error?.message || error}` }
+      }
+    }
     // Candidate base. A guarded SHA reuses the existing fixed-pin merge
     // judgment: `combineWithAcceptedHead` merges entirely in the object
     // database and content-automerges disjoint same-file edits — the conflict
@@ -1313,7 +1331,7 @@ export function createGitProjectSync({
     const parents = []
     if (hasExpectedRevision && pin !== null) {
       parents.push(pin)
-      if (!baseline || baseline === pin) seed = pin
+      if (!baseline || baseline === pin) seed = mergePin
       else parents.push(baseline)
     } else if (baseline) {
       seed = baseline
@@ -1323,7 +1341,7 @@ export function createGitProjectSync({
       if (seed) seedTree = (await git(['rev-parse', `${seed}^{tree}`])).stdout.trim()
       else seedTree = EMPTY_TREE
     } else {
-      const merge = await combineWithAcceptedHead(pin, baseline)
+      const merge = await combineWithAcceptedHead(mergePin, baseline)
       if (!merge.ok) {
         if (merge.status === 'unrelated-histories') {
           return { ok: false, status: 'unrelated-histories', reason: `guarded pin ${pin} shares no history with the preserved baseline; adopting one lineage is an operator act` }
@@ -1342,14 +1360,14 @@ export function createGitProjectSync({
         // past the judgment — so it refuses as a structural conflict instead.
         if (requested.size) {
           const stripTypes = new Map()
-          for (const side of [pin, baseline]) {
+          for (const side of [mergePin, baseline]) {
             for (const record of (await git(['ls-tree', '-z', side, '--', ...requested])).stdout.split('\0').filter(Boolean)) {
               const tab = record.indexOf('\t')
               if (tab < 0) continue
               stripTypes.set(`${side}\0${record.slice(tab + 1)}`, record.slice(0, tab).split(/\s+/)[1])
             }
           }
-          const blocked = [...requested].filter(filePath => stripTypes.get(`${pin}\0${filePath}`) === 'tree' || stripTypes.get(`${baseline}\0${filePath}`) === 'tree')
+          const blocked = [...requested].filter(filePath => stripTypes.get(`${mergePin}\0${filePath}`) === 'tree' || stripTypes.get(`${baseline}\0${filePath}`) === 'tree')
           if (blocked.length) {
             const paths = blocked.slice(0, 10)
             return { ok: false, status: 'conflicted', reason: `requested paths collide structurally with preserved directories (${paths.join(', ')}${blocked.length > paths.length ? ', …' : ''}); rebase the request onto the current head explicitly` }
@@ -1358,7 +1376,7 @@ export function createGitProjectSync({
         const stripIndex = path.join(os.tmpdir(), `tlda-room-strip-${process.pid}-${Date.now()}`)
         const stripped = []
         try {
-          for (const side of [pin, baseline]) {
+          for (const side of [mergePin, baseline]) {
             const stripEnv = { ...process.env, GIT_INDEX_FILE: stripIndex }
             await git(['read-tree', side], { env: stripEnv })
             if (requested.size) await git(['update-index', '--force-remove', '--', ...requested], { env: stripEnv })
