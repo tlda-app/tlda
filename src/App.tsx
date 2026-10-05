@@ -1299,10 +1299,16 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     : selectedAgentFilter || initialChatFilter
   useEffect(() => {
     const controller = new AbortController()
+    const requested = requestedHistoriesRef.current
     const projectNames = (visibleProjectKey ? visibleProjectKey.split('\n') : [])
-      .filter(name => !requestedHistoriesRef.current.has(name))
+      .filter(name => !requested.has(name))
     if (projectNames.length === 0) return
-    for (const name of projectNames) requestedHistoriesRef.current.add(name)
+    // A run settles exactly once. Success keeps its names reserved (loaded);
+    // cleanup releases only names this run marked but never loaded, so a
+    // superseding run re-requests them synchronously. Late handlers after
+    // cleanup change nothing: a later run may own these names now.
+    let settled = false
+    for (const name of projectNames) requested.add(name)
     async function fetchChangelogs() {
       const batches: string[][] = []
       for (let i = 0; i < projectNames.length; i += HISTORY_CHANGELOG_BATCH_SIZE) {
@@ -1322,16 +1328,25 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     }
     fetchChangelogs()
       .then(data => {
+        if (settled) return
+        settled = true
         setHistoryError(null)
         setChangelogs(current => ({ ...current, ...data }))
       })
       .catch(error => {
+        if (settled) return
         if (error.name === 'AbortError') return
-        for (const name of projectNames) requestedHistoriesRef.current.delete(name)
+        settled = true
+        for (const name of projectNames) requested.delete(name)
         setHistoryError('History unavailable')
         console.warn('[app] project history batch fetch failed:', error.message)
       })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (settled) return
+      settled = true
+      for (const name of projectNames) requested.delete(name)
+    }
   }, [visibleProjectKey])
 
   const timeRange = historyIndex?.oldest
