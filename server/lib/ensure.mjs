@@ -220,6 +220,24 @@ function findRecipe(target) {
   return null
 }
 
+/**
+ * Copy of a DVI buffer with the preamble comment masked to zero.
+ * Per the TeX DVItype spec (§17) byte 0 is the pre opcode (247), byte 1
+ * is the id byte (2), byte 14 is the comment length k, and bytes 15..15+k
+ * are the comment, which the spec leaves uninterpreted — so every byte
+ * outside it is compared and the comment itself is excluded. Returns null
+ * when the buffer does not parse as a standard DVI preamble; callers then
+ * compare raw bytes, preserving strict equality for other files.
+ */
+function dviMaskedPreambleComment(buf) {
+  if (!buf || buf.length < 15 || buf[0] !== 247 || buf[1] !== 2) return null
+  const k = buf[14]
+  if (15 + k > buf.length) return null
+  const masked = Buffer.from(buf)
+  masked.fill(0, 15, 15 + k)
+  return masked
+}
+
 const RECIPES = [
   // ── <texBase>.dvi ─────────────────────────────────────────────────────────
   // Live: handed off to runBuild which builds the entire project.
@@ -285,7 +303,8 @@ const RECIPES = [
   // this.
   //
   // Coherence is MEASURED on two independent gates, never assumed. First,
-  // the throwaway DVI must equal the cached DVI byte-for-byte, proving the
+  // the throwaway DVI must equal the cached DVI outside the uninterpreted
+  // preamble comment (DVItype §17: not interpreted further), showing the
   // current toolchain still reproduces this render. That alone does not
   // prove the line mapping: a nonprinting .bbl change can preserve rendered
   // bytes while shifting line numbers, and the resolver indexes
@@ -317,10 +336,18 @@ const RECIPES = [
       try {
         const { compileDir, dviPath, synctexPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
         const freshDvi = readFileSync(dviPath)
-        if (!freshDvi.equals(cachedDvi)) {
+        // Gate 1 compares every byte outside the preamble comment
+        // (DVItype §17: uninterpreted); other files compare raw.
+        const freshMasked = dviMaskedPreambleComment(freshDvi)
+        const cachedMasked = dviMaskedPreambleComment(cachedDvi)
+        const dviEqual = (freshMasked && cachedMasked)
+          ? freshMasked.equals(cachedMasked)
+          : freshDvi.equals(cachedDvi)
+        if (!dviEqual) {
           throw new Error(
             `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
-            `throwaway DVI (${freshDvi.length} bytes) differs from cached DVI (${cachedDvi.length} bytes); ` +
+            `throwaway DVI (${freshDvi.length} bytes) differs from cached DVI (${cachedDvi.length} bytes) ` +
+            `outside the preamble comment; ` +
             `the current toolchain does not reproduce this render, so no coherent .bbl can be supplied`,
           )
         }
@@ -328,7 +355,7 @@ const RECIPES = [
         if (!existsSync(freshBbl)) {
           throw new Error(
             `[ensure] no ${target} for ${ctx.name}@${ctx.version}: ` +
-            `a byte-identical recompile produced no .bbl, so this version has no bibliography`,
+            `a recompile equal outside the preamble comment produced no .bbl, so this version has no bibliography`,
           )
         }
         const cachedSynctex = artifactPath(ctx, `${texBase}.synctex.gz`)
