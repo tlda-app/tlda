@@ -145,11 +145,18 @@ export function linkIdenticalStaticToApp(staticDir, appDir) {
  * Only the publication's own paths move: the `static/` and `app/` halves and
  * the root redirect. Every other existing byte in the output stays — flat
  * served pages, assets, manifests — because the slot already serves them and
- * the published-tree consumer inventories the halves independently. A stage
- * missing either half's proof file refuses instead of installing, so a failed
- * assembly never reaches the served tree. The root redirect is written only
- * when the root has none; a differing one is preserved and reported, since it
- * is a served byte this publication does not own.
+ * the published-tree consumer inventories the halves independently.
+ *
+ * The whole stage is read and validated before anything is mutated. Each
+ * existing half moves aside into the stage first and its replacement moves in
+ * after, so no existing half is ever deleted to make room for a replacement
+ * that then fails to install; the asides drop only once the install is fully
+ * in place. Any install failure rolls this operation's halves back — freshly
+ * installed halves come out, asides move home, a root redirect this operation
+ * wrote comes out — and the original error propagates. The root redirect is
+ * written only when the root has none; a differing one is preserved and its
+ * disposition is returned (not just logged), since it is a served byte this
+ * publication does not own and the CLI result must not claim it was installed.
  */
 export function installPublicationHalves(stageRoot, outputRoot, log = console.log) {
   const stage = resolve(stageRoot)
@@ -160,19 +167,47 @@ export function installPublicationHalves(stageRoot, outputRoot, log = console.lo
   if (!existsSync(join(stage, 'app', 'page-info.json'))) {
     throw new Error('staged publication has no app/page-info.json; refusing to install')
   }
-  mkdirSync(root, { recursive: true })
-  for (const half of ['static', 'app']) {
-    rmSync(join(root, half), { recursive: true, force: true })
-    renameSync(join(stage, half), join(root, half))
+  const stagedIndexPath = join(stage, 'index.html')
+  if (!existsSync(stagedIndexPath)) {
+    throw new Error('staged publication has no index.html; refusing to install')
   }
-  const stagedIndex = readFileSync(join(stage, 'index.html'), 'utf8')
+  const stagedIndex = readFileSync(stagedIndexPath, 'utf8')
   const rootIndex = join(root, 'index.html')
-  if (!existsSync(rootIndex)) {
-    writeFileSync(rootIndex, stagedIndex)
-  } else if (readFileSync(rootIndex, 'utf8') !== stagedIndex) {
-    log(`[qmd] preserved existing ${rootIndex}; staged publication index not installed`)
+  const rootExisted = existsSync(rootIndex)
+  const rootPreserved = rootExisted && readFileSync(rootIndex, 'utf8') !== stagedIndex
+  mkdirSync(root, { recursive: true })
+  const stashed = []
+  const installed = []
+  try {
+    for (const half of ['static', 'app']) {
+      const live = join(root, half)
+      if (existsSync(live)) {
+        const stash = join(stage, `.${half}.prev`)
+        renameSync(live, stash)
+        stashed.push({ live, stash })
+      }
+      renameSync(join(stage, half), live)
+      installed.push(half)
+    }
+    if (!rootExisted) {
+      writeFileSync(rootIndex, stagedIndex)
+    } else if (rootPreserved) {
+      log(`[qmd] preserved existing ${rootIndex}; staged publication index not installed`)
+    }
+  } catch (error) {
+    for (const half of installed) rmSync(join(root, half), { recursive: true, force: true })
+    for (const { live, stash } of stashed.reverse()) {
+      if (existsSync(stash)) renameSync(stash, live)
+    }
+    if (!rootExisted) rmSync(rootIndex, { force: true })
+    throw error
   }
-  return { staticDir: join(root, 'static'), appDir: join(root, 'app') }
+  for (const { stash } of stashed) rmSync(stash, { recursive: true, force: true })
+  return {
+    staticDir: join(root, 'static'),
+    appDir: join(root, 'app'),
+    rootIndex: !rootExisted ? 'installed' : rootPreserved ? 'preserved-existing' : 'already-installed',
+  }
 }
 
 export async function assembleCoursePublication(courseDir, indexFile, renderedDir, outputDir, assembleStatic, appSpec = null) {

@@ -101,8 +101,10 @@ try {
     })
   })
   // Only a completed assembly reaches the served tree, and only as its halves.
+  // The root redirect disposition travels in the terminal result: a preserved
+  // existing index must never read as an installed redirect.
   const installed = installPublicationHalves(stageOutput, outputDir, line => console.log(line))
-  result = { ...result, staticDir: installed.staticDir, appDir: installed.appDir }
+  result = { ...result, staticDir: installed.staticDir, appDir: installed.appDir, rootIndex: installed.rootIndex }
 } finally {
   rmSync(stageOutput, { recursive: true, force: true })
   rmSync(renderedDir, { recursive: true, force: true })
@@ -115,4 +117,5 @@ console.log(JSON.stringify({
   assets: result.app.spec.assets.length,
   pages: appPages.length,
   output: outputDir,
+  rootIndex: result.rootIndex,
 }, null, 2))
