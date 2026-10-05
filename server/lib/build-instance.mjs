@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
 
@@ -259,13 +259,15 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     // these blobs must be too. Reading the manifest from one commit and the bytes from
     // another asks for paths the second commit does not have — measured, it failed on the
     // first file the closure excludes.
-    // GITLINKS ARE NOT FILE BYTES, so neither the request nor the loop sees
-    // one. A mode-160000 entry names a commit: asking the blob read for it
-    // answers missing whether that commit is present or absent, and the loop
-    // below would refuse the build for an entry no write could satisfy. A
-    // symlink is still written as-is even when its target string names such a
-    // path — the build then fails on the dangling link, which is the explicit
-    // failure, not a refusal.
+    // GITLINKS ARE NOT FILE BYTES, so neither the request nor the loop
+    // writes one. A mode-160000 entry names a commit: the blob read returns
+    // no file bytes for it — missing when that commit is absent, the commit's
+    // own bytes when it is present — and the loop below would refuse the
+    // build for an entry no write could satisfy. A symlink whose target
+    // resolves to a gitlink still refuses loudly below; any other symlink
+    // writes as-is, and the build then fails on a dangling link, which is
+    // the explicit failure, not a refusal.
+    const gitlinkPaths = new Set((revision.files || []).filter(entry => entry.mode === '160000').map(entry => entry.path))
     const fileEntries = (revision.files || []).filter(entry => entry.mode !== '160000')
     const blobs = await lifecycle.readRevisionFiles(
       revision.id || sourceRevision,
@@ -276,7 +278,23 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       if (!bytes) throw new Error(`submitted revision is missing ${entry.path}`)
       const destination = join(source, entry.path)
       mkdirSync(dirname(destination), { recursive: true })
-      if (entry.mode === '120000') symlinkSync(bytes.toString('utf8'), destination)
+      if (entry.mode === '120000') {
+        const literal = bytes.toString('utf8')
+        // A REQUESTED DEPENDENCY ON A GITLINK IS A LOUD FAILURE. The walk
+        // above passes over gitlinks, so a link naming one would otherwise
+        // land as a dangling symlink and fail wherever the build first
+        // touches it. Resolve relative targets against the manifest and
+        // refuse at the link, naming both ends; a target at or under a
+        // gitlink path is equally unresolvable. Absolute targets keep the
+        // old behavior — written as-is, the build's to judge.
+        if (!literal.startsWith('/')) {
+          const target = posix.normalize(posix.join(posix.dirname(entry.path), literal))
+          for (let probe = target; probe && probe !== '.'; probe = probe.includes('/') ? probe.slice(0, probe.lastIndexOf('/')) : '') {
+            if (gitlinkPaths.has(probe)) throw new Error(`source link ${entry.path} resolves to gitlink ${probe}`)
+          }
+        }
+        symlinkSync(literal, destination)
+      }
       else writeFileSync(destination, bytes)
       fileCount += 1
       byteCount += bytes.length
