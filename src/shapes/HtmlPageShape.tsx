@@ -800,7 +800,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   }, [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
   const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearMainViewport
 
-  // When entering local interaction mode, listen for clicks or wheel outside to exit
+  // When entering local interaction mode, listen for clicks or wheel outside to exit.
+  // The wheel listener is capture-phase: the canvas stops bubble-phase wheels
+  // (zoom/pan), so a bubble listener on window never fires.
   useEffect(() => {
     if (!isInteracting) return
     let pointerHandler: (() => void) | null = null
@@ -809,12 +811,12 @@ function HtmlPageComponent({ shape }: { shape: any }) {
       pointerHandler = () => setIsInteracting(false)
       wheelHandler = () => setIsInteracting(false)
       window.addEventListener('pointerdown', pointerHandler, { once: true })
-      window.addEventListener('wheel', wheelHandler, { once: true })
+      window.addEventListener('wheel', wheelHandler, { once: true, capture: true, passive: true })
     }, 50)
     return () => {
       clearTimeout(timer)
       if (pointerHandler) window.removeEventListener('pointerdown', pointerHandler)
-      if (wheelHandler) window.removeEventListener('wheel', wheelHandler)
+      if (wheelHandler) window.removeEventListener('wheel', wheelHandler, { capture: true })
     }
   }, [isInteracting])
 
