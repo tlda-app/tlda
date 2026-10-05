@@ -354,6 +354,11 @@ async function _runLoadedVerdictsRefresh(gen) {
   if (superseded()) return { refreshed, unverified, preserved, superseded: true }
   if (!first || !Array.isArray(first.agents)) throw new Error('agents-page malformed reply: agents is not an array')
   mergeCurrent(first.agents, first.agents.map(row => row?.id).filter(Boolean), 'agents-page', first.totals)
+  // Re-check AFTER the merge: applyAgentDelta notifies subscribers
+  // synchronously, and a subscriber can trigger a reconnect (generation bump)
+  // inside that notify — clearing or setting the condition past this point
+  // without re-checking would write stale behind the newer pass.
+  if (superseded()) return { refreshed, unverified, preserved, superseded: true }
   if (unverified.length) {
     // Partial failure, not success: held ids the server never returned keep
     // stale verdicts, so the condition stays with their ids named.
@@ -378,13 +383,15 @@ export function refreshLoadedAgentVerdicts() {
   // absorbed only to let the chain continue — each caller still observes its
   // own outcome, except a superseded failure resolves instead of rejecting:
   // only the latest generation may surface an error, so a stale failure can
-  // never set the condition behind a newer reconnect.
+  // never set the condition behind a newer reconnect. The surviving error
+  // carries its generation so the condition write itself can re-verify.
   _reconnectRefreshInflight = (_reconnectRefreshInflight?.catch(() => {}) || Promise.resolve())
     .then(() => _runLoadedVerdictsRefresh(gen))
   return _reconnectRefreshInflight.then(
     summary => summary,
     error => {
       if (gen !== _refreshGeneration) return { refreshed: [], unverified: [], preserved: [], superseded: true }
+      if (error && typeof error === 'object') error.refreshGeneration = gen
       throw error
     },
   )
@@ -1199,6 +1206,9 @@ export function connect() {
     void refreshLoadedAgentVerdicts().then(
       summary => log.metric('fleet-data', 'reconnect agent refresh settled', summary),
       error => {
+        // Latest-generation protection AT the write: a failure that went
+        // stale behind a newer reconnect must not set the condition.
+        if (error?.refreshGeneration !== _refreshGeneration) return
         // Visible, not just logged: a failed refresh must not leave stale
         // statuses looking current. One path in (here), one path out (the
         // next fully successful refresh clears it). The condition carries
