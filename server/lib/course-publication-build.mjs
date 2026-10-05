@@ -139,6 +139,42 @@ export function linkIdenticalStaticToApp(staticDir, appDir) {
   return { linked, kept, linkedBytes }
 }
 
+/**
+ * Install a completed staged publication into a live output slot.
+ *
+ * Only the publication's own paths move: the `static/` and `app/` halves and
+ * the root redirect. Every other existing byte in the output stays — flat
+ * served pages, assets, manifests — because the slot already serves them and
+ * the published-tree consumer inventories the halves independently. A stage
+ * missing either half's proof file refuses instead of installing, so a failed
+ * assembly never reaches the served tree. The root redirect is written only
+ * when the root has none; a differing one is preserved and reported, since it
+ * is a served byte this publication does not own.
+ */
+export function installPublicationHalves(stageRoot, outputRoot, log = console.log) {
+  const stage = resolve(stageRoot)
+  const root = resolve(outputRoot)
+  if (!existsSync(join(stage, 'static', 'index.html'))) {
+    throw new Error('staged publication has no static/index.html; refusing to install')
+  }
+  if (!existsSync(join(stage, 'app', 'page-info.json'))) {
+    throw new Error('staged publication has no app/page-info.json; refusing to install')
+  }
+  mkdirSync(root, { recursive: true })
+  for (const half of ['static', 'app']) {
+    rmSync(join(root, half), { recursive: true, force: true })
+    renameSync(join(stage, half), join(root, half))
+  }
+  const stagedIndex = readFileSync(join(stage, 'index.html'), 'utf8')
+  const rootIndex = join(root, 'index.html')
+  if (!existsSync(rootIndex)) {
+    writeFileSync(rootIndex, stagedIndex)
+  } else if (readFileSync(rootIndex, 'utf8') !== stagedIndex) {
+    log(`[qmd] preserved existing ${rootIndex}; staged publication index not installed`)
+  }
+  return { staticDir: join(root, 'static'), appDir: join(root, 'app') }
+}
+
 export async function assembleCoursePublication(courseDir, indexFile, renderedDir, outputDir, assembleStatic, appSpec = null) {
   if (typeof assembleStatic !== 'function') throw new Error('course publication requires the existing static compiler')
   const root = resolve(outputDir)

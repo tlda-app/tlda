@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 
-import { assembleCoursePublication } from '../server/lib/course-publication-build.mjs'
+import { assembleCoursePublication, installPublicationHalves } from '../server/lib/course-publication-build.mjs'
 import { deriveCourseAppSpec } from '../server/lib/course-app-build.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { linkBook } from '../server/lib/book-link.mjs'
@@ -58,6 +58,10 @@ const items = documentRoots.map(root => ({
 const outputParent = dirname(outputDir)
 mkdirSync(outputParent, { recursive: true })
 const renderedDir = mkdtempSync(join(outputParent, '.course-render-'))
+// Assembly lands in a sibling staging directory, never in the served output:
+// the slot already serves flat pages the halves must join, not replace, and a
+// failed builder must leave that tree intact.
+const stageOutput = mkdtempSync(join(outputParent, '.course-publish-'))
 let result
 try {
   const bookDir = join(renderedDir, '_book')
@@ -82,7 +86,7 @@ try {
   if (!existsSync(join(renderedDir, 'page-info.json'))) {
     throw new Error('the shared Quarto/TLDA render produced no page-info.json')
   }
-  result = await assembleCoursePublication(courseDir, indexFile, renderedDir, outputDir, async ({ renderedDir, outputDir }) => {
+  result = await assembleCoursePublication(courseDir, indexFile, renderedDir, stageOutput, async ({ renderedDir, outputDir }) => {
     await execFileAsync(args['static-python'] || 'python3', [
       staticBuilder,
       '--course-dir', courseDir,
@@ -96,7 +100,11 @@ try {
       maxBuffer: 16 * 1024 * 1024,
     })
   })
+  // Only a completed assembly reaches the served tree, and only as its halves.
+  const installed = installPublicationHalves(stageOutput, outputDir, line => console.log(line))
+  result = { ...result, staticDir: installed.staticDir, appDir: installed.appDir }
 } finally {
+  rmSync(stageOutput, { recursive: true, force: true })
   rmSync(renderedDir, { recursive: true, force: true })
 }
 const appPages = JSON.parse(readFileSync(`${outputDir}/app/page-info.json`, 'utf8'))
