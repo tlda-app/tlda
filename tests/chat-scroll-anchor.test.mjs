@@ -1,5 +1,5 @@
 // The anchored list owns positioning (sensor pinned at MID, slice transform
-// carries the anchor-derived alignment). If browser scroll anchoring is ever re-enabled on the
+// carries modelTop). If browser scroll anchoring is ever re-enabled on the
 // scroller, every layout shift above the viewport becomes a native scrollTop
 // adjustment that onScroll reads as his hand — phantom gestures that move the
 // model and flip follow intent: hands-free down-up-down forever (Skip, 9/30:

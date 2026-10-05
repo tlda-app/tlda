@@ -1,19 +1,31 @@
 /**
- * Bottom-anchored chat list: arrivals hold a reading anchor, the tail
- * bottom-pins, and nothing else moves.
+ * Arrivals inside the follow-off settle window must hold the reader still.
  *
- * EXPERIMENT (exp/bottom-anchor-chat): position is `tail` or `item+offset`.
- * The first upward move captures the visible row and its within-row offset
- * immediately — there is no settle window, no follow radii, and no pin.
- * An arrival while anchored holds by identity; an arrival or shrink at the
- * tail re-pins the bottom edge by exactly the required amount. Extent
- * changes alone move nothing.
+ * Skip, 2026-09-29, while working: "someone made the fucking snap to bottom
+ * super aggressive so its hard to scroll up. really awful feeling."
  *
- * Renders the real AnchoredChatList in jsdom and drives real scroll events
- * and real item appends through it. Position is read through the list's own
- * handle (`getPosition`), and bottom-pinning is checked as an invariant
- * recomputed from the DOM: slice translation + top gap + rendered rows must
- * reach exactly the viewport bottom.
+ * The anchored list gives a departure past the bottom tolerance a 250ms settle
+ * window before committing follow-off, so an ordinary wheel-notch bounce can
+ * return on its own. The resize and row-reconcile paths already respect that
+ * window (pendingDepartureRef) — but the new-content path did not: any message
+ * arriving inside the window called scrollToTail, yanking the reader back and
+ * silently cancelling the departure. Under a steady stream of arrivals
+ * follow-off could never commit, so scrolling up felt like fighting the list.
+ *
+ * Renders the real AnchoredChatList in jsdom and drives real scroll events and
+ * real item appends through it: an arrival inside the window holds position
+ * and follow-off still commits; a bounce back to the bottom keeps following
+ * with no transition; an arrival while sitting at the tail still follows.
+ * Direction decides, not distance (Skip, 9/29): a 30px scroll up is a
+ * departure even inside the wide radius, and a downward glide that reaches
+ * the wide region re-engages even stopping short of the exact tail (Skip,
+ * 9/30 — demanding a 5px landing stranded every glide that stopped 6px
+ * short). A downward glide stopping short OUTSIDE the region still stays
+ * off: reaching the region is what makes a glide bottom-bound. And the
+ * follow pin is one-sided (Skip, 9/30 night — "new rows appear then bounce
+ * down and back up"): a tail shrink while following (thinking line
+ * clearing, row settling shorter) holds position instead of snapping back
+ * up, and the gap closes on the next arrival.
  *
  * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
  * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
@@ -50,6 +62,7 @@ registerHooks({
 
 const ROW_H = 100
 const VIEWPORT_H = 600
+const SETTLE_MS = 250 // ANCHORED_FOLLOW_OFF_SETTLE_MS
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function mountList({ rowCount = 50 } = {}) {
@@ -153,24 +166,11 @@ async function mountList({ rowCount = 50 } = {}) {
   await act(async () => { root.render(renderList()) })
 
   const scroller = () => document.querySelector('.fleet-chat-log-anchored')
-  const readPosition = () => listRef.current.getPosition()
-  const readTranslateY = () => {
+  // modelTop is sensorTop minus the slice translation the component renders.
+  const readModelTop = () => {
     const transform = document.querySelector('.fleet-chat-anchored-slice').style.transform
     const match = /translateY\((-?[\d.]+)px\)/.exec(transform || '')
-    return match ? Number(match[1]) : NaN
-  }
-  const readTopSpacer = () => {
-    const h = document.querySelector('[data-anchor-spacer="top"]').style.height
-    return Number.parseFloat(h) || 0
-  }
-  const renderedKeys = () => [...document.querySelectorAll('[data-chat-item-key]')]
-    .map(el => el.getAttribute('data-chat-item-key'))
-  // Bottom-pin invariant, recomputed from the DOM plus the scripted row
-  // heights: in tail mode the last rendered row's bottom must sit exactly
-  // at the viewport bottom. Zero means pinned.
-  const bottomPinError = () => {
-    const rows = renderedKeys().reduce((sum, key) => sum + heightOf(key), 0)
-    return (readTranslateY() + readTopSpacer() + rows) - (scroller().scrollTop + VIEWPORT_H)
+    return scroller().scrollTop - (match ? Number(match[1]) : NaN)
   }
   const scrollBy = async (delta) => {
     await act(async () => {
@@ -179,8 +179,16 @@ async function mountList({ rowCount = 50 } = {}) {
       el.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
     })
   }
-  const appendRow = async (key) => {
+  const appendRow = async (key, h = ROW_H) => {
     items = [...items, { key }]
+    heights.set(key, h)
+    await act(async () => { root.render(renderList()) })
+  }
+  // One commit replacing the whole key list (message lands AND status clears
+  // together), with scripted heights for the incoming keys.
+  const setItems = async (nextKeys, hmap = {}) => {
+    items = nextKeys.map(key => ({ key }))
+    for (const [k, h] of Object.entries(hmap)) heights.set(k, h)
     await act(async () => { root.render(renderList()) })
   }
   // Same-items resize through the row observer (no render of ours): the row
@@ -194,136 +202,184 @@ async function mountList({ rowCount = 50 } = {}) {
       await sleep(10)
     })
   }
+  const quiet = async (ms) => { await act(async () => { await sleep(ms) }) }
   const unmount = async () => {
     await act(async () => root.unmount())
     dom.window.close()
   }
-  return { listRef, transitions, readPosition, readTranslateY, readTopSpacer, renderedKeys, bottomPinError, scrollBy, appendRow, resizeRowAndFlush, unmount }
+  return { listRef, transitions, readModelTop, scrollBy, appendRow, setItems, resizeRowAndFlush, quiet, unmount }
 }
 
-test('mount starts at the tail, bottom-pinned', async () => {
+test('an arrival inside the follow-off settle window holds position', async () => {
   const list = await mountList()
   try {
-    assert.deepEqual(list.readPosition(), { mode: 'tail' })
-    assert.equal(list.listRef.current.isAtTail(), true)
-    assert.equal(list.bottomPinError(), 0)
-    assert.equal(list.transitions.length, 0)
-  } finally {
-    await list.unmount()
-  }
-})
-
-test('the first upward move captures the visible row and its offset', async () => {
-  const list = await mountList()
-  try {
-    // 50 rows of 100px over a 600px viewport: the viewport top cuts the
-    // tail paint exactly at m43's top, so a 100px push captures (m42, 0).
-    await list.scrollBy(-100)
-    assert.deepEqual(list.readPosition(), { mode: 'anchor', key: 'm42', offset: 0 })
+    assert.equal(list.listRef.current.isAtTail(), true, 'mount starts following the tail')
+    await list.scrollBy(-100) // past the tight follow radius: departure armed, uncommitted
     assert.equal(list.listRef.current.isAtTail(), false)
-    assert.deepEqual(list.transitions.map(t => t.following), [false])
-  } finally {
-    await list.unmount()
-  }
-})
-
-test('a sub-row push captures a within-row offset', async () => {
-  const list = await mountList()
-  try {
-    await list.scrollBy(-30)
-    assert.deepEqual(list.readPosition(), { mode: 'anchor', key: 'm42', offset: 70 })
-    assert.deepEqual(list.transitions.map(t => t.following), [false])
-  } finally {
-    await list.unmount()
-  }
-})
-
-test('an arrival while anchored holds the anchor exactly', async () => {
-  const list = await mountList()
-  try {
-    await list.scrollBy(-100)
-    assert.deepEqual(list.readPosition(), { mode: 'anchor', key: 'm42', offset: 0 })
+    const beforeArrival = list.readModelTop()
+    await sleep(50) // inside the 250ms settle window
     await list.appendRow('m50-settle-arrival')
-    assert.deepEqual(
-      list.readPosition(), { mode: 'anchor', key: 'm42', offset: 0 },
-      'an arrival must not move a reading anchor',
+    assert.equal(
+      list.listRef.current.isAtTail(), false,
+      'an arrival inside the settle window must not yank back to the tail',
     )
-    assert.deepEqual(list.transitions.map(t => t.following), [false])
+    assert.equal(list.readModelTop(), beforeArrival, 'the reader content must not move')
+    assert.equal(list.transitions.length, 0, 'no follow transition fires while the departure is uncommitted')
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'follow-off still commits once the reader stays away past the window',
+    )
   } finally {
     await list.unmount()
   }
 })
 
-test('walking past the last row bottom returns to the tail', async () => {
+test('a bounce back to the bottom inside the window keeps following silently', async () => {
   const list = await mountList()
   try {
     await list.scrollBy(-100)
-    assert.deepEqual(list.transitions.map(t => t.following), [false])
-    await list.scrollBy(200) // down, but short of the end: still reading
-    assert.deepEqual(list.readPosition(), { mode: 'anchor', key: 'm44', offset: 0 })
-    assert.deepEqual(list.transitions.map(t => t.following), [false])
-    await list.scrollBy(1000) // past the last row's bottom: tail again
-    assert.deepEqual(list.readPosition(), { mode: 'tail' })
-    assert.equal(list.bottomPinError(), 0)
-    assert.deepEqual(list.transitions.map(t => t.following), [false, true])
+    await list.appendRow('m50-bounce-arrival') // the tail grows 100px mid-bounce
+    assert.equal(list.listRef.current.isAtTail(), false, 'the arrival holds the reader, it does not yank')
+    await list.scrollBy(200) // back to the NEW tail, inside the window
+    assert.equal(list.listRef.current.isAtTail(), true, 'returning to the bottom re-engages follow')
+    await list.quiet(SETTLE_MS + 100)
+    assert.equal(list.transitions.length, 0, 'a forgiven bounce produces no follow-off/follow-on activity')
+    await list.appendRow('m51-still-following')
+    assert.equal(list.listRef.current.isAtTail(), true, 'arrivals keep following after the bounce')
   } finally {
     await list.unmount()
   }
 })
 
-test('an arrival at the tail slides the window and stays pinned', async () => {
+test('an arrival while sitting at the tail still follows', async () => {
   const list = await mountList()
   try {
-    assert.equal(list.bottomPinError(), 0)
+    assert.equal(list.listRef.current.isAtTail(), true)
+    const beforeArrival = list.readModelTop()
     await list.appendRow('m50-tail-arrival')
-    assert.deepEqual(list.readPosition(), { mode: 'tail' })
-    assert.equal(list.renderedKeys()[list.renderedKeys().length - 1], 'm50-tail-arrival')
-    assert.ok(!list.renderedKeys().includes('m36'), 'the window slides: oldest rendered row leaves')
-    assert.equal(list.bottomPinError(), 0, 'the newest edge stays pinned')
+    assert.equal(list.listRef.current.isAtTail(), true, 'sitting at the tail follows new arrivals')
+    assert.ok(list.readModelTop() > beforeArrival, 'the tail advances past the new row')
     assert.equal(list.transitions.length, 0, 'staying at the tail is not a transition')
   } finally {
     await list.unmount()
   }
 })
 
-test('a tail shrink re-pins the bottom edge instead of gapping', async () => {
-  // Skip, 2026-09-30 night: "new rows appear then bounce down and back up."
-  // A thinking line clearing shrinks the tail; the bottom edge stays pinned
-  // by definition, so older rows move down by exactly the shrink. Necessary
-  // motion — and nothing else moves, with no gap below and no transition.
+test('a 30px scroll up is a departure: the arrival holds even inside the wide radius', async () => {
   const list = await mountList()
   try {
+    await list.scrollBy(-30) // inside the 40px wide radius, past the tight one
+    assert.equal(
+      list.listRef.current.isAtTail(), true,
+      'positionally still at the bottom (wide radius is cosmetic)',
+    )
+    const beforeArrival = list.readModelTop()
+    await sleep(50) // inside the 250ms settle window
+    await list.appendRow('m50-near-arrival')
+    assert.equal(list.readModelTop(), beforeArrival, 'a near-tail scroll must not snap back on arrival')
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'staying 30px up commits follow-off: direction decides, not distance',
+    )
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a downward glide stopping short outside the bottom region stays off-follow', async () => {
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(list.transitions.map(t => t.following), [false], 'starts committed off-follow')
+    await list.scrollBy(40) // downward, stopping 60px short — outside the wide region
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false],
+      'momentum stopping short outside the region is not an arrival and must not re-follow',
+    )
+    const beforeArrival = list.readModelTop()
+    await list.appendRow('m50-glide-arrival')
+    assert.equal(list.readModelTop(), beforeArrival, 'arrivals hold while off-follow')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a downward glide that reaches the bottom region re-engages follow', async () => {
+  // Skip, 2026-09-30: "i scroll down and i cant like hit the bottom, like i
+  // have to scroll back up and scroll down again." Re-engage used to demand
+  // landing within 5px of the tail, so a glide stopping 6px short stranded
+  // follow off with the jump button hidden. A downward gesture that reaches
+  // the wide region is bottom-bound and re-engages, even stopping short of
+  // the exact tail. The 9/29 yank cannot regress through this: only his hand
+  // re-engages, and a dwelling reader sits still.
+  const list = await mountList()
+  try {
+    await list.scrollBy(-100)
+    await list.quiet(SETTLE_MS + 100)
+    assert.deepEqual(list.transitions.map(t => t.following), [false], 'starts committed off-follow')
+    await list.scrollBy(70) // downward, stopping 30px short of the tail
+    assert.deepEqual(
+      list.transitions.map(t => t.following), [false, true],
+      'reaching the bottom region on a downward glide re-engages follow',
+    )
+    const beforeFollow = list.readModelTop()
+    await list.appendRow('m50-following-again')
+    assert.ok(list.readModelTop() > beforeFollow, 'arrivals follow again once re-engaged')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-engaged at the tail')
+  } finally {
+    await list.unmount()
+  }
+})
+
+test('a tail shrink while following holds instead of snapping back up', async () => {
+  // Skip, 2026-09-30 night: "new rows appear then bounce down and back up."
+  // Caught live: a thinking line clearing shrank the tail 25px and the
+  // follow pin snapped modelTop up with it, right after arrivals carried it
+  // down. The pin is one-sided now — the tail may pull the reader down,
+  // never push him up — so the shrink leaves a transient gap that the next
+  // arrival closes. Gap-over-jump is his standing rule.
+  const list = await mountList()
+  try {
+    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
     await list.appendRow('m50-arrival')
-    assert.equal(list.bottomPinError(), 0)
+    const afterArrival = list.readModelTop()
     // The last row settles shorter with no items change — the row observer
     // reports it, as the browser does when a thinking line clears.
     await list.resizeRowAndFlush('m50-arrival', 40)
-    assert.deepEqual(list.readPosition(), { mode: 'tail' })
+    assert.equal(list.readModelTop(), afterArrival, 'follow holds on a tail shrink; no up-snap')
     assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
-    assert.equal(list.bottomPinError(), 0, 'the newest edge stays pinned through the shrink')
+    // The gap closes on the next arrival — following resumes at the true tail.
+    await list.appendRow('m51-next')
+    assert.ok(list.readModelTop() > afterArrival, 'the next arrival advances down the true tail')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
   } finally {
     await list.unmount()
   }
 })
 
-test('a short history sits at the bottom with the spare space above', async () => {
-  const list = await mountList({ rowCount: 3 })
+test('a shrink-commit while following holds instead of snapping back up', async () => {
+  // The commit path's own one-sided pin (10/1): the message landing and the
+  // thinking line clearing in ONE commit shrink the tail net, and the old
+  // hard pin snapped modelTop up with it (+40/-16 in the status-churn
+  // probe). The arrival still engages follow and still moves down-list on
+  // growth; only the up-move is refused. Same rule, same gap, same closers.
+  const list = await mountList()
   try {
-    assert.deepEqual(list.readPosition(), { mode: 'tail' })
-    assert.equal(list.readTopSpacer(), 300, '600px viewport minus 3x100px rows stays above')
-    assert.equal(list.bottomPinError(), 0, 'the last row bottom sits at the viewport bottom')
-  } finally {
-    await list.unmount()
-  }
-})
-
-test('an upward push over a short history clamps at the tail', async () => {
-  const list = await mountList({ rowCount: 3 })
-  try {
-    await list.scrollBy(-100)
-    assert.deepEqual(list.readPosition(), { mode: 'tail' }, 'nothing older to reveal: no capture')
-    assert.equal(list.readTopSpacer(), 300)
-    assert.equal(list.transitions.length, 0)
+    assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
+    const keys50 = Array.from({ length: 50 }, (_, i) => `m${i}`)
+    await list.appendRow('status', 40)
+    const afterStatus = list.readModelTop()
+    // Message lands (+24) and status clears (-40) in one commit: net -16.
+    await list.setItems([...keys50, 'm51-msg'], { 'm51-msg': 24 })
+    assert.equal(list.readModelTop(), afterStatus, 'follow holds on a shrink-commit; no up-snap')
+    assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
+    // The gap closes on the next arrival — following resumes at the true tail.
+    await list.appendRow('m52-next')
+    assert.ok(list.readModelTop() > afterStatus, 'the next arrival advances down the true tail')
+    assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
   } finally {
     await list.unmount()
   }
