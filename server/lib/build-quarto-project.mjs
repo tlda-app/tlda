@@ -8,7 +8,7 @@ import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 import { promisify } from 'node:util'
 
@@ -658,6 +658,35 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   }
   const assets = join(rendered, relativeDir, `${stem}_files`)
   if (existsSync(assets)) cpSync(assets, join(into, `${stem}_files`), { recursive: true })
+  // REFUSE A PAGE WHOSE OWN FIGURES ARE ABSENT. A warm render can return saved
+  // markup referencing figures nothing rewrote; retaining that page records
+  // broken plots as immutable. The shared passes above leave own-directory
+  // references untouched by design, so a reference resolving under this page's
+  // own <stem>_files must name a staged file. Read from the staged page's
+  // actual references -- no name is constructed here. SCOPE LIMIT, STATED:
+  // only this page's own companion directory is checked; a figure path
+  // outside it is not covered by this refusal and is not claimed to be.
+  const stagedPage = join(into, `${stem}.html`)
+  const stagedFigures = join(into, `${stem}_files`) + sep
+  const missingOwn = []
+  for (const match of readFileSync(stagedPage, 'utf8').matchAll(/(src|href)="([^"]+)"/g)) {
+    const [path] = match[2].split(/[?#]/)
+    if (!path || /^(https?:|data:|mailto:|#|\/\/)/i.test(path)) continue
+    if (/\.html?$/i.test(path)) continue
+    const target = resolve(dirname(stagedPage), path)
+    if (!target.startsWith(stagedFigures)) continue
+    if (!existsSync(target)) missingOwn.push(path)
+  }
+  if (missingOwn.length) {
+    // CLEAN THE ALLOCATED STAGING TREE. It is ours alone -- the caller
+    // retains from it on success and nothing else removes it -- so a
+    // refusal that leaks it fills tmp with one dead tree per failed build.
+    rmSync(staging, { recursive: true, force: true })
+    throw new Error(
+      `[qmd] ${root}: staged ${stem}.html references ${missingOwn.length} missing own figure(s): `
+      + missingOwn.join(', '),
+    )
+  }
   // NO toc.json IS COPIED, and that is deliberate. `_book/<dir>/toc.json` is
   // one file per DIRECTORY, so every root in a folder would copy the same file
   // and the linker would then read it as that root's own headings -- the last

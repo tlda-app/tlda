@@ -106,11 +106,7 @@ export function htmlArtifactMainForSource(mainFile) {
   return mainFile?.replace(/\.(?:qmd|md|ipynb)$/i, '.html') || null
 }
 
-export function collectHtmlArtifactFiles(root, { mainFile = null } = {}) {
-  const entryFiles = mainFile
-    ? [mainFile]
-    : readdirSync(root).filter(f => /\.(?:html|htm)$/i.test(f) && !f.startsWith('_')).sort()
-
+function walkArtifactGraph(root, entryFiles) {
   const queue = []
   const seen = new Set()
   const missing = new Set()
@@ -120,7 +116,6 @@ export function collectHtmlArtifactFiles(root, { mainFile = null } = {}) {
     if (existsSync(abs) && statSync(abs).isFile()) queue.push(normalized)
     else missing.add(normalized)
   }
-
   const ordered = []
   while (queue.length > 0) {
     const rel = queue.shift()
@@ -131,11 +126,28 @@ export function collectHtmlArtifactFiles(root, { mainFile = null } = {}) {
       maybeQueue(root, queue, seen, missing, rel, ref)
     }
   }
+  return { paths: ordered, missing: [...missing].sort() }
+}
 
+// Path-only reference closure: the walk above without payload encoding.
+// mainFiles seeds ONE traversal with every entry, so cross-linking pages
+// share visited state instead of repeating whole-closure work per page.
+export function collectHtmlArtifactPaths(root, { mainFiles = null } = {}) {
+  const entryFiles = mainFiles
+    ? [...mainFiles]
+    : readdirSync(root).filter(f => /\.(?:html|htm)$/i.test(f) && !f.startsWith('_')).sort()
+  return walkArtifactGraph(root, entryFiles)
+}
+
+export function collectHtmlArtifactFiles(root, { mainFile = null } = {}) {
+  const entryFiles = mainFile
+    ? [mainFile]
+    : readdirSync(root).filter(f => /\.(?:html|htm)$/i.test(f) && !f.startsWith('_')).sort()
+  const { paths: ordered, missing } = walkArtifactGraph(root, entryFiles)
   return {
     files: ordered.map(rel => readArtifactFile(root, rel)),
     paths: ordered,
     entryFiles,
-    missing: [...missing].sort(),
+    missing,
   }
 }

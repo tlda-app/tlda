@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
+import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 
 // Timing is reported because this phase is HALF the wall clock of a build and
 // it logs nothing. Measured 2026-09-12 on a chapter edit: 93s from save to
@@ -153,6 +154,18 @@ async function cloneTree(from, into) {
   }
 }
 
+// Every rendered page the prior output holds, recursively: the book
+// assembles nested pages (chapters/*.html), which a top-level scan misses.
+function listPriorOutputPages(root, prefix = '') {
+  const pages = []
+  for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) pages.push(...listPriorOutputPages(root, rel))
+    else if (/\.html?$/i.test(entry.name)) pages.push(rel)
+  }
+  return pages
+}
+
 async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
@@ -298,6 +311,34 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       else writeFileSync(destination, bytes)
       fileCount += 1
       byteCount += bytes.length
+    }
+  }
+  // FIGURE COMPANIONS THE PRIOR RENDER ACTUALLY REFERENCES. A knitr cache
+  // hit returns saved markup without executing, so the fresh render needs
+  // figure bytes that exist only in the prior output. One traversal over
+  // every prior page names the files those pages need; each referenced
+  // figure directory is restored beside the source before rendering, where
+  // the render picks its supporting files up from. Runs ONLY with seedOutput:
+  // a caller that opts out of output seeding gets no companion seeding either.
+  // No name is constructed: pages are enumerated, references are read, and only
+  // paths that exist in the prior output are carried. Directories, not files:
+  // one clone per carried tree. Never overwrites: a companion path already
+  // present in the accepted source is left alone, so committed bytes always win.
+  if (seedOutput && priorOutput && existsSync(priorOutput)) {
+    const pages = listPriorOutputPages(priorOutput)
+    if (pages.length > 0) {
+      const { paths } = collectHtmlArtifactPaths(priorOutput, { mainFiles: pages })
+      const dirs = new Set()
+      for (const ref of paths) {
+        const parts = ref.split('/')
+        const at = parts.findIndex(part => part.endsWith('_files'))
+        if (at < 0) continue
+        dirs.add(parts.slice(0, at + 1).join('/'))
+      }
+      for (const dir of dirs) {
+        const into = join(source, ...dir.split('/'))
+        if (!existsSync(into)) await carry(join(priorOutput, ...dir.split('/')), into)
+      }
     }
   }
   const writeSourceMs = since(mark)
