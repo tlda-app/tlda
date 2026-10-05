@@ -242,7 +242,7 @@ export function createGitProjectSync({
           ? (await git(['log', '-1', '--format=%s', branchTip]).catch(() => ({ stdout: '' }))).stdout.trim()
           : ''
         const branchIsChain = Boolean(branchTip) && (
-          (Boolean(chainTip) && await isAncestor(chainTip, branchTip))
+          (Boolean(chainTip) && chainTip === branchTip)
           || tipSubject === REVISION_COMMIT_SUBJECT
         )
         if (branchIsChain) await git(['update-ref', revisionRef, branchTip])
