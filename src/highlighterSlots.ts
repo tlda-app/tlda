@@ -101,13 +101,6 @@ export function crossToolIdxForX(
   return Math.max(0, Math.min(CROSS_TOOL_ORDER.length - 1, idx))
 }
 
-/** A cross has no off-axis cells, so a drag commits to one axis: the
- *  dominant displacement from the pen-down point. Ties go vertical (color),
- *  preserving the old slider's feel for straight-down drags. */
-export function crossDominantAxis(dx: number, dy: number): 'color' | 'tool' {
-  return Math.abs(dx) > Math.abs(dy) ? 'tool' : 'color'
-}
-
 function zoneRowForColorId(colorId: string): number {
   const idx = ZONE_ROWS.findIndex(s => s.id === colorId)
   return idx >= 0 ? idx : ZONE_ROWS.findIndex(s => s.id === 'yellow')

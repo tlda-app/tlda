@@ -14,7 +14,6 @@ import {
   applyZoneCell,
   crossColorCell,
   crossColorIdxForY,
-  crossDominantAxis,
   crossOriginColorIdx,
   crossOriginTool,
   crossToolCell,
@@ -61,13 +60,6 @@ test('tool index is origin-centered on X, clamped to the axis', () => {
   assert.equal(crossToolIdxForX(500 + 31, 500, 1, 30), 2) // one step right
   assert.equal(crossToolIdxForX(-9999, 500, 1, 30), 0)
   assert.equal(crossToolIdxForX(9999, 500, 1, 30), 3)
-})
-
-test('drag axis follows dominant displacement, ties go vertical (color)', () => {
-  assert.equal(crossDominantAxis(40, 10), 'tool')
-  assert.equal(crossDominantAxis(10, 40), 'color')
-  assert.equal(crossDominantAxis(20, 20), 'color')
-  assert.equal(crossDominantAxis(0, 0), 'color')
 })
 
 test('color-axis cells keep pen-ness, defaulting to highlighter', () => {
