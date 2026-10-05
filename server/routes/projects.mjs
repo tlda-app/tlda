@@ -897,10 +897,10 @@ router.patch('/:name/source-owner', requireOperatorWrite, async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
   const raw = req.body?.sourceOwner
-  // Explicit null clears the projection flag. Absent, empty, and malformed
-  // values keep today's refusal below: clearing must be deliberate, never a
-  // missing field. The merge-only store records the null rather than deleting
-  // the key, which every reader treats as absent.
+  // Explicit null clears the projection flag. Non-null values retain the
+  // existing set path below: clearing must be deliberate, never a missing
+  // field. The merge-only store records the null rather than deleting the
+  // key, which every reader treats as absent.
   if (raw === null) {
     const updated = await updateProject(req.params.name, { sourceOwner: null })
     emitGlobalEvent('project-changed', { name: req.params.name })
