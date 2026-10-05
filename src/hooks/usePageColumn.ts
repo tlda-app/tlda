@@ -597,7 +597,10 @@ export function usePageColumn(
     : null
 
   // Reconcile column state on every render.
-  if (optionsKey !== activeKeyRef.current) {
+  // Key equality alone must not sustain an absent column: when inputs are
+  // present but no column object exists, enter reconciliation so the key's
+  // column is constructed. Existing-column and null-input renders are unchanged.
+  if (optionsKey !== activeKeyRef.current || (editor && options && !columnRef.current)) {
     // Destroy previous column.
     // Unsub camera listener synchronously (prevents new shape creation).
     // Defer shape deletion to avoid mutating TLDraw store during render.
