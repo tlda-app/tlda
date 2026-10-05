@@ -341,10 +341,20 @@ export function createBuildQueue({
     }
     running.set(row.id, entry)
     try {
+      // Seed the initial scheduling class from current presence: a build for
+      // a project under view starts foreground; everything else keeps
+      // today's background start. Inside the existing start-failure boundary:
+      // a failed lookup fails the start through the catch below — terminal
+      // and visible, never a silent background start. Reprioritization still
+      // owns the steady state and is a no-op when it agrees with this.
+      if (typeof getIsViewed === 'function' && (await getIsViewed(job.name)) === true) {
+        entry.viewed = true
+        entry.osPriority = osPriorityForViewed(true)
+      }
       handle = await transport.start({
         ...job,
         projectsDir: getProjectsDir(),
-        osPriority: buildPriority,
+        osPriority: entry.osPriority,
       }, { onMessage: relay, onError: error => logError(job.name, error), onExit })
     } catch (error) {
       // `transport.start` rejected, so nothing will call `onExit` on its own and the failure
