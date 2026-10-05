@@ -2,12 +2,12 @@
  * Book collections, derived live from accepted manifests.
  *
  * A collection is a project whose ACCEPTED revision carries a Quarto config
- * declaring book items — unless the project is itself one of those items or
- * binds none of them, in which case it is a member or a non-book declarer,
- * not another container for the same manifest — paired with those items in
- * manifest order. Nothing is stored: every read resolves the owner's
- * accepted revision, reads its manifest bytes, and computes the member list.
- * A manifest edit takes effect on the next read.
+ * declaring book items — unless the project is itself one of those items,
+ * in which case it is a member, not another container for the same
+ * manifest — paired with those items in manifest order. Nothing is stored:
+ * every read resolves the owner's accepted revision, reads its manifest
+ * bytes, and computes the member list. A manifest edit takes effect on the
+ * next read.
  *
  * Establishment is the live manifest yielding items — not a project shape, a
  * stored member list, or the creation-era `sourceOwner` field (withdrawn as
@@ -52,15 +52,12 @@ async function deriveOne(name, records) {
   const items = config ? bookRootsFrom(config.parsed) : []
   if (items.length === 0) return null
   // A project that is itself an item of the manifest it carries is a member,
-  // not another container for that same manifest — measured: three ordinary
-  // items derive byte-identical repeats of the owner's book. Self-naming
-  // catches current members; unbound catches removed ones whose configs
-  // still declare the book but whose records bind none of it. Both relations
-  // already exist — item naming for members, rootBound for binding — so this
-  // adds no counts, no hardcodes, and no registry.
+  // not another container for that same manifest — measured on ordinary
+  // items deriving byte-identical repeats of the owner's book. The naming
+  // relation already exists for members, so this adds no counts, no
+  // hardcodes, and no registry.
   const selfNamed = items.some(item => bookItemProjectName(item) === name)
-  const bound = items.some(item => rootBound(record, item))
-  if (selfNamed || !bound) return null
+  if (selfNamed) return null
   const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   const members = []
   for (const item of items) {
