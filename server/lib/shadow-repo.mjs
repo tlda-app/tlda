@@ -1118,8 +1118,34 @@ export async function ensureShadowDvi(name, hash7) {
       try {
         mkdirSync(cacheDir, { recursive: true })
         // Directory-aware, loud-on-failure compile (shared with ensure.mjs).
-        const { dviPath, synctexPath, logPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+        const { dviPath, synctexPath, logPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+        // Delete any preserved .bbl BEFORE the new DVI lands (same atomic-pair
+        // reasoning as the live publish): a failure or crash between the copies
+        // must leave a missing .bbl for the recipe to backfill, never the
+        // previous render's bytes next to new geometry. Only a measured ENOENT
+        // is ignored; any other delete failure throws and stops this build.
+        const staleBbl = join(cacheDir, `${texBase}.bbl`)
+        try {
+          rmSync(staleBbl)
+        } catch (e) {
+          if (e?.code !== 'ENOENT') {
+            throw new Error(`Cannot remove stale ${texBase}.bbl at ${staleBbl} for ${name}@${hash7}: ${e.message}`)
+          }
+        }
         copyFileSync(dviPath, dviFile)
+
+        // Preserve the generated bibliography alongside the DVI (same
+        // contract as buildHistoricalDvi in ensure.mjs): .bbl-only regions
+        // compare .bbl bytes with .bbl-line geometry. Bib-less targets
+        // produce no .bbl; nothing is written for them.
+        const bblSrc = join(compileDir, `${texBase}.bbl`)
+        if (existsSync(bblSrc)) {
+          // Atomic tmp+rename (same shape as ensure.mjs): a failed copy
+          // must never leave truncated bytes at the final path.
+          const bblDest = join(cacheDir, `${texBase}.bbl`)
+          copyFileSync(bblSrc, `${bblDest}.partial`)
+          renameSync(`${bblDest}.partial`, bblDest)
+        }
 
         let pages = null
         if (logPath && existsSync(logPath)) {

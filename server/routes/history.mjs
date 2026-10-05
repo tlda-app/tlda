@@ -7,8 +7,9 @@
  */
 
 import { Router } from 'express'
-import { join } from 'path'
+import { join, basename, dirname } from 'path'
 import { access, cp, readFile, readdir, rm, writeFile } from 'fs/promises'
+import { openSync, closeSync, fstatSync, readFileSync, statSync } from 'fs'
 import { exec as execCb, execFile as execFileCb } from 'child_process'
 import { promisify } from 'util'
 import { createHash } from 'crypto'
@@ -778,6 +779,69 @@ async function _historicalTargetPages(name, hash7, texBase) {
   return sidecar.pages
 }
 
+/**
+ * latexdiff on a full old/new file pair. Shared by the .tex per-file loop
+ * and the .bbl branch; errors propagate raw for the call site to format.
+ */
+async function _latexdiffFullFiles(historicalFull, currentFull) {
+  const { tmpdir } = await import('os')
+  const ts = Date.now()
+  const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
+  const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
+  try {
+    await writeFile(tmpOld, historicalFull)
+    await writeFile(tmpNew, currentFull)
+    const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
+    return _parseDiffOutput(ldOut)
+  } finally {
+    await rm(tmpOld, { force: true })
+    await rm(tmpNew, { force: true })
+  }
+}
+
+function _latexdiffErrorBody(e) {
+  const status = e?.status || 500
+  const detail = e?.stderr ? String(e.stderr).trim() : String(e?.message || e)
+  return [status, {
+    error: status === 503 ? 'history diff dependency unavailable' : 'latexdiff failed',
+    dependency: e?.dependency || 'latexdiff',
+    detail,
+  }]
+}
+
+/**
+ * Historical generated-bibliography read for one target: lines plus the
+ * file identity labeled atomically at open. The recipe preserves the
+ * shadow .bbl for fresh builds and backfills older caches behind both
+ * gates; every failure throws with its cause (target context here, recipe
+ * reason inside). Never null: a missing file after a successful ensure is
+ * a real error, not an absence.
+ */
+async function _historicalBblLines(name, hash7, texBase) {
+  const bblName = `${texBase}.bbl`
+  let bblPath
+  try {
+    bblPath = await ensure(historicalCtx(name, hash7, texBase), bblName)
+  } catch (e) {
+    throw new Error(`Historical bibliography unavailable for target ${texBase} at ${hash7}: ${e.message}`)
+  }
+  // Labeled like the current read (one sync block): the branch re-stats
+  // both shadow files at check time, so any rewrite between this read and
+  // the check refuses rather than mixing.
+  try {
+    const bblFd = openSync(bblPath, 'r')
+    try {
+      const lines = readFileSync(bblFd, 'utf8').split('\n')
+      const st = fstatSync(bblFd)
+      return { lines, path: bblPath, ino: st.ino, mtimeMs: st.mtimeMs }
+    } finally {
+      closeSync(bblFd)
+    }
+  } catch (e) {
+    throw new Error(`Cannot read ensured historical ${bblName} at ${bblPath}: ${e.message}`)
+  }
+}
+
 router.post('/diff-region', requireRead, async (req, res) => {
   const { name } = req.params
   const { hash7, page, pdfYMin, pdfYMax, columnX = 848, shadowYOffset = 0, triggerId = '', publish = true } = req.body ?? {}
@@ -864,7 +928,29 @@ router.post('/diff-region', requireRead, async (req, res) => {
     r.y <= pdfYMax + margin,
   )
   const pageRecords = regionRecords.filter(r => texFileIds.has(r.inputId))
-  if (pageRecords.length === 0) {
+  // Generated-input split: the target's OWN .bbl (basename match) is
+  // diffable below; any other .bbl input is foreign (another target's
+  // bibliography) and is refused by name rather than diffed against the
+  // wrong bytes.
+  const ownBblName = `${texBase}.bbl`
+  const ownBblRecords = regionRecords.filter(r => {
+    const p = inputMap.get(r.inputId)
+    return p != null && basename(p) === ownBblName
+  })
+  const foreignBblInputs = [...new Set(regionRecords.map(r => inputMap.get(r.inputId))
+    .filter(p => p != null && p.endsWith('.bbl') && basename(p) !== ownBblName))].sort()
+  if (pageRecords.length === 0 && ownBblRecords.length === 0) {
+    if (foreignBblInputs.length > 0) {
+      return res.status(404).json({
+        error: `Unsupported diff region (target ${texBase} page ${local}): foreign-bbl-input; ` +
+          `${regionRecords.length} synctex record(s) in region name no input of this target: ${foreignBblInputs.join(', ')}`,
+        unsupported: 'foreign-bbl-input',
+        texBase,
+        page: local,
+        regionRecords: regionRecords.length,
+        inputs: foreignBblInputs,
+      })
+    }
     // Explicit unsupported, never a silent skip or a success: absence of
     // .tex geometry proves neither blank content nor no meaningful change,
     // and a name that does not end in .tex is not necessarily bibliography,
@@ -881,6 +967,21 @@ router.post('/diff-region', requireRead, async (req, res) => {
       inputs,
     })
   }
+  if (pageRecords.length === 0 && foreignBblInputs.length > 0) {
+    // The target's own .bbl is present (otherwise the block above already
+    // returned) but the region also names another target's bibliography:
+    // refuse rather than diff half the region.
+    return res.status(404).json({
+      error: `Unsupported diff region (target ${texBase} page ${local}): foreign-bbl-input; ` +
+        `region also names another target's bibliography: ${foreignBblInputs.join(', ')}`,
+      unsupported: 'foreign-bbl-input',
+      texBase,
+      page: local,
+      regionRecords: regionRecords.length,
+      inputs: foreignBblInputs,
+    })
+  }
+
 
   const srcDir = getSourceDir(name)
   const repoDir = getShadowRepoDir(name)
@@ -889,8 +990,12 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // historical sources, run latexdiff on the FULL pair. One latexdiff per
   // distinct file — typically one; regions where \input files meet pay a few.
   // (The old code diffed only the first hit's file.)
-  const { tmpdir } = await import('os')
   const fileDiffs = []
+  // Checked generated-input maps, carried through emission: the .bbl branch
+  // pair-validates these against the compared bytes, and the emission loop
+  // resolves .bbl rows against them instead of reloading mid-emission.
+  let bblCheckedCurrent = null
+  let bblCheckedHistorical = null
   // The resolved target's own main scopes source resolution; the primary's
   // main is only correct when the target IS the primary.
   const targetMain = liveTargets.length > 0
@@ -939,28 +1044,139 @@ router.post('/diff-region', requireRead, async (req, res) => {
     const historicalFull = historicalLines.join('\n')
 
     // 4. Run latexdiff on FULL files — avoids line-alignment issues from excerpts
-    const ts = Date.now()
-    const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
-    const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
     let addTexts = [], delTexts = []
     try {
-      await writeFile(tmpOld, historicalFull)
-      await writeFile(tmpNew, currentFull)
-      const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
-      ;({ addTexts, delTexts } = _parseDiffOutput(ldOut))
+      ;({ addTexts, delTexts } = await _latexdiffFullFiles(historicalFull, currentFull))
     } catch (e) {
-      const status = e?.status || 500
-      const detail = e?.stderr ? String(e.stderr).trim() : String(e?.message || e)
-      return res.status(status).json({
-        error: status === 503 ? 'history diff dependency unavailable' : 'latexdiff failed',
-        dependency: e?.dependency || 'latexdiff',
-        detail,
-      })
-    } finally {
-      await rm(tmpOld, { force: true })
-      await rm(tmpNew, { force: true })
+      const [status, body] = _latexdiffErrorBody(e)
+      return res.status(status).json(body)
     }
     fileDiffs.push({ relHitFile, currentLines, historicalLines, addTexts, delTexts })
+  }
+
+  // Generated-input branch: regions whose records come from the target's
+  // own .bbl compare generated bytes with .bbl-line geometry — a real
+  // diff, not a skip and not unchanged. Current bytes are the live build's
+  // published .bbl from the source mirror, next to the synctex the
+  // geometry came from; historical bytes are the preserved shadow .bbl,
+  // backfilled on demand behind DVI byte-equality plus a synctex
+  // line-mapping proof.
+  if (ownBblRecords.length > 0) {
+    // One unambiguous bibliography input: the resolver maps only the FIRST
+    // basename match, so two same-named inputs make the selected mapping
+    // undefined. Refuse by name (the backfill gate enforces the same rule
+    // on the historical and throwaway renders).
+    const ownBblInputs = []
+    for (const [, p] of inputMap) { if (basename(p) === ownBblName) ownBblInputs.push(p) }
+    if (ownBblInputs.length > 1) {
+      return res.status(404).json({
+        error: `Unsupported diff region (target ${texBase} page ${local}): ambiguous-bbl-input; ` +
+          `${ownBblInputs.length} inputs named ${ownBblName}: ${[...ownBblInputs].sort().join(', ')}`,
+        unsupported: 'ambiguous-bbl-input',
+        texBase,
+        page: local,
+        inputs: [...ownBblInputs].sort(),
+      })
+    }
+    // Mirror path mirrors loadSynctex's synctexDir resolution: the .bbl
+    // sits next to the synctex the geometry came from. Missing means no
+    // build since the publish landed — an explicit rebuild-required.
+    const bblMainDir = targetMain ? dirname(targetMain) : '.'
+    const currentBblPath = (bblMainDir && bblMainDir !== '.')
+      ? join(getSourceDir(name), bblMainDir, ownBblName)
+      : join(getSourceDir(name), ownBblName)
+    // Open, read, and label in one sync block: the fd pins the bytes and
+    // the containing directory's identity names their source generation,
+    // so no same-process swap can interleave the three. Any I/O failure
+    // reports its actual path and cause below — never a claimed swap.
+    let currentBblLines
+    let bblDirIno, bblDirMtimeMs
+    try {
+      const bblFd = openSync(currentBblPath, 'r')
+      try {
+        currentBblLines = readFileSync(bblFd, 'utf8').split('\n')
+        const bblDirFd = openSync(dirname(currentBblPath), 'r')
+        try {
+          const dst = fstatSync(bblDirFd)
+          bblDirIno = dst.ino
+          bblDirMtimeMs = dst.mtimeMs
+        } finally {
+          closeSync(bblDirFd)
+        }
+      } finally {
+        closeSync(bblFd)
+      }
+    } catch (e) {
+      // Measured at the actual open: only ENOENT means not-published.
+      // Anything else is an explicit I/O failure with path and cause.
+      if (e?.code === 'ENOENT') {
+        return res.status(404).json({
+          error: `Current ${ownBblName} not published for ${name} (target ${texBase}): rebuild required`,
+          unsupported: 'bbl-not-published',
+          texBase,
+          page: local,
+        })
+      }
+      return res.status(500).json({ error: `Cannot read current ${ownBblName} at ${currentBblPath}: ${e.message}` })
+    }
+    // Consumed-pair validation: the geometry map and the .bbl bytes each
+    // carry their containing directory's identity, labeled atomically with
+    // their own open. Equal generations mean one mirror generation was read
+    // twice; anything else — a publish or rollback between the two reads —
+    // is refused explicitly (retryable) rather than diffed as a mixed pair.
+    // Pure comparison: I/O failures already returned above with path and
+    // cause, so stale-read fires only on a measured mismatch.
+    if (bblDirIno !== synctex.dirIno || bblDirMtimeMs !== synctex.dirMtimeMs) {
+      return res.status(409).json({
+        error: `Diff region (target ${texBase} page ${local}): live tree changed mid-read (geometry vs bibliography generations differ); retry`,
+        unsupported: 'stale-read',
+        texBase,
+        page: local,
+      })
+    }
+    let historicalBbl
+    try {
+      historicalBbl = await _historicalBblLines(name, hash7, texBase)
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+    const historicalBblLines = historicalBbl.lines
+    // Historical pair, loaded once and carried through emission like the
+    // current side: the shadow tree rewrites in place (no generation flip
+    // to compare), so both files are re-statted here in one sync block —
+    // any rewrite between the reads and this check refuses rather than
+    // mixing. Stat failure is an explicit I/O error, never stale-read.
+    const historicalMap = await loadSynctex(name, texBase, { version: hash7 })
+    if (!historicalMap) {
+      return res.status(500).json({ error: `Historical synctex unavailable for target ${texBase} at ${hash7} after successful bibliography ensure` })
+    }
+    let histBblNow, histMapNow
+    try {
+      histBblNow = statSync(historicalBbl.path)
+      histMapNow = statSync(historicalMap.synctexPath)
+    } catch (e) {
+      return res.status(500).json({ error: `Cannot re-stat historical bibliography pair for target ${texBase} at ${hash7}: ${e.message}` })
+    }
+    if (histBblNow.ino !== historicalBbl.ino || histBblNow.mtimeMs !== historicalBbl.mtimeMs ||
+        histMapNow.ino !== historicalMap.ino || histMapNow.mtimeMs !== historicalMap.mtimeMs) {
+      return res.status(409).json({
+        error: `Diff region (target ${texBase} page ${local}): historical tree changed mid-read (bibliography vs geometry changed under the read); retry`,
+        unsupported: 'stale-read',
+        texBase,
+        page: local,
+      })
+    }
+    bblCheckedCurrent = synctex
+    bblCheckedHistorical = historicalMap
+    let bblAddTexts = [], bblDelTexts = []
+    try {
+      ;({ addTexts: bblAddTexts, delTexts: bblDelTexts } =
+        await _latexdiffFullFiles(historicalBblLines.join('\n'), currentBblLines.join('\n')))
+    } catch (e) {
+      const [status, body] = _latexdiffErrorBody(e)
+      return res.status(status).json(body)
+    }
+    fileDiffs.push({ relHitFile: ownBblName, currentLines: currentBblLines, historicalLines: historicalBblLines, addTexts: bblAddTexts, delTexts: bblDelTexts, generated: true })
   }
 
   // 5. Resolve exact source spans through the shared current/historical SyncTeX algorithm.
@@ -976,7 +1192,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   const shapes = []
   const yMargin = 20  // allow some slack around the highlighted region
 
-  for (const { relHitFile, currentLines, historicalLines, addTexts, delTexts } of fileDiffs) {
+  for (const { relHitFile, currentLines, historicalLines, addTexts, delTexts, generated } of fileDiffs) {
     // Seen-sets are per file: line numbers collide across \input files.
     const seenNewLines = new Set(), seenOldLines = new Set()
 
@@ -987,7 +1203,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
       const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, currentLines, {
         startLine: info.lineNum, startCol: info.colStart,
         endLine: info.lineNum, endCol: info.colEnd,
-      }, { texBase })
+      }, { texBase, includeTargetInput: generated === true, synctexData: generated === true ? bblCheckedCurrent : undefined })
       if (!geometry) continue
       const spans = geometry.pdfSpans.filter(span =>
         span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
@@ -1013,7 +1229,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
       const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, historicalLines, {
         startLine: info.lineNum, startCol: info.colStart,
         endLine: info.lineNum, endCol: info.colEnd,
-      }, { texBase, version: hash7 })
+      }, { texBase, version: hash7, includeTargetInput: generated === true, synctexData: generated === true ? bblCheckedHistorical : undefined })
       if (!geometry) continue
       const spans = geometry.pdfSpans.filter(span =>
         span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)

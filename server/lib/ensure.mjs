@@ -105,6 +105,9 @@ function decodeTarget(target) {
   if ((m = target.match(/^(.+)\.meta\.json$/))) {
     return { texBase: m[1], kind: 'meta' }
   }
+  if ((m = target.match(/^(.+)\.bbl$/))) {
+    return { texBase: m[1], kind: 'bbl' }
+  }
   return null
 }
 
@@ -272,6 +275,106 @@ const RECIPES = [
     },
   },
 
+  // ── <texBase>.bbl ─────────────────────────────────────────────────────────
+  // The target's generated bibliography bytes for a historical version.
+  // Fresh historical builds preserve it inline (buildHistoricalDvi and
+  // ensureShadowDvi copy it next to the DVI); this recipe backfills it for
+  // caches built before that publish existed. Deps ensure the DVI exists
+  // first; a missing DVI compiles fresh (which publishes a fresh .bbl, so
+  // the build below is then a no-op) and a fresh DVI is never rebuilt for
+  // this.
+  //
+  // Coherence is MEASURED on two independent gates, never assumed. First,
+  // the throwaway DVI must equal the cached DVI byte-for-byte, proving the
+  // current toolchain still reproduces this render. That alone does not
+  // prove the line mapping: a nonprinting .bbl change can preserve rendered
+  // bytes while shifting line numbers, and the resolver indexes
+  // sourceLines[r.line-1]. So second, the throwaway synctex's bibliography
+  // records must equal the cached synctex's (same lines to same positions).
+  // Either mismatch throws loud: no .bbl is supplied rather than a
+  // possibly-wrong one. The cached DVI, synctex and lookup are never
+  // written; only the missing .bbl is.
+  // (Live builds publish their .bbl to the source mirror next to the
+  // synctex instead; the diff route reads it there, and a missing file is
+  // an explicit rebuild-required. There is deliberately no live recipe.)
+  {
+    match: /^(.+)\.bbl$/,
+    deps: (target) => {
+      const { texBase } = decodeTarget(target)
+      return [`${texBase}.dvi`]
+    },
+    build: async (ctx, target) => {
+      const { texBase } = decodeTarget(target)
+      const dest = artifactPath(ctx, target)
+      if (existsSync(dest)) return
+      if (!ctx.version) {
+        throw new Error(`[ensure] ${target} is historical-only; live .bbl is published to the source mirror (rebuild required)`)
+      }
+      const { checkoutSource, compileHistoricalDvi } = await import('./shadow-repo.mjs')
+      const mainFile = await targetMainFile(ctx.name, texBase)
+      const cachedDvi = readFileSync(artifactPath(ctx, `${texBase}.dvi`))
+      const tmpSrc = await checkoutSource(ctx.name, ctx.version)
+      try {
+        const { compileDir, dviPath, synctexPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+        const freshDvi = readFileSync(dviPath)
+        if (!freshDvi.equals(cachedDvi)) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `throwaway DVI (${freshDvi.length} bytes) differs from cached DVI (${cachedDvi.length} bytes); ` +
+            `the current toolchain does not reproduce this render, so no coherent .bbl can be supplied`,
+          )
+        }
+        const freshBbl = join(compileDir, `${texBase}.bbl`)
+        if (!existsSync(freshBbl)) {
+          throw new Error(
+            `[ensure] no ${target} for ${ctx.name}@${ctx.version}: ` +
+            `a byte-identical recompile produced no .bbl, so this version has no bibliography`,
+          )
+        }
+        const cachedSynctex = artifactPath(ctx, `${texBase}.synctex.gz`)
+        if (!existsSync(cachedSynctex)) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `cached synctex is absent, so the bibliography line mapping cannot be established`,
+          )
+        }
+        if (synctexPath == null) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `throwaway recompile produced no synctex, so the bibliography line mapping cannot be established`,
+          )
+        }
+        const { synctexInputGeometry } = await import('./synctex-query.mjs')
+        const oldGeo = await synctexInputGeometry(cachedSynctex, `${texBase}.bbl`)
+        const newGeo = await synctexInputGeometry(synctexPath, `${texBase}.bbl`)
+        if (oldGeo == null) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `cached synctex names no ${texBase}.bbl input, so there is no bibliography geometry to cohere with`,
+          )
+        }
+        if (newGeo == null) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `throwaway synctex names no ${texBase}.bbl input, so the bibliography line mapping cannot be established`,
+          )
+        }
+        if (oldGeo.text !== newGeo.text) {
+          throw new Error(
+            `[ensure] ${target} backfill refused for ${ctx.name}@${ctx.version}: ` +
+            `throwaway bibliography geometry differs from cached geometry ` +
+            `(${oldGeo.records} vs ${newGeo.records} records); same DVI bytes do not prove same line mapping`,
+          )
+        }
+        copyFileSync(freshBbl, `${dest}.partial`)
+        renameSync(`${dest}.partial`, dest)
+        console.log(`[ensure] ${target} backfilled for ${ctx.name}@${ctx.version} (DVI-verified)`)
+      } finally {
+        rmSync(tmpSrc, { recursive: true, force: true })
+      }
+    },
+  },
+
   // ── <texBase>-page-N.svg ──────────────────────────────────────────────────
   {
     match: /^.+-page-\d+\.svg$/,
@@ -414,12 +517,37 @@ async function buildHistoricalDvi(ctx) {
   const tmpSrc = await checkoutSource(ctx.name, ctx.version)
   try {
     // Directory-aware, loud-on-failure compile (shared with shadow-repo).
-    const { dviPath, synctexPath } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
+    const { dviPath, synctexPath, compileDir } = await compileHistoricalDvi({ srcDir: tmpSrc, mainFile })
 
+    // Delete any preserved .bbl BEFORE the new DVI lands (same atomic-pair
+    // reasoning as the live publish): a failure or crash between the copies
+    // must leave a missing .bbl for the recipe to backfill, never the
+    // previous render's bytes next to new geometry. Only a measured ENOENT
+    // is ignored; any other delete failure throws and stops this build.
+    const staleBbl = artifactPath(ctx, `${texBase}.bbl`)
+    try {
+      rmSync(staleBbl)
+    } catch (e) {
+      if (e?.code !== 'ENOENT') {
+        throw new Error(`Cannot remove stale ${texBase}.bbl at ${staleBbl} for ${ctx.name}@${ctx.version}: ${e.message}`)
+      }
+    }
     copyFileSync(dviPath, artifactPath(ctx, `${texBase}.dvi`))
 
     if (synctexPath) {
       copyFileSync(synctexPath, artifactPath(ctx, `${texBase}.synctex.gz`))
+    }
+
+    // Preserve the generated bibliography alongside the DVI: .bbl-only
+    // regions compare .bbl bytes with .bbl-line geometry. Bib-less targets
+    // produce no .bbl; nothing is written for them.
+    const bblSrc = join(compileDir, `${texBase}.bbl`)
+    if (existsSync(bblSrc)) {
+      // Atomic tmp+rename (same shape as the PDF publish in this module): a failed
+      // copy must never leave truncated bytes at the final path.
+      const bblDest = artifactPath(ctx, `${texBase}.bbl`)
+      copyFileSync(bblSrc, `${bblDest}.partial`)
+      renameSync(`${bblDest}.partial`, bblDest)
     }
 
     const srcTexFile = join(tmpSrc, mainFile)

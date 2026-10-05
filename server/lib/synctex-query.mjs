@@ -6,7 +6,7 @@
  * Uses bounding boxes (h/v records) for accurate containment queries.
  */
 
-import { createReadStream } from 'fs'
+import { createReadStream, statSync, openSync, closeSync, fstatSync } from 'fs'
 import { access, readFile, readdir, realpath } from 'fs/promises'
 import { createGunzip } from 'zlib'
 import { createInterface } from 'readline'
@@ -50,7 +50,24 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   const variant = opts.variant || ''
   const version = opts.version || ''
   const key = `${projectName}:${texBase || ''}:${variant}:${version}`
-  if (cache.has(key)) return cache.get(key)
+  // Identity-validated hit: the cached map carries the (inode, mtime) of
+  // the file it was parsed from. A publish swaps in a new file and an
+  // in-place rebuild rewrites bytes, so either changes the identity and a
+  // mismatch re-parses instead of serving the previous generation's map. A
+  // parse that straddled a swap re-caches stale bytes like any parse; the
+  // next read detects it here and re-parses. No stored authority: the file
+  // is the truth, the numbers only detect its replacement.
+  const cached = cache.get(key)
+  if (cached) {
+    let st = null
+    try {
+      st = statSync(cached.synctexPath)
+    } catch (e) {
+      if (e?.code !== 'ENOENT') throw new Error(`Cannot validate cached synctex ${cached.synctexPath}: ${e.message}`)
+    }
+    if (st && st.ino === cached.ino && st.mtimeMs === cached.mtimeMs) return cached
+    cache.delete(key)
+  }
 
   const srcDir = sourceDir(projectName)
   const proj = await readProject(projectName)
@@ -84,6 +101,40 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
 
   synctexPath ||= join(synctexDir, synctexFile)
   if (!await pathExists(synctexPath)) return null
+  // Open-first with sync-atomic labels: the fd pins the parsed bytes and
+  // fstat describes that fd — never an earlier path lookup — so the
+  // recorded identity always matches the bytes actually read. The
+  // containing directory's identity names the source generation for the
+  // route's pair check. One sync block: no same-process swap interleaves.
+  // Only a missing file returns null; anything opened but unlabelable
+  // throws rather than risk a mislabeled cache entry a later rollback
+  // could validate indefinitely.
+  let fd
+  try {
+    fd = openSync(synctexPath, 'r')
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw new Error(`Cannot open synctex ${synctexPath}: ${e.message}`)
+    return null
+  }
+  let parsedIno, parsedMtimeMs, parsedDirIno, parsedDirMtimeMs
+  try {
+    const st = fstatSync(fd)
+    parsedIno = st.ino
+    parsedMtimeMs = st.mtimeMs
+    const dirFd = openSync(dirname(synctexPath), 'r')
+    try {
+      const dst = fstatSync(dirFd)
+      parsedDirIno = dst.ino
+      parsedDirMtimeMs = dst.mtimeMs
+    } finally {
+      closeSync(dirFd)
+    }
+  } catch (e) {
+    try { closeSync(fd) } catch {
+      // Cleanup only: the identify error below is the real cause.
+    }
+    throw new Error(`Cannot identify synctex ${synctexPath}: ${e.message}`)
+  }
 
   const inputMap = new Map()
   let unit = 1, magnification = 1000
@@ -91,7 +142,7 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
   const records = [] // all h/v/x records with bounding info
 
   const rl = createInterface({
-    input: createReadStream(synctexPath).pipe(createGunzip()),
+    input: createReadStream(synctexPath, { fd }).pipe(createGunzip()),
     crlfDelay: Infinity,
   })
 
@@ -222,9 +273,103 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
     }
   }
 
-  const result = { records, inputMap, unit, magnification }
+  const result = { records, inputMap, unit, magnification, synctexPath, ino: parsedIno, mtimeMs: parsedMtimeMs, dirIno: parsedDirIno, dirMtimeMs: parsedDirMtimeMs }
   cache.set(key, result)
   return result
+}
+
+/**
+ * Canonical geometry mapping for one synctex input, for proving a
+ * regenerated file's line mapping matches cached geometry. Returns
+ * { text, records } or null when no input with that basename is recorded.
+ * `text` is the ordered raw record tuples (type, line, page, coords,
+ * extents) under a unit/magnification header; equal `text` across two
+ * renders means an identical line-to-position mapping. Record selection
+ * mirrors loadSynctex exactly (typed x/h/v leaf records only: paren
+ * open/close lines are box structure, not geometry).
+ *
+ * Two same-basename inputs are ambiguous (the resolver maps only the first
+ * match while a union would cover both), so that throws by name rather
+ * than returning a merged mapping. Stream and decompression errors reject
+ * with path and cause; resources are always closed.
+ */
+export async function synctexInputGeometry(synctexGzPath, inputBasename) {
+  let unit = 1, magnification = 1000
+  const idPaths = new Map()
+  const tuples = []
+  let currentPage = 0
+  const source = createReadStream(synctexGzPath)
+  const gunzip = createGunzip()
+  const rl = createInterface({ input: source.pipe(gunzip), crlfDelay: Infinity })
+  let streamFailed = null
+  const failStream = (e) => {
+    if (!streamFailed) {
+      streamFailed = e
+      try { rl.close() } catch {
+        // Best-effort teardown: the stream error above is the cause.
+      }
+    }
+  }
+  source.on('error', failStream)
+  gunzip.on('error', failStream)
+  try {
+    for await (const line of rl) {
+      if (line.startsWith('Input:')) {
+        const match = line.match(/^Input:(\d+):(.+)$/)
+        if (match && basename(match[2]) === inputBasename) idPaths.set(parseInt(match[1]), match[2])
+        continue
+      }
+      if (line.startsWith('Unit:')) { unit = parseInt(line.slice(5)) || 1; continue }
+      if (line.startsWith('Magnification:')) { magnification = parseInt(line.slice(14)) || 1000; continue }
+      if (line.startsWith('{')) { currentPage = parseInt(line.slice(1)) || 0; continue }
+      if (line.startsWith('}')) continue
+      const type = line[0]
+      if (type !== 'x' && type !== 'h' && type !== 'v') continue
+      if (currentPage === 0) continue
+      const colonIdx = line.indexOf(':')
+      if (colonIdx === -1) continue
+      const commaIdx = line.indexOf(',')
+      if (commaIdx === -1 || commaIdx > colonIdx) continue
+      const inputId = parseInt(line.slice(1, commaIdx))
+      const lineNum = parseInt(line.slice(commaIdx + 1, colonIdx))
+      if (isNaN(inputId) || isNaN(lineNum) || lineNum <= 0) continue
+      if (!idPaths.has(inputId)) continue
+      const coords = line.slice(colonIdx + 1).split(',')
+      const rawX = parseInt(coords[0])
+      const rawY = parseInt(coords[1])
+      if (isNaN(rawX) || isNaN(rawY)) continue
+      let ext = ''
+      if (type === 'h' || type === 'v') {
+        const w = parseInt(coords[2]), h = parseInt(coords[3]), d = parseInt(coords[4])
+        ext = `,${isNaN(w) ? 0 : w},${isNaN(h) ? 0 : h},${isNaN(d) ? 0 : d}`
+      }
+      tuples.push(`${type},${lineNum},${currentPage},${rawX},${rawY}${ext}`)
+    }
+  } catch (e) {
+    if (!streamFailed) streamFailed = e
+  } finally {
+    // Teardown only: streamFailed preserves the real cause.
+    try { rl.close() } catch {
+      // Teardown only, cause preserved.
+    }
+    try { gunzip.destroy() } catch {
+      // Teardown only, cause preserved.
+    }
+    try { source.destroy() } catch {
+      // Teardown only, cause preserved.
+    }
+  }
+  if (streamFailed) {
+    throw new Error(`Cannot read synctex ${synctexGzPath}: ${streamFailed.message}`)
+  }
+  if (idPaths.size > 1) {
+    throw new Error(
+      `Ambiguous synctex input ${inputBasename} in ${synctexGzPath}: ` +
+      `${idPaths.size} inputs: ${[...idPaths.values()].sort().join(', ')}`,
+    )
+  }
+  if (idPaths.size === 0) return null
+  return { text: `u${unit}m${magnification}\n${tuples.join('\n')}`, records: tuples.length }
 }
 
 /**
@@ -406,11 +551,12 @@ export async function findTextNearSourceLine(projectName, file, startLine, text,
   }
 }
 
-function sourceFileIdsForSynctex(data) {
+function sourceFileIdsForSynctex(data, extraId = null) {
   const sourceFileIds = new Set()
   for (const [id, filePath] of data.inputMap) {
     if (filePath.endsWith('.tex')) sourceFileIds.add(id)
   }
+  if (extraId != null) sourceFileIds.add(extraId)
   return sourceFileIds
 }
 
@@ -429,11 +575,21 @@ function targetFileIdForSynctex(data, file) {
 export async function sourceTextSpanToPdfSpans(projectName, file, sourceLines, span, opts = {}) {
   const project = await readProject(projectName)
   const texBase = opts.texBase || (project?.mainFile || 'main.tex').replace(/\.tex$/i, '').split('/').pop()
-  const data = await loadSynctex(projectName, texBase, { version: opts.version })
+  // A caller holding a checked map (the diff route's .bbl branch, which
+  // pair-validated it against the compared bytes) passes it in so emission
+  // resolves against the checked generation instead of reloading — and
+  // possibly replacing — the map mid-emission. Absent, loads as before.
+  const data = opts.synctexData ?? await loadSynctex(projectName, texBase, { version: opts.version })
   if (!data) return null
 
-  const sourceFileIds = sourceFileIdsForSynctex(data)
   const targetFileId = targetFileIdForSynctex(data, file)
+  // Opt-in generated-input geometry (diff route's .bbl branch only): admit
+  // the target file's own input id alongside .tex. A null target means this
+  // version's synctex has no such input, so there is no geometry to map —
+  // return null rather than misattribute another input's records. Callers
+  // without the flag see exactly the previous behavior.
+  if (opts.includeTargetInput === true && targetFileId == null) return null
+  const sourceFileIds = sourceFileIdsForSynctex(data, opts.includeTargetInput === true ? targetFileId : null)
   const recordsByLine = new Map()
   for (const r of data.records) {
     if (r.line < span.startLine || r.line > span.endLine) continue

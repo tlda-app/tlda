@@ -1132,7 +1132,19 @@ async function extractSynctex(ctx) {
   // The extractor derives synctex.gz location from the .tex path's directory.
   // Copy synctex.gz next to the source .tex so the script finds both.
   // mainFile may have a subdir prefix (e.g. "revision/foo.tex"), so use dirname(mainFile).
+  //
+  // The diff route reads the CURRENT .bbl from this same mirror dir, next to
+  // the synctex it diffs against. This build runs in a private instance and
+  // the swap publishes the whole source tree or nothing, so no delete-first
+  // or cache clear is needed here: a failed build never reaches the live
+  // swap, and live readers validate the parsed map against the swapped
+  // files. Guarded: targets without a bibliography produce no .bbl; any
+  // copy failure throws and fails the build before anything publishes.
   cpSync(synctexFile, join(srcDir, dirname(mainFile), `${texBase}.synctex.gz`))
+  const mirrorBblSrc = join(buildDir, `${texBase}.bbl`)
+  if (existsSync(mirrorBblSrc)) {
+    publishFile(mirrorBblSrc, join(srcDir, dirname(mainFile), `${texBase}.bbl`))
+  }
 
   addLog('Extracting synctex lookup...')
   const synctexStart = Date.now()
