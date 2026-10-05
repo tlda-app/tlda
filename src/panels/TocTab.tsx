@@ -238,9 +238,13 @@ export function TocTab({ query = '' }: { query?: string }) {
   // assignment, so a flat Quarto book can join a TOC chapter to the student's
   // own submission without inferring either from a project name.
   const [homeworkPages, setHomeworkPages] = useState<ReadonlyMap<string, HomeworkEntry>>(EMPTY_HOMEWORK)
-  // The project whose table of contents this panel is showing. A book shows its
-  // own; everything else shows the mounted document's project.
-  const tocProjectName = book?.bookName ?? doc?.projectName
+  // The project whose table of contents this panel is showing. A legacy book
+  // shows its own; a derived book shows the member actually being shown, so
+  // marks never come from the owner for rows drawn from member versions;
+  // everything else shows the mounted document's project.
+  const tocProjectName = book
+    ? (book.derived ? (activeMemberKey ?? '') : book.bookName)
+    : doc?.projectName
   useEffect(() => {
     // Deliberately NOT gated on `book`. It was, and that made the homework mark
     // reachable only inside the book scaffold — which is the dead one. The
@@ -375,18 +379,17 @@ export function TocTab({ query = '' }: { query?: string }) {
     setHeadings([])
     setHtmlToc(null)
     setCollapsed(null)
-    // A derived book's TOC is the owner's served outputs attributed to its
-    // members in collection order, with unlinked members as unbuilt rows. A
-    // failed assembly names owner/revision/cause in the panel and never
-    // resolves as loaded-blank. Legacy books keep the book-output read below
-    // exactly as before.
+    // A derived book's TOC assembles its members' own outputs in collection
+    // order, with unlinked members as unbuilt rows. A failed assembly names
+    // owner/revision/cause in the panel and never resolves as loaded-blank.
+    // Legacy books keep the book-output read below exactly as before.
     if (book.derived) {
       const collection = book.collection ?? []
       const rev = book.manifestRev ? `@${book.manifestRev.slice(0, 8)}` : ''
       setDerivedTocError(null)
       void (async () => {
         try {
-          const toc = await assembleDerivedBookToc(book.bookName, collection)
+          const toc = await assembleDerivedBookToc(collection)
           if (cancelled) return
           setHtmlToc(toc)
           setTocLoaded(true)
@@ -735,8 +738,12 @@ export function TocTab({ query = '' }: { query?: string }) {
   // An unmarked row keeps exactly the bullet it has now, which is what a
   // project with no class site, or a comparison that could not be made, looks
   // like.
-  function renderCenterButton(h: { title: string; center: () => void; page?: number; source?: string; unbuilt?: boolean }) {
-    const row = markForRow(marks, h)
+  function renderCenterButton(h: { title: string; center: () => void; page?: number; source?: string; unbuilt?: boolean; targetFile?: string }) {
+    // Derived books fetch one member's marks; only that member's rows may
+    // wear them. Every member numbers its pages from 1, so without this gate
+    // the active member's page marks would colour every other member's rows.
+    // Legacy books keep the unscoped read exactly as before.
+    const row = book?.derived && h.targetFile !== fetchedMarks?.project ? undefined : markForRow(marks, h)
     // The build axis resolves over the publication one: a build that did not
     // succeed, a page never rendered, a page older than its source, or a build
     // still running is the thing standing between what he wrote and the page,
@@ -797,8 +804,8 @@ export function TocTab({ query = '' }: { query?: string }) {
   }
 
   /** The span worth reading on a row: how long the turnaround took, or how far behind it is. */
-  function renderRowTiming(h: { page?: number; source?: string }) {
-    const row = markForRow(marks, h)
+  function renderRowTiming(h: { page?: number; source?: string; targetFile?: string }) {
+    const row = book?.derived && h.targetFile !== fetchedMarks?.project ? undefined : markForRow(marks, h)
     const state = rowState(row, buildState)
     if (!state?.timing) return null
     return <span className={`toc-row-timing${state.caution ? ' toc-row-timing--caution' : ''}`}>{state.timing}</span>

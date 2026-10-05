@@ -1,117 +1,71 @@
 /**
- * Whole-book table of contents for manifest-derived books, read from the
- * OWNER's served outputs — never fetched per member.
+ * Whole-book table of contents for manifest-derived books, assembled from
+ * MEMBER outputs — never the owner's, never inferred.
  *
- * Producer/consumer contract, measured rather than assumed: no quarto path
- * writes a member-level toc.json — deliberately, because the per-directory
- * file cannot be attributed per root (build-quarto-project) — so a missing
- * member artifact proves nothing, and a heading-less markdown member serves
- * `[]` while built (build-markdown). The linker instead extracts every root's
- * sections from retained artifact HTML into the owner's toc.json (book-link),
- * ordered by declaration, appending declared-but-unretained roots as
- * `{ page: null, source: root, unbuilt: true }` rows. The course build filters
- * that file to the selected surface and renumbers pages, so served page-info
- * index+1 IS the row page. Every existing consumer treats member-toc absence
- * as routine fallback; the only unbuilt verdicts in the system are
- * producer-stated. Fetching member tocs would therefore mark every quarto
- * chapter unbuilt — the artifact's absence misread as the chapter's.
+ * Producer contract, measured on testing: every quarto project links its own
+ * roots into its own output, so each member serves its own toc.json — one
+ * chapter row plus its sections, or `[]` when heading-less — and the owner's
+ * 404 or emptiness establishes nothing about independently built members. A
+ * missing or empty member artifact therefore renders a neutral chapter row,
+ * never an unbuilt verdict: viewability is established at open time by the
+ * existing member load, exactly as legacy aggregate rows navigate members
+ * whose output may or may not open.
  *
- * So: load the owner's toc.json + page-info.json through the STRICT loaders
- * (a failed read throws naming project/asset/cause; 404 is absence), enrich
- * the pairing exactly like the legacy book read, attribute each row to its
- * member root, and complete members with zero rows as linker-shaped unbuilt
- * rows. Two deliberate departures from the served rows, both about what the
- * rows are matched against downstream:
+ * Three deliberate shapings, all about what the rows are matched against
+ * downstream:
  *
- * - `page` is always null. The viewer shows member documents one at a time,
- *   and owner-global pages address the owner output — a different document.
- *   Null falls through to `bySource`, keyed by the root both sides name.
- *   Deck chips need a page and stay off; an absent chip is honest, a
- *   miscolored bullet is not.
- * - Every linked member's rows are retargeted to its project (`targetFile`),
- *   so navigation keeps switching members; anchors center within the member
- *   document, rendered from the same source headings. Unlinked members, and
- *   served rows for roots outside the live collection, render listed,
- *   labelled and unclickable — never dropped, never dead-clickable.
+ * - The chapter row always carries the collection member title at the
+ *   config-stated level (part or chapter), and the member toc's own
+ *   title row is dropped structurally — first row, chapter level,
+ *   single-page output — so the heading is never duplicated among the
+ *   sections. The test is positional, not by title: record titles are
+ *   filename stems while served titles are page titles, so the strings
+ *   never match even when they name the same head. Multi-page (grouped
+ *   slide) outputs keep every row; only a single-slide deck loses its
+ *   lone title row, which is indistinguishable from a page title.
+ * - `page` keeps the served member-local value. The viewer opens member
+ *   documents, and the panel's marks come from the member actually being
+ *   shown (TocTab fetches that member's toc-marks), so member pages meet
+ *   member marks exactly. Rows for other members stay neutral by gating
+ *   marks to the fetched project — an old owner's bySource mark never
+ *   colours a row drawn from another member's version.
+ * - Every row carries `source`, the manifest item, so `bySource` marks
+ *   attach; every linked row is retargeted to its member project so
+ *   navigation keeps switching members, with anchors centering within
+ *   the member document they were extracted from. Unlinked members, and
+ *   member outputs the linker itself marked unbuilt, render listed,
+ *   labelled and unclickable — the verdicts there are binding state and
+ *   producer statement, never absence read as failure.
  *
- * `HtmlTocEntry` does not declare `page: null`, `source` or `unbuilt`, but the
- * served shape already carries all three (`linkBook` writes them; TocTab reads
- * them through casts). The double cast below is that same boundary, not a lie
- * about a new shape.
+ * `HtmlTocEntry` does not declare `source` or `unbuilt`, but the served shape
+ * already carries both (`linkBook` writes them; TocTab reads them through
+ * casts). The double cast below is that same boundary, not a lie about a new
+ * shape.
  */
-import {
-  DocAssetReadError,
-  loadHtmlTocStrict,
-  loadPageInfoStrict,
-  type HtmlTocEntry,
-  type PageInfoEntry,
-} from './synctexLookup'
-import { enrichTocWithPageInfo } from './routedAppPageNumber'
+import { loadHtmlTocStrict, type HtmlTocEntry } from './synctexLookup'
 
 export interface DerivedTocMember {
   name: string
   title: string
   item: string
+  level: 'part' | 'chapter'
   linked: boolean
 }
 
-// The linker's root normalization (book-link `clean`) and the collection's
-// (bookRootsFrom) agree byte for byte: attribution is exact, never fuzzy,
-// because a wrongly attributed section is worse than a named incomplete row.
-function cleanRoot(value: string): string {
-  return value.replace(/\\/g, '/').replace(/^\.?\/+/, '')
-}
+type TocLevel = HtmlTocEntry['level']
+
+const DEPTH: TocLevel[] = ['part', 'chapter', 'section', 'subsection', 'subsubsection']
+const UNDER_HEAD: TocLevel[] = ['section', 'subsection', 'subsubsection']
 
 type ServedRow = HtmlTocEntry & {
   source?: unknown
   unbuilt?: unknown
-  chapterRoot?: unknown
-  deckOf?: unknown
-}
-
-type Attribution =
-  | { kind: 'root'; root: string }
-  | { kind: 'member'; name: string }
-  | { kind: 'stale'; key: string }
-
-function attributeRow(
-  row: ServedRow,
-  index: number,
-  owner: string,
-  pages: PageInfoEntry[] | null,
-  memberNames: Set<string>,
-): Attribution {
-  // Producer-stated unbuilt rows carry their root as a bare string.
-  if (row.unbuilt === true) {
-    if (typeof row.source !== 'string') {
-      throw new DocAssetReadError(owner, 'toc.json', `malformed row ${index}: unbuilt row without a source root`)
-    }
-    return { kind: 'root', root: cleanRoot(row.source) }
-  }
-  if (typeof row.chapterRoot === 'string') return { kind: 'root', root: cleanRoot(row.chapterRoot) }
-  if (typeof row.deckOf === 'string') return { kind: 'root', root: cleanRoot(row.deckOf) }
-  // Legacy-shaped owner outputs key rows by member project instead of root.
-  // Checked BEFORE the page join: those rows all read page 1, which would
-  // otherwise misattribute every one to the first page's root.
-  if (typeof row.targetFile === 'string') {
-    if (memberNames.has(row.targetFile)) return { kind: 'member', name: row.targetFile }
-    return { kind: 'stale', key: row.targetFile }
-  }
-  // Served pages renumber with the filter (filterTocToSelected), so index+1
-  // is the row page — the same join enrichTocWithPageInfo uses.
-  if (typeof row.page === 'number' && pages) {
-    const file = pages[row.page - 1]?.source?.file
-    if (typeof file === 'string') return { kind: 'root', root: cleanRoot(file) }
-  }
-  // The linker's own invariant: it throws at link time when a row maps to no
-  // declared root, so a served row that maps nowhere is corrupt data, loud.
-  throw new DocAssetReadError(owner, 'toc.json', `row ${index} does not map to a declared root`)
 }
 
 function completionRow(member: DerivedTocMember): Record<string, unknown> {
   return {
     title: member.title,
-    level: 'chapter',
+    level: member.level,
     page: null,
     targetFile: member.name,
     source: member.item,
@@ -119,75 +73,70 @@ function completionRow(member: DerivedTocMember): Record<string, unknown> {
   }
 }
 
-export async function assembleDerivedBookToc(owner: string, members: DerivedTocMember[]): Promise<HtmlTocEntry[]> {
-  const [toc, info] = await Promise.all([loadHtmlTocStrict(owner), loadPageInfoStrict(owner)])
-  // No owner output at all: every member lists unbuilt, in manifest order.
-  // Narrower than an error — absence is a build fact, not a read failure —
-  // and the rows name exactly what has no output.
-  if (!toc) return members.map(completionRow) as unknown as HtmlTocEntry[]
-  // Producers write the pair together; sections cannot attribute without the
-  // pairing. Rows that attribute by root or member name don't need it.
-  if (!info && toc.some(row => {
-    const served = row as ServedRow
-    return served.unbuilt !== true
-      && typeof served.chapterRoot !== 'string'
-      && typeof served.deckOf !== 'string'
-      && typeof served.targetFile !== 'string'
-  })) {
-    throw new DocAssetReadError(owner, 'page-info.json', 'absent: sections cannot attribute without the build pairing')
-  }
-  const memberNames = new Set(members.map(member => member.name))
-  const byRoot = new Map(members.map(member => [cleanRoot(member.item), member]))
-  const byName = new Map(members.map(member => [member.name, member]))
-  const enriched = enrichTocWithPageInfo(toc, info)
-  const servedByMember = new Map<string, Record<string, unknown>[]>()
-  const drift: Record<string, unknown>[] = []
-  const pushRow = (member: DerivedTocMember, row: Record<string, unknown>) => {
-    const list = servedByMember.get(member.name)
-    if (list) list.push(row)
-    else servedByMember.set(member.name, [row])
-  }
-  enriched.forEach((row, index) => {
-    const served = row as ServedRow
-    const attribution = attributeRow(served, index, owner, info, memberNames)
-    if (attribution.kind === 'stale') {
-      drift.push({ title: row.title, level: row.level, page: null, unbuilt: true })
+export async function assembleDerivedBookToc(members: DerivedTocMember[]): Promise<HtmlTocEntry[]> {
+  const served = await Promise.all(
+    members.map(member => (member.linked ? loadHtmlTocStrict(member.name) : null)),
+  )
+  const rows: Record<string, unknown>[] = []
+  members.forEach((member, index) => {
+    if (!member.linked) {
+      rows.push(completionRow(member))
       return
     }
-    const member = attribution.kind === 'member'
-      ? byName.get(attribution.name)
-      : byRoot.get(attribution.root)
-    if (!member) {
-      // Served rows for roots outside the live collection: the served book
-      // drifted from the manifest. Dimmed and unclickable — this view cannot
-      // open what the manifest does not name — but listed, never dropped.
-      drift.push({
-        title: row.title,
-        level: row.level,
-        page: null,
-        ...(attribution.kind === 'root' ? { source: attribution.root } : {}),
-        unbuilt: true,
+    const toc = served[index] ?? []
+    // A member output the linker itself marked unbuilt: the producer's
+    // verdict, retitled from its root to the member display name. Its
+    // sections, if any ever follow, demote underneath like any other.
+    if (toc.length > 0 && (toc[0] as ServedRow).unbuilt === true) {
+      rows.push({
+        ...(toc[0] as unknown as Record<string, unknown>),
+        title: member.title,
+        level: member.level,
+        targetFile: member.name,
+        source: member.item,
       })
+      pushSections(rows, member, toc.slice(1))
       return
     }
-    // Unlinked members have no workspace presence; the completion row below
-    // represents them, and their served rows would be dead clicks.
-    if (!member.linked) return
-    pushRow(member, {
-      ...row,
-      page: null,
+    // The member toc's own title row duplicates the head position: the head
+    // below already names the member, so a first chapter row in a single-page
+    // output is dropped and its page and anchor move to the head. Multi-page
+    // (grouped slide) outputs keep every row — their chapter rows are slide
+    // titles, not the member heading.
+    const head = toc.length > 0 && toc[0].level === 'chapter' && toc.every(row => row.page === toc[0].page)
+      ? toc[0]
+      : null
+    rows.push({
+      title: member.title,
+      level: member.level,
+      page: head?.page ?? toc[0]?.page ?? null,
+      ...(head?.anchor ? { anchor: head.anchor } : {}),
       targetFile: member.name,
       source: member.item,
-      // Served unbuilt rows title by root; the member title is the display name.
-      ...(served.unbuilt === true ? { title: member.title } : {}),
     })
+    pushSections(rows, member, head ? toc.slice(1) : toc)
   })
-  const rows: Record<string, unknown>[] = []
-  for (const member of members) {
-    const served = servedByMember.get(member.name)
-    if (served && served.length > 0) rows.push(...served)
-    else rows.push(completionRow(member))
-  }
-  rows.push(...drift)
   return rows as unknown as HtmlTocEntry[]
+}
+
+function pushSections(rows: Record<string, unknown>[], member: DerivedTocMember, rest: HtmlTocEntry[]) {
+  // The owner's own convention for children under any head, part or chapter:
+  // sections start at `section`, demoted relative to their shallowest.
+  const depths = rest
+    .map(entry => DEPTH.indexOf(entry.level))
+    .filter(depth => depth >= 0)
+  const shallowest = depths.length > 0 ? Math.min(...depths) : 0
+  for (const entry of rest) {
+    const depth = DEPTH.indexOf(entry.level)
+    const stepsIn = depth < 0 ? 0 : depth - shallowest
+    const level = UNDER_HEAD[Math.min(Math.max(stepsIn, 0), UNDER_HEAD.length - 1)]
+    rows.push({
+      ...entry,
+      title: entry.title,
+      level,
+      page: entry.page,
+      targetFile: member.name,
+      source: member.item,
+    })
+  }
 }

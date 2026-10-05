@@ -17,7 +17,7 @@
 
 import { listProjects, readProject, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
-import { bookItemProjectName, bookItemTitle, bookRootsFrom } from '../../shared/quarto-project-config.mjs'
+import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
 
 // Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
 // scan still fans out over every project with an accepted revision, so it runs
@@ -49,6 +49,7 @@ async function deriveOne(name, records) {
   }
   const items = config ? bookRootsFrom(config.parsed) : []
   if (items.length === 0) return null
+  const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   const members = []
   for (const item of items) {
     const memberName = bookItemProjectName(item)
@@ -57,6 +58,7 @@ async function deriveOne(name, records) {
       item,
       name: memberName,
       title: record?.title || bookItemTitle(item),
+      level: levels.get(item) || 'chapter',
       state: !record ? 'no-project' : rootBound(record, item) ? 'linked' : 'root-mismatch',
     })
   }

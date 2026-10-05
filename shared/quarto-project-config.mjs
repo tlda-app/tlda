@@ -198,3 +198,30 @@ export function bookRootsFrom(parsed) {
   visit(parsed?.book?.chapters)
   return [...new Set(roots)]
 }
+
+/**
+ * Each declared root's structural level, from the actual config nesting.
+ *
+ * Mirrors `bookRootsFrom`'s traversal — same descent, same `.qmd` filter, same
+ * cleaning, first wins — so the key set is identical by construction. The
+ * level is positional, never inferred: a `part:` value is a part, anything
+ * under a `chapters:` list is a chapter, at any nesting depth. A root that is
+ * somehow both keeps whichever the traversal reaches first. Separate function
+ * rather than a changed `bookRootsFrom` return so the builder, creator, and
+ * deck-roots callers keep the shape they already read.
+ */
+export function bookRootLevelsFrom(parsed) {
+  const levels = new Map()
+  const visit = (value, level) => {
+    if (typeof value === 'string' && value.toLowerCase().endsWith('.qmd')) {
+      const root = value.replace(/\\/g, '/').replace(/^\.?\/+/, '')
+      if (!levels.has(root)) levels.set(root, level)
+    } else if (Array.isArray(value)) value.forEach(entry => visit(entry, level))
+    else if (value && typeof value === 'object') {
+      if (value.part) visit(value.part, 'part')
+      if (value.chapters) visit(value.chapters, 'chapter')
+    }
+  }
+  visit(parsed?.book?.chapters, 'chapter')
+  return levels
+}

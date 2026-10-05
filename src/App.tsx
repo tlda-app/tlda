@@ -665,6 +665,7 @@ function DocumentApp() {
                 name: member.name,
                 title: member.title,
                 item: member.item,
+                level: member.level,
                 linked: member.state === 'linked',
               })),
             })

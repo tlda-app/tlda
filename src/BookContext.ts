@@ -21,6 +21,7 @@ export interface DerivedCollectionMember {
   name: string
   title: string
   item: string
+  level: 'part' | 'chapter'
   linked: boolean
 }
 
@@ -36,9 +37,9 @@ export interface BookContextValue {
   // Manifest-derived books only. Absent means the legacy book project: members
   // from stored config, TOC from the book's own output, membership mutable
   // through the members endpoint. Derived books resolve members from the
-  // served collection, attribute the owner's served TOC to those members, and
-  // never write membership — every derived-only branch keys on this flag, and
-  // the legacy path behaves exactly as before.
+  // served collection, assemble the TOC from member outputs, and never write
+  // membership — every derived-only branch keys on this flag, and the legacy
+  // path behaves exactly as before.
   derived?: boolean
   // The full ordered collection for a derived book, including unlinked members
   // the viewer cannot load but the TOC still lists. Legacy books leave this

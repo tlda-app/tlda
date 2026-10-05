@@ -202,13 +202,11 @@ export function clearLookupCache(projectName?: string) {
     htmlTocCache.delete(projectName)
     htmlSearchCache.delete(projectName)
     strictTocCache.delete(projectName)
-    strictPageInfoCache.delete(projectName)
   } else {
     lookupCache.clear()
     htmlTocCache.clear()
     htmlSearchCache.clear()
     strictTocCache.clear()
-    strictPageInfoCache.clear()
   }
 }
 
@@ -308,12 +306,12 @@ export async function loadHtmlSearch(projectName: string): Promise<HtmlSearchEnt
 //
 // The loaders above swallow every failure into cached null — right for the
 // legacy paths, which read absence as "unbuilt". A derived whole-book TOC
-// aggregates member outputs, so a 500 or a network failure must NOT read as an
-// unbuilt row: these strict variants throw `DocAssetReadError`, naming
-// project/asset/cause, and return null ONLY for a genuinely absent output
+// assembles member outputs, so a 500 or a network failure must NOT read as
+// missing sections: this strict variant throws `DocAssetReadError`, naming
+// project/asset/cause, and returns null ONLY for a genuinely absent output
 // (404). Only successes and absences are cached — a failure never poisons a
 // later load — and the reload signal clears them like the legacy caches. The
-// legacy loaders are untouched; only the derived path uses these. Manual
+// legacy loaders are untouched; only the derived path uses this. Manual
 // refresh shares the legacy `clearLookupCache`, which also drops the strict
 // entries, so a stale TOC or 404 cannot survive it.
 export class DocAssetReadError extends Error {
@@ -330,11 +328,9 @@ export class DocAssetReadError extends Error {
 }
 
 const strictTocCache = new Map<string, HtmlTocEntry[] | null>()
-const strictPageInfoCache = new Map<string, PageInfoEntry[] | null>()
 
 onReloadSignal(() => {
   strictTocCache.clear()
-  strictPageInfoCache.clear()
 })
 
 async function fetchDocAssetStrict(projectName: string, asset: string): Promise<unknown | null> {
@@ -376,28 +372,10 @@ function validateHtmlToc(projectName: string, data: unknown): HtmlTocEntry[] {
   return data as HtmlTocEntry[]
 }
 
-function validatePageInfo(projectName: string, data: unknown): PageInfoEntry[] {
-  if (!Array.isArray(data)) throw new DocAssetReadError(projectName, 'page-info.json', 'malformed: expected an array')
-  data.forEach((entry, i) => {
-    if (typeof entry !== 'object' || entry === null) {
-      throw new DocAssetReadError(projectName, 'page-info.json', `malformed entry ${i}: expected an object`)
-    }
-  })
-  return data as PageInfoEntry[]
-}
-
 export async function loadHtmlTocStrict(projectName: string): Promise<HtmlTocEntry[] | null> {
   if (strictTocCache.has(projectName)) return strictTocCache.get(projectName)!
   const data = await fetchDocAssetStrict(projectName, 'toc.json')
   const toc = data === null ? null : validateHtmlToc(projectName, data)
   strictTocCache.set(projectName, toc)
   return toc
-}
-
-export async function loadPageInfoStrict(projectName: string): Promise<PageInfoEntry[] | null> {
-  if (strictPageInfoCache.has(projectName)) return strictPageInfoCache.get(projectName)!
-  const data = await fetchDocAssetStrict(projectName, 'page-info.json')
-  const pages = data === null ? null : validatePageInfo(projectName, data)
-  strictPageInfoCache.set(projectName, pages)
-  return pages
 }

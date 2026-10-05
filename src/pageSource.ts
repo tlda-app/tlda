@@ -128,6 +128,7 @@ export interface BookCollectionMember {
   item: string
   name: string
   title: string
+  level: 'part' | 'chapter'
   state: 'linked' | 'no-project' | 'root-mismatch'
 }
 
