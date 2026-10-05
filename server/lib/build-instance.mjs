@@ -259,11 +259,19 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     // these blobs must be too. Reading the manifest from one commit and the bytes from
     // another asks for paths the second commit does not have — measured, it failed on the
     // first file the closure excludes.
+    // GITLINKS ARE NOT FILE BYTES, so neither the request nor the loop sees
+    // one. A mode-160000 entry names a commit: asking the blob read for it
+    // answers missing whether that commit is present or absent, and the loop
+    // below would refuse the build for an entry no write could satisfy. A
+    // symlink is still written as-is even when its target string names such a
+    // path — the build then fails on the dangling link, which is the explicit
+    // failure, not a refusal.
+    const fileEntries = (revision.files || []).filter(entry => entry.mode !== '160000')
     const blobs = await lifecycle.readRevisionFiles(
       revision.id || sourceRevision,
-      (revision.files || []).map(entry => entry.path),
+      fileEntries.map(entry => entry.path),
     )
-    for (const entry of revision.files || []) {
+    for (const entry of fileEntries) {
       const bytes = blobs.get(entry.path) ?? null
       if (!bytes) throw new Error(`submitted revision is missing ${entry.path}`)
       const destination = join(source, entry.path)

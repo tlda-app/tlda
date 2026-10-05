@@ -183,6 +183,11 @@ export async function materializeAcceptedRevision({ revision, lifecycle, destina
 
   for (const [path, entry] of [...entries].sort(([a], [b]) => a.localeCompare(b))) {
     if (omitted.has(path)) continue
+    // A gitlink names a commit, not file bytes: nothing here can write it, so
+    // the top-level walk passes over it. Reach one through a link instead and
+    // `materialize` still refuses it as not a regular file — a referenced
+    // dependency that resolves to a gitlink stays a loud failure.
+    if (entry.mode === '160000') continue
     const parentLink = path.split('/').slice(0, -1).some((_, index, parts) => entries.get(parts.slice(0, index + 1).join('/'))?.mode === '120000')
     if (parentLink) continue
     await materialize(path, `${destination}/${path}`)
