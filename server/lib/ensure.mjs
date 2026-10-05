@@ -102,6 +102,9 @@ function decodeTarget(target) {
   if ((m = target.match(/^(.+)\.pdf$/))) {
     return { texBase: m[1], kind: 'pdf' }
   }
+  if ((m = target.match(/^(.+)\.meta\.json$/))) {
+    return { texBase: m[1], kind: 'meta' }
+  }
   return null
 }
 
@@ -245,6 +248,30 @@ const RECIPES = [
     },
   },
 
+  // ── <texBase>.meta.json ───────────────────────────────────────────────────
+  // The target's measured historical page count. Fresh historical builds
+  // write it inline (buildHistoricalDvi, from the build log); this recipe
+  // backfills it for caches built before sidecars existed, WITHOUT
+  // recompiling: the count is parsed from the existing DVI's own postamble.
+  // Deps ensure the DVI exists first; a fresh DVI is never rebuilt for this.
+  // (The scalar meta.json matches no recipe, before and after.)
+  {
+    match: /^.+\.meta\.json$/,
+    deps: (target) => {
+      const { texBase } = decodeTarget(target)
+      return [`${texBase}.dvi`]
+    },
+    build: async (ctx, target) => {
+      const { texBase } = decodeTarget(target)
+      const pages = dviPageCount(artifactPath(ctx, `${texBase}.dvi`))
+      writeFileSync(
+        artifactPath(ctx, target),
+        JSON.stringify({ texBase, pages, version: ctx.version ?? null, compiledAt: Date.now() }),
+      )
+      console.log(`[ensure] ${target} backfilled for ${ctx.name}@${ctx.version ?? 'current'} (${pages} pages)`)
+    },
+  },
+
   // ── <texBase>-page-N.svg ──────────────────────────────────────────────────
   {
     match: /^.+-page-\d+\.svg$/,
@@ -345,6 +372,33 @@ async function targetMainFile(name, texBase) {
 }
 
 /**
+ * Page count from a DVI file's own postamble (TeX DVItype spec): the file
+ * ends with 0xDF padding, preceded by id byte 2 and a 4-byte pointer q to
+ * the `post` opcode (248), whose fixed fields end in s[2] (max stack depth)
+ * and t[2] — the total page count. Every step is validated; a corrupt DVI
+ * fails the measurement loudly, never silently.
+ */
+function dviPageCount(dviPath) {
+  const buf = readFileSync(dviPath)
+  if (buf.length < 14) throw new Error(`DVI too short to hold a postamble: ${dviPath}`)
+  let end = buf.length
+  while (end > 0 && buf[end - 1] === 0xDF) end -= 1
+  if (buf.length - end < 4) throw new Error(`DVI missing 0xDF trailer padding: ${dviPath}`)
+  if (end < 6) throw new Error(`DVI truncated before post pointer: ${dviPath}`)
+  const id = buf[end - 1]
+  if (id !== 2) throw new Error(`DVI bad id byte ${id} (want 2): ${dviPath}`)
+  const q = buf.readUInt32BE(end - 5)
+  if (q >= end - 5) throw new Error(`DVI post pointer ${q} outside file: ${dviPath}`)
+  if (buf[q] !== 248) throw new Error(`DVI no post opcode at ${q}: ${dviPath}`)
+  // post: p[4] num[4] den[4] mag[4] l[4] u[4] s[2] t[2]
+  const tOff = q + 1 + 24 + 2
+  if (tOff + 2 > buf.length) throw new Error(`DVI postamble truncated: ${dviPath}`)
+  const pages = buf.readUInt16BE(tOff)
+  if (pages < 1) throw new Error(`DVI reports ${pages} pages: ${dviPath}`)
+  return pages
+}
+
+/**
  * Historical version: check out source at ctx.version, compile LaTeX,
  * save DVI + synctex.gz to ctx.outDir, extract lookup.json.
  */
@@ -400,6 +454,13 @@ async function buildHistoricalDvi(ctx) {
     writeFileSync(
       join(ctx.outDir, 'meta.json'),
       JSON.stringify({ pages, version: ctx.version, compiledAt: Date.now() }),
+    )
+    // Per-target sidecar: the scalar above is last-writer-wins across
+    // targets, so each target also records its own measured count where
+    // no other target's build can overwrite it.
+    writeFileSync(
+      join(ctx.outDir, `${texBase}.meta.json`),
+      JSON.stringify({ texBase, pages, version: ctx.version, compiledAt: Date.now() }),
     )
     console.log(`[ensure] DVI ready: ${ctx.name}@${ctx.version} (${pages ?? '?'} pages)`)
   } finally {

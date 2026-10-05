@@ -102,15 +102,27 @@ export function shadowSnapshotPageUrl(projectName: string, hash: string, page: n
  * Fetch page count for a shadow version.
  * Returns null if not yet compiled.
  */
-export async function fetchShadowMeta(projectName: string, hash: string): Promise<{ pages: number | null }> {
-  try {
-    const hash7 = hash.slice(0, 7)
-    const res = await fetch(`${serverBase}/api/projects/${projectName}/history/shadow/${hash7}/meta`)
-    if (!res.ok) return { pages: null }
-    return await res.json()
-  } catch {
-    return { pages: null }
+export interface ShadowMeta {
+  pages: number | null
+  targets?: { texBase: string; pages: number }[]
+  hash7?: string
+  compiledAt?: number | null
+}
+
+export async function fetchShadowMeta(projectName: string, hash: string): Promise<ShadowMeta> {
+  const hash7 = hash.slice(0, 7)
+  const res = await fetch(`${serverBase}/api/projects/${projectName}/history/shadow/${hash7}/meta`)
+  if (!res.ok) {
+    // A failed meta is a failed historical layout — never a silent null.
+    // Only a 200 with pages:null means "nothing built yet".
+    let detail = ''
+    try {
+      const body = await res.json()
+      if (body?.error) detail = `: ${body.error}`
+    } catch { /* non-JSON error body; the status alone must do */ }
+    throw new Error(`Shadow layout unavailable (${res.status})${detail}`)
   }
+  return await res.json()
 }
 
 export interface RibbonStaleResult { stale: boolean; reason?: string }

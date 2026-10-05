@@ -105,8 +105,31 @@ export function useShadowOverlay(
   const [committedVersion, setCommittedVersion] = useState<ShadowVersion | null>(null)
   const [loading, setLoading] = useState(false)
   const [visible, setVisible] = useState(false)
-  // Real page count for the committed shadow version (fetched after commit; falls back to current doc)
-  const [shadowTotalPages, setShadowTotalPages] = useState(document.pages.length)
+  // Historical layout keyed by its owning project + version. Render exposes
+  // it only when it belongs to the committed version — a new hash therefore
+  // renders zero rows and no layout from its first render, not after an
+  // effect reset. (An effect reset alone cannot fix the stale first render,
+  // which already instantiated the column with the preceding counts.)
+  // A failed layout is a visible error, never a substitution.
+  const [shadowLayout, setShadowLayout] = useState<{
+    projectName: string
+    hash: string
+    totalPages: number
+    targets: { texBase: string; pages: number }[] | null
+    error: string | null
+  } | null>(null)
+  const layoutForRender =
+    shadowLayout &&
+    committedVersion &&
+    shadowLayout.projectName === projectName &&
+    shadowLayout.hash === committedVersion.hash
+      ? shadowLayout
+      : null
+  // No committed version: current-length rows (the column is hidden anyway).
+  // Committed but unmeasured: zero rows until this version's meta arrives.
+  const shadowTotalPages = layoutForRender?.totalPages ?? (committedVersion ? 0 : document.pages.length)
+  const shadowTargets = layoutForRender?.targets ?? null
+  const shadowLayoutError = layoutForRender?.error ?? null
   // Y offset for the shadow column — aligned to viewport center on scrub
   const [shadowYOffset, setShadowYOffset] = useState(0)
   // Incrementing this re-runs the alignment effect without changing activeVersion
@@ -152,15 +175,40 @@ export function useShadowOverlay(
     [document.pages, columnXOffset],
   )
 
-  // Fetch real page count when committed version changes
+  // Fetch historical layout when committed version changes. Late responses
+  // for a superseded version are ignored; the render gate above already
+  // withholds stale measurements, so no reset is needed here.
   useEffect(() => {
-    if (!committedVersion) {
-      setShadowTotalPages(document.pages.length)
-      return
-    }
-    fetchShadowMeta(projectName, committedVersion.hash).then(meta => {
-      setShadowTotalPages(meta.pages ?? document.pages.length)
-    })
+    if (!committedVersion) return
+    const projectNameAtFetch = projectName
+    const hashAtFetch = committedVersion.hash
+    let cancelled = false
+    fetchShadowMeta(projectName, hashAtFetch).then(
+      meta => {
+        if (cancelled) return
+        // pages:null (200) means nothing built yet: current-length rows let
+        // the SVG cascade build the history on demand, as before. Targets
+        // stay null, so rows use legacy filenames until measured.
+        setShadowLayout({
+          projectName: projectNameAtFetch,
+          hash: hashAtFetch,
+          totalPages: meta.pages ?? document.pages.length,
+          targets: meta.targets ?? null,
+          error: null,
+        })
+      },
+      err => {
+        if (cancelled) return
+        setShadowLayout({
+          projectName: projectNameAtFetch,
+          hash: hashAtFetch,
+          totalPages: 0,
+          targets: null,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      },
+    )
+    return () => { cancelled = true }
   }, [committedVersion?.hash, projectName, document.pages.length])
 
   // Align shadow column Y to viewport center using SyncTeX label matching.
@@ -283,7 +331,7 @@ export function useShadowOverlay(
     if (!userId || !deviceId) return null
 	    return {
 	      projectName,
-	      source: { type: 'shadow' as const, projectName, ref: committedVersion.hash },
+	      source: { type: 'shadow' as const, projectName, ref: committedVersion.hash, shadowTargets: shadowTargets ?? undefined },
 	      owner: { userId, deviceId },
 	      columnX,
       totalPages: shadowTotalPages,
@@ -291,7 +339,7 @@ export function useShadowOverlay(
       opacity: 0.9,
       yOffset: shadowYOffset,
     }
-  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowYOffset])
+  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset])
 
   usePageColumn(editorRef.current, columnOptions)
 
@@ -414,6 +462,7 @@ export function useShadowOverlay(
     shadowVisible: visible,
     shadowColumnX: columnX,
     shadowYOffset,
+    shadowLayoutError,
     shadowChangelog: changelog,
     showShadowOverlay: show,
     hideShadowOverlay: hide,

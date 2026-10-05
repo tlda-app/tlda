@@ -56,6 +56,8 @@ interface Props {
   /** Currently displayed version. null = current (no shadow column). */
   activeVersion: ShadowVersion | null
   loading: boolean
+  /** Historical-layout failure for the active version; shown in the label. */
+  layoutError?: string | null
   onScrubTime: (timestamp: number) => void
   onStep: (dir: 'older' | 'newer') => void
   /** Jump straight to the oldest build, instead of stepping to it. */
@@ -81,7 +83,7 @@ interface Props {
 }
 
 export function ShadowHistoryOverlay({
-  timeBounds, activeVersion, loading, onScrubTime, onStep, onClose, onRealign, onJumpOldest, changelog,
+  timeBounds, activeVersion, loading, layoutError, onScrubTime, onStep, onClose, onRealign, onJumpOldest, changelog,
   onToggleWholeDocumentDiff, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError,
   onToggleEditBridge, bridgeVisible, bridgeLoading, bridgeError, bridgeBuildCount,
 }: Props) {
@@ -122,7 +124,9 @@ export function ShadowHistoryOverlay({
   const isHidden = isCurrent
 
   let labelText: React.ReactNode
-  if (loading) {
+  if (layoutError) {
+    labelText = <span title={layoutError}>Shadow unavailable</span>
+  } else if (loading) {
     labelText = <span className="shadow-scrubber-loading">Loading…</span>
   } else if (isCurrent) {
     labelText = <span className="shadow-current-badge">Current</span>

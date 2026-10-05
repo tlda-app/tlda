@@ -54,7 +54,15 @@ export async function loadSynctex(projectName, texBase, opts = {}) {
 
   const srcDir = sourceDir(projectName)
   const proj = await readProject(projectName)
-  const mainFileDir = proj?.mainFile ? dirname(proj.mainFile) : '.'
+  // A named target's synctex sits next to ITS main file, not the primary's.
+  // The build's per-target record carries the real path; an absent texBase
+  // or one with no build target keeps the primary-dir behavior exactly.
+  let mainFileForDir = proj?.mainFile
+  if (texBase && Array.isArray(proj?.targets)) {
+    const target = proj.targets.find(t => t?.texBase === texBase && t?.mainFile)
+    if (target) mainFileForDir = target.mainFile
+  }
+  const mainFileDir = mainFileForDir ? dirname(mainFileForDir) : '.'
   const synctexDir = (mainFileDir && mainFileDir !== '.') ? join(srcDir, mainFileDir) : srcDir
 
   let synctexFile

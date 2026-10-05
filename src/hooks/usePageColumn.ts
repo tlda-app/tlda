@@ -27,6 +27,8 @@ export interface PageSource {
   type: 'live' | 'shadow'
   projectName: string
   ref?: string
+  /** Measured historical per-target layout (current target order) for shadow columns. */
+  shadowTargets?: { texBase: string; pages: number }[]
 }
 
 export interface PageColumnOptions {
@@ -53,6 +55,16 @@ const PAGE_HEIGHT = PDF_HEIGHT * (TARGET_WIDTH / PDF_WIDTH)
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+/** A shadow row no measured-layout block covers. Rendered, never substituted. */
+class UnmappableRowError extends Error {
+  readonly pageNum: number
+  constructor(pageNum: number, message: string) {
+    super(message)
+    this.name = 'UnmappableRowError'
+    this.pageNum = pageNum
+  }
+}
+
 function pageUrl(source: PageSource, projectName: string, pageNum: number): string {
   const filename = getPageFilename(pageNum - 1) ?? `page-${pageNum}.svg`
   switch (source.type) {
@@ -60,9 +72,57 @@ function pageUrl(source: PageSource, projectName: string, pageNum: number): stri
       return `/docs/${projectName}/${filename}`
     case 'shadow': {
       const hash7 = (source.ref || '').slice(0, 7)
+      // Measured layout present: the row either maps to its explicit file
+      // or fails explicitly. Falling back to the current-global filename
+      // here could serve a wrong existing file, silently.
+      if (source.shadowTargets?.length) {
+        const explicit = resolveHistoricalFilename(source.shadowTargets, pageNum)
+        if (explicit == null) {
+          const layout = source.shadowTargets.map(t => `${t.texBase}:${t.pages}`).join(' ')
+          throw new UnmappableRowError(
+            pageNum,
+            `Historical row ${pageNum} is outside the measured layout (${layout})`,
+          )
+        }
+        return `/docs/${projectName}/history/shadow-${hash7}/${explicit}`
+      }
       return `/docs/${projectName}/history/shadow-${hash7}/${filename}`
     }
   }
+}
+
+function unmappableRowSvg(width: number, height: number, message: string) {
+  const escaped = message
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fff5f5"/><text x="24" y="42" fill="#991b1b" font-family="system-ui, sans-serif" font-size="16">Historical row unavailable</text><text x="24" y="70" fill="#7f1d1d" font-family="system-ui, sans-serif" font-size="12">${escaped}</text></svg>`
+}
+
+/**
+ * Historical global row → explicit `<texBase>-page-<local>.svg`.
+ * Same target names and order as the current column; counts are the
+ * measured historical ones. Null when the row falls outside the layout
+ * (the caller fails explicitly; there is no filename fallback).
+ */
+/** Stable signature of a measured historical layout (block order + counts). */
+function layoutSignature(targets: { texBase: string; pages: number }[] | undefined): string {
+  if (!targets || targets.length === 0) return ''
+  return targets.map(t => `${t.texBase}=${t.pages}`).join(',')
+}
+
+function resolveHistoricalFilename(
+  targets: { texBase: string; pages: number }[],
+  pageNum: number,
+): string | null {
+  let remaining = pageNum
+  for (const t of targets) {
+    if (!Number.isInteger(t.pages) || t.pages < 1) return null
+    if (remaining <= t.pages) return `${t.texBase}-page-${remaining}.svg`
+    remaining -= t.pages
+  }
+  return null
 }
 
 let columnSession = 0
@@ -335,10 +395,20 @@ class PageColumn {
     if (this.destroyed || this.loaded.has(pageNum) || this.fetching.has(pageNum)) return
     this.fetching.add(pageNum)
     try {
-      const url = pageUrl(this.options.source, this.options.projectName, pageNum)
-      const resp = await fetch(url)
-      if (!resp.ok || this.destroyed) return
-      const svgText = await resp.text()
+      let svgText: string
+      let isErrorRow = false
+      try {
+        const url = pageUrl(this.options.source, this.options.projectName, pageNum)
+        const resp = await fetch(url)
+        if (!resp.ok || this.destroyed) return
+        svgText = await resp.text()
+      } catch (e) {
+        // An explicitly unmappable shadow row renders its failure visibly
+        // instead of substituting another file or leaving a silent gap.
+        if (!(e instanceof UnmappableRowError) || this.destroyed) throw e
+        isErrorRow = true
+        svgText = unmappableRowSvg(TARGET_WIDTH, PAGE_HEIGHT, e.message)
+      }
       if (this.destroyed) return
 
       const dims = parseSvgDimensions(svgText)
@@ -347,7 +417,8 @@ class PageColumn {
       setSvgText(shapeId as string, svgText)
 
       // On page 1, compute text left margin from SVG and update handle if needed
-      if (pageNum === 1 && this.textLeftMarginPx === null) {
+      // (error rows carry no real text geometry, so they never set the margin)
+      if (pageNum === 1 && !isErrorRow && this.textLeftMarginPx === null) {
         const minX = parseSvgTextMinX(svgText)
         if (minX !== null) {
           this.textLeftMarginPx = minX * (TARGET_WIDTH / dims.width)
@@ -506,8 +577,14 @@ export function usePageColumn(
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unsubRef = useRef<(() => void) | null>(null)
 
+  // A shadow column's identity includes its measured layout: meta resolution
+  // recreates the column with the measured rows, and a new hash instantiates
+  // from its reset state first — never from another version's counts. The
+  // live key is byte-identical to before.
   const optionsKey = options
-    ? `${options.source.type}:${options.source.ref || 'live'}:${options.projectName}`
+    ? options.source.type === 'shadow'
+      ? `shadow:${options.source.ref || 'live'}:${options.projectName}:${options.totalPages}:${layoutSignature(options.source.shadowTargets)}`
+      : `${options.source.type}:${options.source.ref || 'live'}:${options.projectName}`
     : null
 
   // Reconcile column state on every render.

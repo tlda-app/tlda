@@ -491,7 +491,9 @@ router.get('/shadow/:hash7/lookup', requireRead, async (req, res) => {
 
 /**
  * GET /shadow/:hash7/meta — Page count and compile status for a shadow version.
- * Returns { pages, hash7, compiledAt } if compiled, or { pages: null } if not yet.
+ * Projects with a per-target build record get measured per-target counts:
+ * { pages, targets: [{ texBase, pages }], hash7, compiledAt }, with pages the
+ * sum across targets. Anything else keeps the legacy scalar behavior below.
  */
 router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
   const { name, hash7 } = req.params
@@ -499,7 +501,37 @@ router.get('/shadow/:hash7/meta', requireRead, async (req, res) => {
   const project = await readProject(name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
 
-  const metaPath = join(projectDir(name), 'history', `shadow-${hash7}`, 'meta.json')
+  const shadowDir = join(projectDir(name), 'history', `shadow-${hash7}`)
+  const liveTargets = Array.isArray(project.targets) ? project.targets.filter(t => t?.texBase) : []
+
+  // Every live-record target gets its historical count measured: sidecars
+  // when present, otherwise the sidecar ensure-recipe (which backfills from
+  // the existing DVI's postamble, or compiles first when no DVI exists).
+  // Sequential, cached, coalesced with the column's own ensure. A target
+  // that cannot be measured fails the whole response loudly — never a
+  // silent gap in the column.
+  if (liveTargets.length > 0) {
+    const targets = []
+    for (const t of liveTargets) {
+      let sidecar = await readJsonOr(join(shadowDir, `${t.texBase}.meta.json`), null)
+      if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) {
+        try {
+          await ensure(historicalCtx(name, hash7, t.texBase), `${t.texBase}.meta.json`)
+        } catch (e) {
+          return res.status(500).json({ error: `Historical build failed for target ${t.texBase}: ${e.message}` })
+        }
+        sidecar = await readJsonOr(join(shadowDir, `${t.texBase}.meta.json`), null)
+      }
+      if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) {
+        return res.status(500).json({ error: `No measured historical page count for target ${t.texBase}` })
+      }
+      targets.push({ texBase: t.texBase, pages: sidecar.pages })
+    }
+    const total = targets.reduce((sum, t) => sum + t.pages, 0)
+    return res.json({ pages: total, targets, hash7, compiledAt: Date.now() })
+  }
+
+  const metaPath = join(shadowDir, 'meta.json')
   if (await pathExists(metaPath)) {
     const meta = await readJsonOr(metaPath, null)
     if (meta) return res.json(meta)
@@ -664,26 +696,86 @@ router.post('/shadow/:ref/revert', requireOperatorWrite, async (req, res) => {
  * any error status aborts the run with no partial writes to clean up.
  */
 /**
- * Where to read a project's CURRENT source for a synctex hit.
+ * Source-relative path for a synctex-recorded input, or null when the
+ * recorded path cannot be mapped. Both diff sides share this: the current
+ * read joins it onto the source dir, the historical `git show` uses it
+ * directly. No main-file substitution anywhere — distinct inputs must
+ * resolve to distinct files, and an unmappable input fails explicitly
+ * at the call site rather than silently comparing the wrong source.
  *
- * A synctex records the absolute path of each input AT BUILD TIME. Builds run
- * in an ephemeral instance directory, so that path is usually gone by the time
- * anyone asks for a diff. Measured on the deployed box:
+ * A synctex records the absolute path of each input AT BUILD TIME. Builds
+ * run in an ephemeral instance directory, so that path is usually gone by
+ * the time anyone asks for a diff. Measured on the deployed box:
  *
  *   Cannot read current source: ENOENT: no such file or directory,
  *   open '/tmp/tlda-build-instance-QMhD52/build-card-proof/source/main.tex'
  *
  * which the user saw as `Show diff` turning into `Diff failed`.
  *
- * So the absolute path is used only when it really is inside this project's
- * source directory; otherwise the file is found where the project actually
- * keeps it. This is the same fallback the historical `git show` side has
- * always used -- it was computed for the current side too and then not
- * applied to the read.
+ * The mapping is the instance layout itself (build-instance.mjs):
+ * instances are mkdtemp'd under a stable `tlda-build-instance-` prefix
+ * and assemble `<instance>/<name>/source/<tree>`, so the tail after
+ * `/<name>/source/` is the source-relative path. In-place builds record
+ * source-dir paths, which map by prefix strip. Anything else — including
+ * relative inputs, whose relativeness the synctex parse already destroyed
+ * by resolving against the server CWD — is unmappable and returns null.
+ */
+export function synctexInputToRel(hitFileAbsolute, srcDir) {
+  // Path-boundary prefix: a sibling whose name merely begins with the same
+  // text (source-evil/, source2/) is not inside the project source.
+  const root = srcDir.endsWith('/') ? srcDir : srcDir + '/'
+  if (hitFileAbsolute && hitFileAbsolute.startsWith(root)) {
+    return hitFileAbsolute.slice(root.length)
+  }
+  const m = hitFileAbsolute && hitFileAbsolute.match(/\/tlda-build-instance-[^/]*\/[^/]+\/source\/(.+)$/)
+  if (m) {
+    const segs = m[1].split('/').filter(seg => seg && seg !== '.')
+    if (segs.length > 0 && !segs.some(seg => seg === '..')) return segs.join('/')
+  }
+  return null
+}
+
+/**
+ * Where to read a project's CURRENT source for a synctex hit.
+ *
+ * Resolution follows the recorded path via synctexInputToRel; an
+ * unmappable input throws, and the route turns that into an explicit
+ * per-input failure. mainFile is retained for signature compatibility
+ * (callers pass the resolved target's main) but no input resolves to it
+ * by default: distinct inputs must compare distinct sources.
  */
 export function resolveCurrentSourcePath(hitFileAbsolute, srcDir, mainFile) {
-  if (hitFileAbsolute && hitFileAbsolute.startsWith(srcDir)) return hitFileAbsolute
-  return join(srcDir, mainFile || 'main.tex')
+  const rel = synctexInputToRel(hitFileAbsolute, srcDir)
+  if (rel == null) {
+    throw new Error(
+      `Cannot map synctex input to project source: ${hitFileAbsolute || '(missing path)'}` +
+      (mainFile ? ` (target main: ${mainFile})` : ''),
+    )
+  }
+  return join(srcDir, rel)
+}
+
+/**
+ * Measured historical page count for one target: its sidecar when present,
+ * otherwise the sidecar ensure-recipe (DVI-postamble backfill, or compile
+ * first when no DVI exists). Throws with target context when the
+ * measurement fails; returns null only when no count can be established.
+ * Never substitutes another layout.
+ */
+async function _historicalTargetPages(name, hash7, texBase) {
+  const shadowDir = join(projectDir(name), 'history', `shadow-${hash7}`)
+  const sidecarPath = join(shadowDir, `${texBase}.meta.json`)
+  let sidecar = await readJsonOr(sidecarPath, null)
+  if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) {
+    try {
+      await ensure(historicalCtx(name, hash7, texBase), `${texBase}.meta.json`)
+    } catch (e) {
+      throw new Error(`Historical build failed for target ${texBase}: ${e.message}`)
+    }
+    sidecar = await readJsonOr(sidecarPath, null)
+  }
+  if (!sidecar || !Number.isInteger(sidecar.pages) || sidecar.pages < 1) return null
+  return sidecar.pages
 }
 
 router.post('/diff-region', requireRead, async (req, res) => {
@@ -701,142 +793,242 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // callers send the default publish:true and keep the legacy putShape path.
   const wantRecords = publish === false
 
+  // 0. Resolve the requested GLOBAL page to its target block and LOCAL page.
+  // Both callers (whole-document loop, divider) address global pages; the
+  // build's per-target record is the block layout. Projects without one
+  // keep global == local exactly as today.
+  const liveTargets = Array.isArray(project.targets) ? project.targets.filter(t => t?.texBase) : []
+  let texBase = (project?.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
+  let local = page
+  let currentOffset = 0
+  if (liveTargets.length > 0) {
+    let remaining = page
+    let found = false
+    for (const t of liveTargets) {
+      if (!Number.isInteger(t.pages) || t.pages < 1) {
+        return res.status(500).json({ error: `Target layout unknown: no page count for target ${t.texBase}` })
+      }
+      if (remaining <= t.pages) {
+        texBase = t.texBase
+        local = remaining
+        found = true
+        break
+      }
+      remaining -= t.pages
+      currentOffset += t.pages
+    }
+    if (!found) {
+      const total = liveTargets.reduce((sum, t) => sum + t.pages, 0)
+      return res.status(404).json({ error: `Page ${page} is outside the ${liveTargets.length}-target layout (${total} pages)` })
+    }
+  }
+
+  // Historical block offset for deletion-side canvas placement: the shadow
+  // column stacks measured historical counts in the same target order.
+  // Sidecars are the single authority; a missing one is built on demand
+  // (coalesced with the column's own ensure), never substituted.
+  let historicalOffset = 0
+  if (liveTargets.length > 0) {
+    try {
+      for (const t of liveTargets) {
+        if (t.texBase === texBase) break
+        const histPages = await _historicalTargetPages(name, hash7, t.texBase)
+        if (histPages == null) {
+          return res.status(500).json({ error: `No measured historical page count for target ${t.texBase}` })
+        }
+        historicalOffset += histPages
+      }
+      // The requested target's own history must exist too: the
+      // deletion-side forward map needs its historical synctex.
+      const ownHistPages = await _historicalTargetPages(name, hash7, texBase)
+      if (ownHistPages == null) {
+        return res.status(500).json({ error: `No measured historical page count for target ${texBase}` })
+      }
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
+
   // 1. Reverse synctex: find source line range covering this y-region
-  const synctex = await loadSynctex(name)
-  if (!synctex) return res.status(404).json({ error: 'No synctex data for current version' })
+  const synctex = await loadSynctex(name, texBase)
+  if (!synctex) return res.status(404).json({ error: `No synctex data for current version (target ${texBase})` })
 
   const margin = 8
   const { records, inputMap } = synctex
   const texFileIds = new Set()
   for (const [id, p] of inputMap) { if (p.endsWith('.tex')) texFileIds.add(id) }
 
-  const pageRecords = records.filter(r =>
-    r.page === page &&
+  const regionRecords = records.filter(r =>
+    r.page === local &&
     r.y >= pdfYMin - margin &&
-    r.y <= pdfYMax + margin &&
-    texFileIds.has(r.inputId),
+    r.y <= pdfYMax + margin,
   )
+  const pageRecords = regionRecords.filter(r => texFileIds.has(r.inputId))
   if (pageRecords.length === 0) {
-    return res.status(404).json({ error: 'No synctex records found in specified region' })
+    // Explicit unsupported, never a silent skip or a success: absence of
+    // .tex geometry proves neither blank content nor no meaningful change,
+    // and a name that does not end in .tex is not necessarily bibliography,
+    // empty, or unmappable — so the evidence travels with the failure.
+    const inputs = [...new Set(regionRecords.map(r => inputMap.get(r.inputId)).filter(Boolean))].sort()
+    const reason = regionRecords.length === 0 ? 'no-records' : 'non-tex-inputs'
+    return res.status(404).json({
+      error: `Unsupported diff region (target ${texBase} page ${local}): ${reason}; ` +
+        `${regionRecords.length} synctex record(s) in region, ${inputs.length} input(s): ${inputs.join(', ') || '(none)'}`,
+      unsupported: reason,
+      texBase,
+      page: local,
+      regionRecords: regionRecords.length,
+      inputs,
+    })
   }
-
-  const startLine = Math.min(...pageRecords.map(r => r.line))
-  const endLine   = Math.max(...pageRecords.map(r => r.line))
-  const hitFileAbsolute = inputMap.get(pageRecords[0].inputId)
 
   const srcDir = getSourceDir(name)
-  const relHitFile = hitFileAbsolute.startsWith(srcDir)
-    ? hitFileAbsolute.slice(srcDir.length + 1)
-    : (project.mainFile || 'main.tex')
-
-  // 2. Read FULL current source file.
-  //
-  // Resolved rather than taken from the synctex: that path is absolute and
-  // recorded at build time, so on a build that ran in an instance directory it
-  // no longer exists. See `resolveCurrentSourcePath`.
-  const currentSourcePath = resolveCurrentSourcePath(hitFileAbsolute, srcDir, project.mainFile)
-  let currentLines
-  try {
-    currentLines = (await readFile(currentSourcePath, 'utf8')).split('\n')
-  } catch (e) {
-    return res.status(500).json({ error: `Cannot read current source: ${e.message}` })
-  }
-  const currentFull = currentLines.join('\n')
-
-  // 3. Read FULL historical source via git show in shadow-repo
   const repoDir = getShadowRepoDir(name)
-  let historicalLines = []
-  try {
-    const { stdout } = await execAsync(
-      `git show "${hash7}:${relHitFile}"`,
-      { cwd: repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 },
-    )
-    historicalLines = stdout.split('\n')
-  } catch (e) {
-    return res.status(404).json({ error: `Historical source not found at ${hash7}:${relHitFile}: ${e.message}` })
-  }
-  const historicalFull = historicalLines.join('\n')
 
-  // 4. Run latexdiff on FULL files — avoids line-alignment issues from excerpts
+  // 2-4. Once per distinct .tex input in the region: read FULL current and
+  // historical sources, run latexdiff on the FULL pair. One latexdiff per
+  // distinct file — typically one; regions where \input files meet pay a few.
+  // (The old code diffed only the first hit's file.)
   const { tmpdir } = await import('os')
-  const ts = Date.now()
-  const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
-  const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
-  let addTexts = [], delTexts = []
-  try {
-    await writeFile(tmpOld, historicalFull)
-    await writeFile(tmpNew, currentFull)
-    const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
-    ;({ addTexts, delTexts } = _parseDiffOutput(ldOut))
-  } catch (e) {
-    const status = e?.status || 500
-    const detail = e?.stderr ? String(e.stderr).trim() : String(e?.message || e)
-    return res.status(status).json({
-      error: status === 503 ? 'history diff dependency unavailable' : 'latexdiff failed',
-      dependency: e?.dependency || 'latexdiff',
-      detail,
-    })
-  } finally {
-    await rm(tmpOld, { force: true })
-    await rm(tmpNew, { force: true })
+  const fileDiffs = []
+  // The resolved target's own main scopes source resolution; the primary's
+  // main is only correct when the target IS the primary.
+  const targetMain = liveTargets.length > 0
+    ? (liveTargets.find(t => t.texBase === texBase)?.mainFile || project.mainFile)
+    : (project.mainFile || 'main.tex')
+  const seenInputIds = [...new Set(pageRecords.map(r => r.inputId))]
+  for (const inputId of seenInputIds) {
+    const hitFileAbsolute = inputMap.get(inputId)
+    const relHitFile = synctexInputToRel(hitFileAbsolute, srcDir)
+    if (relHitFile == null) {
+      return res.status(404).json({
+        error: `Unsupported diff region (target ${texBase} page ${local}): ` +
+          `cannot map synctex input ${inputId} (${hitFileAbsolute || 'missing path'}) to project source`,
+        unsupported: 'unmappable-input',
+        texBase,
+        page: local,
+        inputId,
+      })
+    }
+
+    // 2. Read FULL current source file.
+    //
+    // Resolved rather than taken from the synctex: that path is absolute and
+    // recorded at build time, so on a build that ran in an instance directory it
+    // no longer exists. See `resolveCurrentSourcePath`.
+    const currentSourcePath = resolveCurrentSourcePath(hitFileAbsolute, srcDir, targetMain)
+    let currentLines
+    try {
+      currentLines = (await readFile(currentSourcePath, 'utf8')).split('\n')
+    } catch (e) {
+      return res.status(500).json({ error: `Cannot read current source: ${e.message}` })
+    }
+    const currentFull = currentLines.join('\n')
+
+    // 3. Read FULL historical source via git show in shadow-repo
+    let historicalLines = []
+    try {
+      const { stdout } = await execAsync(
+        `git show "${hash7}:${relHitFile}"`,
+        { cwd: repoDir, timeout: 10000, maxBuffer: 10 * 1024 * 1024 },
+      )
+      historicalLines = stdout.split('\n')
+    } catch (e) {
+      return res.status(404).json({ error: `Historical source not found at ${hash7}:${relHitFile}: ${e.message}` })
+    }
+    const historicalFull = historicalLines.join('\n')
+
+    // 4. Run latexdiff on FULL files — avoids line-alignment issues from excerpts
+    const ts = Date.now()
+    const tmpOld = join(tmpdir(), `tlda-ldiff-old-${ts}.tex`)
+    const tmpNew = join(tmpdir(), `tlda-ldiff-new-${ts}.tex`)
+    let addTexts = [], delTexts = []
+    try {
+      await writeFile(tmpOld, historicalFull)
+      await writeFile(tmpNew, currentFull)
+      const ldOut = await runLatexdiffFiles(tmpOld, tmpNew)
+      ;({ addTexts, delTexts } = _parseDiffOutput(ldOut))
+    } catch (e) {
+      const status = e?.status || 500
+      const detail = e?.stderr ? String(e.stderr).trim() : String(e?.message || e)
+      return res.status(status).json({
+        error: status === 503 ? 'history diff dependency unavailable' : 'latexdiff failed',
+        dependency: e?.dependency || 'latexdiff',
+        detail,
+      })
+    } finally {
+      await rm(tmpOld, { force: true })
+      await rm(tmpNew, { force: true })
+    }
+    fileDiffs.push({ relHitFile, currentLines, historicalLines, addTexts, delTexts })
   }
 
   // 5. Resolve exact source spans through the shared current/historical SyncTeX algorithm.
-  const primaryTexBase = (project?.mainFile || 'main.tex').replace(/\.tex$/, '').split('/').pop()
+  // Span pages are per-target locals; the canvas stacks global pages, so each
+  // side globalizes through its own block layout (current counts for the main
+  // column, measured historical counts for the shadow column).
+  const currentGlobal = (localPage) => currentOffset + localPage
+  const historicalGlobal = (localPage) => historicalOffset + localPage
 
   // 6. Create highlight shapes for changes in the highlighted Y-region
   // Filter: only include changes whose PDF position falls in the requested page/Y range
   const shapeIds = []
   const shapes = []
-  const seenNewLines = new Set(), seenOldLines = new Set()
   const yMargin = 20  // allow some slack around the highlighted region
 
-  for (const text of addTexts) {
-    const info = _findInExcerpt(currentLines, 1, text)
-    if (!info) continue
-    if (seenNewLines.has(info.lineNum)) continue
-    const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, currentLines, {
-      startLine: info.lineNum, startCol: info.colStart,
-      endLine: info.lineNum, endCol: info.colEnd,
-    }, { texBase: primaryTexBase })
-    if (!geometry) continue
-    const spans = geometry.pdfSpans.filter(span =>
-      span.page === page && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
-    if (spans.length === 0) continue
-    seenNewLines.add(info.lineNum)
-    for (const span of spans) {
-      if (wantRecords) {
-        const shape = _buildHighlightShape(span, 'light-green', 0, 0, triggerId)
-        shapes.push(shape)
-        shapeIds.push(shape.id)
-      } else {
-        const id = await _createHighlightShape(name, span, 'light-green', 0, 0, triggerId)
-        if (id) shapeIds.push(id)
+  for (const { relHitFile, currentLines, historicalLines, addTexts, delTexts } of fileDiffs) {
+    // Seen-sets are per file: line numbers collide across \input files.
+    const seenNewLines = new Set(), seenOldLines = new Set()
+
+    for (const text of addTexts) {
+      const info = _findInExcerpt(currentLines, 1, text)
+      if (!info) continue
+      if (seenNewLines.has(info.lineNum)) continue
+      const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, currentLines, {
+        startLine: info.lineNum, startCol: info.colStart,
+        endLine: info.lineNum, endCol: info.colEnd,
+      }, { texBase })
+      if (!geometry) continue
+      const spans = geometry.pdfSpans.filter(span =>
+        span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
+      if (spans.length === 0) continue
+      seenNewLines.add(info.lineNum)
+      for (const span of spans) {
+        const globalSpan = { ...span, page: currentGlobal(span.page) }
+        if (wantRecords) {
+          const shape = _buildHighlightShape(globalSpan, 'light-green', 0, 0, triggerId)
+          shapes.push(shape)
+          shapeIds.push(shape.id)
+        } else {
+          const id = await _createHighlightShape(name, globalSpan, 'light-green', 0, 0, triggerId)
+          if (id) shapeIds.push(id)
+        }
       }
     }
-  }
 
-  for (const text of delTexts) {
-    const info = _findInExcerpt(historicalLines, 1, text)
-    if (!info) continue
-    if (seenOldLines.has(info.lineNum)) continue
-    const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, historicalLines, {
-      startLine: info.lineNum, startCol: info.colStart,
-      endLine: info.lineNum, endCol: info.colEnd,
-    }, { texBase: primaryTexBase, version: hash7 })
-    if (!geometry) continue
-    const spans = geometry.pdfSpans.filter(span =>
-      span.page === page && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
-    if (spans.length === 0) continue
-    seenOldLines.add(info.lineNum)
-    for (const span of spans) {
-      if (wantRecords) {
-        const shape = _buildHighlightShape(span, 'light-red', columnX, shadowYOffset, triggerId)
-        shapes.push(shape)
-        shapeIds.push(shape.id)
-      } else {
-        const id = await _createHighlightShape(name, span, 'light-red', columnX, shadowYOffset, triggerId)
-        if (id) shapeIds.push(id)
+    for (const text of delTexts) {
+      const info = _findInExcerpt(historicalLines, 1, text)
+      if (!info) continue
+      if (seenOldLines.has(info.lineNum)) continue
+      const geometry = await sourceTextSpanToPdfSpans(name, relHitFile, historicalLines, {
+        startLine: info.lineNum, startCol: info.colStart,
+        endLine: info.lineNum, endCol: info.colEnd,
+      }, { texBase, version: hash7 })
+      if (!geometry) continue
+      const spans = geometry.pdfSpans.filter(span =>
+        span.page === local && span.y >= pdfYMin - yMargin && span.y <= pdfYMax + yMargin)
+      if (spans.length === 0) continue
+      seenOldLines.add(info.lineNum)
+      for (const span of spans) {
+        const globalSpan = { ...span, page: historicalGlobal(span.page) }
+        if (wantRecords) {
+          const shape = _buildHighlightShape(globalSpan, 'light-red', columnX, shadowYOffset, triggerId)
+          shapes.push(shape)
+          shapeIds.push(shape.id)
+        } else {
+          const id = await _createHighlightShape(name, globalSpan, 'light-red', columnX, shadowYOffset, triggerId)
+          if (id) shapeIds.push(id)
+        }
       }
     }
   }
