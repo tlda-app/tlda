@@ -144,47 +144,13 @@ export function createGitProjectSync({
   // `push` and `fetch` for the same reason it was done there: whichever git
   // call is handed the remote leaks identically, and a per-call-site fix is a
   // list the next call site is not on.
-  // TEMPORARY-SETTLE-ATTRIBUTION: per-call elapsed instrument for one bounded
-  // normal-save observation. Revert after use; grep key for loaded-source check.
-  let gitSeq = 0
-  const GIT_OPS = new Set([
-    'add', 'archive', 'cat-file', 'checkout', 'commit-tree', 'diff', 'fetch',
-    'hash-object', 'log', 'ls-files', 'ls-tree', 'merge', 'merge-base',
-    'merge-tree', 'push', 'read-tree', 'reset', 'rev-parse', 'status',
-    'symbolic-ref', 'update-index', 'update-ref', 'write-tree',
-  ])
   async function git(args, options = {}) {
-    const seq = (gitSeq += 1)
-    const label = GIT_OPS.has(args[0]) ? args[0] : 'git-unlisted'
-    const startWall = new Date().toISOString()
-    const startMono = performance.now()
-    let result
-    let failed = false
-    let failure = null
     try {
-      result = runGit ? await runGit(args, options) : await execFile('git', args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
+      if (runGit) return await runGit(args, options)
+      return await execFile('git', args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
     } catch (error) {
-      failed = true
-      failure = error
+      throw redactProcessError(error)
     }
-    const endMono = performance.now()
-    const endWall = new Date().toISOString()
-    const elapsedMs = Math.round((endMono - startMono) * 1000) / 1000
-    let reportFailed = false
-    let reportError = null
-    try {
-      log.info?.(`${project}: git seq=${seq} ${label} ${failed ? 'error' : 'ok'} startWall=${startWall} endWall=${endWall} startMono=${startMono} endMono=${endMono} in ${elapsedMs}ms`)
-    } catch (error) {
-      reportFailed = true
-      reportError = error
-    }
-    if (reportFailed) {
-      const reportDetail = reportError instanceof Error ? reportError.message : String(reportError)
-      if (failed) throw new Error(`TEMPORARY-SETTLE-ATTRIBUTION report failed (${reportDetail}); original redacted git failure retained as cause`, { cause: redactProcessError(failure) })
-      throw new Error(`TEMPORARY-SETTLE-ATTRIBUTION report failed (${reportDetail})`)
-    }
-    if (failed) throw redactProcessError(failure)
-    return result
   }
 
   async function rev(ref) {
