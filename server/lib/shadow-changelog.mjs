@@ -1,4 +1,4 @@
-import { execFile as execFileCb } from 'child_process'
+import { execFile as execFileCb, spawn } from 'child_process'
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { promisify } from 'util'
@@ -6,6 +6,76 @@ import { outputDir, readProject } from './project-store.mjs'
 import { getShadowRepoDir } from './shadow-repo.mjs'
 
 const execFileAsync = promisify(execFileCb)
+
+/**
+ * Yield `git log` stdout lines without buffering the whole patch text.
+ *
+ * The changelog parser consumes COMMIT/+++/@@ headers and ignores hunk
+ * bodies, but execFile buffers the bodies to 50MB before parsing starts.
+ * Streaming preserves the exact `split('\n')` line sequence with O(parsed
+ * commits) memory. Success requires both stdout exhaustion and child exit 0;
+ * any other end throws and the caller keeps all-or-nothing per-row state.
+ */
+async function* gitLogLines(repoDir, args, { timeoutMs = 30000, signal } = {}) {
+  const child = spawn('git', args, { cwd: repoDir, signal })
+  // setEncoding decodes UTF-8 across chunk boundaries; the carry/split below
+  // is LF-only, so lone \r bytes stay line content exactly as in split('\n')
+  // (readline would split them and could forge header lines from hunk bodies).
+  child.stdout.setEncoding('utf8')
+  let stderrTail = ''
+  let spawnError = null
+  let timedOut = false
+  let timeout = null
+  let killGrace = null
+  let carry = ''
+  // Error/close handling is registered before the first await so a spawn
+  // failure or a fast exit cannot slip past listener attach. Stderr drains
+  // concurrently; only a 4KB error-text tail is kept.
+  child.on('error', error => { spawnError = error })
+  child.stderr.on('data', chunk => { stderrTail = (stderrTail + chunk).slice(-4096) })
+  const closed = new Promise(resolve => {
+    child.once('close', code => resolve(code))
+  })
+  timeout = setTimeout(() => {
+    timedOut = true
+    child.kill('SIGTERM')
+    killGrace = setTimeout(() => { child.kill('SIGKILL') }, 2000)
+    killGrace.unref()
+  }, timeoutMs)
+  timeout.unref()
+  try {
+    for await (const chunk of child.stdout) {
+      const parts = (carry + chunk).split('\n')
+      carry = parts.pop()
+      for (const line of parts) yield line
+    }
+    // Unconditional: preserves split()'s trailing '' element, which the
+    // parser ignores like every other blank line.
+    yield carry
+    const code = await closed
+    if (timedOut) {
+      const error = new Error(`git log timed out after ${timeoutMs}ms`)
+      error.code = 'ETIMEDOUT'
+      error.killed = true
+      throw error
+    }
+    if (signal?.aborted) {
+      const aborted = new Error('Aborted')
+      aborted.name = 'AbortError'
+      throw aborted
+    }
+    if (spawnError) throw spawnError
+    if (code !== 0) throw new Error(`git log exited ${code}${stderrTail ? `: ${stderrTail}` : ''}`)
+  } finally {
+    // Retain error handling through actual child close: a kill issued here
+    // can surface a queued abort/error after listener removal.
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await closed
+    if (timeout) clearTimeout(timeout)
+    if (killGrace) clearTimeout(killGrace)
+    child.removeAllListeners('error')
+  }
+}
 
 /**
  * Read one project's space-time changelog.
@@ -56,18 +126,11 @@ export async function readShadowChangelog(name, { limit = 200, signal } = {}) {
   const args = ['log', '--format=COMMIT %H %at', '-U0', '--diff-filter=M']
   if (Number.isFinite(limit)) args.push('-n', String(limit))
 
-  const { stdout } = await execFileAsync('git', args, {
-    cwd: repoDir,
-    timeout: 30000,
-    maxBuffer: 50 * 1024 * 1024,
-    signal,
-  })
-
   const commits = []
   let currentCommit = null
   let currentFile = null
 
-  for (const line of stdout.split('\n')) {
+  for await (const line of gitLogLines(repoDir, args, { timeoutMs: 30000, signal })) {
     if (line.startsWith('COMMIT ')) {
       if (currentCommit) commits.push(currentCommit)
       const parts = line.split(' ')
