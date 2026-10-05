@@ -67,11 +67,6 @@ try {
     declaredEntries: roots.length ? declaredEntriesOfRevision(courseDir) : null,
     log: line => console.log(line),
   })
-  const unbuilt = linked.entries.filter(entry => !entry.built).map(entry => entry.root)
-  if (unbuilt.length > 0) {
-    throw new Error(`[qmd] publication is incomplete: ${unbuilt.length} declared document(s) produced nothing — ${unbuilt.join(', ')}`)
-  }
-
   const bookPages = JSON.parse(readFileSync(join(bookDir, 'page-info.json'), 'utf8'))
   const publicationPages = bookPages.map(page => ({ ...page, file: `_book/${page.file}` }))
   writeFileSync(join(renderedDir, 'page-info.json'), `${JSON.stringify(publicationPages, null, 2)}\n`)
@@ -93,6 +88,7 @@ try {
       '--course-dir', courseDir,
       '--book-dir', join(renderedDir, '_book'),
       '--site-dir', outputDir,
+      '--incomplete-ok',
       ...(args['source-revision'] !== undefined ? ['--source-revision', args['source-revision']] : []),
     ], {
       cwd: dirname(staticBuilder),

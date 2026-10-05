@@ -151,7 +151,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   // them, which book-build-advocate-jr found reading empty strings. Leaving them
   // empty made every page nameless on the canvas while the TOC looked right.
   writeFileSync(join(into, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
-  const toc = pages.length > 0 ? extractHtmlToc(into) : []
+  let toc = pages.length > 0 ? extractHtmlToc(into) : []
   if (pages.length > 0) {
     // A page's name is its `chapter` row, which the extractor emits first for
     // that page number. Pages are 1-indexed there.
@@ -190,6 +190,21 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       page: null, targetFile: entry.root, source: entry.root, unbuilt: true,
     })
   }
+
+  const entryOrder = new Map(entries.map((entry, index) => [entry.root, index]))
+  const rootByPage = new Map(pages.map((page, index) => [index + 1, page.source.file]))
+  const orderedToc = toc
+    .map((row, index) => {
+      const root = row.unbuilt ? row.source : rootByPage.get(row.page)
+      const order = entryOrder.get(root)
+      if (order === undefined) {
+        throw new Error(`[link] TOC row does not map to a declared root (page ${row.page ?? 'unbuilt'})`)
+      }
+      return { row, index, order }
+    })
+    .sort((left, right) => left.order - right.order || left.index - right.index)
+    .map(({ row }) => row)
+  toc = orderedToc
 
   // Roots that were retained but are not declared on this branch: reported
   // rather than dropped silently, since a retained artifact nothing links to is

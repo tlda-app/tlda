@@ -331,12 +331,14 @@ export function selectMembershipPages(allPages, sources) {
  * pages fall out and the survivors take their new positions. Same shared
  * rule as above.
  */
-export function filterTocToSelected(oldToc, allPages, pages) {
+export function filterTocToSelected(oldToc, allPages, pages, membershipSources) {
   const oldIndexByFile = new Map(allPages.map((page, index) => [page.file, index + 1]))
   const newIndexByOld = new Map(pages.map((page, index) => [oldIndexByFile.get(page.file), index + 1]))
   return oldToc
-    .filter(entry => newIndexByOld.has(entry.page))
-    .map(entry => ({ ...entry, page: newIndexByOld.get(entry.page) }))
+    .filter(entry => entry.unbuilt
+      ? membershipSources.has(entry.source)
+      : newIndexByOld.has(entry.page))
+    .map(entry => entry.unbuilt ? entry : ({ ...entry, page: newIndexByOld.get(entry.page) }))
 }
 
 /** Compile an already-built TLDA project into the published course app tree. */
@@ -401,7 +403,7 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
 
   const oldTocPath = join(builtDir, 'toc.json')
   const toc = existsSync(oldTocPath)
-    ? filterTocToSelected(JSON.parse(readFileSync(oldTocPath, 'utf8')), allPages, pages)
+    ? filterTocToSelected(JSON.parse(readFileSync(oldTocPath, 'utf8')), allPages, pages, membershipSources)
     : pages.map((page, index) => ({ title: page.title, level: page.variant === 'slides' ? 'section' : 'chapter', page: index + 1 }))
   writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
   writeFileSync(join(outputDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)

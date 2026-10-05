@@ -2864,3 +2864,7 @@ html[data-theme="dark"] .mic-toggle-btn {
   cursor: default;
   font-style: italic;
 }
+
+.toc-row-center:disabled {
+  cursor: default;
+}

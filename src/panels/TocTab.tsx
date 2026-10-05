@@ -708,7 +708,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // An unmarked row keeps exactly the bullet it has now, which is what a
   // project with no class site, or a comparison that could not be made, looks
   // like.
-  function renderCenterButton(h: { title: string; center: () => void; page?: number; source?: string }) {
+  function renderCenterButton(h: { title: string; center: () => void; page?: number; source?: string; unbuilt?: boolean }) {
     const row = markForRow(marks, h)
     // The build axis resolves over the publication one: a build that did not
     // succeed, a page never rendered, a page older than its source, or a build
@@ -717,6 +717,10 @@ export function TocTab({ query = '' }: { query?: string }) {
     const state = rowState(row, buildState)
     const failed = row?.error ?? null
     const text = state?.title ?? row?.why ?? null
+    const why = h.unbuilt
+      ? (text || 'Unbuilt entry')
+      : text ? `${text} — click to centre this heading` : 'Center this heading'
+    const ariaLabel = h.unbuilt ? why : text ? `${text}. Center this heading` : 'Center this heading'
     // The pill renders above the bullet — unless there is no room. Near the
     // top of the scrollport the pill escapes `.doc-panel-content` and its
     // `overflow-y: auto` clips all but a sliver, so the pill flips below the
@@ -733,16 +737,17 @@ export function TocTab({ query = '' }: { query?: string }) {
         <button
           className={`toc-row-center${state ? ` toc-row-center--${state.light}` : ''}${state?.caution ? ' toc-row-center--caution' : ''}`}
           type="button"
+          disabled={h.unbuilt || undefined}
           onClick={() => { h.center() }}
           onMouseEnter={(e) => { flipPillIfCramped(e.currentTarget) }}
-          aria-label={text ? `${text}. Center this heading` : 'Center this heading'}
+          aria-label={ariaLabel}
           // The reason, drawn by the panel rather than by the browser — and the
           // ONLY tooltip here. This button used to carry a native `title` too,
           // on the theory that it never fires inside the canvas; it does, so a
           // marked row showed two tooltips saying the same thing (Skip live,
           // 2026-09-30). The title's sentence moved into `data-why`, including
           // the unmarked fallback, so every row keeps exactly one tooltip.
-          data-why={text ? `${text} — click to centre this heading` : 'Center this heading'}
+          data-why={why}
         >
           {/* Skip, 2026-09-19: "perhaps the bullet shape could be replaced with a
               caution shape in the bad cases." The bullet everywhere else. */}
