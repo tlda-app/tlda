@@ -13,12 +13,15 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { TLShapeId, Editor } from 'tldraw'
+import { useValue } from 'tldraw'
 import { fetchShadowTimeBounds, fetchAdjacentShadowVersion, fetchShadowMeta, versionAtTime } from '../historyStore'
 import type { ShadowVersion, ShadowTimeBounds } from '../historyStore'
 import type { ChangelogCommit } from '../overlays/SpaceTimeDots'
 import type { SvgDocument } from '../svgDocumentLoader'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
+// @ts-expect-error — vanilla JS module without types
+import { readIdentityEpoch } from '../fleet/identity-epoch.mjs'
 
 // @ts-ignore — vanilla JS module
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
@@ -323,6 +326,12 @@ export function useShadowOverlay(
     }
   }, [committedVersion?.hash, projectName, alignCounter, document.format, document.source?.format, document.source?.renderer])
 
+  // Re-evaluate the gate below when login, register, or device-ready
+  // lands: identity lives in module state that resolves after mount, and
+  // the memo would otherwise stay pinned at its mount-time null (the
+  // defect class identity-epoch documents for signal computeds).
+  const identityEpoch = useValue('shadow-identity-epoch', () => readIdentityEpoch(), [])
+
   const columnOptions: PageColumnOptions | null = useMemo(() => {
     if (!committedVersion || !visible) return null
     if (!isDeviceReady()) return null
@@ -339,7 +348,7 @@ export function useShadowOverlay(
       opacity: 0.9,
       yOffset: shadowYOffset,
     }
-  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset])
+  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch])
 
   usePageColumn(editorRef.current, columnOptions)
 

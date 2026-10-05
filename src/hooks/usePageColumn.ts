@@ -312,7 +312,10 @@ class PageColumn {
         if (r.typeName !== 'shape' || r.id !== this.handleId) continue
         const pos = this.handlePos || { x: r.x, y: r.y }
         setTimeout(() => {
-          if (this.destroyed || this.loaded.size === 0) return
+          // No loaded-empty exception: a live column rebuilds its handle
+          // after any out-of-band deletion (startup sweep, eraser).
+          // Post-destroy safety is listener removal + handleId nulling.
+          if (this.destroyed) return
           this.editor.createShape({
             id: this.handleId!, type: 'line' as any,
             x: pos.x, y: pos.y, isLocked: false, opacity: 0.05,
@@ -465,6 +468,12 @@ class PageColumn {
 
   sync() {
     if (this.destroyed) return
+    // Repair shapes deleted out from under us (startup sweep, eraser):
+    // loaded accrues only after successful creation, so a missing shape
+    // is genuinely gone — drop it so it re-creates below.
+    for (const p of this.loaded) {
+      if (!this.editor.getShape(makeShapeId(this.columnId, p))) this.loaded.delete(p)
+    }
     const range = visiblePageRange(
       this.editor, this.columnX, this.options.totalPages,
       this.yOffset, this.options.prefetch ?? 1,
@@ -649,7 +658,11 @@ export function usePageColumn(
         }
       }, 100)
 
-      // Camera listener (throttled)
+      // Store listener (throttled): camera moves AND document changes.
+      // Scope 'all' (not 'session') so this column's own swept/deleted
+      // shapes invoke sync() — a session-scoped listener never fires on
+      // pure shape changes, leaving swept pages unrestored while the
+      // camera is still. Remote changes stay excluded (source 'user').
       let timer: ReturnType<typeof setTimeout> | null = null
       const unsub = editor.store.listen(() => {
         if (timer || col.destroyed) return
@@ -657,7 +670,7 @@ export function usePageColumn(
           timer = null
           if (!col.destroyed) col.sync()
         }, 150)
-      }, { source: 'user', scope: 'session' })
+      }, { source: 'user', scope: 'all' })
       unsubRef.current = () => {
         if (timer) clearTimeout(timer)
         unsub()
