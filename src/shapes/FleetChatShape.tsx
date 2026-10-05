@@ -2512,6 +2512,25 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     return walked ?? { mode: 'tail' }
   }, [walkAnchor])
 
+  // Bounded forward probe: does the content bottom fall within this
+  // viewport of the anchor? Walks forward only until the viewport fills
+  // or the rows end — never the history. True means the position names
+  // the bottom edge and must be the tail: an anchor there would paint
+  // content with blank below it, then snap when a later push finally
+  // crossed the last row's bottom. The flip happens when the bottom
+  // reaches the viewport bottom, not after overscrolling past it.
+  const anchorReachesBottom = useCallback((key: string, offset: number): boolean => {
+    let index = keyIndex.get(key)
+    if (index == null) return true
+    let acc = heightOf(itemKeys[index]) - offset
+    index += 1
+    while (acc < viewportHeight && index < itemKeys.length) {
+      acc += heightOf(itemKeys[index])
+      index += 1
+    }
+    return acc <= viewportHeight
+  }, [heightOf, itemKeys, keyIndex, viewportHeight])
+
   const positionSnapshot = useCallback(() => {
     const el = scrollerRef.current
     const style = el ? getComputedStyle(el) : null
@@ -2606,9 +2625,18 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       return
     }
     // Reading: walk the anchor. Past the last row's bottom is the tail
-    // again, at the same viewport edge the walk left.
-    writePosition(walkAnchor(position.key, position.offset, delta) ?? { mode: 'tail' })
-  }, [itemKeys.length, keyIndex, walkAnchor, writePosition])
+    // again, at the same viewport edge the walk left — and so is any
+    // downward walk whose remaining content reaches the viewport bottom:
+    // flipping there keeps the bottom pinned instead of painting blank
+    // below an anchor and snapping on a later push.
+    const walked = walkAnchor(position.key, position.offset, delta)
+    if (walked == null) writePosition({ mode: 'tail' })
+    else if (
+      walked.mode === 'anchor' && delta > 0.5
+      && anchorReachesBottom(walked.key, walked.offset)
+    ) writePosition({ mode: 'tail' })
+    else writePosition(walked)
+  }, [anchorReachesBottom, itemKeys.length, keyIndex, walkAnchor, writePosition])
 
   // Gesture-neutral: tracked and actual move together, so the slice keeps
   // its alignment and the scroll event it fires reads a zero delta.
@@ -2713,7 +2741,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         hasKey: (key: string) => keyIndex.has(key),
       })
       if (decision.action === 'restore' && decision.anchorKey != null) {
-        writePosition(normalizeAnchor(decision.anchorKey, decision.anchorOffset))
+        const adopted = normalizeAnchor(decision.anchorKey, decision.anchorOffset)
+        // A record naming the bottom edge restores as the tail it is, not
+        // as an anchor with blank below it.
+        writePosition(adopted.mode === 'anchor' && anchorReachesBottom(adopted.key, adopted.offset)
+          ? { mode: 'tail' }
+          : adopted)
         pendingScrollRestoreRef.current = null
         return
       }
@@ -2736,7 +2769,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // the nearest surviving position.
     const position = positionRef.current
     if (position.mode === 'anchor' && !keyIndex.has(position.key)) {
-      writePosition(itemKeys.length ? { mode: 'anchor', key: itemKeys[0], offset: 0 } : { mode: 'tail' })
+      if (itemKeys.length === 0) {
+        writePosition({ mode: 'tail' })
+        return
+      }
+      // The live-tail buffer trims oldest rows; the nearest surviving
+      // position is the top of the window — or the tail, when the whole
+      // remaining window fits the viewport.
+      writePosition(anchorReachesBottom(itemKeys[0], 0) ? { mode: 'tail' } : { mode: 'anchor', key: itemKeys[0], offset: 0 })
       return
     }
     // A prepended page resets the prefetch latch above; re-evaluate here so
@@ -2979,19 +3019,25 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
     windowKeys = rows
     claimedHeight = acc
-    if (i < 0) {
-      // First row reached with room to spare: short history.
-      topGap = Math.max(0, viewportHeight - acc)
+    if (acc < viewportHeight) {
+      // Short history: every row walked with room to spare, and the spare
+      // stays above the messages. No capture — upward pushes clamp.
+      topGap = viewportHeight - acc
     } else {
       // The viewport top cuts the walked span `viewportHeight` above the
-      // content bottom: the straddled row and its within-row offset are
-      // the capture a first upward move takes.
+      // content bottom — whether the walk filled past it or ended at the
+      // first row of a full short history. The straddled row and its
+      // within-row offset from the row's TOP are the capture a first
+      // upward move takes: h minus the lower portion below the cut.
+      // At an exact row boundary the offset comes out as h, which the
+      // gesture walk carries into the next row — the visible one.
+      topGap = 0
       let fromBottom = 0
       for (let j = itemKeys.length - 1; j > i; j--) {
         const h = heightOf(itemKeys[j])
         if (fromBottom + h > viewportHeight) {
           captureKey = itemKeys[j]
-          captureOffset = viewportHeight - fromBottom
+          captureOffset = h - (viewportHeight - fromBottom)
           break
         }
         fromBottom += h
