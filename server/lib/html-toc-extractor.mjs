@@ -17,6 +17,26 @@ function stripHtmlTags(html) {
 }
 
 /**
+ * Decode the HTML entities Quarto emits inside titles and headings.
+ *
+ * Tag-stripping alone leaves `&nbsp;` etc. in the string, and the serve-time
+ * title card escapes `&` again, so an undecoded title renders literally
+ * ("7&nbsp; …"). Decode once here so stored titles are real text.
+ * `&amp;` decodes LAST: decoding it first would turn `&amp;nbsp;`
+ * (a literal "&nbsp;" in the source) into a space — a second decode pass
+ * disguised as one.
+ */
+export function decodeHtmlEntities(text) {
+  return String(text || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+}
+
+/**
  * A chapter is named after what it is about, never after where it sits.
  *
  * Skip, 2026-09-01 06:11 EDT: "labs are not a thing." A lab is a chapter, and
@@ -37,7 +57,7 @@ export function stripPositionPrefix(title) {
 /** The first `<h1>` text in a rendered document, or '' when it has none. */
 function firstHeadingText(html) {
   const match = /<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html || '')
-  return match ? stripHtmlTags(match[1]).replace(/\s+/g, ' ').trim() : ''
+  return match ? decodeHtmlEntities(stripHtmlTags(match[1])).replace(/\s+/g, ' ').trim() : ''
 }
 
 function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
@@ -63,7 +83,7 @@ function extractHeadings(html, pageNum, chapterTitle, tocLevel) {
     const innerHtml = match[3]
 
     // Extract text, including section numbers from <span class="header-section-number">
-    let text = stripHtmlTags(innerHtml).replace(/\s+/g, ' ').trim()
+    let text = decodeHtmlEntities(stripHtmlTags(innerHtml)).replace(/\s+/g, ' ').trim()
     if (!text) continue
 
     // Find the enclosing <section id="..."> if the heading itself doesn't have an id

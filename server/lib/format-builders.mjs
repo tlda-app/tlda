@@ -15,6 +15,7 @@ import { createDocumentManifest } from './document-manifest.mjs'
 import { getBuildReporter } from './build-runner.mjs'
 import { deckPageInfo } from './slides-parser.mjs'
 import { readTldaManifest } from './tlda-manifest.mjs'
+import { decodeHtmlEntities } from './html-toc-extractor.mjs'
 
 /**
  * Declare paper scope for the formats whose project IS a rendered document.
@@ -141,7 +142,7 @@ export async function buildHtmlDocument(name, addLog = console.log) {
     pageInfo = htmlFiles.map(f => {
       const html = readFileSync(join(outDir, f), 'utf8')
       const titleMatch = html.match(/<title[^>]*>(.*?)<\/title>/i)
-      const title = titleMatch ? titleMatch[1].replace(/\s*[-–|].*$/, '').trim() : basename(f, '.html')
+      const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/\s*[-–|].*$/, '')).replace(/\s+/g, ' ').trim() : basename(f, '.html')
       return { file: f, width: 800, height: 1000, title }
     })
     writeFileSync(pageInfoPath, JSON.stringify(pageInfo, null, 2))
