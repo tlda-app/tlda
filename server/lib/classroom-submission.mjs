@@ -2,6 +2,7 @@ import { unzipSync, strFromU8 } from 'fflate'
 import path from 'node:path'
 
 import { isGeneratedSupportFilter } from './qmd-support-filters.mjs'
+import { QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
 
 // A submission is an archive, not a file: students get a template whose solution
 // callouts are blanked, answer inside them, and photograph anything they did on
@@ -209,6 +210,24 @@ export function inspectSubmissionArchive(bytes, { template = null } = {}) {
   const missing = []
   const pending = [qmdPath]
   const checked = new Set()
+  // The Quarto project root for the answer document: the nearest ancestor dir
+  // of the qmd, itself included, holding a project config member. This is the
+  // rule the renderer applies -- the build runs `quarto render <root>` and
+  // "Quarto reads the project config itself" (build-quarto-root.mjs:68-82),
+  // discovering the project upward from the document -- so the gate discovers
+  // the same root from the member set. The qmd's first directory is NOT the
+  // root in general: an unwrapped package keeps its config at the archive
+  // root with the document under chapters/, and a deeper wrapper follows its
+  // own config. Null when no ancestor carries a config.
+  const configRoot = (() => {
+    const parts = qmdPath.split('/').slice(0, -1)
+    for (let depth = parts.length; depth >= 0; depth--) {
+      const dir = parts.slice(0, depth).join('/')
+      const prefix = dir === '' ? '' : `${dir}/`
+      if (QUARTO_NAMES.some(name => present.has(`${prefix}${name}`))) return dir
+    }
+    return null
+  })()
   while (pending.length) {
     const current = pending.shift()
     if (checked.has(current)) continue
@@ -218,8 +237,18 @@ export function inspectSubmissionArchive(bytes, { template = null } = {}) {
     // Filters join the walk but are never followed: a `.lua` has no references
     // of its own that this reads, and only a `.qmd` include recurses below.
     for (const target of [...new Set([...images, ...includes, ...filters])]) {
-      const resolved = path.posix.normalize(base === '.' ? target : `${base}/${target}`)
-      if (!present.has(resolved)) {
+      // A LEADING SLASH IS PROJECT-ROOT-RELATIVE, NOT INCLUDING-FILE-RELATIVE.
+      // Mirror of scanMarkdownDependencyClosure's rooted rule: quarto resolves
+      // `/shared/x` from the project root wherever it is written. With no
+      // config root, a rooted reference is unresolvable and refused; anything
+      // escaping the root is refused as missing, never followed out.
+      const rooted = target.startsWith('/')
+      const joined = rooted
+        ? (configRoot === null ? null : `${configRoot === '' ? '' : `${configRoot}/`}${target.replace(/^\/+/, '')}`)
+        : (base === '.' ? target : `${base}/${target}`)
+      const resolved = joined === null ? null : path.posix.normalize(joined)
+      const escapes = rooted && (resolved === null || resolved === '.' || resolved.startsWith('../') || path.posix.isAbsolute(resolved) || (configRoot !== '' && resolved !== configRoot && !resolved.startsWith(`${configRoot}/`)))
+      if (escapes || resolved === null || !present.has(resolved)) {
         // A filter the course tooling generates into `<stem>.qmd.support/` is
         // NOT a reason to refuse the hand-in, because the render path drops it
         // when it is absent — `withoutAbsentSupportFilters`, same predicate.
