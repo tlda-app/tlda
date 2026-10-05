@@ -20,7 +20,6 @@ import type { ChangelogCommit } from '../overlays/SpaceTimeDots'
 import type { SvgDocument } from '../svgDocumentLoader'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
-// @ts-expect-error — vanilla JS module without types
 import { readIdentityEpoch } from '../fleet/identity-epoch.mjs'
 
 // @ts-ignore — vanilla JS module
