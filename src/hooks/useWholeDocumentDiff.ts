@@ -37,7 +37,7 @@ export function useWholeDocumentDiff(
     const triggerId = `whole-doc:${activeHash}`
 
     void (async () => {
-      const received: TLShapeId[] = []
+      const collected: any[] = []
       try {
         for (let page = 1; page <= pageCount; page += 1) {
           const response = await fetch(`/api/projects/${projectName}/history/diff-region`, {
@@ -51,21 +51,31 @@ export function useWholeDocumentDiff(
               columnX,
               shadowYOffset,
               triggerId,
+              publish: false,
             }),
           })
           if (!response.ok) throw new Error(`whole-document diff failed on page ${page}: ${response.status}`)
-          const body = await response.json() as { shapeIds?: string[] }
-          received.push(...(body.shapeIds ?? []) as TLShapeId[])
+          const body = await response.json() as { shapes?: unknown }
+          // A missing shapes array is a malformed reply, never an empty page.
+          if (!Array.isArray(body.shapes)) {
+            throw new Error(`whole-document diff failed on page ${page}: malformed response (missing shapes)`)
+          }
+          collected.push(...body.shapes)
         }
-        if (cancelled) {
-          const editor = editorRef.current
-          const stale = received.filter(id => editor?.getShape(id))
-          if (editor && stale.length > 0) editor.deleteShapes(stale)
-          return
+        // The server wrote nothing for this run, so a cancelled run has
+        // nothing to clean up — and publishes nothing. Only a complete,
+        // successful, uncancelled run reaches the publish below.
+        if (cancelled) return
+        const editor = editorRef.current
+        if (!editor) {
+          throw new Error('whole-document diff failed: editor unavailable at publish time')
         }
-        shapeIdsRef.current = new Set(received)
+        if (collected.length > 0) {
+          editor.createShapes(collected as Parameters<Editor['createShapes']>[0])
+        }
+        shapeIdsRef.current = new Set(collected.map(s => (s as { id: TLShapeId }).id))
       } catch (error) {
-        setError(error instanceof Error ? error.message : String(error))
+        if (!cancelled) setError(error instanceof Error ? error.message : String(error))
       } finally {
         if (!cancelled) setLoading(false)
       }

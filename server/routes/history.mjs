@@ -191,8 +191,13 @@ function _findInExcerpt(excerptLines, firstLineNum, searchText) {
   return null
 }
 
-/** Create a single horizontal highlight shape and write it to the Yjs room. */
-async function _createHighlightShape(docName, span, color, xColumnOffset, yColumnOffset, triggerId) {
+/**
+ * Build a diff highlight shape record WITHOUT writing it (pure).
+ * Geometry and identity are exactly what _createHighlightShape writes;
+ * whole-document callers publish the returned records themselves, once,
+ * after every page succeeds — so a failed run writes nothing anywhere.
+ */
+function _buildHighlightShape(span, color, xColumnOffset, yColumnOffset, triggerId) {
   const start = _pdfToCanvas(span.page, span.xStart, span.y)
   const end = _pdfToCanvas(span.page, span.xEnd, span.y)
   const xs = start.x + xColumnOffset
@@ -202,7 +207,7 @@ async function _createHighlightShape(docName, span, color, xColumnOffset, yColum
     ? createHash('sha256').update(JSON.stringify({ triggerId, span, color, xColumnOffset, yColumnOffset })).digest('hex').slice(0, 24)
     : `${Date.now()}-${Math.random().toString(36).slice(2,8)}`
   const shapeId = `shape:diff-${stableKey}`
-  await putShape(`doc-${docName}`, {
+  return {
     id: shapeId, type: 'highlight', typeName: 'shape',
     x: xs, y: start.y + yColumnOffset - 3,
     rotation: 0, isLocked: false, opacity: 0.5,
@@ -212,8 +217,14 @@ async function _createHighlightShape(docName, span, color, xColumnOffset, yColum
       color, size: 's', isComplete: true, isPen: false, scale: 1, scaleX: 1, scaleY: 1,
     },
     meta: { diffTrigger: triggerId, diffType: color.includes('green') ? 'addition' : 'deletion' },
-  })
-  return shapeId
+  }
+}
+
+/** Create a single horizontal highlight shape and write it to the Yjs room. */
+async function _createHighlightShape(docName, span, color, xColumnOffset, yColumnOffset, triggerId) {
+  const shape = _buildHighlightShape(span, color, xColumnOffset, yColumnOffset, triggerId)
+  await putShape(`doc-${docName}`, shape)
+  return shape.id
 }
 
 const router = Router({ mergeParams: true })
@@ -643,10 +654,14 @@ router.post('/shadow/:ref/revert', requireOperatorWrite, async (req, res) => {
 /**
  * POST /diff-region — Word-level diff between current and historical version in a page region.
  *
- * Body: { hash7, page, pdfYMin, pdfYMax, columnX, triggerId }
- * Response: { shapeIds: string[] }
+ * Body: { hash7, page, pdfYMin, pdfYMax, columnX, triggerId, publish? }
+ * Response: { shapeIds: string[] } plus, when publish is false, { shapes }
  *
  * Uses synctex reverse lookup → latexdiff → forward lookup → creates highlight shapes.
+ *
+ * With publish:false the server writes nothing and returns the computed shape
+ * records for the caller to publish itself. Failure behavior is unchanged:
+ * any error status aborts the run with no partial writes to clean up.
  */
 /**
  * Where to read a project's CURRENT source for a synctex hit.
@@ -673,7 +688,7 @@ export function resolveCurrentSourcePath(hitFileAbsolute, srcDir, mainFile) {
 
 router.post('/diff-region', requireRead, async (req, res) => {
   const { name } = req.params
-  const { hash7, page, pdfYMin, pdfYMax, columnX = 848, shadowYOffset = 0, triggerId = '' } = req.body ?? {}
+  const { hash7, page, pdfYMin, pdfYMax, columnX = 848, shadowYOffset = 0, triggerId = '', publish = true } = req.body ?? {}
 
   if (!hash7 || page == null || pdfYMin == null || pdfYMax == null) {
     return res.status(400).json({ error: 'Required: hash7, page, pdfYMin, pdfYMax' })
@@ -681,6 +696,10 @@ router.post('/diff-region', requireRead, async (req, res) => {
 
   const project = await readProject(name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
+
+  // Records mode (whole-document): compute only, write nothing. Divider
+  // callers send the default publish:true and keep the legacy putShape path.
+  const wantRecords = publish === false
 
   // 1. Reverse synctex: find source line range covering this y-region
   const synctex = await loadSynctex(name)
@@ -768,6 +787,7 @@ router.post('/diff-region', requireRead, async (req, res) => {
   // 6. Create highlight shapes for changes in the highlighted Y-region
   // Filter: only include changes whose PDF position falls in the requested page/Y range
   const shapeIds = []
+  const shapes = []
   const seenNewLines = new Set(), seenOldLines = new Set()
   const yMargin = 20  // allow some slack around the highlighted region
 
@@ -785,8 +805,14 @@ router.post('/diff-region', requireRead, async (req, res) => {
     if (spans.length === 0) continue
     seenNewLines.add(info.lineNum)
     for (const span of spans) {
-      const id = await _createHighlightShape(name, span, 'light-green', 0, 0, triggerId)
-      if (id) shapeIds.push(id)
+      if (wantRecords) {
+        const shape = _buildHighlightShape(span, 'light-green', 0, 0, triggerId)
+        shapes.push(shape)
+        shapeIds.push(shape.id)
+      } else {
+        const id = await _createHighlightShape(name, span, 'light-green', 0, 0, triggerId)
+        if (id) shapeIds.push(id)
+      }
     }
   }
 
@@ -804,12 +830,18 @@ router.post('/diff-region', requireRead, async (req, res) => {
     if (spans.length === 0) continue
     seenOldLines.add(info.lineNum)
     for (const span of spans) {
-      const id = await _createHighlightShape(name, span, 'light-red', columnX, shadowYOffset, triggerId)
-      if (id) shapeIds.push(id)
+      if (wantRecords) {
+        const shape = _buildHighlightShape(span, 'light-red', columnX, shadowYOffset, triggerId)
+        shapes.push(shape)
+        shapeIds.push(shape.id)
+      } else {
+        const id = await _createHighlightShape(name, span, 'light-red', columnX, shadowYOffset, triggerId)
+        if (id) shapeIds.push(id)
+      }
     }
   }
 
-  res.json({ shapeIds })
+  res.json(wantRecords ? { shapeIds, shapes } : { shapeIds })
 })
 
 /**
