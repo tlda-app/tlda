@@ -349,7 +349,22 @@ export function useShadowOverlay(
     }
   }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch])
 
-  usePageColumn(editorRef.current, columnOptions)
+  // TEMP-DIAG-9036260 (REMOVE AFTER THE DIAGNOSTIC): caller reader for the per-instance
+  // diagnostic record assembled in usePageColumn's post-commit observer. Render
+  // fields come from this render's closure; observed* fields are read at invocation
+  // (observation time) and can differ from gate-time values. Attribution (project)
+  // survives null options.
+  usePageColumn(editorRef.current, columnOptions, () => ({
+    project: projectName,
+    visible,
+    activeHash: activeVersion?.hash ?? null,
+    committedHash: committedVersion?.hash ?? null,
+    columnOptionsNull: !columnOptions,
+    observedIdentity: getHumanId(),
+    observedDevice: getDeviceId(),
+    observedDeviceReady: isDeviceReady(),
+    observedEpoch: readIdentityEpoch(),
+  }))
 
   // Show the overlay — navigate to most recent historical build so slider is visible
   const show = useCallback(async () => {
