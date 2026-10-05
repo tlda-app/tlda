@@ -143,7 +143,7 @@ export async function buildHtmlDocument(name, addLog = console.log) {
       const html = readFileSync(join(outDir, f), 'utf8')
       const titleMatch = html.match(/<title[^>]*>(.*?)<\/title>/i)
       const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/\s*[-–|].*$/, '')).replace(/\s+/g, ' ').trim() : basename(f, '.html')
-      return { file: f, width: 800, height: 1000, title }
+      return { file: f, width: 1041, height: 1000, title }
     })
     writeFileSync(pageInfoPath, JSON.stringify(pageInfo, null, 2))
   }

@@ -56,7 +56,7 @@ test('maps the version 1 tlda manifest to ordered page info', () => {
   assert.deepEqual(pages.map(page => page.file), ['_book/chapter.html', '_book/index.html'])
   assert.deepEqual(pages[0], {
     file: '_book/chapter.html',
-    width: 800,
+    width: 1041,
     height: 1200,
     title: 'Chapter',
     format: 'qmd',

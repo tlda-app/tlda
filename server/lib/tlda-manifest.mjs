@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from 'fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'path'
 
-const DEFAULT_WIDTH = 800
+const DEFAULT_WIDTH = 1041
 const DEFAULT_HEIGHT = 1200
 
 function manifestTextContent(html) {

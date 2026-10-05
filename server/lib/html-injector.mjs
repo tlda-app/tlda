@@ -591,6 +591,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             offsetTop: rect.top + scrollY,
             offsetLeft: rect.left,
             height: rect.height,
+            docWidth: document.documentElement.clientWidth,
           }, '*');
           // Flash the element briefly
           el.style.outline = '2px solid rgba(255, 100, 100, 0.6)';

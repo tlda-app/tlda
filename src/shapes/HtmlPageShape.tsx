@@ -471,7 +471,7 @@ export class HtmlPageShapeUtil extends BaseBoxShapeUtil<any> {
   }
 
   getDefaultProps() {
-    return { w: 800, h: 1000, url: '', source: '' }
+    return { w: 1041, h: 1000, url: '', source: '' }
   }
 
   override canEdit = () => false
@@ -1432,7 +1432,8 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         // Convert iframe element position to canvas coordinates and scroll camera
         const current = editor.store.get(shape.id) as any
         if (current) {
-          const scale = current.props.w / 800 // iframe renders at 800px width
+          const docWidth = e.data.docWidth > 0 ? e.data.docWidth : current.props.w
+          const scale = current.props.w / docWidth // iframe viewport, measured per report
           const canvasY = current.y + (e.data.offsetTop * scale)
           const canvasX = current.x + current.props.w / 2
           editor.centerOnPoint({ x: canvasX, y: canvasY }, { animation: { duration: 300 } })

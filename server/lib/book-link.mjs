@@ -5,7 +5,9 @@ import { extractHtmlToc } from './html-toc-extractor.mjs'
 
 // The app's page size for rendered HTML, matching `format-builders.mjs`'s html
 // path. A book's pages are HTML pages and are measured the same way.
-const HTML_PAGE_WIDTH = 800
+// Narrowest page whose gutter schedule yields the 799px published article:
+// 799 + 2x121 floor. Measured, not chosen: the embed showed 698 at 800 wide.
+const HTML_PAGE_WIDTH = 1041
 const HTML_PAGE_HEIGHT = 1000
 
 /**
@@ -83,7 +85,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
     // itself, and the extractor's own comment says so: *"the app cannot invent
     // a name beyond that"*. An empty title lets the heading through.
     // `width`/`height` are the app's existing convention for an HTML page --
-    // `format-builders.mjs:145` writes `800 x 1000` for every html page -- and
+    // `format-builders.mjs` writes `1041 x 1000` for every html page -- and
     // the document manifest REFUSES a page without positive dimensions, so
     // omitting them failed the build after a good render. Not invented here;
     // taken from the path that already serves HTML.
