@@ -1363,6 +1363,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                 x: current.x + (fig.offsetX || 0),
                 y: current.y + fig.offsetY,
                 isLocked: true,
+                // Locked figures are app-managed, not drawn: pin opacity so
+                // creation never inherits the 0.7 drawing default again.
+                opacity: 1,
                 props: {
                   w: fig.w,
                   h: fig.h,
@@ -1394,12 +1397,17 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                 (p.caption || null) !== (fig.caption || null) ||
                 (p.group || null) !== (fig.group || null) ||
                 ((p.figureIdx ?? null) !== (fig.inline ? fig.index : null))
+              // Locked figures are app-managed: an opacity below 1 on one is the
+              // inherited drawing default, never a user edit (locked shapes
+              // are unselectable). An explicitly unlocked record keeps its own.
+              const opacityDefaulted = (existing as any).isLocked !== false && (existing as any).opacity !== 1
               if (Math.abs((existing as any).x - newX) > 3 ||
                   Math.abs((existing as any).y - newY) > 3 ||
                   Math.abs((existing as any).props.h - fig.h) > 3 ||
                   Math.abs((existing as any).props.w - fig.w) > 3 ||
                   existingPane !== incomingPane ||
-                  identityDiffers) {
+                  identityDiffers ||
+                  opacityDefaulted) {
                 editor.store.update(figShapeId, (s: any) => {
                   const nextProps: any = { ...s.props, w: fig.w, h: fig.h, svgUrl: fig.svgUrl, offsetY: fig.offsetY }
                   if (fig.caption) nextProps.caption = fig.caption
@@ -1410,7 +1418,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                   else if ('figureIdx' in (s.props || {})) delete nextProps.figureIdx
                   if (incomingPane) nextProps.paneId = incomingPane
                   else if ('paneId' in (s.props || {})) delete nextProps.paneId
-                  return { ...s, x: newX, y: newY, props: nextProps }
+                  const next: any = { ...s, x: newX, y: newY, props: nextProps }
+                  if (s.isLocked !== false && s.opacity !== 1) next.opacity = 1
+                  return next
                 })
               }
             }
