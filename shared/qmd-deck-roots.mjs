@@ -23,7 +23,7 @@ import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '
  * question, and the surviving reader additionally handles this course's
  * symlinked config, which the original did not.
  */
-const DECK_PROFILE = 'slides'
+export const DECK_PROFILE = 'slides'
 
 function expandRenderEntry(dir, rel, chapterStems, addLog) {
   if (!rel.includes('*')) return existsSync(join(dir, rel)) ? [rel] : []

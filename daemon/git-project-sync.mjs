@@ -12,8 +12,8 @@ import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-c
 import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
-import { qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
-import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
+import { DECK_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
+import { BOOK_NAMES, QUARTO_NAMES, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { readClosureConfig } from '../shared/closure-config.mjs'
 
 import { formatActorTrailers } from '../shared/revision-actor-trailers.mjs'
@@ -265,13 +265,24 @@ export function createGitProjectSync({
   }
 
   async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null } = {}) {
+    // Selective population is eligible exactly when every configured root takes
+    // the qmd or html closure branch: the qmd branch runs only the markdown
+    // walker over fixed config files, the html branch reads no bytes at all, and
+    // any other root takes the generic branch with its per-file TeX redispatch.
+    // Checked on configuredRoots rather than post-filter candidates: the filter
+    // only removes html render-outputs, so the two predicates are equivalent,
+    // and configuredRoots is known before anything is extracted.
+    const selectiveEligible = configuredRoots.length > 0
+      && configuredRoots.every(file => /\.(?:qmd|html?)$/i.test(file))
     const archiveDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-project-tree-'))
     const archive = path.join(archiveDir, 'tree.tar')
     const extracted = path.join(archiveDir, 'tree')
     await fs.promises.mkdir(extracted)
     try {
-      await git(['archive', '--format=tar', `--output=${archive}`, workingCommit])
-      await execFile('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+      if (!selectiveEligible) {
+        await git(['archive', '--format=tar', `--output=${archive}`, workingCommit])
+        await execFile('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+      }
       // Read the immutable tree once. The projection used to spawn `git
       // ls-tree <commit> -- <path>` twice per member below. A book-sized tree
       // therefore turned one settle into thousands of sequential Git processes
@@ -316,6 +327,131 @@ export function createGitProjectSync({
       const htmlFiles = htmlRoots.length
         ? paths.filter(file => isSourceFilePath(file, { format: 'html', mainFile: htmlRoots[0] }))
         : []
+      // SELECTIVE POPULATION (eligible roots only): the bulk archive above is
+      // skipped, so populate the scratch tree demand-first. Every byte placed
+      // here comes from the same immutable commit the bulk path extracts, so
+      // the computation below observes identical inputs. The existing
+      // missing-dependency notes stay where they are and run once, on the
+      // fully populated tree — intermediate unpopulated files are never
+      // reported as absent or untracked.
+      if (selectiveEligible) {
+        const materialized = new Set()
+        const materializePaths = async wanted => {
+          const fresh = [...new Set(wanted)].filter(p => treeEntries.has(p) && !materialized.has(p))
+          // An empty pathspec would archive the whole tree: never run git
+          // archive without at least one path inside the selective path.
+          if (!fresh.length) return
+          await git(['archive', '--format=tar', `--output=${archive}`, workingCommit, '--', ...fresh])
+          await execFile('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+          // A requested directory archives recursively: record every
+          // descendant the extraction places, so the set — and the log count
+          // below — stays exact instead of claiming only the directory.
+          const placed = new Set(fresh)
+          for (const p of fresh) {
+            if (treeEntries.get(p)?.type !== 'tree') continue
+            for (const key of treeEntries.keys()) {
+              if (key === p || key.startsWith(`${p}/`)) placed.add(key)
+            }
+          }
+          for (const p of placed) {
+            materialized.add(p)
+            // lstat, not existsSync: a materialized symlink is present as a
+            // link even while its target is not yet materialized, and the
+            // existence check must not follow the link into that state.
+            try {
+              fs.lstatSync(path.join(extracted, p))
+            } catch {
+              throw new Error(`${project}: selective population did not materialize ${p}`)
+            }
+          }
+        }
+        // Resolve a referenced path to the next tree entry to materialize,
+        // traversing committed symlinks the way resolveThroughSymlinks does
+        // below: a reference through an unmaterialized directory link reports
+        // the through-path as missing, and only the link prefix is in the
+        // tree. Returns null when nothing further can materialize (genuinely
+        // missing, or a real file/directory boundary the reference crosses).
+        const resolveForMaterialization = rel => {
+          const seen = new Set()
+          let current = rel
+          for (;;) {
+            if (!current || seen.has(current)) return null
+            seen.add(current)
+            if (treeEntries.has(current)) return materialized.has(current) ? null : current
+            const parts = current.split('/')
+            let linkPrefix = null
+            for (let index = parts.length - 1; index >= 1; index--) {
+              const prefix = parts.slice(0, index).join('/')
+              const entry = treeEntries.get(prefix)
+              if (!entry) continue
+              if (entry.mode !== '120000') return null
+              linkPrefix = prefix
+              break
+            }
+            if (!linkPrefix) return null
+            if (!materialized.has(linkPrefix)) return linkPrefix
+            let text
+            try {
+              text = fs.readlinkSync(path.join(extracted, linkPrefix))
+            } catch (error) {
+              throw new Error(`${project}: selective population cannot read materialized link ${linkPrefix}: ${error?.message || error}`)
+            }
+            const rest = parts.slice(linkPrefix.split('/').length).join('/')
+            const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(linkPrefix), text, rest))
+            if (resolved.startsWith('..') || path.posix.isAbsolute(resolved)) return null
+            current = resolved
+          }
+        }
+        // Phase 1: every fixed config name this tree carries. The config scan
+        // stops at the first eligible file and a malformed later file throws,
+        // so a partial seed would change which config wins. Seeding the full
+        // fixed list preserves scan order, fallback, and throw behavior.
+        await materializePaths([...QUARTO_NAMES, ...BOOK_NAMES, `_quarto-${DECK_PROFILE}.yml`, `_quarto-${DECK_PROFILE}.yaml`, '.closure'])
+        // Fixpoint: parse, walk, and resolve references against the growing
+        // tree. Config parsing repeats per round because each round observes
+        // more of the tree; every reader is guarded (absent reads report
+        // missing or fall back), so intermediate rounds only ever add paths.
+        // Materialized-but-unreferenced files are unread — nothing lists this
+        // directory — so converging toward the bulk state cannot diverge from
+        // it. The set grows strictly and is bounded by the tree: no iteration
+        // cap, and anything unresolvable at the fixed point takes the existing
+        // genuinely-missing path in the final pass below.
+        for (;;) {
+          const need = new Set()
+          const consider = rel => {
+            const next = resolveForMaterialization(rel)
+            if (next) need.add(next)
+          }
+          const roundClosureConfig = readClosureConfig(extracted)
+          const roundManifestConfig = findQuartoProjectConfigSync(extracted, { eligible: isAnyProjectConfig, fallback: true })
+          const roundManifestItems = roundManifestConfig ? bookRootsFrom(roundManifestConfig.parsed) : []
+          for (const candidate of candidates) consider(candidate)
+          for (const declared of roundClosureConfig.includes) consider(declared)
+          for (const candidate of candidates) {
+            if (!/\.qmd$/i.test(candidate)) continue
+            const dead = roundManifestItems.filter(item => item !== candidate)
+            const walk = scanMarkdownDependencyClosure(candidate, extracted, {
+              exclude: [...roundClosureConfig.excludes, ...dead],
+            })
+            for (const item of walk.missing) consider(item.path)
+          }
+          // Symlink targets of everything materialized: a target the walker
+          // would admit (or read through) must be present before the final
+          // pass. Read from the link itself, which never needs its target.
+          for (const file of materialized) {
+            if (treeEntries.get(file)?.mode !== '120000') continue
+            try {
+              const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), fs.readlinkSync(path.join(extracted, file))))
+              if (!target.startsWith('..') && !path.posix.isAbsolute(target)) consider(target)
+            } catch (error) {
+              throw new Error(`${project}: selective population cannot read materialized link ${file}: ${error?.message || error}`)
+            }
+          }
+          if (!need.size) break
+          await materializePaths([...need])
+        }
+        log.info?.(`${project}: selective population materialized ${materialized.size} of ${treeEntries.size} tree entries`)
+      }
       // WHICH BRANCH A QMD CANDIDATE TAKES IS A FACT ABOUT THE PROJECT, asked before
       // the adapter is called rather than discovered by catching its refusal. A book
       // config that declares this document means the qmd adapter can answer; anything
