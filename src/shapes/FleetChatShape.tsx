@@ -28,9 +28,6 @@ import { getReadabilityProfile, readabilityStyleVars } from '../readabilityProfi
 // @ts-ignore — vanilla JS module
 import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
 // @ts-ignore — vanilla JS module
-import { ANCHORED_BOTTOM_TOLERANCE_PX, ANCHORED_FOLLOW_OFF_TOLERANCE_PX } from './anchoredBottomEps.mjs'
-
-// @ts-ignore — vanilla JS module
 import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature } from '../fleet/chat-render.mjs'
 // @ts-ignore — vanilla JS module
 import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
@@ -53,8 +50,7 @@ import { requestEarlierChatHistory, subscribeChat } from '../fleet/chat-subscrip
 // @ts-ignore — vanilla JS module
 import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
 // @ts-ignore — vanilla JS module
-import { anchorChatScrollPosition, anchoredTailTop, chatScrollStartOf, chatScrollStoreKey, collapseLandingScrollTop, decideScrollRestore, isReaderInputInFlight, nextEarlierChatHistoryWindow, readChatScrollState, shouldPrefetchEarlierChatHistory, writeChatScrollState, CHAT_SCROLL_STORE_VERSION } from './chatViewportAnchor.mjs'
-import { createReversalDetector, createEngageWatcher } from './chatScrollDetectors.mjs'
+import { chatScrollStoreKey, collapseLandingScrollTop, decideScrollRestore, isReaderInputInFlight, nextEarlierChatHistoryWindow, readChatScrollState, shouldPrefetchEarlierChatHistory, writeChatScrollState, CHAT_SCROLL_STORE_VERSION } from './chatViewportAnchor.mjs'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 // @ts-ignore — vanilla JS module
 import {
@@ -148,69 +144,19 @@ const ANCHORED_SENSOR_MID = ANCHORED_SENSOR_HEIGHT / 2
 const ANCHORED_SENSOR_EDGE = 1_000_000
 const ANCHORED_ESTIMATED_ROW_HEIGHT = 80
 const ANCHORED_OVERSCAN_PX = 800
-// The ceiling on the one-sided follow pin, as a share of the panel.
-//
-// While following the tail, three paths raise `modelTop` to `tailTop()` and
-// refuse to lower it, so that a shrink at the tail leaves a gap below the
-// content instead of snapping the list up under the reader (6b37c52a2,
-// d53d9ec25; Skip, 9/30: "new rows appear then bounce down and back up").
-//
-// Without a ceiling the gap is whatever `tailTop()` dropped by, and `tailTop()`
-// is `contentBottom - viewportHeight`: it falls when the panel grows taller,
-// when the 500-event buffer trims, and when a row measures shorter. Nothing
-// lowers `modelTop` again except a scroll gesture, so the gap is the whole drop
-// since its high-water mark, and past a panel height the content paints above
-// the panel and the panel is white. Measured 2026-10-03 on
-// tlda.cormorant-matrix.ts.net serving a22ef2c0c: growing the composer to 30
-// lines and clearing it left 179px of a 379px panel blank with the content
-// above it, unchanged slice transform, and a 30px wheel restored it exactly.
-// Skip: "i am so fucking sick of my chats whiting out all the time forcing me
-// to scroll slightly to bring them back".
-//
-// A share of the panel rather than a pixel count, because the thing being
-// protected is that the reader can still see his chat: at a quarter, three
-// quarters of the panel always holds content, whatever size the panel is. A
-// fixed count cannot say that — 64px was tried first and cleared the repo's own
-// canonical shrink (a row settling from 100px to 40px, chat-arrival-settle) by
-// four pixels, which is a number that happened to work rather than a bound that
-// means anything.
-const ANCHORED_FOLLOW_GAP_MAX_FRACTION = 0.25
+// EXPERIMENT (exp/bottom-anchor-chat): position is `tail` or `item+offset`.
+// There is no scalar top, no starts/total sum, no follow pin, no settle
+// window, and no departure/arrival radii. The scalar model needed pins and
+// radii because a pixel top drifts whenever the history it sums over moves;
+// an identity anchor cannot drift, so every one of those mechanisms deletes
+// with the representation. What remains: the sensor as a gesture source,
+// measured-or-estimated per-row heights, and paint walks bounded by the
+// viewport. See chatViewportAnchor.mjs for the representation contract.
 
 // How often the paint probe may measure. It reads the DOM, so it is throttled
 // rather than run per render: a burst of arrivals must not turn the detector
 // into its own performance complaint.
 const ANCHORED_PAINT_PROBE_MS = 2_000
-
-// The one-sided follow pin with that ceiling. The tail may pull the reader
-// down freely; it may push him up only as far as the ceiling allows.
-function anchoredFollowPin(currentTop: number, nextTailTop: number, viewportHeight: number): number {
-  const maxGap = Math.max(0, viewportHeight) * ANCHORED_FOLLOW_GAP_MAX_FRACTION
-  return Math.min(Math.max(currentTop, nextTailTop), nextTailTop + maxGap)
-}
-// Follow intent is direction-driven, with two radii from
-// ./anchoredBottomEps.mjs. The TIGHT radius arms and commits departures: any
-// deliberate upward scroll past it leaves follow, so a 30px read is a
-// departure no matter how close to the tail it sits. The WIDE radius serves
-// arrivals — a downward gesture reaching it is bottom-bound and re-engages —
-// plus the go-to-bottom button. Arrival used to take the tight radius too
-// (9/29), which stranded every downward glide that stopped 6px short with
-// follow off and the button hidden, until he scrolled up and down again —
-// 9/30: "i scroll down and i cant like hit the bottom."
-// One radius could not serve both: at 1px for everything, Skip's 9/28
-// telemetry showed follow flipping off on 29-40px excursions during a live
-// exchange, stranding arrivals until he nudged back to within 5px; at 40px
-// for everything, his deliberate 30px scrolls up still read as "at the
-// bottom" and the next arrival yanked him back — 9/29: "someone made the
-// snapping to bottom radius bigger." His design, same day: direction of
-// motion decides, not distance. The 9/29 yank was list-driven re-engage,
-// which no longer exists — only his hand re-engages now, so the wide
-// arrival radius cannot yank a dwelling reader (see setModelTop).
-// The 250ms settle below gives an ordinary bounce a chance to return on its
-// own before a departure commits: a genuine departure (he stops to read)
-// easily outlasts it; a settle bounce never does. Reuses the 250ms settle
-// convention already used for explicit-scroll-input elsewhere in this file
-// (explicitScrollInputTimerRef).
-const ANCHORED_FOLLOW_OFF_SETTLE_MS = 250
 // Both reads here force synchronous layout — `getComputedStyle` flushes style,
 // `clientHeight` flushes layout — and the caller runs this inside a
 // ResizeObserver callback, which is the textbook way to thrash: the browser has
@@ -359,9 +305,13 @@ type AnchoredChatItem = {
   _status?: boolean
   _empty?: boolean
 }
+type AnchoredChatPosition =
+  | { mode: 'tail' }
+  | { mode: 'anchor', key: string, offset: number }
 type AnchoredChatListHandle = {
   scrollToTail: () => void
   isAtTail: () => boolean
+  getPosition: () => AnchoredChatPosition
 }
 
 type ChatRenderProbeKind =
@@ -2490,40 +2440,21 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const sliceRef = useRef<HTMLDivElement | null>(null)
   const heightByKeyRef = useRef<Map<string, number>>(new Map())
   const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map())
-  const modelTopRef = useRef(0)
-  const tailEpsRef = useRef(ANCHORED_BOTTOM_TOLERANCE_PX)
-  const departEpsRef = useRef(ANCHORED_FOLLOW_OFF_TOLERANCE_PX)
+  // EXPERIMENT: the position. Tail pins the last row's bottom to the
+  // viewport bottom; an anchor pins key's top+offset to the viewport top.
+  // Identity, not pixels: arrival and measurement elsewhere cannot move it,
+  // so there is no pin, no settle window, and no follow radii.
+  const positionRef = useRef<AnchoredChatPosition>({ mode: 'tail' })
   const sensorTopRef = useRef(ANCHORED_SENSOR_MID)
-  const tailModeRef = useRef(true)
   const lastWheelRef = useRef<{ at: number, deltaY: number, deltaMode: number } | null>(null)
-  const followOffSettleTimerRef = useRef(0)
-  // True while a departure is armed but not yet committed. The geometry/
-  // resize effects and the new-content effect below re-sync modelTopRef to
-  // tailTop() whenever they think we're still following — correct once a
-  // departure is real, but during the settle window it would erase the very
-  // position the timer needs to see and silently cancel every debounced
-  // follow-off before it can fire.
-  const pendingDepartureRef = useRef(false)
-  // The two scroll-failure detectors (Skip, 10/1: the tab must name the bug
-  // itself). useState initializers hold the pure step machines from
-  // chatScrollDetectors.mjs — stable per mount, never set, never rendered;
-  // the machinery below feeds them write-only and the sampling effect emits.
-  // Record-only: nothing here is read for control flow.
-  const [reversalDetector] = useState(() => createReversalDetector())
-  const [engageWatcher] = useState(() => createEngageWatcher())
-  // useCallback on the stable persistKey so setModelTop can name it without
-  // churning identity (persistKey never changes mid-mount).
-  const emitChatScrollDetector = useCallback((msg: string, data: Record<string, unknown>) => {
-    const rounded: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(data)) {
-      rounded[key] = typeof value === 'number' ? Math.round(value * 10) / 10 : value
-    }
-    const payload = { panelId: persistKey ?? 'unknown', ...rounded }
-    log.metric('chat-scroll', msg, payload)
-    // Until chat-scroll metrics are remotely readable, anomaly events also
-    // go to the console so any Playwright/console read sees them.
-    console.warn(`[chat-scroll] ${msg}`, payload)
-  }, [persistKey])
+  // The last paint derivation: the short-history gap above the messages (0
+  // unless tailing a history shorter than the viewport), the row the
+  // viewport top cuts with its within-row offset (the tail-mode capture a
+  // first upward move takes), and the walked content the position claims.
+  // Written during render, read by gestures and the paint probe.
+  const paintRef = useRef<{ topGap: number, captureKey: string | null, captureOffset: number, claimedHeight: number }>(
+    { topGap: 0, captureKey: null, captureOffset: 0, claimedHeight: 0 },
+  )
   const didStartReachRef = useRef(false)
   const persistThrottleRef = useRef(0)
   const pendingPersistRef = useRef<Record<string, unknown> | null>(null)
@@ -2532,42 +2463,56 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const earlierHistoryWindowRef = useRef(initialHistoryWindow)
   const previousResetKeyRef = useRef(resetKey)
   const previousKeysRef = useRef<string[]>([])
-  const [geometryVersion, setGeometryVersion] = useState(0)
+  const [positionVersion, setPositionVersion] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(0)
-  // The last height apply() was handed, kept across that effect's re-creations
-  // so a real resize can be told from a re-measure. NaN until the first pass.
-  const appliedViewportHeightRef = useRef(Number.NaN)
   const itemKeys = useMemo(() => items.map(item => String(item.key)), [items])
   const itemKeySignature = useMemo(() => itemKeys.join('\u0001'), [itemKeys])
 
-  const geometry = useMemo(() => {
-    const starts = new Map<string, number>()
-    let total = 0
-    for (const item of items) {
-      const key = String(item.key)
-      starts.set(key, total)
-      total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+  const keyIndex = useMemo(() => {
+    const map = new Map<string, number>()
+    itemKeys.forEach((key, i) => { if (!map.has(key)) map.set(key, i) })
+    return map
+  }, [itemKeys])
+
+  const heightOf = useCallback((key: string) => (
+    heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+  ), [])
+
+  // Walk an anchor by a pixel delta across row boundaries. Bounded by the
+  // delta and the window: only rows the gesture actually crosses are
+  // touched, never the history. Past the last row's bottom the walk ends —
+  // null — and the caller takes tail mode at the same viewport edge.
+  // A trimmed key clamps to the top of the loaded window: the live-tail
+  // buffer drops oldest rows, so the row is gone from above and the first
+  // surviving row is the nearest position, not the far tail.
+  const walkAnchor = useCallback((key: string, offset: number, delta: number): AnchoredChatPosition | null => {
+    if (itemKeys.length === 0) return { mode: 'tail' }
+    let index = keyIndex.get(key)
+    if (index == null) return { mode: 'anchor', key: itemKeys[0], offset: 0 }
+    let rest = offset + delta
+    while (rest < 0) {
+      if (index <= 0) return { mode: 'anchor', key: itemKeys[0], offset: 0 }
+      index -= 1
+      rest += heightOf(itemKeys[index])
     }
-    return { starts, total }
-  }, [geometryVersion, items, itemKeySignature])
+    for (;;) {
+      const h = heightOf(itemKeys[index])
+      if (rest < h) return { mode: 'anchor', key: itemKeys[index], offset: rest }
+      rest -= h
+      if (index >= itemKeys.length - 1) return null
+      index += 1
+    }
+  }, [heightOf, itemKeys, keyIndex])
 
-  const tailTop = useCallback((nextViewportHeight = viewportHeight) => {
-    const lastKey = itemKeys[itemKeys.length - 1]
-    const lastRow = lastKey ? rowElsRef.current.get(lastKey) : null
-    // Rows lay out in flow inside the slice, so the last row's offsetTop IS
-    // its slice coordinate — honest by construction, no estimate in it. The
-    // slice is the offsetParent (position: absolute), so no chain to walk.
-    return anchoredTailTop({
-      renderedLastRowTop: lastRow?.offsetTop ?? Number.NaN,
-      renderedLastRowHeight: lastRow?.offsetHeight ?? Number.NaN,
-      viewportHeight: nextViewportHeight,
-      fallbackTotal: geometry.total,
-    })
-  }, [geometry.total, itemKeys, viewportHeight])
+  // Carry an offset that no longer sits inside its row (the row shrank
+  // past it, or a restored record names a stale pixel) into the row it
+  // now falls in. Past the end means the tail.
+  const normalizeAnchor = useCallback((key: string, offset: number): AnchoredChatPosition => {
+    const walked = walkAnchor(key, 0, offset)
+    return walked ?? { mode: 'tail' }
+  }, [walkAnchor])
 
-  const clampTop = useCallback((top: number) => Math.max(0, Math.min(top, tailTop())), [tailTop])
-
-  const scrollSnapshot = useCallback((requestedTop: number, nextTop: number) => {
+  const positionSnapshot = useCallback(() => {
     const el = scrollerRef.current
     const style = el ? getComputedStyle(el) : null
     const lastKey = itemKeys[itemKeys.length - 1]
@@ -2575,12 +2520,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const slice = sliceRef.current
     const wheel = lastWheelRef.current
     const now = Date.now()
+    const position = positionRef.current
     return {
-      requestedTop,
-      modelTop: nextTop,
-      tailTop: tailTop(),
-      bottomDistance: tailTop() - nextTop,
-      clamped: Math.abs(requestedTop - nextTop) > 0.5,
+      mode: position.mode,
+      anchorKey: position.mode === 'anchor' ? position.key : null,
+      anchorOffset: position.mode === 'anchor' ? Math.round(position.offset * 10) / 10 : null,
       sensorTop: el?.scrollTop ?? null,
       sensorReferenceTop: sensorTopRef.current,
       clientHeight: el?.clientHeight ?? null,
@@ -2598,99 +2542,22 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       wheelDeltaMode: wheel?.deltaMode ?? null,
       wheelAgeMs: wheel ? now - wheel.at : null,
     }
-  }, [itemKeys, tailTop, viewportHeight])
+  }, [itemKeys, viewportHeight])
 
-  const setTailMode = useCallback((next: boolean, getDetail: () => Record<string, unknown>) => {
-    if (tailModeRef.current === next) return
-    tailModeRef.current = next
-    onTailModeChange?.(next, getDetail())
-  }, [onTailModeChange])
-
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, pinDown?: boolean }) => {
-    const prevTop = modelTopRef.current
-    // pinDown is the commit-effect's one-sided arrival pin (see there): the
-    // position may move down-list toward the tail, never up-list away from
-    // it. The clamp still floors at 0 and still ceilings a down-move at the
-    // tail; the max refuses the up-move a shrink-commit would pin, up to
-    // ANCHORED_FOLLOW_GAP_MAX_FRACTION of the panel — past that the shrink is
-    // large enough to carry the content off the panel, so the tail wins.
-    const top = opts?.pinDown ? anchoredFollowPin(prevTop, clampTop(nextTop), viewportHeight) : clampTop(nextTop)
-    modelTopRef.current = top
-    // One tail read for the whole decision, so the direction below compares
-    // like with like even while content grows underneath the gesture.
-    const tail = tailTop()
-    // Signed distances above the tail. Negative is past the bottom, which is
-    // still the bottom — the tests treat it as arrived, never departed.
-    const prevBottom = tail - prevTop
-    const newBottom = tail - top
-    // WIDE: the go-to-bottom button only. It never moves anything, so it
-    // fires for list-driven moves too.
-    const atBottom = Math.abs(top - tail) <= tailEpsRef.current
-    const getDetail = () => scrollSnapshot(nextTop, top)
-    if (opts?.forceTail) {
-      if (followOffSettleTimerRef.current) {
-        window.clearTimeout(followOffSettleTimerRef.current)
-        followOffSettleTimerRef.current = 0
-      }
-      pendingDepartureRef.current = false
-      setTailMode(true, getDetail)
-      engageWatcher.reset()
-    } else if (opts?.fromGesture) {
-      reversalDetector.noteGesture()
-      // Direction of motion decides follow intent, not distance — Skip, 9/29.
-      // List-driven moves (arrival anchors, measurement, restore) preserve
-      // intent; only his hand changes it, plus the explicit jump above.
-      //
-      // Arrival and departure take different radii. A downward gesture that
-      // reaches the WIDE region is bottom-bound and re-engages: making the
-      // reader land within 5px (9/29) stranded every glide that stopped 6px
-      // short — follow off, jump button hidden inside the wide radius,
-      // arrivals piling below an unmoving viewport — and the only recovery
-      // was his 9/30 report verbatim, "scroll back up and scroll down again".
-      // The 9/29 yank this tightness was protecting against cannot come back
-      // through here: that yank was LIST-DRIVEN re-engage (any anchor or
-      // reconcile move inside 40px silently re-followed a dwelling reader),
-      // and no list-driven move reaches this branch. A reader parked 30px up
-      // sits still, so no gesture arrives and no arrival yanks him; only his
-      // own downward hand re-engages.
-      if (newBottom <= tailEpsRef.current && newBottom < prevBottom) {
-        // Moving down into the bottom region: re-engage. A momentum glide
-        // that stops short OUTSIDE the region is not an arrival and stays
-        // off; one that reaches it was bottom-bound.
-        if (followOffSettleTimerRef.current) {
-          window.clearTimeout(followOffSettleTimerRef.current)
-          followOffSettleTimerRef.current = 0
-        }
-        pendingDepartureRef.current = false
-        setTailMode(true, getDetail)
-      } else if (newBottom > departEpsRef.current && newBottom > prevBottom && tailModeRef.current && !followOffSettleTimerRef.current) {
-        // Moving up past the tight radius while following: arm a departure.
-        // The settle gives an ordinary bounce a chance to return on its own
-        // before it counts as leaving; only staying away commits.
-        pendingDepartureRef.current = true
-        followOffSettleTimerRef.current = window.setTimeout(() => {
-          followOffSettleTimerRef.current = 0
-          pendingDepartureRef.current = false
-          if (!tailModeRef.current) return
-          const stillAway = tailTop() - modelTopRef.current > departEpsRef.current
-          if (stillAway) setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
-        }, ANCHORED_FOLLOW_OFF_SETTLE_MS)
-      }
-      // After the re-engage decision above, so a re-engaging sample resets
-      // the dwell instead of feeding it.
-      const engageEvt = engageWatcher.noteGestureSample({
-        inRegion: newBottom <= tailEpsRef.current,
-        following: tailModeRef.current,
-        newBottom,
-      })
-      if (engageEvt) emitChatScrollDetector('tail-engage-failure', { ...engageEvt, tailEpsPx: tailEpsRef.current })
-    }
-    onAtBottomChange?.(atBottom)
-    // Keep one rendered viewport ahead of the reader. Event count cannot tell
-    // us how much scroll distance a page bought, so each prepended page is
-    // measured here; a short page triggers another request with a doubled
-    // window, while clearing the floor resets the next guess to the normal page.
-    const prefetching = shouldPrefetchEarlierChatHistory({ top, viewportHeight })
+  // After any position write: the jump button follows the mode (tail hides
+  // it, anchor shows it — binary, no radii), earlier history prefetches by
+  // row index near the top of the loaded window, and the paint re-derives.
+  const commitPosition = useCallback(() => {
+    const position = positionRef.current
+    const following = position.mode === 'tail'
+    onAtBottomChange?.(following)
+    // Nearness to the oldest loaded row, in rows. Tail counts as the end:
+    // a tail over a short window is still near the top and keeps paging
+    // until the server says there is nothing older.
+    const nearTopIndex = position.mode === 'anchor'
+      ? (keyIndex.get(position.key) ?? 0)
+      : itemKeys.length - 1
+    const prefetching = shouldPrefetchEarlierChatHistory({ anchorIndex: nearTopIndex, window: initialHistoryWindow })
     if (!prefetching) {
       didStartReachRef.current = false
       earlierHistoryWindowRef.current = initialHistoryWindow
@@ -2704,29 +2571,63 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         )
       }
     }
-    setGeometryVersion(version => version + 1)
-  }, [clampTop, emitChatScrollDetector, engageWatcher, initialHistoryWindow, onAtBottomChange, onStartReached, reversalDetector, scrollSnapshot, setTailMode, tailTop, viewportHeight])
+    setPositionVersion(version => version + 1)
+  }, [initialHistoryWindow, itemKeys.length, keyIndex, onAtBottomChange, onStartReached])
 
+  // The one position write. A mode transition reports through the same
+  // follow callback the scalar model used, so the live-tail pin, the
+  // freeze probe, and the go-to-tail loop see the same contract.
+  const writePosition = useCallback((next: AnchoredChatPosition) => {
+    const wasTail = positionRef.current.mode === 'tail'
+    positionRef.current = next
+    if ((next.mode === 'tail') !== wasTail) onTailModeChange?.(next.mode === 'tail', positionSnapshot())
+    commitPosition()
+  }, [commitPosition, onTailModeChange, positionSnapshot])
+
+  // A sensor delta is the reader's hand — the one path besides the explicit
+  // jump that may change position. Only his hand changes it: arrival,
+  // measurement, resize, and restore preserve the mode they find (restore
+  // adopts a stored anchor on mount, which is adoption, not a yank).
+  const applyGestureDelta = useCallback((delta: number) => {
+    if (itemKeys.length === 0) return
+    const position = positionRef.current
+    if (position.mode === 'tail') {
+      // Downward at the tail is already at the end: nothing moves. Upward
+      // over a short history has nothing older to reveal — the gap above
+      // the first row is already all there is — so the tail holds and the
+      // push clamps.
+      if (delta >= -0.5 || paintRef.current.topGap > 0.5) return
+      // First upward move over a full viewport: capture the visible row
+      // and its within-row offset, then walk the same delta from there.
+      // The capture names this frame's paint, so the handoff is continuous.
+      const captureKey = paintRef.current.captureKey
+      if (captureKey == null || !keyIndex.has(captureKey)) return
+      writePosition(walkAnchor(captureKey, paintRef.current.captureOffset, delta) ?? { mode: 'tail' })
+      return
+    }
+    // Reading: walk the anchor. Past the last row's bottom is the tail
+    // again, at the same viewport edge the walk left.
+    writePosition(walkAnchor(position.key, position.offset, delta) ?? { mode: 'tail' })
+  }, [itemKeys.length, keyIndex, walkAnchor, writePosition])
+
+  // Gesture-neutral: tracked and actual move together, so the slice keeps
+  // its alignment and the scroll event it fires reads a zero delta.
   const recenterSensor = useCallback((el: HTMLDivElement) => {
     sensorTopRef.current = ANCHORED_SENSOR_MID
     el.scrollTop = ANCHORED_SENSOR_MID
   }, [])
 
   const scrollToTail = useCallback(() => {
-    setModelTop(tailTop(), { forceTail: true })
+    writePosition({ mode: 'tail' })
     const el = scrollerRef.current
     if (el) recenterSensor(el)
-  }, [recenterSensor, setModelTop, tailTop])
+  }, [recenterSensor, writePosition])
 
-  const isAtTail = useCallback(() => {
-    return Math.abs(modelTopRef.current - tailTop()) <= tailEpsRef.current
-  }, [tailTop])
+  const isAtTail = useCallback(() => positionRef.current.mode === 'tail', [])
 
-  useImperativeHandle(ref, () => ({ scrollToTail, isAtTail }), [isAtTail, scrollToTail])
+  const getPosition = useCallback((): AnchoredChatPosition => ({ ...positionRef.current }), [])
 
-  useEffect(() => () => {
-    if (followOffSettleTimerRef.current) window.clearTimeout(followOffSettleTimerRef.current)
-  }, [])
+  useImperativeHandle(ref, () => ({ scrollToTail, isAtTail, getPosition }), [getPosition, isAtTail, scrollToTail])
 
   const setScrollerRef = useCallback((el: HTMLDivElement | null) => {
     // CanvasClipPanel's own wheel-capture handler (a capture-phase ancestor
@@ -2747,9 +2648,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     if (el) {
       sensorTopRef.current = ANCHORED_SENSOR_MID
       el.scrollTop = ANCHORED_SENSOR_MID
-      const { viewportHeight: nextHeight, paddingBottom } = anchoredViewportGeometry(el)
-      tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
-      departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
+      const { viewportHeight: nextHeight } = anchoredViewportGeometry(el)
       setViewportHeight(nextHeight)
       ;(el as HTMLDivElement & { __tldaNoteWheelIntent?: (deltaY: number, deltaMode: number) => void }).__tldaNoteWheelIntent = (deltaY, deltaMode) => {
         lastWheelRef.current = { at: Date.now(), deltaY, deltaMode }
@@ -2761,50 +2660,28 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const el = scrollerRef.current
     if (!el) return
     let paddingCache: AnchoredPaddingCache = null
-    const apply = (nextHeight: number, paddingBottom: number) => {
-      tailEpsRef.current = ANCHORED_BOTTOM_TOLERANCE_PX + paddingBottom
-      departEpsRef.current = ANCHORED_FOLLOW_OFF_TOLERANCE_PX + paddingBottom
-      // Did the panel actually change height, or is this the same panel being
-      // re-measured? This apply() runs not only on viewport resizes but
-      // whenever tailTop()'s identity changes — i.e. after any row measuring —
-      // so it cannot tell the two apart from the fact that it ran. The height
-      // it was handed can, and the ref carries it across the effect's many
-      // re-creations.
-      const previousHeight = appliedViewportHeightRef.current
-      const viewportResized = Number.isFinite(previousHeight) && Math.abs(nextHeight - previousHeight) > 0.5
-      appliedViewportHeightRef.current = nextHeight
+    const apply = (nextHeight: number) => {
       setViewportHeight(nextHeight)
-      const nextTailTop = tailTop(nextHeight)
-      // A genuine resize is the reader's panel changing size, and following
-      // means "show me the tail", so it pins both ways — which is what the
-      // reconcile pin's comment already says this path does for it. Growing
-      // the panel lowers tailTop() by the growth, and a one-sided pin held
-      // that whole amount as blank at the bottom: measured at 179px of a 379px
-      // panel by growing and clearing the composer.
-      //
-      // A re-measure stays one-sided, so row measurement still cannot move
-      // what the reader is looking at — but bounded, so it cannot walk the
-      // content off the panel either.
-      if (tailModeRef.current && !pendingDepartureRef.current) {
-        modelTopRef.current = viewportResized ? nextTailTop : anchoredFollowPin(modelTopRef.current, nextTailTop, nextHeight)
-      }
-      else modelTopRef.current = Math.max(0, Math.min(modelTopRef.current, nextTailTop))
-      setGeometryVersion(version => version + 1)
+      // No position write: a resize re-derives the same paint from the same
+      // position. The anchor stays at the viewport top, the tail at the
+      // viewport bottom; only which rows fill the rest may change. Extent
+      // changes alone move nothing.
+      setPositionVersion(version => version + 1)
     }
     // The first pass has no entry to read, so it measures once.
     const initial = anchoredViewportGeometry(el)
     paddingCache = { total: initial.padding, bottom: initial.paddingBottom }
-    apply(initial.viewportHeight, initial.paddingBottom)
+    apply(initial.viewportHeight)
     const observer = new ResizeObserver(entries => {
       const entry = entries[entries.length - 1]
       if (!entry) return
       const next = anchoredGeometryFromEntry(el, entry, paddingCache)
       paddingCache = next.cache
-      apply(next.viewportHeight, next.paddingBottom)
+      apply(next.viewportHeight)
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [tailTop])
+  }, [])
 
   useLayoutEffect(() => {
     const wasReset = previousResetKeyRef.current !== resetKey
@@ -2817,7 +2694,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // precedes the synced filter and the row the anchor names, so refusing
     // once would burn the restore on mount settling. A pending restore retries
     // on every population while the reader sits where the mount put them; the
-    // reader moving off, or a genuine filter change, abandons it.
+    // reader moving off, or a genuine filter change, abandons it. The stored
+    // record IS this model's position (tail, or key+offset), so restoring
+    // adopts it directly — no pixel walk.
     if (persistKey && !didAdoptScrollRestoreRef.current) {
       didAdoptScrollRestoreRef.current = true
       if (previousKeys.length === 0) {
@@ -2827,103 +2706,56 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     }
     const pendingRestore = persistKey ? pendingScrollRestoreRef.current : null
     if (pendingRestore) {
-      const heightOf = (key: string) => heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
-      // Still-at-tail is read from follow state, not geometry: calling
-      // tailTop() here would need it in the effect deps, and it churns on
-      // every re-measure — re-running this effect mid-settle re-pins the list
-      // to the tail on every scroll. Following with no departure pending is
-      // exactly "the reader sits where the mount put them".
-      const atTail = tailModeRef.current && !pendingDepartureRef.current
       const decision = decideScrollRestore({
         saved: pendingRestore,
         resetKey,
-        atTail,
-        startOf: (key: string) => chatScrollStartOf(itemKeys, heightOf, key),
+        atTail: positionRef.current.mode === 'tail',
+        hasKey: (key: string) => keyIndex.has(key),
       })
-      if (decision.action === 'restore' && decision.top != null) {
-        setModelTop(decision.top)
-        // setModelTop arms the follow-off settle timer, but the reader was
-        // already away from the tail before the reload — commit that now,
-        // or a live arrival inside the settle window yanks back to the tail.
-        setTailMode(false, () => scrollSnapshot(decision.top as number, modelTopRef.current))
+      if (decision.action === 'restore' && decision.anchorKey != null) {
+        writePosition(normalizeAnchor(decision.anchorKey, decision.anchorOffset))
         pendingScrollRestoreRef.current = null
         return
       }
       if (decision.action === 'hold') {
-        scrollToTail()
+        writePosition({ mode: 'tail' })
         return
       }
       pendingScrollRestoreRef.current = null
     }
-    // An armed-but-uncommitted departure (the follow-off settle window) is NOT
-    // following for this purpose. The reader has moved and the rendered
-    // position already reflects it; scrollToTail here would yank them back to
-    // the tail and silently cancel the departure, so under a steady stream of
-    // arrivals follow-off can never commit and scrolling up feels like
-    // fighting the list. The resize and reconcile paths already respect
-    // pendingDepartureRef for exactly this reason. Take the anchor path
-    // instead so arrivals hold the reader's content still; the settle timer
-    // commits follow-off if they stay away, and a return to the bottom
-    // re-engages follow through setModelTop.
     if (wasReset || previousKeys.length === 0) {
-      scrollToTail()
+      // A fresh view starts at the tail.
+      writePosition({ mode: 'tail' })
       return
     }
-    // One-sided on arrival commits too — the third follow pin. scrollToTail
-    // hard-pins to the new tail, which is right when the commit grew it and
-    // an up-snap when the commit shrank it (a thinking line clearing
-    // outweighs the message landing: +40/-16 in the jsdom status-churn
-    // probe). pinDown keeps the follow-engage and the down-move and refuses
-    // only the up-move, same rule and same transient gap as the other two
-    // pins. Mount/reset above keep the hard pin: a fresh view starts at the
-    // tail. The jump button and go-to-tail loop keep scrollToTail: an
-    // explicit gesture means the tail, not a hold.
-    if (tailModeRef.current && !pendingDepartureRef.current) {
-      reversalDetector.noteCommit('arrival', tailTop() - modelTopRef.current)
-      setModelTop(tailTop(), { forceTail: true, pinDown: true })
-      const commitScroller = scrollerRef.current
-      if (commitScroller) recenterSensor(commitScroller)
+    // Same view, new items. The tail holds by definition: paint re-derives
+    // from the last row, so an arrival or a shrink moves older rows by
+    // exactly the required amount with no write here. An anchor holds by
+    // identity — unless its row left the loaded window (the live-tail
+    // buffer trims oldest rows), in which case the top of the window is
+    // the nearest surviving position.
+    const position = positionRef.current
+    if (position.mode === 'anchor' && !keyIndex.has(position.key)) {
+      writePosition(itemKeys.length ? { mode: 'anchor', key: itemKeys[0], offset: 0 } : { mode: 'tail' })
       return
     }
-    const oldTop = modelTopRef.current
-    let anchorKey = previousKeys[0] || itemKeys[0]
-    let anchorOffset = 0
-    let cursor = 0
-    for (const key of previousKeys) {
-      const h = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
-      if (cursor + h > oldTop) {
-        anchorKey = key
-        anchorOffset = oldTop - cursor
-        break
-      }
-      cursor += h
-    }
-    const newAnchorTop = anchorKey ? geometry.starts.get(anchorKey) : undefined
-    setModelTop((newAnchorTop ?? modelTopRef.current) + anchorOffset)
-    // Hands-off strand check: an arrival that finds the reader in the bottom
-    // region but off follow means arrivals piling below an unmoving
-    // viewport. The pending-departure gate inside keeps an armed departure
-    // from reporting as a failure.
-    const pileEvt = engageWatcher.noteArrivalWhileOff({
-      bottomDistance: tailTop() - modelTopRef.current,
-      eps: tailEpsRef.current,
-      pendingDeparture: pendingDepartureRef.current,
-      commitKind: 'arrival',
-    })
-    if (pileEvt) emitChatScrollDetector('tail-engage-failure', { ...pileEvt, tailEpsPx: tailEpsRef.current })
+    // A prepended page resets the prefetch latch above; re-evaluate here so
+    // a short page still in the zone sends the doubled window on this pass.
+    // Deps name the trigger (new keys, new filter, new panel), not the
+    // callbacks: the run that commits new keys closes over fresh ones.
+    commitPosition()
   }, [itemKeySignature, resetKey, persistKey])
 
-  // Persist the reader's anchor so a reload lands where they were. Runs after
-  // scroll renders (geometryVersion moves on every setModelTop) and after new
-  // content, throttled; pagehide flushes the trailing write. Skipped while the
-  // list is empty so a mount never overwrites a good record with the tail.
+  // Persist the reader's position so a reload lands where they were. Runs
+  // after position renders (positionVersion moves on every write) and after
+  // new content, throttled; pagehide flushes the trailing write. Skipped
+  // while the list is empty so a mount never overwrites a good record with
+  // the tail. The record is the position itself — no walk to persist it.
   useEffect(() => {
     if (!persistKey || itemKeys.length === 0) return
-    const heightOf = (key: string) => heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
-    const atBottom = Math.abs(modelTopRef.current - tailTop()) <= tailEpsRef.current
-    const anchor = atBottom ? null : anchorChatScrollPosition(itemKeys, heightOf, modelTopRef.current)
-    const state = anchor
-      ? { v: CHAT_SCROLL_STORE_VERSION, filterKey: resetKey, tail: false, ...anchor }
+    const position = positionRef.current
+    const state = position.mode === 'anchor'
+      ? { v: CHAT_SCROLL_STORE_VERSION, filterKey: resetKey, tail: false, anchorKey: position.key, anchorOffset: position.offset }
       : { v: CHAT_SCROLL_STORE_VERSION, filterKey: resetKey, tail: true }
     pendingPersistRef.current = state
     const now = Date.now()
@@ -2931,7 +2763,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     persistThrottleRef.current = now
     pendingPersistRef.current = null
     writeChatScrollState(browserLocalStorage(), chatScrollStoreKey(persistKey), state)
-  }, [geometryVersion, itemKeySignature, resetKey, persistKey, tailTop])
+  }, [positionVersion, itemKeySignature, resetKey, persistKey])
 
   useEffect(() => {
     if (!persistKey) return
@@ -2944,21 +2776,19 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     return () => window.removeEventListener('pagehide', flush)
   }, [persistKey])
 
-  // Re-measure every rendered row and absorb the difference.
+  // Re-measure every rendered row. Called from two places, and it must be
+  // both. The layout effect below covers a height change that came WITH a
+  // render. `rowSizeObserverRef` covers one that did not, which is the
+  // larger half: a thread card's body arriving, the expand/collapse control
+  // writing `style.display` directly, a nested React root re-rendering on
+  // its own schedule, an image resolving its intrinsic size.
   //
-  // Called from two places, and it must be both. The layout effect below covers
-  // a height change that came WITH a render. `rowSizeObserverRef` covers one
-  // that did not, which is the larger half: a thread card's body arriving, the
-  // expand/collapse control writing `style.display` directly, a nested React
-  // root re-rendering on its own schedule, an image resolving its intrinsic
-  // size. docs/chat-rendering.md § "Row height changes after measurement"
-  // enumerates them and says the ResizeObserver is what reacts to them — that
-  // observer watched Virtuoso's item list and went away with Virtuoso in
-  // f34e43f77, so between then and now nothing did.
+  // Nothing here writes position. The anchor names a row, not a pixel sum,
+  // so growth anywhere re-derives the same paint; the tail re-pins by
+  // definition. Extent changes alone move nothing — that falls out of the
+  // representation rather than out of an adjustment computed here.
   const reconcileRowHeights = useCallback(() => {
-    let topAdjustment = 0
     let changed = false
-    const modelTop = modelTopRef.current
     for (const [key, row] of rowElsRef.current) {
       // getBoundingClientRect, as it was at f34e43f77 — the state Skip asked
       // for back. measureRowHeight (getComputedStyle) was introduced with the
@@ -2971,106 +2801,25 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (!Number.isFinite(nextHeight) || nextHeight <= 0) continue
       const previousHeight = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       if (Math.abs(nextHeight - previousHeight) <= 0.5) continue
-      const rowTop = geometry.starts.get(key) ?? 0
-      if (!tailModeRef.current && rowTop + previousHeight <= modelTop + 0.5) {
-        topAdjustment += nextHeight - previousHeight
-      }
-      // Telemetry for the jump-while-reading report (Skip, 9/30: "jumpy
-      // sometimes" while scrolled up). A row entirely above the viewport is
-      // absorbed above; a row on screen may move what is under it. The hole
-      // is the row STRADDLING the viewport's top edge: it is neither, so its
-      // growth shifts the whole screen by the delta with no absorption. This
-      // line sizes that hole on his surface — frequency, deltas, and how much
-      // of the row sat above the viewport — so the fix (absorb fully,
-      // fractionally, or by sliver majority) is picked from data, not from a
-      // guess about where his eyes are. Behavior-neutral: record-only, never
-      // read for control flow.
-      if (!tailModeRef.current && rowTop < modelTop - 0.5 && modelTop < rowTop + previousHeight - 0.5) {
-        log.metric('chat-scroll', 'straddling-row growth', {
-          panelId: persistKey ?? 'unknown',
-          deltaPx: Math.round((nextHeight - previousHeight) * 10) / 10,
-          abovePx: Math.round((modelTop - rowTop) * 10) / 10,
-          rowPx: Math.round(previousHeight * 10) / 10,
-          modelTop: Math.round(modelTop * 10) / 10,
-          tailGapPx: Math.round((tailTop() - modelTop) * 10) / 10,
-        })
-      }
       heightByKeyRef.current.set(key, nextHeight)
       changed = true
     }
     if (!changed) return
-    // Whose position is preserved never depends on where the growth happened:
-    // a row that grew ABOVE the reader moves everything below it down by the
-    // difference, so modelTop absorbs exactly that much and the visible content
-    // does not move. That is Skip's invariant — "nothing changes on your screen
-    // when new messages arrive ... It's just the distance you have to scroll
-    // changes" — applied to growth instead of arrival.
-    //
-    // Nothing here writes `scrollTop`. It moves the MODEL, which the slice
-    // transform follows on the next render, so it cannot fight a momentum
-    // glide and is not a claimant in the re-entrancy map.
-    // One-sided follow pin: the tail may pull the reader down, never push
-    // him up. tailTop() shrinks whenever auxiliary content clears — a
-    // thinking line stopping, a settling row measuring shorter — and
-    // pinning to it then snaps the list back UP right after an arrival
-    // carried it down: "new rows appear then bounce down and back up"
-    // (Skip, 9/30; caught live as a 25px up-snap on a thinking-clear, and
-    // +40/-16 in the jsdom status-churn probe). Holding leaves a transient
-    // gap below the tail instead, which the next arrival's scrollToTail —
-    // or his next scroll or resize — closes. Gap-over-jump is his standing
-    // rule (see the no-clamp note below); this extends it to following.
-    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = anchoredFollowPin(modelTopRef.current, tailTop(), viewportHeight)
-    // A bounded tail ceiling on this path, and that is the whole fix.
-    //
-    // clampTop bounds the result by tailTop(), which is `geometry.total -
-    // viewportHeight` — and `total` counts every UNMEASURED row as
-    // ANCHORED_ESTIMATED_ROW_HEIGHT. Measured in Skip's own tab on 2026-09-20,
-    // the median row is 239.7px against that 80px guess, and only 2-7 rows per
-    // pane are ever rendered and therefore ever measured. So `total` is mostly
-    // guesses, it is wrong by a large factor, and it MOVES every time an
-    // offscreen row is measured for the first time.
-    //
-    // Clamping the reader against that number means a row he cannot see
-    // changes where he is looking. With topAdjustment at 0 — nothing above him
-    // changed — clampTop could still return a smaller number than it was given
-    // and pull the content under him. That is precisely the invariant this file
-    // exists to hold, docs/chat-rendering.md § "The rule everything here
-    // serves": a gesture decides whether the reader is off the tail, "it does
-    // not authorize message arrival OR ROW MEASUREMENT to move the visible
-    // content".
-    //
-    // Skip states the exception himself, and it is the one to implement: a
-    // resize "resizes without moving what is in my screen, unless it is on my
-    // screen". Rows entirely above him are absorbed by topAdjustment above, so
-    // the screen holds. Rows below him do not change any start before them, so
-    // the screen holds. A row he is looking at may move what is under it,
-    // because that is the thing he is watching happen.
-    //
-    // The floor stays: a negative model top is not a position. The ceiling is
-    // still enforced where it belongs — on scroll and on viewport resize, both
-    // of which are the reader acting, not the list discovering its own size.
-    //
-    // The cost, stated rather than hidden: rows can measure SMALLER than the
-    // guess (the same sample had a 25.9px row), so total can shrink and leave
-    // modelTop past the true tail — blank space below until the next scroll or
-    // resize re-clamps. That is a transient gap at the bottom instead of the
-    // content jumping under the reader, and between those two the choice is his
-    // and he has already made it.
-    //
-    // What that paragraph got wrong, and it is why he spent three days watching
-    // chats white out: the gap is not transient and it is not bounded by one
-    // row. Nothing lowers modelTop while following, so the gap is the whole
-    // drop in tailTop() since its high-water mark, and past a panel height the
-    // content paints above the panel and the panel is white. The pin therefore
-    // runs through anchoredFollowPin, which holds the gap this comment wants
-    // and refuses the one it did not foresee.
-    else modelTopRef.current = Math.max(0, modelTopRef.current + topAdjustment)
-    setGeometryVersion(version => version + 1)
-    // clampTop is deliberately no longer a dependency: this path no longer
-    // clamps. It is still the right thing on scroll and on viewport resize.
-    // persistKey labels the straddle-growth telemetry line above; it is the
-    // panel's id and never changes mid-mount, so this adds no real churn.
-  }, [geometry.starts, tailTop, persistKey, viewportHeight])
+    // One exception, and it is not an adjustment: the anchor's own row may
+    // have shrunk past the stored offset, which no longer names a point
+    // inside the row. Normalize carries the excess into the next row.
+    // Necessary motion — the named pixel no longer exists — and bounded to
+    // the rows the shrink actually crosses.
+    const position = positionRef.current
+    if (position.mode === 'anchor') {
+      const normalized = normalizeAnchor(position.key, position.offset)
+      if (normalized.mode === 'tail' || normalized.key !== position.key || Math.abs(normalized.offset - position.offset) > 0.5) {
+        writePosition(normalized)
+        return
+      }
+    }
+    setPositionVersion(version => version + 1)
+  }, [normalizeAnchor, writePosition])
 
   // What the panel is actually SHOWING, measured off the DOM and handed to the
   // freeze probe's seam 8.
@@ -3115,13 +2864,16 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const r = row.getBoundingClientRect()
       if (r.bottom > scroller.top && r.top < scroller.bottom) painted++
     }
+    const paintPosition = positionRef.current
     notePanelPaint(persistKey ?? 'unknown', {
       blankPx: Math.max(0, scroller.bottom - contentBottom),
       viewportHeight: scroller.height,
-      contentHeight: geometry.total,
+      contentHeight: paintRef.current.claimedHeight,
       paintedRows: painted,
       itemCount: itemKeys.length,
-      modelTop: modelTopRef.current,
+      mode: paintPosition.mode,
+      anchorKey: paintPosition.mode === 'anchor' ? paintPosition.key : null,
+      anchorOffset: paintPosition.mode === 'anchor' ? paintPosition.offset : null,
       lastEventId: getLastEventId(),
       filterKey: resetKey,
     })
@@ -3130,22 +2882,6 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   useLayoutEffect(() => {
     reconcileRowHeights()
   }, [reconcileRowHeights])
-
-  // Reversal-detector sampling. geometryVersion moves on every setModelTop,
-  // viewport apply, and reconcile, so this sees the settled modelTop after
-  // every move whatever path made it — including the direct ref writes that
-  // bypass setModelTop. Declared after the commit and reconcile effects so
-  // one flush samples once, post-pin. Record-only.
-  useLayoutEffect(() => {
-    const evt = reversalDetector.noteSample({
-      top: modelTopRef.current,
-      tail: tailTop(),
-      following: tailModeRef.current,
-    })
-    if (evt) emitChatScrollDetector('arrival-reversal', evt)
-    // tailTop's identity churns on every re-measure; extra runs re-sample an
-    // unmoved top and no-op inside noteSample, so this adds no real churn.
-  }, [geometryVersion, emitChatScrollDetector, reversalDetector, tailTop])
 
   // One observer over the ROWS, not over the list.
   //
@@ -3186,51 +2922,117 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     const el = scrollerRef.current
     if (!el) return
     const nextSensorTop = el.scrollTop
-    // scrollTop increases as you move down the list, so nextSensorTop minus the
-    // previous value is positive going down and modelTop must increase with it.
-    // Subtracting the other way detaches the content from the finger — and only
-    // away from the tail, because the tail branch below pins to
-    // geometry.total - viewportHeight and never reads this delta. That is why
-    // it looked correct at the bottom for hours.
+    // scrollTop increases going down the list, so the delta is positive
+    // going down. Subtracting the other way detaches the content from the
+    // finger.
     const delta = nextSensorTop - sensorTopRef.current
     sensorTopRef.current = nextSensorTop
+    // Native scroll movement is his hand (wheel, trackpad, touch, and the
+    // momentum glides that continue them) — the one source besides the
+    // explicit jump that may change position. Collapse landings arrive here
+    // too, as deliberate motion; recenters fire a zero delta.
     if (Math.abs(delta) > 0.5) {
-      const previousTop = modelTopRef.current
-      const nextTop = clampTop(previousTop + delta)
-      // Native scroll movement is his hand (wheel, trackpad, touch, and the
-      // momentum glides that continue them) — the one caller besides the
-      // explicit jump that may change follow intent.
-      if (Math.abs(nextTop - previousTop) > 0.5) setModelTop(nextTop, { fromGesture: true })
-      else if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
+      const before = positionRef.current
+      applyGestureDelta(delta)
+      const after = positionRef.current
+      const moved = after.mode !== before.mode
+        || (after.mode === 'anchor' && before.mode === 'anchor'
+          && (after.key !== before.key || Math.abs(after.offset - before.offset) > 0.5))
+      // Clamped (short-tail push, top/bottom edge): the slice is glued to
+      // the viewport while the position is unchanged, so recenter for
+      // drift hygiene — tracked and actual move together and the fired
+      // event reads a zero delta. Anything else moving the sensor mid
+      // go-to-tail run is still his hand, which the fight detector needs.
+      if (!moved && nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
     }
     if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)
-  }, [clampTop, recenterSensor, setModelTop])
+  }, [applyGestureDelta, recenterSensor])
 
-  const visibleStart = Math.max(0, modelTopRef.current - ANCHORED_OVERSCAN_PX)
-  const visibleEnd = modelTopRef.current + viewportHeight + ANCHORED_OVERSCAN_PX
-  const visibleItems = items.filter(item => {
-    const key = String(item.key)
-    const rowTop = geometry.starts.get(key) ?? 0
-    const rowBottom = rowTop + (heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT)
-    return rowBottom >= visibleStart && rowTop <= visibleEnd
-  })
-
-  // Rows render in flow at true heights; the model sums live ONLY in these
-  // two spacers. A wrong estimate then shifts the rendered window uniformly
-  // instead of warping rows against each other, and measuring a visible row
-  // moves a spacer rather than repainting its neighbors. An empty window
-  // means modelTop ran past the end (see the transient noted in
-  // reconcileRowHeights), so the whole model stacks above.
-  const firstVisibleKey = visibleItems.length ? String(visibleItems[0].key) : null
-  const lastVisibleKey = visibleItems.length ? String(visibleItems[visibleItems.length - 1].key) : null
-  const topSpacerHeight = firstVisibleKey
-    ? (geometry.starts.get(firstVisibleKey) ?? 0)
-    : (modelTopRef.current >= geometry.total ? geometry.total : 0)
-  const lastVisibleBottom = lastVisibleKey
-    ? (geometry.starts.get(lastVisibleKey) ?? 0)
-      + (heightByKeyRef.current.get(lastVisibleKey) ?? ANCHORED_ESTIMATED_ROW_HEIGHT)
-    : topSpacerHeight
-  const bottomSpacerHeight = Math.max(0, geometry.total - lastVisibleBottom)
+  // Paint derivation: bounded walks from the position, never a history sum.
+  //
+  // Tail walks backward from the last row until the viewport (+overscan
+  // above) is filled, and pins the last row's bottom to the viewport
+  // bottom. A history shorter than the viewport ends the walk at the first
+  // row with room to spare, and the spare stays ABOVE the messages.
+  //
+  // Anchor mode renders overscan rows above the anchor, the anchor row at
+  // the viewport top, and rows below until the viewport (+overscan) is
+  // full. Rows render in flow at true heights; estimates only choose the
+  // window edges, so a wrong estimate shifts the window uniformly instead
+  // of warping rows against each other.
+  const paintPosition = positionRef.current
+  const paintAnchorKey = paintPosition.mode === 'anchor' && keyIndex.has(paintPosition.key) ? paintPosition.key : null
+  let windowKeys: string[] = []
+  let aboveHeight = 0
+  let topGap = 0
+  let claimedHeight = 0
+  let captureKey: string | null = null
+  let captureOffset = 0
+  if (itemKeys.length !== 0 && paintAnchorKey == null) {
+    const fillTarget = viewportHeight + ANCHORED_OVERSCAN_PX
+    const rows: string[] = []
+    let acc = 0
+    let i = itemKeys.length - 1
+    for (; i >= 0 && acc < fillTarget; i--) {
+      rows.unshift(itemKeys[i])
+      acc += heightOf(itemKeys[i])
+    }
+    windowKeys = rows
+    claimedHeight = acc
+    if (i < 0) {
+      // First row reached with room to spare: short history.
+      topGap = Math.max(0, viewportHeight - acc)
+    } else {
+      // The viewport top cuts the walked span `viewportHeight` above the
+      // content bottom: the straddled row and its within-row offset are
+      // the capture a first upward move takes.
+      let fromBottom = 0
+      for (let j = itemKeys.length - 1; j > i; j--) {
+        const h = heightOf(itemKeys[j])
+        if (fromBottom + h > viewportHeight) {
+          captureKey = itemKeys[j]
+          captureOffset = viewportHeight - fromBottom
+          break
+        }
+        fromBottom += h
+      }
+    }
+  } else if (paintAnchorKey != null) {
+    const anchorIndex = keyIndex.get(paintAnchorKey) ?? 0
+    const anchorOffset = paintPosition.mode === 'anchor' ? paintPosition.offset : 0
+    const rows: string[] = []
+    let above = 0
+    for (let a = anchorIndex - 1; a >= 0 && above < ANCHORED_OVERSCAN_PX; a--) {
+      rows.unshift(itemKeys[a])
+      above += heightOf(itemKeys[a])
+    }
+    aboveHeight = above
+    rows.push(paintAnchorKey)
+    let below = heightOf(paintAnchorKey) - anchorOffset
+    for (let b = anchorIndex + 1; b < itemKeys.length && below < viewportHeight + ANCHORED_OVERSCAN_PX; b++) {
+      rows.push(itemKeys[b])
+      below += heightOf(itemKeys[b])
+    }
+    windowKeys = rows
+    claimedHeight = above + below
+    captureKey = paintAnchorKey
+    captureOffset = anchorOffset
+  }
+  paintRef.current = { topGap, captureKey, captureOffset, claimedHeight }
+  // Slice alignment in the sensor's frame. Anchor: the anchor row's
+  // top+offset sits at the viewport top. Tail: the last row's bottom sits
+  // at the viewport bottom. Both reduce to today's alignment for the same
+  // logical position — only the authority changed, plus the short-history
+  // gap moving above.
+  const paintOffset = paintPosition.mode === 'anchor' && paintAnchorKey != null ? paintPosition.offset : 0
+  const sliceTranslateY = itemKeys.length === 0
+    ? sensorTopRef.current
+    : paintAnchorKey != null
+      ? sensorTopRef.current - aboveHeight - paintOffset
+      : sensorTopRef.current + viewportHeight - topGap - claimedHeight
+  const visibleItems = windowKeys
+    .map(key => items[keyIndex.get(key) ?? -1])
+    .filter(item => item != null)
 
   return (
     <div
@@ -3246,9 +3048,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         <div
           ref={sliceRef}
           className="fleet-chat-anchored-slice"
-          style={{ transform: `translateY(${sensorTopRef.current - modelTopRef.current}px)` }}
+          style={{ transform: `translateY(${sliceTranslateY}px)` }}
         >
-          <div className="fleet-chat-anchored-spacer" data-anchor-spacer="top" style={{ height: `${topSpacerHeight}px` }} />
+          <div className="fleet-chat-anchored-spacer" data-anchor-spacer="top" style={{ height: `${topGap}px` }} />
           {visibleItems.map(item => {
             const key = String(item.key)
             return (
@@ -3273,7 +3075,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
               </div>
             )
           })}
-          <div className="fleet-chat-anchored-spacer" data-anchor-spacer="bottom" style={{ height: `${bottomSpacerHeight}px` }} />
+          <div className="fleet-chat-anchored-spacer" data-anchor-spacer="bottom" style={{ height: '0px' }} />
         </div>
       </div>
     </div>

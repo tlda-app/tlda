@@ -1,22 +1,17 @@
 /**
- * Chat rows lay out in flow; estimated sizes live only in offscreen spacers.
+ * Chat rows lay out in flow; the position names no pixel sum.
  *
- * The anchored list used to absolutely position every row at a start summed
- * from measured-or-80px heights. Any height held above reality — a short row
- * sitting at the 80px default, a resolved activity row keeping a stale tall
- * height — pushed every start below it too low, accumulating from the origin,
- * until a tall thread painted onto the screen from truly offscreen. Static,
- * no input, nothing moving under the eye: the frame itself was wrong.
+ * Visible rows carry no computed position at all. They render in normal flow
+ * at true heights; estimates only choose the window edges, so a wrong
+ * estimate shifts the window uniformly instead of warping rows against each
+ * other, and measurement corrects it without moving any visible row.
  *
- * So visible rows carry no computed position at all. They render in normal
- * flow at true heights; the model sums touch only the two spacers bracketing
- * the rendered window. A wrong estimate then shifts the window uniformly
- * instead of warping rows against each other, and measurement corrects it
- * without moving any visible row.
- *
- * This test renders AnchoredChatList and reads the resulting DOM: no inline
- * transform on any row, spacers present carrying exactly the model sums. Both
- * fail against the hand-positioned layout.
+ * The top spacer carries only the short-history gap above the messages (0
+ * for a history longer than the viewport); the bottom spacer is always 0 —
+ * there is no unrendered extent below the tail to account for. This test
+ * renders AnchoredChatList and reads the resulting DOM: no inline transform
+ * on any row, spacers exactly as the position claims. All three fail against
+ * a hand-positioned layout.
  */
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
@@ -44,7 +39,6 @@ registerHooks({
   },
 })
 
-const ESTIMATE = 80
 const VIEWPORT_H = 600
 
 test('anchored chat rows render in flow with model sums confined to spacers', async () => {
@@ -92,11 +86,6 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
   const realHeights = new Map<string, number>()
   for (const item of items) realHeights.set(item.key, item.key === 'thread' ? 1500 : 26)
 
-  // Every measured key, recorded where the component reads it: reconcile learns
-  // a row's height from getBoundingClientRect, so the mock's reader set IS the
-  // component's height map — including rows from transient windows the settled
-  // DOM no longer shows.
-  const seen = new Set<string>()
   // jsdom does no layout: report the scripted truth per row. offsetTop answers
   // the cumulative real heights above, which is what flow layout produces.
   Object.defineProperty(dom.window.Element.prototype, 'getBoundingClientRect', {
@@ -104,7 +93,6 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
     value(this: Element) {
       const key = this.getAttribute?.('data-chat-item-key') ?? ''
       const h = realHeights.get(key) ?? 0
-      if (h > 0) seen.add(key)
       return { x: 0, y: 0, top: 0, left: 0, bottom: h, right: 400, width: 400, height: h, toJSON: () => ({}) }
     },
   })
@@ -134,19 +122,8 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
   const { createRoot } = await import('react-dom/client')
   const { AnchoredChatList } = await import('../src/shapes/FleetChatShape.tsx')
 
-  const expectedSpacers = () => {
-    const rendered = [...document.querySelectorAll('.fleet-chat-anchored-slice .chat-row-wrap')]
-      .map(el => el.getAttribute('data-chat-item-key') ?? '')
-    assert.ok(rendered.length > 0, 'the window must render some rows')
-    const modelHeight = (key: string) => seen.has(key) ? (realHeights.get(key) ?? ESTIMATE) : ESTIMATE
-    const first = items.findIndex(item => item.key === rendered[0])
-    const last = items.findIndex(item => item.key === rendered[rendered.length - 1])
-    let top = 0
-    for (let i = 0; i < first; i++) top += modelHeight(items[i].key)
-    let bottom = 0
-    for (let i = last + 1; i < items.length; i++) bottom += modelHeight(items[i].key)
-    return { top, bottom }
-  }
+  const renderedKeys = () => [...document.querySelectorAll('.fleet-chat-anchored-slice .chat-row-wrap')]
+    .map(el => el.getAttribute('data-chat-item-key') ?? '')
   const assertFlowContract = () => {
     const rows = [...document.querySelectorAll('.fleet-chat-anchored-slice .chat-row-wrap')] as HTMLElement[]
     assert.ok(rows.length > 0, 'the window must render some rows')
@@ -156,13 +133,14 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
         `row ${row.getAttribute('data-chat-item-key')} must carry no computed position (flow, not translateY)`,
       )
     }
-    const expected = expectedSpacers()
+    // Thirty shorts + one tall thread + five shorts: far longer than the
+    // 600px viewport, so no short-history gap exists anywhere in this file.
     const top = document.querySelector('[data-anchor-spacer="top"]') as HTMLElement | null
     const bottom = document.querySelector('[data-anchor-spacer="bottom"]') as HTMLElement | null
-    assert.ok(top, 'a top spacer must carry the model heights above the window')
-    assert.ok(bottom, 'a bottom spacer must carry the model heights below the window')
-    assert.equal(top.style.height, `${expected.top}px`, 'top spacer carries exactly the model sum above')
-    assert.equal(bottom.style.height, `${expected.bottom}px`, 'bottom spacer carries exactly the model sum below')
+    assert.ok(top, 'the top spacer element must exist')
+    assert.ok(bottom, 'the bottom spacer element must exist')
+    assert.equal(top.style.height, '0px', 'long history: no gap above the window')
+    assert.equal(bottom.style.height, '0px', 'the tail reaches the end: nothing below the window')
   }
 
   const root = createRoot(document.getElementById('root')!)
@@ -176,15 +154,22 @@ test('anchored chat rows render in flow with model sums confined to spacers', as
     }))
   })
   assertFlowContract()
+  const tailKeys = renderedKeys()
+  assert.equal(tailKeys[tailKeys.length - 1], 'e4', 'the tail window reaches the last row')
 
   // Off the tail, where the reader lives: scroll up and the contract holds in
-  // the new window too.
+  // the new window too, with the window moved up the history.
   const scroller = document.querySelector('.fleet-chat-log-anchored') as HTMLElement
   await act(async () => {
     scroller.scrollTop = 10_000_000 - 2000
     scroller.dispatchEvent(new dom.window.Event('scroll', { bubbles: true }))
   })
   assertFlowContract()
+  const readKeys = renderedKeys()
+  assert.ok(
+    items.findIndex(item => item.key === readKeys[0]) < items.findIndex(item => item.key === tailKeys[0]),
+    'the window moved up the history after the upward scroll',
+  )
 
   await act(async () => root.unmount())
 })
