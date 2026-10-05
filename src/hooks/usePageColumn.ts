@@ -6,7 +6,7 @@
  * imperative (outside React render cycles) to avoid TLDraw hooks crashes.
  */
 
-import { useRef, useCallback, useEffect } from 'react'
+import { useRef, useCallback } from 'react'
 import { createShapeId } from 'tldraw'
 import type { Editor, TLShapeId } from 'tldraw'
 import { setSvgText, deleteSvgText, svgViewBoxStore } from '../stores'
@@ -20,10 +20,6 @@ import {
 } from '../wm/page-column-surface'
 import { requestManagedSurface } from '../wm/managed-surfaces'
 import type { ManagedSurfaceOwner } from '../wm/managed-surfaces'
-
-// TEMP-DIAG-9036260 (REMOVE AFTER THE DIAGNOSTIC — see inverse patch).
-// Per-hook-instance sequence; one stable window record per live instance.
-let diagInstanceSeq = 0
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -51,22 +47,6 @@ export interface PageColumnHandle {
   destroy: () => void
   setColumnX: (x: number) => void
   setYOffset: (dy: number) => void
-}
-
-// TEMP-DIAG-9036260 (REMOVE AFTER THE DIAGNOSTIC): caller snapshot for the per-instance
-// diagnostic record. Render fields come from the caller's render closure;
-// observed* fields are read when the reader is invoked in the post-commit
-// observer (observation time) and can differ from gate-time values.
-export interface ShadowDiagCallerSnapshot {
-  project: string
-  visible: boolean
-  activeHash: string | null
-  committedHash: string | null
-  columnOptionsNull: boolean
-  observedIdentity: string | null
-  observedDevice: string
-  observedDeviceReady: boolean
-  observedEpoch: number
 }
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -597,8 +577,6 @@ class PageColumn {
 export function usePageColumn(
   editor: Editor | null,
   options: PageColumnOptions | null,
-  // TEMP-DIAG-9036260: optional caller reader; only provided by the shadow caller.
-  diagReader?: () => ShadowDiagCallerSnapshot,
 ): PageColumnHandle | null {
   // Manage column imperatively via refs — render-time reconciliation avoids
   // React Strict Mode double-fire issues that destroy columns mid-fetch.
@@ -607,8 +585,6 @@ export function usePageColumn(
   const activeKeyRef = useRef<string | null>('__startup__')
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const unsubRef = useRef<(() => void) | null>(null)
-  // TEMP-DIAG-9036260 instance id: stable slot key, assigned in the effect below.
-  const diagIdRef = useRef<number>(0)
 
   // A shadow column's identity includes its measured layout: meta resolution
   // recreates the column with the measured rows, and a new hash instantiates
@@ -731,39 +707,6 @@ export function usePageColumn(
 
   const setColumnX = useCallback((x: number) => { columnRef.current?.setColumnX(x) }, [])
   const setYOffset = useCallback((dy: number) => { columnRef.current?.setYOffset(dy) }, [])
-
-  // TEMP-DIAG-9036260 (REMOVE AFTER THE DIAGNOSTIC): post-commit CURRENT-state observer.
-  // Assembles ONE record per live shadow-hook instance from this commit's caller
-  // render fields (via diagReader) plus this instance's column values. Runs only
-  // when the caller passes a reader; other callers get no record. Deleted on
-  // unmount. Never read back; changes no behavior. No history, no cause claims.
-  useEffect(() => {
-    if (!diagReader) return
-    if (!diagIdRef.current) diagIdRef.current = ++diagInstanceSeq
-    const diagId = diagIdRef.current
-    const caller = diagReader()
-    const w = window as unknown as Record<string, unknown>
-    if (!w.__tldaShadowDiag) w.__tldaShadowDiag = {}
-    const slot = w.__tldaShadowDiag as Record<string, unknown>
-    slot[diagId] = {
-      at: Date.now(),
-      project: caller.project,
-      visible: caller.visible,
-      activeHash: caller.activeHash,
-      committedHash: caller.committedHash,
-      columnOptionsNull: caller.columnOptionsNull,
-      observedIdentity: caller.observedIdentity,
-      observedDevice: caller.observedDevice,
-      observedDeviceReady: caller.observedDeviceReady,
-      observedEpoch: caller.observedEpoch,
-      editorArg: !!editor,
-      optionsNull: !options,
-      optionsKey,
-      activeKey: activeKeyRef.current,
-      columnAlive: !!columnRef.current,
-    }
-    return () => { delete slot[diagId] }
-  })
 
   if (!editor || !options) return null
 
