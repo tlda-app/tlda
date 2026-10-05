@@ -13,7 +13,6 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { declaredFormatNames, filesUnder, requiredExtensionPaths } from '../server/lib/build-requirements.mjs'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
@@ -177,66 +176,6 @@ export function declaredRootOf(project) {
   return project?.mainFile ? [clean(project.mainFile)] : []
 }
 
-
-/**
- * The requirement files a projection's build needs from its owner's revision.
- *
- * `[]` for a project that is not a projection: an owner's revision already carries
- * everything, so there is nothing to carry and nothing to resolve.
- *
- * NEAREST FORMAT DECLARATION WINS, read from the owner's revision because that is the
- * one place every input exists at a version. Measured on Skip's course:
- * `_quarto.yml` declares `format: live-html` project-wide and
- * `homework/_metadata.yml` overrides it to `html`, so every chapter needs the live
- * extension and no homework does — which is exactly why `homework-bootstrap` built
- * clean without it while `chapter-standard-deviation` could not.
- *
- * Narrow on purpose. Carrying every extension would be simpler and would hide a
- * resolution bug behind a success; if this resolves nothing for a document that needs
- * something, the build fails loudly with Quarto's own message.
- */
-async function projectionRequirements(project, ownLifecycle) {
-  const owner = project?.sourceOwner
-  if (!owner) return []
-  const ownerLifecycle = await sourceLifecycleStore(owner)
-  const status = revisionStatusOf(ownerLifecycle.listRevisionLifecycles(owner))
-  if (!status?.sourceRevision) return []
-  const ownerRevision = await ownerLifecycle.readRevision(status.sourceRevision)
-  const ownerPaths = (ownerRevision?.files || []).map(entry => entry.path)
-  if (!ownerPaths.length) return []
-
-  const roots = declaredRootOf(project)
-  // The document, its `_metadata.yml` chain nearest-first, then the project config —
-  // the order Quarto resolves them in.
-  const configNames = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
-  const wanted = new Set()
-  for (const root of roots) {
-    const chain = []
-    let dir = root.includes('/') ? root.slice(0, root.lastIndexOf('/')) : ''
-    for (;;) {
-      for (const name of ['_metadata.yml', '_metadata.yaml']) chain.push(dir ? `${dir}/${name}` : name)
-      if (!dir) break
-      dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
-    }
-    const ordered = [root, ...chain, ...configNames].filter(path => ownerPaths.includes(path))
-    const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, ordered)
-    const sources = ordered.map(path => blobs.get(path)?.toString('utf8') ?? null)
-    for (const dir of requiredExtensionPaths(ownerPaths, declaredFormatNames(sources))) wanted.add(dir)
-  }
-
-  const paths = filesUnder(ownerPaths, [...wanted])
-  if (!paths.length) return []
-  const blobs = await ownerLifecycle.readRevisionFiles(status.sourceRevision, paths)
-  const carried = []
-  for (const path of paths) {
-    const bytes = blobs.get(path)
-    // A requirement the owner's revision cannot supply is reported, not skipped: the
-    // render would fail on it later with a message about Quarto rather than about us.
-    if (!bytes) throw new Error(`${project.name || 'projection'}: owner ${owner} revision ${status.sourceRevision} is missing required ${path}`)
-    carried.push({ path, bytes })
-  }
-  return carried
-}
 
 export function selectLiveRootsToCompile(liveRoots, changedFiles) {
   const row = { liveRoots }
@@ -490,22 +429,6 @@ process.on('message', async (msg) => {
     // span line reads them.
     let beforeBuildDocumentAt = null
     let afterBuildDocumentAt = null
-    // WHAT A PROJECTION'S BUILD NEEDS THAT ITS REVISION DOES NOT CARRY.
-    //
-    // The owner's revision holds every tracked file, `_extensions` included, so the
-    // book renders a chapter declaring `format: live-html`. A projection's revision
-    // holds only its closure members, and `_extensions` is deliberately not one —
-    // Skip's `.closure` excludes it because `quarto add` writes it and nobody authors
-    // it. So the same chapter renders in the book and fails as a projection with
-    // `Unable to read the extension 'live'`.
-    //
-    // Carried, not admitted: making it a member would version `quarto add` output as
-    // authored content, which is what the exclusion prevents. The instance already
-    // carries non-members — knitr caches, the prior output — and this is that category.
-    //
-    // From the OWNER'S REVISION rather than the checkout, so a build depends on a
-    // version and not on disk state.
-    const requirements = await projectionRequirements(acceptedProject, lifecycle)
     const instance = await materializeBuildInstance({
       name: msg.name,
       sourceRevision: msg.sourceRevision,
@@ -516,7 +439,6 @@ process.on('message', async (msg) => {
       seedProject: liveProject,
       seedOutput: isQmd,
       materializeLinks: isQmd,
-      requirements,
     })
     const materializedAt = Date.now()
     instanceRoot = instance.root

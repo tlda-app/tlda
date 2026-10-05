@@ -20,7 +20,7 @@ import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/com
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, requirements = [] }) {
+export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
   // THE TREE A BUILD IS ASSEMBLED FROM IS NOT ALWAYS ITS IDENTITY.
   //
@@ -74,7 +74,6 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   try {
     return await materializeInto({
       instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks,
-      requirements,
     })
   } catch (error) {
     // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
@@ -154,7 +153,7 @@ async function cloneTree(from, into) {
   }
 }
 
-async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, requirements = [] }) {
+async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
@@ -277,28 +276,6 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   }
   const writeSourceMs = since(mark)
 
-  // REQUIREMENTS, WRITTEN AFTER THE REVISION SO A MEMBER ALWAYS WINS.
-  //
-  // These are files the build needs that the revision deliberately does not carry —
-  // for a projection, the `_extensions` its document's format declares, taken from the
-  // OWNER's revision. Skip's `.closure` excludes `_extensions` because `quarto add`
-  // writes it and nobody authors it, so it must reach the build without becoming
-  // authored content. `carry` above already does this for knitr caches and the prior
-  // output; this is the same category with a different source.
-  //
-  // Ordered after the revision write, and skipped where the revision already supplied
-  // the path, so a requirement can never shadow a member. For an owner's own build
-  // `requirements` is empty, because its revision already holds everything.
-  let requirementCount = 0
-  for (const { path: requirementPath, bytes } of requirements || []) {
-    const destination = join(source, requirementPath)
-    if (existsSync(destination)) continue
-    mkdirSync(dirname(destination), { recursive: true })
-    writeFileSync(destination, bytes)
-    requirementCount += 1
-    byteCount += bytes.length
-  }
-
   return {
     root: instanceRoot,
     project,
@@ -306,7 +283,6 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
     output,
     // Counts as well as milliseconds: a slow phase and a large phase want
     // different fixes, and "13 seconds" alone cannot tell you which this is.
-    requirementFiles: requirementCount,
     timings: {
       seedOutputMs,
       seedCachesMs,
