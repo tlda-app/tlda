@@ -2514,11 +2514,15 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
 
   // Bounded forward probe: does the content bottom fall within this
   // viewport of the anchor? Walks forward only until the viewport fills
-  // or the rows end — never the history. True means the position names
-  // the bottom edge and must be the tail: an anchor there would paint
-  // content with blank below it, then snap when a later push finally
-  // crossed the last row's bottom. The flip happens when the bottom
-  // reaches the viewport bottom, not after overscrolling past it.
+  // or the rows end — never the history. True requires BOTH that the
+  // walk reached the last row AND that the remaining span fits: stopping
+  // at a full viewport with rows below is mid-history, not the bottom
+  // (uniform row heights land exactly on the viewport edge constantly).
+  // True means the position names the bottom edge and must be the tail:
+  // an anchor there would paint content with blank below it, then snap
+  // when a later push finally crossed the last row's bottom. The flip
+  // happens when the bottom reaches the viewport bottom, not after
+  // overscrolling past it.
   const anchorReachesBottom = useCallback((key: string, offset: number): boolean => {
     let index = keyIndex.get(key)
     if (index == null) return true
@@ -2528,7 +2532,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       acc += heightOf(itemKeys[index])
       index += 1
     }
-    return acc <= viewportHeight
+    return index >= itemKeys.length && acc <= viewportHeight
   }, [heightOf, itemKeys, keyIndex, viewportHeight])
 
   const positionSnapshot = useCallback(() => {
