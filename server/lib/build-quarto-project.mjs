@@ -8,7 +8,7 @@ import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 import { promisify } from 'node:util'
 
@@ -551,6 +551,59 @@ function posixNormalize(path) {
  * them once or each artifact carries a copy is a decision the first rendered
  * book settles, not one to guess now.
  */
+
+/**
+ * Copy a tree materializing symlinks as the content they point at.
+ *
+ * Staged asset trees must carry bytes, never links: the stock recursive copy
+ * preserves contained links while rewriting relative targets absolute against
+ * the render (measured on Node v22 and v26 for the flags this seam uses),
+ * which bakes instance-absolute links into the immutable artifact; the
+ * instance is gone long before any later copy follows them. Every entry here
+ * resolves to content instead, so a staged tree holds no links at all.
+ *
+ * A link whose target is missing, or a link loop, throws naming the path:
+ * staging runs while the instance is live, so either is a genuine defect, not
+ * a timing artifact. A directory cycle through links (a link reaching one of
+ * its own ancestors, where every resolution succeeds and a naive walk repeats
+ * forever) is refused by the ancestor check below; the check is a stack, not
+ * a global set, so a target reached twice by different paths still copies
+ * twice.
+ */
+function copyTreeMaterialized(from, to, ancestors) {
+  mkdirSync(to, { recursive: true })
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const srcPath = join(from, entry.name)
+    const destPath = join(to, entry.name)
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      copyTreeMaterialized(srcPath, destPath, ancestors)
+    } else if (entry.isSymbolicLink()) {
+      let target
+      try {
+        target = realpathSync(srcPath)
+      } catch (error) {
+        throw new Error(`[qmd] cannot stage linked ${srcPath}: ${error?.message || error}`)
+      }
+      const targetStat = statSync(target)
+      if (targetStat.isDirectory()) {
+        if (ancestors.includes(target)) {
+          throw new Error(`[qmd] refusing directory cycle at ${srcPath} (resolves to ancestor ${target})`)
+        }
+        copyTreeMaterialized(srcPath, destPath, [...ancestors, target])
+      } else if (targetStat.isFile()) {
+        copyFileSync(target, destPath)
+        chmodSync(destPath, targetStat.mode)
+      } else {
+        throw new Error(`[qmd] refusing to stage non-file ${srcPath} (resolves to ${target})`)
+      }
+    } else if (entry.isFile()) {
+      cpSync(srcPath, destPath)
+    } else {
+      throw new Error(`[qmd] refusing to stage non-file ${srcPath}`)
+    }
+  }
+}
+
 export function stageRootOutput(projectDir, root, outputPath, log = () => {}, buildId = null) {
   if (typeof outputPath !== 'string' || !outputPath) {
     throw new Error(`[qmd] ${root}: the renderer did not provide its output path`)
@@ -603,7 +656,8 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     // UNION. A tree reached only from an ojs cell must be staged too, or its
     // rewritten path points at bytes nobody copied.
     for (const tree of new Set([...trees, ...ojsTrees])) {
-      cpSync(join(rendered, tree), join(staging, scopedAssetPrefix(buildId), tree), { recursive: true })
+      const treeRoot = join(rendered, tree)
+      copyTreeMaterialized(treeRoot, join(staging, scopedAssetPrefix(buildId), tree), [realpathSync(treeRoot)])
     }
   } else {
     // No build id: the page travels unmodified. Used only by the local staging
