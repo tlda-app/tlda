@@ -75,6 +75,42 @@ async function deriveOne(name, records) {
 }
 
 /**
+ * Group key for coalescing repeated carrier configs: the carrier's DECLARED
+ * ordered items, the resolved chapter-project names, and the declared levels.
+ * Same ordered manifest plus same resolved chapters coalesce; the key never
+ * sees manifest bytes, so irrelevant config-byte differences (comments,
+ * whitespace, a revision skew like cal-binary's +14B) do not split a group.
+ * Different declared orders, item sets, or level markup remain DISTINCT
+ * groups — no silent winner, no union; the split stays visible as separate
+ * containers. Levels join the key because they are carrier-parsed: a level
+ * skew splits rather than silently taking one carrier's levels.
+ */
+function groupKey(collection) {
+  return [
+    collection.members.map(member => member.item).join('\0'),
+    collection.members.map(member => member.name).join('\0'),
+    collection.members.map(member => member.level || 'chapter').join('\0'),
+  ].join('\0\0')
+}
+
+function coalesceRepeatedCarriers(survivors) {
+  const groups = new Map()
+  for (const collection of survivors) {
+    const key = groupKey(collection)
+    const group = groups.get(key)
+    if (group) group.push(collection)
+    else groups.set(key, [collection])
+  }
+  return [...groups.values()].map(group => {
+    // Deterministic survivor among content-identical carriers: members and
+    // levels are equal by key, so only the owner/manifestRev label comes
+    // from the surviving carrier.
+    group.sort((a, b) => a.owner.localeCompare(b.owner))
+    return group[0]
+  })
+}
+
+/**
  * Every book collection on this server, derived live.
  *
  * Returns `{ collections, errors }`. `errors` carries one entry per owner
@@ -85,16 +121,17 @@ async function deriveOne(name, records) {
 export async function deriveBookCollections() {
   const records = new Map((await listProjects()).map(project => [project.name, project]))
   const names = [...records.keys()].filter(name => !records.get(name)?.archived)
-  const collections = []
+  const survivors = []
   const errors = []
   for (let i = 0; i < names.length; i += SCAN_PARALLELISM) {
     const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records)))
     for (const row of batch) {
       if (!row) continue
-      if (row.collection) collections.push(row.collection)
+      if (row.collection) survivors.push(row.collection)
       else if (row.error) errors.push(row.error)
     }
   }
+  const collections = coalesceRepeatedCarriers(survivors)
   collections.sort((a, b) => a.owner.localeCompare(b.owner))
   errors.sort((a, b) => a.owner.localeCompare(b.owner))
   return { collections, errors }
