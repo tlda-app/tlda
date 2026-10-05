@@ -135,6 +135,7 @@ export interface BookCollectionMember {
 export interface BookCollection {
   owner: string
   manifestRev: string
+  title: string | null
   members: BookCollectionMember[]
 }
 

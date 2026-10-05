@@ -1626,14 +1626,14 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   }
 
   const renderContainerRow = (owner: string, collection: BookCollection) => {
-    const config = baseEntriesByKey[owner]
     const expanded = expandedBooks.has(owner)
+    const displayTitle = collection.title || 'Untitled'
     return (
       <div
         key={`book:${owner}`}
         className="project-index-row book-container-row"
         onClick={() => onOpenBook(collection)}
-        title={`Open ${config?.name || owner} as a continuous book`}
+        title={`Open ${displayTitle} as a continuous book (from ${owner}@${collection.manifestRev.slice(0, 8)})`}
       >
         <div className="project-index-name">
           <span
@@ -1641,8 +1641,11 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
             onClick={(e) => { e.stopPropagation(); toggleBook(owner) }}
             title={expanded ? 'Fold chapters' : 'Unfold chapters'}
           >{expanded ? '▾' : '▸'}</span>
-          <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{config?.name || owner}</a>
-          <span className="picker-date">{collection.members.length} chapters</span>
+          <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{displayTitle}</a>
+          <span className="picker-date">{collection.members.length} chapters · {owner}</span>
+          {!collection.title && (
+            <span className="picker-date">No book title declared</span>
+          )}
         </div>
         <div className="project-index-agents" />
         <div className="project-index-history" />

@@ -26,6 +26,19 @@ import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom }
 // bounded rather than all at once.
 const SCAN_PARALLELISM = 8
 
+/**
+ * The container's display title: the accepted manifest's declared book title,
+ * trimmed, or null when no nonempty title is declared. Display content only —
+ * never part of the group identity, and never a reason to drop the
+ * collection: a missing title is a visible condition, not a refusal.
+ */
+export function bookTitleFrom(parsed) {
+  const raw = parsed?.book?.title
+  if (typeof raw !== 'string') return null
+  const title = raw.trim()
+  return title || null
+}
+
 function rootBound(record, item) {
   if (record?.mainFile === item) return true
   const roots = Array.isArray(record?.documentRoots) ? record.documentRoots : []
@@ -71,7 +84,7 @@ async function deriveOne(name, records) {
       state: !record ? 'no-project' : rootBound(record, item) ? 'linked' : 'root-mismatch',
     })
   }
-  return { collection: { owner: name, manifestRev: revision, members } }
+  return { collection: { owner: name, manifestRev: revision, title: bookTitleFrom(config?.parsed), members } }
 }
 
 /**
