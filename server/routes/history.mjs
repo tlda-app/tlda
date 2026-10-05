@@ -842,6 +842,23 @@ async function _historicalBblLines(name, hash7, texBase) {
   }
 }
 
+/**
+ * True only when git successfully reads this revision's tree and names
+ * nothing for the exact path. The global literal-pathspecs flag pins the
+ * path argument to literal interpretation; only the strictly empty result
+ * establishes absence. Command failure, non-empty output, and malformed
+ * results all return false so the caller retains its error.
+ */
+async function historicalPathAbsent(repoDir, hash7, relPath) {
+  let out
+  try {
+    ({ stdout: out } = await execFileAsync('git', ['--literal-pathspecs', 'ls-tree', hash7, '--', relPath], { cwd: repoDir, encoding: 'utf8', timeout: 10000 }))
+  } catch {
+    return false
+  }
+  return out === ''
+}
+
 router.post('/diff-region', requireRead, async (req, res) => {
   const { name } = req.params
   const { hash7, page, pdfYMin, pdfYMax, columnX = 848, shadowYOffset = 0, triggerId = '', publish = true } = req.body ?? {}
@@ -1039,7 +1056,11 @@ router.post('/diff-region', requireRead, async (req, res) => {
       )
       historicalLines = stdout.split('\n')
     } catch (e) {
-      return res.status(404).json({ error: `Historical source not found at ${hash7}:${relHitFile}: ${e.message}` })
+      // Historical absence is measured, never inferred from this failure:
+      // only a successful empty tree read falls through with empty lines.
+      if (!await historicalPathAbsent(repoDir, hash7, relHitFile)) {
+        return res.status(404).json({ error: `Historical source not found at ${hash7}:${relHitFile}: ${e.message}` })
+      }
     }
     const historicalFull = historicalLines.join('\n')
 
