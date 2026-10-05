@@ -127,6 +127,7 @@ export function createGitProjectSync({
   let configuredRoots = []
   function setDocumentRoots(values = []) {
     configuredRoots = [...new Set(values
+      .map(value => typeof value?.path === 'string' && value.path ? value.path : value)
       .map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, ''))
       .filter(Boolean))]
   }
@@ -1338,11 +1339,11 @@ export function createGitProjectSync({
       //
       // The baseline stays reachable through the branch commit, as before, never through a ref of
       // its own.
-      await git(['update-ref', workBranchRef, candidate])
       const roomRevision = await filteredProjectCommit(candidate, {
         namesBuildTree: true,
         extraTrailers: hasExpectedRevision ? formatGuardedSourcePinTrailer(pin) : null,
       })
+      await git(['update-ref', workBranchRef, candidate])
       await git(['update-ref', localRef, roomRevision.commit])
       // Materialize narrowly: requested paths unconditionally, plus genuine
       // merged pin-side changes only where the workdir still holds baseline
