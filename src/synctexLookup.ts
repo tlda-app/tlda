@@ -201,10 +201,14 @@ export function clearLookupCache(projectName?: string) {
     lookupCache.delete(projectName)
     htmlTocCache.delete(projectName)
     htmlSearchCache.delete(projectName)
+    strictTocCache.delete(projectName)
+    strictPageInfoCache.delete(projectName)
   } else {
     lookupCache.clear()
     htmlTocCache.clear()
     htmlSearchCache.clear()
+    strictTocCache.clear()
+    strictPageInfoCache.clear()
   }
 }
 
@@ -309,7 +313,9 @@ export async function loadHtmlSearch(projectName: string): Promise<HtmlSearchEnt
 // project/asset/cause, and return null ONLY for a genuinely absent output
 // (404). Only successes and absences are cached — a failure never poisons a
 // later load — and the reload signal clears them like the legacy caches. The
-// legacy loaders are untouched; only the derived path uses these.
+// legacy loaders are untouched; only the derived path uses these. Manual
+// refresh shares the legacy `clearLookupCache`, which also drops the strict
+// entries, so a stale TOC or 404 cannot survive it.
 export class DocAssetReadError extends Error {
   project: string
   asset: string
@@ -341,11 +347,16 @@ async function fetchDocAssetStrict(projectName: string, asset: string): Promise<
   }
   if (resp.status === 404) return null
   if (!resp.ok) throw new DocAssetReadError(projectName, asset, `HTTP ${resp.status}`)
+  let data: unknown
   try {
-    return await resp.json()
+    data = await resp.json()
   } catch {
     throw new DocAssetReadError(projectName, asset, 'invalid JSON')
   }
+  // A 200 JSON null is a malformed body, never absence: null here must keep
+  // meaning 404-only so the caller cannot render a corrupt read as unbuilt.
+  if (data === null) throw new DocAssetReadError(projectName, asset, 'malformed: body is JSON null')
+  return data
 }
 
 function validateHtmlToc(projectName: string, data: unknown): HtmlTocEntry[] {

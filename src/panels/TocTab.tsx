@@ -6,7 +6,7 @@ import { frameFromHudPresence } from '../wm/fleet-interaction-frame'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { loadLookup, clearLookupCache, loadHtmlToc, loadPageInfo, type LookupEntry, type HtmlTocEntry } from '../synctexLookup'
-import { aggregateDerivedBookToc } from '../bookCollection'
+import { assembleDerivedBookToc } from '../bookCollection'
 import { deckNavIndex, enrichTocWithPageInfo } from '../routedAppPageNumber'
 import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
@@ -375,18 +375,18 @@ export function TocTab({ query = '' }: { query?: string }) {
     setHeadings([])
     setHtmlToc(null)
     setCollapsed(null)
-    // A derived book has no book output of its own: its TOC aggregates the
-    // member outputs in collection order, with unlinked members as unbuilt
-    // rows. A failed aggregation names owner/revision/cause in the panel and
-    // never resolves as loaded-blank. Legacy books keep the book-output read
-    // below exactly as before.
+    // A derived book's TOC is the owner's served outputs attributed to its
+    // members in collection order, with unlinked members as unbuilt rows. A
+    // failed assembly names owner/revision/cause in the panel and never
+    // resolves as loaded-blank. Legacy books keep the book-output read below
+    // exactly as before.
     if (book.derived) {
       const collection = book.collection ?? []
       const rev = book.manifestRev ? `@${book.manifestRev.slice(0, 8)}` : ''
       setDerivedTocError(null)
       void (async () => {
         try {
-          const toc = await aggregateDerivedBookToc(collection)
+          const toc = await assembleDerivedBookToc(book.bookName, collection)
           if (cancelled) return
           setHtmlToc(toc)
           setTocLoaded(true)
