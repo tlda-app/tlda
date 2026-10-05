@@ -1603,7 +1603,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
           {!changelog && !historyError && (
             <span className="project-index-history-loading">Loading history...</span>
           )}
-          {changelog && !hasPageEdits && (
+          {changelog && !hasPageEdits && !changelog.error && !historyError && (
             <span className="project-index-history-loading">No page edits</span>
           )}
           {changelog && hasPageEdits && timeRange && (
