@@ -1008,6 +1008,66 @@ async function rpcPublishProjectRevision({ project, revision }) {
   return sourceSync.publishRevision(project, revision)
 }
 
+// Submit explicit room files to the already-bound checkout as one atomic
+// transaction. Local-RPC entry point to the existing serialized
+// `gitSyncManager.submitRoomFiles` (daemon/git-sync-manager.mjs) — the same
+// transaction the source-room POST drives, without the server room: no room
+// lifecycle, no second manager, no watcher suppression. Request validation
+// and base64/utf8 decoding mirror the source-room contract exactly
+// (server/lib/source-room-daemon.mjs `submitFiles`); the sync's own
+// structural, pin and conflict judgment governs everything past it, and the
+// result object returns verbatim so the caller receives the handler's actual
+// effect or refusal. Unbound and projection bindings refuse via the
+// manager's existing throws. No publication serialization is held here: the
+// pin is enforced inside the transaction (fetch, guarded merge judgment,
+// exact push), and concurrent submits serialize on the sync chain, where a
+// second guarded submit to a moved head refuses WrongHead rather than
+// combining. canMaterialize/onMaterialized stay null — this daemon hosts no
+// live rooms to gate or adopt into, so requested bytes materialize
+// unconditionally.
+async function rpcSubmitRoomFiles({ project, files = [], deletedFiles = [], expectedRevision = undefined }) {
+  if (!project) throw new Error('project is required')
+  if (!Array.isArray(files)) throw new Error('source-room files must be an array')
+  if (!Array.isArray(deletedFiles)) throw new Error('source-room deletedFiles must be an array')
+  for (const file of files) {
+    if (typeof file?.path !== 'string' || !file.path || path.isAbsolute(file.path) || file.path.split(/[\\/]/).includes('..')) {
+      throw new Error(`invalid source-room path: ${file?.path || '<missing>'}`)
+    }
+    if (file.encoding !== undefined && file.encoding !== 'base64' && file.encoding !== 'utf8') {
+      throw new Error(`invalid source-room encoding for ${file.path}: ${file.encoding}`)
+    }
+  }
+  for (const filePath of deletedFiles) {
+    if (typeof filePath !== 'string' || !filePath || path.isAbsolute(filePath) || filePath.split(/[\\/]/).includes('..')) {
+      throw new Error(`invalid source-room path: ${filePath || '<missing>'}`)
+    }
+  }
+  const filePaths = new Set(files.map(file => file.path))
+  for (const filePath of deletedFiles) {
+    if (filePaths.has(filePath)) throw new Error(`source-room path is both written and deleted: ${filePath}`)
+  }
+  const hasExpectedRevision = expectedRevision !== undefined
+  let pin = undefined
+  if (hasExpectedRevision) {
+    if (expectedRevision === null) pin = null
+    else if (typeof expectedRevision === 'string' && /^[0-9a-f]{40}$/i.test(expectedRevision)) {
+      pin = expectedRevision.toLowerCase()
+    } else {
+      throw new Error('expectedRevision must be a 40-character Git SHA, explicit null, or omitted')
+    }
+  }
+  const decoded = files.map(file => ({
+    path: file.path,
+    content: Buffer.from(file.content || '', file.encoding === 'base64' ? 'base64' : 'utf8'),
+  }))
+  return sourceSync.submitRoomFiles(project, {
+    files: decoded,
+    deletedFiles,
+    expectedRevision: pin,
+    hasExpectedRevision,
+  })
+}
+
 fs.watchFile(PROJECT_WORLDS_FILE, { interval: 500 }, () => applyProjectWorldOwnership('registry-change'))
 
 const localArtifacts = createLocalArtifacts({
@@ -2391,6 +2451,7 @@ function startLocalLifecycleRpc() {
           'project-source-status': () => sourceSync.watchedProjects(),
           'project-rebuild': rpcRebuildProject,
           'project-publish-revision': rpcPublishProjectRevision,
+          'project-submit-room-files': rpcSubmitRoomFiles,
           'project-git-remote': ({ project, operation, ...params }) => sourceSync.remoteOperation(project, operation, params),
         }
         const handler = handlers[op]

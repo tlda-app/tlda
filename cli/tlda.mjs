@@ -100,7 +100,7 @@ import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebu
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
   'delete', 'rm', 'move', 'share', 'scratch', 'book', 'link', 'unlink', 'add', 'merge', 'remote',
-  'repo-doctor', 'init-shadow',
+  'repo-doctor', 'init-shadow', 'submit-room-files',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
@@ -125,6 +125,7 @@ const PROJECT_COMMANDS = [
   ['add', 'Add a file to the project as a document root'],
   ['merge', 'Land the project\'s version history on a real branch'],
   ['remote', 'Manage the linked Git repository remotes'],
+  ['submit-room-files', 'Submit explicit files to the bound checkout as one transaction'],
   ['unlink', 'Detach a local checkout from a project'],
   ['open', 'Open the viewer'],
   ['push', 'Push source, rebuild'],
@@ -245,6 +246,7 @@ const COMMAND_HELP = {
   add:     'tlda project add <file> [file ...] [--project <name>] [--from <branch>]\n\n  Put files into the project this checkout is linked to, by putting them on its\n  tlda branch. The existing branch and history are preserved: this never\n  unlinks or reseeds. Running it twice adds nothing the second time.\n\n  A file that is present but untracked is staged with `git add` first, so the\n  settle includes it in the project branch.\n  --from  Take a file that is not in this working tree from another branch\n          (`git checkout <branch> -- <file>`), which is how you pull a file\n          that only exists on main into the project.',
   merge:   'tlda project merge [project] [--into <branch>] [--repo <path>] [--ff-only] [--from <repo>]\ntlda project merge --continue | --abort | --status [--repo <path>]\n\n  Land the version history tlda accumulated for a project on a real branch —\n  your own repository, or a linked remote such as Overleaf.\n\n  The app\'s copy shares no commit identity with your repository, so this is a\n  replay rather than a merge: every change is re-applied as its own commit,\n  keeping its author, date and message. Commits already present are recognised\n  by content, so running it twice lands nothing the second time.\n\n  --ff-only  Play the whole sequence or move nothing. This is the mode the\n             server runs unattended; it never resolves a conflict.\n  (default)  Play patches until one needs a decision, then stop with that\n             conflict in a scratch working tree for you to resolve.\n\n  --into     Branch to land on (default: the checked-out branch).\n  --repo     Repository to land in (default: the current directory).\n  --from     Replay from a repository already on this box instead of fetching.',
   remote:  'tlda project remote add <remote> <url> [--project <name>]\ntlda project remote delete <remote> [--project <name>]\ntlda project remote pull|push|checkout <remote> [branch] [--project <name>]\n\n  Manage remotes on the existing Git repository linked to the project. The project is inferred from the current checkout unless --project is supplied.',
+  'submit-room-files': 'tlda project submit-room-files [name] --request <path> [--project <name>]\n\n  Submit explicit file bytes to the already-bound checkout as one atomic transaction, through the bound daemon and its existing serialization. The request file holds {files:[{path,content,encoding}],deletedFiles,expectedRevision} with base64 or utf8 content; paths are checkout-relative. A fixed expectedRevision guards the submit: if the head moved, the submit refuses WrongHead naming the accepted head, after advancing local refs and files; the proposal was refused and is not accepted. Inspect the work branch tip and accepted head, then rebase the request explicitly. The project is inferred from the current checkout unless named; a request file naming a different project is refused.',
   push:    'tlda project push [name] [--dir /path]\n\n  Push source files to the server and trigger a rebuild.\n  Project name is inferred from the current directory if omitted.',
   promote: 'tlda project promote <name> --from <source-environment> [--revision <sha>]\n\n  Publish a project from another environment to THIS one. The destination is\n  the active environment — set it with TLDA_ENV or environments.default.\n\n  The server does the transfer: it resolves --from through the destination\'s\n  own config and fetches the built artifact itself, so nothing is uploaded and\n  the source\'s credentials are never needed here.\n\n  --revision  Exact 40-character sha. Promotion is deliberately exact, so that\n              what students get is what somebody walked through. Omitted, the\n              source\'s accepted revision is resolved and printed.\n\n  A project already on the destination is republished in place: the promoted\n  render replaces the old one and everything else the project holds is carried\n  forward. Promoting a revision the destination already has changes nothing.',
   watch:   'tlda daemon [start|restart|stop|status|log|run|install|uninstall]\n\n  Control the per-machine fleet-daemon (bin/fleet-daemon.mjs).\n  The daemon watches Claude Code session JSONLs and project source\n  dirs locally, pushing events to the tlda server over WebSocket.',
@@ -279,7 +281,7 @@ const VALUE_FLAGS = new Set([
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
-  'to', 'subdir', 'url', 'accepted-revision', 'tree',
+  'to', 'subdir', 'url', 'accepted-revision', 'tree', 'request',
   // The preview destination's. A flag that is not here returns `true` rather
   // than its value, silently -- `--to-preview tlda-pic` gave `previewApp ===
   // true` and the first thing to actually USE the value threw
@@ -1987,6 +1989,58 @@ async function cmdRemote() {
     ...(branch ? { branch } : {}),
   }, { timeoutMs: 300000 })
   console.log(JSON.stringify(result, null, 2))
+}
+
+async function cmdSubmitRoomFiles() {
+  const requestPath = getFlag('request')
+  const project = getPositional(0) || getFlag('project') || await inferProjectName()
+  if (!project) exitNotLinkedHere('tlda project submit-room-files [name] --request <path>')
+  if (!requestPath) {
+    console.error('Usage: tlda project submit-room-files [name] --request <path> [--project <name>]')
+    process.exit(1)
+  }
+  let request
+  try {
+    request = JSON.parse(readFileSync(requestPath, 'utf8'))
+  } catch (error) {
+    throw new Error(`request file ${requestPath} cannot be read: ${error?.message || String(error)}`)
+  }
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    throw new Error(`request file ${requestPath} must hold a JSON object`)
+  }
+  if (request.project !== undefined && request.project !== project) {
+    throw new Error(`request file names project ${JSON.stringify(request.project)}, but the command names ${project}; refusing to choose`)
+  }
+  const params = {
+    project,
+    files: request.files === undefined ? [] : request.files,
+    deletedFiles: request.deletedFiles === undefined ? [] : request.deletedFiles,
+    ...('expectedRevision' in request ? { expectedRevision: request.expectedRevision } : {}),
+  }
+  let result
+  try {
+    result = await callLocalDaemonLifecycle('project-submit-room-files', params, { timeoutMs: 300000 })
+  } catch (error) {
+    // No retry wrapper on this mutation (see dispatch): a timeout can fire
+    // after the submit took effect, so its effect is ambiguous and replaying
+    // it would be a second opinion. Report that and stop.
+    if (/timed out/i.test(error?.message || '')) {
+      console.error(red(`Submit to "${project}" (--request ${requestPath}) timed out after 300000ms with ambiguous effect: the request may have been admitted. Local error: ${error?.message || String(error)}. Inspect the work branch tip and the accepted head before running it again.`))
+      process.exit(1)
+    }
+    throw error
+  }
+  console.log(JSON.stringify(result, null, 2))
+  if (!result?.ok) {
+    const head = result?.head ? ` (accepted head ${result.head})` : ''
+    console.error(red(`Submit not accepted for "${project}": ${result?.status || 'the daemon returned no submission status'}${result?.reason ? `: ${result.reason}` : ''}${head}`))
+    process.exit(1)
+  }
+  if (result.status === 'SubmittedToBuildQueue' && result.revision) {
+    console.log(green(`Submitted ${String(result.revision).slice(0, 7)} through the bound checkout transaction.`))
+  } else {
+    console.log(dim(`Nothing new submitted for "${project}" (${result.status || 'no status'}).`))
+  }
 }
 
 // Fleet-daemon control: `tlda daemon start | stop | status | log | run`
@@ -8286,6 +8340,11 @@ async function main() {
       case 'add':    await cmdProjectAdd(); break
       case 'merge':  await cmdProjectMerge(); break
       case 'remote': await finishCliOperation('project remote', cmdRemote); break
+      // NOT wrapped in finishCliOperation: this is a mutation, and a
+      // timeout can fire after the submit took effect. Retrying it would
+      // replay a request of ambiguous effect; the command reports timeouts
+      // as ambiguous and stops instead.
+      case 'submit-room-files': await cmdSubmitRoomFiles(); break
       case 'daemon': await cmdDaemon(); break
       case 'bot': await cmdBot(); break
       case 'env': printEnvironments(); break
