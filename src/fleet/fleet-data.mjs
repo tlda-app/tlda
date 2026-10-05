@@ -39,6 +39,7 @@ import {
   patchFleetEventInStores,
 } from './fleet-data.ts'
 import { log } from '../logger.ts'
+import { clearChromeCondition, setChromeCondition } from '../chrome/conditions.ts'
 import { noteProjection, recordFilterNameIds } from './chat-freeze-probe.mjs'
 import { dispatchFilterEvent, dispatchFilterEvents, setChatSubscriptionTransport, refreshChatSubscriptionIdentity, resubscribeAll } from './chat-subscription.mjs'
 import { probe } from '../perf-probe.ts'
@@ -260,6 +261,133 @@ export async function hydrateFleetAgentsForFilter(filter) {
   })
   const agents = batches.flatMap(batch => batch?.agents || [])
   if (agents.length) applyAgentDelta(agents, [])
+}
+
+// Reconnect verdict refresh: re-read exactly the agent rows this tab already
+// holds, so missed agents-delta verdicts do not stick forever. The server
+// broadcasts only to connected sockets and cements each broadcast in its
+// global row dedupe, so a socket that connects after a verdict broadcast —
+// e.g. the daemon's post-restart re-declare — never receives it, and nothing
+// replays it. The rows come back through the existing by-ids lookup, whose
+// server handler stamps the same live projector verdicts as every other row
+// read; they merge by id through the existing applyAgentDelta.
+//
+// Deliberately NOT: a roster sweep (only held ids are requested), a first-page
+// reset (_nextAgentsCursor is untouched; updateAgents is not called), or a
+// removal pass (nothing is deleted, so no held identity can vanish because a
+// lookup omitted it — removals still arrive only via delta removed[]).
+// Transport failure rejects to the caller; it is never conflated with an
+// empty result the way loadNextAgentsPage's false is. Every returned row must
+// carry a string id from its requested chunk — malformed or unrequested rows
+// reject the pass. Held ids the server never returns resolve as unverified
+// (the stale condition stays with their ids) rather than success.
+const ROSTER_REFRESH_CONDITION = 'fleet-roster-refresh-stale'
+const _reconnectRefreshChunkSize = 200 // server slices ids to 200 per call
+let _refreshGeneration = 0
+let _reconnectRefreshInflight = null
+
+async function _fetchAgentLookupChunk(ids) {
+  // Bounded like a socket request (same idle deadline), single attempt, no
+  // retries: a hung chunk must not park later reconnects behind this pass.
+  const r = await fetch(
+    `${FLEET}/api/agents/lookup?ids=${encodeURIComponent(ids.join(','))}`,
+    { signal: AbortSignal.timeout(WS_REQUEST_IDLE_MS) },
+  ).catch(e => { throw new Error(`agents-lookup request failed: ${e?.message || e?.name || e}`) })
+  if (!r.ok) throw new Error(`agents-lookup http-${r.status}`)
+  const outcome = await r.json()
+  if (!outcome || !Array.isArray(outcome.agents)) throw new Error('agents-lookup malformed reply: agents is not an array')
+  return outcome.agents
+}
+
+async function _runLoadedVerdictsRefresh(gen) {
+  const superseded = () => gen !== _refreshGeneration
+  const ids = [...new Set(_agents.map(a => a?.id).filter(Boolean))]
+  // Row identity at read start. Deltas replace row objects wholesale, so a
+  // held row whose identity moved since this snapshot was taken carries a
+  // verdict NEWER than this response — merging over it would clobber the
+  // delta. Such rows are preserved, never overwritten.
+  const baseline = new Map()
+  for (const row of _agents) {
+    if (row?.id && !baseline.has(row.id)) baseline.set(row.id, row)
+  }
+  const refreshed = []
+  const unverified = []
+  const preserved = []
+  const mergeCurrent = (rows, requested, route, totals = null) => {
+    const wanted = new Set(requested)
+    const held = new Map()
+    for (const row of _agents) {
+      if (row?.id && !held.has(row.id)) held.set(row.id, row)
+    }
+    const returned = new Set()
+    const current = []
+    for (const row of rows) {
+      if (!row || typeof row.id !== 'string' || !row.id) throw new Error(`${route} malformed row: missing string id`)
+      if (!wanted.has(row.id)) throw new Error(`${route} unrequested row: ${row.id}`)
+      if (!held.has(row.id)) continue
+      returned.add(row.id)
+      if (held.get(row.id) !== baseline.get(row.id)) { preserved.push(row.id); continue }
+      current.push(row)
+    }
+    for (const id of requested) {
+      if (returned.has(id) || refreshed.includes(id)) continue
+      if (held.has(id)) unverified.push(id)
+      // Else removed mid-read: the delta stands, nothing to report.
+    }
+    if (current.length || totals) applyAgentDelta(current, [], totals || null)
+    for (const row of current) {
+      baseline.set(row.id, row)
+      if (!refreshed.includes(row.id)) refreshed.push(row.id)
+    }
+  }
+  for (let i = 0; i < ids.length; i += _reconnectRefreshChunkSize) {
+    if (superseded()) return { refreshed, unverified, preserved, superseded: true }
+    const requested = ids.slice(i, i + _reconnectRefreshChunkSize)
+    const rows = await _fetchAgentLookupChunk(requested)
+    if (superseded()) return { refreshed, unverified, preserved, superseded: true }
+    mergeCurrent(rows, requested, 'agents-lookup')
+  }
+  if (superseded()) return { refreshed, unverified, preserved, superseded: true }
+  // Footer totals go stale the same way rows do; one minimal page reply
+  // refreshes them. Merged, never assigned: the cursor is not touched.
+  const first = await browserFleetTransport.ephemeral('agents-page', { limit: 1 })
+  if (superseded()) return { refreshed, unverified, preserved, superseded: true }
+  if (!first || !Array.isArray(first.agents)) throw new Error('agents-page malformed reply: agents is not an array')
+  mergeCurrent(first.agents, first.agents.map(row => row?.id).filter(Boolean), 'agents-page', first.totals)
+  if (unverified.length) {
+    // Partial failure, not success: held ids the server never returned keep
+    // stale verdicts, so the condition stays with their ids named.
+    const shown = unverified.slice(0, 8).join(', ')
+    const extra = unverified.length > 8 ? ` +${unverified.length - 8} more` : ''
+    setChromeCondition({
+      id: ROSTER_REFRESH_CONDITION,
+      topic: 'fleet',
+      severity: 'error',
+      text: `Roster statuses may be stale — ${unverified.length} unverified: ${shown}${extra}`,
+    })
+  } else {
+    clearChromeCondition(ROSTER_REFRESH_CONDITION)
+  }
+  return { refreshed, unverified, preserved }
+}
+
+export function refreshLoadedAgentVerdicts() {
+  const gen = ++_refreshGeneration
+  // Serialized behind any in-flight pass; a superseded pass aborts early so
+  // the latest reconnect always completes a full run. A prior rejection is
+  // absorbed only to let the chain continue — each caller still observes its
+  // own outcome, except a superseded failure resolves instead of rejecting:
+  // only the latest generation may surface an error, so a stale failure can
+  // never set the condition behind a newer reconnect.
+  _reconnectRefreshInflight = (_reconnectRefreshInflight?.catch(() => {}) || Promise.resolve())
+    .then(() => _runLoadedVerdictsRefresh(gen))
+  return _reconnectRefreshInflight.then(
+    summary => summary,
+    error => {
+      if (gen !== _refreshGeneration) return { refreshed: [], unverified: [], preserved: [], superseded: true }
+      throw error
+    },
+  )
 }
 
 if (typeof window !== 'undefined') {
@@ -1065,6 +1193,26 @@ export function connect() {
     void resubscribeAll().then(tally => {
       if (tally) log.metric('chat-subscription', 'reconnect resubscribe settled', tally)
     })
+    // Roster verdicts have no subscription to resubscribe: re-read the rows
+    // this tab holds so a reconnect cannot strand stale statuses. Single
+    // attempt, no retries; failures reject rather than resolving false.
+    void refreshLoadedAgentVerdicts().then(
+      summary => log.metric('fleet-data', 'reconnect agent refresh settled', summary),
+      error => {
+        // Visible, not just logged: a failed refresh must not leave stale
+        // statuses looking current. One path in (here), one path out (the
+        // next fully successful refresh clears it). The condition carries
+        // the route and cause; the log keeps the same string.
+        const cause = String(error?.message || error || 'unknown error').slice(0, 160)
+        setChromeCondition({
+          id: ROSTER_REFRESH_CONDITION,
+          topic: 'fleet',
+          severity: 'error',
+          text: `Roster statuses may be stale — ${cause}`,
+        })
+        log.error('fleet-data', 'reconnect agent refresh failed', { error: cause })
+      },
+    )
     flushBrowserDurableOutbox().catch(error => {
       log.error('fleet-transport', 'durable outbox flush failed', { error: error.message })
     })
