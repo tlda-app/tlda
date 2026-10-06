@@ -918,6 +918,16 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (msg.doc && msg.doc !== tabSyncDocKey()) return;
       activateTabPaneForAnchor(msg.anchor);
     });
+    window.addEventListener('message', function(ev) {
+      var msg = ev && ev.data;
+      if (!msg || msg.type !== 'tlda-request-figures') return;
+      // On-demand authoritative report: the parent asks for this after room
+      // hydration when a keyed report already arrived pre-hydration (its
+      // retire saw a partial store). Answers with the same keyed
+      // tlda-figures post as the scheduled reports — not the keyless
+      // serialize path, which serves deck export.
+      reportFigures();
+    });
     // Intercept link clicks — route navigation through parent canvas
     document.addEventListener('click', function(e) {
       var docLink = e.target.closest && e.target.closest('.doc-link');

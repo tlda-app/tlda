@@ -21,7 +21,7 @@ import { downloadEmergencyDump } from './emergencyDump'
 import { MathNoteShapeUtil, setMathNoteEntryMode } from './shapes/MathNoteShape'
 import { TocDropTargetShapeUtil } from './shapes/TocDropTargetShape'
 // noteThreading removed — no tabs
-import { HtmlPageShapeUtil } from './shapes/HtmlPageShape'
+import { HtmlPageShapeUtil, reconcileFigureReportsAfterHydration } from './shapes/HtmlPageShape'
 import { SvgPageShapeUtil } from './shapes/SvgPageShape'
 import { SvgFigureShapeUtil } from './shapes/SvgFigureShape'
 import { ReadingAssistBarShapeUtil } from './shapes/ReadingAssistBarShape'
@@ -1224,6 +1224,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     if (reconciledAfterSyncRef.current === key) return
     reconciledAfterSyncRef.current = key
     syncDocumentShapes(editor, document)
+    reconcileFigureReportsAfterHydration(document.pages.map((page) => page.shapeId))
   }, [storeWithStatus.status, roomId, document])
 
   // Override toolbar to replace note with math-note

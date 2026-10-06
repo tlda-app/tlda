@@ -127,10 +127,37 @@ export const htmlScrollyRegions = new Map<string, ScrollyRegion[]>()
 
 // Last figure-membership key reported per page, keyed by shape ID. Figure
 // records are addressed by doc-order index, which a rebuild can reassign,
-// so a changed key retires every record from the old document (see the
+// so a new or changed key retires every record from the old document (see the
 // tlda-figures handler). Skipped inactive-pane indices are never
 // re-reported, which is what used to leave them painting stale figures.
 const htmlFigureKeys = new Map<string, string>()
+
+// Post-hydration figure reconcile, called once per document from the
+// synced-remote effect in SvgDocument. Any baseline present now was set by a
+// keyed report that arrived before the room snapshot hydrated, so its retire
+// saw a partial store; drop those baselines and ask the live iframes for
+// fresh authoritative keyed reports, each of which retires as a first report
+// in the tlda-figures handler. Pages that never reported need nothing: their
+// eventual first report is necessarily post-hydration. This touches only the
+// key map and live iframe windows — no store records here; the handler's
+// retire stays the single deletion path (svg-figure records parented to the
+// reporting page, nothing else).
+export function reconcileFigureReportsAfterHydration(shapeIds: TLShapeId[]) {
+  for (const id of shapeIds) {
+    if (!htmlFigureKeys.delete(id)) continue
+    // No entry: the frame is not live (never loaded, torn down, or gone).
+    // Skip the request — the frame's own load sequence always schedules
+    // fresh keyed reports, which now arrive as first reports and retire;
+    // a deleted page already cleared its baseline via cleanupHtmlShapeData.
+    const frame = htmlIframeElements.get(id)
+    if (!frame) continue
+    // Null window: detached since registration. Skip — remount re-registers
+    // and re-reports through the same first-report path.
+    const win = frame.contentWindow
+    if (!win) continue
+    win.postMessage({ type: 'tlda-request-figures' }, '*')
+  }
+}
 
 // What the served page said about its own health, keyed by shape. Reported even
 // when healthy, so "checked and fine" is distinguishable from "never checked".
@@ -1358,12 +1385,16 @@ function HtmlPageComponent({ shape }: { shape: any }) {
           // report's membership key changes exactly when the figure set does,
           // and anything the new report skips (inactive panes are never
           // re-reported) would otherwise paint stale figures indefinitely.
-          // Reports without a key (older injected pages) keep the legacy
-          // update-only path.
+          // The first keyed report after load retires too: room snapshots
+          // persist figure records across loads, so a fresh memory map is no
+          // evidence the store is clean. A baseline set before hydration is
+          // reset by the synced-remote effect, so the retiring report is
+          // always post-hydration. Reports without a key (older injected
+          // pages) keep the legacy update-only path.
           const incomingKey = typeof e.data.figuresKey === 'string' ? e.data.figuresKey : null
           const lastKey = htmlFigureKeys.get(shape.id)
           if (incomingKey !== null) htmlFigureKeys.set(shape.id, incomingKey)
-          if (incomingKey !== null && lastKey !== undefined && incomingKey !== lastKey) {
+          if (incomingKey !== null && incomingKey !== lastKey) {
             const stale = staleFigureShapeIds(editor.store.allRecords(), shape.id)
             // Locked shapes: deleteShapes skips them, so remove from the
             // store directly (same reason as RibbonEraserTool).
