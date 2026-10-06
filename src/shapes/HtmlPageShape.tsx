@@ -918,12 +918,14 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     applyIframeDarkMode(iframe, isDark)
   }, [isDark])
 
-  // The URL whose load produced a server error body instead of a document,
-  // or null when the frame holds a document (or nothing has loaded yet). Set
-  // from the load event, which fires for HTTP errors too; cleared by any URL
-  // change, so the next rebuild's reload retries rather than sticking.
-  const [loadFailedUrl, setLoadFailedUrl] = useState<string | null>(null)
-  useEffect(() => { setLoadFailedUrl(null) }, [shape.props.url])
+  // The shape URL whose load produced a server error body instead of a
+  // document, or null when the frame holds a document (or nothing has loaded
+  // yet). Set from the load event, which fires for HTTP errors too. The
+  // failure belongs to the URL that produced it: it is derived against the
+  // current URL at render, so any URL change — the next rebuild's reload, a
+  // retry — clears the placeholder with no effect to keep in sync.
+  const [failedForUrl, setFailedForUrl] = useState<string | null>(null)
+  const loadFailed = failedForUrl !== null && failedForUrl === shape.props.url
 
   // Also send on iframe load
   const handleIframeLoad = useCallback(() => {
@@ -934,9 +936,9 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     // named placeholder here, where the load is observed, rather than letting
     // the raw body paint as the page.
     if (isFailedDocumentLoad(iframe)) {
-      setLoadFailedUrl(iframe.src || shape.props.url || '')
+      setFailedForUrl(shape.props.url || null)
     } else {
-      setLoadFailedUrl(null)
+      setFailedForUrl(null)
     }
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
@@ -955,7 +957,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     // page without the exercise cell. Same remount rationale as rgl above.
     detachCanvasMarksRef.current?.()
     detachCanvasMarksRef.current = attachCanvasMarksInput(editor, shape.id, iframe)
-  }, [isDark, shape.id, editor, readPageInert])
+  }, [isDark, shape.id, shape.props.url, editor, readPageInert])
 
   // Listen for height reports from iframe content
   // Read current height from the store (not the closure) to avoid stale delta calculations
@@ -1772,14 +1774,14 @@ function HtmlPageComponent({ shape }: { shape: any }) {
 
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than
-  // waiting for the next rebuild to re-swap the URL (which also clears it, via
-  // the url effect above). Same URL swap the reloader makes, so the frame
-  // re-fetches rather than replaying the error document it holds.
+  // waiting for the next rebuild to re-swap the URL. Same URL swap the
+  // reloader makes, so the frame re-fetches rather than replaying the error
+  // document it holds; the swap itself clears the placeholder, since the
+  // failure is derived against the current URL.
   const retryFailedLoad = useCallback(() => {
     const current = editor.store.get(shape.id) as unknown as { props?: { url?: string }; isLocked?: boolean } | undefined
     const url = current?.props?.url || shape.props.url
     if (!url) return
-    setLoadFailedUrl(null)
     try {
       // Same unlock-then-write the shape's other controls use: a locked shape
       // silently refuses the update, which would replay the error document.
@@ -1794,7 +1796,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     } catch {
       // The shape is gone or locked against us; the placeholder stands, which
       // is still true — the document did not load.
-      setLoadFailedUrl(url)
+      setFailedForUrl(url)
     }
   }, [editor, shape.id, shape.props])
 
@@ -1802,11 +1804,11 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     const source = String(shape.props.source || '').trim()
     if (source) return source
     try {
-      const path = new URL(loadFailedUrl || shape.props.url || '', window.location.origin).pathname
+      const path = new URL(failedForUrl || shape.props.url || '', window.location.origin).pathname
       const file = path.split('/').filter(Boolean).pop()
       if (file) return decodeURIComponent(file)
     } catch { /* fall through to the raw URL */ }
-    return loadFailedUrl || shape.props.url || 'this document'
+    return failedForUrl || shape.props.url || 'this document'
   })()
 
   const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
@@ -1856,7 +1858,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
           // change on its own: no offsets, no stacking change.
           position: 'relative',
         }}>
-          {isNearViewport && urlWithParams && !loadFailedUrl ? (
+          {isNearViewport && urlWithParams && !loadFailed ? (
             <iframe
               ref={iframeRef}
               title={iframeTitle}
@@ -1874,7 +1876,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               allow="cross-origin-isolated"
               onLoad={handleIframeLoad}
             />
-          ) : loadFailedUrl ? (
+          ) : loadFailed ? (
             <div style={{
               width: '100%',
               height: '100%',

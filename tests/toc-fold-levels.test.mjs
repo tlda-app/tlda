@@ -80,6 +80,18 @@ test('childless rows below the open region still never fold', () => {
   assert.deepEqual(folded('part', 'part', 'chapter', 'chapter'), [])
 })
 
+test('the book path opens one real level: chapters fold until opened', () => {
+  // Same part/chapter/section shape as the parents-below-R1 case, with the
+  // book budget of 1: R0=part stays open, so chapters AND sections with
+  // children fold. Measured live 2026-10-06: 209 rows, 26 visible.
+  const items = rows(
+    'part', 'chapter', 'section', 'subsection', 'section', 'subsection',
+    'chapter', 'section', 'subsection',
+    'part', 'chapter', 'section', 'subsection',
+  )
+  assert.deepEqual([...computeRealLevelFolded(items, 1)], [1, 2, 4, 6, 7, 10, 11])
+})
+
 test('book aggregate rows fold by rank, ignoring member identity', () => {
   // Same part/chapter/section shape as the parents-below-R1 case, but with
   // the targetFile the aggregate writer puts on chapter rows: the uniform

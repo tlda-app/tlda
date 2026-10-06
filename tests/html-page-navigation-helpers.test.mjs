@@ -8,6 +8,7 @@ import {
   findNavigateTargetShape,
   htmlPageUrlMatchesTargetFile,
   iframeServesShapeId,
+  isFailedDocumentLoad,
 } from '../src/html-page-navigation-helpers.ts'
 
 // A navigation that resolves to nothing is silent: no error, no motion, and a
@@ -179,4 +180,56 @@ test('the guard survives a microtask checkpoint between siblings', async () => {
   await Promise.resolve()
   await Promise.resolve()
   assert.equal(dedupe.shouldHandle('navigate::shape:1::::fig-a::0'), false)
+})
+
+// A missing file loads "successfully" as far as the frame is concerned: the
+// /docs 404 JSON body becomes the frame's whole document. The detector is what
+// converts that into a named placeholder instead of the raw body painting.
+
+test('a JSON error document reads as a failed load', () => {
+  assert.equal(
+    isFailedDocumentLoad({
+      contentDocument: {
+        contentType: 'application/json',
+        body: { innerText: '{"error":"Not found"}' },
+      },
+    }),
+    true,
+  )
+})
+
+test('an error body with a lost content type still reads as failed', () => {
+  assert.equal(
+    isFailedDocumentLoad({
+      contentDocument: {
+        contentType: 'text/html',
+        body: { innerText: '  {"error":"Not found"}\n' },
+      },
+    }),
+    true,
+  )
+})
+
+test('a real document never reads as failed', () => {
+  assert.equal(
+    isFailedDocumentLoad({
+      contentDocument: {
+        contentType: 'text/html',
+        body: { innerText: 'Homework — Random Variables' },
+      },
+    }),
+    false,
+  )
+})
+
+test('an unreadable frame reads as nothing declared, not failed', () => {
+  assert.equal(isFailedDocumentLoad(null), false)
+  assert.equal(isFailedDocumentLoad(undefined), false)
+  assert.equal(isFailedDocumentLoad({ contentDocument: null }), false)
+  assert.equal(
+    isFailedDocumentLoad({
+      get contentDocument() { throw new Error('cross-origin') },
+    }),
+    false,
+  )
 })
