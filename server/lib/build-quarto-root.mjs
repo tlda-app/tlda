@@ -110,7 +110,20 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
     // blank to informative and the message I had just taught it to show was
     // malformed at its source — a first-line truncation faithfully reproduces a
     // badly built string.
-    throw new Error(`[quarto] ${root}: ${childFailureDetail(error)}`)
+    // CARRY THE RAW STREAMS ONTO THE WRAPPER. `childFailureDetail` renders a
+    // bounded card -- ends kept, middle dropped -- which is right for a UI and
+    // lossy for a log. Re-wrapping without the streams means nothing downstream
+    // can ever recover what the child actually said, because this is the last
+    // frame that still holds them.
+    //
+    // Measured 2026-10-06: every classroom submission render on pic failed with
+    // `ERROR: Theme file compilation failed:` and an empty message, and the
+    // evidence that would have named it -- dart-sass rejecting an argument and
+    // printing its usage -- was in the middle of a stderr this line threw away.
+    const wrapped = new Error(`[quarto] ${root}: ${childFailureDetail(error)}`)
+    wrapped.stderr = error?.stderr
+    wrapped.stdout = error?.stdout
+    throw wrapped
   } finally {
     detach()
   }
