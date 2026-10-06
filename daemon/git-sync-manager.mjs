@@ -8,8 +8,6 @@ import { createRemoteGitBridge } from './remote-git-bridge.mjs'
 import { historySeedRef } from '../shared/history-seed-ref.mjs'
 import { createGitRemotes } from '../shared/git-remotes.mjs'
 import { redactProcessError } from '../shared/redact-url-credentials.mjs'
-import { gitRootFor } from '../shared/project-for-cwd.mjs'
-import { findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 
 const defaultExecFile = promisify(execFileCb)
 const watchSourceTree = (root, onChange) => fs.watch(root, { recursive: true, persistent: true }, onChange)
@@ -117,41 +115,6 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     return Object.entries(load()).map(([project, value]) => ({ project, ...(typeof value === 'string' ? { sourceDir: value } : value) }))
   }
   function record(project) { return records().find(item => item.project === project) || null }
-
-  // Which book a bound checkout belongs to, derived at report time — never
-  // authored, never stored. `gitRootFor` answers the main checkout (stable
-  // across worktrees of one repository); the manifest is searched from there
-  // with the same reader `tlda book link` uses.
-  //
-  // `manifestPath` is the config's REL path, not an absolute one: an absolute
-  // path inside the worktree differs per worktree and would make two items of
-  // one book compare unequal, which is the failure this key exists to prevent.
-  // Absence is omission (UNKNOWN), never "not in a book": a gone sourceDir, a
-  // non-repository, a repo without config, and an unparseable config all omit.
-  function deriveBookKey(sourceDir) {
-    if (typeof sourceDir !== 'string' || !sourceDir) return undefined
-    const repository = gitRootFor(sourceDir)
-    if (!repository) return undefined
-    let config
-    try {
-      config = findQuartoProjectConfigSync(repository, { eligible: isAnyProjectConfig, fallback: true })
-    } catch {
-      return undefined
-    }
-    if (!config) return undefined
-    return { repository, manifestPath: config.rel }
-  }
-
-  // The report path: every stored binding plus its derived book key. Separate
-  // from `records()` on purpose — `sync()` calls that on every welcome, link,
-  // unlink, metadata change and worlds-registry change, and must stay cheap.
-  // Only the three report sites (hello, link, unlink) pay the git cost here.
-  function reportRecords() {
-    return records().map(item => {
-      const bookKey = deriveBookKey(item.sourceDir)
-      return bookKey ? { ...item, bookKey } : item
-    })
-  }
 
   function projectRemoteUrl(project, serverOverride = null, tokenOverride = undefined) {
     // A project bound with an explicit server pushes THERE. `--server` names the
@@ -866,7 +829,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       const alreadyLinked = Boolean(existing && path.resolve(existing.sourceDir) === path.resolve(sourceDir))
       return { linked: alreadyLinked, alreadyLinked, sourceDir: existing?.sourceDir || null, binding: existing }
     },
-    bindingRecords: reportRecords,
+    bindingRecords: records,
     boundProjectNames: () => records().map(item => item.project),
     // Live answer to "does this binding have a runtime" — the read that did
     // not exist during the 2026-09-29 outage, when a skipped binding was

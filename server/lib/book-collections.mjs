@@ -1,44 +1,47 @@
 /**
- * Books, derived live from the binding keys and the manifests.
+ * Book collections, derived live from accepted manifests.
  *
- * A BOOK IS A REPOSITORY WITH A MANIFEST. It is not a project, and it is not a project
- * that happens to carry one. Skip, 2026-10-03: *"tlda books are not tlda projects"*,
- * *"BRANCHES have document roots"*, *"tlda books have a project manifest of some kind /
- * the manifest is like, whatever yaml file specifies the book"*.
+ * A collection is a project whose ACCEPTED revision carries a Quarto config
+ * declaring book items — unless the project is itself one of those items,
+ * in which case it is a member, not another container for the same
+ * manifest — paired with those items in manifest order. Nothing is stored:
+ * every read resolves the owner's accepted revision, reads its manifest
+ * bytes, and computes the member list. A manifest edit takes effect on the
+ * next read.
  *
- * Each bound project's binding carries a `bookKey` the daemon DERIVED from its own
- * `sourceDir` — the repository the worktree belongs to, and the Quarto config found from
- * it. Projects sharing a key are one book; the manifest in that repository says which of
- * them are members and in what order. Nothing is stored and nothing is configured: a
- * relink re-derives the same key, and there is nowhere in the key to put an item list.
+ * Establishment is the live manifest yielding items — not a project shape, a
+ * stored member list, or the creation-era `sourceOwner` field (withdrawn as
+ * membership in 8982946: the sets differ in both directions). Names are
+ * computed from manifest paths by `bookItemProjectName`, the same rule the
+ * `book link` creator used — a candidate, never proof of binding. Binding is
+ * validated per member against the current project record.
  *
- * WHAT THIS REPLACED, because the replacement only makes sense against it. Previously any
- * project whose accepted revision held a book declaration became a container, so one book
- * appeared as nine rows — a markdown storyboard, a preview-loop test and four copies of
- * the course all qualified — and `PRIMARY_BOOK_OWNER` had to name the live one by hand,
- * because "neither a title match nor a build date can tell". Grouping by repository
- * removes that question rather than answering it.
- *
- * And membership was resolved by ranking every root-bound record on earth by
- * `lastBuildSuccess`. Measured 2026-10-06: twenty-one projects were bound to one of his
- * twenty-five items without being that item's project, twelve of them competing for his
- * front page, and two were winning — his sampling chapter served from a control fixture
- * whose copy of it had probe markers written into the prose, and his calibration homework
- * from a seventeen-day-old build in a `/tmp` classroom fence. Candidates now come only
- * from the book's own group, so a project in another repository cannot take a slot however
- * recently it built.
- *
- * Nothing is cached: every read resolves the records, the keys and the manifest, so a
- * manifest edit takes effect on the next read.
+ * Member resolution prefers a LIVE project: among the records root-bound to
+ * the item, one with a daemon-reported checkout binding wins, freshest build
+ * first. The candidate-name record is what `book link` created, and it is
+ * often a corpse — never built, no checkout — while the chapter Skip actually
+ * works in lives under another name (measured: `chapter-sampling` unbuilt
+ * against `control-sampling` built). Resolving by name alone shows him the
+ * corpse. The binding registry is the daemon's own report
+ * (`server-source-bindings.json`, written by the `source-bindings-set`
+ * handler); this module only reads it. A missing or empty registry means no
+ * daemon has ever reported — a daemonless preview, a fresh server — and
+ * resolution falls back to the legacy candidate-name ladder exactly, so those
+ * servers see no change.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { listProjects, outputDir, readQuartoConfigAtBuildTree, sourceLifecycleStore } from './project-store.mjs'
+import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
 import { annotateReleased, parseScheduleData, releasedSources, scheduleToday, scheduleYear } from './book-release.mjs'
+
+// Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
+// scan still fans out over every project with an accepted revision, so it runs
+// bounded rather than all at once.
+const SCAN_PARALLELISM = 8
 
 /**
  * The container's display title: the accepted manifest's declared book title,
@@ -60,113 +63,68 @@ function rootBound(record, item) {
 }
 
 /**
- * The book each bound project belongs to, as the daemon derived it.
- *
- * `{ project -> "<repository>\0<manifestPath>" }` over every binding row carrying a
- * `bookKey`. The key is DERIVED by the daemon from the binding's own `sourceDir` — the
- * repository the worktree belongs to, and the Quarto config found from it — so a relink
- * re-derives the same key rather than inheriting a stale one, and there is nowhere in it
- * to put an item list or an order.
- *
- * An omitted `bookKey` means UNKNOWN, never "not in a book": a binding whose `sourceDir`
- * is gone, is not a git repository, or holds no Quarto config reports none, and so does a
- * daemon too old to derive one. All of those are ordinary states, and a project with no
- * key is simply in no group.
- *
- * AND THE SAME RULE APPLIES TO THE WHOLE REGISTRY, which is why `reported` comes back
- * alongside the keys. A registry holding bindings of which NONE carries a key cannot tell
- * "no books on this server" from "no daemon has told me yet", and it must not answer the
- * first. Measured 2026-10-06, the hard way: the server half of this change was deployed
- * while the daemon that derives the key was still on an older release, so every row
- * arrived without one, and `deriveBookCollections` served `{ collections: [], errors: [] }`
- * — Skip's book gone from the index and his twenty chapters scattered to loose rows, with
- * nothing anywhere saying why. The code this replaced had exactly this guard and it was
- * deleted with the ladder it was protecting.
+ * Projects with a daemon-reported checkout binding, or null when the registry
+ * says nothing. Null means unknown, not unbound: a missing file, an
+ * unparseable one, or zero reported bindings all read as "no daemon has told
+ * us anything", and the member ladder below answers the legacy way. Only a
+ * registry with at least one binding activates binding-aware resolution.
  */
-export function bookKeysByProject() {
-  const empty = { keys: new Map(), reported: 0, daemonsWithKeys: [], daemonsWithout: [] }
+export function boundProjectSet() {
   try {
     const path = process.env.TLDA_SOURCE_BINDING_REGISTRY_PATH || join(CONFIG_DIR, 'server-source-bindings.json')
-    if (!existsSync(path)) return empty
+    if (!existsSync(path)) return null
     const bindings = JSON.parse(readFileSync(path, 'utf8'))?.bindings
-    if (!bindings || typeof bindings !== 'object') return empty
-    const rows = Object.values(bindings)
-    const keys = new Map()
-    // Which daemon reported each row, split by whether its rows carried keys. A reader
-    // asking "why are there no books" otherwise spends three commands and a symlink read
-    // to find out which daemon is behind; the registry already knows and can say.
-    const daemonsWithKeys = new Set()
-    const daemonsWithout = new Set()
-    for (const row of rows) {
-      const project = row?.project
-      const repository = row?.bookKey?.repository
-      const manifestPath = row?.bookKey?.manifestPath
-      const daemon = typeof row?.daemonKey === 'string' ? row.daemonKey : '(unnamed daemon)'
-      if (typeof project !== 'string' || typeof repository !== 'string' || typeof manifestPath !== 'string') {
-        daemonsWithout.add(daemon)
-        continue
-      }
-      keys.set(project, `${repository}\0${manifestPath}`)
-      daemonsWithKeys.add(daemon)
-    }
-    return {
-      keys,
-      reported: rows.length,
-      daemonsWithKeys: [...daemonsWithKeys].sort(),
-      daemonsWithout: [...daemonsWithout].sort(),
-    }
+    if (!bindings || typeof bindings !== 'object') return null
+    const names = new Set(
+      Object.values(bindings).map(row => row?.project).filter(name => typeof name === 'string'),
+    )
+    return names.size > 0 ? names : null
   } catch {
-    return empty
+    return null
   }
 }
 
-/**
- * Whether `record` is the project whose LIVE ROOT is `item`.
- *
- * This is §3 of his book model as a predicate — *"on the branch for manifest item X, X is
- * the live root"* — and the second clause is §5, the dead boundary: a project that also
- * declares another book root has not cut that edge, so it is not any single item's
- * project. That one clause is what excludes a book-as-project record, which declares every
- * item in the manifest and would otherwise be a candidate for all of them.
- *
- * It deliberately does NOT require the item to be the project's only root. §12 allows
- * additional non-manifest roots — *"like any other project, they can have additional roots
- * added as like, markdown in chat or whatever ... not part of the book / part of the
- * project"* — so an item project with a dropped markdown beside it is still that item's
- * project.
- */
-function isLiveRootFor(record, item, manifestItems) {
-  if (!rootBound(record, item)) return false
-  const roots = Array.isArray(record?.documentRoots) ? record.documentRoots : []
-  const declared = roots.map(entry => (typeof entry === 'string' ? entry : entry?.path))
-  if (record?.mainFile && !declared.includes(record.mainFile)) declared.push(record.mainFile)
-  return !declared.some(path => path !== item && manifestItems.has(path))
+function freshnessMs(record) {
+  const ms = Date.parse(record?.lastBuildSuccess || record?.lastBuild || record?.createdAt || '')
+  return Number.isFinite(ms) ? ms : 0
 }
 
 /**
- * One manifest item's project within its own book, or the honest reason there is none.
+ * One manifest item's project, or the honest reason there is none.
  *
- * Candidates are drawn ONLY from the book's own group, so a project in another repository
- * can never take a slot in this book however recently it built. That is the whole of the
- * repair: the previous resolution ranked every root-bound record on earth by
- * `lastBuildSuccess`, and on 2026-10-06 it was serving `chapters/chapter-sampling.qmd`
- * from a control fixture at `~/work/control-sampling` whose copy of that chapter had
- * probe markers written into the prose, and `homework/homework-calibration.qmd` from a
- * seventeen-day-old build in a `/tmp` classroom fence. Measured the same day: 21 projects
- * were bound to one of his 25 items without being that item's project, twelve of them
- * competing for his front page.
+ * With a live registry (`boundProjects` non-null): every non-archived record
+ * root-bound to the item and carrying a reported binding is a candidate, the
+ * freshest build wins, ties break by name. The owner itself is never its own
+ * member. Nothing bound resolves by the candidate name instead: no record is
+ * `no-project`, a record bound elsewhere is `root-mismatch`, and a record
+ * bound HERE but with no live checkout is `unbound` — the corpse case, shown
+ * rather than linked.
  *
- * NOTHING IS RANKED. Two candidates in one group is `ambiguous` and says both names: a
- * tie-break is how the old ladder justified itself, and a book with two projects claiming
- * one chapter is a condition to report rather than a choice to make.
+ * Without one (`boundProjects` null): the legacy ladder exactly —
+ * candidate-name record or `no-project`, `rootBound` or `root-mismatch`.
+ * Daemonless servers keep the answers they already serve.
+ *
+ * Returns `{ name, record, state }`. `name` is the resolved project for
+ * `linked`, else the candidate name the row is identified by.
  */
-export function resolveBookMember(item, { names, records, manifestItems }) {
-  const candidates = names
-    .filter(name => isLiveRootFor(records.get(name), item, manifestItems))
-    .sort()
-  if (candidates.length === 1) return { name: candidates[0], record: records.get(candidates[0]), state: 'linked' }
-  if (candidates.length > 1) return { name: candidates[0], record: records.get(candidates[0]), state: 'ambiguous', candidates }
-  return { name: bookItemProjectName(item), record: null, state: 'no-project' }
+export function resolveBookMember(item, { owner, records, boundProjects }) {
+  const candidateName = bookItemProjectName(item)
+  if (boundProjects) {
+    const bound = [...records.values()]
+      .filter(record => record?.name !== owner && !record?.archived && boundProjects.has(record?.name) && rootBound(record, item))
+      .sort((a, b) => (freshnessMs(b) - freshnessMs(a)) || String(a.name).localeCompare(String(b.name)))
+    if (bound.length > 0) return { name: bound[0].name, record: bound[0], state: 'linked' }
+    const record = records.get(candidateName) || null
+    if (!record) return { name: candidateName, record: null, state: 'no-project' }
+    if (!rootBound(record, item)) return { name: candidateName, record, state: 'root-mismatch' }
+    return { name: candidateName, record, state: 'unbound' }
+  }
+  const record = records.get(candidateName) || null
+  return {
+    name: candidateName,
+    record,
+    state: !record ? 'no-project' : rootBound(record, item) ? 'linked' : 'root-mismatch',
+  }
 }
 
 /**
@@ -187,169 +145,187 @@ export function servedMemberTitle(name) {
   }
 }
 
-/**
- * The project in a group that carries the whole manifest, or null.
- *
- * TRANSITIONAL, AND IT GOES AWAY. The index anchors a book container on its owner
- * project's row (`src/App.tsx:1160-1165`: "a collection whose owner has no row renders no
- * container"), so a collection with no owner-shaped identity renders nothing and its
- * members scatter to the top level. Until the client can anchor a container on a book
- * rather than on a project, the collection still reports one.
- *
- * It is NOT membership and it is not identity. The group's identity is its key; this is a
- * display anchor the client happens to need, it is derived rather than configured, and it
- * is exactly the record that `isLiveRootFor` excludes from being anyone's member. When the
- * client stops needing it, this function and the field both go.
- */
-function manifestCarrierIn(names, records, manifestItems) {
-  if (manifestItems.size === 0) return null
-  const carriers = names.filter(name => {
-    const roots = Array.isArray(records.get(name)?.documentRoots) ? records.get(name).documentRoots : []
-    const declared = new Set(roots.map(entry => (typeof entry === 'string' ? entry : entry?.path)))
-    for (const item of manifestItems) if (!declared.has(item)) return false
-    return true
-  }).sort()
-  return carriers[0] || null
+async function deriveOne(name, records, boundProjects) {
+  let status
+  try {
+    status = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))
+  } catch (error) {
+    return { error: { owner: name, revision: null, cause: error?.message || String(error) } }
+  }
+  const revision = status?.sourceRevision || null
+  // No accepted revision: nothing to read the manifest from. A valid no-book
+  // answer, not a failure — most projects never carry a manifest.
+  if (!revision) return null
+  let config
+  try {
+    config = await readQuartoConfigAtRevision(name, revision)
+  } catch (error) {
+    return { error: { owner: name, revision, cause: error?.message || String(error) } }
+  }
+  const items = config ? bookRootsFrom(config.parsed) : []
+  if (items.length === 0) {
+    const primaryError = primaryManifestError({ owner: name, revision, config })
+    if (primaryError) return { error: primaryError }
+    return null
+  }
+  // A project that is itself an item of the manifest it carries is a member,
+  // not another container for that same manifest — measured on ordinary
+  // items deriving byte-identical repeats of the owner's book. The naming
+  // relation already exists for members, so this adds no counts, no
+  // hardcodes, and no registry.
+  const selfNamed = items.some(item => bookItemProjectName(item) === name)
+  if (selfNamed) return null
+  const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
+  const members = []
+  for (const item of items) {
+    const resolved = resolveBookMember(item, { owner: name, records, boundProjects })
+    members.push({
+      item,
+      name: resolved.name,
+      // A linked member shows the title its own page shows; anything else
+      // shows the record or the stem, since no built page of THIS item exists
+      // to read one from.
+      title: resolved.state === 'linked'
+        ? (servedMemberTitle(resolved.name) || resolved.record?.title || bookItemTitle(item))
+        : (resolved.record?.title || bookItemTitle(item)),
+      level: levels.get(item) || 'chapter',
+      state: resolved.state,
+    })
+  }
+  // Release flags from the course schedule, read at the same revision as
+  // the manifest so the two cannot skew. Absence is a valid no-schedule
+  // answer — not every book has one — and keeps everything, silently. A
+  // present schedule that cannot be read or parsed is a visible error, and
+  // the collection still stands, fail-open: a filter that cannot read its
+  // rule must never hide his taught chapters.
+  let scheduleError = null
+  let released = null
+  try {
+    const blobs = await (await sourceLifecycleStore(name)).readRevisionFiles(revision, ['bin/generate-index.py', 'index.qmd'])
+    const pyText = blobs.get('bin/generate-index.py')?.toString('utf8') || null
+    const indexText = blobs.get('index.qmd')?.toString('utf8') || null
+    if (pyText && indexText) {
+      const { dates, entries } = parseScheduleData(pyText)
+      released = releasedSources({ dates, entries, year: scheduleYear(indexText), today: scheduleToday() })
+    }
+  } catch (error) {
+    scheduleError = { owner: name, revision, cause: `schedule unreadable: ${error?.message || error}` }
+  }
+  const flags = released ? annotateReleased(items, levels, released) : null
+  for (const member of members) member.released = flags ? flags.get(member.item) !== false : true
+  const collection = { owner: name, manifestRev: revision, title: bookTitleFrom(config?.parsed), members }
+  if (scheduleError) return { collection, error: scheduleError }
+  return { collection }
 }
 
 /**
- * Every book on this server, derived live from the binding keys and the manifests.
+ * Group key for coalescing repeated carrier configs: the carrier's DECLARED
+ * ordered items, the resolved chapter-project names, and the declared levels.
+ * Same ordered manifest plus same resolved chapters coalesce; the key never
+ * sees manifest bytes, so irrelevant config-byte differences (comments,
+ * whitespace, a revision skew like cal-binary's +14B) do not split a group.
+ * Different declared orders, item sets, or level markup remain DISTINCT
+ * groups — no silent winner, no union; the split stays visible as separate
+ * containers. Levels join the key because they are carrier-parsed: a level
+ * skew splits rather than silently taking one carrier's levels.
+ */
+function groupKey(collection) {
+  return [
+    collection.members.map(member => member.item).join('\0'),
+    collection.members.map(member => member.name).join('\0'),
+    collection.members.map(member => member.level || 'chapter').join('\0'),
+  ].join('\0\0')
+}
+
+function coalesceRepeatedCarriers(survivors) {
+  const groups = new Map()
+  for (const collection of survivors) {
+    const key = groupKey(collection)
+    const group = groups.get(key)
+    if (group) group.push(collection)
+    else groups.set(key, [collection])
+  }
+  return [...groups.values()].map(group => {
+    // Deterministic survivor among content-identical carriers: members and
+    // levels are equal by key, so only the owner/manifestRev label comes
+    // from the surviving carrier.
+    group.sort((a, b) => a.owner.localeCompare(b.owner))
+    return group[0]
+  })
+}
+
+/**
+ * The book's owner: the project whose accepted manifest IS the canonical book
+ * manifest. Derived from the book model (#8935330 §2/§19: the manifest
+ * identifies the book), not configured — a server carries many book
+ * manifests (live book, stale scratch carriers, test copies; §13 plus §14's
+ * no-cleanup rule predicts exactly these corpses), and neither a title match
+ * nor a build date can tell the live one, so the identification is done once
+ * against the canonical checkout and recorded here:
  *
- * A BOOK IS A REPOSITORY WITH A MANIFEST, not a project that happens to carry one. That
- * is the whole change. Previously any project whose accepted revision held a book
- * declaration became a container, which is how nine rows appeared for one book — a
- * markdown storyboard, a preview-loop test and four copies of his course all qualified —
- * and why `PRIMARY_BOOK_OWNER` had to be pinned by hand, because "neither a title match
- * nor a build date can tell the live one". Grouping by the derived key removes the
- * question instead of answering it.
+ * - checkout `~/work/teaching/qtm285-materials` stands on `tlda/qtm285-book`
+ * - its `_quarto.yml` (`book.chapters`, "Prediction, Inference, and
+ *   Causality") yields the same ordered items as this owner's served
+ *   collection (22 live items plus `index.qmd` and the two part files)
  *
- * MEMBERSHIP IS THE MANIFEST AND NOTHING ELSE. Candidates come only from the book's own
- * group, so a project in another repository cannot take a slot however recently it built.
- * The ladder this replaces ranked every root-bound record by `lastBuildSuccess`, and on
- * 2026-10-06 it was serving his sampling chapter from a control fixture whose copy had
- * probe markers in the prose, and his calibration homework from a seventeen-day-old build
- * in a `/tmp` classroom fence. Twenty-one projects were bound to one of his items without
- * being that item's project; twelve of them were competing for his front page.
+ * Recheck mechanically: compare `bookRootsFrom` over that file against the
+ * served collection's items for this owner; a mismatch means the book moved
+ * and this constant must be re-derived, not edited to taste. With no served
+ * collection for this owner there is no primary at all: the index keeps its
+ * existing order rather than promoting a carrier by guess.
+ */
+export const PRIMARY_BOOK_OWNER = 'qtm285-book'
+
+/**
+ * The primary failing loud. Every other owner without a readable manifest is
+ * correctly silent — most projects never carry one. But the pinned book
+ * resolving to nothing is never nothing: it is the index fold and every
+ * member TOC flipping at once (measured: a manifest-less accept at 02:34
+ * took the collection with no error and cost the chase). So a primary owner
+ * with an accepted revision and no readable manifest returns an error entry
+ * for the existing visible owner-row path instead of null. Not a retry and
+ * not a guess at an older manifest: it says what is wrong, where he looks.
+ */
+export function primaryManifestError({ owner, revision, config }) {
+  if (owner !== PRIMARY_BOOK_OWNER) return null
+  if (!revision) return null
+  if (config) return null
+  return {
+    owner,
+    revision,
+    cause: `Book manifest missing from accepted revision ${String(revision).slice(0, 8)} — that tree carries no _quarto.yml with a book declaration`,
+  }
+}
+
+/**
+ * Every book collection on this server, derived live.
  *
- * Returns `{ collections, errors }`. A group whose manifest declares no items is not a
- * book and appears in neither array — most repositories are not books.
+ * Returns `{ collections, errors }`. `errors` carries one entry per owner
+ * whose manifest could not be read or parsed — `{ owner, revision, cause }` —
+ * for the existing visible error path. Valid no-book declarations appear in
+ * neither array. Each collection carries `primary`, true for the
+ * `PRIMARY_BOOK_OWNER` collection — the index pins it first and opens it.
  */
 export async function deriveBookCollections() {
-  const records = new Map((await listProjects()).filter(project => !project?.archived).map(project => [project.name, project]))
-  const { keys, reported, daemonsWithout } = bookKeysByProject()
-  const collections = []
+  const records = new Map((await listProjects()).map(project => [project.name, project]))
+  const boundProjects = boundProjectSet()
+  const names = [...records.keys()].filter(name => !records.get(name)?.archived)
+  const survivors = []
   const errors = []
-  // AN INCOMPLETE ROLLOUT SAYS SO RATHER THAN SERVING AN EMPTY INDEX. Bindings reported
-  // but not one key derived is the shape of a daemon older than this field — it cannot
-  // mean there are no books, and answering as though it did is how a deploy removed
-  // Skip's book from his index with no error to read.
-  if (reported > 0 && keys.size === 0) {
-    errors.push({
-      owner: null,
-      revision: null,
-      cause: `No book key on any of the ${reported} reported source bindings, so no book can be derived. `
-        + `Reported by: ${daemonsWithout.join(', ') || '(none named)'}. `
-        + 'A daemon that predates the derived book key reports none; books reappear when it next reports.',
-    })
-    return { collections, errors }
-  }
-  const groups = new Map()
-  for (const [name, key] of keys) {
-    if (!records.has(name)) continue
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(name)
-  }
-  for (const [key, names] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    names.sort()
-    // THE MANIFEST COMES FROM A MEMBER'S BUILD TREE, in a deterministic order, and the
-    // first member that yields one wins. No ranking: the manifest is repository state
-    // that Git reconciles across the item branches, so any member's build tree is an
-    // answer, and sorting by name makes it the SAME answer on every read rather than one
-    // that moves with build times.
-    let manifest = null
-    for (const name of names) {
-      let revision
-      try {
-        revision = projectRevisionStatus((await sourceLifecycleStore(name)).listRevisionLifecycles(name))?.sourceRevision || null
-      } catch (error) {
-        errors.push({ owner: name, revision: null, cause: error?.message || String(error) })
-        continue
-      }
-      if (!revision) continue
-      let read
-      try {
-        read = await readQuartoConfigAtBuildTree(name, revision)
-      } catch (error) {
-        // Named rather than skipped: a malformed build-tree trailer or unreadable YAML is
-        // a fact about that revision, and swallowing it here is how a book silently loses
-        // its manifest and takes every member's TOC with it.
-        errors.push({ owner: name, revision, cause: error?.message || String(error) })
-        continue
-      }
-      if (read.config) {
-        manifest = { readFrom: name, revision, buildTree: read.buildTree, ...read.config }
-        break
-      }
+  for (let i = 0; i < names.length; i += SCAN_PARALLELISM) {
+    const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects)))
+    for (const row of batch) {
+      if (!row) continue
+      // Two independent ifs, not if/else: a collection can stand alongside
+      // a non-fatal error (today: an unreadable schedule, fail-open with
+      // everything kept). No existing row carries both.
+      if (row.collection) survivors.push(row.collection)
+      if (row.error) errors.push(row.error)
     }
-    if (!manifest) continue
-    const items = bookRootsFrom(manifest.parsed)
-    if (items.length === 0) continue
-    const manifestItems = new Set(items)
-    const levels = bookRootLevelsFrom(manifest.parsed)
-    const members = items.map(item => {
-      const resolved = resolveBookMember(item, { names, records, manifestItems })
-      return {
-        item,
-        name: resolved.name,
-        title: resolved.state === 'linked'
-          ? (servedMemberTitle(resolved.name) || resolved.record?.title || bookItemTitle(item))
-          : (resolved.record?.title || bookItemTitle(item)),
-        level: levels.get(item) || 'chapter',
-        state: resolved.state,
-        ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
-      }
-    })
-    // RELEASE FLAGS, preserved exactly, and read at the SAME revision as the manifest so
-    // the two cannot skew — which is why they come from `manifest.readFrom` rather than
-    // from whichever member happens to be freshest. Absence is a valid no-schedule answer
-    // and keeps everything. A present schedule that cannot be read is a visible error and
-    // the book still stands, fail-open: a filter that cannot read its rule must never hide
-    // his taught chapters.
-    let released = null
-    try {
-      const blobs = await (await sourceLifecycleStore(manifest.readFrom))
-        .readRevisionFiles(manifest.revision, ['bin/generate-index.py', 'index.qmd'])
-      const pyText = blobs.get('bin/generate-index.py')?.toString('utf8') || null
-      const indexText = blobs.get('index.qmd')?.toString('utf8') || null
-      if (pyText && indexText) {
-        const { dates, entries } = parseScheduleData(pyText)
-        released = releasedSources({ dates, entries, year: scheduleYear(indexText), today: scheduleToday() })
-      }
-    } catch (error) {
-      errors.push({ owner: manifest.readFrom, revision: manifest.revision, cause: `schedule unreadable: ${error?.message || error}` })
-    }
-    const flags = released ? annotateReleased(items, levels, released) : null
-    for (const member of members) member.released = flags ? flags.get(member.item) !== false : true
-    collections.push({
-      key,
-      owner: manifestCarrierIn(names, records, manifestItems),
-      manifestRev: manifest.revision,
-      manifestReadFrom: manifest.readFrom,
-      buildTree: manifest.buildTree,
-      title: bookTitleFrom(manifest.parsed),
-      members,
-    })
   }
-  // PRESENTATION ONLY, and it replaces a hardcoded constant with a derived order. The
-  // pinned `PRIMARY_BOOK_OWNER` existed because nothing in the data could tell which book
-  // was the live one. Something can now: a book whose members mostly resolve is being
-  // worked in, and a copy of someone's book in a scratch directory has one linked member
-  // out of forty-odd. Measured 2026-10-06: his book 18 linked of 25, the five copies 0 or
-  // 1 of 42–43. This decides row order and nothing else — it has no authority over
-  // membership, identity or builds (§18: display status has no compilation authority).
-  const linkedCount = collection => collection.members.filter(member => member.state === 'linked').length
-  collections.sort((a, b) => linkedCount(b) - linkedCount(a) || String(a.key).localeCompare(String(b.key)))
-  for (const [index, collection] of collections.entries()) collection.primary = index === 0
-  errors.sort((a, b) => String(a.owner).localeCompare(String(b.owner)))
+  const collections = coalesceRepeatedCarriers(survivors)
+    .map(collection => ({ ...collection, primary: collection.owner === PRIMARY_BOOK_OWNER }))
+  collections.sort((a, b) => a.owner.localeCompare(b.owner))
+  errors.sort((a, b) => a.owner.localeCompare(b.owner))
   return { collections, errors }
 }
