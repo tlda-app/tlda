@@ -36,6 +36,7 @@ import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourc
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
+import { annotateReleased, parseScheduleData, releasedSources, scheduleToday, scheduleYear } from './book-release.mjs'
 
 // Git spawns are ~8.5ms per file and one owner costs one batched spawn; the
 // scan still fans out over every project with an accepted revision, so it runs
@@ -191,7 +192,30 @@ async function deriveOne(name, records, boundProjects) {
       state: resolved.state,
     })
   }
-  return { collection: { owner: name, manifestRev: revision, title: bookTitleFrom(config?.parsed), members } }
+  // Release flags from the course schedule, read at the same revision as
+  // the manifest so the two cannot skew. Absence is a valid no-schedule
+  // answer — not every book has one — and keeps everything, silently. A
+  // present schedule that cannot be read or parsed is a visible error, and
+  // the collection still stands, fail-open: a filter that cannot read its
+  // rule must never hide his taught chapters.
+  let scheduleError = null
+  let released = null
+  try {
+    const blobs = await (await sourceLifecycleStore(name)).readRevisionFiles(revision, ['bin/generate-index.py', 'index.qmd'])
+    const pyText = blobs.get('bin/generate-index.py')?.toString('utf8') || null
+    const indexText = blobs.get('index.qmd')?.toString('utf8') || null
+    if (pyText && indexText) {
+      const { dates, entries } = parseScheduleData(pyText)
+      released = releasedSources({ dates, entries, year: scheduleYear(indexText), today: scheduleToday() })
+    }
+  } catch (error) {
+    scheduleError = { owner: name, revision, cause: `schedule unreadable: ${error?.message || error}` }
+  }
+  const flags = released ? annotateReleased(items, levels, released) : null
+  for (const member of members) member.released = flags ? flags.get(member.item) !== false : true
+  const collection = { owner: name, manifestRev: revision, title: bookTitleFrom(config?.parsed), members }
+  if (scheduleError) return { collection, error: scheduleError }
+  return { collection }
 }
 
 /**
@@ -292,8 +316,11 @@ export async function deriveBookCollections() {
     const batch = await Promise.all(names.slice(i, i + SCAN_PARALLELISM).map(name => deriveOne(name, records, boundProjects)))
     for (const row of batch) {
       if (!row) continue
+      // Two independent ifs, not if/else: a collection can stand alongside
+      // a non-fatal error (today: an unreadable schedule, fail-open with
+      // everything kept). No existing row carries both.
       if (row.collection) survivors.push(row.collection)
-      else if (row.error) errors.push(row.error)
+      if (row.error) errors.push(row.error)
     }
   }
   const collections = coalesceRepeatedCarriers(survivors)

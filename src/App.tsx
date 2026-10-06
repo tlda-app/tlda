@@ -643,6 +643,7 @@ function DocumentApp() {
                 item: member.item,
                 level: member.level,
                 linked: member.state === 'linked',
+                released: member.released,
               })),
             })
           }} />

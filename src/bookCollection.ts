@@ -54,6 +54,8 @@ export interface DerivedTocMember {
   item: string
   level: 'part' | 'chapter'
   linked: boolean
+  // Mirrors the served member flag; absent reads as released.
+  released?: boolean
 }
 
 type TocLevel = HtmlTocEntry['level']
@@ -78,11 +80,16 @@ function completionRow(member: DerivedTocMember): Record<string, unknown> {
 }
 
 export async function assembleDerivedBookToc(members: DerivedTocMember[]): Promise<HtmlTocEntry[]> {
+  // Unreleased members never reach the rows — and are never fetched. Only
+  // an explicit false drops; absent (a server from before the marking)
+  // reads as released. Released-but-unlinked members stay as unbuilt rows:
+  // the release filter must not hide taught chapters that do not open.
+  const kept = members.filter(member => member.released !== false)
   const served = await Promise.all(
-    members.map(member => (member.linked ? loadHtmlTocStrict(member.name) : null)),
+    kept.map(member => (member.linked ? loadHtmlTocStrict(member.name) : null)),
   )
   const rows: Record<string, unknown>[] = []
-  members.forEach((member, index) => {
+  kept.forEach((member, index) => {
     if (!member.linked) {
       rows.push(completionRow(member))
       return
@@ -298,6 +305,7 @@ export function useMemberBook(projectName: string | undefined): BookContextValue
         item: member.item,
         level: member.level,
         linked: member.state === 'linked',
+        released: member.released,
       })),
       manifestRev: resolved.collection.manifestRev,
       navigateCrossMember,
