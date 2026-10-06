@@ -18,6 +18,44 @@ export function iframeServesShapeId(iframeSrc: string | null | undefined, shapeI
   return iframeSrc.includes(`_tldaShape=${shapeId}`)
 }
 
+/** The only frame surface the failure detector reads. Structural on purpose:
+ * the caller passes a live iframe and the tests pass stubs. */
+export type FailedLoadFrameLike = {
+  readonly contentDocument?: {
+    readonly contentType?: string
+    readonly body?: { readonly innerText?: string } | null
+  } | null
+} | null | undefined
+
+/**
+ * Whether the document an html-page iframe just loaded is a server error body
+ * rather than a document. The /docs route answers a missing file with 404 and
+ * a JSON body, and an iframe renders that body as its whole content — the grey
+ * `{"error":"Not found"}` blob — with no error event (iframe `onError` does
+ * not fire for HTTP statuses). The load event is the only hook, and the
+ * content type is what distinguishes the failure: same-origin frames expose
+ * it, and a document is never JSON.
+ */
+export function isFailedDocumentLoad(iframe: FailedLoadFrameLike): boolean {
+  let doc: NonNullable<NonNullable<FailedLoadFrameLike>['contentDocument']> | null = null
+  try {
+    doc = iframe?.contentDocument ?? null
+  } catch {
+    // Cross-origin or unreadable: nothing declared. Leave it alone, which is
+    // today's behaviour — only a positively identified error body converts.
+    return false
+  }
+  if (!doc) return false
+  if (String(doc.contentType || '').includes('json')) return true
+  try {
+    const text = doc.body?.innerText?.trim() ?? ''
+    if (text.startsWith('{"error"')) return true
+  } catch {
+    // Body unreadable after a readable document: same rule, leave it alone.
+  }
+  return false
+}
+
 export function htmlPageReloadUrl(url: string, timestamp: number) {
   const [base, hash = ''] = url.split('#', 2)
   const [path, query = ''] = base.split('?', 2)

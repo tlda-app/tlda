@@ -14,7 +14,7 @@ import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, htmlPageReloadUrl, iframeServesShapeId, isFailedDocumentLoad } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -106,6 +106,56 @@ export function cleanupHtmlShapeData(shapeId: string) {
   disposeHtmlIframeLoadWaiters(shapeId)
   htmlScrollyRegions.delete(shapeId)
   clearHtmlTextSelection(shapeId)
+}
+
+let navigateToast: HTMLDivElement | null = null
+let navigateToastTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Say a dead navigation on the surface, next to the shape it started from.
+ * A `tlda-navigate` that matches nothing used to end in a console warning,
+ * which is a log-only error: the click visibly does nothing and the reader
+ * cannot tell a broken app from a link with nowhere to go.
+ */
+function showNavigateToast(editor: Editor, shapeId: TLShapeId, message: string) {
+  try {
+    if (navigateToastTimer) clearTimeout(navigateToastTimer)
+    navigateToastTimer = null
+    if (navigateToast) { navigateToast.remove(); navigateToast = null }
+    const bounds = editor.getShapePageBounds(shapeId)
+    const screen = bounds
+      ? editor.pageToScreen({ x: bounds.maxX, y: bounds.minY })
+      : { x: window.innerWidth / 2, y: 80 }
+    const toast = document.createElement('div')
+    toast.setAttribute('role', 'status')
+    toast.textContent = message
+    Object.assign(toast.style, {
+      position: 'fixed',
+      left: `${Math.max(8, Math.min(screen.x - 320, window.innerWidth - 340))}px`,
+      top: `${Math.max(screen.y + 8, 8)}px`,
+      maxWidth: '320px',
+      padding: '8px 12px',
+      background: 'rgba(20, 20, 24, 0.92)',
+      color: '#fff',
+      fontSize: '12px',
+      lineHeight: '1.4',
+      borderRadius: '6px',
+      zIndex: '99999',
+      pointerEvents: 'none',
+      fontFamily: 'system-ui, sans-serif',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+    })
+    document.body.appendChild(toast)
+    navigateToast = toast
+    navigateToastTimer = setTimeout(() => {
+      toast.remove()
+      if (navigateToast === toast) navigateToast = null
+      navigateToastTimer = null
+    }, 4500)
+  } catch {
+    // A toast that cannot mount must never break the navigation it reports on.
+  }
 }
 
 // Scrollytelling region metadata reported by bridge scripts, keyed by shape ID
@@ -868,13 +918,30 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     applyIframeDarkMode(iframe, isDark)
   }, [isDark])
 
+  // The URL whose load produced a server error body instead of a document,
+  // or null when the frame holds a document (or nothing has loaded yet). Set
+  // from the load event, which fires for HTTP errors too; cleared by any URL
+  // change, so the next rebuild's reload retries rather than sticking.
+  const [loadFailedUrl, setLoadFailedUrl] = useState<string | null>(null)
+  useEffect(() => { setLoadFailedUrl(null) }, [shape.props.url])
+
   // Also send on iframe load
   const handleIframeLoad = useCallback(() => {
     const iframe = iframeRef.current
     if (!iframe?.contentWindow) return
+    // A missing file loads "successfully" as far as the frame is concerned:
+    // the 404 JSON body becomes the frame's whole document. Convert it to a
+    // named placeholder here, where the load is observed, rather than letting
+    // the raw body paint as the page.
+    if (isFailedDocumentLoad(iframe)) {
+      setLoadFailedUrl(iframe.src || shape.props.url || '')
+    } else {
+      setLoadFailedUrl(null)
+    }
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
-    // some load happened.
+    // some load happened. A failed load finished too: holding its waiters to
+    // the bound would stall every remap behind a document that already answered.
     noteHtmlIframeLoaded(shape.id, iframe)
     readPageInert(iframe)
     applyIframeDarkMode(iframe, isDark)
@@ -1147,6 +1214,8 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               anchor: e.data.anchor ?? null,
               shapeId: e.data.shapeId ?? null,
             })
+            showNavigateToast(editor, shape.id,
+              `Opened the document, but "${e.data.targetFile ?? e.data.targetPath ?? 'that link'}" still matches nothing on this canvas.`)
             return
           }
           const targetPath = typeof e.data.targetPath === 'string' ? e.data.targetPath : ''
@@ -1158,6 +1227,14 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               anchor: e.data.anchor ?? null,
               shapeId: e.data.shapeId ?? null,
             })
+            // Said on the surface, not just the console: a click that does
+            // nothing is indistinguishable from a broken app. The path knows
+            // the target and that nothing matches it — including that a .qmd
+            // href survived the build, which is what an unbuilt link target
+            // leaves behind.
+            const targetName = [e.data.targetFile ?? null, e.data.anchor ? `#${e.data.anchor}` : '']
+              .filter(Boolean).join('') || e.data.targetPath || 'that link'
+            showNavigateToast(editor, shape.id, `No open page matches "${targetName}".`)
             return
           }
           const [, encodedProject, encodedFile] = projectDoc
@@ -1696,6 +1773,45 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     : ''
   const iframeTitle = htmlPageIframeTitle(shape)
 
+  // Re-request a placeholder's document. A failure can be transient — a reload
+  // that landed mid-publish — so the placeholder offers the retry rather than
+  // waiting for the next rebuild to re-swap the URL (which also clears it, via
+  // the url effect above). Same URL swap the reloader makes, so the frame
+  // re-fetches rather than replaying the error document it holds.
+  const retryFailedLoad = useCallback(() => {
+    const current = editor.store.get(shape.id) as unknown as { props?: { url?: string }; isLocked?: boolean } | undefined
+    const url = current?.props?.url || shape.props.url
+    if (!url) return
+    setLoadFailedUrl(null)
+    try {
+      // Same unlock-then-write the shape's other controls use: a locked shape
+      // silently refuses the update, which would replay the error document.
+      if (current?.isLocked) {
+        editor.updateShape({ id: shape.id, type: 'html-page', isLocked: false } as unknown as Parameters<Editor['updateShape']>[0])
+      }
+      editor.updateShape({
+        id: shape.id,
+        type: 'html-page',
+        props: { ...shape.props, url: htmlPageReloadUrl(url, Date.now()) },
+      } as unknown as Parameters<Editor['updateShape']>[0])
+    } catch {
+      // The shape is gone or locked against us; the placeholder stands, which
+      // is still true — the document did not load.
+      setLoadFailedUrl(url)
+    }
+  }, [editor, shape.id, shape.props])
+
+  const failedLoadName = (() => {
+    const source = String(shape.props.source || '').trim()
+    if (source) return source
+    try {
+      const path = new URL(loadFailedUrl || shape.props.url || '', window.location.origin).pathname
+      const file = path.split('/').filter(Boolean).pop()
+      if (file) return decodeURIComponent(file)
+    } catch { /* fall through to the raw URL */ }
+    return loadFailedUrl || shape.props.url || 'this document'
+  })()
+
   const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
     const iframe = iframeRef.current
     if (!iframe?.contentWindow) return
@@ -1743,7 +1859,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
           // change on its own: no offsets, no stacking change.
           position: 'relative',
         }}>
-          {isNearViewport && urlWithParams ? (
+          {isNearViewport && urlWithParams && !loadFailedUrl ? (
             <iframe
               ref={iframeRef}
               title={iframeTitle}
@@ -1761,6 +1877,47 @@ function HtmlPageComponent({ shape }: { shape: any }) {
               allow="cross-origin-isolated"
               onLoad={handleIframeLoad}
             />
+          ) : loadFailedUrl ? (
+            <div style={{
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'auto',
+            }}>
+              <div style={{
+                maxWidth: '80%',
+                padding: '16px 20px',
+                borderRadius: '8px',
+                background: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)',
+                boxShadow: 'inset 0 0 0 1px color-mix(in srgb, currentColor 14%, transparent)',
+                color: isDark ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.65)',
+                fontSize: '13px',
+                lineHeight: '1.5',
+                fontFamily: '-apple-system, sans-serif',
+                textAlign: 'center',
+              }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>{failedLoadName}</div>
+                <div>Not built — the server has no copy at this address.</div>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); retryFailedLoad() }}
+                  style={{
+                    marginTop: 10,
+                    padding: '4px 14px',
+                    borderRadius: 6,
+                    border: '1px solid color-mix(in srgb, currentColor 25%, transparent)',
+                    background: 'transparent',
+                    color: 'inherit',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
           ) : (
             <div style={{
               width: '100%',
