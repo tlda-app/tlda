@@ -22,31 +22,33 @@ export const TOC_CHILDREN: Record<string, string[]> = {
 // Skip, 2026-10-02: "2 real levels, starting from the first level that has
 // more than one thing, open" — no matter what the root is. A real level is a
 // rank with more than one row; lone wrapper ranks never consume the budget.
-// Ranks at or above the second real level start expanded (their children
-// show); parents below it start folded. With fewer than two real levels
-// there is no multiplicity worth folding, so everything starts open.
-export function computeRealLevelFolded(items: Array<{ level: string }>): Set<number> {
+// Ranks at or above the last open real level start expanded (their children
+// show); parents below it start folded. With fewer real levels than the
+// budget there is no multiplicity worth folding, so everything starts open.
+//
+// The budget is 2 on single-document paths, his rule where he stated it. A
+// whole-book TOC carries three real levels (part/chapter/section), so two
+// open shows every section of every chapter; the book path passes 1.
+export function computeRealLevelFolded(items: Array<{ level: string }>, levelsOpen = 2): Set<number> {
   const counts = [0, 0, 0, 0, 0]
   for (const item of items) {
     const rank = TOC_LEVEL_RANK[item.level]
     if (rank !== undefined) counts[rank]++
   }
-  let first = -1
-  let second = -1
+  let openThrough = -1
+  let found = 0
   for (let rank = 0; rank < counts.length; rank++) {
     if (counts[rank] > 1) {
-      if (first < 0) first = rank
-      else {
-        second = rank
-        break
-      }
+      found++
+      openThrough = rank
+      if (found >= levelsOpen) break
     }
   }
-  if (first < 0 || second < 0) return new Set<number>()
+  if (found < levelsOpen) return new Set<number>()
   const set = new Set<number>()
   for (let i = 0; i < items.length; i++) {
     const rank = TOC_LEVEL_RANK[items[i].level]
-    if (rank === undefined || rank <= second) continue
+    if (rank === undefined || rank <= openThrough) continue
     const next = items[i + 1]
     if (!next) continue
     const children = TOC_CHILDREN[items[i].level]

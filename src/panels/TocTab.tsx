@@ -427,7 +427,9 @@ export function TocTab({ query = '' }: { query?: string }) {
   // right if the members change under a mounted panel.
   useEffect(() => {
     if (!book || !htmlToc) return
-    setCollapsed(computeRealLevelFolded(htmlToc))
+    // One real level on the book path: parts open, chapters folded until
+    // opened. Two would show every section of every chapter (2026-10-06).
+    setCollapsed(computeRealLevelFolded(htmlToc, 1))
   }, [book, htmlToc, activeMemberKey])
 
   useEffect(() => {
