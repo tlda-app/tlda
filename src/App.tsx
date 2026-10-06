@@ -1822,11 +1822,19 @@ function App() {
   if (isStandaloneWorkspaceRoute()) {
     return (
       <ErrorBoundary>
+        {/* A HANDOFF REDEEMS WHEREVER IT ARRIVES. The redeem used to live only
+            inside the problem-marking mode, so the gradebook -- which is where an
+            instructor actually starts -- asked the classroom API with no identity
+            and rendered "Unauthorized". It looked like it worked only if some
+            earlier page in the same browser had already redeemed one. Registration
+            and device-transfer do their own token exchange and are left alone. */}
         {standaloneWorkspace() === 'classroom-register' ? <ClassroomRegistration />
           : standaloneWorkspace() === 'classroom-transfer' ? <ClassroomDeviceTransferRedeem />
-          : standaloneWorkspace() === 'classroom-work' ? <StudentWork />
-          : standaloneWorkspace() === 'classroom-comparison' ? <HomeworkComparisonWorkspace />
-          : <GradebookWorkspace />}
+          : <ClassroomInstructorHandoff>
+              {standaloneWorkspace() === 'classroom-work' ? <StudentWork />
+                : standaloneWorkspace() === 'classroom-comparison' ? <HomeworkComparisonWorkspace />
+                : <GradebookWorkspace />}
+            </ClassroomInstructorHandoff>}
       </ErrorBoundary>
     )
   }
