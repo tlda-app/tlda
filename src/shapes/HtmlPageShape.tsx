@@ -28,7 +28,7 @@ import {
 import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { deckLayout, DECK_FRAME_OUTSET, type DeckSlideRect } from '../loaders/deckLayout'
+import { deckLayout, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -1605,10 +1605,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         // exchange is the whole of the coordinate frame. Content heights ride
         // along once measured so an overflowing slide grows its own box
         // instead of being cropped by it; absent until the bridge settles.
-        const layout = deckLayout((e.data.slides || []).map((slide: any) => ({
-          ...slide,
-          ...(typeof slide.contentHeight === 'number' ? { measuredHeight: slide.contentHeight } : {}),
-        })), {
+        const layout = deckLayout(withMeasuredHeights(e.data.slides || []), {
           width: e.data.width,
           height: e.data.height,
         })

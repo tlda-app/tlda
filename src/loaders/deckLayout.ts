@@ -25,6 +25,8 @@
  * Skip: "maybe the slides should be half a slide. Apart."
  */
 
+import type { SvgDocument } from './types'
+
 export type DeckLayoutMode = 'horizontal' | 'vertical'
 
 export interface DeckSlide {
@@ -150,4 +152,57 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
   const bottom = rects.reduce((max, r) => Math.max(max, r.y + r.height), height)
 
   return { rects, stripWidth: right, stripHeight: bottom }
+}
+
+/**
+ * A slide as the deck bridge reports it: address plus content height once
+ * measured. The layout reads `measuredHeight`, so this is the translation.
+ */
+export interface DeckExtentSlide {
+  index: number
+  indexh: number
+  indexv: number
+  id?: string
+  contentHeight?: number
+}
+
+/**
+ * Bridge extent slides as layout input. Shared by the shape (frame rects +
+ * strip geometry) and the navigator (camera fit) so both fit the same
+ * rectangles; two inline copies of this mapping would drift into fitting
+ * different boxes.
+ */
+export function withMeasuredHeights(slides: DeckExtentSlide[]): DeckSlide[] {
+  return slides.map(slide => ({
+    ...slide,
+    ...(typeof slide.contentHeight === 'number' ? { measuredHeight: slide.contentHeight } : {}),
+  }))
+}
+
+/**
+ * The zoom that fits a slide box in a viewport, with frame breathing room.
+ * Width and height both bind: width-only fitting clips decks whose authored
+ * aspect is taller than the browser. Never above 1 -- a small slide is shown
+ * at authored size, not blown up.
+ */
+export function fitZoomForBox(
+  viewport: { width: number; height: number },
+  box: { width: number; height: number },
+  pad: number,
+): number {
+  return Math.min(1, viewport.width / (box.width + pad * 2), viewport.height / (box.height + pad * 2))
+}
+
+/**
+ * The document the camera fits: grown rects once the bridge has measured
+ * heights, else the authored layout untouched. Same object back when there
+ * is nothing grown, so callers use it unconditionally. Length must match --
+ * a partial extent (reveal still building) falls back to authored rather
+ * than fitting a short list.
+ */
+export function documentForFit(document: SvgDocument, grownRects: DeckSlideRect[] | null): SvgDocument {
+  if (!grownRects || !document.deckLayout || grownRects.length !== document.deckLayout.rects.length) {
+    return document
+  }
+  return { ...document, deckLayout: { ...document.deckLayout, rects: grownRects } }
 }

@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, type Editor } from 'tldraw'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
-import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
+import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
@@ -106,9 +106,7 @@ function navigateToSlide(editor: Editor, document: SvgDocument, index: number, a
   // z=0.838, title clipped at top). The slideless fallback box is the whole
   // strip with no frame in it, so it fits exactly as before.
   const pad = document.deckLayout?.rects?.length ? DECK_FRAME_OUTSET : 0
-  const fitWidth = page.width + pad * 2
-  const fitHeight = page.height + pad * 2
-  const z = Math.min(1, vp.width / fitWidth, vp.height / fitHeight)
+  const z = fitZoomForBox(vp, page, pad)
   const target = {
     x: -page.x + (vp.width / z - page.width) / 2,
     y: -page.y + (vp.height / z - page.height) / 2,
@@ -201,6 +199,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // The viewer's current slide key for incoming fragment sync (no address on
   // the wire, so the slide being shown is the one the signal is for).
   const currentKeyRef = useRef<string | null>(null)
+  // Latest grown rects from deck extents carrying measured heights; null
+  // until the bridge settles. The camera fits these, not the authored rects.
+  const grownRectsRef = useRef<DeckSlideRect[] | null>(null)
+  // Heights the camera last fitted; refit only when these move.
+  const lastFitHeightsRef = useRef<number[] | null>(null)
   useEffect(() => {
     const here = slideBoxes(document)[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
@@ -216,11 +219,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   //
   // `tlda-deck-extent` is emitted by the wrapper-aware path, so its arrival
   // proves both that the strip exists and that the frame's handler is live.
-  // (`tlda-slide-ready` is a 150ms timer and proves neither.) It is sent once
-  // per frame load, from the announce retry that stops on success, so this
-  // cannot fire during ordinary navigation and cannot disturb fragment state.
+  // (`tlda-slide-ready` is a 150ms timer and proves neither.) The announce
+  // retry stops on success, but settle re-posts re-fire it when heights move
+  // (bridge: load, fonts, lazy figures) -- so this DOES fire after mount, and
+  // the goto re-send stays safe by being idempotent (same address).
   //
-  // Address only: the camera is already where the reader asked for it.
+  // Address plus refit: the extent also carries settled heights, so a layout
+  // grown since mount re-fits the current slide. Height-gated below: an
+  // unchanged layout moves nothing, and fragment state is untouched.
   useEffect(() => {
     const onDeckExtent = (e: MessageEvent) => {
       if (e.data?.type !== 'tlda-deck-extent') return
@@ -238,10 +244,35 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       // This frame is newly up, so anything holding a reference to its document
       // is holding the previous one.
       setDeckLoads(n => n + 1)
+      // Grow the fit rectangles when the extent carries measured heights, and
+      // re-fit the current slide: the camera fitted authored rects at mount,
+      // and boxes grown since would otherwise stay cut at the window edge.
+      // Without animation -- a jump to the correct fit, not a new motion.
+      const extentSlides = Array.isArray(e.data.slides) ? e.data.slides : []
+      if (
+        extentSlides.length > 0 &&
+        typeof e.data.width === 'number' && e.data.width > 0 &&
+        typeof e.data.height === 'number' && e.data.height > 0
+      ) {
+        const layout = deckLayout(withMeasuredHeights(extentSlides), {
+          width: e.data.width,
+          height: e.data.height,
+        })
+        grownRectsRef.current = layout.rects
+        const heights = layout.rects.map(r => r.height)
+        const prev = lastFitHeightsRef.current
+        const moved =
+          !prev || prev.length !== heights.length ||
+          heights.some((h, i) => Math.abs(h - prev[i]) > 5)
+        if (moved) {
+          lastFitHeightsRef.current = heights
+          navigateToSlide(editor, documentForFit(document, layout.rects), currentSlide, false)
+        }
+      }
     }
     window.addEventListener('message', onDeckExtent)
     return () => window.removeEventListener('message', onDeckExtent)
-  }, [document, currentSlide])
+  }, [document, currentSlide, editor])
 
   // Listen for fragment state reports from iframes
   useEffect(() => {
@@ -331,7 +362,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         )
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
-        navigateToSlide(editor, document, initial, false)
+        navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
       }
     }
     return () => {
@@ -348,7 +379,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
     setCurrentSlide(clamped)
     storeSlide(deckPositionKey(document.name), clamped)
-    navigateToSlide(editor, document, clamped, animate)
+    navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
     const page = slideBoxes(document)[clamped]
     setFragmentInfo(page ? fragmentState.get(fragmentKeyForBox(page)) ?? null : null)
     const shapeId = getDeckSyncShapeId(document)
