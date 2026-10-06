@@ -124,7 +124,7 @@ import { createAgySupervisor } from '../daemon/agy-supervisor.mjs'
 import { createGooseSupervisor } from '../daemon/goose-supervisor.mjs'
 import { ACTIVITY_NOISE } from '../shared/activity-tool-classification.mjs'
 import { createHarnessRuntime } from '../daemon/harness-runtime.mjs'
-import { createShadowMirror, seedAndConfirmHistory } from '../daemon/shadow-mirror.mjs'
+import { createShadowMirror, historySeedPushSpecs, seedAndConfirmHistory } from '../daemon/shadow-mirror.mjs'
 import { DaemonDeliveryRuntime } from '../daemon/delivery-runtime.mjs'
 import { DaemonOutbox, OUTBOX_BACKPRESSURE_PAUSE_AT, defaultOutboxPath } from '../daemon/outbox.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
@@ -906,7 +906,16 @@ async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null
         // caller's credential the seed push prompts and dies. Undefined when
         // the caller named none, so the daemon's own token still governs the
         // ordinary case.
-        pushSeed: history => sourceSync.pushHistorySeed(project, history.repositoryDir, history.head, server, token || undefined),
+        // Every spec in order; the first result feeds adoption, which takes
+        // the filtered head. A second spec is the negotiation prime.
+        pushSeed: async history => {
+          let first = null
+          for (const spec of historySeedPushSpecs(history)) {
+            const pushed = await sourceSync.pushHistorySeed(project, spec.repositoryDir, spec.revision, server, token || undefined)
+            first ??= pushed
+          }
+          return first
+        },
         confirmAdoption: ({ head, ref }) => sendMsgWithReply({ type: 'adopt-shadow-history-ref', project, head, ref }),
       })
     }

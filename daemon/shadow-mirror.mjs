@@ -229,6 +229,19 @@ export async function seedAndConfirmHistory({
   }
 }
 
+/**
+ * The pushes a first link makes, in order. The filtered head first — adoption
+ * promotes it into shadow history — then the unfiltered prime when the seed
+ * carries one, so the first proposal negotiates against it. A seed without a
+ * prime (existing shadow history, or a caller that settled its own revision)
+ * pushes once, exactly as before.
+ */
+export function historySeedPushSpecs(history) {
+  const specs = [{ repositoryDir: history.repositoryDir, revision: history.head }]
+  if (history.prime) specs.push({ repositoryDir: history.prime.repositoryDir, revision: history.prime.revision })
+  return specs
+}
+
 export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch = null, seedRevision = 'HEAD', documentRoots = [], log = console }) {
   const roots = [...new Set(documentRoots.map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, '')).filter(Boolean))]
   if (!roots.length) return { ok: true, empty: true, project, sourceDir }
@@ -305,8 +318,16 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
     const head = headOut.trim()
     await execFileP('git', ['update-ref', SHADOW_HEAD_REF, head], { cwd: filteredDir, timeout: 5000 })
     log.info(`prepared ${project}@${head.slice(0, 7)} project history from ${seed.slice(0, 7)} (${members.size} member(s))`)
+    // The negotiation prime: the unfiltered tip this filtered history was cut
+    // from, pushed from the source checkout under its own seed ref. The
+    // filtered head rewrites its SHAs, so without this the server holds no
+    // base the first proposal descends from and that push must carry full
+    // ancestry inside its 10s budget — measured 336MB at 2381 commits. With
+    // it the proposal negotiates the settled delta instead. Adoption still
+    // takes the filtered head; the prime only deposits objects.
     return {
       ok: true, empty: false, project, sourceDir, head, seed, roots, members: [...members].sort(), repositoryDir: filteredDir,
+      prime: { repositoryDir: sourceDir, revision: seed },
       cleanup: () => fs.promises.rm(workDir, { recursive: true, force: true }),
     }
   } catch (error) {
