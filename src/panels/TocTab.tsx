@@ -900,6 +900,10 @@ export function TocTab({ query = '' }: { query?: string }) {
       )}
       {/* TOC */}
       {items.map((h, i) => {
+        // Book root folds the whole book: the owner head (row 0) is a
+        // sibling of the parts, so single-level parenting would leave them
+        // standing. Non-book TOCs keep their own collapse exactly as before.
+        if (book && i > 0 && !normalizedQuery && collapsed?.has(0)) return null
         if (h.level === 'divider') {
           return (
             <div key={i} className="toc-item toc-divider" onClick={h.nav}>
