@@ -1826,7 +1826,15 @@ function App() {
     )
   }
 
-  return <DocumentApp />
+  // AN INSTRUCTOR OPENS THE SOLUTION CHAPTER, NOT A MODE. Skip: "I go to the
+  // fucking homework/solution page AND I FUCKING MARK." The handoff redeem was
+  // mounted only under `workspace=classroom-problems`, so the sole way to
+  // become an instructor was the surface he rejected: with the mode he got
+  // that surface, and without it `/api/classroom/me` answered 401 and the
+  // marking layer never mounted. Redeeming here makes a handoff link open the
+  // document as instructor. With no `handoff` param this wrapper is inert --
+  // `ready` starts true and children render immediately.
+  return <ClassroomInstructorHandoff><DocumentApp /></ClassroomInstructorHandoff>
 }
 
 export default App
