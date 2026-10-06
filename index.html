@@ -12,7 +12,7 @@
     <title>tlda</title>
     <style>
       html[data-theme="dark"], html[data-theme="dark"] body { background: #0f0f1a; color: #c0c0d4; }
-      html[data-theme="light"], html[data-theme="light"] body { background: #fff; color: #222; }
+      html[data-theme="light"], html[data-theme="light"] body { background: #d2dfe3; color: #222; }
     </style>
     <script>
       (() => {
@@ -20,7 +20,7 @@
         try { saved = localStorage.getItem('tlda-color-scheme') } catch {}
         const dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-        document.documentElement.style.background = dark ? '#0f0f1a' : '#fff'
+        document.documentElement.style.background = dark ? '#0f0f1a' : '#d2dfe3'
       })()
     </script>
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
