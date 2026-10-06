@@ -644,19 +644,6 @@ function writeSourceBindingRegistry(registry) {
   try { fs.fsyncSync(parentFd) } finally { fs.closeSync(parentFd) }
 }
 
-// A derived book key is kept only in this exact shape; anything else omits it.
-// Absence is UNKNOWN, so there is nothing to default and nothing to preserve:
-// this function deletes and rewrites every row for a daemon on each report, so
-// an older daemon reporting without the field drops it from its rows until a
-// newer report restores it.
-function reportedBookKey(binding) {
-  const key = binding?.bookKey
-  if (!key || typeof key !== 'object') return undefined
-  if (typeof key.repository !== 'string' || !key.repository) return undefined
-  if (typeof key.manifestPath !== 'string' || !key.manifestPath) return undefined
-  return { repository: key.repository, manifestPath: key.manifestPath }
-}
-
 function recordDaemonSourceBindings(daemonKey, reported) {
   const registry = readSourceBindingRegistry()
   for (const [bindingId, row] of Object.entries(registry.bindings || {})) {
@@ -665,7 +652,6 @@ function recordDaemonSourceBindings(daemonKey, reported) {
   const reportedAt = new Date().toISOString()
   for (const binding of reported || []) {
     if (!binding?.bindingId || !binding?.project) continue
-    const bookKey = reportedBookKey(binding)
     registry.bindings[binding.bindingId] = {
       bindingId: binding.bindingId,
       project: binding.project,
@@ -674,7 +660,6 @@ function recordDaemonSourceBindings(daemonKey, reported) {
       ...(binding.kind === 'git' ? { kind: 'git' } : {}),
       ...(binding.kind === 'git' && typeof binding.remote === 'string' ? { remote: binding.remote } : {}),
       ...(binding.kind === 'git' && ['fast-forward', 'auto-merge', 'tlda-project'].includes(binding.mirrorMode) ? { mirrorMode: binding.mirrorMode } : {}),
-      ...(bookKey ? { bookKey } : {}),
     }
   }
   writeSourceBindingRegistry(registry)
