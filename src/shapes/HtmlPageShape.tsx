@@ -18,7 +18,6 @@ import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe,
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
-import { figureShapeProps } from './figureShapeProps'
 import { htmlIframeElements, noteHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } from '../htmlIframeRegistry'
 import { recordPlaceDeparture } from '../placeStack'
 import {
@@ -1422,12 +1421,19 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                 // Locked figures are app-managed, not drawn: pin opacity so
                 // creation never inherits the 0.7 drawing default again.
                 opacity: 1,
-                // Absent optionals omitted, never present-undefined: a
-                // retire+recreate squashes to updated[before, after] and the
-                // diff codec turns ['put', undefined] into ["put",null] on
-                // the JSON wire, which the server schema rejects
-                // (INVALID_RECORD). See figureShapeProps.
-                props: figureShapeProps(shape.id, fig),
+                // Absent optionals stay out: ['put', undefined] goes
+                // ["put",null] on the JSON wire and the schema rejects it.
+                props: {
+                  w: fig.w,
+                  h: fig.h,
+                  svgUrl: fig.svgUrl,
+                  parentShapeId: shape.id,
+                  offsetY: fig.offsetY,
+                  ...(fig.caption ? { caption: fig.caption } : null),
+                  ...(fig.group ? { group: fig.group } : null),
+                  ...(fig.pane ? { paneId: fig.pane } : null),
+                  ...(fig.inline ? { figureIdx: fig.index } : null),
+                },
               })
             } else {
               const existingPane = (existing as any).props.paneId || null
