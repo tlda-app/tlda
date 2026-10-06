@@ -11,7 +11,7 @@ contributes:
       embed-resources: false
       fig-format: svg
       auto-stretch: false
-      html-math-method: mathjax
+      html-math-method: katex
       include-in-header:
         text: |
           <script>

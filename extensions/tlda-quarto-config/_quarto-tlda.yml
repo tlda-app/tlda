@@ -47,7 +47,7 @@ format:
     embed-resources: false
 
     # MathJax: disable accessibility features that interfere with iframe embedding
-    html-math-method: mathjax
+    html-math-method: katex
     include-in-header:
       text: |
         <script>
