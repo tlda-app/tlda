@@ -169,10 +169,15 @@ const customShapeSchemas = {
       svgUrl: T.string,
       parentShapeId: T.string,
       offsetY: T.number,
-      caption: T.optional(T.string),
-      group: T.optional(T.string),
-      figureIdx: T.optional(T.number),
-      paneId: T.optional(T.string),
+      // Nullable, not merely optional: the JSON diff codec turns a client's
+      // ['put', undefined] into ["put", null] on the wire, and a schema that
+      // rejects null kills the pushing session (INVALID_RECORD, 4099) while
+      // old tabs still hold undefined. Readers already treat null as absent.
+      // Must mirror SvgFigureShape exactly.
+      caption: T.optional(T.nullable(T.string)),
+      group: T.optional(T.nullable(T.string)),
+      figureIdx: T.optional(T.nullable(T.number)),
+      paneId: T.optional(T.nullable(T.string)),
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.svg-figure',
@@ -404,6 +409,10 @@ const schema = createTLSchema({
     ...customShapeSchemas,
   },
 })
+
+// Exported for the schema regression test: validation is the behavior under
+// test, and nothing else reaches it except through a live socket.
+export { schema as syncSchema }
 
 // Wrap every record type's validate() to log the actual error before TLDraw
 // swallows it into a generic INVALID_RECORD session rejection.

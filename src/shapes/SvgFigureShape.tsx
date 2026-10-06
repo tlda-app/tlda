@@ -26,10 +26,12 @@ export class SvgFigureShapeUtil extends BaseBoxShapeUtil<any> {
     svgUrl: T.string,
     parentShapeId: T.string,
     offsetY: T.number,
-    caption: T.optional(T.string),
-    group: T.optional(T.string),
-    figureIdx: T.optional(T.number),
-    paneId: T.optional(T.string),
+    // Nullable, not merely optional: mirrors the server schema, which must
+    // accept the null the JSON wire makes of a client's undefined.
+    caption: T.optional(T.nullable(T.string)),
+    group: T.optional(T.nullable(T.string)),
+    figureIdx: T.optional(T.nullable(T.number)),
+    paneId: T.optional(T.nullable(T.string)),
   }
 
   getDefaultProps() {
