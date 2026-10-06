@@ -534,7 +534,13 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // CLI-held mint keeps resolving through the same-run gated calls and after,
   // each browser holds its own session, and no persisted token material ever
   // lands in the handoff rows.
-  const INSTRUCTOR_HANDOFF_TTL_MS = 10 * 60 * 1000
+  // AN HOUR, BECAUSE THE LINK HAS TO TRAVEL TO ANOTHER DEVICE. Ten minutes
+  // assumed the instructor was at the keyboard where it was minted. Skip marks
+  // on an iPad, so the link is read on one machine and opened on another --
+  // "i just want the same shit on my fucking ipad" -- and ten minutes made that
+  // a race he kept losing. Still single-use, still bound to one browser session,
+  // still never returns a token value; only the window to spend it is longer.
+  const INSTRUCTOR_HANDOFF_TTL_MS = 60 * 60 * 1000
   function instructorHandoffUrl(req, courseId, transferCode, { assignment = '' } = {}) {
     const protocol = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
     const origin = `${protocol}://${req.get('host')}`
