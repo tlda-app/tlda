@@ -14,10 +14,10 @@
   --tlda-z-top-control-popover: 11001;
   --tlda-z-modal: 12000;
   --tlda-canvas-background: #fff;
-  /* The field a figure was authored against. Fixed, not themed: a figure's
-     colours — including its black axes — only mean what the author meant if
-     what is behind them is the white page they were drawn on. */
-  --tlda-figure-plate: #ffffff;
+  /* No plate behind figures (Skip's call, 2026-10-05): transparent in every
+     theme, so the page shows through. Was fixed white so authored colours
+     read on the page they were drawn on; he wants the fill gone. */
+  --tlda-figure-plate: transparent;
   --ui-tone-hidden: 0;
   --ui-tone-dormant: 0.2;
   --ui-tone-rest: 0.55;
