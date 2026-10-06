@@ -26,6 +26,7 @@ import { ProjectLifecycleStatusIndex, UNKNOWN_PROJECT_LIFECYCLE_STATUS } from '.
 import { ProjectFilesStoreClient } from './project-files-store-client.mjs'
 import { formatForDocumentPath } from '../../shared/document-roots.mjs'
 import { documentAxes } from '../../shared/document-formats.mjs'
+import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { scanTexDependencyClosure } from '../../shared/tex-deps.mjs'
 import { documentRootsIn, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
@@ -133,27 +134,24 @@ export async function readProject(name) {
 }
 
 /**
- * The Quarto project config a revision carries, or null when it carries none.
+ * The first Quarto project config among `names` in `commit`, or null when it holds none.
  *
- * ONE batched blob read, not a materialization: the four candidate names go in
- * one `readRevisionFiles` call. The name order and the pointer rule are the
- * same rule `liveRootsDeclaredAt` (build-dispatch.mjs) reads by — `_quarto.yml`
- * is a git symlink in this course (mode 120000, whose bytes are the target
- * path), so a pointer string is not a config and the first object declaring a
+ * Factored out of `readQuartoConfigAtRevision` so the revision read and the build-tree
+ * read below cannot drift in the one rule that matters: the name ORDER and the pointer
+ * rule. `_quarto.yml` is a git symlink in this course (mode 120000, whose bytes are the
+ * target path), so a pointer string is not a config, and the first object declaring a
  * project or a book wins.
  *
- * Throws naming project/revision/cause when the read itself fails or the bytes
- * are not YAML. Absence (no revision, no candidates, no declaring config)
- * returns null and is a valid no-book answer, not an error.
+ * `where` appears only in error text, so a failure names the commit the reader asked
+ * about rather than one it had to derive.
  */
-export async function readQuartoConfigAtRevision(project, revision) {
-  if (!revision) return null
+async function readQuartoConfigAtCommit(project, commit, where) {
   const names = [...QUARTO_NAMES, ...BOOK_NAMES]
   let blobs
   try {
-    blobs = await (await sourceLifecycleStore(project)).readRevisionFiles(revision, names)
+    blobs = await (await sourceLifecycleStore(project)).readRevisionFiles(commit, names)
   } catch (error) {
-    throw new Error(`${project}: could not read its accepted manifest at ${revision}: ${error?.message || error}`)
+    throw new Error(`${project}: could not read its accepted manifest at ${where}: ${error?.message || error}`)
   }
   for (const name of names) {
     const bytes = blobs.get(name)
@@ -162,11 +160,74 @@ export async function readQuartoConfigAtRevision(project, revision) {
     try {
       parsed = parseYaml(bytes.toString('utf8'))
     } catch (error) {
-      throw new Error(`${project}: ${name} at ${revision} is not readable as YAML: ${error?.message || error}`)
+      throw new Error(`${project}: ${name} at ${where} is not readable as YAML: ${error?.message || error}`)
     }
     if (parsed?.project || parsed?.book) return { rel: name, parsed }
   }
   return null
+}
+
+/**
+ * The Quarto project config a revision's BUILD TREE carries, or null when there is none
+ * to read.
+ *
+ * WHY THE BUILD TREE AND NOT THE REVISION. A revision is the document closure, which
+ * deliberately omits files the render needs; the build tree is the fuller commit the
+ * revision names for assembly. `shared/build-tree-trailers.mjs` puts it plainly: the
+ * closure "is what gets versioned ... and what triggers rebuilds", so "the revision
+ * names a second, fuller commit for assembly and keeps its own identity".
+ *
+ * A Quarto config is a render input rather than a versioned document — Skip, 2026-10-02:
+ * *"TLDA VERSIONS THE FUCKING DOCUMENTS / NOT THE FUCKING IN-REPO CODE"* — so the build
+ * tree is where it lives, and the closure is where it does not. Measured on five of his
+ * book items 2026-10-06: `_quarto.yml` absent from every item's revision and present in
+ * every item's build tree.
+ *
+ * The alternative was declaring the config as a second document root, which puts a
+ * render input in the versioned set. Quarto rejects that on exactly those grounds —
+ * measured: `ERROR: Can't determine execution engine for _quarto.yml` — because a
+ * declared root is a thing to build.
+ *
+ * NO SILENT FALLBACK TO THE CLOSURE. A revision naming no build tree returns
+ * `{ config: null, buildTree: null }` and the caller decides; it never quietly reads the
+ * revision instead, because a config found in a closure and a config found in a build
+ * tree are different facts about the project. `build-tree-trailers.mjs` again:
+ * "ABSENCE IS NOT A SIGNAL, AND NOT A PERMISSION."
+ *
+ * Returns `{ config, buildTree }` — `config` as `readQuartoConfigAtRevision` returns it,
+ * and `buildTree` the commit the bytes came from, so a caller can say where it read.
+ * Throws when the revision's message is malformed, when the read fails, or when the
+ * bytes are not YAML; a revision that names no build tree is not an error.
+ */
+export async function readQuartoConfigAtBuildTree(project, revision) {
+  if (!revision) return { config: null, buildTree: null }
+  let message
+  try {
+    const lifecycle = await sourceLifecycleStore(project)
+    const git = await lifecycle.gitRepository()
+    message = (await git.readCommitMeta(revision))?.message
+  } catch (error) {
+    throw new Error(`${project}: could not read revision ${revision} to find its build tree: ${error?.message || error}`)
+  }
+  // Malformed is not absent, and `parseBuildTreeTrailer` already refuses rather than
+  // choosing between two trailers. Letting that throw travel is the point: a message
+  // naming two trees must not resolve to whichever came first.
+  const buildTree = parseBuildTreeTrailer(message)
+  if (!buildTree) return { config: null, buildTree: null }
+  return { config: await readQuartoConfigAtCommit(project, buildTree, `build tree ${buildTree}`), buildTree }
+}
+
+
+/**
+ * The Quarto project config a revision carries, or null when it carries none.
+ *
+ * Unchanged behaviour: the closure is what it reads. `readQuartoConfigAtBuildTree` is
+ * the other question — what the render saw — and the two now share one implementation
+ * of the name order and the pointer rule rather than two copies of it.
+ */
+export async function readQuartoConfigAtRevision(project, revision) {
+  if (!revision) return null
+  return readQuartoConfigAtCommit(project, revision, revision)
 }
 
 // No default for mainFile. A caller that does not name one does not know one,
