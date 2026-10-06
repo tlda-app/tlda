@@ -162,7 +162,11 @@ async function deriveOne(name, records, boundProjects) {
     return { error: { owner: name, revision, cause: error?.message || String(error) } }
   }
   const items = config ? bookRootsFrom(config.parsed) : []
-  if (items.length === 0) return null
+  if (items.length === 0) {
+    const primaryError = primaryManifestError({ owner: name, revision, config })
+    if (primaryError) return { error: primaryError }
+    return null
+  }
   // A project that is itself an item of the manifest it carries is a member,
   // not another container for that same manifest — measured on ordinary
   // items deriving byte-identical repeats of the owner's book. The naming
@@ -247,6 +251,27 @@ function coalesceRepeatedCarriers(survivors) {
  * existing order rather than promoting a carrier by guess.
  */
 export const PRIMARY_BOOK_OWNER = 'qtm285-book'
+
+/**
+ * The primary failing loud. Every other owner without a readable manifest is
+ * correctly silent — most projects never carry one. But the pinned book
+ * resolving to nothing is never nothing: it is the index fold and every
+ * member TOC flipping at once (measured: a manifest-less accept at 02:34
+ * took the collection with no error and cost the chase). So a primary owner
+ * with an accepted revision and no readable manifest returns an error entry
+ * for the existing visible owner-row path instead of null. Not a retry and
+ * not a guess at an older manifest: it says what is wrong, where he looks.
+ */
+export function primaryManifestError({ owner, revision, config }) {
+  if (owner !== PRIMARY_BOOK_OWNER) return null
+  if (!revision) return null
+  if (config) return null
+  return {
+    owner,
+    revision,
+    cause: `Book manifest missing from accepted revision ${String(revision).slice(0, 8)} — that tree carries no _quarto.yml with a book declaration`,
+  }
+}
 
 /**
  * Every book collection on this server, derived live.

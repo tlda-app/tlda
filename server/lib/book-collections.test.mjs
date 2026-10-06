@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PRIMARY_BOOK_OWNER, boundProjectSet, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
+import { PRIMARY_BOOK_OWNER, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
 import { setProjectPathOverride } from './project-store.mjs'
 
 function record(name, { mainFile = null, roots = [], archived = false, built = null, created = '2026-09-01T00:00:00.000Z' } = {}) {
@@ -134,6 +134,19 @@ test('PRIMARY_BOOK_OWNER is the manifest-derived owner, changed only by re-deriv
   // means the book moved and the derivation must be redone — never an edit
   // to taste, and never a second carrier promoted by guess.
   assert.equal(PRIMARY_BOOK_OWNER, 'qtm285-book')
+})
+
+test('primaryManifestError fails loud only for the unreadable primary manifest', () => {
+  const err = primaryManifestError({ owner: 'qtm285-book', revision: '8f89190ec1d08b1205c1309ffb4451f605d01121', config: null })
+  assert.ok(err)
+  assert.equal(err.owner, 'qtm285-book')
+  assert.equal(err.revision, '8f89190ec1d08b1205c1309ffb4451f605d01121')
+  assert.match(err.cause, /Book manifest missing from accepted revision 8f89190e/)
+  // Every other shape stays silent: ordinary owners, no revision yet, and a
+  // manifest that reads (even one yielding no items).
+  assert.equal(primaryManifestError({ owner: 'other', revision: 'abc123', config: null }), null)
+  assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: null, config: null }), null)
+  assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: 'abc123', config: { parsed: {} } }), null)
 })
 
 test('servedMemberTitle reads the built page title, null when there is none', () => {
