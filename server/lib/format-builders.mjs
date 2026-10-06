@@ -68,6 +68,24 @@ export async function withBuildLog(name, run) {
     return await run(addLog)
   } catch (e) {
     lines.push(`[build] ${e?.message || String(e)}`)
+    // AND THE CHILD'S WHOLE OUTPUT, UNTRUNCATED. The message above is the card
+    // the UI shows, and it is deliberately bounded; `childFailureDetail` keeps
+    // the ends and drops the middle so a long stderr cannot crowd out the other
+    // stream. That bound is right for a card and wrong for this file, which
+    // nobody opens unless something already failed.
+    //
+    // The cost of not doing it, measured 2026-10-06: every classroom submission
+    // render on pic failed with `ERROR: Theme file compilation failed:` and an
+    // empty message, because Quarto prints nothing after that colon. The real
+    // evidence -- dart-sass rejecting an argument and dumping its usage -- was
+    // in the part of stderr the card drops. A day went into eliminating memory,
+    // tmpdir, caches, the build instance, rlimits, the filesystem and the clone
+    // copy against a message that was in the process's own output the whole
+    // time.
+    for (const [label, stream] of [['stderr', e?.stderr], ['stdout', e?.stdout]]) {
+      const text = typeof stream === 'string' ? stream.trim() : ''
+      if (text) lines.push(`[build] full ${label}:\n${text}`)
+    }
     throw e
   } finally {
     try {
