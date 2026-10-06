@@ -1321,6 +1321,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             sourceEditorHistoryKeymap,
             ...(useVim ? [vim()] : []),
             lineNumbers(),
+            history({ minDepth: 10000 }),
             latex(),
             yCollab(ytext, null),
             ...(mergeDocs
