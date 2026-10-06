@@ -1199,6 +1199,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   function reportFigures() {
     var result = [];
     var globalIdx = 0;
+    // Membership fingerprint, in index order: every candidate that takes an
+    // index contributes, INCLUDING ones skipped below for an inactive pane.
+    // The index is not stable across document versions — a rebuild can move,
+    // add or remove figures above — so the parent drops all of this page's
+    // figure records when the key changes. Skipped indices are never
+    // re-reported, which is what used to leave stale shapes painting old
+    // figures at old positions indefinitely (measured: records for figures
+    // absent from the current document, with no pane to hide them).
+    var keyParts = [];
 
     // 1. Old-style: <figure> with <img src="...svg">
     var figures = document.querySelectorAll('figure.figure, figure.quarto-float');
@@ -1211,6 +1220,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // number, so a later report cannot re-address a figure that an earlier
       // one already shaped under the same index.
       var figIndex = globalIdx++;
+      keyParts.push('u' + img.src);
       var tabPane = fig.closest('.tab-pane');
       if (tabPane && !tabPane.classList.contains('active')) return;
       var rect = fig.getBoundingClientRect();
@@ -1239,6 +1249,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var wrapper = svg.parentElement;
       if (wrapper.closest('.image-toggle')) return;
       var figIndex = globalIdx++;
+      var inlineFigEl = wrapper.closest('figure');
+      keyParts.push('i' + ((inlineFigEl && inlineFigEl.id) || wrapper.id || ''));
       var tabPane = wrapper.closest('.tab-pane');
       if (tabPane && !tabPane.classList.contains('active')) return;
       // Fix case-sensitive viewBox attribute (svglite outputs lowercase "viewbox")
@@ -1276,8 +1288,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       });
     });
 
-    if (result.length > 0 && window.parent !== window) {
-      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figures: result }, '*');
+    // The key posts even when nothing is reportable: an empty result is
+    // still authoritative — no figure shapes should exist for it — so the
+    // parent clears on a changed key rather than keeping stale records.
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figuresKey: JSON.stringify(keyParts), figures: result }, '*');
     }
   }
 

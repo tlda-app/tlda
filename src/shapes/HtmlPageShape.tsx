@@ -17,6 +17,7 @@ import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
+import { staleFigureShapeIds } from './figureReportInvalidation'
 import { htmlIframeElements, noteHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } from '../htmlIframeRegistry'
 import { recordPlaceDeparture } from '../placeStack'
 import {
@@ -98,6 +99,7 @@ export function getHtmlHeadingY(shapeId: string, anchor: string): number | undef
 export function cleanupHtmlShapeData(shapeId: string) {
   htmlHeadingPositions.delete(shapeId)
   clearHtmlHeadingOutline(shapeId)
+  htmlFigureKeys.delete(shapeId)
   htmlIframeElements.delete(shapeId)
   // The shape is gone, so no reload of it can ever complete. Release the
   // waiters rather than leave them pending on a document that will not arrive.
@@ -122,6 +124,13 @@ export interface ScrollyRegion {
 }
 
 export const htmlScrollyRegions = new Map<string, ScrollyRegion[]>()
+
+// Last figure-membership key reported per page, keyed by shape ID. Figure
+// records are addressed by doc-order index, which a rebuild can reassign,
+// so a changed key retires every record from the old document (see the
+// tlda-figures handler). Skipped inactive-pane indices are never
+// re-reported, which is what used to leave them painting stale figures.
+const htmlFigureKeys = new Map<string, string>()
 
 // What the served page said about its own health, keyed by shape. Reported even
 // when healthy, so "checked and fine" is distinguishable from "never checked".
@@ -1345,6 +1354,21 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         requestAnimationFrame(() => {
           const current = editor.store.get(shape.id) as any
           if (!current) return
+          // Retire records from an older document before rebuilding: the
+          // report's membership key changes exactly when the figure set does,
+          // and anything the new report skips (inactive panes are never
+          // re-reported) would otherwise paint stale figures indefinitely.
+          // Reports without a key (older injected pages) keep the legacy
+          // update-only path.
+          const incomingKey = typeof e.data.figuresKey === 'string' ? e.data.figuresKey : null
+          const lastKey = htmlFigureKeys.get(shape.id)
+          if (incomingKey !== null) htmlFigureKeys.set(shape.id, incomingKey)
+          if (incomingKey !== null && lastKey !== undefined && incomingKey !== lastKey) {
+            const stale = staleFigureShapeIds(editor.store.allRecords(), shape.id)
+            // Locked shapes: deleteShapes skips them, so remove from the
+            // store directly (same reason as RibbonEraserTool).
+            if (stale.length > 0) editor.store.remove(stale as TLShapeId[])
+          }
           const figures = e.data.figures as Array<{
             svgUrl: string; inline?: boolean; offsetX?: number; offsetY: number; w: number; h: number;
             id: string | null; caption: string | null; index: number;
