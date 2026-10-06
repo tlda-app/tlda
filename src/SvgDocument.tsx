@@ -153,6 +153,7 @@ import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
 import { MarkingInkOverlay } from './classroom/MarkingInkOverlay'
+import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { ClassroomConnectorOverlay } from './classroom/ClassroomConnectorOverlay'
 import { ClassroomGradingSurface, type ClassroomGradingSurfaceProps } from './classroom/ClassroomGradingSurface'
 
@@ -1470,6 +1471,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
         {activeMarkingPairs.length > 0 && editorRef.current && (
           <MarkingInkOverlay pairs={activeMarkingPairs} editor={editorRef.current} bookRoomId={roomId} bookProject={projectName} />
         )}
+        {/* Beside the overlay it follows, not in App above it: the bar binds
+            Return to the write target resolved through these pairs, and neither
+            is visible from where it used to mount. `position: fixed`, so the
+            move changes nothing on screen. It self-nulls without marking
+            params, so non-marking surfaces mounting this document see nothing. */}
+        <MarkingLifecycle pairs={activeMarkingPairs} />
         {classroomMarking && editorRef.current && document.pages[0]?.shapeId && document.pages[1]?.shapeId && (
         <ClassroomConnectorOverlay
           editor={editorRef.current}

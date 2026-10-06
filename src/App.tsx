@@ -24,7 +24,6 @@ import { useClassroomManifest } from './classroom/useClassroomManifest'
 import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
 import { HomeworkComparisonWorkspace } from './classroom/HomeworkComparisonWorkspace'
-import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
@@ -662,7 +661,6 @@ function DocumentApp() {
           <ErrorBoundary>
             <BookViewer bookName={state.bookName} members={state.members} derived={state.derived} collection={state.collection} manifestRev={state.manifestRev} onEditorMount={attachAppRecordingEditor} />
           </ErrorBoundary>
-          <MarkingLifecycle />
         </div>
       )
     case 'svg':
@@ -673,7 +671,6 @@ function DocumentApp() {
           <ErrorBoundary>
             <DocumentWithLayers document={state.document} roomId={state.roomId} initialCamera={initialCamera} onEditorMount={attachAppRecordingEditor} />
           </ErrorBoundary>
-          <MarkingLifecycle />
         </div>
       )
   }

@@ -17,6 +17,18 @@ export function markingInkLayerId(contentRef: string, exerciseId: string) {
   return `wm:grading-ink:${contentRef}:${exerciseId}`
 }
 
+/**
+ * The layer-picker row for one open pair, as against the WM view layer above.
+ *
+ * The write target holds THIS id: registering a pair takes the target to it,
+ * so it is the name of "the pair he is marking". The bar resolves the target
+ * through it rather than re-spelling the template — two spellings of this is
+ * how a Return silently means a different pair than the glass.
+ */
+export function markingPickerLayerId(contentRef: string, exerciseId: string) {
+  return `marking:${contentRef}:${exerciseId}` as const
+}
+
 const union = (a: RectLike, b: RectLike): RectLike => {
   const left = Math.min(a.left, b.left)
   const top = Math.min(a.top, b.top)

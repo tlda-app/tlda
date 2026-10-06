@@ -12,14 +12,14 @@ import { ensureViewLayer, getEditorWMCore, removeLayers } from '../wm/editor-wm'
 import { classroomApi } from './api'
 import { AnswerPane } from './AnswerPane'
 import { StudentAnnotationOverlay } from './StudentAnnotationOverlay'
-import { markingInkLayerId } from './markingInkFrame'
+import { markingInkLayerId, markingPickerLayerId } from './markingInkFrame'
 import { useInkFrame } from './useInkFrame'
 
 export interface ActiveMarkingPair {
   exerciseId: string
   studentId: string
-  /** Whose work, as the pager already says it. A picker row naming a person
-   *  by their login is a debug list; this is the name he uses for them. */
+  /** Whose work, as the callout list already says it. A picker row naming a
+   *  person by their login is a debug list; this is the name he uses for them. */
   displayName: string
   contentRef: string
   assignmentId: string
@@ -149,7 +149,7 @@ function MarkedPair({
     () => new URLSearchParams(window.location.search).get('course') || '',
     [],
   )
-  const markingLayerId = `marking:${pair.contentRef}:${pair.exerciseId}` as const
+  const markingLayerId = markingPickerLayerId(pair.contentRef, pair.exerciseId)
   const isWriteTarget = layersValue?.state.target === markingLayerId
   // Which problem's marks these are. Named ONCE, because it is both the stem of
   // the draft room this overlay writes into and the problem `/return` copies
@@ -263,7 +263,7 @@ function MarkedPair({
   // -- so the row never claims a privacy the room behind it does not have.
   useEffect(() => {
     if (!register || !unregister || !frame) return
-    const id = `marking:${pair.contentRef}:${pair.exerciseId}` as const
+    const id = markingPickerLayerId(pair.contentRef, pair.exerciseId)
     register({
       id,
       // Whose work and which problem. The exercise has no human title in the
