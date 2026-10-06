@@ -134,7 +134,7 @@ function panelState(panelId) {
  * into blank and when it comes back, never while it sits either way.
  *
  * @param {string} panelId
- * @param {{blankPx: number, viewportHeight: number, contentHeight: number, paintedRows: number, itemCount: number, mode: string, anchorKey: string|null, anchorOffset: number|null, lastEventId: number, filterKey?: string}} s
+ * @param {{blankPx: number, viewportHeight: number, contentHeight: number, paintedRows: number, itemCount: number, modelTop: number, lastEventId: number, filterKey?: string}} s
  */
 export function notePanelPaint(panelId, s) {
   const st = panelState(panelId)
@@ -157,9 +157,7 @@ export function notePanelPaint(panelId, s) {
     contentHeight: Math.round(s.contentHeight),
     paintedRows: s.paintedRows,
     itemCount: s.itemCount,
-    mode: s.mode,
-    anchorKey: s.anchorKey ?? null,
-    anchorOffset: s.anchorOffset ?? null,
+    modelTop: Math.round(s.modelTop),
     lastEventId: s.lastEventId,
     filterKey: s.filterKey ?? null,
   }

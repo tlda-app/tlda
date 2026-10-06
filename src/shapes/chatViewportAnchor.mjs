@@ -1,44 +1,61 @@
 /**
- * Position for the bottom-anchored chat list.
- *
- * EXPERIMENT (exp/bottom-anchor-chat): Skip's bottom-anchor design from the
- * Oct 4 discussion — position is `tail` or `item+offset`, never a scalar
- * top, and no whole-history height sum exists anywhere on this path.
+ * Viewport preservation for chat reader mode.
  *
  * Skip's invariant: "it's not just, like, nothing changes on your screen when
  * new messages arrive. That includes when it's static. That includes when
  * you're scrolling. The feel of scrolling also doesn't change when new messages
  * arrive. It's just the distance you have to scroll changes. That's the fucking
- * rule." Plus the experiment's governing rule: zero motion except when motion
- * is necessary — extent changes alone never move the viewport.
+ * rule."
  *
- * Representation:
- * - `{ mode: 'tail' }` — the last item's bottom sits at the viewport bottom.
- *   Appending or growing at the bottom moves older rows upward by exactly the
- *   growth, which is the displacement required to keep the newest edge pinned.
- * - `{ mode: 'anchor', key, offset }` — item `key`'s top plus `offset` sits at
- *   the viewport top. Identity-based: growth or arrival anywhere else cannot
- *   move it, because nothing about the position names a pixel sum.
+ * So input state is deliberately not part of this decision. A gesture decides
+ * whether the reader is off the tail; it does not authorize message arrival or
+ * row measurement to move the visible content.
  *
- * Paint derives pixels from the position by walking only the rendered window:
- * tail walks backward from the last item until the viewport is filled (spare
- * space stays ABOVE short histories); anchor paints from the anchor down
- * until the viewport is full. Extent is output only.
- *
- * What this module deliberately does NOT contain: any starts/total walk, any
- * top/offset arithmetic over the history, any scrollTop correction or
- * input-deferral machinery. The old scalar model needed WHETHER/WHEN guards
- * because arrival and measurement wrote pixels; here they write nothing —
- * arrival in anchor mode holds by identity, measurement only re-derives the
- * same paint, and the only scrollTop writes are the gesture-neutral sensor
- * recenter and the user-initiated collapse landing.
+ * That is two questions and they have different answers. WHETHER the reader's
+ * position is preserved never depends on input — the rule above. WHEN the
+ * correction may be written to `scrollTop` does, because the scroller is not
+ * ours while a gesture is in flight: a momentum glide is driven by the
+ * compositor, and writing `scrollTop` mid-glide fights it frame by frame
+ * instead of holding a position. Collapsing the two is what deleted the touch
+ * guard in `7430200ad` and put a jitter under Skip's finger on his phone.
  */
+export function shouldPreserveChatViewport({ scrolledUp, hardLocked, hasAnchor }) {
+  return scrolledUp === true && hardLocked !== true && hasAnchor === true
+}
+
+export function anchoredTailTop({ renderedLastRowTop, renderedLastRowHeight, viewportHeight, fallbackTotal }) {
+  const hasRenderedTail = Number.isFinite(renderedLastRowTop) && Number.isFinite(renderedLastRowHeight)
+  const contentBottom = hasRenderedTail
+    ? renderedLastRowTop + renderedLastRowHeight
+    : fallbackTotal
+  return Math.max(0, contentBottom - viewportHeight)
+}
+
+export function shouldPrefetchEarlierChatHistory({ top, viewportHeight }) {
+  return Number.isFinite(top)
+    && Number.isFinite(viewportHeight)
+    && viewportHeight > 0
+    && top <= viewportHeight
+}
+
+export function nextEarlierChatHistoryWindow(current, initial, maximum = 500) {
+  const floor = Math.max(1, Number(initial) || 1)
+  const size = Math.max(floor, Number(current) || floor)
+  return Math.min(maximum, size * 2)
+}
 
 /**
- * True while the reader's own input owns the scroller. Kept for the outer
- * panel's input plumbing, which still tracks finger-driven scrolls and
- * pointer holds; the list itself writes no scrollTop that would need
- * deferring (recenter is gesture-neutral, collapse is deliberate).
+ * True while the reader's own input owns the scroller, so a geometry correction
+ * must be deferred rather than written.
+ *
+ * `touchScrollActive` spans the whole finger-driven scroll — touchdown through
+ * the momentum glide that outlives the release, until the scroller goes quiet.
+ * That window, not "a pointer is currently down", is the one that matters: an
+ * iOS glide runs with the finger already lifted, which is why a pointer-held
+ * guard recorded one deferral against 211 corrections in Skip's session.
+ *
+ * One definition, so the reconcile path and the scroll path cannot drift into
+ * two notions of "input in flight".
  */
 export function isReaderInputInFlight({
   touchScrollActive,
@@ -50,33 +67,21 @@ export function isReaderInputInFlight({
     || pointerHeldInPanel === true
 }
 
-export function nextEarlierChatHistoryWindow(current, initial, maximum = 500) {
-  const floor = Math.max(1, Number(initial) || 1)
-  const size = Math.max(floor, Number(current) || floor)
-  return Math.min(maximum, size * 2)
-}
-
-// Index-based prefetch trigger: the anchor's row index replaces the old
-// pixel distance from the top. When the reader is within one page of rows
-// from the oldest loaded row, the next older page may be needed. Counts,
-// never sums: row heights vary too much for a count to name a viewport,
-// and the cost of asking early is only an earlier request.
-export function shouldPrefetchEarlierChatHistory({ anchorIndex, window }) {
-  return Number.isInteger(anchorIndex)
-    && anchorIndex >= 0
-    && Number.isFinite(window)
-    && window > 0
-    && anchorIndex <= window
-}
-
 /**
  * Scroll restoration across reload.
  *
- * The persisted state is the live position itself: tail, or the anchor key
- * plus the within-item offset. Records written by the scalar model carry
- * the same anchor shape (topmost item + offset into it), so they restore
- * directly with no pixel walk. The filter key rides along so a filter
- * change never restores a stale position from a different conversation.
+ * A reader scrolled up to a card who reloads lands at the tail: the list
+ * mounts empty and its first population unconditionally scrolls there, so the
+ * card they were looking at is gone from where they were looking. Live keeps
+ * the reader where they were; reload did not, which is the asymmetry Skip
+ * reported as delegate cards missing from history.
+ *
+ * The persisted state is an ANCHOR, not a pixel offset: the key of the topmost
+ * visible item plus the offset into it. A raw modelTop is meaningless against
+ * a different item set, while an anchor either names a row on screen or names
+ * nothing — and nothing restores to the tail, which is the current behaviour.
+ * The filter key rides along so a filter change never restores a stale
+ * position from a different conversation.
  */
 export const CHAT_SCROLL_STORE_VERSION = 1
 
@@ -84,17 +89,65 @@ export function chatScrollStoreKey(panelId) {
   return `tlda:chat-scroll:v1:${String(panelId || '')}`
 }
 
+// The topmost item intersecting modelTop: the row the reader's viewport starts
+// in. `heightOf` resolves measured-or-estimated heights the same way the list
+// geometry does. Null when no row intersects, which is the tail case the
+// caller records as tail rather than as an anchor.
+export function anchorChatScrollPosition(keys, heightOf, modelTop) {
+  if (!Array.isArray(keys) || keys.length === 0) return null
+  if (!Number.isFinite(modelTop) || modelTop < 0) return null
+  let cursor = 0
+  for (const key of keys) {
+    const h = heightOf(key)
+    const height = Number.isFinite(h) && h > 0 ? h : 0
+    if (cursor + height > modelTop) {
+      return { anchorKey: String(key), anchorOffset: modelTop - cursor }
+    }
+    cursor += height
+  }
+  return null
+}
+
+// The accumulated start of one key under the same walk the list geometry
+// builds its `starts` map from. Null when the key is not in this item set,
+// which is a page that does not contain the anchor.
+export function chatScrollStartOf(keys, heightOf, anchorKey) {
+  if (!Array.isArray(keys) || typeof anchorKey !== 'string' || !anchorKey) return null
+  let cursor = 0
+  for (const key of keys) {
+    if (String(key) === anchorKey) return cursor
+    const h = heightOf(key)
+    cursor += Number.isFinite(h) && h > 0 ? h : 0
+  }
+  return null
+}
+
+// Where a saved state puts the reader, or null for "the tail, as today".
+// Null covers: no record, a version bump, a filter change, an explicit tail
+// record, a malformed record, and an anchor whose row is not on screen.
+export function resolveChatScrollRestore(saved, resetKey, startOf) {
+  if (!saved || typeof saved !== 'object') return null
+  if (saved.v !== CHAT_SCROLL_STORE_VERSION) return null
+  if (typeof saved.filterKey !== 'string' || saved.filterKey !== resetKey) return null
+  if (saved.tail === true) return null
+  if (typeof saved.anchorKey !== 'string' || !saved.anchorKey) return null
+  if (!Number.isFinite(saved.anchorOffset) || saved.anchorOffset < 0) return null
+  const start = startOf(saved.anchorKey)
+  if (!Number.isFinite(start) || start < 0) return null
+  return start + saved.anchorOffset
+}
+
 // One decision of a pending mount restore: the first population after a mount
 // may precede the synced filter or the row the anchor names (shape sync and
 // history land after first paint), so a restore that refuses once must WAIT,
 // not fall to the tail. Re-evaluated on every population until it restores or
 // is abandoned. `atTail` is whether the reader is still where the mount put
-// them; `hasKey` answers membership against the CURRENT item set.
-//   restore: jump now ({action:'restore', anchorKey, anchorOffset}).
+// them; `startOf` resolves the anchor key against the CURRENT item set.
+//   restore: jump now ({action:'restore', top}).
 //   hold:    stay at the tail and retry next population.
 //   abandon: normal list behaviour from here (genuine change, reader moved on,
 //            or a record that can never resolve).
-export function decideScrollRestore({ saved, resetKey, atTail, hasKey }) {
+export function decideScrollRestore({ saved, resetKey, atTail, startOf }) {
   if (!saved || typeof saved !== 'object') return { action: 'abandon' }
   if (saved.v !== CHAT_SCROLL_STORE_VERSION) return { action: 'abandon' }
   if (saved.tail === true) return { action: 'abandon' }
@@ -109,12 +162,13 @@ export function decideScrollRestore({ saved, resetKey, atTail, hasKey }) {
   }
   if (typeof saved.anchorKey !== 'string' || !saved.anchorKey) return { action: 'abandon' }
   if (!Number.isFinite(saved.anchorOffset) || saved.anchorOffset < 0) return { action: 'abandon' }
+  const start = startOf(saved.anchorKey)
   // A missing key is either a population that has not arrived yet (history or
   // a derived row lands in a later pass) or an anchor beyond the loaded
   // window. Both hold: the first resolves, the second degrades to the tail,
   // which is the behaviour to this point.
-  if (typeof hasKey !== 'function' || !hasKey(saved.anchorKey)) return { action: 'hold' }
-  return { action: 'restore', anchorKey: saved.anchorKey, anchorOffset: saved.anchorOffset }
+  if (!Number.isFinite(start) || start < 0) return { action: 'hold' }
+  return { action: 'restore', top: start + saved.anchorOffset }
 }
 
 export function readChatScrollState(storage, key) {
@@ -150,10 +204,6 @@ export function writeChatScrollState(storage, key, state) {
 //
 // Null when the remnant is already fully visible: no gratuitous motion on
 // small cards. All rect inputs are viewport-relative (top - scroller.top).
-//
-// Unchanged by the bottom-anchor experiment: the landing writes a sensor
-// delta, and sensor deltas move content 1:1 under the gesture path in both
-// models, so the same write lands the same way.
 export function collapseLandingScrollTop({
   remnantTop,
   remnantBottom,
@@ -165,4 +215,37 @@ export function collapseLandingScrollTop({
   if (remnantTop >= 0 && remnantBottom <= viewportHeight) return null
   const delta = remnantTop - controlViewportY
   return Math.min(Math.max(scrollTop + delta, 0), maxScrollTop)
+}
+
+export function preserveChatViewportAcrossArrival({
+  scrollTop,
+  scrollHeight,
+  anchorTop,
+  currentAnchorTop,
+  scrolledUp,
+  hardLocked,
+  hasAnchor,
+  scrollVelocity = 0,
+  touchScrollActive,
+  explicitScrollInput,
+  pointerHeldInPanel,
+}) {
+  if (!shouldPreserveChatViewport({ scrolledUp, hardLocked, hasAnchor })) {
+    return { scrollTop, scrollHeight, scrollVelocity, delta: 0, preserved: false, deferred: false }
+  }
+  // The anchor is still held and still owed a correction; only the write waits.
+  // Deferring is not declining to preserve the viewport, which is why this
+  // returns the position unchanged rather than a delta of zero.
+  if (isReaderInputInFlight({ touchScrollActive, explicitScrollInput, pointerHeldInPanel })) {
+    return { scrollTop, scrollHeight, scrollVelocity, delta: 0, preserved: false, deferred: true }
+  }
+  const delta = currentAnchorTop - anchorTop
+  return {
+    scrollTop: scrollTop + delta,
+    scrollHeight,
+    scrollVelocity,
+    delta,
+    preserved: Math.abs(delta) > 0.5,
+    deferred: false,
+  }
 }
