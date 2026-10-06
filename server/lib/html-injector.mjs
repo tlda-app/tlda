@@ -1834,6 +1834,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // chain -- sticky, section, page -- was already visible, so this one rule
       // was the whole of it.
       '.reveal-viewport.reveal-scroll .scroll-page-content{height:100%!important;overflow:visible!important}',
+      // The slide section is reveal-centred (top:50% plus translate(-50%,-50%))
+      // inside its page, so in a grown page the content starts (H-1000)/2 below
+      // the top and ends that far past the box: measured, every grown slide on
+      // one deck overshot by exactly its offset (worst 234px), and the
+      // strip-sized iframe viewport cut it there -- the severed equation at the
+      // frame with empty canvas below. Pin the section to the page top instead:
+      // tops parallel, bottoms free. Short slides are already effectively top
+      // (a centred 1000-box in a 1000-page sits at 0), so only grown slides
+      // move, upward into their own frames. Direct child only: anything nested
+      // keeps reveal's behaviour relative to its outer.
+      '.reveal-viewport.reveal-scroll .scroll-page-content>section{top:0!important;left:0!important;transform:none!important}',
       // Reveal's scroll-snap markers. They are siblings of the slide inside
       // .scroll-page, they inherit the strip's height the same way the boxes
       // above did -- measured at 1290 x 31000, 39 of them -- and being later in
