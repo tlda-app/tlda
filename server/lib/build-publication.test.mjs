@@ -561,3 +561,46 @@ test('a unit publish overlays its document and leaves live-only files standing',
     for (const dir of [root, baseRoot, unitRoot]) rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// 2026-10-06: overlapping builds publish with stale seeds. Build B materializes
+// (seeds) before build A publishes, so B's staged tree lacks A's
+// `output/_assets/<buildId>/` tree — and the wholesale swap deleted it,
+// unstyled every page older than the wipe (measured: 143s renders at ~60s
+// cadence; an older tree serving 200 while a newer one 404d). The swap must
+// preserve live `_assets` trees its staged tree does not hold, judged against
+// what is on disk at swap time rather than what the seed carried.
+test('a publish preserves live _assets trees newer than its own seed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-publish-assets-preserve-'))
+  const aRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-assets-a-'))
+  const bRoot = mkdtempSync(join(tmpdir(), 'tlda-publish-assets-b-'))
+  const name = 'paper'
+  try {
+    await initProjectStore(root)
+    createProject({ name, mainFile: 'main.md', format: 'markdown' })
+    const lifecycle = await sourceLifecycleStore(name)
+    const git = await lifecycle.gitRepository()
+    const revA = await git.acceptRevision({ project: name, files: [{ path: 'main.md', content: 'a' }], message: 'a' })
+    await git.advanceHead(name, revA, null)
+    const revB = await git.acceptRevision({ project: name, parent: revA, files: [{ path: 'main.md', content: 'b' }], message: 'b' })
+    const aProject = instance(aRoot, name, 'a artifact')
+    mkdirSync(join(aProject, 'output', '_assets', 'build-aaa'), { recursive: true })
+    writeFileSync(join(aProject, 'output', '_assets', 'build-aaa', 'tippy.css'), 'a css')
+    // Build B's staged tree was seeded before A published: its own tree only.
+    const bProject = instance(bRoot, name, 'b artifact')
+    mkdirSync(join(bProject, 'output', '_assets', 'build-bbb'), { recursive: true })
+    writeFileSync(join(bProject, 'output', '_assets', 'build-bbb', 'tippy.css'), 'b css')
+
+    const a = await publishBuildInstance(name, revA, null, aProject, [])
+    assert.equal(a.published, true)
+    assert.equal(readFileSync(join(root, name, 'output', '_assets', 'build-aaa', 'tippy.css'), 'utf8'), 'a css')
+
+    const b = await publishBuildInstance(name, revB, null, bProject, [])
+    assert.equal(b.published, true)
+    assert.equal(readFileSync(join(root, name, 'output', '_assets', 'build-bbb', 'tippy.css'), 'utf8'), 'b css')
+    assert.equal(readFileSync(join(root, name, 'output', '_assets', 'build-aaa', 'tippy.css'), 'utf8'), 'a css',
+      'a publish must not delete live _assets trees its stale seed never carried')
+  } finally {
+    await closeProjectStore()
+    for (const dir of [root, aRoot, bRoot]) rmSync(dir, { recursive: true, force: true })
+  }
+})

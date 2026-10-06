@@ -303,6 +303,34 @@ function restoreAside(live, held) {
   renameSync(held, live)
 }
 
+// `output/_assets/<buildId>/` trees are keyed by build identity, not by path:
+// a page built earlier keeps the assets it was built with, so the live tree
+// accumulates one entry per build. But the staged tree was seeded when its
+// build materialized — before the concurrent publishes that landed while it
+// rendered — so a wholesale swap deletes every tree newer than the seed.
+// Measured 2026-10-06: overlapping qmd builds (143s renders, ~60s cadence)
+// wiped each other's pinned CSS and unstyled every page older than the wipe.
+//
+// The comparison is against what is on disk at swap time, never against what
+// the seed carried: the seed being stale IS the bug. Nothing here deletes or
+// overwrites — a live entry the staged tree already holds is left alone, so
+// this cannot regress the new build's own bytes — and the merge lands in the
+// staged slot inside this transaction, so a rollback discards it with the rest.
+async function preserveLiveAssetTrees(liveOutput, stagedOutput) {
+  if (!existsSync(stagedOutput)) return 0
+  const liveAssets = join(liveOutput, '_assets')
+  if (!existsSync(liveAssets)) return 0
+  let preserved = 0
+  for (const entry of readdirSync(liveAssets)) {
+    const target = join(stagedOutput, '_assets', entry)
+    if (existsSync(target)) continue
+    mkdirSync(join(stagedOutput, '_assets'), { recursive: true })
+    await cloneTree(join(liveAssets, entry), target)
+    preserved += 1
+  }
+  return preserved
+}
+
 // The only files a FAILED build is allowed to move into the live project.
 // Named here, once, so the set is the thing you read rather than something you
 // reconstruct from a call site: a failed build must never replace a working
@@ -818,6 +846,16 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
           stage: 'at-swap',
         })
         return { published: false, stale: true, sourceRevision, currentHead }
+      }
+      // A wholesale `output` swap replaces the live tree with one seeded when
+      // this build materialized — before the concurrent publishes that landed
+      // while it rendered. Fold their `_assets` trees back in first, judged
+      // against the live tree as it stands under this lock. Per-file applies
+      // never remove, so they need nothing.
+      if (staging.includes('output') && !scopedApply.has('output')) {
+        const stagedOutput = join(transaction, `new-${transactionSlot('output')}`)
+        const preserved = await preserveLiveAssetTrees(join(liveProject, 'output'), stagedOutput)
+        if (preserved > 0) console.log(`[build:${name}] publish preserved ${preserved} live _assets tree(s) newer than the seed`)
       }
       // Per-file items land here: the staleness check passed, and this try
       // is the one whose catch rolls the apply back. A stale return above
