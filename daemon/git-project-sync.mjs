@@ -1,4 +1,4 @@
-import { execFile as execFileCb } from 'node:child_process'
+import { execFile as execFileCb, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -46,6 +46,47 @@ function isTransientPushFailure(error, elapsedMs) {
   if (elapsedMs >= PROPOSAL_PUSH_TIMEOUT_MS) return true
   const output = `${error.stdout || ''}\n${error.stderr || ''}\n${error.message || ''}`
   return /timed out|ETIMEDOUT|ECONNRESET|EPIPE|EAI_AGAIN|socket hang up|RPC failed; HTTP (502|503|504)/i.test(output)
+}
+
+// What a killed proposal push reports. The bound exists for the hang where
+// the server never sees the request, but the same kill also destroys a slow
+// server answer — including a refusal — and replaces it with nothing. The
+// message states which was observed, with the evidence inline: elapsed time,
+// the bound by name, the project and ref, and whatever client output arrived
+// before the kill, with when it was observed. No imperative: it states what
+// happened. Only "remote:" lines, a WrongHead verdict, or an HTTP status
+// count as a server response; local progress does not.
+export function describeProposalPushTimeout({ project, revision, proposalRef, elapsedMs, timeoutMs, stdout, stderr, stdoutBytes, stderrBytes, incremental, firstOutputAtMs, lastOutputAtMs, truncated }) {
+  const redactedStdout = redactUrlCredentials(String(stdout || ''))
+  const redactedStderr = redactUrlCredentials(String(stderr || ''))
+  const combined = `${redactedStdout}\n${redactedStderr}`.trim()
+  const remoteLineCount = combined ? combined.split('\n').filter(line => /^\s*remote:/i.test(line)).length : 0
+  const hasWrongHead = /WrongHead\s+[0-9a-f]{40}/i.test(combined)
+  const hasHttp = /RPC failed; HTTP \d{3}/i.test(combined)
+  const serverResponded = remoteLineCount > 0 || hasWrongHead || hasHttp
+  const shortRev = String(revision || '').slice(0, 12)
+  const base = `${project}: proposal push for ${shortRev} to ${proposalRef} timed out after ${elapsedMs}ms (bound PROPOSAL_PUSH_TIMEOUT_MS=${timeoutMs}ms) and the client was killed (SIGTERM)`
+  const outBytes = Number.isFinite(stdoutBytes) ? stdoutBytes : Buffer.byteLength(String(stdout || ''), 'utf8')
+  const errBytes = Number.isFinite(stderrBytes) ? stderrBytes : Buffer.byteLength(String(stderr || ''), 'utf8')
+  const timing = firstOutputAtMs == null ? null : `first byte ${firstOutputAtMs}ms after start, last ${lastOutputAtMs}ms`
+  const truncNote = truncated ? ', output truncated at 64MB' : ''
+  if (incremental && serverResponded) {
+    return `${base}: the server responded and the response was not handled. Server output observed incrementally before the kill (${remoteLineCount} "remote:" line${remoteLineCount === 1 ? '' : 's'}, ${outBytes} bytes stdout, ${errBytes} bytes stderr, ${timing}${truncNote}):\n${combined}`
+  }
+  if (incremental && !serverResponded) {
+    const observed = timing
+      ? `${outBytes} bytes stdout, ${errBytes} bytes stderr, ${timing}`
+      : `${outBytes} bytes stdout, ${errBytes} bytes stderr, no bytes`
+    const tail = combined
+      ? `:\n${combined}`
+      : '.'
+    return `${base}: no server response was seen. Client output observed incrementally before the kill (${observed}; no "remote:" lines, no WrongHead, no HTTP status${truncNote})${tail}`
+  }
+  if (!incremental && serverResponded) {
+    return `${base}: the server responded and the response was not handled. Server output in post-exit capture (${outBytes} bytes stdout, ${errBytes} bytes stderr; incremental capture unavailable under test runner):\n${combined}`
+  }
+  const tail = combined ? ` Post-exit output:\n${combined}` : ''
+  return `${base}: could not determine whether the server responded because incremental capture was unavailable (push ran under a test runner; post-exit stdout ${outBytes} bytes, stderr ${errBytes} bytes, no "remote:" lines). Post-exit output does not prove the server was silent because a killed client's buffered output is discarded before it is reported.${tail}`
 }
 
 export function safeRefPart(value) {
@@ -151,6 +192,125 @@ export function createGitProjectSync({
     } catch (error) {
       throw redactProcessError(error)
     }
+  }
+
+  // The proposal push with incremental capture. A SIGTERMed client's buffered
+  // output is what a post-exit read throws away, so this keeps every chunk as
+  // it arrives and reports it when the bound fires. Under a test runner there
+  // is no child to watch, so a timeout there reports post-exit output with
+  // the capture gap named rather than guessed.
+  async function runProposalPush(args, { revision, proposalRef, timeoutMs }) {
+    const startedAt = Date.now()
+    if (runGit) {
+      try {
+        return await git(args, { timeout: timeoutMs })
+      } catch (error) {
+        const elapsedMs = Date.now() - startedAt
+        if (error && typeof error === 'object' && elapsedMs >= timeoutMs && (error.killed === true || error.signal != null)) {
+          const stdout = String(error.stdout || '')
+          const stderr = String(error.stderr || '')
+          const message = describeProposalPushTimeout({
+            project, revision, proposalRef, elapsedMs, timeoutMs, stdout, stderr,
+            stdoutBytes: Buffer.byteLength(stdout, 'utf8'), stderrBytes: Buffer.byteLength(stderr, 'utf8'),
+            incremental: false, firstOutputAtMs: null, lastOutputAtMs: null, truncated: false,
+          })
+          const previous = String(error.message || '')
+          error.message = message
+          if (typeof error.stack === 'string' && previous && error.stack.startsWith('Error: ')) {
+            error.stack = `Error: ${message}${error.stack.slice(`Error: ${previous}`.length)}`
+          }
+        }
+        throw error
+      }
+    }
+    return await new Promise((resolve, reject) => {
+      let stdout = ''
+      let stderr = ''
+      let stdoutBytes = 0
+      let stderrBytes = 0
+      let firstOutputAtMs = null
+      let lastOutputAtMs = null
+      let truncated = false
+      const MAX_OUTPUT = 64 * 1024 * 1024
+      const noteOutput = () => {
+        const atMs = Date.now() - startedAt
+        if (firstOutputAtMs === null) firstOutputAtMs = atMs
+        lastOutputAtMs = atMs
+      }
+      let child
+      try {
+        child = spawn('git', args, { cwd: sourceDir })
+      } catch (spawnError) {
+        reject(redactProcessError(spawnError))
+        return
+      }
+      let settled = false
+      const timer = setTimeout(() => {
+        // Report on the bound, not on the grandchildren: a hook holding the
+        // pipes open keeps `close` back past the kill (measured 20.7s on a
+        // 10s bound), while execFile reports in 3.0s on a 3s bound. The chunks
+        // so far are the evidence; nothing further from this client matters.
+        if (settled) return
+        settled = true
+        try { child.kill('SIGTERM') } catch {
+          // Already exited; the kill is best-effort.
+        }
+        try { child.stdout.destroy() } catch {
+          // Already closed; releasing the pipe is best-effort.
+        }
+        try { child.stderr.destroy() } catch {
+          // Already closed; releasing the pipe is best-effort.
+        }
+        const elapsedMs = Date.now() - startedAt
+        const message = describeProposalPushTimeout({
+          project, revision, proposalRef, elapsedMs, timeoutMs, stdout, stderr,
+          stdoutBytes, stderrBytes, incremental: true, firstOutputAtMs, lastOutputAtMs, truncated,
+        })
+        const timeoutError = new Error(message)
+        timeoutError.killed = true
+        timeoutError.signal = 'SIGTERM'
+        timeoutError.code = null
+        timeoutError.stdout = stdout
+        timeoutError.stderr = stderr
+        timeoutError.cmd = redactUrlCredentials(`git ${args.join(' ')}`)
+        reject(redactProcessError(timeoutError))
+      }, timeoutMs)
+      child.stdout.on('data', chunk => {
+        noteOutput()
+        stdoutBytes += chunk.length
+        if (stdoutBytes + stderrBytes <= MAX_OUTPUT) stdout += chunk.toString('utf8')
+        else truncated = true
+      })
+      child.stderr.on('data', chunk => {
+        noteOutput()
+        stderrBytes += chunk.length
+        if (stdoutBytes + stderrBytes <= MAX_OUTPUT) stderr += chunk.toString('utf8')
+        else truncated = true
+      })
+      child.on('error', spawnError => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(redactProcessError(spawnError))
+      })
+      child.on('close', (code, signal) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (code === 0) {
+          resolve({ stdout, stderr })
+          return
+        }
+        const cmdText = redactUrlCredentials(`git ${args.join(' ')}`)
+        const failure = new Error(`Command failed: ${cmdText}\n${redactUrlCredentials(String(stderr || ''))}`)
+        failure.code = code
+        failure.signal = signal ?? null
+        failure.stdout = stdout
+        failure.stderr = stderr
+        failure.cmd = cmdText
+        reject(redactProcessError(failure))
+      })
+    })
   }
 
   async function rev(ref) {
@@ -972,7 +1132,7 @@ export function createGitProjectSync({
         const startedAt = Date.now()
         log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} started`)
         try {
-          const result = await git(['push', '--porcelain', target, `${revision}:${proposalRef}`], { timeout: PROPOSAL_PUSH_TIMEOUT_MS })
+          const result = await runProposalPush(['push', '--porcelain', target, `${revision}:${proposalRef}`], { revision, proposalRef, timeoutMs: PROPOSAL_PUSH_TIMEOUT_MS })
           log.info?.(`${project}: proposal push binding ${bindingPart} revision ${revision} attempt ${attempt}/${PROPOSAL_PUSH_ATTEMPTS} completed in ${Date.now() - startedAt}ms`)
           return result
         } catch (attemptError) {
