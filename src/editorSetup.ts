@@ -558,6 +558,9 @@ async function reconcileSlideLayout(editor: Editor, document: SvgDocument): Prom
     document.pages.length = 0
     document.pages.push(...fresh.pages)
     document.slideInfo = fresh.slideInfo
+    // Navigation bounds itself by deckLayout.rects.length: without this, a
+    // rebuild that adds slides strands a held tab at the old last slide.
+    document.deckLayout = fresh.deckLayout
     createSlidesShapes(editor, document)
     console.log(`[Reload] Slide layout refreshed (${previousCount} \u2192 ${fresh.pages.length}); reconciled slide shapes`)
   } catch (e) {
