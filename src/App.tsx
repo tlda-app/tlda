@@ -22,7 +22,6 @@ import { ClassroomDeviceTransferRedeem } from './classroom/ClassroomDeviceTransf
 import { ClassroomInstructorHandoff } from './classroom/ClassroomInstructorHandoff'
 import { useClassroomManifest } from './classroom/useClassroomManifest'
 import { classroomApi, type ClassroomIdentity } from './classroom/api'
-import { ProblemMarking } from './classroom/ProblemMarking'
 import { StudentWork } from './classroom/StudentWork'
 import { HomeworkComparisonWorkspace } from './classroom/HomeworkComparisonWorkspace'
 import { MarkingLifecycle } from './classroom/MarkingLifecycle'
@@ -60,7 +59,14 @@ function standaloneWorkspace() {
 }
 function isStandaloneWorkspaceRoute() {
   const workspace = standaloneWorkspace()
-  return workspace === 'classroom-gradebook' || workspace === 'classroom-problems' || workspace === 'classroom-work' || workspace === 'classroom-comparison' || workspace === 'classroom-register' || workspace === 'classroom-transfer'
+  // `classroom-problems` IS NOT A ROUTE. Skip rejected that mode outright --
+  // "it's just supposed to look like the ordinary solution chapter, it IS the
+  // solution chapter, and it's not a mode" -- and then "just fucking make that
+  // useless". Links carrying it still work: they fall through to the document
+  // surface, where the handoff redeems and marking happens on the homework page
+  // itself. The param is inert rather than an error, so nothing minted earlier
+  // dead-ends.
+  return workspace === 'classroom-gradebook' || workspace === 'classroom-work' || workspace === 'classroom-comparison' || workspace === 'classroom-register' || workspace === 'classroom-transfer'
 }
 // Fetch auth level (presenter permission) — fire and forget, UI updates reactively.
 // The standalone gradebook uses its classroom API request instead of viewer auth state.
@@ -1818,7 +1824,6 @@ function App() {
       <ErrorBoundary>
         {standaloneWorkspace() === 'classroom-register' ? <ClassroomRegistration />
           : standaloneWorkspace() === 'classroom-transfer' ? <ClassroomDeviceTransferRedeem />
-          : standaloneWorkspace() === 'classroom-problems' ? <ClassroomInstructorHandoff><ProblemMarking /></ClassroomInstructorHandoff>
           : standaloneWorkspace() === 'classroom-work' ? <StudentWork />
           : standaloneWorkspace() === 'classroom-comparison' ? <HomeworkComparisonWorkspace />
           : <GradebookWorkspace />}
