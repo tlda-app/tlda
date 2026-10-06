@@ -13,7 +13,12 @@
   --tlda-z-top-control: 11000;
   --tlda-z-top-control-popover: 11001;
   --tlda-z-modal: 12000;
-  --tlda-canvas-background: #fff;
+  /* Fog, not white (Skip, 2026-10-06, after asking six times): "anything but
+     fucking white ... tlda's fog background color". Embedded documents are
+     deliberately transparent so the canvas shows through, so this is the
+     colour his decks and chapters actually paint. Matches the Fog Light
+     theme's canvas in themes.css. */
+  --tlda-canvas-background: #d2dfe3;
   /* No plate behind figures (Skip's call, 2026-10-05): transparent in every
      theme, so the page shows through. Was fixed white so authored colours
      read on the page they were drawn on; he wants the fill gone. */
