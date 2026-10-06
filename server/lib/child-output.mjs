@@ -149,7 +149,25 @@ export function childFailureDetail(error, { maxOutputChars = 4000 } = {}) {
     // pre-render gate, whose message comes first -- which is why carrying both
     // streams matters more than choosing an end: a gate's output is short and
     // survives whole.
-    .map(([label, value]) => `${label}:\n${value.length > budget ? `…\n${value.slice(-budget)}` : value}`)
+    //
+    // BOTH ENDS, because a long output can be backwards too. A tool that
+    // rejects an argument prints its complaint and then its whole usage text,
+    // so the complaint is at the head and thousands of characters of help push
+    // it out of a tail-only window. That is not hypothetical: on 2026-10-06
+    // every classroom submission render on pic failed with
+    // `ERROR: Theme file compilation failed:` and nothing after it, and the
+    // reason was that dart-sass's message sat in the head this function
+    // discarded while its ~90 lines of usage survived. A day was spent
+    // eliminating memory, tmpdir, caches, the build instance, rlimits, the
+    // filesystem and the clone against a message we had thrown away ourselves.
+    .map(([label, value]) => {
+      if (value.length <= budget) return `${label}:\n${value}`
+      // Head gets the larger share: a complaint is short and specific, a tail
+      // is usually progress noise. Keep enough tail to carry a stack frame.
+      const tail = Math.floor(budget / 3)
+      const head = budget - tail
+      return `${label}:\n${value.slice(0, head)}\n…\n${value.slice(-tail)}`
+    })
     .join('\n')
   return `${how}. Its last output was:\n${printed}`
 }
