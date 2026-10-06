@@ -15,6 +15,19 @@
  * Nested sections = vertical slide groups; we flatten them.
  */
 
+const SLIDES_CONTAINER = /<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bslides\b)[^>]*>/i
+
+/**
+ * Whether the HTML holds a reveal slides container: the parser's own
+ * precondition, shared so callers can skip non-deck HTML without tripping the
+ * warn below. Quarto/reveal output may add extra classes or attributes, so
+ * this matches the class token instead of one exact tag. No /g flag, so
+ * `test` and `exec` hold no match state between calls.
+ */
+export function hasSlidesContainer(html) {
+  return SLIDES_CONTAINER.test(html)
+}
+
 /** Deck dimensions from Reveal.initialize({ width: N, height: N }), or reveal's defaults. */
 function readDeckDimensions(html) {
   let width = 960
@@ -38,9 +51,8 @@ export function parseRevealSlides(html) {
 
   const { width, height } = readDeckDimensions(html)
 
-  // Find the reveal slides container. Quarto/reveal output may add extra
-  // classes or attributes, so match the class token instead of one exact tag.
-  const slidesMatch = /<div\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bslides\b)[^>]*>/i.exec(html)
+  // Find the reveal slides container, by the shared pattern above.
+  const slidesMatch = SLIDES_CONTAINER.exec(html)
   if (!slidesMatch) {
     console.warn('[slides-parser] No <div class="slides"> found')
     return { slides, width, height }

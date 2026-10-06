@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { buildQuartoProject, linkedDeck } from './build-quarto-project.mjs'
+import { retainArtifact } from './build-artifacts.mjs'
+import { createDocumentManifest } from './document-manifest.mjs'
+import { finalizeDocumentBuild } from './document-build-finalizer.mjs'
+import { closeProjectStore, createProject, initProjectStore } from './project-store.mjs'
+
+// A reveal deck as quarto renders one: the slides container, three slides, and
+// the initialize call the parser reads dimensions from. Small on purpose --
+// the slide ADDRESS SPACE is what the adapter must carry, not the content.
+const DECK_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Deck</title></head><body>
+<div class="reveal"><div class="slides">
+<section id="title-slide" class="quarto-title-block"><h1>Deck Title</h1></section>
+<section class="slide level2"><h2>One</h2><p>first</p></section>
+<section class="slide level2"><h2>Two</h2><p>second</p></section>
+</div></div>
+<script>Reveal.initialize({ width: 1290, height: 1000 })</script>
+</body></html>
+`
+
+const CHAPTER_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Chapter</title></head><body>
+<main><h1>Chapter Title</h1><p>prose without a single slide container</p></main>
+</body></html>
+`
+
+function writeLinkedPage(into, file, html) {
+  const abs = join(into, file)
+  mkdirSync(join(abs, '..'), { recursive: true })
+  writeFileSync(abs, html)
+  return abs
+}
+
+const linkerPage = (file, root) => ({
+  file, title: '', width: 1041, height: 1000,
+  source: { file: root },
+  build: { buildId: 'build-1', sourceRevision: 'rev-1', retainedAt: '2026-10-06T00:00:00.000Z' },
+})
+
+test('linkedDeck recognizes a single reveal page as a deck', () => {
+  const into = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-'))
+  try {
+    writeLinkedPage(into, 'decks/deck.html', DECK_HTML)
+    const deck = linkedDeck({
+      outputDir: into,
+      pages: [linkerPage('decks/deck.html', 'decks/deck.qmd')],
+      declaredRoots: ['decks/deck.qmd'],
+    })
+    assert.ok(deck, 'a single reveal page is a deck')
+    assert.equal(deck.view.kind, 'slides')
+    assert.equal(deck.view.capabilities.presentation, true)
+    assert.equal(deck.pages.length, 1)
+    assert.equal(deck.pages[0].slides.length, 3)
+    assert.deepEqual(
+      deck.pages[0].slides.map(slide => slide.title),
+      ['Deck Title', 'One', 'Two'],
+    )
+    assert.equal(deck.pages[0].width, 1290)
+    assert.equal(deck.pages[0].height, 1000)
+    // The linker's provenance travels with the deck entry: the version stamp
+    // reads the build from the page list.
+    assert.deepEqual(deck.pages[0].source, { file: 'decks/deck.qmd' })
+    assert.equal(deck.pages[0].build.buildId, 'build-1')
+    assert.equal(deck.pages[0].tocLevel, undefined)
+  } finally {
+    rmSync(into, { recursive: true, force: true })
+  }
+})
+
+test('linkedDeck rejects every non-deck shape', () => {
+  const into = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-'))
+  try {
+    writeLinkedPage(into, 'chapters/chapter.html', CHAPTER_HTML)
+    writeLinkedPage(into, 'decks/deck.html', DECK_HTML)
+    const chapter = linkerPage('chapters/chapter.html', 'chapters/chapter.qmd')
+    const deck = linkerPage('decks/deck.html', 'decks/deck.qmd')
+
+    assert.equal(
+      linkedDeck({ outputDir: into, pages: [chapter], declaredRoots: ['chapters/chapter.qmd'] }),
+      null, 'a chapter page is not a deck',
+    )
+    assert.equal(
+      linkedDeck({ outputDir: into, pages: [chapter, deck], declaredRoots: ['chapters/chapter.qmd', 'decks/deck.qmd'] }),
+      null, 'a multi-page output keeps the html view even when one page parses',
+    )
+    assert.equal(
+      linkedDeck({ outputDir: into, pages: [deck], declaredRoots: ['decks/deck.qmd', 'decks/other.qmd'] }),
+      null, 'a book with one page linked is not a deck',
+    )
+    // Sections without slide classes are wrappers, not slides: a page the
+    // parser cannot read stays html, the safe fallback.
+    writeLinkedPage(into, 'decks/wrappers.html', DECK_HTML
+      .replaceAll('class="slide level2"', '')
+      .replaceAll('class="quarto-title-block"', ''))
+    assert.equal(
+      linkedDeck({
+        outputDir: into,
+        pages: [linkerPage('decks/wrappers.html', 'decks/wrappers.qmd')],
+        declaredRoots: ['decks/wrappers.qmd'],
+      }),
+      null, 'zero parsed slides is not a deck',
+    )
+  } finally {
+    rmSync(into, { recursive: true, force: true })
+  }
+})
+
+// A retained artifact seeded directly: the adapter relinks from it with
+// liveRootsToCompile [] so no quarto binary runs. What this crosses is the
+// production path from the linker's page list through detection to the
+// manifest -- the exact stretch that stamped every deck html-pages.
+async function buildFromRetained({ name, root, html, project }) {
+  const base = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-build-'))
+  const projectDir = join(base, 'tree')
+  const outputDir = join(base, 'out')
+  const storeRoot = join(base, 'store')
+  const seed = join(base, 'seed')
+  mkdirSync(projectDir, { recursive: true })
+  writeLinkedPage(seed, root.replace(/\.qmd$/i, '.html'), html)
+  retainArtifact({
+    project: name, root, branch: 'main', fromDir: seed,
+    sourceRevision: 'rev-1', storeRoot,
+  })
+  const result = await buildQuartoProject(name, () => {}, {
+    projectDir, outputDir,
+    liveRootsToCompile: [],
+    ordinaryRoots: [root],
+    branch: 'main',
+    sourceRevision: 'rev-1',
+    storeRoot,
+    project,
+  })
+  return { result, outputDir, base }
+}
+
+test('rejecting a chapter logs no parser warning', () => {
+  const into = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-'))
+  try {
+    writeLinkedPage(into, 'chapters/chapter.html', CHAPTER_HTML)
+    const warnings = []
+    const warn = console.warn
+    console.warn = (...args) => warnings.push(args)
+    try {
+      assert.equal(
+        linkedDeck({
+          outputDir: into,
+          pages: [linkerPage('chapters/chapter.html', 'chapters/chapter.qmd')],
+          declaredRoots: ['chapters/chapter.qmd'],
+        }),
+        null,
+      )
+    } finally {
+      console.warn = warn
+    }
+    assert.deepEqual(warnings, [])
+  } finally {
+    rmSync(into, { recursive: true, force: true })
+  }
+})
+
+test('a quarto deck builds a slides manifest even when the record says html', async () => {
+  // The misregistered shape production holds tonight: format qmd with a
+  // stored html documentFormat. The linked bytes overrule it.
+  const project = {
+    name: 'deck', mainFile: 'decks/deck.qmd', format: 'qmd',
+    sourceFormat: 'qmd', renderer: 'quarto', documentFormat: 'html',
+  }
+  const { result, outputDir, base } = await buildFromRetained({
+    name: 'deck', root: 'decks/deck.qmd', html: DECK_HTML, project,
+  })
+  try {
+    assert.equal(result.manifest.view.kind, 'slides')
+    assert.equal(result.manifest.document.format, 'slides')
+    assert.equal(result.manifest.pages.length, 1)
+    assert.equal(result.manifest.pages[0].slides.length, 3)
+    assert.equal(result.renderedFormat, 'slides')
+    // page-info.json is rewritten to the deck shape: the client reads it
+    // directly, so the manifest alone would leave two descriptions of the
+    // document. toc.json goes: a deck navigates by slide address space.
+    const pageInfo = JSON.parse(readFileSync(join(outputDir, 'page-info.json'), 'utf8'))
+    assert.equal(pageInfo.length, 1)
+    assert.equal(pageInfo[0].slides.length, 3)
+    assert.equal(existsSync(join(outputDir, 'toc.json')), false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('a quarto chapter still builds an html manifest', async () => {
+  const project = { name: 'chapter', mainFile: 'chapters/chapter.qmd', format: 'qmd' }
+  const { result, outputDir, base } = await buildFromRetained({
+    name: 'chapter', root: 'chapters/chapter.qmd', html: CHAPTER_HTML, project,
+  })
+  try {
+    assert.equal(result.manifest.view.kind, 'html-pages')
+    assert.equal(result.manifest.document.format, 'html')
+    assert.equal(result.manifest.pages[0].slides, undefined)
+    assert.equal('renderedFormat' in result, false)
+    assert.equal(existsSync(join(outputDir, 'toc.json')), true)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('the finalizer persists renderedFormat only when the build produced one', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-quarto-deck-finalizer-'))
+  try {
+    await initProjectStore(root)
+    createProject({ name: 'doc', mainFile: 'decks/deck.qmd' })
+    const updates = []
+    const reporter = {
+      updateProject: async (name, update) => updates.push({ name, update }),
+      broadcastSignal: () => {},
+      regenerateBookTocs: async () => {},
+    }
+    const manifest = createDocumentManifest(
+      { sourceFormat: 'qmd', renderer: 'quarto', documentFormat: 'slides', mainFile: 'decks/deck.qmd' },
+      [{ file: 'decks/deck.html', width: 1290, height: 1000, slides: [{ index: 0 }] }],
+      { sourceMapping: 'none', view: {
+        kind: 'slides', capabilities: { presentation: true, sourceMapping: false, searchableText: true },
+      } },
+    )
+    await finalizeDocumentBuild('doc', { manifest, renderedFormat: 'slides' }, reporter)
+    assert.equal(updates[0].update.documentFormat, 'slides')
+    assert.equal(updates[0].update.renderedFormat, 'slides')
+
+    await finalizeDocumentBuild('doc', { manifest }, reporter)
+    assert.equal('renderedFormat' in updates[1].update, false)
+  } finally {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

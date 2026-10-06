@@ -2,6 +2,7 @@ import { parseCell } from '@observablehq/parser'
 import { execFile } from 'node:child_process'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
@@ -169,17 +170,50 @@ export async function buildQuartoProject(name, log = console.log, {
   // Built from what was actually linked, using the project record the context
   // now carries. The other adapters still call `readProject(name)` themselves,
   // which is the re-read this removed here rather than copied.
-  const manifest = createDocumentManifest(project, toc.pages, {
-    // A book's pages are rendered HTML with no source mapping back to the qmd:
-    // the page is one root's render, and the mapping the app would need is not
-    // something this path establishes. Claiming `page-source` would advertise a
-    // capability that does not work.
-    sourceMapping: 'none',
-    view: {
-      kind: 'html-pages',
-      capabilities: { presentation: false, sourceMapping: false, searchableText: true },
-    },
-  })
+  //
+  // A DECK IS WHAT IT RENDERED, not what the project record says it is. A .qmd
+  // rendered under the slides profile arrives here as one reveal.js page, and
+  // until this branch existed it left as an `html-pages` manifest over it --
+  // the app showed one giant page with no slide boxes and nothing to annotate
+  // against (measured on chapter-normal-approximation-slides: 1041x325919, 21
+  // slides unreachable). The record cannot settle it -- a deck misregistered
+  // once stores `documentFormat: 'html'`, which is exactly what this read
+  // before -- so the linked bytes are the authority, read by the same parser
+  // the slides builder uses.
+  const deck = linkedDeck({ outputDir, pages: toc.pages, declaredRoots: declared })
+  let manifest
+  let renderedFormat = null
+  if (deck) {
+    // The linker wrote the html shape of these files a moment ago: page-info
+    // is rewritten because the client reads it directly, and toc.json is
+    // removed because a deck's navigation is its slide address space -- the
+    // identity-slides builder writes neither a chapter TOC nor html page rows,
+    // and this matches what it produces.
+    writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(deck.pages, null, 2)}\n`)
+    rmSync(join(outputDir, 'toc.json'), { force: true })
+    manifest = createDocumentManifest(
+      { ...project, documentFormat: 'slides', renderedFormat: 'slides' },
+      deck.pages,
+      {
+        sourceMapping: 'none',
+        view: deck.view,
+      },
+    )
+    renderedFormat = 'slides'
+    log(`[qmd] ${name}: linked output is a reveal deck of ${deck.pages[0].slides.length} slides`)
+  } else {
+    manifest = createDocumentManifest(project, toc.pages, {
+      // A book's pages are rendered HTML with no source mapping back to the qmd:
+      // the page is one root's render, and the mapping the app would need is not
+      // something this path establishes. Claiming `page-source` would advertise a
+      // capability that does not work.
+      sourceMapping: 'none',
+      view: {
+        kind: 'html-pages',
+        capabilities: { presentation: false, sourceMapping: false, searchableText: true },
+      },
+    })
+  }
 
   return {
     manifest,
@@ -187,6 +221,46 @@ export async function buildQuartoProject(name, log = console.log, {
     compiled,
     linked: toc.entries.length,
     unbuilt: toc.entries.filter(entry => !entry.built).map(entry => entry.root),
+    // The finalizer persists this onto the record: the builder recording which
+    // of quarto's two outputs it produced. Only decks return it -- a chapter
+    // build leaves any stored value untouched, and every other adapter omits it.
+    ...(renderedFormat ? { renderedFormat } : {}),
+  }
+}
+
+/**
+ * The linked output as a deck, or null when it is not one.
+ *
+ * THREE GUARDS, and each one excludes a real non-deck: exactly one declared
+ * root (a book is never a deck, even when only one of its chapters built);
+ * exactly one linked page (a multi-page output keeps the html view even if one
+ * page parses); and the page's HTML parses to a non-empty slide address space
+ * under the slides builder's own parser. A deck the parser cannot read stays
+ * html -- today's behavior, the safe fallback, not a new error.
+ *
+ * The deck entry keeps the linker's `source` and `build` provenance: the
+ * version stamp reads the build from the page list, and dropping it would
+ * reintroduce the wrong-revision label that provenance exists to prevent. It
+ * does not keep `tocLevel`: a deck is not a chapter or a part, and the slides
+ * builder emits neither.
+ */
+export function linkedDeck({ outputDir, pages, declaredRoots }) {
+  if (!outputDir || !Array.isArray(pages) || pages.length !== 1) return null
+  if (!Array.isArray(declaredRoots) || declaredRoots.length !== 1) return null
+  const [page] = pages
+  const html = readFileSync(join(outputDir, page.file), 'utf8')
+  // Before the parser, which warns on HTML without a slides container -- every
+  // chapter build would log that warn. The parser stays the authority; this
+  // only skips calling it when its precondition is absent.
+  if (!hasSlidesContainer(html)) return null
+  if (parseRevealSlides(html).slides.length === 0) return null
+  const deck = deckPageInfo(html, page.file)
+  return {
+    pages: [{ ...deck, source: page.source, build: page.build }],
+    view: {
+      kind: 'slides',
+      capabilities: { presentation: true, sourceMapping: false, searchableText: true },
+    },
   }
 }
 

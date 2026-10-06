@@ -10,6 +10,10 @@ export async function finalizeDocumentBuild(name, result, reporter) {
     sourceFormat: manifest.source.format,
     renderer: manifest.source.renderer,
     documentFormat: manifest.document.format,
+    // Only the quarto adapter returns this, and only for decks: which of
+    // quarto's two outputs the build produced. Absent everywhere else, and a
+    // chapter build must not clear a stored value it did not produce.
+    ...(result.renderedFormat ? { renderedFormat: result.renderedFormat } : {}),
     buildStatus: result.buildStatus || 'success',
     pages: manifest.pages.length,
     pageFiles: manifest.pages.map(page => page.file),
