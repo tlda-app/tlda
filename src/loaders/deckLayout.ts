@@ -33,6 +33,13 @@ export interface DeckSlide {
   indexv: number
   title?: string
   id?: string
+  /**
+   * Measured content height in authored px, posted by the bridge once the
+   * slide has settled (fonts, figures). Absent until then. The layout never
+   * shrinks below the authored height: a fitting slide keeps byte-identical
+   * geometry, and only overflowing slides grow.
+   */
+  measuredHeight?: number
 }
 
 export interface DeckLayoutOptions {
@@ -91,7 +98,18 @@ export const DECK_FRAME_OUTSET = 12
 export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): DeckLayout {
   const { width, height, mode = 'horizontal', gap = DEFAULT_DECK_GAP } = options
   const colStride = width * (1 + gap)
-  const rowStride = height * (1 + gap)
+  // A slide's box is as tall as its content. tlda is an infinite canvas:
+  // "content exceeds the slide box" must not be a failure state, so an
+  // overflowing slide grows its own rect instead of being cropped by it
+  // (measured: 9 of 21 slides over 1000px on one deck, worst 2000). Widths
+  // stay authored -- only heights vary, so nothing reflows sideways.
+  const heights = slides.map(slide =>
+    slide.measuredHeight !== undefined &&
+    Number.isFinite(slide.measuredHeight) &&
+    slide.measuredHeight > height
+      ? slide.measuredHeight
+      : height,
+  )
 
   // ONE LINE, in reading order. Not a grid.
   //
@@ -105,9 +123,15 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
   // The deck's `v` addresses still exist and still travel in the rect -- they
   // are how up/down navigation works -- they just do not consume a second
   // spatial axis.
+  // Vertical stacks accumulate: with per-slide heights a shared stride would
+  // overlap a tall slide into its neighbour. Horizontal keeps y = 0 -- the
+  // single row cannot clip vertically, and that invariant is unchanged.
+  let stacked = 0
   const rects = slides.map((slide, i) => {
+    const slideHeight = heights[i]
     const along = mode === 'horizontal' ? i * colStride : 0
-    const down = mode === 'horizontal' ? 0 : i * rowStride
+    const down = mode === 'horizontal' ? 0 : stacked
+    stacked += slideHeight + height * gap
     return {
       index: slide.index,
       indexh: slide.indexh,
@@ -115,7 +139,7 @@ export function deckLayout(slides: DeckSlide[], options: DeckLayoutOptions): Dec
       x: along,
       y: down,
       width,
-      height,
+      height: slideHeight,
     }
   })
 

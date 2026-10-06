@@ -1233,14 +1233,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       keyParts.push('u' + img.src);
       var tabPane = fig.closest('.tab-pane');
       if (tabPane && !tabPane.classList.contains('active')) return;
-      var rect = fig.getBoundingClientRect();
+      // Measure the img, not the figure: the overlay paints the plot into
+      // the reported box, and the SVG centers itself there, so a
+      // figure-sized box drops the plot over the caption text.
+      var rect = img.getBoundingClientRect();
       if (rect.height < 10) return;
       img.style.visibility = 'hidden';
       var tabset = fig.closest('.panel-tabset');
       result.push({
         svgUrl: img.src,
-        offsetX: getOffsetX(fig),
-        offsetY: getOffsetY(fig),
+        offsetX: getOffsetX(img),
+        offsetY: getOffsetY(img),
         w: rect.width,
         h: rect.height,
         id: img.id || fig.id || null,
@@ -1693,16 +1696,34 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // deck in one call, they answered 2 and 0 against 4 real columns and verticals
   // to v=20, while getTotalSlides() answered 33 against 31 slides. So they are
   // not a source of extent here or anywhere.
+  // Last per-slide content heights posted to the parent. The settle observer
+  // below re-posts only when a height actually moves, so late arrivals
+  // (figures, fonts) correct the layout once each instead of chattering.
+  var lastPostedHeights = null;
+
+  function deckContentHeights(pages) {
+    return pages.map(function(page) { return Math.round(page.scrollHeight || 0); });
+  }
+
+  function heightsMoved(heights) {
+    if (!lastPostedHeights || lastPostedHeights.length !== heights.length) return true;
+    for (var i = 0; i < heights.length; i++) {
+      if (Math.abs(heights[i] - lastPostedHeights[i]) > 5) return true;
+    }
+    return false;
+  }
+
   function reportDeckExtent() {
     if (window.parent === window) return;
     var pages = deckPageElements();
     // Nothing to report until reveal has built its pages; the retry below is
     // what brings us back, the same wait the layout needs.
     if (!pages.length) return false;
+    var heights = deckContentHeights(pages);
     var slides = pages.map(function(page, i) {
       var el = deckSectionOf(page) || page;
       var at = Reveal.getIndices(el) || {};
-      return { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '' };
+      return { index: i, indexh: at.h || 0, indexv: at.v || 0, id: el.id || '', contentHeight: heights[i] };
     });
     // The authored slide size travels with the extent so the parent can compute
     // placement from this one message. Threading it through document state
@@ -1716,6 +1737,39 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       height: config.height || 700,
       scale: Reveal.getScale ? Reveal.getScale() : 1,
     }, '*');
+    lastPostedHeights = heights;
+    observeDeckHeights();
+  }
+
+  // Re-post the extent when slide content settles at a new height. Figures
+  // and fonts arrive after reveal builds its pages, so the first post often
+  // measures short; the parent grows that slide's box to fit -- a tall slide
+  // stays tall. Deliberately NOT a ResizeObserver: our boxes are fixed by
+  // design and content growth is overflow, which no box resize reports. The
+  // three signals below are the actual late arrivals: initial images, fonts,
+  // and lazily loaded figures (reveal loads them as slides become current).
+  // Widths never change here, so a taller box cannot reflow text and move
+  // heights again: posts stop when the content stops, by the check below.
+  var deckHeightsSettled = false;
+  var deckHeightTimer = null;
+  function maybeRepostDeckExtent() {
+    if (deckHeightTimer) clearTimeout(deckHeightTimer);
+    deckHeightTimer = setTimeout(function() {
+      deckHeightTimer = null;
+      var pages = deckPageElements();
+      if (!pages.length) return;
+      if (heightsMoved(deckContentHeights(pages))) reportDeckExtent();
+    }, 250);
+  }
+  function observeDeckHeights() {
+    if (deckHeightsSettled) return;
+    deckHeightsSettled = true;
+    window.addEventListener('load', maybeRepostDeckExtent);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(maybeRepostDeckExtent);
+    }
+    var slidesEl = document.querySelector('.slides');
+    if (slidesEl) slidesEl.addEventListener('load', maybeRepostDeckExtent, true);
   }
 
   function applyDeckLayout(layout) {

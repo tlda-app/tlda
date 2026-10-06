@@ -1525,8 +1525,13 @@ function HtmlPageComponent({ shape }: { shape: any }) {
       if (e.data?.type === 'tlda-deck-extent' && e.data.shapeId === shape.id) {
         // The deck reports its address space; we answer with where each address
         // goes. Reveal gives existence and address, tlda gives position — this
-        // exchange is the whole of the coordinate frame.
-        const layout = deckLayout(e.data.slides || [], {
+        // exchange is the whole of the coordinate frame. Content heights ride
+        // along once measured so an overflowing slide grows its own box
+        // instead of being cropped by it; absent until the bridge settles.
+        const layout = deckLayout((e.data.slides || []).map((slide: any) => ({
+          ...slide,
+          ...(typeof slide.contentHeight === 'number' ? { measuredHeight: slide.contentHeight } : {}),
+        })), {
           width: e.data.width,
           height: e.data.height,
         })
