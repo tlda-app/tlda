@@ -121,6 +121,17 @@ export function HighlighterSlider() {
     window.addEventListener('zone-width-change', handler)
     return () => window.removeEventListener('zone-width-change', handler)
   }, [])
+  // AND SUBSCRIBE TO THE PREF, like the two above it. The window event only
+  // fires while the thumb is being dragged in this tab, so a zone mounted
+  // before the pref arrived -- a fresh load, a second tab, a shape that mounts
+  // late -- kept whatever `getZoneWidth()` returned at mount and never caught
+  // up. The TOC's own strip does not share the fault because it is driven by
+  // the `--zone-width` CSS variable from `applyZoneWidth()`, a different path.
+  //
+  // So the two widths that are meant to be one number could disagree, and did:
+  // Skip's trigger strip at the 250 maximum while the highlighter zone beside
+  // it stayed at the 50 default. Reported 2026-10-06 after it cost him a class.
+  useEffect(() => subscribePref(() => setZoneWidth(getZoneWidth())), [])
   const editor = useEditor()
   const isPenMode = useValue('is pen mode', () => editor.getInstanceState().isPenMode, [editor])
 
