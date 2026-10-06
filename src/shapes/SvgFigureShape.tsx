@@ -76,17 +76,11 @@ function SvgFigureComponent({ shape }: { shape: any }) {
   const innerRef = useRef<HTMLDivElement>(null)
   const [svgContent, setSvgContent] = useState<string | null>(null)
   const [, forceRender] = useState(0)
-  const [isActive, setIsActive] = useState(false)
   // Pane-bound figures start hidden: drawn only once their pane is observed in
   // the loaded document and is the active one.
   const [paneHidden, setPaneHidden] = useState(shape.props.paneId != null)
 
   const isInline = shape.props.figureIdx != null
-
-  // Deactivate zoom mode when switching to a drawing tool
-  useEffect(() => {
-    if (!canInteract) setIsActive(false)
-  }, [canInteract])
 
   // Per-viewer pane visibility: figure shapes sync to everyone, but which tab
   // pane is open lives in each viewer's own iframe. Observe the pane element
@@ -136,24 +130,6 @@ function SvgFigureComponent({ shape }: { shape: any }) {
       waiter?.dispose()
     }
   }, [paneId, shape.props.parentShapeId])
-
-  // Click outside or wheel outside deactivates zoom mode
-  useEffect(() => {
-    if (!isActive) return
-    let pointerHandler: (() => void) | null = null
-    let wheelHandler: (() => void) | null = null
-    const timer = setTimeout(() => {
-      pointerHandler = () => setIsActive(false)
-      wheelHandler = () => setIsActive(false)
-      window.addEventListener('pointerdown', pointerHandler, { once: true })
-      window.addEventListener('wheel', wheelHandler, { once: true })
-    }, 50)
-    return () => {
-      clearTimeout(timer)
-      if (pointerHandler) window.removeEventListener('pointerdown', pointerHandler)
-      if (wheelHandler) window.removeEventListener('wheel', wheelHandler)
-    }
-  }, [isActive])
 
   // Fetch SVG content (only for non-inline figures)
   useEffect(() => {
@@ -245,29 +221,9 @@ function SvgFigureComponent({ shape }: { shape: any }) {
     }
   }, [shape.id, group, sendTransform])
 
-  // Wheel handler for zoom/pan — only when activated by click
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el || isPenMode || !isActive) return
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      e.stopPropagation()
-      const view = getView()
-      if (e.ctrlKey || e.metaKey) {
-        const factor = e.deltaY > 0 ? 0.9 : 1.1
-        const newZoom = Math.max(0.5, Math.min(5, view.zoom * factor))
-        setView(newZoom, view.panX, view.panY)
-      } else {
-        const dx = e.deltaX / view.zoom
-        const dy = e.deltaY / view.zoom
-        setView(view.zoom, view.panX - dx, view.panY - dy)
-      }
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [isPenMode, isActive, getView, setView])
-
-  // Click to activate zoom mode; double-tap to reset zoom
+  // No wheel capture on figures, by decision: the wheel must always reach the
+  // canvas camera, so this shape holds no zoom-active state at all. Double-tap
+  // still resets the figure view below.
   const lastTapRef = useRef(0)
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if (isPenMode) return
@@ -275,8 +231,6 @@ function SvgFigureComponent({ shape }: { shape: any }) {
     const now = Date.now()
     if (now - lastTapRef.current < 300) {
       setView(1, 0, 0)
-    } else {
-      setIsActive(true)
     }
     lastTapRef.current = now
   }, [isPenMode, setView])
