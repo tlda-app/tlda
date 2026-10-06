@@ -78,7 +78,19 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
     throw new Error(`[quarto] ${root} is not in the build tree at ${projectDir}`)
   }
   const quarto = await quartoBinary()
-  const args = ['render', root]
+  // DEBUG LEVEL ON EVERY RENDER, DELIBERATELY. Quarto reports a failed theme
+  // compile as `ERROR: Theme file compilation failed:` and then nothing --
+  // dart-sass's own message does not survive. Against that silence, everything
+  // observable from outside the worker was eliminated (memory, tmpdir, sass
+  // cache, build instance, env, rlimits, version, network, disk, invocation
+  // shape, tree bytes) without reaching a cause. The child narrating is the only
+  // instrument left.
+  //
+  // Unconditional rather than retry-on-failure: a retry only reports a failure
+  // that reproduces, and a state-dependent failure is exactly what it would miss.
+  // The cost is log size, which is real -- a full disk broke builds on the iMac
+  // on 2026-10-06 -- and is the trade this takes knowingly.
+  const args = ['render', root, '--log-level', 'debug']
   if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
   log(`[quarto] ${args.join(' ')}`)
   const startedAt = Date.now()
