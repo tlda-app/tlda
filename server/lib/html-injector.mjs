@@ -1702,7 +1702,21 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   var lastPostedHeights = null;
 
   function deckContentHeights(pages) {
-    return pages.map(function(page) { return Math.round(page.scrollHeight || 0); });
+    // Measure the SLIDE SECTION, never the page: the page carries layout
+    // scaffold (sticky clone, snap points) sized to whatever box was last
+    // posted, so its scrollHeight grows with the box and ratchets upward
+    // without bound -- measured live: box 8000 with scroll 16000 while the
+    // section inside sat at box 1000 with scroll 1398. The section's box is
+    // reveal-sized and independent of our layout, so its scrollHeight is the
+    // content height and re-measures identically after every relayout.
+    return pages.map(function(page) {
+      var sections = page.querySelectorAll('section');
+      var tallest = 0;
+      for (var i = 0; i < sections.length; i++) {
+        tallest = Math.max(tallest, sections[i].scrollHeight || 0);
+      }
+      return Math.round(tallest);
+    });
   }
 
   function heightsMoved(heights) {
