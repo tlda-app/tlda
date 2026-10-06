@@ -13,5 +13,5 @@ contributes:
     html:
       embed-resources: false
       fig-format: svg
-      html-math-method: mathjax
+      html-math-method: katex
 
