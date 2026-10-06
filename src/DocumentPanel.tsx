@@ -9,7 +9,7 @@ import { ProjectContext } from './PanelContext'
 import { getRecorderState, isAppRecordingOn, setAppRecording, subscribeRecorder } from './recording/recorder'
 import { isSignalConnected, writeSignal, onAgentHeartbeat } from './useYjsSync'
 import type { AgentHeartbeatSignal } from './useYjsSync'
-import { TocTab } from './panels/TocTab'
+import { MemberBookToc } from './panels/MemberBookToc'
 import { ProjectTab } from './panels/ProjectTab'
 import { PrefsTab } from './panels/PrefsTab'
 import { CornerButtonSlider } from './CornerButtonSlider'
@@ -256,7 +256,7 @@ export function DocumentPanel() {
           </button>
         </div>
         <PanelSearch query={query} setQuery={setQuery} />
-        {tab === 'document' && <TocTab query={query} />}
+        {tab === 'document' && <MemberBookToc query={query} />}
         {tab === 'project' && <ProjectTab query={query} />}
         {tab === 'prefs' && <PrefsTab query={query} />}
       </div>

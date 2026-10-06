@@ -129,7 +129,7 @@ export interface BookCollectionMember {
   name: string
   title: string
   level: 'part' | 'chapter'
-  state: 'linked' | 'no-project' | 'root-mismatch'
+  state: 'linked' | 'no-project' | 'root-mismatch' | 'unbound'
 }
 
 export interface BookCollection {
@@ -137,6 +137,9 @@ export interface BookCollection {
   manifestRev: string
   title: string | null
   members: BookCollectionMember[]
+  // True for the server's PRIMARY_BOOK_OWNER collection. Optional so a
+  // collection served from before the marking reads as non-primary.
+  primary?: boolean
 }
 
 export interface BookCollectionError {

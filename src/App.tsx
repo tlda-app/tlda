@@ -29,6 +29,7 @@ import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
+import { resolveBookMembers } from './bookCollection'
 import { LOG_AGE_CURVE, SpaceTimeDots, type ChangelogCommit } from './overlays/SpaceTimeDots'
 import { useFleetTheme } from './hooks/useFleetTheme'
 import { presentationRoute } from './presentationRoute'
@@ -187,31 +188,6 @@ function parseInitialCamera(): { x: number; y: number; z: number; page?: string;
     sourcePath: routed?.location || undefined,
     hasPosition: cx != null || cy != null || cz != null,
   }
-}
-
-/**
- * Ordered member names through the ordinary project map. A name with no
- * manifest entry resolves to nothing and is dropped — the legacy book path's
- * long-standing rule for stored members. Manifest-derived books never reach
- * it with unknown names: the server marks those unlinked and the container
- * shows them instead of resolving them.
- */
-function resolveBookMembers(names: string[], manifest: Record<string, DocConfig>): BookMember[] {
-  return names
-    .map(key => {
-      const memberConfig = manifest[key]
-      if (!memberConfig) return null
-      return {
-        key,
-        name: memberConfig.name || key,
-        format: memberConfig.format,
-        renderedFormat: memberConfig.renderedFormat,
-        pages: memberConfig.pages,
-        basePath: memberConfig.basePath,
-        ...((memberConfig as any).sessionAt && { sessionAt: (memberConfig as any).sessionAt }),
-      }
-    })
-    .filter((m): m is BookMember => m !== null)
 }
 
 function DocumentApp() {
@@ -869,9 +845,9 @@ function matchesCreatedAgeFilters(createdAt: string | undefined, filters: Create
   )
 }
 
-function matchesProjectSearchText(key: string, name: string | undefined, text: string) {
+function matchesProjectSearchText(key: string, name: string | undefined, text: string, extra?: string) {
   if (!text) return true
-  const haystack = `${name || ''} ${key}`.toLowerCase()
+  const haystack = `${name || ''} ${key} ${extra || ''}`.toLowerCase()
   return text.split(/\s+/).every(term => haystack.includes(term))
 }
 
@@ -880,12 +856,13 @@ function matchesProjectSearchQuery(
   config: DocConfig,
   info: ProjectHistoryIndex['projects'][string] | undefined,
   query: ProjectSearchQuery,
+  extra?: string,
 ) {
   if (query.clauses.length === 0) return true
   return query.clauses.some(clause =>
     matchesCommitFilters(info, clause.commitFilters)
     && matchesCreatedAgeFilters(config.createdAt, clause.createdAgeFilters)
-    && matchesProjectSearchText(key, config.name, clause.text)
+    && matchesProjectSearchText(key, config.name, clause.text, extra)
   )
 }
 
@@ -1030,11 +1007,20 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>([])
   const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(null)
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set())
+  const primariesOpened = useRef(false)
   useEffect(() => {
     fetchBookCollections()
       .then(data => {
         setBookCollections(data.collections)
         setBookCollectionErrors(data.errors)
+        // The primary book opens itself: the reader asked for the book, not
+        // for the folded row. Once only, additive — an explicit fold after
+        // this stands, and a re-fetch never reopens what was folded.
+        if (!primariesOpened.current) {
+          primariesOpened.current = true
+          const primaries = data.collections.filter(c => c.primary).map(c => c.owner)
+          if (primaries.length) setExpandedBooks(prev => new Set([...prev, ...primaries]))
+        }
       })
       .catch(e => setBookCollectionsError(e instanceof Error ? e.message : String(e)))
   }, [])
@@ -1185,8 +1171,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     collection.members.filter(member => member.state === 'linked').map(member => member.name),
   )
 
-  const rowMatches = (key: string, config: DocConfig) =>
-    matchesProjectSearchQuery(key, config, historyIndex?.projects[key], parsedSearch)
+  const rowMatches = (key: string, config: DocConfig, extra?: string) =>
+    matchesProjectSearchQuery(key, config, historyIndex?.projects[key], parsedSearch, extra)
   const unlinkedMatches = (member: { name: string; title: string }) =>
     parsedSearch.clauses.length === 0 ||
     parsedSearch.clauses.some(clause => matchesProjectSearchText(member.name, member.title, clause.text))
@@ -1196,7 +1182,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     return collection.members.some(member => {
       if (member.state === 'linked') {
         const config = baseEntriesByKey[member.name]
-        return !!config && rowMatches(member.name, config)
+        // The shown title is the member title, so it joins the haystack: a
+        // search for the visible string must match the row showing it.
+        return !!config && rowMatches(member.name, config, member.title)
       }
       return unlinkedMatches(member)
     })
@@ -1205,9 +1193,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   type IndexRow =
     | { kind: 'project'; key: string; config: DocConfig }
     | { kind: 'container'; owner: string; collection: BookCollection }
-    | { kind: 'child'; owner: string; key: string; config: DocConfig }
+    | { kind: 'child'; owner: string; key: string; config: DocConfig; memberTitle: string }
     | { kind: 'unlinked'; owner: string; member: { name: string; title: string; item: string; state: string } }
-  const renderedRows: IndexRow[] = baseEntries.flatMap(([key, config]): IndexRow[] => {
+  const orderedRows: IndexRow[] = baseEntries.flatMap(([key, config]): IndexRow[] => {
     const rows: IndexRow[] = []
     const collection = anchoredByOwner[key]
     if (collection && containerMatches(collection)) {
@@ -1216,8 +1204,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         for (const member of collection.members) {
           if (member.state === 'linked') {
             const childConfig = baseEntriesByKey[member.name]
-            if (childConfig && rowMatches(member.name, childConfig)) {
-              rows.push({ kind: 'child', owner: key, key: member.name, config: childConfig })
+            if (childConfig && rowMatches(member.name, childConfig, member.title)) {
+              rows.push({ kind: 'child', owner: key, key: member.name, config: childConfig, memberTitle: member.title })
             }
           } else if (unlinkedMatches(member)) {
             rows.push({ kind: 'unlinked', owner: key, member })
@@ -1228,6 +1216,18 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     if (!groupedNames.includes(key) && rowMatches(key, config)) rows.push({ kind: 'project', key, config })
     return rows
   })
+  // The primary book pins above everything else: its container, its chapters,
+  // and its own owner row move as one contiguous group to the front, in their
+  // existing relative order. Nothing else moves. Rows are contiguous per
+  // owner by the flatMap above, so a stable partition keeps every group
+  // whole; with no primary collection this is the identity.
+  const primaryOwners = new Set(
+    effectiveCollections.filter(collection => collection.primary).map(collection => collection.owner),
+  )
+  const rowAnchor = (row: IndexRow): string => row.kind === 'project' ? row.key : row.owner
+  const renderedRows: IndexRow[] = primaryOwners.size === 0
+    ? orderedRows
+    : [...orderedRows.filter(row => primaryOwners.has(rowAnchor(row))), ...orderedRows.filter(row => !primaryOwners.has(rowAnchor(row)))]
 
   const visibleEntries = renderedRows
     .filter((row): row is Extract<IndexRow, { kind: 'project' | 'child' }> => row.kind === 'project' || row.kind === 'child')
@@ -1562,7 +1562,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
     })
   }
 
-  const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '') => {
+  const renderProjectRow = (key: string, config: DocConfig, reactKey: string, extraClass = '', displayName?: string) => {
     // A collection-derivation failure surfaces on its owner row unless the
     // server already reports the project broken — it is never hidden behind
     // a healthy sync state, and server breakage keeps its own message.
@@ -1590,8 +1590,8 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       >
         <div className="project-index-name">
           {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
-          <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{config.name || key}</a>
-          <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}</span>
+          <a href={`?project=${key}`} onClick={e => e.preventDefault()}>{displayName || config.name || key}</a>
+          <span className="picker-date">{relativeTime(meta[key]?.lastBuild || config.lastBuild)}{displayName && displayName !== key ? ` · ${key}` : ''}</span>
           {isBroken && <span className="picker-error-hint">{health.error?.substring(0, 60)}</span>}
         </div>
         <ProjectAgentCell
@@ -1675,12 +1675,14 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       className="project-index-row book-child-row book-unlinked-row"
       title={member.state === 'no-project'
         ? `${member.name}: the manifest names it, but no such project exists`
-        : `${member.name}: a project by that name exists, but it is not bound to this manifest item`}
+        : member.state === 'unbound'
+          ? `${member.name}: a project by that name binds this manifest item, but no live checkout is bound to it`
+          : `${member.name}: a project by that name exists, but it is not bound to this manifest item`}
     >
       <div className="project-index-name">
         <span className="picker-health-dot" title="Unlinked chapter" />
         <span className="picker-archived-name">{member.title}</span>
-        <span className="picker-date">{member.state === 'no-project' ? 'No project' : 'Root mismatch'}</span>
+        <span className="picker-date">{member.state === 'no-project' ? 'No project' : member.state === 'unbound' ? 'Not bound' : 'Root mismatch'}</span>
       </div>
       <div className="project-index-agents" />
       <div className="project-index-history" />
@@ -1748,7 +1750,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
             {renderedRows.map(row => {
               if (row.kind === 'container') return renderContainerRow(row.owner, row.collection)
               if (row.kind === 'unlinked') return renderUnlinkedRow(row.owner, row.member)
-              if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row')
+              if (row.kind === 'child') return renderProjectRow(row.key, row.config, `book:${row.owner}:${row.key}`, ' book-child-row', row.memberTitle)
               return renderProjectRow(row.key, row.config, row.key)
             })}
           </div>

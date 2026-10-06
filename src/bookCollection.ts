@@ -42,7 +42,11 @@
  * casts). The double cast below is that same boundary, not a lie about a new
  * shape.
  */
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadHtmlTocStrict, type HtmlTocEntry } from './synctexLookup'
+import { cacheProjectsForOffline, type OfflineProgress } from './airplaneMode'
+import type { AirplaneState, BookContextValue, BookMember } from './BookContext'
+import { fetchBookCollections, fetchManifest, type BookCollection, type DocConfig } from './pageSource'
 
 export interface DerivedTocMember {
   name: string
@@ -139,4 +143,164 @@ function pushSections(rows: Record<string, unknown>[], member: DerivedTocMember,
       source: member.item,
     })
   }
+}
+
+/**
+ * Ordered member names through the ordinary project map. A name with no
+ * manifest entry resolves to nothing and is dropped — the legacy book path's
+ * long-standing rule for stored members. Manifest-derived books never reach
+ * it with unknown names: the server marks those unlinked and the container
+ * shows them instead of resolving them.
+ *
+ * Moved here from App.tsx so the index open-path and the member-page
+ * book-panel resolve members by the same rule.
+ */
+export function resolveBookMembers(names: string[], manifest: Record<string, DocConfig>): BookMember[] {
+  return names
+    .map(key => {
+      const memberConfig = manifest[key]
+      if (!memberConfig) return null
+      return {
+        key,
+        name: memberConfig.name || key,
+        format: memberConfig.format,
+        renderedFormat: memberConfig.renderedFormat,
+        pages: memberConfig.pages,
+        basePath: memberConfig.basePath,
+        ...((memberConfig as any).sessionAt && { sessionAt: (memberConfig as any).sessionAt }),
+      }
+    })
+    .filter((m): m is BookMember => m !== null)
+}
+
+/**
+ * The book a standalone member page belongs to, as the TOC panel's context —
+ * or null when the project is no member of any served collection.
+ *
+ * This is the member half of the index's open-book path: same collection
+ * fetch, same member resolution, but navigation instead of tab switches,
+ * because a member page is one document, not the tabbed viewer. The context
+ * is scoped to the TOC surface only (see MemberBookToc): notes, doc-views and
+ * the canvas never see it, so their book branches keep meaning "inside the
+ * viewer" exactly as before.
+ *
+ * A member of several collections reads the primary one; without a primary it
+ * reads the first by owner name. Deterministic either way.
+ */
+export function useMemberBook(projectName: string | undefined): BookContextValue | null {
+  const [collections, setCollections] = useState<BookCollection[] | null>(null)
+  const [manifest, setManifest] = useState<Record<string, DocConfig> | null>(null)
+  const [airplaneState, setAirplaneState] = useState<AirplaneState>('off')
+  const [airplaneProgress, setAirplaneProgress] = useState<OfflineProgress>({ complete: 0, total: 0 })
+  const [airplaneError, setAirplaneError] = useState('')
+
+  useEffect(() => {
+    if (!projectName) return
+    let cancelled = false
+    Promise.all([fetchBookCollections(), fetchManifest()])
+      .then(([bookData, manifestData]) => {
+        if (cancelled) return
+        setCollections(bookData.collections)
+        setManifest(manifestData)
+      })
+      .catch(() => {
+        // No book is readable: the panel keeps its standalone TOC. A failure
+        // here must never take the working single-document TOC with it.
+        if (!cancelled) {
+          setCollections([])
+          setManifest({})
+        }
+      })
+    return () => { cancelled = true }
+  }, [projectName])
+
+  const resolved = useMemo(() => {
+    if (!projectName || !collections || !manifest) return null
+    const mine = collections
+      .filter(collection => collection.members.some(member => member.state === 'linked' && member.name === projectName))
+      .sort((a, b) =>
+        Number(b.primary ?? false) - Number(a.primary ?? false) || a.owner.localeCompare(b.owner),
+      )
+    if (mine.length === 0) return null
+    const collection = mine[0]
+    const members = resolveBookMembers(
+      collection.members.filter(member => member.state === 'linked').map(member => member.name),
+      manifest,
+    )
+    const activeIndex = members.findIndex(member => member.key === projectName)
+    // Linked by the server but missing from this manifest load: stale load,
+    // not a book to show. A reload heals it.
+    if (activeIndex === -1) return null
+    return { collection, members, activeIndex }
+  }, [projectName, collections, manifest])
+
+  const openMember = useCallback((key: string) => {
+    if (key === projectName) return
+    const url = new URL(window.location.href)
+    url.searchParams.set('project', key)
+    // Per-document position does not transfer across documents; identity and
+    // every other param stay exactly as they are.
+    url.searchParams.delete('history')
+    url.searchParams.delete('historyTime')
+    url.searchParams.delete('page')
+    url.hash = ''
+    window.location.assign(url.toString())
+  }, [projectName])
+
+  const switchTo = useCallback((index: number) => {
+    const key = resolved?.members[index]?.key
+    if (key) openMember(key)
+  }, [resolved, openMember])
+
+  // Chapter granularity: a full navigation cannot carry the row's anchor or
+  // deck variant the way an in-place viewer switch does, so the row reaches
+  // the chapter and the chapter opens by its own addressing.
+  const navigateCrossMember = useCallback((targetFile: string) => {
+    openMember(targetFile)
+  }, [openMember])
+
+  const toggleAirplaneMode = useCallback(() => {
+    if (!resolved || airplaneState === 'loading') return
+    if (airplaneState === 'ready') {
+      setAirplaneState('off')
+      return
+    }
+    setAirplaneState('loading')
+    setAirplaneError('')
+    void cacheProjectsForOffline(resolved.members.map(member => ({
+      projectName: member.key,
+      basePath: member.basePath,
+      format: member.renderedFormat || member.format,
+      pages: member.pages,
+    })), setAirplaneProgress)
+      .then(() => setAirplaneState('ready'))
+      .catch(error => {
+        setAirplaneError(error instanceof Error ? error.message : String(error))
+        setAirplaneState('error')
+      })
+  }, [resolved, airplaneState])
+
+  return useMemo<BookContextValue | null>(() => {
+    if (!resolved) return null
+    return {
+      bookName: resolved.collection.owner,
+      members: resolved.members,
+      activeIndex: resolved.activeIndex,
+      switchTo,
+      airplaneState,
+      airplaneProgress,
+      airplaneError,
+      toggleAirplaneMode,
+      derived: true,
+      collection: resolved.collection.members.map(member => ({
+        name: member.name,
+        title: member.title,
+        item: member.item,
+        level: member.level,
+        linked: member.state === 'linked',
+      })),
+      manifestRev: resolved.collection.manifestRev,
+      navigateCrossMember,
+    }
+  }, [resolved, switchTo, airplaneState, airplaneProgress, airplaneError, toggleAirplaneMode, navigateCrossMember])
 }

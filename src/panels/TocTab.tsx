@@ -553,9 +553,21 @@ export function TocTab({ query = '' }: { query?: string }) {
   const handleHtmlNav = useCallback((pageNum: number, anchor?: string, targetFile?: string, variant?: 'slides') => {
     if (!doc) return
     if (targetFile) {
-      // Book cross-member navigation: post tlda-navigate, BookViewer handles the switch
-      window.postMessage({ type: 'tlda-navigate', targetFile, anchor: anchor || null, variant, shapeId: null }, '*')
-      return
+      // A member page carries the book without the viewer: cross-member rows
+      // navigate to their project, and same-member rows navigate in place
+      // exactly as untargeted rows do — there is no viewer to route a message
+      // through. The viewer provides no override, so its postMessage path
+      // runs exactly as before.
+      if (book?.navigateCrossMember) {
+        if (targetFile !== doc.projectName) {
+          book.navigateCrossMember(targetFile, anchor || null, variant)
+          return
+        }
+      } else {
+        // Book cross-member navigation: post tlda-navigate, BookViewer handles the switch
+        window.postMessage({ type: 'tlda-navigate', targetFile, anchor: anchor || null, variant, shapeId: null }, '*')
+        return
+      }
     }
     if (variant === 'slides') {
       const location = doc.pages[pageNum - 1]?.presentationLocation
@@ -570,7 +582,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     } else {
       navigateToPage(editor, doc, pageNum)
     }
-  }, [editor, doc])
+  }, [editor, doc, book])
 
   const toggleSection = useCallback((idx: number) => {
     setCollapsed(prev => {

@@ -48,6 +48,11 @@ export interface BookContextValue {
   // The accepted manifest revision the derived collection was read from.
   // Surfaced in failures so a stale or broken read names its revision.
   manifestRev?: string
+  // Member pages only, set by useMemberBook. A member page is one document,
+  // not the tabbed viewer, so a cross-member TOC row navigates to that
+  // project instead of posting tlda-navigate for a viewer that is not there.
+  // Absent in the viewer, where the postMessage path runs exactly as before.
+  navigateCrossMember?: (targetFile: string, anchor: string | null, variant?: 'slides') => void
 }
 
 export const BookContext = createContext<BookContextValue | null>(null)
