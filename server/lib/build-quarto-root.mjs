@@ -3,6 +3,7 @@ import { existsSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
+import { DECK_PROFILE, qmdDeckRenderRoots } from '../../shared/qmd-deck-roots.mjs'
 
 const execFileAsync = promisify(execFile)
 
@@ -77,9 +78,11 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
     throw new Error(`[quarto] ${root} is not in the build tree at ${projectDir}`)
   }
   const quarto = await quartoBinary()
-  log(`[quarto] render ${root}`)
+  const args = ['render', root]
+  if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
+  log(`[quarto] ${args.join(' ')}`)
   const startedAt = Date.now()
-  const running = execFileAsync(quarto, ['render', root], { cwd: projectDir, maxBuffer: 32 * 1024 * 1024 })
+  const running = execFileAsync(quarto, args, { cwd: projectDir, maxBuffer: 32 * 1024 * 1024 })
   // Streamed, not buffered: a render runs for minutes and a build that narrates
   // to a buffer nobody reads is indistinguishable from a stalled one.
   const detach = streamChildOutput(running.child, name)
