@@ -1653,13 +1653,13 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         const isSlideShape = current.props.url?.includes('_tldaH=')
         const minH = isSlideShape ? current.props.h : 200
         const newH = Math.max(minH, 200, Math.round(e.data.height))
-        const hasMarkingPager = Boolean(iframeRef.current?.contentDocument?.querySelector('.tlda-marking-arrows'))
-        if (hasMarkingPager && markingDocumentWidthRef.current === null) {
+        const hasMarkingChrome = Boolean(iframeRef.current?.contentDocument?.querySelector('.tlda-marking-pick'))
+        if (hasMarkingChrome && markingDocumentWidthRef.current === null) {
           // The answer is deliberately outside the chapter column. Remember
           // the chapter's width before that overflow is reported so opening a
           // student pane cannot resize the page and reflow every paragraph.
           markingDocumentWidthRef.current = current.props.w
-        } else if (!hasMarkingPager) {
+        } else if (!hasMarkingChrome) {
           markingDocumentWidthRef.current = null
         }
         const documentW = isSlideShape ? null : htmlPageDocumentWidth(iframeRef.current)

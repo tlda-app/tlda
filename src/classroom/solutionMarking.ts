@@ -3,11 +3,16 @@
  *
  * The chapter is the surface. It renders exactly as it always does — this file
  * adds nothing to it for a reader, moves nothing, clones nothing, and hides
- * nothing. For an instructor, each solution callout gains forward/back arrows.
- * They start at position zero: no student's answer, and no pair. Paging forward
- * puts one student's answer beside that solution callout, tops aligned, and
- * paging back to zero takes it away again and leaves the callout exactly as it
- * was found.
+ * nothing. For an instructor, each solution callout gains a button that opens
+ * a list of the class for that exercise: who handed in an answer and who did
+ * not. Picking one student puts their answer beside that solution callout,
+ * tops aligned, and picking them again takes it away and leaves the callout
+ * exactly as it was found.
+ *
+ * ONE STUDENT VISIBLE AT A TIME. That is not a default, it is the requirement:
+ * he shows a student their own work in class, on the projector, and nobody
+ * else's answer may be on screen with it. There is deliberately no next or
+ * previous — Skip rejected the pager by name — only the list and the pick.
  *
  * The pair's wrapper is the coordinate frame the instructor's handwriting
  * anchors in, which is why the wrapper exists at all rather than the answer
@@ -52,7 +57,7 @@ export function splitAnswerMarkup(markup: string): [string | null, string | null
   header.remove()
   return [`<div class="${ANSWER_CLASS}">${headerMarkup}</div>`, root.outerHTML]
 }
-const ARROWS_CLASS = 'tlda-marking-arrows'
+const PICK_CLASS = 'tlda-marking-pick'
 const STYLE_ID = 'tlda-marking-style'
 
 /** Where the Return button portals, in the answer's own document. */
@@ -114,7 +119,7 @@ export const ANSWER_DOCUMENT_CSS = `
 `
 
 /**
- * One student's answer to one exercise, as the arrows page through them.
+ * One student's answer to one exercise, as the list offers them.
  *
  * The element is fetched when that student is shown, not when the list is
  * built. A class is forty-odd people and each answer lives in its own rendered
@@ -129,13 +134,26 @@ export interface MarkableAnswer {
   load: () => Promise<HTMLElement | null>
 }
 
+/** One row of the class roll, used to say who did NOT answer an exercise. */
+export interface MarkingRosterEntry {
+  studentId: string
+  displayName: string
+}
+
 export interface SolutionMarkingOptions {
   /**
-   * The answers to page through for one exercise, in the order the arrows walk
-   * them. Returning an empty list is not a failure: it is an exercise nobody
-   * has answered, and the arrows stay at position zero with nothing to show.
+   * The answers to offer for one exercise. Returning an empty list is not a
+   * failure: it is an exercise nobody has answered, and the list shows that
+   * nobody is picked with nothing to show.
    */
   answersFor: (exerciseId: string) => Promise<MarkableAnswer[]>
+  /**
+   * The class roll, in any order. The list matches it against the answers so
+   * he can see who did not hand in this exercise, not only who did. Omitted
+   * where there is no roll to show — a student sees only their own work — and
+   * then the list holds just the answers.
+   */
+  rosterFor?: () => Promise<MarkingRosterEntry[]>
   /**
    * Called whenever the shown student changes, including back to nobody.
    *
@@ -145,28 +163,29 @@ export interface SolutionMarkingOptions {
    */
   onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
   /**
-   * What the pager says at position zero when there IS an answer to show.
+   * What the label says with nobody picked when there IS an answer to show.
    *
    * Defaults to `no answer`, which is what it has always said and what is true
-   * for him: he walks a list of students and zero means nobody is selected. A
-   * student's list is one entry, their own returned work, so the same words
-   * tell them their marked homework does not exist. `docs/classroom.md` says
-   * handback returns the marked exercise to the student in the book — a mark
-   * they are told is not there has not been returned in any sense that means.
+   * for him: he picks from a list of students and the default is nobody
+   * selected. A student's list is one entry, their own returned work, so the
+   * same words tell them their marked homework does not exist.
+   * `docs/classroom.md` says handback returns the marked exercise to the
+   * student in the book — a mark they are told is not there has not been
+   * returned in any sense that means.
    *
    * Only reached when the list is non-empty, so it can never claim something is
    * there when nothing is.
    */
   collapsedLabel?: string
   /**
-   * Open on this student's answer rather than at position zero.
+   * Open on this student's answer rather than with nobody picked.
    *
    * The gradebook link is a particular student's cell, so arriving at "no
-   * student's answer" and making him page to the one he clicked loses the only
-   * thing that link said. An id nobody answered with is not an error — the
-   * arrows stay at position zero, which is where they would have been anyway.
+   * student's answer" and making him pick the one he clicked loses the only
+   * thing that link said. An id nobody answered with is not an error — nobody
+   * is picked, which is where it would have been anyway.
    *
-   * Position zero remains the default everywhere else: he opens the chapter to
+   * Nobody picked remains the default everywhere else: he opens the chapter to
    * read it far more often than to mark one person, and `3a5141394` records that
    * as his 4:18 spec.
    */
@@ -192,20 +211,21 @@ function installStyle(doc: Document) {
      * which is the whole requirement: it says there is something here and
      * leaves the decision to look where it belongs.
      */
-    .${ARROWS_CLASS}-returned {
+    .${PICK_CLASS}-returned {
       color: #2f7d5a;
       font-size: 0.7em;
       line-height: 1;
     }
-    .${ARROWS_CLASS} {
+    .${PICK_CLASS} {
       display: inline-flex;
       gap: 0.25rem;
       align-items: center;
       margin-inline-start: 0.5rem;
       font-size: 0.85em;
       user-select: none;
+      position: relative;
     }
-    .${ARROWS_CLASS} button {
+    .${PICK_CLASS}-button {
       cursor: pointer;
       border: 1px solid currentColor;
       background: transparent;
@@ -214,8 +234,46 @@ function installStyle(doc: Document) {
       line-height: 1;
       padding: 0.1rem 0.35rem;
     }
-    .${ARROWS_CLASS} button[disabled] { opacity: 0.4; cursor: default; }
-    .${ARROWS_CLASS} .${ARROWS_CLASS}-label { opacity: 0.8; }
+    .${PICK_CLASS} .${PICK_CLASS}-label { opacity: 0.8; }
+    /*
+     * The per-exercise roll. Absolute against the chrome so it hangs below the
+     * header without moving the chapter; scrolls because a class is forty-odd
+     * rows and the iframe it lives in is not that tall.
+     */
+    .${PICK_CLASS}-list {
+      position: absolute;
+      top: 100%;
+      left: 0;
+      z-index: 50;
+      min-width: 12rem;
+      max-width: 18rem;
+      max-height: 16rem;
+      overflow-y: auto;
+      margin: 0.25rem 0 0;
+      padding: 0.25rem;
+      background: var(--bs-body-bg, #fff);
+      color: var(--bs-body-color, inherit);
+      border: 1px solid currentColor;
+      border-radius: 0.25rem;
+      box-shadow: 0 0.25rem 0.75rem rgba(0, 0, 0, 0.25);
+      text-align: left;
+    }
+    .${PICK_CLASS}-list button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      font: inherit;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: inherit;
+      border-radius: 0.2rem;
+      padding: 0.2rem 0.4rem;
+    }
+    .${PICK_CLASS}-list button:hover:not([disabled]) { background: rgba(127, 127, 127, 0.2); }
+    .${PICK_CLASS}-list button[disabled] { opacity: 0.55; cursor: default; }
+    .${PICK_CLASS}-list button[aria-selected="true"] { font-weight: 700; }
+    .${PICK_CLASS}-none { opacity: 0.7; font-style: italic; }
   `
   doc.head.append(style)
 }
@@ -237,13 +295,13 @@ export function exerciseIdForSolution(solution: HTMLElement, doc: Document): str
 }
 
 /**
- * Where the arrows go on a callout.
+ * Where the chrome goes on a callout.
  *
  * A filtered solution callout has a header to sit in. An unfiltered one is a
  * bare div with no header at all, and rather than inventing chrome the chapter
- * does not have, the arrows go at the top of the callout itself.
+ * does not have, the button goes at the top of the callout itself.
  */
-function arrowHost(solution: HTMLElement): HTMLElement {
+function chromeHost(solution: HTMLElement): HTMLElement {
   return solution.querySelector<HTMLElement>('.callout-header') ?? solution
 }
 
@@ -276,22 +334,21 @@ export function hasReturnedWork(answers: MarkableAnswer[] | null): boolean {
 /**
  * Take the collapse toggle for a solution header away from Bootstrap.
  *
- * The pager sits inside the header Bootstrap toggles the collapse from, so a
- * pager click must not reach that toggle — and `stopPropagation` on the
+ * The chrome sits inside the header Bootstrap toggles the collapse from, so a
+ * chrome click must not reach that toggle — and `stopPropagation` on the
  * buttons cannot keep it from doing so. Measured live: with the buttons
  * stopping propagation (zero clicks arriving at the header or at document
- * bubble), every pager press still ran a full Bootstrap `collapsing`
+ * bubble), every chrome press still ran a full Bootstrap `collapsing`
  * transition, and timestamping put Bootstrap's data-api handler BEFORE
  * document capture — above anything a target-phase stop can touch. The open
  * direction masked it (both sides open); the close direction exposed it:
- * paging back to zero closed the callout, and a boundary press with an open
- * callout would have toggled it too, because Bootstrap knows nothing of pager
- * state.
+ * hiding the picked student closed the callout, because Bootstrap knows
+ * nothing of picked state.
  *
- * So a solution that carries a pager answers its header clicks itself: the
+ * So a solution that carries chrome answers its header clicks itself: the
  * `data-bs-toggle` comes off, and one listener flips `show` for clicks that
- * did not start in the arrows. Other callouts are untouched — this names only
- * the solution the pager was installed on. Returns the undo, which puts the
+ * did not start in the chrome. Other callouts are untouched — this names only
+ * the solution the chrome was installed on. Returns the undo, which puts the
  * toggle exactly back for teardown.
  */
 function takeHeaderToggle(solution: HTMLElement): (() => void) | null {
@@ -300,7 +357,7 @@ function takeHeaderToggle(solution: HTMLElement): (() => void) | null {
   const hadBsToggle = header.hasAttribute('data-bs-toggle')
   header.removeAttribute('data-bs-toggle')
   const onHeaderClick = (event: MouseEvent) => {
-    if ((event.target as HTMLElement | null)?.closest?.(`.${ARROWS_CLASS}`)) return
+    if ((event.target as HTMLElement | null)?.closest?.(`.${PICK_CLASS}`)) return
     const collapsible = solution.querySelector<HTMLElement>('.callout-collapse')
     if (!collapsible) return
     const open = collapsible.classList.toggle('show')
@@ -326,9 +383,9 @@ function takeHeaderToggle(solution: HTMLElement): (() => void) | null {
  * header: a header click toggles, which opens a closed callout and closes an
  * open one. Only the open direction is ever wanted here.
  *
- * Open-only, deliberately. Landing back at zero unpairs but never closes:
+ * Open-only, deliberately. Hiding the picked student unpairs but never closes:
  * closing would destroy state he may have set deliberately, including the
- * open state paging itself made.
+ * open state picking itself made.
  */
 function openSolution(solution: HTMLElement) {
   const collapsible = solution.querySelector<HTMLElement>('.callout-collapse')
@@ -372,7 +429,7 @@ function pair(solution: HTMLElement, doc: Document) {
  * One student's answer, as the markup the parent will render as a document.
  *
  * Whose work this is is said on the answer itself rather than only in the
- * pager: he is marking one student among forty and the name has to be beside
+ * list: he is marking one student among forty and the name has to be beside
  * the work while he reads it, not in a control he looked at a moment ago. Built
  * here rather than trusted from the student's document, which is somebody
  * else's HTML and says nothing about who handed it in.
@@ -437,10 +494,10 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
 }
 
 /**
- * Install the arrows on every solution callout in a document.
+ * Install the pick button on every solution callout in a document.
  *
- * Returns how many callouts carry arrows, and a function that removes every
- * trace of them — used when the viewer stops being an instructor, or the
+ * Returns how many callouts carry chrome, and a function that removes every
+ * trace of it — used when the viewer stops being an instructor, or the
  * document goes away, so the chapter is never left holding marking chrome.
  */
 export function installSolutionMarking(doc: Document, options: SolutionMarkingOptions): { installed: number; remove: () => void } {
@@ -452,7 +509,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
   for (const solution of solutions) {
     // The iframe can be observed once while Quarto is still finishing the
     // callout header and again after it exists. The owner is the solution, not
-    // whichever host happened to exist on that pass; otherwise one pager lands
+    // whichever host happened to exist on that pass; otherwise one button lands
     // on the bare callout and a second lands in its eventual header.
     //
     // FIRST, because this runs on every tick of the install poll and this is
@@ -460,71 +517,75 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // whole document for `[id^="exr-"]` and walks the matches, so asking it
     // before this check cost one full document scan per callout per tick — on a
     // 13-exercise chapter, ~52 scans a second forever. Whatever it would have
-    // returned is discarded when the arrows are already there.
-    if (solution.querySelector(`.${ARROWS_CLASS}`)) continue
+    // returned is discarded when the chrome is already there.
+    if (solution.querySelector(`.${PICK_CLASS}`)) continue
     const exerciseId = exerciseIdForSolution(solution, doc)
     if (!exerciseId) continue
-    const host = arrowHost(solution)
+    const host = chromeHost(solution)
     const headerToggle = takeHeaderToggle(solution)
 
-    // Position zero is "no student's answer", which is where every callout
-    // starts and what `back` from the first student returns to.
-    let index = -1
+    // Nobody picked is "no student's answer", which is where every callout
+    // starts and what picking the shown student again returns to.
+    let selectedId: string | null = null
     let answers: MarkableAnswer[] | null = null
+    let roster: MarkingRosterEntry[] | null = null
+    let listOpen = false
 
-    const arrows = doc.createElement('span')
-    arrows.className = ARROWS_CLASS
-    arrows.dataset.tldaExercise = exerciseId
-    const back = doc.createElement('button')
-    back.type = 'button'
-    back.textContent = '‹'
-    back.setAttribute('aria-label', `Previous student's answer for ${exerciseId}`)
+    const chrome = doc.createElement('span')
+    chrome.className = PICK_CLASS
+    chrome.dataset.tldaExercise = exerciseId
+    const button = doc.createElement('button')
+    button.type = 'button'
+    button.className = `${PICK_CLASS}-button`
+    button.textContent = '\u270E'
+    button.setAttribute('aria-label', `List students' answers for ${exerciseId}`)
+    button.setAttribute('aria-haspopup', 'listbox')
+    button.setAttribute('aria-expanded', 'false')
     // The signal. Skip: "it can show an arrow or whatever but like" -- it
     // indicates and it opens nothing, because the whole point is that the
-    // decision to look stays theirs. Rendered beside the pager on the COLLAPSED
+    // decision to look stays theirs. Rendered beside the button on the COLLAPSED
     // header, so it is visible without opening the callout.
     const marker = doc.createElement('span')
-    marker.className = `${ARROWS_CLASS}-returned`
+    marker.className = `${PICK_CLASS}-returned`
     marker.textContent = '\u25CF'
     const label = doc.createElement('span')
-    label.className = `${ARROWS_CLASS}-label`
-    const forward = doc.createElement('button')
-    forward.type = 'button'
-    forward.textContent = '›'
-    forward.setAttribute('aria-label', `Next student's answer for ${exerciseId}`)
-    arrows.append(back, label, forward)
+    label.className = `${PICK_CLASS}-label`
+    const list = doc.createElement('div')
+    list.className = `${PICK_CLASS}-list`
+    list.setAttribute('role', 'listbox')
+    list.setAttribute('aria-label', `Students' answers for ${exerciseId}`)
+    list.hidden = true
+    chrome.append(button, label, list)
 
-    const render = async () => {
-      const current = index >= 0 && answers ? answers[index] ?? null : null
-      // AT POSITION ZERO, "no answer" AND "not showing one" ARE DIFFERENT
-      // THINGS, and saying the first when the second is true is a lie to
-      // whoever is reading.
+    const renderSelection = async () => {
+      const current = answers?.find(answer => answer.studentId === selectedId) ?? null
+      // NOBODY PICKED, "no answer" AND "not showing one" ARE DIFFERENT THINGS,
+      // and saying the first when the second is true is a lie to whoever is
+      // reading.
       //
-      // For him they coincide: he pages through a list of students and zero
-      // means he has landed on nobody. For a student the list is one entry —
-      // their own returned work — so the page was telling them there is no
-      // answer while their marked homework sat one click away. `collapsedLabel`
-      // is what to say when there IS something and it is not open; the default
-      // leaves his pager exactly as it was.
+      // For him they coincide: he picks from a list of students and the default
+      // is nobody selected. For a student the list is one entry — their own
+      // returned work — so the page was telling them there is no answer while
+      // their marked homework sat one click away. `collapsedLabel` is what to
+      // say when there IS something and it is not open; the default leaves his
+      // label exactly as it was.
       label.textContent = current
-        ? `${current.displayName} ${index + 1}/${answers!.length}`
+        ? current.displayName
         : answers?.length ? options.collapsedLabel ?? 'no answer' : 'no answer'
-      // Only for the reader whose own work it is. For him the pager already
+      // Only for the reader whose own work it is. For him the label already
       // says whose answer he is on, and a dot on every exercise he can mark
       // would be thirteen identical marks carrying nothing.
       // PRESENT OR ABSENT, never present-and-hidden. `hidden` still puts the
-      // glyph in `textContent`, and the pager's text is something an existing
+      // glyph in `textContent`, and the chrome's text is something an existing
       // test asserts exactly -- a marker that reads as part of the label is a
       // marker that has changed what the label says.
       const signal = !!options.collapsedLabel && hasReturnedWork(answers)
       if (signal) {
         marker.title = 'Your returned work is here'
-        if (!marker.isConnected) arrows.prepend(marker)
+        if (!marker.isConnected) chrome.prepend(marker)
       } else {
         marker.remove()
       }
-      back.disabled = index < 0
-      forward.disabled = answers !== null && index >= answers.length - 1
       if (!current) {
         unpair(solution)
         options.onShow?.(exerciseId, null, null, null)
@@ -533,14 +594,14 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       // Showing a student opens the solution they are shown against, before
       // the answer arrives and whether or not it does: a closed callout hides
       // the work either way, and the open direction does not depend on the
-      // fetch. Both arrows reach this path, so both open.
+      // fetch.
       openSolution(solution)
-      const shown = index
+      const shown = selectedId
       const element = await current.load()
-      // He can page again while a fetch is in flight. Only the answer that is
+      // He can pick again while a fetch is in flight. Only the answer that is
       // still the current one is allowed to land, or a slow student's work
       // appears beside the solution after he has already moved past them.
-      if (shown !== index) return
+      if (shown !== selectedId) return
       if (element) pair(solution, doc)
       else unpair(solution)
       options.onShow?.(
@@ -551,60 +612,166 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       )
     }
 
-    const step = async (delta: number) => {
-      if (answers === null) {
-        // Asked for only when he first pages: a chapter he is reading should
-        // not fetch the whole class.
-        answers = await options.answersFor(exerciseId)
-      }
-      const next = index + delta
-      if (next < -1 || next > answers.length - 1) return
-      index = next
-      await render()
+    const closeList = () => {
+      if (!listOpen) return
+      listOpen = false
+      list.hidden = true
+      button.setAttribute('aria-expanded', 'false')
     }
 
-    // The pager sits inside the header the collapse toggles from, so a click
+    const renderList = () => {
+      list.hidden = !listOpen
+      button.setAttribute('aria-expanded', String(listOpen))
+      if (!listOpen) return
+      list.replaceChildren()
+      if (answers === null) {
+        const waiting = doc.createElement('div')
+        waiting.textContent = '…'
+        list.append(waiting)
+        return
+      }
+      const byId = new Map(answers.map(answer => [answer.studentId, answer]))
+      const rows: Array<{ studentId: string; displayName: string; has: boolean }> =
+        roster?.length
+          ? [...roster]
+              .sort((a, b) => a.displayName.localeCompare(b.displayName))
+              .map(entry => ({ ...entry, has: byId.has(entry.studentId) }))
+          : answers.map(answer => ({ studentId: answer.studentId, displayName: answer.displayName, has: true }))
+      if (roster?.length) {
+        // An answer whose student is not on the roll — dropped, renamed,
+        // recorded under another id — is still an answer. It goes at the end
+        // rather than nowhere, because the roll is how the list says who did
+        // NOT answer, and it must never hide someone who did.
+        const onRoll = new Set(rows.map(row => row.studentId))
+        for (const answer of answers) {
+          if (!onRoll.has(answer.studentId)) {
+            rows.push({ studentId: answer.studentId, displayName: answer.displayName, has: true })
+          }
+        }
+      }
+      if (!rows.length) {
+        const empty = doc.createElement('button')
+        empty.type = 'button'
+        empty.disabled = true
+        empty.textContent = 'no answer'
+        list.append(empty)
+        return
+      }
+      for (const row of rows) {
+        const item = doc.createElement('button')
+        item.type = 'button'
+        item.setAttribute('role', 'option')
+        item.setAttribute('aria-selected', String(row.studentId === selectedId))
+        item.dataset.tldaStudent = row.studentId
+        if (!row.has) {
+          item.disabled = true
+          item.textContent = `${row.displayName} — `
+          const none = doc.createElement('span')
+          none.className = `${PICK_CLASS}-none`
+          none.textContent = 'no answer'
+          item.append(none)
+        } else {
+          item.textContent = row.displayName
+          item.addEventListener('click', event => {
+            event.stopPropagation()
+            // Picking the shown student again hides them: the way back to
+            // nobody is the same row, not a second control.
+            selectedId = row.studentId === selectedId ? null : row.studentId
+            closeList()
+            void renderSelection()
+          })
+        }
+        list.append(item)
+      }
+    }
+
+    // ONE LIST OPEN AT A TIME. Each chrome closes itself when another opens,
+    // via an event rather than shared state, so teardown is just removing the
+    // element that listens.
+    chrome.addEventListener('tlda-marking-close', closeList)
+
+    const toggleList = async () => {
+      if (listOpen) {
+        closeList()
+        return
+      }
+      listOpen = true
+      renderList()
+      for (const other of doc.querySelectorAll(`.${PICK_CLASS}`)) {
+        if (other === chrome) continue
+        // Built from the frame's own document rather than `new CustomEvent`:
+        // this code runs in the parent window and a parent-realm Event is not
+        // guaranteed to dispatch on a frame's element.
+        const close = doc.createEvent('Event')
+        close.initEvent('tlda-marking-close', false, false)
+        other.dispatchEvent(close)
+      }
+      if (answers === null) {
+        // Asked for only when he first opens a list: a chapter he is reading
+        // should not fetch the whole class.
+        answers = await options.answersFor(exerciseId)
+      }
+      if (roster === null && options.rosterFor) {
+        roster = await options.rosterFor().catch(() => [])
+      }
+      // He can close the list while a fetch is in flight. The rows land only
+      // if it is still open; the fetched answers stay cached either way.
+      if (!listOpen) return
+      renderList()
+    }
+
+    // The chrome sits inside the header the collapse toggles from, so a click
     // that bubbles toggles: it opens a closed callout and closes an open
-    // one — right half the time, which presents as intermittent. The pager
-    // opens explicitly in `render` instead, and keeps its clicks to itself.
+    // one — right half the time, which presents as intermittent. Picking opens
+    // explicitly in `renderSelection` instead, and keeps its clicks to itself.
     // That stop is not enough on its own — `takeHeaderToggle` says why — but
     // it stays: with it the header only ever moves by his hand.
-    back.addEventListener('click', event => { event.stopPropagation(); void step(-1) })
-    forward.addEventListener('click', event => { event.stopPropagation(); void step(1) })
-    host.append(arrows)
+    button.addEventListener('click', event => { event.stopPropagation(); void toggleList() })
+    // A click anywhere outside the chrome shuts the list without changing the
+    // pick. Bubble phase, so the stops above keep chrome clicks from closing
+    // what they just opened.
+    const onDocumentClick = (event: MouseEvent) => {
+      if ((event.target as HTMLElement | null)?.closest?.(`.${PICK_CLASS}`)) return
+      closeList()
+    }
+    doc.addEventListener('click', onDocumentClick)
+    chrome.addEventListener('keydown', event => {
+      if (event.key === 'Escape') closeList()
+    })
+    host.append(chrome)
     // Opening on a named student asks for the answers up front, which is exactly
-    // what `step` avoids doing for a chapter he is only reading — so it happens
-    // only when a student was actually named.
+    // what `toggleList` avoids doing for a chapter he is only reading — so it
+    // happens only when a student was actually named.
     //
     // KNOWING THERE IS SOMETHING TO OPEN IS NOT OPENING IT, and this block is
     // where those two came apart.
     //
-    // `collapsedLabel` exists to say *there is something here* — and `render`
-    // can only say it by reading `answers`, which is fetched lazily and, until
-    // now, only by this block or by pressing an arrow. Removing the student's
-    // auto-open removed the only arrival fetch with it, so the label had
-    // nothing to read and fell through to "no answer": a student arriving on
-    // their returned work was told it did not exist. That is the thing the
-    // label was added to stop, reintroduced by deleting the thing it was
-    // parasitic on.
+    // `collapsedLabel` exists to say *there is something here* — and
+    // `renderSelection` can only say it by reading `answers`, which is fetched
+    // lazily and, until now, only by this block or by opening the list.
+    // Removing the student's auto-open removed the only arrival fetch with it,
+    // so the label had nothing to read and fell through to "no answer": a
+    // student arriving on their returned work was told it did not exist. That
+    // is the thing the label was added to stop, reintroduced by deleting the
+    // thing it was parasitic on.
     //
     // So a caller that asked for a collapsed label gets the list fetched, and
-    // `index` is NOT set. Opening stays an act a person performs — Skip: "it
-    // shouldnt autoopen shit" — while knowing there is something to open
+    // `selectedId` is NOT set. Opening stays an act a person performs — Skip:
+    // "it shouldnt autoopen shit" — while knowing there is something to open
     // becomes eager, which is the only way the affordance can be truthful.
     void (async () => {
-      if (!options.openAt && !options.collapsedLabel) return void render()
+      if (!options.openAt && !options.collapsedLabel) return void renderSelection()
       answers ??= await options.answersFor(exerciseId)
-      if (options.openAt) {
-        const at = answers.findIndex(answer => answer.studentId === options.openAt)
-        if (at >= 0) index = at
+      if (options.openAt && answers.some(answer => answer.studentId === options.openAt)) {
+        selectedId = options.openAt
       }
-      await render()
+      await renderSelection()
     })()
 
     cleanups.push(() => {
       unpair(solution)
-      arrows.remove()
+      doc.removeEventListener('click', onDocumentClick)
+      chrome.remove()
       headerToggle?.()
     })
   }

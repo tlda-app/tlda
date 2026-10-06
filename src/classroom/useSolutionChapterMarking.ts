@@ -3,9 +3,10 @@
  *
  * This is the wiring between three things that already existed separately: the
  * chapter the app serves, the classroom record of who handed in what, and the
- * arrows in `solutionMarking.ts`. It adds no surface of its own — a reader who
- * is not an instructor gets the chapter exactly as it has always rendered, and
- * an instructor gets the same chapter with arrows on its solution callouts.
+ * pick lists in `solutionMarking.ts`. It adds no surface of its own — a reader
+ * who is not an instructor gets the chapter exactly as it has always rendered,
+ * and an instructor gets the same chapter with a button on its solution
+ * callouts.
  *
  * Which assignment a chapter belongs to is asked of the record, not parsed out
  * of the path: `bookPageFile` is what setup wrote on the assignment, and a page
@@ -94,7 +95,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
   // The gradebook link opens one student on every solution in the chapter, so a
   // single pair meant he got seven paired solutions and one answer beside them.
   // Reading and marking are different things: he reads all of their work down
-  // the margin, and marks the one he last paged to. The order is that rule —
+  // the margin, and marks the one he last picked. The order is that rule —
   // the most recent arrival is the marked one.
   const [activePairs, setActivePairs] = useState<ActiveMarkingPair[]>([])
   useEffect(() => {
@@ -109,11 +110,12 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
 
       const { assignments } = await classroomApi.assignments(identity.courseId).catch(() => ({ assignments: [] as Assignment[] }))
       const assignment = assignments.find(candidate => documentIsAssignmentPage(document, candidate))
-      // A chapter no assignment claims is an ordinary chapter. No arrows, no
+      // A chapter no assignment claims is an ordinary chapter. No buttons, no
       // fetches, nothing said — he is reading, not marking.
       if (cancelled || !assignment) return
 
       let problems: Awaited<ReturnType<typeof classroomApi.problems>> | null = null
+      let roster: Array<{ studentId: string; displayName: string }> | null = null
       const ownSubmission = identity.role === 'student'
         ? await classroomApi.mySubmission(assignment.id).catch(() => null)
         : null
@@ -130,9 +132,9 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
           //
           // Their submission is one document covering the whole assignment, so
           // this branch used to hand back the same entry for every exercise in
-          // the chapter — including ones they left blank. The pager then read
-          // `1/1` over their name and paging showed nothing, because
-          // `loadAnswer` finds no `ans-<id>` in their page and returns null.
+          // the chapter — including ones they left blank. The list then offered
+          // their name and picking it showed nothing, because `loadAnswer`
+          // finds no `ans-<id>` in their page and returns null.
           //
           // `answerIds` is what the submission was inspected to contain when
           // they handed it in. ABSENT IS NOT EMPTY: a submission recorded
@@ -150,7 +152,16 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
         problems ??= await classroomApi.problems(assignment.id)
         const problem = problems.problems.find(candidate => candidate.problemId === `ans-${exerciseId}`)
         if (!problem) return []
-        return answerOrder(problem.answers).map(answer => ({
+        // ONLY THE EXERCISES THEY ACTUALLY ANSWERED, same rule as the student
+        // branch above. The problems view is roster-driven: every enrolled
+        // student appears under every problem, and `anchor` is the per-exercise
+        // answered signal — the id when their submission's `answerIds` holds
+        // it, null when they handed in nothing or answered something else. An
+        // unfiltered entry can never show anything (`loadAnswer` finds no
+        // `ans-<id>` and returns null), and the list matches the roll against
+        // these entries to say who did NOT answer — so leaving them in would
+        // mark the whole class as answered.
+        return answerOrder(problem.answers.filter(answer => answer.anchor && answer.contentRef)).map(answer => ({
           studentId: answer.studentId,
           displayName: answer.displayName,
           contentRef: answer.contentRef,
@@ -158,7 +169,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
         }))
       }
 
-      // Each rendered page is its own document inside an iframe, so the arrows
+      // Each rendered page is its own document inside an iframe, so the buttons
       // are installed per frame rather than once for the shape.
       //
       // Asked repeatedly rather than once, because a frame's document arrives
@@ -166,12 +177,12 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
       // single pass finds nothing, installs nothing, and never looks again —
       // which is a race that passes whenever the page happens to be warm and
       // fails whenever it is not. `installSolutionMarking` skips a callout that
-      // already carries arrows, so running it repeatedly is idempotent.
+      // already carries a button, so running it repeatedly is idempotent.
       //
       // AND IT HAS TO KEEP BEING ASKED, NOT ASKED UNTIL IT ANSWERS ONCE. This
       // ran behind a `WeakSet<Document>` that marked a frame done as soon as a
       // pass installed anything, so whichever callouts happened to be rendered
-      // on that pass were the only ones that ever got a pager. Measured on the
+      // on that pass were the only ones that ever got a button. Measured on the
       // same chapter across three loads: 5 of 13, then 10 of 13, then 1 of 13.
       // At 1 of 13 twelve exercises cannot be marked at all, and reloading
       // returns a different arbitrary number, which is what made it read as
@@ -192,8 +203,8 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
             answersFor: answersForFrame(frameDocument),
             // Which student the gradebook link named, if it came from one. An
             // instructor clicked a particular person's cell; landing him at
-            // "no student's answer" throws that away and makes him page back to
-            // where he already said he was going.
+            // "no student's answer" throws that away and makes him pick again
+            // the one he already said he was going to.
             //
             // A STUDENT OPENS THEIR OWN WORK. NOTHING OPENS IT FOR THEM.
             //
@@ -229,14 +240,27 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
             openAt: identity.role === 'instructor'
               ? new URLSearchParams(window.location.search).get('markingStudent')
               : null,
-            // And if they page back to the collapsed position, it still must
+            // And if they hide back to the collapsed position, it still must
             // not tell them their own marked homework does not exist.
             collapsedLabel: identity.role === 'student' ? 'marked' : undefined,
+            // The class roll, so the list can say who did NOT answer this
+            // exercise. One fetch for the whole chapter, asked only when he
+            // first opens a list; a student gets no roll because they see only
+            // their own work. The status endpoint is the same one the gradebook
+            // reads — no new API, just the answers matched against the roll.
+            rosterFor: identity.role === 'instructor'
+              ? async () => {
+                roster ??= await classroomApi.status(identity.courseId)
+                  .then(view => view.rows.map(row => ({ studentId: row.id, displayName: row.displayName })))
+                  .catch(() => [])
+                return roster
+              }
+              : undefined,
             onShow: (exerciseId, answer, wrapper, markup) => {
               setActivePairs(current => {
                 // This exercise's own entry, in this frame, is the only one this
-                // call speaks for. Dropped first so paging a student changes
-                // that pair rather than accumulating them, and so paging to
+                // call speaks for. Dropped first so picking a student changes
+                // that pair rather than accumulating them, and so hiding back to
                 // "no answer" leaves every other solution's pair alone.
                 const others = current.filter(pair =>
                   pair.exerciseId !== exerciseId || pair.wrapper.ownerDocument !== frameDocument)
