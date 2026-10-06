@@ -91,7 +91,18 @@ function runReport(specs) {
     const pane = spec.pane
       ? { classList: classList(spec.pane.active ? ['tab-pane', 'active'] : ['tab-pane']), id: spec.pane.id }
       : null
-    const img = { src: spec.src, id: '', style: {} }
+    // The report measures the img (plot box), not the figure (plot plus
+    // caption zone) — so the double carries the img's own rect and offset
+    // chain, seated at the figure origin as Quarto lays it out.
+    const img = {
+      src: spec.src,
+      id: '',
+      style: {},
+      getBoundingClientRect: () => ({ width: 372, height: spec.h ?? 296, x: 0, y: 0 }),
+      offsetTop: 100 * (i + 1),
+      offsetLeft: 0,
+      offsetParent: null,
+    }
     const fig = {
       id: `fig-${i}`,
       style: {},
@@ -141,6 +152,8 @@ test('executed report keys inactive-pane figures it does not send', () => {
   assert.equal(msg.figures.length, 1)
   assert.equal(msg.figures[0].svgUrl, 'https://x/fig-a.svg')
   assert.equal(msg.figures[0].index, 0)
+  assert.equal(msg.figures[0].h, 296)
+  assert.equal(msg.figures[0].w, 372)
 })
 
 test('executed report key changes when membership changes', () => {
