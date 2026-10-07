@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync } from 'n
 import { rm } from 'node:fs/promises'
 import { WebSocket } from 'ws'
 import { EXECUTOR_PATH_ARGUMENTS, EXECUTOR_PROTOCOL_VERSION, colocatedPublishStagePath, requireMatchingExecutorRevision } from './build-executor-protocol.mjs'
+import { priorityMode } from './build-priority.mjs'
 import { linkTree } from './tree-clone.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -229,22 +230,33 @@ export function createForkTransport(workerPath = WORKER) {
     // one at a time — and the same outcome shape, failures recorded per pid
     // rather than thrown.
     const setPriority = async value => {
-      const background = Number(value) > 0
+      const mode = priorityMode(value)
       if (platform() !== 'darwin') {
         try {
           osSetPriority(child.pid, value)
-          return { ok: true, mechanism: 'nice', mode: background ? 'background' : 'foreground' }
+          return { ok: true, mechanism: 'nice', mode }
         } catch (error) {
-          return { ok: false, mechanism: 'nice', mode: background ? 'background' : 'foreground', reason: error?.code || error?.message || String(error) }
+          return { ok: false, mechanism: 'nice', mode, reason: error?.code || error?.message || String(error) }
         }
       }
 
-      const flag = background ? '-b' : '-B'
+      // One reversible mechanism per rung: -b/-B for background, -c for the
+      // utility middle rung. Unknown nonzero values keep the legacy
+      // background meaning (see priorityMode), so existing producers behave
+      // exactly as before. A utility clamp can only ever add restraint, never
+      // remove background: transitions reuse the same -b/-B ops, and any
+      // lingering clamp after a promotion errs toward etiquette at identical
+      // measured speed (utility renders at foreground speed), never toward
+      // escaping background. Workers are per-job, so residue dies with the
+      // job regardless.
+      const args = mode === 'background' ? ['-b']
+        : mode === 'utility' ? ['-c', 'utility']
+        : ['-B']
       const failures = []
       const applied = []
       const apply = async pid => {
         try {
-          await execFileAsync('/usr/sbin/taskpolicy', [flag, '-p', String(pid)])
+          await execFileAsync('/usr/sbin/taskpolicy', [...args, '-p', String(pid)])
           applied.push(pid)
         } catch (error) {
           const stderr = error?.stderr
@@ -268,7 +280,7 @@ export function createForkTransport(workerPath = WORKER) {
       return {
         ok: failures.length === 0,
         mechanism: 'taskpolicy',
-        mode: background ? 'background' : 'foreground',
+        mode,
         applied,
         failures,
       }

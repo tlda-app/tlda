@@ -57,6 +57,38 @@ test('a background worker is already backgrounded when start() resolves', async 
   await exited
 })
 
+// The utility rung (value 5): a worker started there reports mode
+// 'utility' with the same resolved-outcome contract, on either mechanism.
+test('a utility worker starts in the utility mode', async () => {
+  const { started, exited } = startWith(liveWorker(), 5)
+  const handle = await started
+  const outcome = handle.initialPriorityOutcome
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.mode, 'utility')
+  if (platform() === 'darwin') {
+    assert.equal(outcome.mechanism, 'taskpolicy')
+    assert.ok(outcome.applied.includes(handle.pid))
+  } else {
+    assert.equal(outcome.mechanism, 'nice')
+  }
+  const reapplied = await handle.setPriority(5)
+  assert.equal(reapplied.ok, true)
+  assert.equal(reapplied.mode, 'utility')
+  handle.cancel()
+  await exited
+})
+
+// Legacy guard: values no producer assigns (notably the queue default 10)
+// keep their background meaning, so the rung changes no default.
+test('an unassigned nonzero value still starts background', async () => {
+  const { started, exited } = startWith(liveWorker(), 10)
+  const handle = await started
+  assert.equal(handle.initialPriorityOutcome.ok, true)
+  assert.equal(handle.initialPriorityOutcome.mode, 'background')
+  handle.cancel()
+  await exited
+})
+
 test('setPriority resolves its outcome and records a dead worker as failure, not a throw', async () => {
   const { started, exited } = startWith(liveWorker(), 0)
   const handle = await started

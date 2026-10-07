@@ -62,6 +62,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { createForkTransport } from '../server/lib/build-transport.mjs'
+import { UTILITY_BUILD_OS_PRIORITY, isSmallFileChange, priorityMode, smallUtilityHold } from '../server/lib/build-priority.mjs'
 import { EXECUTOR_PROTOCOL_VERSION } from '../server/lib/build-executor-protocol.mjs'
 import { createHandoff, rsyncDaemonModuleConfig } from '../server/lib/build-executor-handoff.mjs'
 import { readBuildInfo } from '../server/lib/build-info.mjs'
@@ -416,6 +417,18 @@ async function materializeRevision(projectWorkspace, job) {
   }
 }
 
+// Files changed by one revision: the small-build signal. Returns -1
+// (unknown, never small) when the revision has no parent or the diff
+// fails for any reason — uncountable stays background.
+async function changedFileCount(gitDir, revision) {
+  try {
+    const out = await run('git', ['--git-dir', gitDir, 'diff', '--name-only', `${revision}^`, revision])
+    return out.split('\n').map(line => line.trim()).filter(Boolean).length
+  } catch {
+    return -1
+  }
+}
+
 function handleJob(socket, frame) {
   const job = frame.job || {}
   const send = payload => { if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload)) }
@@ -425,8 +438,20 @@ function handleJob(socket, frame) {
   // applies AT spawn instead of being lost: the queue attempts only on a
   // viewed flip, so a dropped attempt would stick at the admission level.
   let pendingPriority = null
+  // Set once the worker spawns when this job measured small (see below).
+  // The server re-asserts its own lane after spawn; a background re-assertion
+  // must not undo the measured utility choice, while a foreground promotion
+  // (viewed) always applies. Holding utility errs toward the accepted
+  // compromise, never toward escaping background, and lasts one job.
+  let smallUtilityHeld = false
   socket.setBuildPriority = async value => {
-    if (handle?.setPriority) {
+    const decision = smallUtilityHold({ held: smallUtilityHeld, hasHandle: handle?.setPriority != null, value })
+    if (decision === 'hold') {
+      const held = { ok: true, remote: 'small-utility-hold', mode: 'utility' }
+      console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${JSON.stringify(held)}`)
+      return held
+    }
+    if (decision === 'apply') {
       const outcome = await handle.setPriority(value)
       console.log(`[build-executor] ${job.name}: scheduling class ${value} → ${JSON.stringify(outcome)}`)
       return outcome
@@ -469,12 +494,26 @@ function handleJob(socket, frame) {
       rsyncParent: RSYNC_PARENT,
       onCache: instanceProject => cacheFromInstance(projectWorkspace, instanceProject, job.sourceRevision),
     })
+    // Small interactive builds may start at the utility rung instead of
+    // background — full render speed with background etiquette (measured
+    // 2026-10-07: utility 3.0–3.6s vs background 10.5–15.3s, same render).
+    // Opt-in via TLDA_BUILD_UTILITY_SMALL=1; unset means today's behavior
+    // exactly. Server-driven promotions (pendingPriority) always win. The
+    // size signal is files changed by the built revision, counted in the
+    // just-materialized git dir; anything uncountable stays background.
+    const revisionFileCount = process.env.TLDA_BUILD_UTILITY_SMALL === '1'
+      ? await changedFileCount(join(projectWorkspace, '.source-lifecycle', 'git'), job.sourceRevision)
+      : -1
+    const smallUtility = revisionFileCount >= 0
+      && pendingPriority == null
+      && isSmallFileChange(revisionFileCount)
+      && (job.osPriority == null || priorityMode(job.osPriority) === 'background')
     handle = await createForkTransport().start(
       // The worker's temp sits under the rsync module, so its instance lands
       // where the daemon serves it. Co-located builds do not need it there —
       // the clone reads any path — but one location for both keeps the one
       // handoff honest about where instances live.
-      { ...job, ...(pendingPriority != null ? { osPriority: pendingPriority } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
+      { ...job, ...(pendingPriority != null ? { osPriority: pendingPriority } : smallUtility ? { osPriority: UTILITY_BUILD_OS_PRIORITY } : {}), projectsDir: ROOT, workerTmpRoot: RSYNC_PARENT },
       {
         onMessage(message, channel) {
           // The channel is this message's own and is needed synchronously
@@ -510,6 +549,9 @@ function handleJob(socket, frame) {
       },
     )
     socket.buildHandle = handle
+    // Declare the hold only for a worker that actually started small: the
+    // setBuildPriority handler above reads this flag.
+    smallUtilityHeld = smallUtility
     console.log(`[build-executor] ${job.name}: worker ${handle.pid} initial scheduling → ${JSON.stringify(handle.initialPriorityOutcome)}`)
   })().catch(failFast)
 }
