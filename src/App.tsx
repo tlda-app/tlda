@@ -24,6 +24,7 @@ import { useClassroomManifest } from './classroom/useClassroomManifest'
 import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
 import { HomeworkComparisonWorkspace } from './classroom/HomeworkComparisonWorkspace'
+import { isSubmissionRef } from './classroom/submissionRoute'
 import { STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
@@ -331,6 +332,17 @@ function DocumentApp() {
     const abort = loadAbort = new AbortController()
     const { signal } = abort
 
+    // A student submission is not a document and no longer opens as one. This
+    // refuses before the first build-record read, so a submission whose build
+    // failed shows this instead of the build-failure screen that burned half
+    // an hour of grading night — and it is a refusal, not a redirect: the
+    // gradebook cell into the solution chapter pane is the only submission
+    // entry, and nothing here navigates to it.
+    if (isSubmissionRef(projectName)) {
+      setState({ phase: 'error', message: `"${projectName}" is a student submission, and submissions no longer open as documents. Open it from the gradebook.`, errorType: 'not-found' })
+      return
+    }
+
     // Fast path: fetch single doc config instead of full manifest
     let config: DocConfig | null
     try {
@@ -449,38 +461,15 @@ function DocumentApp() {
         pages: t.pages,
         basePath: fullBasePath,
       }))
-      const compareDoc = new URLSearchParams(window.location.search).get('compareDoc')
-      let document
-      if (compareDoc && manifest.view.kind === 'html-pages') {
-        const compareBasePath = `/docs/${encodeURIComponent(compareDoc)}/`
-        const [studentPages, solutionPages] = await Promise.all([
-          fetch(`${fullBasePath}page-info.json`).then(response => {
-            if (!response.ok) throw new Error(`${projectName} is not readable (${response.status})`)
-            return response.json()
-          }),
-          fetch(`${compareBasePath}page-info.json`).then(response => {
-            if (!response.ok) throw new Error(`Comparison document ${compareDoc} is not ready`)
-            return response.json()
-          }),
-        ])
-        if (!studentPages[0] || !solutionPages[0]) throw new Error('Marked exercise documents need a rendered HTML page')
-        document = await loadDocumentByFormat({
-          name: projectName,
-          basePath: fullBasePath,
-          manifest,
-          pages: [
-            { ...studentPages[0], group: 'marked-exercise', url: fullBasePath + studentPages[0].file },
-            { ...solutionPages[0], group: 'marked-exercise', url: compareBasePath + solutionPages[0].file },
-          ],
-        })
-      } else {
-        document = await loadDocumentByFormat({
-          name: projectName,
-          basePath: fullBasePath,
-          manifest,
-          targets,
-        })
-      }
+      // No `compareDoc` pair branch: the side-by-side marking canvas it built
+      // was the submission-as-project view, deleted with the route. A document
+      // loads as itself; a stray `compareDoc` param means nothing.
+      let document = await loadDocumentByFormat({
+        name: projectName,
+        basePath: fullBasePath,
+        manifest,
+        targets,
+      })
 
       if (gen !== loadGeneration) return  // superseded during fetch
       // The manifest's display name, which is a written title for some documents

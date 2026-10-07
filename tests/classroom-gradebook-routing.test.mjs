@@ -35,13 +35,18 @@ test('gradebook exposes one assignment comparison containing the official soluti
   assert.match(comparison, /className="classroomComparisonSolution"/)
   assert.match(comparison, /className="classroomComparisonSubmissions"/)
   assert.match(comparison, /data-student-id=/)
-  assert.match(comparison, /Open marking canvas/)
+  // The comparison cards carried an "Open marking canvas" link into the
+  // submission-as-project view. That route is deleted — the gradebook cell
+  // into the solution chapter pane is the only submission entry — so the
+  // link is gone with it. tests/classroom-submission-route-removed.test.mjs
+  // pins the absence and the remaining entry.
 })
 
-test('a standalone grading link loads the student page and its comparison page', () => {
-  assert.match(app, /get\('compareDoc'\)/)
-  assert.match(app, /Promise\.all\(\[\s*fetch\(`\$\{fullBasePath\}page-info\.json`\)/)
-  assert.match(app, /group: 'marked-exercise', url: compareBasePath \+ solutionPages\[0\]\.file/)
+test('no standalone grading link pairs a submission with a comparison document', () => {
+  // This used to assert the `compareDoc` pair branch in App.tsx. That branch
+  // built the submission-as-project view and is deleted with the route; a
+  // stray `compareDoc` param means nothing now.
+  assert.doesNotMatch(app, /get\('compareDoc'\)/)
 })
 
 test('gradebook files emailed work through the existing instructor upload and returns its student link', () => {

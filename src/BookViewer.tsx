@@ -159,28 +159,9 @@ export function BookViewer({ bookName, members, onEditorMount, derived, collecti
       // the slides loader rather than the scrolling one.
       const shownAs = variant || manifest.view.kind
       if (shownAs === 'html-pages') {
-        const compareDoc = new URLSearchParams(window.location.search).get('compareDoc')
-        if (compareDoc) {
-          const compareBasePath = `/docs/${encodeURIComponent(compareDoc)}/`
-          const [studentPages, solutionPages] = await Promise.all([
-            fetch(`${member.basePath}page-info.json`).then(response => {
-              if (!response.ok) throw new Error(`${member.key} is not readable (${response.status})`)
-              return response.json()
-            }),
-            fetch(`${compareBasePath}page-info.json`).then(response => {
-              if (!response.ok) throw new Error(`Comparison document ${compareDoc} is not ready`)
-              return response.json()
-            }),
-          ])
-          if (!studentPages[0] || !solutionPages[0]) throw new Error('Marked exercise documents need a rendered HTML page')
-          const pair = [
-            { ...studentPages[0], group: 'marked-exercise', url: member.basePath + studentPages[0].file },
-            { ...solutionPages[0], group: 'marked-exercise', url: compareBasePath + solutionPages[0].file },
-          ]
-          doc = await loadDocumentByFormat({ name: member.key, basePath: member.basePath, manifest, pages: pair })
-        } else {
-          doc = await loadDocumentByFormat({ name: member.key, basePath: member.basePath, manifest })
-        }
+        // No `compareDoc` pair branch: the side-by-side marking canvas it
+        // built was the submission-as-project view, deleted with the route.
+        doc = await loadDocumentByFormat({ name: member.key, basePath: member.basePath, manifest })
       } else {
         const info = await fetch(projectInfoUrl(STORE_HTTP, member.key))
           .then(r => (r.ok ? r.json() : null))
