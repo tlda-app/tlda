@@ -100,7 +100,7 @@ import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebu
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
   'delete', 'rm', 'move', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
-  'repo-doctor', 'init-shadow',
+  'repo-doctor', 'init-shadow', 'clear-cache',
 ])
 const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
