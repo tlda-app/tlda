@@ -49,6 +49,12 @@ export const DAEMON_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // key (or without a daemon.yaml at all, which is the Fly server) still
   // notifies everyone.
   'subscriptions',
+  // The reread notice (docs/spec/reread-notice.md): `{ text, surfaces,
+  // editExtensions }`, read by getRereadNotice(). Absent = Skip's test verbatim
+  // on both surfaces; `text: ""` = off. Nested shape is validated by the getter
+  // at the point of use, not here: a notice typo must degrade to a visible
+  // reason, never to a daemon that refuses to start or a mint that fails.
+  'rereadNotice',
 ])
 
 // Like DAEMON_CONFIG_TOP_LEVEL_KEYS, a CLOSED allow-list: the server refuses to
@@ -181,6 +187,12 @@ export const PROJECT_DAEMON_OVERRIDE_TOP_LEVEL_KEYS = Object.freeze([
   'models',
   'default',
   'agentConfigDir',
+  // Accepted here so a project carrying the key cannot break mints — and NOT
+  // honored. getRereadNotice() resolves from base daemon.yaml only; a project
+  // value is silently unused. Nobody asked for per-project notice text, so the
+  // override buys nothing and the join is not paid for. If you set this
+  // per-project and nothing changed, this comment is why.
+  'rereadNotice',
 ])
 
 export const STRICT_SERVER_FIELDS = Object.freeze([

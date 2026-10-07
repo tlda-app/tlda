@@ -782,6 +782,76 @@ export function getSuggestRestartCooldownMs() {
   return ms
 }
 
+// Default text of the reread notice (docs/spec/reread-notice.md): Skip's test,
+// verbatim (id:9110978). Byte-identical to the spec quote — the four `> ` lines
+// joined with single spaces — including the straight ASCII apostrophe in
+// "Here's". test/reread-notice-default-text.test.mjs diffs this against the
+// spec; do not paraphrase, rewrap, or "fix" it here.
+export const DEFAULT_REREAD_NOTICE_TEXT = "before you commit to sending a message or making an edit, reread it. Does it contain any vague or broken references? Here's the test. When you refer to something, would a reader immediately know what you were talking about, or would they have to guess or search through the document or chat history."
+export const DEFAULT_REREAD_NOTICE_SURFACES = ['chat', 'edit']
+export const DEFAULT_REREAD_NOTICE_EDIT_EXTENSIONS = ['qmd', 'md', 'tex', 'Rmd']
+
+// The reread notice (docs/spec/reread-notice.md), resolved from daemon.yaml
+// `rereadNotice: { text, surfaces, editExtensions }` — the one resolver both
+// the chat() path and the edit hook read.
+//
+// Absent key (or null) = the defaults above. `text: ""` = off on every
+// surface. `surfaces` names which surfaces print it; `editExtensions` scopes
+// the edit surface to content files so a build session does not train the
+// notice into noise. Project `.tlda-daemon.yaml` values are NOT honored — the
+// key is allow-listed there only so it cannot break mints; see the schema
+// comment.
+//
+// Strict: a wrongly-typed block throws with the reason in the message. Call
+// sites are guarded — chat() and the hook catch this, print the reason, and
+// skip the notice — so a typo degrades visibly and never breaks a send, an
+// edit, a start, or a mint.
+export function getRereadNotice() {
+  const block = loadDaemonYaml().rereadNotice
+  if (block === undefined || block === null) {
+    return {
+      text: DEFAULT_REREAD_NOTICE_TEXT,
+      surfaces: [...DEFAULT_REREAD_NOTICE_SURFACES],
+      editExtensions: DEFAULT_REREAD_NOTICE_EDIT_EXTENSIONS.map(normalizeRereadExtension),
+    }
+  }
+  if (!isRecord(block)) {
+    throw new Error(`daemon.yaml: rereadNotice must be an object, got ${Array.isArray(block) ? 'array' : typeof block}`)
+  }
+  const text = block.text === undefined ? DEFAULT_REREAD_NOTICE_TEXT : block.text
+  if (typeof text !== 'string') {
+    throw new Error(`daemon.yaml: rereadNotice.text must be a string, got ${typeof text}`)
+  }
+  const surfaces = block.surfaces === undefined ? [...DEFAULT_REREAD_NOTICE_SURFACES] : block.surfaces
+  if (!Array.isArray(surfaces)) {
+    throw new Error(`daemon.yaml: rereadNotice.surfaces must be a list of "chat" and/or "edit", got ${typeof surfaces}`)
+  }
+  for (const entry of surfaces) {
+    if (entry !== 'chat' && entry !== 'edit') {
+      throw new Error(`daemon.yaml: rereadNotice.surfaces must be "chat" and/or "edit", got ${JSON.stringify(entry)}`)
+    }
+  }
+  const rawExtensions = block.editExtensions === undefined ? DEFAULT_REREAD_NOTICE_EDIT_EXTENSIONS : block.editExtensions
+  if (!Array.isArray(rawExtensions)) {
+    throw new Error(`daemon.yaml: rereadNotice.editExtensions must be a list of extensions, got ${typeof rawExtensions}`)
+  }
+  const editExtensions = rawExtensions.map(entry => {
+    const normalized = typeof entry === 'string' ? normalizeRereadExtension(entry) : ''
+    if (!normalized) {
+      throw new Error(`daemon.yaml: rereadNotice.editExtensions entries must be nonempty strings, got ${JSON.stringify(entry)}`)
+    }
+    return normalized
+  })
+  return { text, surfaces: [...surfaces], editExtensions }
+}
+
+// Extension matching is case-insensitive (`.Rmd` is the canonical spelling,
+// `.rmd` is also used) and tolerates a leading dot. Resolved once here so the
+// hook compares exact strings.
+function normalizeRereadExtension(entry) {
+  return entry.trim().replace(/^\./, '').toLowerCase()
+}
+
 export function readAgentCap() {
   const cap = loadDaemonYaml().agentCap
   if (cap === undefined || cap === null) return null

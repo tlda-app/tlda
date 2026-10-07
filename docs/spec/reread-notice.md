@@ -142,6 +142,14 @@ Format-string placeholder: `{amend}` expands to the
 `chat({ amend_id: <id>, message: "…" })` call. A text with no placeholder prints
 as-is — the placeholder is an affordance, not a requirement.
 
+**Project overrides tolerate the key but do not honor it** (settled by
+`app-consultant-4`, id:9111390). `rereadNotice` is allow-listed in
+`PROJECT_DAEMON_OVERRIDE_TOP_LEVEL_KEYS` so a project carrying it cannot break
+mints — that is all acceptance 7 requires — but resolution reads base
+`daemon.yaml` only. A project value is silently unused. Nobody asked for
+per-project notice text, so the cwd-aware join is not paid for. If you set this
+per-project and nothing changed, this paragraph is why.
+
 ## Acceptance
 
 Each of these must be able to fail for the thing it claims:
@@ -150,8 +158,11 @@ Each of these must be able to fail for the thing it claims:
 2. The notice carries a usable amend id: calling `chat({ amend_id })` with the id
    from that result edits the message in place.
 3. A `chat()` that also trips render validity shows **both**, with the render
-   warning above the notice. Positive control: a message with `\hat\mu` in
-   backticks, which the render check already flags.
+   warning above the notice. Positive control: a message with an unclosed code
+   fence, which trips deterministically without depending on macros. (An
+   earlier draft of this spec named backticked `\hat\mu` as the control; that
+   does not trip — `proseOnly` strips code spans before the math checks, a
+   behavior pinned by `chat-render-check-code-spans.test.mjs`.)
 4. Setting `rereadNotice.text` in `daemon.yaml` changes the text; setting it to
    `""` removes the section entirely.
 5. **The daemon still starts with the new key present** — and still starts with

@@ -92,7 +92,7 @@ import {
   resolveEventImages,
   substituteImageRefs,
 } from '../shared/image-attachments.mjs';
-import { getActiveEnvName } from '../shared/config.mjs';
+import { getActiveEnvName, getRereadNotice } from '../shared/config.mjs';
 import { formatModelOptionWarnings, listModels as listSpawnModels, normalizeSpawnModelKwargs } from '../agent-launch/models.mjs';
 import {
   defaultDaemonConfigPath,
@@ -990,6 +990,20 @@ export function formatLaunderChatWarning(result, eventId = null) {
   const target = eventId != null ? `chat({ amend_id: ${eventId}, message: "…" })` : 'chat({ amend_id: <id>, message: "…" })';
   const span = result.features?.matchedSpan || 'matched wording';
   return `⚠ **Ungrounded notation/term introduction (${result.reasonCode}) — this may be agent-invented notation that will get laundered into later briefs.** Matched: \`${span}\`. Either ground it explicitly (e.g. "notation I'm introducing — not in the paper") or use the paper's notation. Fix it in place with \`${target}\` (edits the message Skip is reading, no new message).`;
+}
+
+// One section on the chat() warning string (docs/spec/reread-notice.md): the
+// configured rereading test plus the amend call that fixes the message in
+// place. `{amend}` in a custom text places the call inline; a text without it
+// prints verbatim with the fix line appended. Deliberately not a ⚠ — this is a
+// standing reminder, not a found defect, and it must read as one next to the
+// render-validity and launder sections above it.
+export function formatRereadNotice(text, eventId = null) {
+  const target = eventId != null ? `chat({ amend_id: ${eventId}, message: "…" })` : 'chat({ amend_id: <id>, message: "…" })';
+  const body = text.includes('{amend}')
+    ? text.replaceAll('{amend}', `\`${target}\``)
+    : `${text} If anything is vague or broken, fix it in place with \`${target}\` (edits the message Skip is reading, no new message).`;
+  return `**Reread check:** ${body}`;
 }
 
 async function fetchCurrentDocVersion(doc) {
@@ -3948,6 +3962,16 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         if (styleHints.length > 0) {
           extra += `\n\nStyle (optional): ${styleHints.join(' ')}`;
         }
+        // An amend is a send: the reread notice fires here too, with the same
+        // message's id, so the loop closes. Same guarded shape as the send path.
+        try {
+          const reread = getRereadNotice();
+          if (reread.text && reread.surfaces.includes('chat')) {
+            extra += `\n\n${formatRereadNotice(reread.text, data.event_id)}`;
+          }
+        } catch (e) {
+          extra += `\n\nreread notice disabled: ${e.message}`;
+        }
         if (inlineSuggestions.suggestions?.length) {
           extra += `\n\nNote: the inline \`.suggest\` section rendered cleanly, but its chips were NOT re-posted (amend edits the message text, not its already-posted chips).`;
         }
@@ -4216,6 +4240,18 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // STYLE: quiet, optional — never a gate.
     if (styleHints.length > 0) {
       warning += `\n\nStyle (optional): ${styleHints.join(' ')}`;
+    }
+    // Reread notice (docs/spec/reread-notice.md): unconditional, configurable.
+    // After the conditional sections — real defects stay above it — and before
+    // the queued-operation line. A malformed rereadNotice block degrades to a
+    // visible reason, never to a broken send.
+    try {
+      const reread = getRereadNotice();
+      if (reread.text && reread.surfaces.includes('chat')) {
+        warning += `\n\n${formatRereadNotice(reread.text, messageId)}`;
+      }
+    } catch (e) {
+      warning += `\n\nreread notice disabled: ${e.message}`;
     }
     if (queuedOperationId) {
       // Same wording as the exception-path queued outcome below (durableDelivery
