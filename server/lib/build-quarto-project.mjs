@@ -166,16 +166,30 @@ export async function buildQuartoProject(name, log = console.log, {
     // its content, so it cannot be assigned afterwards.
     const buildId = newBuildId()
     const retainStartedAt = Date.now()
-    const retained = retainArtifact({
-      project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
-      // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
-      // Retaining `_book` wholesale gave every root an artifact containing
-      // every other root's pages, so the linker would assemble each chapter
-      // from a tree that also held stale copies of its siblings -- and the last
-      // root retained would decide what the others looked like. Found by
-      // sane-book-consultant as F19.
-      fromDir: stageRootOutput(projectDir, root, result.outputPath, log, buildId),
-    })
+    // THE STAGING TREE IS OURS TO REMOVE. `retainArtifact` COPIES out of it
+    // (`build-artifacts.mjs:120`), so once retention returns nothing needs it
+    // and nothing else owns it. Passed inline, as it was, no caller held the
+    // path and so nobody could delete it: one dead tree per retained root,
+    // kept forever. Measured on the render box 2026-10-07 -- 190 of them in
+    // fourteen hours, 4G, on a disk at 100% where every render then fails on
+    // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
+    // closes the other two, success and a throwing retention.
+    const staged = stageRootOutput(projectDir, root, result.outputPath, log, buildId)
+    let retained
+    try {
+      retained = retainArtifact({
+        project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
+        // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
+        // Retaining `_book` wholesale gave every root an artifact containing
+        // every other root's pages, so the linker would assemble each chapter
+        // from a tree that also held stale copies of its siblings -- and the last
+        // root retained would decide what the others looked like. Found by
+        // sane-book-consultant as F19.
+        fromDir: staged,
+      })
+    } finally {
+      rmSync(staged, { recursive: true, force: true })
+    }
     // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
     // two want different fixes and `result.ms` is the render alone. Staging
     // copies this root's page and its `_files` directory and rewrites the
