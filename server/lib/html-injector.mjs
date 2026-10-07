@@ -10,45 +10,10 @@
  */
 
 
-// MathJax v3 configuration — must be injected BEFORE the MathJax <script> tag
-// Merges with any existing window.MathJax (e.g. Quarto's physics package loader)
-const MATHJAX_CONFIG = `
-<script>
-(function() {
-  var prev = window.MathJax || {};
-  var prevTex = prev.tex || {};
-  var prevMacros = prevTex.macros || {};
-  window.MathJax = Object.assign({}, prev, {
-    tex: Object.assign({}, prevTex, {
-      inlineMath: [['\\\\(', '\\\\)'], ['$', '$']],
-      displayMath: [['\\\\[', '\\\\]'], ['$$', '$$']],
-      processEscapes: true,
-      macros: Object.assign({}, prevMacros, {
-        qqtext: ['\\\\qquad\\\\text{#1}\\\\qquad', 1],
-        qty: ['\\\\left(#1\\\\right)', 1],
-        qfor: ['\\\\quad\\\\text{for}\\\\quad', 0],
-        qand: ['\\\\quad\\\\text{and}\\\\quad', 0],
-        qwhere: ['\\\\quad\\\\text{where}\\\\quad', 0],
-        E: '\\\\operatorname{E}',
-        Var: '\\\\operatorname{V}',
-        Cov: '\\\\operatorname{Cov}',
-        bias: '\\\\operatorname{bias}',
-        RMSE: '\\\\operatorname{RMSE}',
-        sd: '\\\\operatorname{sd}',
-        hVar: '\\\\widehat{\\\\operatorname{V}}',
-        nprior: 'n_0',
-        ind: '\\\\perp\\\\!\\\\!\\\\!\\\\perp'
-      })
-    })
-  });
-})();
-</script>
-`
-
 // Document health, reported to /api/log and to the parent as `tlda-doc-health`.
 // Catches a throw, and the silent non-render an error handler cannot see: an
 // undefined macro is literal text with a clean console, but KaTeX leaves
-// `.katex-error` and MathJax `mjx-merror` in the DOM.
+// `.katex-error` in the DOM, and a non-KaTeX render leaves `mjx-merror`.
 //
 // Probes are three-valued. `absent` must never collapse into `ok`, or a page
 // with no maths reads as a page whose maths works.
@@ -162,7 +127,7 @@ const FAULT_BEACON_SCRIPT = `
   }
 
   // katex.min.js is deferred, so it may not exist yet when this head script
-  // runs. Poll briefly; give up quietly if KaTeX never loads (MathJax page).
+  // runs. Poll briefly; give up quietly if KaTeX never loads.
   (function waitForKatex(tries) {
     if (installKatexHook()) return;
     if (tries > 0) setTimeout(function () { waitForKatex(tries - 1); }, 250);
@@ -243,7 +208,7 @@ const FAULT_BEACON_SCRIPT = `
     return {
       state: 'ok',
       rendered: rendered,
-      engine: window.katex ? 'katex' : (window.MathJax ? 'mathjax' : 'unknown'),
+      engine: window.katex ? 'katex' : 'unknown',
       macros: window.__tldaKatexMacros ? Object.keys(window.__tldaKatexMacros).length : 0,
     };
   }
@@ -311,7 +276,7 @@ const FAULT_BEACON_SCRIPT = `
     return report;
   }
 
-  // After load plus a settle window: MathJax typesets asynchronously and webR
+  // After load plus a settle window: KaTeX renders on a deferred pass and webR
   // mounts after its wasm load, so probing earlier reports every page broken.
   function schedule() { setTimeout(check, 1500); }
   if (document.readyState === 'complete') schedule();
@@ -530,44 +495,14 @@ const BRIDGE_SCRIPT = `
   var tldaWheelViewportId = '';
 ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
-  // Strip Quarto navigation elements for clean embedding
-  function stripNav() {
-    var selectors = [
-      '#quarto-sidebar',
-      '#quarto-margin-sidebar',
-      '.navbar',
-      '#quarto-header',
-      '#quarto-back-to-top',
-      '.nav-footer',
-      '#quarto-overlay',
-      '#quarto-search',
-      '.page-navigation',
-      '.quarto-title-breadcrumbs',
-    ];
-    selectors.forEach(function(sel) {
-      var el = document.querySelector(sel);
-      if (el) el.remove();
-    });
-    // Hide the first h1 — redundant with the injected title card
-    var firstH1 = document.querySelector('h1');
-    if (firstH1) firstH1.style.display = 'none';
-    // Make content full-width (remove sidebar offset)
-    var main = document.querySelector('#quarto-content');
-    if (main) {
-      main.style.marginLeft = '0';
-      main.style.paddingLeft = '0';
-    }
-    var content = document.querySelector('.page-columns');
-    if (content) {
-      content.style.display = 'block';
-    }
-    // Article side margins live in the injected stylesheet below — the
-    // published layout's own gutter schedule.
-    document.body.style.margin = '0';
-    document.body.style.overflow = 'visible';
-    document.body.style.background = 'transparent';
-    document.documentElement.style.background = 'transparent';
-
+  // The embedded page renders exactly as its static twin: this bridge adds
+  // parent communication and instrumentation, never visual changes. Quarto
+  // navigation, title block, gutters, background, and footer stay as the
+  // build wrote them (app/static parity, docs/spec/spec.md §3); the drawing
+  // overlay and app chrome live outside this document. Link clicks below are
+  // intercepted and routed to the parent, so the kept navigation drives the
+  // canvas instead of the iframe.
+  function installCanvasListeners() {
     // Dark mode: toggle via postMessage from parent, only change backgrounds
     // and default text color — leave semantic colors (plots, colored text) alone
     window.addEventListener('message', function(e) {
@@ -1006,28 +941,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }, '*');
       }
     }, true);
-    // Hide WebR loading spinners (bracket chars) but keep the container visible
-    // so code editors and outputs remain accessible
+    // The bridge ships no visual rules of its own: this document renders as
+    // its static twin. The only rules below are dark-mode states only the
+    // parent toggles (app/static parity, docs/spec/spec.md §3). Everything
+    // else the bridge used to restyle — Quarto controls, spinners, code
+    // editors, gutters, the exercise loading indicator — now shows as
+    // published.
     var style = document.createElement('style');
     style.textContent = [
-      '.ojs-in-a-box-waiting-for-module-import::before, .ojs-in-a-box-waiting-for-module-import::after { display: none !important; }',
-      '.ojs-in-a-box-waiting-for-module-import > .ojs-in-a-box-turn-off-waiter { display: none !important; }',
-      '.panel-tabset > .nav-tabs { background: #fff; position: relative; z-index: 2; }',
-      '.cm-editor { max-width: 100% !important; overflow-x: auto !important; }',
-      '.cm-line { overflow-wrap: anywhere; }',
-      '.cell-output img, .cell-output svg { max-width: 100%; height: auto; }',
-      '.image-toggle-sidebar div.inlined-svg > svg { max-width: 100%; height: auto; }',
-      '.spinner-grow, .spinner-border { opacity: 0.3; }',
-      '.exercise-loading-indicator { font-size: 12px; opacity: 0.5; }',
-      '.image-toggle .image-toggle-controls { display: none !important; }',
-      '.image-toggle-sidebar .image-toggle-steps > * { margin-bottom: 1em; padding: 0.5em 0.75em; border-radius: 6px; border-left: 3px solid rgba(100, 100, 200, 0.12); font-size: 0.95em; line-height: 1.5; cursor: pointer; transition: border-color 0.2s ease, background 0.2s ease; }',
-      '.image-toggle-sidebar .image-toggle-steps > *:hover { background: rgba(100, 100, 200, 0.06); }',
-      '.image-toggle-sidebar .image-toggle-steps > *.scrolly-active { border-left-color: rgba(80, 100, 200, 0.6); background: rgba(100, 100, 200, 0.06); }',
-      // Article side margins: the published layout's gutter schedule and its
-      // 799px content cap, viewport-relative (this page is its own viewport).
-      'body { padding: 0 1.5em; }',
-      '@media (min-width: 768px) { body { padding: 0 3em; } }',
-      '@media (min-width: 992px) { body { padding: 0 max(calc(3em + 70px), calc((100vw - 799px) / 2)); } }',
       // Dark mode: CSS invert on html element, counter-rotate semantic color classes.
       // invert(0.92) lands body text at soft off-white; semantic color counter-filter
       // uses invert(0.92) which isn't a perfect identity but keeps colors recognizable.
@@ -1477,12 +1398,12 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
   }
 
-  // Strip nav on DOMContentLoaded, then measure
+  // Install parent listeners on DOMContentLoaded, then measure
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
-      stripNav();
+      installCanvasListeners();
       // processWebRCells(); // Disabled — live-html includes WebR runtime
-      // Early reports for fast anchor resolution, later reports for MathJax accuracy
+      // Early reports for fast anchor resolution, later reports for render accuracy
       setTimeout(reportHeight, 200);
       setTimeout(reportHeight, 500);
       setTimeout(reportHeight, 2000);
@@ -1502,8 +1423,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       setTimeout(reportMermaidDiagrams, 5000);
     });
   } else {
-    stripNav();
-    processWebRCells();
+    installCanvasListeners();
+    // processWebRCells(); // Disabled — live-html includes WebR runtime
     setTimeout(reportHeight, 100);
     setTimeout(reportHeight, 2000);
     setTimeout(reportHeadings, 500);
@@ -1516,7 +1437,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     setTimeout(reportMermaidDiagrams, 2000);
   }
 
-  // Observe DOM mutations (webR output, MathJax rendering, etc.)
+  // Observe DOM mutations (webR output, KaTeX rendering, etc.)
   var lastHeight = 0;
   var debounceTimer = null;
   var observer = new MutationObserver(function(mutations) {
@@ -2592,26 +2513,6 @@ export function injectSlidesBridge(html) {
     .replace(/<\/html>/gi, (match, offset, str) =>
       str.lastIndexOf('</html>') === offset ? match : '<\\/html>')
 
-  // Fix MathJax v2/v3 mismatch: Quarto configures RevealMath (MathJax2 plugin) with a
-  // mathjax@3 URL. The v2 plugin calls MathJax.Hub.Config() which doesn't exist in v3.
-  // Replace RevealMath with RevealMath.MathJax3() and move config to mathjax3 key.
-  if (html.includes('mathjax@3') && html.includes('RevealMath')) {
-    // Switch plugin from default (MathJax2) to MathJax3
-    html = html.replace(/(\bplugins\s*:\s*\[[\s\S]*?)RevealMath(\s*[,\]])/,
-      '$1RevealMath.MathJax3()$2')
-    // Move math: config to mathjax3: so the MathJax3 plugin picks it up
-    html = html.replace(/\bmath\s*:\s*\{/, 'mathjax3: {')
-  }
-
-  // Inject MathJax config (custom macros) before MathJax loads
-  const mathjaxScriptIdx = html.indexOf('mathjax@3')
-  if (mathjaxScriptIdx !== -1) {
-    const scriptStart = html.lastIndexOf('<script', mathjaxScriptIdx)
-    if (scriptStart !== -1) {
-      html = html.slice(0, scriptStart) + MATHJAX_CONFIG + html.slice(scriptStart)
-    }
-  }
-
   // Inject head script before the structural </head> tag.
   // Quarto reveal.js files have multiple </head> occurrences inside JS template literals
   // (e.g. the speaker notes plugin embeds a popup HTML template). The real structural </head>
@@ -2813,7 +2714,6 @@ function ownWorkScript(ownWorkUrl) {
         body.appendChild(block);
         shown = block;
         button.textContent = 'Hide my answer';
-        if (window.MathJax && window.MathJax.typesetPromise) window.MathJax.typesetPromise([block]);
       }).catch(function () {
         var failed = document.createElement('div');
         failed.className = 'tlda-own-work tlda-own-work-error';
@@ -2835,7 +2735,7 @@ function ownWorkScript(ownWorkUrl) {
 </script>`
 }
 
-export function injectBridge(html, basePath = '', chapterTitle = '', isFirstPage = false, nav = {}, ownWorkUrl = '') {
+export function injectBridge(html, basePath = '', ownWorkUrl = '') {
   // Quarto's relative asset references (site_libs, ../figs/) already resolve
   // against the chapter file's own /docs URL, which is where the request for
   // the chapter goes. Rewriting them against the project root breaks them: a
@@ -2854,83 +2754,11 @@ export function injectBridge(html, basePath = '', chapterTitle = '', isFirstPage
     }
   }
 
-  // Inject MathJax config before MathJax loads (must precede the <script src="...mathjax...">)
-  const mathjaxScriptIdx = patched.indexOf('mathjax@3')
-  if (mathjaxScriptIdx !== -1) {
-    // Find the opening <script of the MathJax tag
-    const scriptStart = patched.lastIndexOf('<script', mathjaxScriptIdx)
-    if (scriptStart !== -1) {
-      patched = patched.slice(0, scriptStart) + MATHJAX_CONFIG + patched.slice(scriptStart)
-    }
-  }
-
-  // Inject chapter title card after <body>
-  if (chapterTitle) {
-    const escaped = chapterTitle.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    const titleCard = `
-<div class="tlda-chapter-title">
-  <div class="tlda-chapter-title-text">${escaped}</div>
-</div>
-<style>
-.tlda-chapter-title {
-  padding: 40px 0 32px;
-  text-align: center;
-  border-bottom: 1px solid #ccc;
-  margin-bottom: 32px;
-}
-.tlda-chapter-title-text {
-  font-family: -apple-system, 'Helvetica Neue', sans-serif;
-  font-size: 28px;
-  font-weight: 300;
-  letter-spacing: 0.02em;
-  color: #222;
-}
-</style>`
-    const bodyOpenIdx = patched.indexOf('<body')
-    if (bodyOpenIdx !== -1) {
-      const bodyCloseAngle = patched.indexOf('>', bodyOpenIdx)
-      if (bodyCloseAngle !== -1) {
-        patched = patched.slice(0, bodyCloseAngle + 1) + titleCard + patched.slice(bodyCloseAngle + 1)
-      }
-    }
-  }
-
-  // Inject chapter navigation footer before </body>
-  if (nav.prev || nav.next) {
-    const escPrev = nav.prev ? nav.prev.replace(/&/g, '&amp;').replace(/</g, '&lt;') : ''
-    const escNext = nav.next ? nav.next.replace(/&/g, '&amp;').replace(/</g, '&lt;') : ''
-    const shapeIdExpression = "new URLSearchParams(window.location.search).get('_tldaShape')||''"
-    const navFooter = `
-<div class="tlda-chapter-nav">
-  ${nav.prev ? `<div class="tlda-nav-prev" onclick="window.parent.postMessage({type:'tlda-navigate-rel',shapeId:${shapeIdExpression},direction:'prev'},'*')"><span class="tlda-nav-arrow">\u2190</span> ${escPrev}</div>` : '<div></div>'}
-  ${nav.next ? `<div class="tlda-nav-next" onclick="window.parent.postMessage({type:'tlda-navigate-rel',shapeId:${shapeIdExpression},direction:'next'},'*')"><span class="tlda-nav-arrow">\u2192</span> ${escNext}</div>` : '<div></div>'}
-</div>
-<style>
-.tlda-chapter-nav {
-  display: flex;
-  justify-content: space-between;
-  padding: 40px 20px 60px;
-  margin-top: 60px;
-  border-top: 1px solid #ccc;
-  max-width: 800px;
-  margin-left: auto;
-  margin-right: auto;
-}
-.tlda-nav-prev, .tlda-nav-next {
-  font-family: -apple-system, 'Helvetica Neue', sans-serif;
-  font-size: 14px;
-  color: #888;
-  cursor: pointer;
-  transition: color 0.15s ease;
-  max-width: 45%;
-}
-.tlda-nav-prev:hover, .tlda-nav-next:hover { color: #444; }
-.tlda-nav-next { text-align: right; }
-.tlda-nav-arrow { font-size: 16px; }
-</style>`
-    patched = patched.replace('</main>', navFooter + '</main>')
-  }
-
+  // No title card, no navigation footer: the page keeps Quarto's own title
+  // block and page navigation, and the bridge's link interception routes
+  // their clicks to the parent (app/static parity, docs/spec/spec.md §3).
+  // Markdown-format documents still get a title through injectChapterTitle,
+  // which has no static twin to match.
   const trailing = BRIDGE_SCRIPT + (ownWorkUrl ? ownWorkScript(ownWorkUrl) : '')
 
   const bodyCloseIdx = patched.lastIndexOf('</body>')

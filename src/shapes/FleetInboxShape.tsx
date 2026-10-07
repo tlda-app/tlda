@@ -740,8 +740,9 @@ function FleetInboxInner({ shape }: { shape: any }) {
       sourceUrl: tag.url,
       logPrefix: 'fleet-inbox',
       showError,
+      projectName: projectName || null,
     })
-  }, [editor, shape, showError])
+  }, [editor, shape, showError, projectName])
 
   const openableItems = useMemo<DetailItem[]>(() => [
     ...ownedFleetTasks.map((task): DetailItem => ({ kind: 'fleet-task', key: `fleet-task:${task.id}`, task })),

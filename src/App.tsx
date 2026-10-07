@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useSyncExternalStore, Component, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { SvgDocument } from './loaders/types'
-import { clientOpenKind, fetchDocumentManifest, loadDocumentByFormat } from './loaders/documentFormatLoader'
+import { fetchDocumentManifest, loadDocumentByFormat } from './loaders/documentFormatLoader'
 import { clearDocumentStores } from './stores'
 import { initToken, fetchAuthLevel, canPublishRecording, isPresentPermissionKnown, subscribeCanPresent } from './authToken'
 import { attachAppRecordingEditor, isAppRecordingOn, recordsByDefault, setAppRecording } from './recording/recorder'
@@ -151,7 +151,7 @@ type State =
   | { phase: 'error'; message: string; errorType?: ErrorType; detail?: string }
   | { phase: 'picker'; manifest: Record<string, DocConfig> }
   | { phase: 'svg'; document: SvgDoc; roomId: string }
-  | { phase: 'book'; bookName: string; members: BookMember[]; derived: boolean; collection?: DerivedCollectionMember[]; manifestRev?: string }
+  | { phase: 'book'; bookName: string; members: BookMember[]; collection?: DerivedCollectionMember[]; manifestRev?: string }
 
 // What the development environment asks its own server about itself. Pages do
 // not come through here any more — see src/pageSource.ts.
@@ -342,22 +342,10 @@ function DocumentApp() {
     }
     if (gen !== loadGeneration) return  // superseded
 
-    // Book format: needs full manifest to resolve member docs
-    if (config && clientOpenKind(config) === 'book' && config.members) {
-      let manifest: Record<string, DocConfig>
-      try {
-        manifest = await fetchManifest()
-      } catch (e) {
-        const msg = (e as Error).message
-        setState({ phase: 'error', message: msg, errorType: msg.includes('Authentication') ? 'auth' : 'generic' })
-        return
-      }
-      if (gen !== loadGeneration) return
-      const members = resolveBookMembers(config.members, manifest)
-
-      setState({ phase: 'book', bookName: projectName, members, derived: false })
-      return
-    }
+    // Books open from the index's manifest collections, never from a project
+    // address: a book is not a project, so `?project=` names a document only.
+    // (A stored `format: 'book'` record that predates the deletion opens as a
+    // document and shows whatever output it has, which is none.)
 
     // If project is missing or has no pages yet, poll until ready.
     //
@@ -640,7 +628,6 @@ function DocumentApp() {
               phase: 'book',
               bookName: collection.owner,
               members,
-              derived: true,
               manifestRev: collection.manifestRev,
               collection: collection.members.map(member => ({
                 name: member.name,
@@ -659,7 +646,7 @@ function DocumentApp() {
         <div className="App">
           <IdentityPicker />
           <ErrorBoundary>
-            <BookViewer bookName={state.bookName} members={state.members} derived={state.derived} collection={state.collection} manifestRev={state.manifestRev} onEditorMount={attachAppRecordingEditor} />
+            <BookViewer bookName={state.bookName} members={state.members} collection={state.collection} manifestRev={state.manifestRev} onEditorMount={attachAppRecordingEditor} />
           </ErrorBoundary>
         </div>
       )
@@ -1005,8 +992,9 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const [dragPreview, setDragPreview] = useState<{ key: string; action: ProjectAction; dx: number } | null>(null)
   const parsedSearch = useMemo(() => parseProjectSearchQuery(search), [search])
   // Manifest-derived book collections, fetched once per index load like the
-  // manifest itself. A collection anchors its container to its owner's
-  // ordinary row; the owner row itself is preserved unchanged.
+  // manifest itself. A collection's container IS its owner's index entry —
+  // the owner project row is suppressed wherever the container renders, so
+  // the book appears exactly once, folded or unfolded.
   const [bookCollections, setBookCollections] = useState<BookCollection[]>([])
   const [bookCollectionErrors, setBookCollectionErrors] = useState<BookCollectionError[]>([])
   const [bookCollectionsError, setBookCollectionsError] = useState<string | null>(null)
@@ -1070,15 +1058,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
       .catch(e => console.warn('[app] archived fetch failed:', e.message))
   }, [parsedSearch])
 
-  const bookMembers = new Set<string>()
-  for (const config of Object.values(manifest)) {
-    if (config.format === 'book' && config.members) {
-      for (const m of config.members) bookMembers.add(m)
-    }
-  }
-
   const indexProjectKey = Object.keys(manifest)
-    .filter(key => !bookMembers.has(key))
     .sort()
     .join('\n')
 
@@ -1129,7 +1109,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   // Base entries carry every structural filter but no search and no book
   // grouping yet — search and grouping apply when rows render below.
   const baseEntries = Object.entries({ ...manifest, ...restoredProjects })
-    .filter(([key]) => !bookMembers.has(key) && !hiddenKeys.has(key) && !key.startsWith('report-'))
+    .filter(([key]) => !hiddenKeys.has(key) && !key.startsWith('report-'))
     .sort(([keyA, configA], [keyB, configB]) => {
       const starA = starredKeys.has(keyA) || !!configA.starred
       const starB = starredKeys.has(keyB) || !!configB.starred
@@ -1202,7 +1182,11 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const orderedRows: IndexRow[] = baseEntries.flatMap(([key, config]): IndexRow[] => {
     const rows: IndexRow[] = []
     const collection = anchoredByOwner[key]
-    if (collection && containerMatches(collection)) {
+    // One entry for the book: the container replaces the owner project row
+    // rather than sitting beside it. The owner as a project is not openable
+    // from the index — a book is not a project and keeps no project row.
+    const showContainer = !!collection && containerMatches(collection)
+    if (showContainer) {
       rows.push({ kind: 'container', owner: key, collection })
       if (expandedBooks.has(key)) {
         for (const member of collection.members) {
@@ -1217,7 +1201,7 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
         }
       }
     }
-    if (!groupedNames.includes(key) && rowMatches(key, config)) rows.push({ kind: 'project', key, config })
+    if (!showContainer && !groupedNames.includes(key) && rowMatches(key, config)) rows.push({ kind: 'project', key, config })
     return rows
   })
   // The primary book pins above everything else: its container, its chapters,
@@ -1647,10 +1631,20 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
   const renderContainerRow = (owner: string, collection: BookCollection) => {
     const expanded = expandedBooks.has(owner)
     const displayTitle = collection.title || 'Untitled'
+    // The container carries the errors the suppressed owner row used to: a
+    // collection that could not be derived, or an owner the server reports
+    // broken. Server breakage keeps its own message, as on project rows.
+    const serverHealth = docHealth[owner]
+    const health = (serverHealth && !serverHealth.ok)
+      ? serverHealth
+      : (bookErrorByOwner[owner] !== undefined
+        ? { ok: false, error: bookErrorByOwner[owner] }
+        : serverHealth)
+    const isBroken = health && !health.ok
     return (
       <div
         key={`book:${owner}`}
-        className="project-index-row book-container-row"
+        className={`project-index-row book-container-row${isBroken ? ' picker-row-broken' : ''}`}
         onClick={() => onOpenBook(collection)}
         title={`Open ${displayTitle} as a continuous book (from ${owner}@${collection.manifestRev.slice(0, 8)})`}
       >
@@ -1660,11 +1654,13 @@ function DocumentPicker({ isDark, manifest, onSelect, onOpenBook }: {
             onClick={(e) => { e.stopPropagation(); toggleBook(owner) }}
             title={expanded ? 'Fold chapters' : 'Unfold chapters'}
           >{expanded ? '▾' : '▸'}</span>
+          {isBroken && <span className="picker-health-dot" title={health.error || 'Sync error'} />}
           <a href={`?project=${owner}`} onClick={e => e.preventDefault()}>{displayTitle}</a>
           <span className="picker-date">{collection.members.length} chapters · {owner}</span>
           {!collection.title && (
             <span className="picker-date">No book title declared</span>
           )}
+          {isBroken && <span className="picker-error-hint">{health.error?.substring(0, 60)}</span>}
         </div>
         <div className="project-index-agents" />
         <div className="project-index-history" />

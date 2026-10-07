@@ -85,8 +85,10 @@ test('every options object handed to the shared open path carries the error surf
     // The chip-target path, under whatever local name this host imported it as.
     // FleetChatShape aliases it; matching the bare name would hit its own
     // same-named wrapper instead of the call that crosses into the shared module.
+    // A host that does no chip-target opens (the inbox opens tags through the
+    // column path above since c91a2390d) has no chip-target options to check.
     const imported = source.match(/openMarkdownChipFromTarget(?: as (\w+))?[,\s}][^\n]*from '\.\/fleet-chat-markdown-open'/)
-    assert.ok(imported, `${path} does not import the chip open path`)
+    if (!imported) continue
     const localName = imported[1] || 'openMarkdownChipFromTarget'
     const chips = callsTo(source, localName)
     assert.ok(chips.length > 0, `${path} opens no chip from a target`)

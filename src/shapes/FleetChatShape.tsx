@@ -3806,8 +3806,9 @@ function FleetChatInner({ shape }: { shape: any }) {
       sourceUrl: source?.url,
       logPrefix: 'fleet-chat',
       showError: (message) => addToast({ title: message, severity: 'error' }),
+      projectName: doc?.projectName ?? null,
     })
-  }, [addToast, editor, shape.id])
+  }, [addToast, editor, shape.id, doc?.projectName])
 
   // Incremental render cache: non-activity messages are independent and can be
   // cached by (msgKey, ctxVersion). When ctx changes (agent rename, task done),

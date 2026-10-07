@@ -102,7 +102,9 @@ const LEGACY_AXES = {
   slides:   { sourceFormat: 'html', renderer: 'identity', documentFormat: 'slides' },
   qmd:      { sourceFormat: 'qmd',  renderer: 'quarto',   documentFormat: 'html' },
   png:      { sourceFormat: 'png',  renderer: 'identity', documentFormat: 'paged' },
-  book:     { sourceFormat: 'book', renderer: 'identity', documentFormat: 'book' },
+  // The `book` project format is deleted — a book is a manifest collection, not
+  // a project — so it has no row. A stored `format: 'book'` record that predates
+  // the deletion falls back to the `svg` row like any other unknown key.
   // `pdf` was missing here for six commits after it became a project format,
   // and the omission was silent in the worst way: an unknown key falls back to
   // the `svg` row, so a PDF project reported sourceFormat `tex` and renderer

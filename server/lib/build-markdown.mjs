@@ -16,7 +16,7 @@ import katex from 'katex'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, readdirSync } from 'fs'
 import { join, basename, dirname, posix } from 'path'
-import { readProject, listProjects, aggregateBookToc, sourceDir as getSourceDir, outputDir as getOutputDir } from './project-store.mjs'
+import { readProject, sourceDir as getSourceDir, outputDir as getOutputDir } from './project-store.mjs'
 import { listDocumentColumns, pageInfoFromDocumentColumns } from './document-columns.mjs'
 import { getBuildReporter } from './build-runner.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
@@ -971,13 +971,6 @@ export async function buildMarkdownDocument(name, addLog = console.log, { view =
   await reporter.updateProject(name, { buildStatus: 'success', pages: pageInfo.length, lastBuild: new Date(buildReadyAt).toISOString() })
   // The sentinel is written by recordBuildVersion, with the real commit hash.
 
-  // Re-aggregate any book that contains this doc as a member
-  for (const proj of await listProjects()) {
-    if (proj.format === 'book' && (proj.members || []).includes(name)) {
-      aggregateBookToc(proj.name, proj.members)
-    }
-  }
-
   addLog(`[markdown] ${name}: indexed ${pageInfo.length} column${pageInfo.length === 1 ? '' : 's'}`)
 
   // Describe what was built, so this renderer can pass through the same
@@ -1003,12 +996,5 @@ export async function buildMarkdownDocument(name, addLog = console.log, { view =
         view: view || { kind: 'html-pages', capabilities: { presentation: false, sourceMapping: false, searchableText: true } },
       },
     ),
-    // Book tables of contents are regenerated after a markdown build. That used
-    // to live in an exported wrapper around this function, which called
-    // `getBuildReporter().regenerateBookTocs(name)` after the builder returned
-    // -- so routing through the registry, which binds THIS function, silently
-    // stopped regenerating them. `finalizeDocumentBuild` already had the hook
-    // and nothing set the flag.
-    regenerateBookTocs: true,
   }
 }

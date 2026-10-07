@@ -6,7 +6,7 @@ import type { SvgDocument, TargetInfo } from './types'
 import { documentFormatForView, documentViewKind, pagesForView, type DocumentManifest, type DocumentViewKind } from './documentFormatRouting'
 import { appendToken } from '../authToken'
 
-export { clientOpenKind, documentFormatForView, documentViewKind, pagesForView, projectInfoUrl } from './documentFormatRouting'
+export { documentFormatForView, documentViewKind, pagesForView, projectInfoUrl } from './documentFormatRouting'
 export type { DocumentManifest, DocumentViewKind } from './documentFormatRouting'
 
 export interface DocumentLoadRequest {

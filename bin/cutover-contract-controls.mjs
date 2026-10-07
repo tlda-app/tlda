@@ -46,7 +46,7 @@ const { initSyncRooms } = await import('../server/lib/sync-rooms.mjs')
 const { listVersions } = await import('../server/lib/shadow-repo.mjs')
 
 const WORKER = new URL('./build-worker.mjs', import.meta.url).pathname
-const QUIET_REPORTER = { updateProject: async () => {}, broadcastSignal: () => {}, regenerateBookTocs: async () => {} }
+const QUIET_REPORTER = { updateProject: async () => {}, broadcastSignal: () => {} }
 
 /**
  * Fork the real build worker for one build and record everything it asks the
@@ -378,24 +378,12 @@ for (const spec of LOG_ADAPTERS) {
   })
 }
 
-// ── 3. book ToC regeneration, markdown and qmd only ─────────────────────────
-// A DIFFERENT fix from control 2: finalizeDocumentBuild already has the hook,
-// `if (result.regenerateBookTocs)`, and no adapter sets the flag. One needs a
-// mechanism built, the other needs a flag set. Together, the missing mechanism
-// would hide behind the missing flag.
-await control('the markdown adapter asks for book ToC regeneration', 'GREEN', null, async () => {
-  const root = trackTemp('cutover-toc-')
-  await initProjectStore(root)
-  createProject({ name: 'notes', mainFile: 'notes.md' })
-  mkdirSync(join(root, 'notes', 'source'), { recursive: true })
-  writeFileSync(join(root, 'notes', 'source', 'notes.md'), '# Notes\n\nA paragraph.\n')
-  setBuildReporter(QUIET_REPORTER)
-  const adapter = buildAdapterFor(await readProject('notes'))
-  const result = await adapter.build({ name: 'notes', log: () => {}, view: adapter.view })
-  if (result?.regenerateBookTocs !== true) {
-    throw Object.assign(new Error(`OBSERVABLE result.regenerateBookTocs: ${JSON.stringify(result?.regenerateBookTocs)}, want true`), { root })
-  }
-})
+// ── 3. DELETED with the book project format ────────────────────────────────────
+// This control asserted the markdown adapter sets `result.regenerateBookTocs`.
+// Book tables of contents no longer exist — books are manifest collections, and
+// nothing aggregates member outputs into a book project — so the flag, its
+// finalizer hook, and this control are gone together. Numbering is preserved
+// so later controls keep their names.
 
 // ── 4. the declared-main predicate, as a predicate ──────────────────────────
 await control('the declared-main predicate refuses an absent main file', 'GREEN', null, async () => {

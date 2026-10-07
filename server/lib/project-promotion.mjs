@@ -13,7 +13,7 @@ import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 
 const execFileAsync = promisify(execFile)
 const METADATA_KEYS = new Set([
-  'name', 'title', 'mainFile', 'format', 'documentRoots', 'members', 'pages',
+  'name', 'title', 'mainFile', 'format', 'documentRoots', 'pages',
   'createdAt', 'updatedAt', 'lastBuild', 'lastBuildSuccess', 'buildStatus',
   'renderedFormat', 'targets', 'view',
 ])

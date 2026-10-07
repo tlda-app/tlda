@@ -4,6 +4,7 @@ import { createTemporaryMarkdownColumn } from './FleetPillShape'
 import { getDeviceId, getHumanId, isDeviceReady } from '../fleet/fleet-data.mjs'
 import { dispatchManagedAnnotationViewerRequest } from '../wm/annotation-viewer-surface'
 import { clientPointToPage } from '../wm/viewport-coordinates'
+import { openProjectName } from '../openProjectName'
 
 type MarkdownColumnOptions = {
   editor: Editor
@@ -15,6 +16,9 @@ type MarkdownColumnOptions = {
   sourceUrl?: string
   logPrefix: string
   showError?: (message: string) => void
+  /** The caller's open project (ProjectContext). Wins over the URL, which
+   *  does not always name the open document. */
+  projectName?: string | null
 }
 
 type ChipSource = {
@@ -90,7 +94,10 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
   const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
   const chipAnchor = clientPointToPage(mainEditor, { x: left, y: top })
 
-  const projectName = new URLSearchParams(window.location.search).get('project')
+  // The open document, not the address bar: pathname routes and in-app
+  // navigation open projects ?project= never names, and every chip in such
+  // a tab failed here without contacting the server.
+  const projectName = openProjectName(options.projectName)
 
   // Returned, not voided: the caller's re-entrancy guard clears when this
   // settles, so the chip stays marked for exactly as long as the work runs.

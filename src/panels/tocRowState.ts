@@ -58,6 +58,34 @@ export function markForRow(
 }
 
 /**
+ * Which projects' marks this table of contents needs.
+ *
+ * A derived book shows every member's rows, so it fetches every member's
+ * marks — one member's marks cannot colour another member's rows, because
+ * every member numbers its pages from 1. Everything else shows one
+ * project's rows and fetches one project's marks: the owner for a legacy
+ * book, the mounted document otherwise.
+ */
+export function tocMarksProjects(args: { derived: boolean | undefined; memberKeys: readonly string[]; tocProjectName: string | undefined }): string[] {
+  if (args.derived) return [...args.memberKeys]
+  return args.tocProjectName ? [args.tocProjectName] : []
+}
+
+/**
+ * Which fetched project a row reads its mark from.
+ *
+ * Derived-book rows carry their member as `targetFile`; every other row
+ * reads the one fetched project. Null when the row names no fetchable
+ * project — a derived row with no member — and the row stays unmarked,
+ * which is what "we don't know" looks like rather than another member's
+ * answer.
+ */
+export function tocMarksKeyForRow(args: { derived: boolean | undefined; targetFile?: string | null; tocProjectName: string | undefined }): string | null {
+  if (args.derived) return args.targetFile || null
+  return args.tocProjectName || null
+}
+
+/**
  * The last build of the project these rows belong to. Not per page: nothing
  * records that. `lastBuild` is when the build BEGAN — it is rewritten at the
  * start of every run — and `logModified` is when it stopped, which is the one

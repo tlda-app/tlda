@@ -199,7 +199,7 @@ function formatForNewProject(mainFile, format) {
   return format || formatForDocumentPath(mainFile) || 'svg'
 }
 
-export function createProject({ name, title, mainFile, format = null, members, documentRoots = null }) {
+export function createProject({ name, title, mainFile, format = null, documentRoots = null }) {
   const dir = join(projectsDir, name)
   if (projectStoreReservations.has(name) || existsSync(join(dir, 'project.json'))) {
     throw new Error(`Project "${name}" already exists`)
@@ -209,18 +209,16 @@ export function createProject({ name, title, mainFile, format = null, members, d
   mkdirSync(join(dir, 'output'), { recursive: true })
 
   format = formatForNewProject(mainFile, format)
-  const isBook = format === 'book'
   const project = {
     name,
     title: title || name,
-    ...(!isBook && mainFile && { mainFile }),
+    ...(mainFile && { mainFile }),
     format,
-    ...(!isBook && { documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) }),
-    ...(isBook && members && { members }),
+    documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }),
     pages: 0,
     createdAt: new Date().toISOString(),
     lastBuild: null,
-    buildStatus: isBook ? 'success' : 'none',  // books don't need builds
+    buildStatus: 'none',
   }
 
   writeFileSync(join(dir, 'project.json'), JSON.stringify(project, null, 2))
@@ -427,74 +425,6 @@ export async function removeProjectSourceRecovery(name, id) {
   await rm(join(projectDir(name), '.source-transactions', id), { recursive: true })
 }
 
-/**
- * Add a member to a book project, creating the book if it doesn't exist.
- * Deduplicates members. Returns the updated project.
- */
-export async function addBookMember(bookName, memberName) {
-  let book = await readProject(bookName)
-  if (!book) {
-    book = createProject({ name: bookName, title: bookName, format: 'book', members: [memberName] })
-  } else {
-    const members = Array.from(new Set([...(book.members || []), memberName]))
-    book = await updateProject(bookName, { members })
-  }
-  aggregateBookToc(bookName, book.members || [memberName])
-  return book
-}
-
-export function aggregateBookToc(bookName, members) {
-  const bookOutDir = outputDir(bookName)
-  mkdirSync(bookOutDir, { recursive: true })
-
-  // A member becomes a chapter, and its own headings become that chapter's
-  // sections. So the shallowest heading a member still has is a `section` of the
-  // book, the next one in is a `subsection`, and everything below that is a
-  // `subsubsection` — the deepest level the panel draws.
-  //
-  // This used to demote every entry by exactly one step, which is right only
-  // when nothing was taken off the front. It normally is: a member's `#` heading
-  // is promoted out to BE the chapter title, and its `##` headings then arrived
-  // in the book as `subsubsection` — two levels under their chapter instead of
-  // one, drawn at a 40px indent in 10px type. Nothing read this file until the
-  // book's table of contents did, so the levels had never been looked at.
-  const DEPTH = ['part', 'chapter', 'section', 'subsection', 'subsubsection']
-  const UNDER_CHAPTER = ['section', 'subsection', 'subsubsection']
-  const bookToc = []
-
-  for (const key of members) {
-    const memberTocPath = join(outputDir(key), 'toc.json')
-    let memberToc = []
-    if (existsSync(memberTocPath)) {
-      try { memberToc = JSON.parse(readFileSync(memberTocPath, 'utf8')) } catch {}
-    }
-
-    // If the member's toc starts with a top-level section, promote it to the chapter title
-    // and skip it from the nested entries (avoids "kernel-is-free / The kernel is free" redundancy)
-    let chapterTitle = key
-    let chapterAnchor = undefined
-    let startIdx = 0
-    if (memberToc.length > 0 && memberToc[0].level === 'section') {
-      chapterTitle = memberToc[0].title
-      chapterAnchor = memberToc[0].anchor
-      startIdx = 1
-    }
-
-    bookToc.push({ title: chapterTitle, level: 'chapter', page: 1, targetFile: key, ...(chapterAnchor && { anchor: chapterAnchor }) })
-
-    const rest = memberToc.slice(startIdx)
-    const depths = rest.map(entry => DEPTH.indexOf(entry.level)).filter(depth => depth >= 0)
-    const shallowest = depths.length > 0 ? Math.min(...depths) : 0
-    for (const entry of rest) {
-      const depth = DEPTH.indexOf(entry.level)
-      const stepsIn = depth < 0 ? 0 : depth - shallowest
-      const level = UNDER_CHAPTER[Math.min(Math.max(stepsIn, 0), UNDER_CHAPTER.length - 1)]
-      bookToc.push({ title: entry.title, level, page: 1, anchor: entry.anchor, targetFile: key, ...(entry.variant && { variant: entry.variant }) })
-    }
-  }
-
-  writeFileSync(join(bookOutDir, 'toc.json'), JSON.stringify(bookToc, null, 2))
-}
 
 export async function deleteProject(name) {
   const dir = join(projectsDir, name)

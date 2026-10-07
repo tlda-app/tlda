@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
-import { updateProject, getProjectsDir, listProjects, aggregateBookToc, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
+import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
@@ -157,15 +157,7 @@ async function patchShape(docName, shapeId, propsPatch) {
   }
 }
 
-async function regenerateBookTocs(name) {
-  for (const project of await listProjects()) {
-    if (project.format === 'book' && Array.isArray(project.members) && project.members.includes(name)) {
-      aggregateBookToc(project.name, project.members)
-    }
-  }
-}
-
-const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, regenerateBookTocs, reportBuildFailure }
+const SINKS = { broadcastSignal, putShape, patchShape, writeSentinel, emitGlobalEvent, emitBuildComplete, updateProject, reportBuildFailure }
 
 /**
  * Which RPC arguments name the project and the revision a build is FOR.

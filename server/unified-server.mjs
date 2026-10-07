@@ -83,7 +83,7 @@ import { resolveServerIsolation } from '../shared/server-identity.mjs'
 import { initProjectStore, listProjects, readProject, updateProject, getProjectsDir, projectDir as getProjectDir, readProjectPartsManifest, readClientSourceManifest, searchProjectContent, sourceLifecycleStore } from './lib/project-store.mjs'
 import { projectRevisionStatus } from './lib/source-lifecycle.mjs'
 import { createSourceGitStore } from './lib/source-git-store.mjs'
-import { chapterHeadingFor } from './lib/chapter-heading.mjs'
+import { bookNeighboursForMember, deriveBookCollections } from './lib/book-collections.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner, staleSourceSyncEntries } from './lib/source-sync-conflicts.mjs'
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
@@ -6051,7 +6051,7 @@ app.use('/docs', (req, res, next) => {
             mainFile: project.mainFile || 'index.md',
             macros,
           })
-          const bridged = injectBridge(html, `/docs/${name}/`, '', true, {})
+          const bridged = injectBridge(html, `/docs/${name}/`)
 
           async function memberTitle(memberName) {
             const tp = join(PROJECTS_DIR, memberName, 'output', 'toc.json')
@@ -6063,15 +6063,20 @@ app.use('/docs', (req, res, next) => {
           }
 
           const chapterTitle = column.title || await memberTitle(name)
+          // Neighbours from the served manifest collections: a book is a
+          // manifest of item projects, and the collection is where that
+          // membership lives. A collections failure degrades to no neighbours,
+          // never to a different serve path.
           let prev = null, next = null
-          for (const p of await listProjects()) {
-            if (p.format !== 'book') continue
-            const members = p.members || []
-            const idx = members.indexOf(name)
-            if (idx === -1) continue
-            if (idx > 0) prev = { name: members[idx - 1], title: await memberTitle(members[idx - 1]) }
-            if (idx < members.length - 1) next = { name: members[idx + 1], title: await memberTitle(members[idx + 1]) }
-            break
+          try {
+            const { collections } = await deriveBookCollections()
+            const neighbours = bookNeighboursForMember(name, collections)
+            if (neighbours?.prev) prev = { name: neighbours.prev, title: await memberTitle(neighbours.prev) }
+            if (neighbours?.next) next = { name: neighbours.next, title: await memberTitle(neighbours.next) }
+          } catch (e) {
+            // Deliberate degrade: neighbours are enhancement, not content — a
+            // collections failure leaves prev/next null rather than failing the serve.
+            console.warn(`[docs] book collections unavailable for ${name} neighbours: ${e.message}`)
           }
 
           res.set('Cache-Control', 'no-cache')
@@ -6135,7 +6140,7 @@ app.use('/docs', (req, res, next) => {
             // Markdown: bridge already injected at build time; inject chapter title + prev/next at serve time.
             const html = await fs.promises.readFile(projectPath, 'utf8')
 
-            // Resolve chapter title: promote h1 to chapter title if present (matches aggregateBookToc logic)
+            // Resolve chapter title: promote h1 to chapter title if present
             async function memberTitle(memberName) {
               const tp = join(PROJECTS_DIR, memberName, 'output', 'toc.json')
               if (!await docPathExists(tp)) return memberName
@@ -6147,16 +6152,20 @@ app.use('/docs', (req, res, next) => {
 
             const chapterTitle = await memberTitle(name)
 
-            // Find which book contains this member and compute prev/next
+            // Neighbours from the served manifest collections: a book is a
+            // manifest of item projects, and the collection is where that
+            // membership lives. A collections failure degrades to no
+            // neighbours, never to a different serve path.
             let prev = null, next = null
-            for (const p of await listProjects()) {
-              if (p.format !== 'book') continue
-              const members = p.members || []
-              const idx = members.indexOf(name)
-              if (idx === -1) continue
-              if (idx > 0) prev = { name: members[idx - 1], title: await memberTitle(members[idx - 1]) }
-              if (idx < members.length - 1) next = { name: members[idx + 1], title: await memberTitle(members[idx + 1]) }
-              break  // use first book found
+            try {
+              const { collections } = await deriveBookCollections()
+              const neighbours = bookNeighboursForMember(name, collections)
+              if (neighbours?.prev) prev = { name: neighbours.prev, title: await memberTitle(neighbours.prev) }
+              if (neighbours?.next) next = { name: neighbours.next, title: await memberTitle(neighbours.next) }
+            } catch (e) {
+              // Deliberate degrade: neighbours are enhancement, not content — a
+              // collections failure leaves prev/next null rather than failing the serve.
+              console.warn(`[docs] book collections unavailable for ${name} neighbours: ${e.message}`)
             }
 
             if (isPublishedStaticPage(servedFilePath)) {
@@ -6177,26 +6186,13 @@ app.use('/docs', (req, res, next) => {
             // chapter with two renderings rather than two chapters.
             const solutionsPath = await solutionsVariantPathFor(req, servedFilePath, outputRoot)
             const html = await fs.promises.readFile(solutionsPath || projectPath, 'utf8')
-            // Look up chapter title and compute "Chapter N" numbering within parts
-            let chapterTitle = ''
-            let isFirstPage = false
-            let navPrev = null
-            let navNext = null
-            try {
-              const pageInfoPath = join(PROJECTS_DIR, name, 'output', 'page-info.json')
-              const pageInfo = JSON.parse(await fs.promises.readFile(pageInfoPath, 'utf8'))
-              // The heading, its neighbours and first-page-ness are one answer,
-              // and a published copy has to write the same one in at publish
-              // time, so the derivation lives in server/lib/chapter-heading.mjs
-              // rather than here. The read stays here because what fails is the
-              // read, and its failure leaves the defaults above exactly as it
-              // always did.
-              ;({ chapterTitle, isFirstPage, navPrev, navNext } = chapterHeadingFor(pageInfo, servedFilePath))
-            } catch (e) { console.warn(`[server] TOC/chapter title parsing failed for ${name}: ${e.message}`) }
             if (isPublishedStaticPage(servedFilePath)) {
               return sendPublishedStaticPage(req, res, solutionsPath || projectPath, name, servedFilePath)
             }
-            const injected = injectBridge(html, `/docs/${name}/`, chapterTitle, isFirstPage, { prev: navPrev, next: navNext }, await ownWorkUrlFor(req, filePath))
+            // The bridge is instrumentation only: the page keeps Quarto's own
+            // title and navigation, identical to its static twin (app/static
+            // parity, docs/spec/spec.md §3).
+            const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath))
             res.type('html').send(injected)
             return
           }
@@ -11834,7 +11830,6 @@ async function generateManifest() {
             name: project.title || project.name || name,
             pages: project.pages || 0,
             format: project.format || 'svg',
-            ...(project.members && { members: project.members }),
             ...(durableStatus.status !== 'success' && { buildStatus: durableStatus.status }),
             ...(project.session && { session: project.session, sessionAt: project.sessionAt }),
             ...(project.createdAt && { createdAt: project.createdAt }),

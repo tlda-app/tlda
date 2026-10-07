@@ -38,10 +38,6 @@ export function pagesForView(pages: HtmlPageEntry[], kind: DocumentViewKind) {
   return pages
 }
 
-export function clientOpenKind(project: { format?: string; documentFormat?: string }) {
-  return project.documentFormat === 'book' || project.format === 'book' ? 'book' : 'document'
-}
-
 export function projectInfoUrl(storeHttp: string, project: string) {
   return `${storeHttp}/api/projects/${encodeURIComponent(project)}`
 }

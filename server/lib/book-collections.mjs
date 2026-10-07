@@ -298,6 +298,29 @@ export function primaryManifestError({ owner, revision, config }) {
 }
 
 /**
+ * The neighbours of one member project in its book, or null when the project
+ * is no served collection's linked member.
+ *
+ * The member half of the index's open-book path, server-side: same collection
+ * fetch, same member resolution as the client's `useMemberBook` — a member of
+ * several collections reads the primary one, else the first by owner name —
+ * so serve-time neighbours agree with the viewer. Adjacency is over LINKED
+ * members in manifest order; unlinked rows have no page to navigate to.
+ * Neighbours are names; titles stay with the caller, which reads them from
+ * member output exactly as before.
+ */
+export function bookNeighboursForMember(name, collections) {
+  const mine = (collections || [])
+    .filter(collection => (collection.members || []).some(member => member.state === 'linked' && member.name === name))
+    .sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false) || String(a.owner).localeCompare(String(b.owner)))
+  if (mine.length === 0) return null
+  const linked = mine[0].members.filter(member => member.state === 'linked')
+  const idx = linked.findIndex(member => member.name === name)
+  if (idx === -1) return null
+  return { prev: linked[idx - 1]?.name || null, next: linked[idx + 1]?.name || null }
+}
+
+/**
  * Every book collection on this server, derived live.
  *
  * Returns `{ collections, errors }`. `errors` carries one entry per owner

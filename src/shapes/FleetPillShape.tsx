@@ -33,6 +33,7 @@ import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { completeFleetAgentChatDrop } from '../fleet/fleet-onboarding'
 import { pagePointToClient } from '../wm/viewport-coordinates'
+import { openProjectName as sharedOpenProjectName } from '../openProjectName'
 import {
   fleetShapesUnderPointer,
   frameFromHudPresence,
@@ -215,8 +216,8 @@ async function resolveLiveMarkdownPart(projectName: string, sourcePath: string, 
 }
 
 function openProjectName(): string | null {
-  if (typeof window === 'undefined') return null
-  return new URLSearchParams(window.location.search).get('project')
+  // Shared resolution: ?project= alone misses pathname-route tabs.
+  return sharedOpenProjectName()
 }
 
 async function createReportArtifactShapeFromPill(

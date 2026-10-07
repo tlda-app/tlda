@@ -287,15 +287,12 @@ The `html` and `slides` formats are for output you rendered yourself. Run the
 source renderer first, then link the directory containing the resulting HTML
 and support files. Use `qmd` when tlda should own the Quarto render instead.
 
-A book groups existing projects without combining their source, history, sync
-rooms, or annotations. Create one after linking its members:
-
-```sh
-tlda project book monograph --members introduction,proofs,appendix
-```
-
-The viewer presents one member at a time and provides tabs to move between
-them.
+A book is a manifest collection over existing projects: the Quarto manifest
+names the items, and each item is its own project with its own source,
+history, sync rooms, and annotations. A book is not a project — nothing
+creates a project standing for the book itself. Books appear as containers in
+the project index; opening one presents one member at a time with tabs to move
+between them. `tlda book link [dir]` creates one project per manifest item.
 
 ## Markdown documents
 
@@ -303,9 +300,9 @@ Markdown is a versioned document format in tlda. Use it for outlines, proof
 development, proposed passages, research notes, or any other working document
 that should retain its history and references.
 
-To publish one Markdown file as a page and add it to a book, use
-`tlda project scratch notes.md --book fleet-workspace`. The default book is
-`fleet-workspace`.
+To publish one Markdown file as a standalone page, use
+`tlda project scratch notes.md`. It creates a markdown project and pushes the
+file; the old `--book` join was removed with the book project format.
 
 ### Ordinary Markdown
 

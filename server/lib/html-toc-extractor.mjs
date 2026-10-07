@@ -46,9 +46,10 @@ export function decodeHtmlEntities(text) {
  * This used to live inline in the `inPart` branch below and only ran there, so
  * the strip fired for a chapter inside a part and never for a book member,
  * which is the case that reaches a reader: a member's own extractor runs with
- * no part, keeps `entry.title` verbatim, and `aggregateBookToc` then lifts that
- * string straight out as the chapter title. The separator was also required to
- * be `:` or `.`, so a plain `Lab 1 Sampling` went through untouched.
+ * no part and keeps `entry.title` verbatim, and that string is what the
+ * collection TOC lifts straight out as the chapter title. The separator was
+ * also required to be `:` or `.`, so a plain `Lab 1 Sampling` went through
+ * untouched.
  */
 export function stripPositionPrefix(title) {
   return String(title || '').replace(/^(?:Lab|Lecture)\s+\d+\s*[:.–—-]?\s*/i, '').trim()

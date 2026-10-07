@@ -19,8 +19,8 @@ const read = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'u
 
 test('an ordinary document or deck renders the layers surface, not the bare editor', () => {
   const app = read('App.tsx')
-  // The `svg` case is every project whose format is not `book` — every document
-  // he opens by name, and every deck he presents. It used to render
+  // The `svg` case is every document project — every document he opens by
+  // name, and every deck he presents. It used to render
   // SvgDocumentEditor directly, which is why there were no layers on it at all:
   // no overlay rooms, and a control with nothing to offer.
   assert.match(app, /<DocumentWithLayers\b/, 'the svg path mounts the layers surface')

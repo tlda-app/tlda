@@ -22,6 +22,5 @@ export async function finalizeDocumentBuild(name, result, reporter) {
     ...(result.targets && { targets: result.targets }),
   })
   reporter.broadcastSignal(`doc-${name}`, 'signal:reload', { pages: manifest.pages.length, timestamp: Date.parse(builtAt) })
-  if (result.regenerateBookTocs) await reporter.regenerateBookTocs(name)
   return manifest
 }

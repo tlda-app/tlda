@@ -23,7 +23,6 @@ test('the common finalizer owns manifest publication, project metadata, and relo
     setBuildReporter({
       updateProject: async (name, update) => updates.push({ name, update }),
       broadcastSignal: (...args) => signals.push(args),
-      regenerateBookTocs: async () => {},
     })
     const manifest = createDocumentManifest(
       { sourceFormat: 'md', renderer: 'markdown', documentFormat: 'html', mainFile: 'notes.md' },
@@ -35,7 +34,6 @@ test('the common finalizer owns manifest publication, project metadata, and relo
     await finalizeDocumentBuild('notes', { manifest }, {
       updateProject: async (name, update) => updates.push({ name, update }),
       broadcastSignal: (...args) => signals.push(args),
-      regenerateBookTocs: async () => {},
     })
 
     assert.equal(existsSync(join(root, 'notes', 'output', 'document-manifest.json')), true)
@@ -76,7 +74,6 @@ async function buildHtmlProject(root, name, files, setup = null) {
   setBuildReporter({
     updateProject: async () => {},
     broadcastSignal: () => {},
-    regenerateBookTocs: async () => {},
   })
   return (await buildHtmlDocument(name)).manifest
 }
@@ -176,7 +173,6 @@ async function buildSlidesProject(root, name, deckHtml) {
   setBuildReporter({
     updateProject: async () => {},
     broadcastSignal: () => {},
-    regenerateBookTocs: async () => {},
   })
   return (await buildSlidesDocument(name)).manifest
 }

@@ -67,7 +67,6 @@ const stageReport = (method, args) => {
   return Promise.resolve(method === 'writeSentinel' ? { skipped: false } : null)
 }
 setBuildReporter({
-  regenerateBookTocs: (name) => stageReport('regenerateBookTocs', [name]),
   broadcastSignal: (room, signal, payload) => stageReport('broadcastSignal', [room, signal, payload]),
   putShape:        (docName, shape)        => stageReport('putShape', [docName, shape]),
   patchShape:      (docName, shapeId, propsPatch) => stageReport('patchShape', [docName, shapeId, propsPatch]),
@@ -161,9 +160,9 @@ setBuildOutputSink((name, line, skipped) => sendReport('buildOutput', [name, lin
  * made the count-based discriminator it fed always false, so a book was treated
  * as an ordinary project. book-build-advocate-jr's F27.
  *
- * `mainFile` is the fallback, and a BOOK has none: `createProject` stores it
- * only when the project is not a book. That is why a book's contents come from
- * its revision's `book.chapters` and never from here.
+ * `mainFile` is the fallback for a project whose record carries no
+ * `documentRoots`. A multi-root quarto book's contents come from its
+ * revision's `book.chapters` and never from here.
  *
  * This is current project state, so it is used ONLY where there is nothing
  * revision-bound to prefer -- a revision whose config declares no book.

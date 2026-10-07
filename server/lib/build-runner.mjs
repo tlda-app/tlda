@@ -67,7 +67,7 @@ import { createHash } from 'crypto'
 import { join, basename, dirname } from 'path'
 import { tmpdir, homedir } from 'os'
 import { fileURLToPath } from 'url'
-import { updateProject, sourceDir, outputDir, projectDir, readProject, listProjects, aggregateBookToc, extractBuildErrors, sourceLifecycleStore } from './project-store.mjs'
+import { updateProject, sourceDir, outputDir, projectDir, readProject, extractBuildErrors, sourceLifecycleStore } from './project-store.mjs'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { commitSnapshot, currentVersion, initShadowFromProjectRepo, initShadowFromGitRef, listVersions, createShadowBundleBase64, readShadowSourceScope, shadowRepoDir } from './shadow-repo.mjs'
@@ -87,13 +87,6 @@ import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
 // swaps these for IPC sends back to the server, which performs them there.
 // All four are fire-and-forget (no return value) → clean to ship over IPC.
 const _directReporter = {
-  regenerateBookTocs: async (name) => {
-    for (const project of await listProjects()) {
-      if (project.format === 'book' && Array.isArray(project.members) && project.members.includes(name)) {
-        aggregateBookToc(project.name, project.members)
-      }
-    }
-  },
   broadcastSignal: (room, signal, payload) => broadcastSignal(room, signal, payload),
   putShape: (docName, shape) => putShape(docName, shape),
   writeSentinel: (docName, propsPatch) => writeSentinel(docName, propsPatch),

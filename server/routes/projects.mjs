@@ -28,7 +28,7 @@ import {
   createProject, readProject, updateProject, listProjects,
   readProjectMeta,
   listSourceFiles, hashSourceFiles, readSourceFileAsync, writeSourceFileAsync, deleteSourceFileAsync, readBuildLogAsync, buildLogModifiedAsync, sourceDir as getSourceDir, outputDir as getOutputDir,
-  extractBuildErrors, extractPipelineWarningsAsync, addBookMember, getProjectsDir, projectDir as getProjectDir,
+  extractBuildErrors, extractPipelineWarningsAsync, getProjectsDir, projectDir as getProjectDir,
   projectPartsRoot, readProjectPartsManifest, writeProjectPartsManifest, referencedSourcePaths,
   projectDocumentRoots,
   listDocumentAssociations,
@@ -434,15 +434,12 @@ router.get('/book-collections', requireRead, async (req, res) => {
 // Create project
 router.post('/', requireOperatorWrite, async (req, res) => {
   try {
-    const { name, title, mainFile, format, members, documentRoots } = req.body
+    const { name, title, mainFile, format, documentRoots } = req.body
     if (!name) return res.status(400).json({ error: 'name is required' })
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) {
       return res.status(400).json({ error: 'name must be lowercase alphanumeric with hyphens' })
     }
-    if (format === 'book' && (!members || !Array.isArray(members) || members.length === 0)) {
-      return res.status(400).json({ error: 'book format requires a non-empty members array' })
-    }
-    const project = createProject({ name, title, mainFile, format, members, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
+    const project = createProject({ name, title, mainFile, format, documentRoots: normalizeDocumentRoots(documentRoots, { mainFile, format }) })
     await (await sourceLifecycleStore(project.name)).gitRepository()
     emitGlobalEvent('project-changed', { name: project.name })
     res.status(201).json(project)
@@ -842,44 +839,6 @@ router.delete('/:name', requireOperatorWrite, async (req, res) => {
     res.json({ ok: true })
   } catch (e) {
     res.status(404).json({ error: e.message })
-  }
-})
-
-// Add member to book (create book project if needed)
-router.patch('/:name/members', requireOperatorWrite, async (req, res) => {
-  const { add, members } = req.body
-  // A full-set REPLACE, because the additive form cannot express a removal:
-  // looping `add` over a caller's intended set silently makes a dropped member
-  // permanent. The existing `add` branch below is untouched and its four
-  // callers keep working.
-  if (Array.isArray(members)) {
-    if (!members.every(member => typeof member === 'string')) {
-      return res.status(400).json({ error: 'members must be an array of strings' })
-    }
-    const project = await readProject(req.params.name)
-    if (!project) return res.status(404).json({ error: 'Project not found' })
-    // 400 on a non-book project. The `/push` branch that carries `members`
-    // today is guarded on `format === 'book'` and FALLS THROUGH to a normal
-    // source push when it is not -- so a members array sent to a non-book
-    // project silently becomes a file push with an empty file list. This is
-    // the error behaviour of new code, not a change to shipped behaviour.
-    if (project.format !== 'book') {
-      return res.status(400).json({ error: 'members can only be replaced on a book project' })
-    }
-    try {
-      await updateProject(req.params.name, { members })
-      res.json({ ok: true, members })
-    } catch (e) {
-      res.status(500).json({ error: e.message })
-    }
-    return
-  }
-  if (!add || typeof add !== 'string') return res.status(400).json({ error: 'add member name or members[] required' })
-  try {
-    const book = await addBookMember(req.params.name, add)
-    res.json({ ok: true, members: book.members })
-  } catch (e) {
-    res.status(500).json({ error: e.message })
   }
 })
 

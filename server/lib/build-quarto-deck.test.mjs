@@ -215,7 +215,6 @@ test('the finalizer persists renderedFormat only when the build produced one', a
     const reporter = {
       updateProject: async (name, update) => updates.push({ name, update }),
       broadcastSignal: () => {},
-      regenerateBookTocs: async () => {},
     }
     const manifest = createDocumentManifest(
       { sourceFormat: 'qmd', renderer: 'quarto', documentFormat: 'slides', mainFile: 'decks/deck.qmd' },

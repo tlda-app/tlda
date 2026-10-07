@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PRIMARY_BOOK_OWNER, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
+import { PRIMARY_BOOK_OWNER, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
 import { setProjectPathOverride } from './project-store.mjs'
 
 function record(name, { mainFile = null, roots = [], archived = false, built = null, created = '2026-09-01T00:00:00.000Z' } = {}) {
@@ -147,6 +147,43 @@ test('primaryManifestError fails loud only for the unreadable primary manifest',
   assert.equal(primaryManifestError({ owner: 'other', revision: 'abc123', config: null }), null)
   assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: null, config: null }), null)
   assert.equal(primaryManifestError({ owner: 'qtm285-book', revision: 'abc123', config: { parsed: {} } }), null)
+})
+
+test('bookNeighboursForMember: adjacency over linked members, primary first', () => {
+  const book = {
+    owner: 'qtm285-book',
+    primary: true,
+    members: [
+      { item: 'chapters/a.qmd', name: 'chapter-a', state: 'linked' },
+      { item: 'chapters/b.qmd', name: 'chapter-b', state: 'linked' },
+      { item: 'chapters/c.qmd', name: 'chapter-c', state: 'no-project' },
+      { item: 'chapters/d.qmd', name: 'chapter-d', state: 'linked' },
+    ],
+  }
+  // Ends have one neighbour; adjacency skips the unlinked row, which has no
+  // page to navigate to.
+  assert.deepEqual(bookNeighboursForMember('chapter-a', [book]), { prev: null, next: 'chapter-b' })
+  assert.deepEqual(bookNeighboursForMember('chapter-b', [book]), { prev: 'chapter-a', next: 'chapter-d' })
+  assert.deepEqual(bookNeighboursForMember('chapter-d', [book]), { prev: 'chapter-b', next: null })
+  // Unlinked and unknown members resolve to nothing, not to their neighbours.
+  assert.equal(bookNeighboursForMember('chapter-c', [book]), null)
+  assert.equal(bookNeighboursForMember('stray', [book]), null)
+  assert.equal(bookNeighboursForMember('chapter-a', []), null)
+  // A member of two collections reads the primary one; without a primary it
+  // reads the first by owner name. Same rule as the client's useMemberBook.
+  const carrier = {
+    owner: 'aaa-carrier',
+    primary: false,
+    members: [
+      { item: 'chapters/b.qmd', name: 'chapter-b', state: 'linked' },
+      { item: 'chapters/z.qmd', name: 'chapter-z', state: 'linked' },
+    ],
+  }
+  assert.deepEqual(bookNeighboursForMember('chapter-b', [carrier, book]), { prev: 'chapter-a', next: 'chapter-d' })
+  assert.deepEqual(
+    bookNeighboursForMember('chapter-b', [{ ...book, primary: false }, carrier]),
+    { prev: null, next: 'chapter-z' },
+  )
 })
 
 test('servedMemberTitle reads the built page title, null when there is none', () => {

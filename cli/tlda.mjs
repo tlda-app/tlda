@@ -99,10 +99,10 @@ import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebu
 // are their own top-level commands.)
 const PROJECT_SUBS = new Set([
   'open', 'push', 'promote', 'publish', 'list', 'ls', 'status', 'errors',
-  'delete', 'rm', 'move', 'share', 'scratch', 'book', 'link', 'unlink', 'add', 'merge', 'remote',
+  'delete', 'rm', 'move', 'share', 'scratch', 'link', 'unlink', 'add', 'merge', 'remote',
   'repo-doctor', 'init-shadow',
 ])
-const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init'])
+const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
 const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
@@ -136,7 +136,6 @@ const PROJECT_COMMANDS = [
   ['share', 'Print a shareable read-only URL'],
   ['delete', 'Delete a project'],
   ['scratch', 'Publish a scratch .md'],
-  ['book', 'Group existing projects into a book'],
   ['repo-doctor', 'Diagnose/repair a project source repo'],
   ['init-shadow', 'Rebuild a project shadow history repo'],
 ]
@@ -216,11 +215,11 @@ const command = args[0]
 // reject the bare form and point at the noun. (Docs/callers use the noun forms.)
 {
   const REDIRECT = { watch: 'daemon', 'watch-all': 'daemon', attach: 'agent attach' }
-  // `book` is a top-level noun AND a project sub, so it is handled before the
-  // moved-to-a-noun rejection below. Skip, 2026-10-04, on seeing `tlda project book
-  // link` in the help: a book is not a project — the items are projects, the book is
-  // the manifest over them. `tlda project book <name> --members` keeps working: that
-  // one groups existing projects, which is a different operation.
+  // `book` is a top-level noun only: `tlda book link`. Skip, 2026-10-04, on
+  // seeing `tlda project book link` in the help: a book is not a project — the
+  // items are projects, the book is the manifest over them. The old `tlda
+  // project book <name> --members` grouping operation is deleted with the
+  // book project format.
   if (!_nounUsed && command === 'book') {
     const sub = args[1]
     if (sub === 'link') { _nounUsed = 'book' }
@@ -238,8 +237,8 @@ const command = args[0]
 
 // Per-command help (shown with --help)
 const COMMAND_HELP = {
-  scratch: 'tlda project scratch <file.md> [--title "Title"] [--book fleet-workspace]\n\n  Publish a scratch markdown file as a page in a book.\n  Creates a markdown project, pushes the file, and auto-joins the book.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)\n  --book     Book to join (default: fleet-workspace)',
-  book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.\n\n  `tlda project book <name> --members a,b,c` is a different, older operation that\n  groups existing projects. It is disused.',
+  scratch: 'tlda project scratch <file.md> [--title "Title"]\n\n  Publish a scratch markdown file as a standalone page.\n  Creates a markdown project and pushes the file.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)',
+  book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.',
   link:    'tlda project link <name> <root> [root ...] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  An existing different binding is refused until it is explicitly unlinked.',
   unlink:  'tlda project unlink <name> <source>\n\n  Detach exactly the local checkout currently linked to the project. The source must match the existing binding.',
   add:     'tlda project add <file> [file ...] [--project <name>] [--from <branch>]\n\n  Put files into the project this checkout is linked to, by putting them on its\n  tlda branch. The existing branch and history are preserved: this never\n  unlinks or reseeds. Running it twice adds nothing the second time.\n\n  A file that is present but untracked is staged with `git add` first, so the\n  settle includes it in the project branch.\n  --from  Take a file that is not in this working tree from another branch\n          (`git checkout <branch> -- <file>`), which is how you pull a file\n          that only exists on main into the project.',
@@ -270,8 +269,8 @@ COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-n
 
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
-  'server', 'dir', 'title', 'main', 'debounce', 'token', 'members', 'format',
-  'session', 'target', 'timeout', 'id', 'book', 'worktree', 'port', 'browser',
+  'server', 'dir', 'title', 'main', 'debounce', 'token', 'format',
+  'session', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
   'model', 'cwd', 'effort', 'mode', 'name', 'kind',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner',
@@ -1175,65 +1174,10 @@ function runGitForBookLink(cwd, args) {
   }
 }
 
-async function cmdBook() {
-  // `book link` is a different operation from `book <name> --members`: it reads a
-  // Quarto book's manifest and makes one project per item. The existing form needs
-  // both a name and --members, so a bare `link` could never have been valid there.
-  if (getPositional(0) === 'link') return cmdBookLinkManifest()
-  const name = getPositional(0)
-  const membersArg = getFlag('members')
-  if (!name || !membersArg) {
-    console.error('Usage: tlda project book <name> --members project1,project2,project3,...')
-    process.exit(1)
-  }
-
-  const members = membersArg.split(',').map(s => s.trim()).filter(Boolean)
-  if (members.length === 0) {
-    console.error('At least one member is required.')
-    process.exit(1)
-  }
-
-  const title = getFlag('title') || name
-
-  // Verify all members exist on the server
-  for (const member of members) {
-    try {
-      await api('GET', `/api/projects/${member}`)
-    } catch (error) {
-      if (retryableCliOperationError(error)) throw error
-      console.error(red(`Member "${member}" not found on server.`))
-      process.exit(1)
-    }
-  }
-
-  // Create the book project
-  try {
-    await createProjectApi({ name, title, format: 'book', members })
-    console.log(green(`Created book "${name}" with ${members.length} members.`))
-  } catch (e) {
-    if (e.message.includes('already exists')) {
-      // Update members on existing book. Membership is not a source
-      // transaction -- it carries no files, no manifest and no expected
-      // revision -- so it moves to the members route rather than a source
-      // carrier. `members` replaces the set: `--members` names the intended
-      // membership, and the additive form cannot express a removal.
-      await api('PATCH', `/api/projects/${name}/members`, { members })
-      console.log(`Updated book "${name}" with ${members.length} members.`)
-    } else {
-      throw e
-    }
-  }
-
-  for (const m of members) console.log(dim(`  ${m}`))
-
-  const server = getServer()
-  console.log(`\nViewer: ${cyan(`${server}/?project=${name}`)}`)
-}
-
 async function cmdScratch() {
   const filePath = getPositional(0)
   if (!filePath) {
-    console.error('Usage: tlda project scratch <file.md> [--title "Title"] [--book fleet-workspace]')
+    console.error('Usage: tlda project scratch <file.md> [--title "Title"]')
     process.exit(1)
   }
 
@@ -1252,7 +1196,6 @@ async function cmdScratch() {
   const dir = dirname(absPath)
   const stem = fileName.replace(/\.md$/, '')
   const name = `scratch-${stem}`
-  const bookName = getFlag('book') || 'fleet-workspace'
 
   // Extract title from first heading if not provided
   let title = getFlag('title')
@@ -1284,16 +1227,8 @@ async function cmdScratch() {
   const linked = await callLocalDaemonLifecycle('project-source-link', { project: name, sourceDir: dir, projectMetadata, server: getFlag('server') || null })
   printSubmittedRevision(linked.submission)
 
-  // Auto-join book
-  try {
-    await api('PATCH', `/api/projects/${bookName}/members`, { add: name })
-    console.log(dim(`  Joined book "${bookName}"`))
-  } catch (e) {
-    throw new Error(`could not join book "${bookName}": ${e.message}`, { cause: e })
-  }
-
   const server = getServer()
-  console.log(`\nViewer: ${cyan(`${server}/?project=${bookName}`)}`)
+  console.log(`\nViewer: ${cyan(`${server}/?project=${name}`)}`)
 }
 
 async function cmdCreate() {
@@ -1756,26 +1691,6 @@ async function cmdPush() {
     projectMetadata?.sourceRevision,
   )
   printDocumentsNotInRevision(linked.submission)
-
-  // Auto-join book group from .tlda-book config in source dir
-  const bookConfigPath = join(dir, '.tlda-book')
-  if (existsSync(bookConfigPath)) {
-    const bookConfig = Object.fromEntries(
-      readFileSync(bookConfigPath, 'utf8')
-        .split('\n')
-        .filter(l => l.includes(':'))
-        .map(l => l.split(':').map(s => s.trim()))
-    )
-    const group = bookConfig.group
-    if (group) {
-      try {
-        await api('PATCH', `/api/projects/${group}/members`, { add: name })
-        console.log(dim(`  Joined book "${group}"`))
-      } catch (e) {
-        throw new Error(`could not join book "${group}": ${e.message}`, { cause: e })
-      }
-    }
-  }
 }
 
 function isGitUrl(source) {
@@ -4278,7 +4193,6 @@ async function cmdMoveProject() {
       mainFile: project.mainFile,
       format: project.format,
       sourceDir,
-      ...(project.members ? { members: project.members } : {}),
     })
   } catch (e) {
     if (!String(e.message).includes('already exists')) throw e
@@ -8257,7 +8171,7 @@ async function main() {
         break
       case 'classroom': await cmdClassroom(); break
       case 'scratch': await finishCliOperation('project scratch', cmdScratch); break
-      case 'book':   await finishCliOperation('project book', cmdBook); break
+      case 'book':   await finishCliOperation('book link', cmdBookLinkManifest); break
       case 'push':   await finishCliOperation('project push', cmdPush); break
       case 'promote': await finishCliOperation('project promote', cmdPromote); break
       // NOT retried: publishing commits and pushes the class site, and a retry

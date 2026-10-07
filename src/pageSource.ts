@@ -24,13 +24,12 @@ export interface DocConfig {
   name: string
   pages: number
   basePath: string
-  format?: 'svg' | 'png' | 'html' | 'book' | 'slides' | 'markdown' | 'qmd' | 'pdf'
+  format?: 'svg' | 'png' | 'html' | 'slides' | 'markdown' | 'qmd' | 'pdf'
   // Set by the qmd builder only — see viewFormat() in shared/document-formats.mjs.
   renderedFormat?: 'html' | 'slides'
   sourceFormat?: string
   renderer?: string
   documentFormat?: string
-  members?: string[]
   buildStatus?: string
   buildPhase?: string | null
   sourceRevision?: string | null

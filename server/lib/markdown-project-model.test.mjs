@@ -54,7 +54,7 @@ test('A markdown project document is its main file; the closure is its file scop
   // The closure is the project's asset and file scope. It is NOT this document's
   // page list: a linked document is another document, and being reachable from
   // the main file is not how something becomes a page of it. Chapters come from
-  // a declared book format and from nowhere else.
+  // the manifest collection and from nowhere else.
   assert.deepEqual(
     columns.map(({ sourceFile, outputFile }) => ({ sourceFile, outputFile })),
     [{ sourceFile: 'README.md', outputFile: 'index.html' }],

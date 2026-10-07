@@ -298,7 +298,6 @@ export function useMemberBook(projectName: string | undefined): BookContextValue
       airplaneProgress,
       airplaneError,
       toggleAirplaneMode,
-      derived: true,
       collection: resolved.collection.members.map(member => ({
         name: member.name,
         title: member.title,

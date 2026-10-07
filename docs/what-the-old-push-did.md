@@ -44,7 +44,7 @@ as of now.
 | clear sync conflicts and refusals on an accepted push | `applyAcceptedSourceEffects` |
 | the source-edit event with line regions | `applyAcceptedSourceEffects`, regions derived from the trees |
 | journal the accepted revision | `applyAcceptedSourceEffects` |
-| replace a book's member set | moved to `PATCH /:name/members` `{members: [...]}` |
+| replace a book's member set | moved to `PATCH /:name/members` — since removed entirely with the book project format; book membership now comes from the Quarto manifest and is never written through the API |
 
 **`applyAcceptedSourceEffects` no longer exists.** As of `d6009b693` it is absent
 from `server/`, `daemon/`, `bin/` and `shared/` entirely, so every row above

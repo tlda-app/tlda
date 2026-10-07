@@ -93,9 +93,9 @@ function slideBoxes(document: SvgDocument) {
   }))
 }
 
-function navigateToSlide(editor: Editor, document: SvgDocument, index: number, animate = true) {
+function navigateToSlide(editor: Editor, document: SvgDocument, index: number, animate = true): { x: number; y: number; z: number } | null {
   const page = slideBoxes(document)[index]
-  if (!page) return
+  if (!page) return null
   const vp = editor.getViewportScreenBounds()
   // Keep the whole slide visible and centered. Width-only fitting clips decks
   // whose authored aspect ratio is taller than the browser viewport, which
@@ -124,6 +124,7 @@ function navigateToSlide(editor: Editor, document: SvgDocument, index: number, a
   } else {
     editor.setCamera(target)
   }
+  return target
 }
 
 function getDeckSyncShapeId(document: SvgDocument): string | null {
@@ -204,6 +205,15 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const grownRectsRef = useRef<DeckSlideRect[] | null>(null)
   // Heights the camera last fitted; refit only when these move.
   const lastFitHeightsRef = useRef<number[] | null>(null)
+  // The camera the navigator last asked for. A settle refit only moves the
+  // camera when it is still there: if the user has panned since — to see the
+  // HUD band above the deck, or for any other reason — the settle must not
+  // snap the framing back. That snap is what puts the deck under the
+  // stationary HUD and the band on the content: the refit moves the camera
+  // (pan and zoom together) while the HUD's zoom-rebase holds the band fixed
+  // on screen, so every rebuild re-overlaps them. Null until the first
+  // navigation, so the first refit always proceeds.
+  const lastNavTargetRef = useRef<{ x: number; y: number; z: number } | null>(null)
   useEffect(() => {
     const here = slideBoxes(document)[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
@@ -226,7 +236,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   //
   // Address plus refit: the extent also carries settled heights, so a layout
   // grown since mount re-fits the current slide. Height-gated below: an
-  // unchanged layout moves nothing, and fragment state is untouched.
+  // unchanged layout moves nothing, and fragment state is untouched. Framing-
+  // gated too: a user pan since the last navigation keeps the grown rects but
+  // skips the camera move, so settle never snaps their framing back.
   useEffect(() => {
     const onDeckExtent = (e: MessageEvent) => {
       if (e.data?.type !== 'tlda-deck-extent') return
@@ -248,6 +260,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       // re-fit the current slide: the camera fitted authored rects at mount,
       // and boxes grown since would otherwise stay cut at the window edge.
       // Without animation -- a jump to the correct fit, not a new motion.
+      //
+      // Only when the camera is still where the navigator put it. If the user
+      // has panned since the last navigation, the settle keeps the grown
+      // rects (so the next navigation fits them) but leaves the camera alone:
+      // snapping back would discard their framing and, worse, move the deck
+      // under the stationary HUD. A grown slide may clip until they pan or
+      // navigate, which is the framing being theirs rather than the
+      // navigator's.
       const extentSlides = Array.isArray(e.data.slides) ? e.data.slides : []
       if (
         extentSlides.length > 0 &&
@@ -265,8 +285,18 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           !prev || prev.length !== heights.length ||
           heights.some((h, i) => Math.abs(h - prev[i]) > 5)
         if (moved) {
-          lastFitHeightsRef.current = heights
-          navigateToSlide(editor, documentForFit(document, layout.rects), currentSlide, false)
+          const target = lastNavTargetRef.current
+          const cam = editor.getCamera()
+          const userMovedCamera = target !== null && (
+            Math.abs(cam.x - target.x) > 0.5 ||
+            Math.abs(cam.y - target.y) > 0.5 ||
+            Math.abs(cam.z - target.z) > 1e-3
+          )
+          if (!userMovedCamera) {
+            lastFitHeightsRef.current = heights
+            const refit = navigateToSlide(editor, documentForFit(document, layout.rects), currentSlide, false)
+            if (refit) lastNavTargetRef.current = refit
+          }
         }
       }
     }
@@ -362,7 +392,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         )
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
-        navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
+        const initialTarget = navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
+        if (initialTarget) lastNavTargetRef.current = initialTarget
       }
     }
     return () => {
@@ -379,7 +410,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
     setCurrentSlide(clamped)
     storeSlide(deckPositionKey(document.name), clamped)
-    navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
+    const navTarget = navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
+    if (navTarget) lastNavTargetRef.current = navTarget
     const page = slideBoxes(document)[clamped]
     setFragmentInfo(page ? fragmentState.get(fragmentKeyForBox(page)) ?? null : null)
     const shapeId = getDeckSyncShapeId(document)

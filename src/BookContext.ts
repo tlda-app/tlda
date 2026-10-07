@@ -36,16 +36,11 @@ export interface BookContextValue {
   airplaneProgress: OfflineProgress
   airplaneError: string
   toggleAirplaneMode: () => void
-  // Manifest-derived books only. Absent means the legacy book project: members
-  // from stored config, TOC from the book's own output, membership mutable
-  // through the members endpoint. Derived books resolve members from the
-  // served collection, assemble the TOC from member outputs, and never write
-  // membership — every derived-only branch keys on this flag, and the legacy
-  // path behaves exactly as before.
-  derived?: boolean
-  // The full ordered collection for a derived book, including unlinked members
-  // the viewer cannot load but the TOC still lists. Legacy books leave this
-  // absent and TocTab reads the book output as before.
+  // Every book is manifest-derived: members resolve from the served
+  // collection, the TOC assembles from member outputs, and membership is
+  // never written — it comes from the manifest.
+  // The full ordered collection for a book, including unlinked members
+  // the viewer cannot load but the TOC still lists.
   collection?: DerivedCollectionMember[]
   // The accepted manifest revision the derived collection was read from.
   // Surfaced in failures so a stale or broken read names its revision.

@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
-  clientOpenKind,
   documentFormatForView,
   documentViewKind,
   pagesForView,
@@ -45,12 +44,6 @@ test('slides and image pages keep their declared views', () => {
   assert.equal(documentFormatForView('slides', 'qmd'), 'slides')
   assert.equal(documentViewKind(manifest('image-pages', 'png')), 'image-pages')
   assert.equal(documentFormatForView('image-pages', 'png'), 'png')
-})
-
-test('the book open decision is part of the same client boundary', () => {
-  assert.equal(clientOpenKind({ format: 'book' }), 'book')
-  assert.equal(clientOpenKind({ documentFormat: 'book' }), 'book')
-  assert.equal(clientOpenKind({ format: 'qmd', documentFormat: 'html' }), 'document')
 })
 
 test('a foreign slide view keeps its declared group and the book view keeps every document', () => {
