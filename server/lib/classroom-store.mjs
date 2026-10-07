@@ -136,6 +136,23 @@ export class ClassroomStore {
     // upload rather than being re-derived by reparsing each archive.
     const submissionColumns = new Set(this.db.pragma('table_info(submissions)').map(column => column.name))
     if (!submissionColumns.has('answer_ids')) this.db.exec('ALTER TABLE submissions ADD COLUMN answer_ids TEXT')
+    // WHERE THIS SUBMISSION'S RENDERED PAGE IS, carried by the submission itself.
+    //
+    // A submission is a student's rendered work plus who and when. The marking
+    // surface needs all three, and it had two: it took `contentRef` and asked
+    // `/api/projects/<contentRef>` for `pageFiles[0]` -- a field only
+    // `finalizeDocumentBuild` writes, only at the end of a successful build. So
+    // showing an instructor one student's answer required a build to have run,
+    // which required a box that builds, which `pic` is not: it is the sync and
+    // serving box. Every submission that renders there was built on or before
+    // 2026-10-02 and nothing has built since.
+    //
+    // The page path is a property of the submission, not a derivable fact about
+    // a build. Stored here, rendering can happen anywhere -- the Mini, a
+    // laptop, by hand -- and the surface that serves it stops caring whether a
+    // build system was ever involved. Null means "ask the project", which is
+    // exactly today's behaviour, so nothing that works now changes.
+    if (!submissionColumns.has('page_path')) this.db.exec('ALTER TABLE submissions ADD COLUMN page_path TEXT')
     const studentColumns = new Set(this.db.pragma('table_info(students)').map(column => column.name))
     if (!studentColumns.has('preferred_name')) this.db.exec('ALTER TABLE students ADD COLUMN preferred_name TEXT')
     if (!studentColumns.has('pronouns')) this.db.exec('ALTER TABLE students ADD COLUMN pronouns TEXT')
@@ -611,12 +628,12 @@ export class ClassroomStore {
     return this.getAssignment(assignmentId)
   }
 
-  submit({ assignmentId, studentId, contentRef, answerIds = null, submittedAt = new Date().toISOString() }) {
-    this.db.prepare(`INSERT INTO submissions(assignment_id,student_id,content_ref,submitted_at,grading_status,answer_ids)
-      VALUES (?,?,?,?, 'ungraded', ?) ON CONFLICT(assignment_id,student_id) DO UPDATE SET
+  submit({ assignmentId, studentId, contentRef, answerIds = null, pagePath = null, submittedAt = new Date().toISOString() }) {
+    this.db.prepare(`INSERT INTO submissions(assignment_id,student_id,content_ref,submitted_at,grading_status,answer_ids,page_path)
+      VALUES (?,?,?,?, 'ungraded', ?, ?) ON CONFLICT(assignment_id,student_id) DO UPDATE SET
       content_ref=excluded.content_ref, submitted_at=excluded.submitted_at, grading_status='ungraded', graded_at=NULL, returned_at=NULL,
-      answer_ids=excluded.answer_ids`)
-      .run(assignmentId, studentId, contentRef, submittedAt, answerIds ? JSON.stringify(answerIds) : null)
+      answer_ids=excluded.answer_ids, page_path=excluded.page_path`)
+      .run(assignmentId, studentId, contentRef, submittedAt, answerIds ? JSON.stringify(answerIds) : null, pagePath ?? null)
     // Deliberately without drafts. Submitting is student-callable and its
     // return value goes straight back to them, so asking for his unreturned
     // marks here handed them over in the response body — and re-uploading is
@@ -645,7 +662,7 @@ export class ClassroomStore {
     // shrinks: the flick-through reads "1 of 1" while the roster holds two, and
     // the student who submitted nothing is the one most worth arriving at.
     const rows = this.db.prepare(`SELECT st.id AS studentId, st.display_name AS displayName, st.layer_scope AS layerScope,
-      s.content_ref AS contentRef, s.grading_status AS gradingStatus, s.answer_ids AS answerIds
+      s.content_ref AS contentRef, s.grading_status AS gradingStatus, s.answer_ids AS answerIds, s.page_path AS pagePath
       FROM students st LEFT JOIN submissions s
         ON s.student_id = st.id AND s.assignment_id = ?
       WHERE st.course_id = ? AND st.active = 1
@@ -666,6 +683,10 @@ export class ClassroomStore {
           displayName: row.displayName,
           layerScope: row.layerScope,
           contentRef: row.contentRef,
+          // Where their rendered page is, when the submission carries its own.
+          // Null means "ask the project", which is the only behaviour that ever
+          // existed — the marking surface falls back to `pageFiles[0]`.
+          pagePath: row.pagePath ?? null,
           // Same word the gradebook uses, so the two surfaces do not describe
           // the same student differently.
           gradingStatus: row.gradingStatus ?? 'not-submitted',
@@ -704,7 +725,7 @@ export class ClassroomStore {
   getSubmission(assignmentId, studentId, { includeDrafts = false } = {}) {
     const row = this.db.prepare(`SELECT assignment_id AS assignmentId,student_id AS studentId,content_ref AS contentRef,
       submitted_at AS submittedAt,grading_status AS gradingStatus,graded_at AS gradedAt,returned_at AS returnedAt,
-      answer_ids AS answerIds
+      answer_ids AS answerIds,page_path AS pagePath
       FROM submissions WHERE assignment_id=? AND student_id=?`).get(assignmentId, studentId)
     if (!row) return null
     const marks = this.db.prepare(`SELECT id,title,text,attached,visibility,created_at AS createdAt,returned_at AS returnedAt
@@ -721,7 +742,7 @@ export class ClassroomStore {
     const students = this.listStudents(courseId).filter(student => studentId === null || student.id === studentId)
     const assignments = this.listAssignments(courseId)
     const lookup = this.db.prepare(`SELECT assignment_id AS assignmentId,student_id AS studentId,content_ref AS contentRef,
-      submitted_at AS submittedAt,grading_status AS gradingStatus FROM submissions
+      submitted_at AS submittedAt,grading_status AS gradingStatus,page_path AS pagePath FROM submissions
       WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id=?)`).all(courseId)
     const byKey = new Map(lookup.map(row => [`${row.assignmentId}\0${row.studentId}`, row]))
     const rows = students.map(student => ({

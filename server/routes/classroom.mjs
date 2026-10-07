@@ -986,7 +986,14 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
           path: file.path,
           content: Buffer.from(file.content, 'base64'),
         })))
-        const submission = store.submit({ assignmentId, studentId, contentRef, answerIds: inspection.answerIds })
+        // Where this submission's rendered page already is, when the uploader
+        // knows. The body is the archive's bytes, so it rides the query string
+        // rather than a field nobody parses. Absent means the marking surface
+        // asks the project, which is what it has always done.
+        const pagePath = typeof req.query?.pagePath === 'string' && req.query.pagePath.trim()
+          ? req.query.pagePath.trim()
+          : null
+        const submission = store.submit({ assignmentId, studentId, contentRef, answerIds: inspection.answerIds, pagePath })
         settled = true
         // The record is written before the render is asked for: a build that
         // fails leaves the work stored and re-renderable, where waiting on the

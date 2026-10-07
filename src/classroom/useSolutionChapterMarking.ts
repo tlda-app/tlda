@@ -42,12 +42,23 @@ function documentIsAssignmentPage(document: SvgDocument, assignment: Assignment)
 }
 
 /** The rendered page of one student's handed-in work. */
-async function submissionPageUrl(contentRef: string): Promise<string | null> {
+async function submissionPageUrl(contentRef: string, pagePath?: string | null): Promise<string | null> {
+  // A submission that carries its own page needs no build record: the file is
+  // addressed straight from the submission. Null means "ask the project", which
+  // is the only behaviour that ever existed — a build that ran wrote
+  // `pageFiles[0]`, and that is still read exactly as before.
+  if (pagePath?.trim()) {
+    return pageUrl(contentRef, pagePath.trim())
+  }
   const response = await fetch(appendToken(`/api/projects/${encodeURIComponent(contentRef)}`))
   if (!response.ok) return null
   const project = await response.json() as { pageFiles?: string[] }
   const page = project.pageFiles?.[0]
   if (!page) return null
+  return pageUrl(contentRef, page)
+}
+
+function pageUrl(contentRef: string, page: string): string {
   return appendToken(`/docs/${encodeURIComponent(contentRef)}/${page.split('/').map(encodeURIComponent).join('/')}`)
 }
 
@@ -59,8 +70,8 @@ async function submissionPageUrl(contentRef: string): Promise<string | null> {
  * reused. A copy here is not the duplication the chapter avoids — the chapter's
  * own solution is still moved, never cloned; this is somebody else's page.
  */
-async function loadAnswer(contentRef: string, exerciseId: string, into: Document): Promise<HTMLElement | null> {
-  const url = await submissionPageUrl(contentRef)
+async function loadAnswer(contentRef: string, exerciseId: string, into: Document, pagePath?: string | null): Promise<HTMLElement | null> {
+  const url = await submissionPageUrl(contentRef, pagePath)
   if (!url) return null
   const response = await fetch(url)
   if (!response.ok) return null
@@ -146,7 +157,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
             studentId: identity.studentId,
             displayName: identity.displayName ?? identity.preferredName,
             contentRef: ownSubmission.contentRef,
-            load: () => loadAnswer(ownSubmission.contentRef, exerciseId, frameDocument),
+            load: () => loadAnswer(ownSubmission.contentRef, exerciseId, frameDocument, ownSubmission.pagePath),
           }]
         }
         problems ??= await classroomApi.problems(assignment.id)
@@ -165,7 +176,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
           studentId: answer.studentId,
           displayName: answer.displayName,
           contentRef: answer.contentRef,
-          load: () => loadAnswer(answer.contentRef, exerciseId, frameDocument),
+          load: () => loadAnswer(answer.contentRef, exerciseId, frameDocument, answer.pagePath),
         }))
       }
 
