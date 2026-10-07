@@ -14,6 +14,55 @@ export type ResolvedSourceCursorAnchor = {
   anchored: boolean
 }
 
+export type ScrollFollowAnchor = {
+  file: string
+  line: number | null
+  source?: SourceCursorAnchorKind
+  anchored: boolean
+}
+
+// Whether the CodeMirror editor scrolls to follow a canvas-tracked anchor.
+//
+// Pipeline-neutral on purpose: the canvas tracker resolves `synctex` anchors
+// for TeX documents and `html-page` anchors for qmd/markdown ones, and the
+// editor follows either. The canvas laser stays synctex-only (it needs
+// `/source-cursor` PDF spans); scrolling does not, it only needs a line.
+export function shouldScrollEditorForAnchor(
+  anchor: ScrollFollowAnchor | null | undefined,
+) {
+  return !!anchor && anchor.anchored === true && anchor.line != null
+}
+
+// Whole source lines for an editor wheel delta. Shared by both pipelines so
+// the TeX wheel feel is the definition, not a parallel derivation.
+export function editorWheelLineDelta(deltaY: number, pxPerLine = 18): number {
+  const delta = Number(deltaY)
+  if (!Number.isFinite(delta) || delta === 0) return 0
+  const stepped = Math.trunc(delta / pxPerLine)
+  return stepped || (delta > 0 ? 1 : -1)
+}
+
+function normalizeScrollFile(file: string): string {
+  return String(file || '').replace(/^\.\//, '') || 'main.tex'
+}
+
+// The canvas shape showing a source file: the wheel target for html
+// documents, mirroring how the synctex path centers on a lookup entry.
+export function htmlShapeForSourceFile<T extends { type?: unknown; props?: { source?: unknown } }>(
+  shapes: readonly T[] | null | undefined,
+  file: string,
+): T | null {
+  const wanted = normalizeScrollFile(file)
+  if (!wanted) return null
+  for (const shape of shapes || []) {
+    if (shape?.type !== 'html-page') continue
+    const source = shape?.props?.source
+    if (typeof source !== 'string' || !source) continue
+    if (normalizeScrollFile(source) === wanted) return shape
+  }
+  return null
+}
+
 export function shouldReuseTrackedSourceAnchor(
   prev: TrackedSourceCursorAnchor,
   next: ResolvedSourceCursorAnchor,

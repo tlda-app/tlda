@@ -26,7 +26,7 @@ import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
-import { htmlSourceLineAnchorAtCanvasY, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
+import { htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
 import { getPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
@@ -38,7 +38,7 @@ import {
   parseLookupLineKey,
   sourceLineToEditorCanvas,
 } from '../synctexAnchor'
-import { shouldReuseTrackedSourceAnchor } from '../sourceCursorTracking'
+import { editorWheelLineDelta, htmlShapeForSourceFile, shouldReuseTrackedSourceAnchor, shouldScrollEditorForAnchor } from '../sourceCursorTracking'
 import { getVimMode, subscribeVimMode } from '../vimMode'
 import { clearVoiceAccumulator, notifyAccumulatorCursorMoved, setVoiceAccumulator } from '../voice.mjs'
 import { FleetPanelButtonGroup } from './FleetPanelChrome'
@@ -453,6 +453,38 @@ function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, 
     z: camera.z,
   }, { animation: { duration: 0 } })
   return entry
+}
+
+// The html-page equivalent of the synctex centering above: same camera move,
+// same instant animation, sourced from the rendered block's source-line
+// anchor instead of the synctex lookup. Where the render carries no anchors
+// (a Quarto page with no `line-N` / `data-source-line` blocks) this resolves
+// to null and the wheel is a no-op — the same degradation the synctex path
+// has where the lookup has no entry.
+type HtmlCenteringEditor = {
+  getCurrentPageShapes?: () => Array<{ id: string; type?: string; props?: { source?: string } }>
+  getShapePageBounds?: (id: string) => unknown
+  getCamera?: () => { x: number; y: number; z: number }
+  getViewportScreenBounds?: () => { h?: number; height?: number } | undefined
+  setCamera?: (camera: { x: number; y: number; z: number }, options?: { animation?: { duration: number } }) => void
+}
+
+function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number) {
+  if (!mainEditor) return null
+  const shape = htmlShapeForSourceFile(mainEditor.getCurrentPageShapes?.() || [], file)
+  if (!shape) return null
+  const bounds = mainEditor.getShapePageBounds?.((shape as { id: string }).id)
+  const positioned = htmlSourceLineCanvasPosition(shape, bounds, line)
+  if (!positioned || !positioned.anchored) return null
+  const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
+  const viewport = mainEditor.getViewportScreenBounds?.()
+  const viewportH = Number(viewport?.h ?? viewport?.height ?? window.innerHeight)
+  mainEditor.setCamera?.({
+    x: camera.x,
+    y: -positioned.canvasY + viewportH / (2 * camera.z),
+    z: camera.z,
+  }, { animation: { duration: 0 } })
+  return positioned
 }
 
 type SourceCursorLaserMark = {
@@ -1469,7 +1501,10 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     const sourceWindow = sourceWindowForText(fullSourceRef.current, trackedAnchor.line || shape.props.line || 1)
     sourceWindowRef.current = sourceWindow
     setStatusText(trackedAnchorStatusText(sourceWindow))
-    if (!canShowSourceCursorLaser(trackedAnchor)) {
+    // Canvas-to-editor follow: the editor scrolls to any anchored anchor,
+    // synctex or html-page. The cursor laser below stays synctex-only — it
+    // needs `/source-cursor` PDF spans — and clears itself for html anchors.
+    if (!shouldScrollEditorForAnchor(trackedAnchor)) {
       clearCursorLaser()
       return
     }
@@ -1511,11 +1546,18 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     stopEventPropagation(e)
     const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
     const currentLine = trackedAnchor.line || sourceWindowRef.current.targetLine || shape.props.line || 1
-    const lineDelta = Math.trunc(e.deltaY / SOURCE_WHEEL_PX_PER_LINE) || (e.deltaY > 0 ? 1 : e.deltaY < 0 ? -1 : 0)
+    const lineDelta = editorWheelLineDelta(e.deltaY, SOURCE_WHEEL_PX_PER_LINE)
     if (!lineDelta) return
+    // Editor-to-canvas follow: the synctex lookup first (the TeX behavior,
+    // unchanged), then the html-page anchor for qmd/markdown documents.
     const entry = centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, currentLine + lineDelta)
-    if (!entry) return
-    setTrackedAnchor({ file: entry.file, line: entry.line, page: entry.page, source: 'synctex', anchored: true })
+    if (entry) {
+      setTrackedAnchor({ file: entry.file, line: entry.line, page: entry.page, source: 'synctex', anchored: true })
+      return
+    }
+    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta)
+    if (!htmlEntry) return
+    setTrackedAnchor({ file: htmlEntry.file, line: htmlEntry.line, page: htmlEntry.page, source: 'html-page', anchored: true })
   }
   const currentFileConflicted = conflictFiles.includes(normalizeFile(file))
   const canResolveConflict = currentFileConflicted && !sourceHasConflictMarkers && status !== 'syncing'
