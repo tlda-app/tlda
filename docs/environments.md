@@ -13,20 +13,24 @@ place to break things.
 | | live surface | where you break things |
 |---|---|---|
 | **the app** | `stable` | `testing` |
-| **the class** | `pic` | `pic-dev` |
+| **the class** | `pic` | the office iMac (builds) |
 
 ## The class pair
+
+(Note 2026-10-06, per Skip: rendering happens on the office iMac. The
+`pic-dev` references below are the pre-cutover route, kept where they are his
+quoted words.)
 
 **`pic` is the class.** Students are on it. It is a live surface with people
 depending on it, in the same sense `stable` is.
 
-**`pic-dev` is where class material gets built.** Decks, chapters, homework,
-anything that involves rendering and re-rendering course content. It exists
-because that work is disruptive enough that it cannot share a box with the app's
-own development.
+**The office iMac is where class material gets built.** Decks, chapters,
+homework, anything that involves rendering and re-rendering course content.
+Builds run throttled there so serving keeps priority. That work is disruptive
+enough that it cannot share a box with the app's own development.
 
-**So "which server" for class work is `pic-dev`, and it is not a judgement call.**
-Skip named it directly for the deck work: *"the deck shit should go to fucking
+**So "which server" for class work is the office iMac, and it is not a judgement call.**
+His original words, pre-cutover, named pic-dev: *"the deck shit should go to fucking
 pic dev — that's where we fucking do fucking class dev."*
 
 ### `pic-preview` sits between them
@@ -73,7 +77,7 @@ why it is not the place to do disruptive class rendering.
 
 ## What this settles
 
-**Do not ask which server.** Class content → `pic-dev`. App changes → `testing`.
+**Do not ask which server.** Class content → the office iMac. App changes → `testing`.
 Neither live surface is a development target.
 
 **And do not treat a dev box as precious.** Skip, in the same conversation:
