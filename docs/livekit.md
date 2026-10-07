@@ -56,7 +56,9 @@ LIVEKIT_API_SECRET=...
 `LIVEKIT_WS_URL` may be used as an alternate URL input. The browser receives
 only the configured status and scoped token responses from tlda.
 
-For the Fly applications, put those three values in `~/.livekit`, then run:
+For the remaining Fly applications (voice, pic, pic-dev, and live as of
+2026-10-07 — pending the iMac cutover, both secret paths exist), put those
+three values in `~/.livekit`, then run:
 
 ```sh
 scripts/set-livekit-secrets.sh <fly-app>

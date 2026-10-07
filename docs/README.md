@@ -8,7 +8,7 @@ the release archive.
 - [README](../README.md) — product overview and short setup path
 - [Using tlda](using-tlda.md) — canonical user behavior: project linking and history,
   identity, Markdown, search, agents, permissions, and local configuration
-- [Hosting tlda](hosting.md) — serving privately and deploying the live Fly application
+- [Hosting tlda](hosting.md) — serving privately and deploying
 
 ## Operator reference
 

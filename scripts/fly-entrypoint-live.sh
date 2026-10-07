@@ -7,6 +7,9 @@
 #   - fleet.db   (hardcoded to ~/.config/tlda/...)  -> persist/tlda-config
 # Auth tokens come from env (TLDA_TOKEN_READ / TLDA_TOKEN_RW via `fly secrets`),
 # NOT from a config file — see server/lib/auth.mjs.
+# PENDING THE iMAC CUTOVER (2026-10-07): the testing push hook still deploys the
+# image that boots through this entrypoint. Keep until the iMac has its own
+# deploy path.
 set -e
 
 PERSIST=/app/server/persist

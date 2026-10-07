@@ -6,6 +6,10 @@
 // gating at all, while the four open tailnet boxes each said `authDisabled: true`.
 // The gated box was the silent one. Flipping to a positive default-false option
 // would have silently ungated it, which is what these tests exist to catch.
+//
+// overleaf-test was deleted 2026-10-07 with the Fly scrub, so no public-internet
+// deployment remains in config/ and the explicit-gating test was removed with
+// it. The story stays: it is why the remaining tests exist.
 
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -37,14 +41,8 @@ test('no deployment still uses the negatively-named key', () => {
   }
 })
 
-test('the public-internet deployment states its gating explicitly', () => {
-  // overleaf-test is reachable off the tailnet. Under a default-false option,
-  // saying nothing means ungated — so it has to say something.
-  assert.equal(gatingLine('overleaf-test'), 'tokenGating: true')
-})
-
 test('the tailnet deployments leave gating off by omission', () => {
-  for (const name of ['live', 'stable', 'rc', 'talk']) {
+  for (const name of ['live', 'stable', 'rc']) {
     assert.equal(
       gatingLine(name),
       null,

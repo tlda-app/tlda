@@ -11,6 +11,8 @@
 # only state it needs is tailscaled's own node key, on its own small volume — a
 # fresh node every boot would take a new hostname (tlda-fly-1, tlda-fly-2, ...)
 # and Skip's URL would move.
+# PENDING THE iMAC CUTOVER (2026-10-07): part of the Fly deploy path, which is
+# still what the testing push hook runs. Keep until the iMac has its own path.
 set -e
 
 STATE=/var/lib/tlda-edge

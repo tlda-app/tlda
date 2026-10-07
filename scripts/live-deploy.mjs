@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+// PENDING THE iMAC CUTOVER (2026-10-07): this deploys through Fly (`fly deploy`
+// against a fly.*.toml) and is currently the only deploy that works. Keep until
+// the iMac has its own deploy path. See docs/live-deploy.md.
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'

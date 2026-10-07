@@ -55,7 +55,7 @@ Two mechanisms already in the tree carry that, and neither is new:
 
 | what promotes | how, without a rebuild |
 |---|---|
-| the app | one image. `config/deployments/` for every deployment is baked into it and `TLDA_DEPLOYMENT` selects which one boots, so `pic-preview` and `pic` are the same image running two configurations. Promotion is `fly deploy --image <the digest already validated on the candidate>`, which builds nothing. |
+| the app | one image. `config/deployments/` for every deployment is baked into it and `TLDA_DEPLOYMENT` selects which one boots, so `pic-preview` and `pic` are the same image running two configurations. Promotion was `fly deploy --image <the digest already validated on the candidate>`, which builds nothing — until the pic-preview Fly box was suspended (no machines, URL dead, measured 2026-10-07). The iMac role now runs testing and preview from one checkout (`scripts/imac-role/`); what promotes the app to `pic` after that is not yet written down here. |
 | the content | Published by the course build. There is no separate staged-release command. |
 
 **It is tailnet-only and ungated, and those two go together.** It runs
@@ -69,11 +69,17 @@ publish an ungated surface to the internet.**
 
 ## The app pair
 
-**`stable` is the live app** and does not go down.
+**`stable` is the live app** and does not go down — by design. Measured
+2026-10-07 it is down anyway: the `tldraw-sync-skip-stable` Fly app is
+suspended, its one machine stopped since 2026-09-27, and its URL times out. The
+pair framing below is the intent, not the current state.
 
 **`testing` is where the app gets developed**, and it is the one Skip uses day to
 day. That matters: breaking `testing` costs him his own working surface, which is
-why it is not the place to do disruptive class rendering.
+why it is not the place to do disruptive class rendering. As of 2026-10-07
+`testing` is served by the office iMac at
+`https://tlda.cormorant-matrix.ts.net`, not by the `tldraw-sync-skip` Fly box it
+ran on before.
 
 ## What this settles
 

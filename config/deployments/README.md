@@ -28,5 +28,6 @@ it. It remains a per-run override for local use (`tlda --env <name>`).
 The complete environment-variable inventory, including a reason for every
 variable that stays one, is in [../environment-variables.md](../environment-variables.md).
 
-The `tlda-fly friend up` flow writes a directory here for each friend's render
-box, so a friend deployment is as visible as the built-in ones.
+The removed `tlda-fly friend up` flow used to write a directory here for each
+friend's render box. It was deleted 2026-10-07 with the Fly scrub; only the
+built-in deployments below remain.

@@ -1,4 +1,13 @@
-# Fly deployment
+# Push-to-deploy
+
+**As of 2026-10-07, pushing and serving have split.** `testing` is served by
+the office iMac at `https://tlda.cormorant-matrix.ts.net`. A push still runs
+the guarded hook below — tree validation, the `fly deploy` to the
+`tldraw-sync-skip` box, local-runtime tracking — but that box serves no fleet
+traffic, and the iMac does not track pushes. The hook half still works; the
+serving half moved. Verifying a push therefore means two checks: the hook's
+(did the Fly box take the sha) and yours (what the iMac serves). Pending the
+iMac cutover, only the first is automatic.
 
 Deploying is a push to the deployment repository:
 
@@ -42,38 +51,63 @@ processes is the normal state, and killing the wrong one destroys unrelated work
 `<deploy-repo>/deploy-logs/`. That is the authoritative record of what a deploy
 did and why it stopped. Read it before inferring anything from `ps`.
 
-`/Users/you/work/deploy/testing` deploys `fly.live.toml`, the Fly app
-`tldraw-sync-skip` at `https://tlda-fly.example-tailnet.ts.net`.
+`/Users/you/work/deploy/testing` runs `fly.live.toml` through the hook: the Fly
+app `tldraw-sync-skip`, verified at `https://tlda-fly.example-tailnet.ts.net`.
+That box is deployed but idle — the fleet is on the iMac origin above, which
+this push does not move.
 
-`/Users/you/work/deploy/stable` deploys `fly.stable.toml`, the Fly app
-`tldraw-sync-skip-stable` at `https://tlda-fly-stable.example-tailnet.ts.net`.
-`stable` only accepts a commit that `testing` has already deployed successfully.
-The `testing` ref is the deployment record: the stable gate reads
-`testing`'s `refs/heads/main`, requires the candidate commit to exist in that
-repository, and requires it to be an ancestor of the `testing` ref. The
-`testing/deploy-state/last-successful-sha` marker is written after Git accepts
-the ref, so it is status, not the authority for promotion.
+`/Users/you/work/deploy/stable` ran `fly.stable.toml`, the Fly app
+`tldraw-sync-skip-stable`. Past tense: the app is suspended, its machine
+stopped 2026-09-27, and the stable remote never deployed anything at all — no
+`main` ref, empty deploy log. The gate below describes the hook's mechanism,
+not a live path. `stable` only accepts a commit that `testing` has already
+deployed successfully. The `testing` ref is the deployment record: the stable
+gate reads `testing`'s `refs/heads/main`, requires the candidate commit to
+exist in that repository, and requires it to be an ancestor of the `testing`
+ref. The `testing/deploy-state/last-successful-sha` marker is written after Git
+accepts the ref, so it is status, not the authority for promotion.
 
 ## Testing moves its server and build executor together
 
-The testing server (`fly.live.toml`) builds on the pic-dev box's executor, and
-refuses a remote build unless the executor reports the server's own revision.
-Two separate pushes left a window where every build failed with a revision
-mismatch, so one testing push deploys both boxes from the same sha: the
-testing wrapper sets `DEPLOY_COUPLED_DEPLOYS` to the additional
-`fly.pic-dev.toml=https://tlda-pic-dev.example-tailnet.ts.net` pair, the hook
+One testing push deploys two boxes from the same sha: the server
+(`fly.live.toml`) and the pic-dev executor, via `DEPLOY_COUPLED_DEPLOYS`
+(`fly.pic-dev.toml=https://tlda-pic-dev.example-tailnet.ts.net`). The hook
 builds once, deploys the server first and the executor second, and verifies
 each box serves the pushed sha before the ref moves. Either box failing to
-serve rejects the push. The published (pic) runtime is deliberately not
-coupled: publication owns that update, so a testing push never moves
-student-serving code.
+serve rejects the push. (The coupled leg is live: the 2026-10-07 morning
+testing push moved both boxes.)
+
+The rationale is stale even though the mechanism runs. It dates from when the
+testing server built on the pic-dev box's executor and a split push left a
+window where every build failed with a revision mismatch. The Fly testing
+server now serves nothing and the iMac runs its own executor on loopback :7711
+(`scripts/imac-role/role-start.sh`) — but the hook still refuses a push unless
+both Fly boxes take the sha, so the coupled leg is load-bearing until the
+cutover rewires it. Do not delete `fly.pic-dev.toml` to "finish the scrub":
+the hook fails closed on a missing coupled config and every testing push would
+refuse. The published (pic) runtime is deliberately not coupled —
+publication owns that update, so a testing push never moves student-serving
+code.
 
 The deploy repositories reject pushes with:
 
 - conflict markers in the pushed tree;
 - server `.mjs` files that fail `node --check`.
 
-After a successful push, verify:
+After a successful push, verify what `testing` serves — on the iMac origin:
+
+```bash
+curl -fsS https://tlda.cormorant-matrix.ts.net/api/build-info
+curl -fsS https://tlda.cormorant-matrix.ts.net/api/health
+```
+
+`/api/build-info` reports the sha the iMac is actually running — which, pending
+the cutover, is not necessarily the pushed sha, because the iMac does not track
+pushes. If they differ, that is the current state, not a failed deploy: the
+push moved the Fly box and the local runtime, and the iMac follows separately.
+
+The hook performs its own verification before the ref moves, against the Fly
+box it deployed:
 
 ```bash
 curl -fsS https://tlda-fly.example-tailnet.ts.net/api/build-info
@@ -82,7 +116,8 @@ fly status -c fly.live.toml
 ```
 
 `/api/build-info` must report the pushed `gitSha`; `/api/health` must return
-`ok` with `store: up`; Fly must show the machine as `started`.
+`ok` with `store: up`; Fly must show the machine as `started`. This proves the
+hook's half, not what testing serves.
 
 Then check the build executor — the same `/health` the transport uses as its
 pre-build gate (`server/lib/build-transport.mjs`), derived from
@@ -95,9 +130,11 @@ curl -fsS "$EXECUTOR_HTTP/health"   # -> { revision: "<pushed-sha>", ... }
 ```
 
 Its `revision` must equal the pushed sha — the same comparison as
-`requireMatchingExecutorRevision` in the transport path. A revision-mismatched
-executor refuses the build, which fails the deploy verification the same way a
-build-info mismatch does (hook rejects, ref does not move).
+`requireMatchingExecutorRevision` in the transport path. On the iMac the
+executor is loopback-only on :7711 (`scripts/imac-role/role-start.sh`), so that
+leg is checked from the box itself. A revision-mismatched executor refuses the
+build; on the Fly path that refusal fails the deploy verification the same way
+a build-info mismatch does (hook rejects, ref does not move).
 
 ## A rejected push does not mean nothing shipped
 
@@ -131,12 +168,17 @@ So on a rejected push:
    ref silently reverts what is running, which is the stale-branch failure in
    §"`main` is assembled by cherry-pick" wearing different clothes.
 
+None of this moves the iMac. A rejected push leaves the Fly box possibly ahead
+of the ref (above) while the iMac sits wherever it was — it tracks neither
+accepted nor rejected pushes.
+
 The frozen release-candidate interval is defined in
 [Frozen release candidate](release-candidate.md).
 
 ## The front door is not in the machine being deployed
 
-`fly.live.toml` has two process groups. `app` carries the volume, so it has to
+This section describes the Fly box the hook still deploys — not the box serving
+testing. `fly.live.toml` has two process groups. `app` carries the volume, so it has to
 stop to be redeployed — one volume means no blue/green, and `fleet.db` is on it.
 `edge` is the tailnet node and the front door, carries nothing, and the app
 deploy leaves it alone:
@@ -164,7 +206,7 @@ the edge machine is up; `up: true` means the app machine is answering right now.
 From outside, an absent edge and an absent app look identical, and during a
 cutover that is the only thing worth knowing.
 
-### The cutover, once
+### The cutover, once (2026-08-18)
 
 The tldraw licence is bound to `*.example-tailnet.ts.net` and Skip has that URL
 open, so the node has to keep its identity: the edge volume holds a **copy of the
@@ -328,10 +370,12 @@ running, not what was pushed.
 
 ## What you push replaces what the daemon is running, so it must contain it
 
-`post-receive` on the deploy repo does not only ship the server. It fetches the
-deployed sha into the daemon's checkout, `reset --hard`s that checkout to it, and
-`launchctl kickstart -k`s the daemon. So **the daemon tracks the deployed sha, not
-`main`** — it cannot be left behind it and cannot be left ahead of it.
+`post-receive` on the deploy repo does not only ship the server. It installs a
+release directory for the deployed sha, flips the `current` symlink to it, and
+SIGTERMs the supervised daemon so launchd respawns it from `current` — then
+waits for the new process to log the sha's boot stamp. So **the daemon tracks
+the deployed sha, not `main`** — it cannot be left behind it and cannot be left
+ahead of it.
 
 That makes a push a replacement rather than an addition. **If the sha you push does
 not contain what the server and daemon are running now, the push removes it** — no
@@ -414,6 +458,12 @@ writes its connection errors through a bare `console.log`, so those lines carry
 timestamp — the obvious way to search a log — silently excludes exactly the lines
 naming the error, and leaves you reading `reason: "error"` with no cause attached.
 
+As of the iMac cutover, this section's restart surface is the iMac role, not a
+Fly deploy: `role-stop.sh`/`role-start.sh` cycle the serving processes, and a
+push no longer drops the fleet daemons' connections, because the fleet is not
+on the box the push restarts. The 2026-08-17 measurements above are Fly-era and
+stay for the shape of the failure, which is unchanged.
+
 ## The hook cleans up its checkout, and the hook is not in this repository
 
 Each deploy builds in a fresh checkout at
@@ -455,6 +505,9 @@ As of 2026-09-03 there are five, under `~/work/deploy/`: `testing`
 six-line wrapper that exports `DEPLOY_REPO_NAME`, `DEPLOY_FLY_CONFIG`,
 `DEPLOY_HEALTH_URL` and `DEPLOY_ROOT`, then `exec`s the shared
 `hooks/pre-receive-common.sh`. Adding a box is that file and nothing else.
+Measured 2026-10-07 all five remotes are still wired — but `stable`'s box is
+suspended with its machine stopped, and `pic-preview`'s box is suspended with
+no machines at all. The remotes exist; the boxes are not running.
 
 **`DEPLOY_HEALTH_URL` must be probed before it is written down.**
 `verify_serving` fails closed on a URL that does not answer, so a wrong one
@@ -601,8 +654,8 @@ No worktree or symlink may become runtime authority: launchd points at one
 stable runtime checkout and contains no ref-selection logic; the receive
 machinery owns selecting, resetting, restarting, and verifying the revision.
 
-When the reviewed candidate must reach the testing runtime without deploying
-Fly (e.g. a daemon/MCP-only change), push the runtime ref explicitly:
+When the reviewed candidate must reach the testing runtime without running the
+Fly deploy (e.g. a daemon/MCP-only change), push the runtime ref explicitly:
 
 ```bash
 git push -o local-runtime-only /Users/you/work/deploy/testing HEAD:refs/heads/daemon
@@ -612,9 +665,9 @@ What happens:
 
 - pre-receive validates the tree (conflict markers, `node --check`, server
   imports) exactly as for `main`, but skips the canonical-main check, the Fly
-  build/deploy, and the serving verification. Fly keeps serving `main`.
-- post-receive fetches the `daemon` ref into the managed runtime checkout,
-  resets it `--hard`, restarts the daemon, and polls the daemon log for its
+  build/deploy, and the serving verification. The Fly box keeps serving `main`.
+- post-receive installs a release directory for the `daemon` ref, flips the
+  `current` symlink, restarts the daemon, and polls the daemon log for its
   `tlda-runtime sha=<full-sha>` boot stamp — the loaded-SHA verification. A
   deployed sha is not a loaded module.
 - The override is recorded in `deploy-state/runtime-sha`. The
@@ -622,7 +675,7 @@ What happens:
 
 State transitions:
 
-| event | Fly serves | runtime runs | refs |
+| event | Fly box serves | runtime runs | refs |
 |---|---|---|---|
 | ordinary `main` push | new main | new main | `main` moved; `daemon` deleted if present |
 | `-o local-runtime-only` push to `daemon` | unchanged | override SHA | `daemon` set; `main` untouched |

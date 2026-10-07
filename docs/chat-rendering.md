@@ -401,9 +401,12 @@ is genuinely there (`:4653-4658`).
 ## How this path is instrumented
 
 Every diagnosis of this path is made from `~/.config/tlda/client.log` on the
-`tldraw-sync-skip` Fly box — the `testing` environment, which is what Skip uses.
-It is roughly 9 GB with no read route, so it is read by bounded `tail -c` and
-`grep`, never whole.
+box serving the `testing` environment, which is what Skip uses. As of 2026-10-07
+that box is the office iMac, so the file is the role user's
+`~/.config/tlda/client.log` there (the server writes it to its own home —
+`unified-server.mjs` `CLIENT_LOG_FILE` — not to the role data dir). It is read
+by bounded `tail -c` and `grep`, never whole; it was roughly 9 GB on the Fly
+box it lived on before the iMac cutover.
 
 **Only `log.metric` reaches it, and the rule is per call function — not per level
 and not per namespace.** `log.metric` calls `enqueue` directly

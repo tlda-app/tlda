@@ -2,6 +2,8 @@
 # Headless: API + Yjs sync + LaTeX builds + content/data. The tldraw SPA is NOT served
 # here — it runs from GitHub Pages (license-tied) and points at this backend.
 # Deploy with:  fly deploy -c fly.live.toml
+# PENDING THE iMAC CUTOVER (2026-10-07): the testing push hook still deploys this
+# config (DEPLOY_FLY_CONFIG). Keep until the iMac has its own deploy path.
 app = "your-tlda-live"
 primary_region = "sjc"
 

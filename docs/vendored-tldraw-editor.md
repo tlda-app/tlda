@@ -130,7 +130,8 @@ tlda.
    `git+https://`, never `git+ssh://` or `git@github.com:`.
 8. In a clean tlda checkout with a fresh npm cache, run `npm ci` with SSH
    disabled. This crosses the same public network boundary as the clean Fly
-   builder.
+   builder the push hook still builds on (no local Docker on the deploy
+   machine; pending the iMac cutover).
 
 The current dependency was verified with a fresh cache and
 `GIT_SSH_COMMAND=/usr/bin/false`; `npm ci` installed the artifact successfully.

@@ -16,7 +16,9 @@ import { parseDurationMs, parseBatchWindowMs } from '../../shared/inbox-attentio
 // the load path instead of the load path, and it hid the one bug that mattered.
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
-const DEPLOYMENTS = ['live', 'rc', 'stable', 'pic', 'talk', 'overleaf-test']
+// `talk` and `overleaf-test` were here until 2026-10-07, when the Fly scrub
+// deleted those deployments.
+const DEPLOYMENTS = ['live', 'rc', 'stable', 'pic']
 const repoRoot = join(import.meta.dirname, '..', '..')
 
 // The MCP's serial budget for handling one notice: deliverChannelNotice then

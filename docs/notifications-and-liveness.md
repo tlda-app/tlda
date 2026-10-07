@@ -190,7 +190,8 @@ symptom to that agent's daemon.**
 `~/.config/tlda/server.yaml`. It is not a constant in a source file and not an
 environment variable. The precedent for that placement is in the same file's own
 comments: those values *"were fly.\*.toml [env] variables until an unset one
-presented as a missing feature instead of an error."*
+presented as a missing feature instead of an error."* (The move into files was
+2026-07-31, `5abcc5105`.)
 
 The naming and default for *x* are not settled here; see §"What is not settled".
 

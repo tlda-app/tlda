@@ -1,4 +1,6 @@
 # Dockerfile.live — the LIVE tlda server (builds LaTeX), for the `tlda-live` Fly app.
+# PENDING THE iMAC CUTOVER (2026-10-07): the testing push hook still builds this
+# image via `fly deploy`. Keep until the iMac has its own deploy path.
 # Differs from the published/snapshot image by adding a TeXLive layer so latexmk
 # and dvisvgm actually run. Heavy TeXLive layer is first so it stays cached across
 # frequent app-code redeploys.

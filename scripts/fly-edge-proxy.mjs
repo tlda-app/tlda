@@ -15,6 +15,9 @@
 // upgrades are the same thing to it, there is no request body to buffer while
 // retrying, and the Tailscale-* headers the tailnet proxy adds pass through
 // untouched. The only thing it does is decide WHEN to connect.
+//
+// PENDING THE iMAC CUTOVER (2026-10-07): part of the Fly deploy path, which is
+// still what the testing push hook runs. Keep until the iMac has its own path.
 import net from 'node:net'
 import http from 'node:http'
 import { readFileSync } from 'node:fs'

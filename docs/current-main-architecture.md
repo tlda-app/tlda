@@ -364,7 +364,7 @@ ways, and knowing which one you are looking at decides what evidence exists:
   `server/lib/server-daemon-outbox.mjs`.
 
 **Tolerating an unknown type is correct and must stay.** §"A deploy ships the
-server. It does not ship the daemons" in [Fly deployment](live-deploy.md) is why:
+server. It does not ship the daemons" in [Push-to-deploy](live-deploy.md) is why:
 the two halves version-skew on every deploy, in an order nobody chooses, and both
 directions of skew have shipped. A dispatcher that rejected an unrecognised type
 would turn each deploy window into an outage. The comment is original to the
@@ -376,7 +376,7 @@ already contains the alternative. An unknown *RPC verb* is tolerated and still
 answered: `daemon/machine-rpc.mjs:148` replies `unknown op: ${op}` without
 crashing. The RPC namespace is therefore the shape to copy — report the
 unmatched name, keep accepting the connection. Until then the cost is the one
-[Fly deployment](live-deploy.md) already names for the half-live case: *"the pair
+[Push-to-deploy](live-deploy.md) already names for the half-live case: *"the pair
 reads as working while being half-live."*
 
 Four types in this namespace are currently one-sided: `prompt-auto-accepted`

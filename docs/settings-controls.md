@@ -142,10 +142,11 @@ are doing.
 is server-backed in the `fleet_prefs` table, not `localStorage` — a `localStorage`
 read cannot distinguish "no stored value" from "wrong place to look", and reporting
 the second as the first is an assertion about code Skip cannot check. Read it off
-the box that serves him:
+the box that serves him — as of 2026-10-07 that is the office iMac, and the read
+is a plain GET (the tailnet is the boundary; no token):
 
 ```sh
-flyctl ssh console -a tldraw-sync-skip -C "node -e \"…fleet_prefs…\""
+curl -sS 'https://tlda.cormorant-matrix.ts.net/api/fleet/prefs/readability-profiles?user=<fleet-id>'
 ```
 
 **Prefer a wiring that is invisible at the default.** `--fleet-line-height` was

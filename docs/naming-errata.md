@@ -138,6 +138,10 @@ Reading `amendEventText` to understand amend behaviour sent an agent to the wron
 
 ## `FLY_API_TOKEN`
 
+*Historical — Fly-era tooling. The entry stays because the measurement below is
+still valid for the remaining Fly boxes (voice, pic, pic-dev) and the trap is
+unchanged.*
+
 **It does not set the token `flyctl` uses.** `flyctl` answers from the ambient login and ignores
 the variable, so a wrong value, a garbage value and the empty string all authenticate — verified
 here on 2026-08-13:

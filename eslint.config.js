@@ -14,7 +14,6 @@ export default defineConfig([
     '.home/**',
     '.playwright*/**',
     '.tlda-dev/**',
-    '.tlda-fly/**',
     '.worktrees/**',
     'dist/**',
     'server/public/**',

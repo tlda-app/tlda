@@ -139,10 +139,11 @@ node scripts/migrate-annotations.js <room-id> <doc-name>
 
 Each annotation stores a source anchor (`file.tex:line`). Migration resolves the new position via synctex. May fail if lines were deleted or heavily restructured.
 
-## Remote Deployment (Fly.io)
+## Remote deployment
 
-```bash
-cd server && fly launch && fly volumes create sync_data --size 1 && fly deploy
-```
-
-Set `VITE_SYNC_SERVER=wss://your-app.fly.dev` in `.env`.
+Deploying is a push to the testing deploy repository through the guarded hook —
+see [Push-to-deploy](../../docs/live-deploy.md). As of 2026-10-07 the `testing`
+environment is served by the office iMac at
+`https://tlda.cormorant-matrix.ts.net`; the push hook still runs the Fly deploy
+path underneath, pending the iMac cutover. There is no `fly launch` flow; the
+section that used to be here described one and was removed with the Fly scrub.
