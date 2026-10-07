@@ -2,6 +2,7 @@ import { createShapeId } from 'tldraw'
 import type { Editor, TLShapeId } from 'tldraw'
 import { htmlIframeElements } from './htmlIframeRegistry'
 import { anchoredSourceLocation, normalizeSourceFile, unanchoredSourceLocation } from './sourceLocation'
+import { locateSpanInLine, spanFromCharHits } from './htmlHighlightSpan.mjs'
 
 type HtmlSelectionRect = {
   offsetLeft: number
@@ -19,7 +20,7 @@ type HtmlTextSelection = {
   shapeId: string
   text: string
   line?: number
-  sourceLines?: Array<{ line: number; text: string }>
+  sourceLines?: Array<{ line: number; text: string; hlStart?: number; hlEnd?: number; ambiguous?: boolean }>
   rect?: HtmlSelectionRect
   docSize?: HtmlSelectionDocSize
   createdAt: number
@@ -151,6 +152,91 @@ function renderedTextLineElements(doc: Document): Element[] {
     .filter(el => textFromElement(el))
 }
 
+type ElementSpan = { hlStart: number; hlEnd: number; span: string } | null
+
+type FallbackSource = {
+  el: Element
+  line?: number
+  text: string
+  /** True for synthesized KaTeX texts (`$$tex$$`), which have no char mapping. */
+  mathOnly?: boolean
+  span?: ElementSpan
+}
+
+/**
+ * Resolve the marked character span of one rendered element: which characters
+ * of its text fall under the highlight stroke. Returns columns into the
+ * element's normalized text, or null when nothing (or nothing mappable) does —
+ * in which case the caller keeps the whole-element behavior.
+ */
+function elementSpanInHighlight(
+  doc: Document,
+  el: Element,
+  hlDocRect: { minX: number; minY: number; maxX: number; maxY: number },
+  scrollX: number,
+  scrollY: number,
+): ElementSpan {
+  // textFromElement strips KaTeX subtrees, so text under them is unmappable.
+  if (el.closest('.katex')) return null
+  const nodes: Text[] = []
+  const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+    acceptNode(node: Node) {
+      if (!node.textContent) return NodeFilter.FILTER_REJECT
+      let p: Element | null = node.parentElement
+      while (p && p !== el) {
+        if (p.classList?.contains('katex')) return NodeFilter.FILTER_REJECT
+        p = p.parentElement
+      }
+      return NodeFilter.FILTER_ACCEPT
+    },
+  })
+  let next: Node | null = walker.nextNode()
+  while (next) {
+    nodes.push(next as Text)
+    next = walker.nextNode()
+  }
+  if (nodes.length === 0) return null
+  const rawText = nodes.map(t => t.textContent || '').join('')
+  if (!rawText.trim()) return null
+
+  const range = doc.createRange()
+  const toDoc = (r: { left: number; top: number; right: number; bottom: number }) => ({
+    minX: r.left + scrollX,
+    minY: r.top + scrollY,
+    maxX: r.right + scrollX,
+    maxY: r.bottom + scrollY,
+  })
+  const hitFlags = new Array<boolean>(rawText.length).fill(false)
+  let offset = 0
+  let probes = 0
+  const PROBE_CAP = 5000
+  for (const node of nodes) {
+    const len = (node.textContent || '').length
+    if (len === 0) continue
+    // Node-level prefilter: skip text that cannot intersect at all.
+    range.selectNodeContents(node)
+    let nodeHit = false
+    for (const r of [...range.getClientRects()]) {
+      if (r.width <= 0 || r.height <= 0) continue
+      if (expandedIntersects(hlDocRect, toDoc(r), 2)) { nodeHit = true; break }
+    }
+    if (!nodeHit) { offset += len; continue }
+    for (let i = 0; i < len && probes < PROBE_CAP; i += 1) {
+      probes += 1
+      range.setStart(node, i)
+      range.setEnd(node, i + 1)
+      const r = range.getBoundingClientRect()
+      if (r.width <= 0 || r.height <= 0) continue
+      if (expandedIntersects(hlDocRect, toDoc(r), 2)) hitFlags[offset + i] = true
+    }
+    offset += len
+  }
+
+  const resolved = spanFromCharHits(rawText, hitFlags)
+  if (resolved.hlStart == null || resolved.hlEnd == null || !resolved.span) return null
+  return { hlStart: resolved.hlStart, hlEnd: resolved.hlEnd, span: resolved.span }
+}
+
 function htmlPageFallbackSelection(
   editor: Editor,
   highlightBounds: { minX: number; minY: number; maxX: number; maxY: number },
@@ -173,9 +259,9 @@ function htmlPageFallbackSelection(
     const scale = shape.props.w / docSize.width
     const scrollX = doc.defaultView?.scrollX || 0
     const scrollY = doc.defaultView?.scrollY || 0
-    const hits: Array<{ line?: number; text: string; rect: HtmlSelectionRect; distance: number }> = []
+    const hits: Array<{ line?: number; text: string; span: ElementSpan; rect: HtmlSelectionRect; distance: number }> = []
 
-    const sources: Array<{ el: Element; line?: number; text: string }> = []
+    const sources: FallbackSource[] = []
     for (const el of renderedTextLineElements(doc)) {
       const text = textFromElement(el)
       if (!text) continue
@@ -190,11 +276,19 @@ function htmlPageFallbackSelection(
       if (!tex) continue
       const lineEl = sourceLineElement(math)
       const display = !!math.closest('.katex-display')
-      sources.push({ el: math, line: lineEl ? lineFromElement(lineEl) : undefined, text: display ? `$$${tex}$$` : `$${tex}$` })
+      sources.push({ el: math, line: lineEl ? lineFromElement(lineEl) : undefined, text: display ? `$$${tex}$$` : `$${tex}$`, mathOnly: true })
     }
 
-    for (const { el, line, text } of sources) {
-      for (const rect of [...el.getClientRects()]) {
+    // The stroke in iframe-document coords, for character-level span resolution.
+    const hlDocRect = {
+      minX: (highlightBounds.minX - shape.x) / scale - scrollX,
+      minY: (highlightBounds.minY - shape.y) / scale - scrollY,
+      maxX: (highlightBounds.maxX - shape.x) / scale - scrollX,
+      maxY: (highlightBounds.maxY - shape.y) / scale - scrollY,
+    }
+
+    for (const source of sources) {
+      for (const rect of [...source.el.getClientRects()]) {
         if (rect.width <= 0 || rect.height <= 0) continue
         const candidate = {
           minX: shape.x + (rect.left + scrollX) * scale,
@@ -203,11 +297,16 @@ function htmlPageFallbackSelection(
           maxY: shape.y + (rect.bottom + scrollY) * scale,
         }
         if (!expandedIntersects(highlightBounds, candidate, 8)) continue
+        if (!source.mathOnly && source.span === undefined) {
+          // Resolve once per element: the exact marked span, not the block.
+          source.span = elementSpanInHighlight(doc, source.el, hlDocRect, scrollX, scrollY)
+        }
         const hy = (highlightBounds.minY + highlightBounds.maxY) / 2
         const cy = (candidate.minY + candidate.maxY) / 2
         hits.push({
-          line,
-          text,
+          line: source.line,
+          text: source.text,
+          span: source.span ?? null,
           rect: {
             offsetLeft: rect.left + scrollX,
             offsetTop: rect.top + scrollY,
@@ -228,17 +327,44 @@ function htmlPageFallbackSelection(
     // One entry per line; a line's distinct texts (e.g. prose plus a formula
     // read from its annotation) join rather than first-wins. Identical texts
     // from wrapped rects still collapse to one, as before.
-    const textsByLine = new Map<number, string[]>()
+    const textsByLine = new Map<number, Array<{ text: string; span: ElementSpan }>>()
     for (const hit of hits) {
       if (hit.line == null) continue
       if (!textsByLine.has(hit.line)) textsByLine.set(hit.line, [])
-      const texts = textsByLine.get(hit.line)!
-      if (!texts.includes(hit.text)) texts.push(hit.text)
+      const segments = textsByLine.get(hit.line)!
+      if (!segments.some(seg => seg.text === hit.text)) segments.push({ text: hit.text, span: hit.span })
     }
-    const sourceLines = [...textsByLine.entries()].map(([line, texts]) => ({ line, text: texts.join('\n') }))
+    const sourceLines = [...textsByLine.entries()].map(([line, segments]) => {
+      const entry: { line: number; text: string; hlStart?: number; hlEnd?: number } = {
+        line,
+        text: segments.map(seg => seg.text).join('\n'),
+      }
+      // Span columns only when every segment of the line resolved one, so the
+      // bracketed range covers marked text and nothing unmarked.
+      if (segments.length > 0 && segments.every(seg => seg.span)) {
+        let offset = 0
+        let hlStart = -1
+        let hlEnd = -1
+        for (const seg of segments) {
+          const span = seg.span!
+          if (hlStart < 0) hlStart = offset + span.hlStart
+          hlEnd = offset + span.hlEnd
+          offset += seg.text.length + 1 // +1 for the '\n' join
+        }
+        entry.hlStart = hlStart
+        entry.hlEnd = hlEnd
+      }
+      return entry
+    })
+    // The marked text itself: exact spans where resolved, whole texts where not.
+    const markedTexts: string[] = []
+    for (const hit of hits) {
+      const marked = hit.span?.span ?? hit.text
+      if (!markedTexts.includes(marked)) markedTexts.push(marked)
+    }
     const selection: HtmlTextSelection = {
       shapeId: shape.id,
-      text: hits.map(hit => hit.text).filter((text, index, arr) => arr.indexOf(text) === index).join('\n'),
+      text: markedTexts.join('\n'),
       line: sourceLines[0]?.line,
       sourceLines,
       rect: {
@@ -298,13 +424,50 @@ function findBestHtmlSelection(
   return best ?? htmlPageFallbackSelection(editor, highlightBounds, highlightParentId)
 }
 
-function buildHtmlHighlightMeta(htmlShape: HtmlPageShapeLike, selection: HtmlTextSelection) {
+/**
+ * Expand an exact selected span into its full rendered line, so the annotation
+ * shows the span bracketed in context rather than the span alone. Falls back to
+ * the span-only entry when the line cannot be resolved (no doc, no line
+ * element, or the span is not found in it) — never worse than before.
+ */
+function expandSelectionToLineContext(
+  sourceAnchor: { anchored: true; file: string; line: number },
+  selection: HtmlTextSelection,
+  doc: Document | null,
+) {
+  const base = { ...sourceAnchor, content: selection.text, highlighted: true }
+  const line = selection.line
+  if (!doc || line == null || !selection.text) return base
+  const lineEl = doc.getElementById(`line-${line}`) || doc.querySelector(`[data-source-line="${line}"]`)
+  if (!lineEl) return base
+  const fullText = textFromElement(lineEl)
+  if (!fullText) return base
+  const located = locateSpanInLine(fullText, selection.text)
+  if (!located) return base
+  return {
+    ...sourceAnchor,
+    content: fullText,
+    highlighted: true,
+    hlStart: located.hlStart,
+    hlEnd: located.hlEnd,
+    ...(located.occurrences > 1 ? { ambiguous: true } : {}),
+  }
+}
+
+function buildHtmlHighlightMeta(htmlShape: HtmlPageShapeLike, selection: HtmlTextSelection, doc?: Document | null) {
   const sourceFile = normalizeSourceFile(htmlShape.props.source || '')
   const anchoredSelectionLines = selection.sourceLines && sourceFile
     ? selection.sourceLines
       .map(line => {
         const location = anchoredSourceLocation(sourceFile, line.line)
-        return location ? { ...location, content: line.text, highlighted: true } : null
+        if (!location) return null
+        const entry: Record<string, unknown> = { ...location, content: line.text, highlighted: true }
+        if (line.hlStart != null && line.hlEnd != null && line.hlEnd > line.hlStart) {
+          entry.hlStart = line.hlStart
+          entry.hlEnd = line.hlEnd
+        }
+        if (line.ambiguous === true) entry.ambiguous = true
+        return entry
       })
       .filter((line): line is NonNullable<typeof line> => line != null)
     : []
@@ -314,7 +477,7 @@ function buildHtmlHighlightMeta(htmlShape: HtmlPageShapeLike, selection: HtmlTex
   const sourceLines = anchoredSelectionLines.length > 0
     ? anchoredSelectionLines
     : sourceAnchor.anchored
-    ? [{ ...sourceAnchor, content: selection.text, highlighted: true }]
+    ? [expandSelectionToLineContext(sourceAnchor, selection, doc ?? null)]
     : [sourceAnchor]
   const lines = selection.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   return { sourceFile, sourceLines, sourceAnchor, lines }
@@ -330,7 +493,8 @@ export function applyHtmlSelectionToHighlight(editor: Editor, highlightId: TLSha
   if (!best) return false
 
   const { selection, htmlShape } = best
-  const { sourceLines, sourceAnchor, lines } = buildHtmlHighlightMeta(htmlShape, selection)
+  const iframeDoc = htmlIframeElements.get(htmlShape.id)?.contentDocument ?? null
+  const { sourceLines, sourceAnchor, lines } = buildHtmlHighlightMeta(htmlShape, selection, iframeDoc)
   const shareCardId = createShapeId()
   const shareCardH = estimateShareCardHeight(selection.text)
   const shareCardX = Math.min(
@@ -401,7 +565,8 @@ export function snapHtmlHighlightToText(editor: Editor, highlightId: TLShapeId):
   if (!best) return false
 
   const { selection, htmlShape } = best
-  const { sourceLines, sourceAnchor, lines } = buildHtmlHighlightMeta(htmlShape, selection)
+  const iframeDoc = htmlIframeElements.get(htmlShape.id)?.contentDocument ?? null
+  const { sourceLines, sourceAnchor, lines } = buildHtmlHighlightMeta(htmlShape, selection, iframeDoc)
 
   editor.updateShape({
     id: highlight.id,
