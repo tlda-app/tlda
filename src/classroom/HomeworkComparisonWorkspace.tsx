@@ -82,7 +82,12 @@ export function HomeworkComparisonWorkspace() {
           <header>
             <h2>{item.displayName}</h2>
             <div>{item.universityLogin || item.studentId}</div>
-            <a href={`?project=${encodeURIComponent(item.contentRef)}&compareDoc=${encodeURIComponent(assignment.solutionsDocKey!)}&markingCourse=${encodeURIComponent(courseId)}&markingAssignment=${encodeURIComponent(assignment.id)}&markingStudent=${encodeURIComponent(item.studentId)}`}>Open marking canvas</a>
+            {/*
+              No marking entry here. The gradebook cell into the solution
+              chapter pane is the only way into a submission; the "Open
+              marking canvas" link this header carried built the
+              `?project=<submissionRef>` URL, which no longer opens.
+            */}
           </header>
           {pages[item.contentRef] && <iframe title={`${item.displayName} submission`} src={pages[item.contentRef]} />}
           {pageErrors[item.contentRef] && <p className="classroomError">{pageErrors[item.contentRef]}</p>}

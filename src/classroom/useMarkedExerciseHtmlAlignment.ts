@@ -1,12 +1,10 @@
 import { useEffect, type MutableRefObject } from 'react'
-import { createShapeId, type Editor } from 'tldraw'
+import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../svgDocumentLoader'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 
 const PAIR_CLASS = 'tlda-marked-exercise-callout-pair'
 const STYLE_ID = 'tlda-marked-exercise-callout-style'
-const HANDLE_ID = createShapeId('marked-exercise-alignment-handle')
-const HANDLE_GAP = 12
 const originalAnswerState = new WeakMap<HTMLElement, { className: string; ariaLabel: string | null }>()
 
 function presentAnswerAsCallout(answer: HTMLElement, exerciseId: string) {
@@ -172,23 +170,21 @@ export function pairMarkedExerciseCallouts(studentDocument: Document, solutionDo
 // more pages and hides the second one — an ordinary two-page book loses a page
 // with nothing reporting it.
 //
-// Two journeys reach the hook and want different things:
+// One journey reaches the hook: the student's own work view
+// (`?workspace=classroom-work`), which lays their submission out beside the
+// solution. Each solution callout is placed beside the student's matching
+// answer and the source solution page is hidden, because the solution is
+// being shown inline rather than as a second pane.
 //
-//   `?workspace=classroom-problems`  the problem-by-problem marking view.
-//       Each solution callout is placed beside the student's matching answer
-//       and the source solution page is hidden, because the solution is being
-//       shown inline rather than as a second pane. `GradebookWorkspace.open()`
-//       builds this URL and `App.tsx` renders `ProblemMarking` from it.
-//
-//   `?compareDoc=`                   the side-by-side comparison canvas, which
-//       keeps a drag handle and moves the second page with it. Still reachable
-//       from `HomeworkComparisonWorkspace`, so it keeps its own behaviour.
+// (`?workspace=classroom-problems` still maps here too — the mode is deleted
+// and the param is inert, so it only ever reaches a document that cannot
+// pair. The `compareDoc` side-by-side canvas had its own drag-handle journey
+// here; it was deleted with the submission-as-project route.)
 //
 // Neither present means an ordinary document: do nothing at all.
-function markedExerciseContext(): 'problems' | 'compare' | null {
+function markedExerciseContext(): 'problems' | null {
   const params = new URLSearchParams(window.location.search)
   if (params.get('workspace') === 'classroom-problems' || params.get('workspace') === 'classroom-work') return 'problems'
-  if (params.get('compareDoc')) return 'compare'
   return null
 }
 
@@ -270,56 +266,4 @@ export function useMarkedExerciseHtmlAlignment(
     }
   }, [document, editorMounted, editorRef])
 
-  // The side-by-side comparison canvas, unchanged from main: a drag handle the
-  // instructor moves, with the second page following it.
-  useEffect(() => {
-    const editor = editorRef.current
-    if (markedExerciseContext() !== 'compare') return
-    if (document.format !== 'html' || document.pages.length < 2 || !editorMounted || !editor) return
-
-    const comparisonId = document.pages[1].shapeId
-
-    const ensureHandle = () => {
-      const comparison = editor.getShape(comparisonId)
-      if (!comparison || editor.getShape(HANDLE_ID)) return
-      editor.createShape({
-        id: HANDLE_ID,
-        type: 'line' as any,
-        x: comparison.x - HANDLE_GAP,
-        y: comparison.y,
-        opacity: 0.1,
-        props: {
-          points: {
-            a1: { id: 'a1', index: 'a1', x: 0, y: 0 },
-            a2: { id: 'a2', index: 'a2', x: 0, y: Number((comparison.props as any)?.h) || 1000 },
-          },
-          color: 'grey', dash: 'solid', size: 's', spline: 'line', scale: 1,
-        },
-        meta: { classroomMarkedExerciseAlignment: true },
-      })
-    }
-
-    const alignComparison = (handle = editor.getShape(HANDLE_ID)) => {
-      const comparison = editor.getShape(comparisonId)
-      if (!comparison || !handle) return
-      editor.store.put([{ ...comparison, x: handle.x + HANDLE_GAP, y: handle.y }])
-    }
-
-    let frame = 0
-    let lastHandleX: number | null = null
-    let lastHandleY: number | null = null
-    const sync = () => {
-      ensureHandle()
-      const handle = editor.getShape(HANDLE_ID)
-      const comparison = editor.getShape(comparisonId)
-      if (handle && comparison && (handle.x !== lastHandleX || handle.y !== lastHandleY)) {
-        lastHandleX = handle.x
-        lastHandleY = handle.y
-        alignComparison(handle)
-      }
-      frame = requestAnimationFrame(sync)
-    }
-    frame = requestAnimationFrame(sync)
-    return () => cancelAnimationFrame(frame)
-  }, [document, editorMounted, editorRef])
 }

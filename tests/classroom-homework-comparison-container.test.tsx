@@ -139,9 +139,14 @@ test('one container holds the official solution and every submitted student exac
       const frame = article.querySelector('iframe')
       assert.ok(frame, `submission ${index} must render a document`)
       assert.match(frame!.getAttribute('src')!, new RegExp(`/docs/${CLASS_ROSTER[index].contentRef}/`))
-      const marking = article.querySelector('a[href*="markingStudent"]')
-      assert.ok(marking, 'each submission keeps its marking-canvas route')
-      assert.match(marking!.getAttribute('href')!, new RegExp(`markingStudent=${CLASS_ROSTER[index].id}`))
+      // No marking entry on the card. The cards carried an "Open marking
+      // canvas" link into the submission-as-project view; that route is
+      // deleted, and the gradebook cell into the solution chapter pane is
+      // the only submission entry.
+      assert.equal(article.querySelector('a[href*="markingStudent"]'), null,
+        `submission ${index} keeps a marking-canvas route`)
+      assert.equal(article.querySelector('a[href*="project="]'), null,
+        `submission ${index} links a submission as a project`)
     }
   } finally { cleanup() }
 })
