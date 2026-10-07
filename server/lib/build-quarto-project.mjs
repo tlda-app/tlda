@@ -7,6 +7,7 @@ import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
 import { newBuildId, retainArtifact } from './build-artifacts.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
+import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -37,6 +38,56 @@ const execFileAsync = promisify(execFile)
  * what is retained. That is *"we just don't rebuild shit because the library
  * has changed"* in the one place it matters.
  */
+const MARKABLE_QUARTO_ROOT_RE = /\.(qmd|md)$/i
+
+/**
+ * Swap a marked copy of the root into the disposable build tree. Returns the
+ * original bytes and marker count, or null when the root marks nothing (the
+ * render then proceeds exactly as before). Only markdown-family roots mark;
+ * notebooks and other formats pass through untouched.
+ */
+export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
+  if (!MARKABLE_QUARTO_ROOT_RE.test(root)) return null
+  let original
+  try {
+    original = readFileSync(join(projectDir, root), 'utf8')
+  } catch (error) {
+    log(`[qmd] ${root}: source unreadable, rendering unmarked (${error.message})`)
+    return null
+  }
+  const { text, markers } = injectQuartoSourceLines(original)
+  if (markers.length === 0) return null
+  writeFileSync(join(projectDir, root), text)
+  return { original, count: markers.length }
+}
+
+/**
+ * Restore the original root bytes after the marked render. A failed restore
+ * poisons the build tree for the next build, so it throws rather than
+ * passing silently.
+ */
+export function restoreMarkedQuartoRoot(projectDir, root, marked, log = () => {}) {
+  if (!marked) return
+  writeFileSync(join(projectDir, root), marked.original)
+  log(`[qmd] ${root}: restored unmarked source after render`)
+}
+
+/**
+ * Transfer sentinels from the rendered page onto blocks and strip them.
+ * Warns loudly (but never fails the build) when quarto dropped the
+ * sentinels, since silent marker loss would silently decouple the editor.
+ */
+export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => {}) {
+  const { html, stamped, unstamped } = stampQuartoSourceLines(readFileSync(outputPath, 'utf8'))
+  if (stamped > 0 || unstamped > 0) writeFileSync(outputPath, html)
+  if (injected > 0 && stamped === 0) {
+    log(`[qmd] ${root}: WARNING: injected ${injected} source-line markers but the render carried none; editor coupling stays decoupled for this page`)
+  } else {
+    log(`[qmd] ${root}: stamped ${stamped} source lines${unstamped > 0 ? ` (${unstamped} unmatched)` : ''}`)
+  }
+  return { stamped, unstamped }
+}
+
 export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
@@ -93,7 +144,19 @@ export async function buildQuartoProject(name, log = console.log, {
 
   const compiled = []
   for (const root of toCompile) {
-    const result = await compileQuartoRoot({ projectDir, root, name, log })
+    // Source-line markers for the editor coupling: render a marked copy of
+    // the root in the disposable build tree, stamp the rendered HTML, and
+    // restore the original bytes before staging, so nothing downstream ever
+    // sees the sentinels. Roots with no markable blocks (or non-markdown
+    // roots like notebooks) render exactly as before.
+    const marked = prepareMarkedQuartoRoot(projectDir, root, log)
+    let result
+    try {
+      result = await compileQuartoRoot({ projectDir, root, name, log })
+    } finally {
+      restoreMarkedQuartoRoot(projectDir, root, marked, log)
+    }
+    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log)
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's
     // whole premise is that a retained result survives things that happen

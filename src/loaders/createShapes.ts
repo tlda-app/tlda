@@ -7,7 +7,14 @@ import type { Editor, TLPageId, TLShapeId } from 'tldraw'
 import type { SvgDocument } from './types'
 
 function htmlPageSourceProp(source: SvgDocument['pages'][number]['source']) {
-  return source?.type === 'project-source' ? source.file || '' : ''
+  // Page source arrives in two shapes: the typed markdown form
+  // `{ type: 'project-source', file }` and the bare quarto-linker form
+  // `{ file }` (book-link.mjs: page-info pages carry `source: { file }`,
+  // selected on by course-app-build). Both name the project source file;
+  // any other typed source is not a file the editor can open.
+  if (!source || typeof source.file !== 'string') return ''
+  if (source.type != null && source.type !== 'project-source') return ''
+  return source.file || ''
 }
 
 type HtmlPageShape = {

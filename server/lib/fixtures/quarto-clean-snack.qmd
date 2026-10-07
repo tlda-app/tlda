@@ -1,0 +1,7 @@
+# Snack
+
+A paragraph here.
+
+```python
+x = 1
+```
