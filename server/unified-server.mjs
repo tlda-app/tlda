@@ -88,7 +88,7 @@ import { clearSourceSyncConflicts, clearSourceSyncRefusal, describeStuckEntry, r
 import { createSourceRoomDaemon, sourceRoomDaemonKey } from './lib/source-room-daemon.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
 import { clearSourceEditsForAgent, recordSourceEditActivity, recordSourceEditTurnEnded } from './lib/source-edit-activity.mjs'
-import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef } from './lib/build-runner.mjs'
+import { killAllBuilds, setShadowMirrorHandler, adoptShadowHistoryRef, setCacheFailureNotifier } from './lib/build-runner.mjs'
 import { createShadowMirrorRpcHandler } from './lib/shadow-mirror-rpc.mjs'
 import { admitProposal, initBuildDispatcher, isViewedFromViewing, killAllDispatchedBuilds, notifyBuildViewingChanged, recoverBuildPublications, recoverProposalBuilds, serializedPublication, setAdmissionOutcomeNotifier, setBuildHeadNotifier, setBuildIsViewedProvider } from './lib/build-dispatch.mjs'
 import { migrateAllProjectParts } from './lib/migrate-project-parts.mjs'
@@ -3442,7 +3442,46 @@ function deliverTldaFeedbackChat({ from, to, text, metadata }) {
     .catch(e => console.error(`[fleet-feedback] delivery failed: ${e.message}`))
 }
 
+// Cache-failure notifications: a build that died on a stale compiler cache
+// notifies who triggered it (routed via the edit attribution the daemon
+// stamps at push) plus the agents monitoring the doc, with the clear-cache
+// ways attached. Delivery is the same fleet chat any message uses.
+function configureCacheFailureNotifications() {
+  setCacheFailureNotifier(async ({ project, sourceRevision, triggeredBy, excerpt }) => {
+    if (!fleetStore) return
+    const recipients = new Set()
+    if (triggeredBy) recipients.add(triggeredBy)
+    try {
+      const subs = await fleetStore?.getSubscriptionsByAdapter?.('document_monitor') || []
+      for (const row of subs) {
+        const match = String(row.query || '').match(/^doc:([^\s]+)$/i)
+        if (match && match[1] === project && row.owner) recipients.add(row.owner)
+      }
+    } catch (e) {
+      // Notify whoever resolves; a lookup failure must not break the build path.
+      console.error(`[fleet-cache-failure] subscriber lookup failed: ${e.message}`)
+    }
+    if (recipients.size === 0) return
+    const text = [
+      `**Cache failure: ${project}** — the build died reading a stale compiler cache.`,
+      '',
+      excerpt ? `> ${excerpt}` : null,
+      '',
+      `Clear it and rebuild: \`tlda project clear-cache ${project}\`, or the Clear cache button on the project's build-failed notice.`,
+    ].filter(line => line !== null).join('\n')
+    for (const to of recipients) {
+      try {
+        await fleetStore.chat('fleet:tlda', to, text, { type: 'cache_failure', project, sourceRevision })
+      } catch (e) {
+        // One recipient's failure must not skip the rest.
+        console.error(`[fleet-cache-failure] delivery to ${to} failed: ${e.message}`)
+      }
+    }
+  })
+}
+
 await configureTldaFeedback()
+configureCacheFailureNotifications()
 
 async function reportFleetIncident({ severity = 'warning', component, operation, actors, impact, evidence, error }) {
   const text = [

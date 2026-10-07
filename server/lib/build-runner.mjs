@@ -78,6 +78,7 @@ import { generateWordSynctexSourceTree } from './word-synctex.mjs'
 import { bibliographyRunReason } from './build-bibliography-decision.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { latexDocumentRootPaths } from '../../shared/document-roots.mjs'
+import { isCacheFailure } from '../../shared/cache-failure.mjs'
 
 // --- Side-effect reporter ----------------------------------------------------
 // Everything in the build that reaches the live server — client broadcasts
@@ -2741,6 +2742,46 @@ export async function reportBuildFailure(name, message, sourceRevision = null, a
   await signalBuildStatus(name, message, [], options)
   signalBuildProgress(name, 'failed', message)
   await emitBuildFailureCard(name, message, options)
+  await maybeNotifyCacheFailure(name, message, sourceRevision)
+}
+
+// Cache-failure notification delivery, wired by the server at startup (it owns
+// fleet chat; this module must not import the fleet store). Mirrors
+// configureTldaFeedback: unified-server passes a closure, builds call it.
+let _cacheFailureNotifier = null
+export function setCacheFailureNotifier(fn) {
+  _cacheFailureNotifier = typeof fn === 'function' ? fn : null
+}
+
+// A build that died on a stale compiler cache notifies who triggered it.
+// Never throws: notification is best-effort beside a failure that already
+// happened, and must not replace the real error with one about notifying.
+async function maybeNotifyCacheFailure(name, message, sourceRevision) {
+  try {
+    if (!_cacheFailureNotifier) return
+    let text = String(message || '')
+    try {
+      const parsed = await currentBuildStatusPayload(name, message, [], {})
+      const parts = [...(parsed.errors || []), ...(parsed.warnings || [])]
+        .map(entry => (entry && typeof entry === 'object' ? entry.message : entry))
+        .map(entry => String(entry ?? '').trim())
+        .filter(Boolean)
+      if (parts.length > 0) text = `${text}\n${parts.join('\n')}`
+    } catch {
+      // Fall back to the summary line: classification on less text.
+    }
+    if (!isCacheFailure(text)) return
+    const to = await resolveEditedBy(name)
+    await _cacheFailureNotifier({
+      project: name,
+      sourceRevision,
+      triggeredBy: to,
+      excerpt: String(message || '').split('\n')[0].slice(0, 300),
+    })
+  } catch (error) {
+    // Best-effort beside an already-failed build: never replace the real error.
+    console.error(`[build:${name}] cache-failure notify failed: ${error?.message || error}`)
+  }
 }
 
 async function emitBuildFailureCard(name, message, options = {}) {

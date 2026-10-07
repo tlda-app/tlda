@@ -138,6 +138,7 @@ const PROJECT_COMMANDS = [
   ['scratch', 'Publish a scratch .md'],
   ['repo-doctor', 'Diagnose/repair a project source repo'],
   ['init-shadow', 'Rebuild a project shadow history repo'],
+  ['clear-cache', 'Delete a project\'s carried compiler caches'],
 ]
 const CLASSROOM_COMMANDS = [
   ['setup', 'Create/update a course and assignment, then freeze the handout'],
@@ -252,6 +253,7 @@ const COMMAND_HELP = {
   share:   'tlda project share [name|.]\n\n  Print a reachable viewer URL with the read-only token.\n    (no arg)  share the index page (root /)\n    .         share the project inferred from the current directory\n    <name>    share that specific project\n  Uses the configured remote server when active, otherwise Funnel/Tailscale/LAN.\n  Does not print localhost as a share URL for users on another machine.\n  Recipients can annotate but cannot present.',
   status:  'tlda project status [name]\n\n  Show build status for a project.',
   errors:  'tlda project errors [name] [--wait]\n\n  Extract LaTeX errors and warnings from the last build log.\n  With --wait (-w), blocks until the current build finishes.',
+  'clear-cache': 'tlda project clear-cache <name> [--dry-run]\n\n  Delete the compiler caches carried into the project\'s builds (knitr chunk\n  caches, _freeze, .quarto state). The next build starts cold. Output and\n  source are never touched.\n  With --dry-run, lists what would be deleted without deleting.',
   build:   'tlda build [name]\n\n  Submit the bound checkout and trigger its build.\n\ntlda build <name> --accepted-revision <full SHA>\n\n  Retry the exact server-held accepted revision only when its recorded build failed or was killed.\n  Waits for this replacement attempt and returns its terminal outcome without submitting local edits.',
   delete:  'tlda project delete <name>\n\n  Delete a project and all its data.',
   server:  'tlda server [start|restart|stop|status|log|install|uninstall]\n\n  launchd supervises an installed server. Start and stop refuse rather than overriding that supervision; restart terminates the process and KeepAlive returns it. Config apply reconciles the service declaration.',
@@ -3797,6 +3799,32 @@ async function cmdErrors() {
       console.log(green('Clean.'))
     }
   }
+}
+
+async function cmdClearCache() {
+  const name = getPositional(0) || await inferProjectName()
+  if (!name) exitNotLinkedHere('tlda project clear-cache <name>')
+  const dryRun = hasFlag('dry-run') || hasFlag('dryrun')
+  const data = await api('POST', `/api/projects/${encodeURIComponent(name)}/cache/clear${dryRun ? '?dryRun=1' : ''}`)
+  if (!data || !Array.isArray(data.removed)) {
+    console.error(red(`Cache clear for "${name}" returned an unexpected response.`))
+    process.exit(1)
+  }
+  if (data.removed.length === 0) {
+    console.log(dryRun ? `No compiler caches held for "${name}".` : green(`No compiler caches held for "${name}" — nothing cleared.`))
+    return
+  }
+  console.log(dryRun ? `Would clear ${data.removed.length} cached item(s) for "${name}":` : green(`Cleared ${data.removed.length} cached item(s) for "${name}":`))
+  for (const entry of data.removed) {
+    console.log(`  ${entry.path} (${formatBytes(entry.bytes)})`)
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function requiredClassroomSetupFlag(name) {
@@ -8202,6 +8230,7 @@ async function main() {
       case 'ls':     await cmdList(); break
       case 'status': await cmdStatus(); break
       case 'errors': await cmdErrors(); break
+      case 'clear-cache': await cmdClearCache(); break
       case 'delete':  await finishCliOperation('project delete', cmdDelete); break
       case 'rm':      await finishCliOperation('project delete', cmdDelete); break
       case 'move':    await finishCliOperation('project move', cmdMoveProject); break

@@ -7,6 +7,7 @@ import { initToken, fetchAuthLevel, canPublishRecording, isPresentPermissionKnow
 import { attachAppRecordingEditor, isAppRecordingOn, recordsByDefault, setAppRecording } from './recording/recorder'
 import { isClassroomSurface } from './classroom/classroomSurface'
 import { buildFailureReason, emptyDocumentNotice } from './documentBuildNotice'
+import ClearCacheButton from './ClearCacheButton'
 import { log } from './logger'
 import { SHAPE_RENDER_ERROR_EVENT, dispatchBuildFailureReport, errorFromShapeRenderEvent, isBuildFailureReport } from './shape-error-surface'
 import { BookViewer } from './BookViewer'
@@ -148,7 +149,7 @@ type State =
   // `detail` is what the failure itself reported — a build log line, verbatim.
   // It sits under the sentence rather than inside it so the sentence a reader
   // acts on stays one sentence.
-  | { phase: 'error'; message: string; errorType?: ErrorType; detail?: string }
+  | { phase: 'error'; message: string; errorType?: ErrorType; detail?: string; cacheFailure?: boolean; projectName?: string }
   | { phase: 'picker'; manifest: Record<string, DocConfig> }
   | { phase: 'svg'; document: SvgDoc; roomId: string }
   | { phase: 'book'; bookName: string; members: BookMember[]; collection?: DerivedCollectionMember[]; manifestRev?: string }
@@ -163,14 +164,14 @@ const ASSET_BASE = STORE_HTTP
 // matters and it is already on screen before this resolves. A reader who
 // cannot reach this route still learns the build failed rather than watching a
 // spinner, which is the whole defect.
-async function fetchBuildFailureReason(projectName: string): Promise<string | null> {
+async function fetchBuildFailureReason(projectName: string): Promise<{ reason: string | null; cacheFailure: boolean }> {
   try {
     const resp = await fetch(`${ASSET_BASE}/api/projects/${projectName}/build/errors`)
-    if (!resp.ok) return null
+    if (!resp.ok) return { reason: null, cacheFailure: false }
     const data = await resp.json()
-    return buildFailureReason(data.errors, data.logMissing)
+    return { reason: buildFailureReason(data.errors, data.logMissing), cacheFailure: data.cacheFailure === true }
   } catch {
-    return null
+    return { reason: null, cacheFailure: false }
   }
 }
 
@@ -365,9 +366,10 @@ function DocumentApp() {
       const showBuildFailure = async () => {
         const { message } = emptyDocumentNotice(label, 'error')
         setState({ phase: 'error', message, errorType: 'build-failed' })
-        const reason = await fetchBuildFailureReason(projectName)
-        if (!reason || gen !== loadGeneration) return
-        setState({ phase: 'error', message, errorType: 'build-failed', detail: reason })
+        const { reason, cacheFailure } = await fetchBuildFailureReason(projectName)
+        if (gen !== loadGeneration) return
+        if (!reason && !cacheFailure) return
+        setState({ phase: 'error', message, errorType: 'build-failed', detail: reason || undefined, cacheFailure, projectName })
       }
       const notice = emptyDocumentNotice(label, buildStatus)
       if (notice.kind === 'build-failed') {
@@ -574,6 +576,9 @@ function DocumentApp() {
             </h2>
             <p className="error-message">{state.message}</p>
             {state.detail && <pre className="error-detail">{state.detail}</pre>}
+            {state.errorType === 'build-failed' && state.cacheFailure === true && state.projectName && (
+              <ClearCacheButton projectName={state.projectName} apiBase={ASSET_BASE} />
+            )}
             <a className="error-home-link" href="/">← All documents</a>
           </div>
         </div>

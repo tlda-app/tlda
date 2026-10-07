@@ -11,6 +11,7 @@
  *   GET    /:name/files         List source files
  *   GET    /:name/source/:file  Read source file content
  *   GET    /:name/build/status  Build status + log
+ *   POST   /:name/cache/clear   Delete carried compiler caches (dryRun=1 to list)
  */
 
 import express, { Router } from 'express'
@@ -58,6 +59,8 @@ import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '..
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
 import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
+import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
+import { isCacheFailure } from '../../shared/cache-failure.mjs'
 import { markdownColumnFileForSource, markdownProjectRootColumn, listProjectPartColumns, pageInfoFromDocumentColumns, listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } from '../lib/document-columns.mjs'
 import { clipRecordingData, readRecordingPublication, writeCandidateClip, writeOwnerInterval, writePublishedRecording } from '../lib/recording-publication.mjs'
 import { materializeRecordingAudioClip } from '../lib/recording-audio-clip.mjs'
@@ -1679,7 +1682,29 @@ router.get('/:name/build/errors', requireRead, async (req, res) => {
     // build.
     logMissing,
     pipelineWarnings,
+    cacheFailure: errors.some(entry => isCacheFailure(typeof entry === 'string' ? entry : entry?.message)),
   })
+})
+
+// POST /:name/cache/clear — delete the project's carried compiler caches.
+//
+// The seed path clones prior-output caches (knitr `*_cache` dirs, `_freeze`,
+// `.quarto` state) into every fresh build instance. When a carried cache goes
+// stale it fails builds that would otherwise pass; clearing forces the next
+// build cold. Deletes compiler-cache items only — never output or source
+// (see clear-compiler-cache.mjs). `?dryRun=1` lists without deleting.
+router.post('/:name/cache/clear', requireOperatorWrite, async (req, res) => {
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  const dir = getProjectDir(req.params.name)
+  if (!dir) return res.status(404).json({ error: 'Project has no live directory' })
+  const dryRun = req.query.dryRun === 'true' || req.query.dryRun === '1'
+  try {
+    const result = clearCompilerCache(dir, { dryRun })
+    res.json({ project: req.params.name, dryRun: result.dryRun, removed: result.removed, totalBytes: result.totalBytes })
+  } catch (error) {
+    res.status(500).json({ error: error?.message || String(error) })
+  }
 })
 
 // ---------- Shape CRUD (backed by @tldraw/sync TLSocketRoom) ----------
