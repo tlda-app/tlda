@@ -598,7 +598,7 @@ function formatLockStatus(lk) {
   return `${lk.holder} (${age}${lk.pidInfo ? `, ${lk.pidInfo}` : ''})`
 }
 
-function tryLock(repoRoot, me) {
+export function tryLock(repoRoot, me) {
   // Record THIS wrapper process as the liveness pid. A verb holds the lock only
   // for its own (short) lifetime, so while we run the pid is alive and other
   // agents queue; the instant this process exits or is killed, the pid is dead and
@@ -606,8 +606,15 @@ function tryLock(repoRoot, me) {
   // whose wrapper was killed mid-flight no longer blocks the next agent for the
   // full stale window. That stuck-lock window is what made agents time out and
   // re-hibernate without ever getting the browser.
+  //
+  // pw-lock.sh exit 3 means the lock FILE is not writable (fence/permission) —
+  // never contention. That detail rides along so callers report the real error
+  // instead of guessing a holder, and so lockWithWait can fail fast on it.
   const r = spawnSync('bash', [lockScript(repoRoot), 'acquire', me, '--pid', String(process.pid)], { encoding: 'utf8', env: lockEnv(repoRoot) })
-  return r.status === 0
+  const detail = ((r.stderr || '') + (r.stdout || '')).trim() || null
+  if (r.status === 0) return { ok: true, detail, filesystemError: null }
+  if (r.status === 3) return { ok: false, detail, filesystemError: detail || `cannot write lock file ${lockFile(repoRoot, SESSION)}` }
+  return { ok: false, detail, filesystemError: null }
 }
 
 function unlock(repoRoot, me) {
@@ -627,14 +634,19 @@ function unlock(repoRoot, me) {
 // a leak fix. It is written down here so the next person measures instead of
 // trusting the word "brief". This is also why the verb budgets above are NOT
 // derived from this number.
-function lockWithWait(repoRoot, me, timeoutMs = 20000) {
+export function lockWithWait(repoRoot, me, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs
-  if (tryLock(repoRoot, me)) return true
+  const first = tryLock(repoRoot, me)
+  if (first.ok) return { ok: true, detail: first.detail, filesystemError: null }
+  if (first.filesystemError) return first // unwritable lock: retrying a fence denial as a queue only burns the budget
+  let last = first
   while (Date.now() < deadline) {
     spawnSync('sleep', ['0.2'])
-    if (tryLock(repoRoot, me)) return true
+    last = tryLock(repoRoot, me)
+    if (last.ok) return { ok: true, detail: last.detail, filesystemError: null }
+    if (last.filesystemError) return last
   }
-  return false
+  return last
 }
 
 // ---- session + tabs ----
@@ -1564,7 +1576,12 @@ export async function cmdPw(args, repoRoot) {
 
   if (verb === 'sweep') {
     if (!sessionOpen()) { console.log('browser already down'); return }
-    if (!lockWithWait(repoRoot, me)) {
+    const sweepLock = lockWithWait(repoRoot, me)
+    if (!sweepLock.ok) {
+      if (sweepLock.filesystemError) {
+        console.error(`lock busy on session "${SESSION}" — ${sweepLock.filesystemError}; sweep skipped`)
+        process.exit(1)
+      }
       const lk = lockStatus(repoRoot)
       console.error(`lock busy on session "${SESSION}" — ${lk ? `${formatLockStatus(lk)} holding` : 'another agent'}; sweep skipped`)
       process.exit(1)
@@ -1583,7 +1600,12 @@ export async function cmdPw(args, repoRoot) {
   }
 
   if (verb === 'acquire') {
-    if (!lockWithWait(repoRoot, me)) {
+    const acquireLock = lockWithWait(repoRoot, me)
+    if (!acquireLock.ok) {
+      if (acquireLock.filesystemError) {
+        console.error(`could not take the pw lock for session "${SESSION}" — ${acquireLock.filesystemError}`)
+        process.exit(1)
+      }
       const lk = lockStatus(repoRoot)
       console.error(`could not take the pw lock for session "${SESSION}" — ${lk ? `${formatLockStatus(lk)} holding` : 'another agent is mid-verb'}; try again`)
       process.exit(1)
@@ -1606,7 +1628,12 @@ export async function cmdPw(args, repoRoot) {
 
   if (verb === 'release') {
     if (!sessionOpen()) { console.log('browser already down'); return }
-    if (!lockWithWait(repoRoot, me)) {
+    const releaseLock = lockWithWait(repoRoot, me)
+    if (!releaseLock.ok) {
+      if (releaseLock.filesystemError) {
+        console.error(`lock busy on session "${SESSION}" — ${releaseLock.filesystemError}; window not parked`)
+        process.exit(1)
+      }
       const lk = lockStatus(repoRoot)
       console.error(`lock busy on session "${SESSION}" — ${lk ? `${formatLockStatus(lk)} holding` : 'another agent'}; window not parked`)
       process.exit(1)
@@ -1672,7 +1699,12 @@ export async function cmdPw(args, repoRoot) {
   // once can't both launch/recover the browser — that race is what kill+reopened
   // the window and raised it over Skip. The first holder opens; the rest wait,
   // then find it up and just reuse their tab.
-  if (!lockWithWait(repoRoot, me)) {
+  const verbLock = lockWithWait(repoRoot, me)
+  if (!verbLock.ok) {
+    if (verbLock.filesystemError) {
+      console.error(`pw busy on session "${SESSION}" — ${verbLock.filesystemError}.`)
+      process.exit(1)
+    }
     const lk = lockStatus(repoRoot)
     console.error(`pw busy on session "${SESSION}" — ${lk ? `${formatLockStatus(lk)} holding` : 'another agent'}. Try again.`)
     process.exit(1)

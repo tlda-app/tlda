@@ -18,7 +18,9 @@
 #       acquire the lock. --pid records a liveness PID (the agent/session
 #       process); while that PID is alive the lock never goes stale. --wait
 #       QUEUES (polls) until a live holder releases or dies, up to SECS
-#       (default 600), instead of failing. exit 0 acquired, 1 held/timed-out.
+#       (default 600), instead of failing. exit 0 acquired, 1 held/timed-out,
+#       2 usage error, 3 lock file not writable (a filesystem/fence failure,
+#       never contention — callers must report it, not retry it as a queue).
 #   bin/pw-lock.sh renew <agent>            # refresh timestamp if held by agent (heartbeat)
 #   bin/pw-lock.sh release <agent>          # release if held by this agent
 #   bin/pw-lock.sh status                   # print current holder
@@ -37,7 +39,7 @@ STALE_SECS="${TLDA_PW_LOCK_STALE:-90}"
 WAIT_POLL_SECS="${TLDA_PW_LOCK_POLL:-2}"
 WAIT_MAX_DEFAULT="${TLDA_PW_LOCK_WAIT:-600}"
 
-mkdir -p "$(dirname "$LOCK")"
+mkdir -p "$(dirname "$LOCK")" || { echo "FATAL: cannot write lock file $LOCK" >&2; exit 3; }
 
 now() { date +%s; }
 
@@ -74,7 +76,7 @@ lock_active() {
   return 1
 }
 
-write_lock() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-0}" > "$LOCK"; }
+write_lock() { printf '%s\t%s\t%s\n' "$1" "$2" "${3:-0}" > "$LOCK" || { echo "FATAL: cannot write lock file $LOCK" >&2; exit 3; }; }
 
 # ---- arg parsing ----
 cmd="${1:-status}"
