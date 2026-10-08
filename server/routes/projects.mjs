@@ -79,6 +79,7 @@ import { classroomPrincipal, requireClassroomDocumentAccess } from './classroom.
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
+import { resolveClickedPartBytes, writeChatPart } from '../lib/chat-part-ingest.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -635,7 +636,38 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
-    const local = await stageClickedProjectFile(req, name, req.body?.sourcePath)
+    // Bytes in hand open as a part: instant, and independent of branch
+    // state, build health, and daemon bindings. /docs renders parts lazily,
+    // so there is nothing to wait for. (chat-part-ingest.mjs says why the
+    // branch chain below cannot do this job.)
+    const clicked = await resolveClickedPartBytes(req.body, { uploadDir: RESOLVED_UPLOAD_DIR })
+    if (clicked) {
+      const part = await writeChatPart(name, {
+        bytes: clicked.bytes,
+        title: req.body?.title,
+        sourcePath: req.body?.sourcePath,
+        nameHint: clicked.nameHint,
+        provenance: req.body?.provenance,
+      })
+      emitGlobalEvent('project-changed', { name })
+      return res.json({
+        ok: true,
+        kind: 'project-part',
+        project: name,
+        projectPath: part.partPath,
+        title: req.body?.title || null,
+        outputFile: part.outputFile,
+        part: { id: part.partId, path: part.partPath },
+      })
+    }
+    // No bytes: resolve through the branch. A local-adopt failure (no
+    // binding, no daemon, a file git cannot stage) must not abort the
+    // request before the uploaded copy is tried — it is caught, and the
+    // attachment leg reports the actual reason.
+    const local = await stageClickedProjectFile(req, name, req.body?.sourcePath).catch(error => {
+      console.warn(`[projects] clicked-file local adopt failed for ${name}, trying attachment: ${error?.message || error}`)
+      return null
+    })
     const attachment = local ? null : await addClickedAttachment(req, name, req.body)
     const projectPath = local?.path || attachment.projectPath
     const result = await waitForClickedDocument(name, projectPath, attachment?.revision, {
