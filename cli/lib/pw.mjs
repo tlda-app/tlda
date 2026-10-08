@@ -1579,7 +1579,7 @@ export async function cmdPw(args, repoRoot) {
     const sweepLock = lockWithWait(repoRoot, me)
     if (!sweepLock.ok) {
       if (sweepLock.filesystemError) {
-        console.error(`lock busy on session "${SESSION}" — ${sweepLock.filesystemError}; sweep skipped`)
+        console.error(`could not take the pw lock for session "${SESSION}" — ${sweepLock.filesystemError}; sweep skipped`)
         process.exit(1)
       }
       const lk = lockStatus(repoRoot)
@@ -1631,7 +1631,7 @@ export async function cmdPw(args, repoRoot) {
     const releaseLock = lockWithWait(repoRoot, me)
     if (!releaseLock.ok) {
       if (releaseLock.filesystemError) {
-        console.error(`lock busy on session "${SESSION}" — ${releaseLock.filesystemError}; window not parked`)
+        console.error(`could not take the pw lock for session "${SESSION}" — ${releaseLock.filesystemError}; window not parked`)
         process.exit(1)
       }
       const lk = lockStatus(repoRoot)
@@ -1702,7 +1702,7 @@ export async function cmdPw(args, repoRoot) {
   const verbLock = lockWithWait(repoRoot, me)
   if (!verbLock.ok) {
     if (verbLock.filesystemError) {
-      console.error(`pw busy on session "${SESSION}" — ${verbLock.filesystemError}.`)
+      console.error(`could not take the pw lock for session "${SESSION}" — ${verbLock.filesystemError}.`)
       process.exit(1)
     }
     const lk = lockStatus(repoRoot)
