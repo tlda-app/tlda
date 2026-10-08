@@ -11011,6 +11011,7 @@ const {
   socketCanAcceptMore,
   replayProcessedDaemonMessage: async () => {},
   onDispatchDiag: recordDaemonDispatchDiag,
+  onStalledFrame: recordDaemonStallDiag,
 })
 
 // Per-envelope daemon-frame dispatch diagnostics. The /ws/fleet-daemon
@@ -11038,6 +11039,21 @@ function recordDaemonDispatchDiag(diag) {
   }
   console.error(`[daemon-ws-dispatch] slow frame ${JSON.stringify(detail)}`)
   recordServerPerfEvent('daemon-ws-dispatch-slow', detail)
+}
+
+// The stall watch fires while a frame is still being processed, so unlike the
+// slow-frame diag above it also covers the frame that never settles — the one
+// the 2026-10-08 wedge never named. First report at 30s, then every minute,
+// each carrying the frame's identity and age.
+function recordDaemonStallDiag(stall) {
+  const detail = {
+    type: stall.type,
+    outboxId: stall.outboxId,
+    elapsedMs: Math.round(stall.elapsedMs * 10) / 10,
+    count: stall.count,
+  }
+  console.error(`[daemon-ws-dispatch] stalled frame ${JSON.stringify(detail)}`)
+  recordServerPerfEvent('daemon-ws-dispatch-stalled', detail)
 }
 
 // Set (or clear, with syncError=null) the mirror/shadow sync-failure state on a
