@@ -49,14 +49,22 @@ test('bridge script performs no runtime visual mutation', () => {
   // Element stripping.
   assert.doesNotMatch(out, /querySelector\(sel\)/, 'no selector-strip loop')
   assert.doesNotMatch(out, /firstH1/, 'no first-h1 hiding')
-  // Layout and background restyles.
-  assert.doesNotMatch(out, /background = 'transparent'/, 'no transparent background')
+  // Layout restyles. Background transparency is the deliberate exception
+  // (see the canvas test below): the deck bridge kept its transparent half
+  // all along, and without the chapter half the pages paint Quarto white
+  // instead of the fog canvas.
   assert.doesNotMatch(out, /page-columns/, 'no column-layout override')
   assert.doesNotMatch(out, /body \{ padding:/, 'no injected gutter schedule')
   // Control and spinner hiding.
   assert.doesNotMatch(out, /image-toggle-controls/, 'no control hiding')
   assert.doesNotMatch(out, /spinner-grow/, 'no spinner dimming')
   assert.doesNotMatch(out, /cm-line/, 'no code-line rewrapping')
+})
+
+test('bridge lets the canvas show through the page background', () => {
+  const out = injectBridge(QUARTO_PAGE, '/docs/course/')
+  assert.match(out, /letCanvasShowThrough\(\)/, 'transparency setup runs on init')
+  assert.match(out, /background = 'transparent'/, 'page background goes transparent')
 })
 
 test('bridge keeps its instrumentation: links, resize, headings, dark mode', () => {

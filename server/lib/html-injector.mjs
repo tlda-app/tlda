@@ -502,6 +502,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // overlay and app chrome live outside this document. Link clicks below are
   // intercepted and routed to the parent, so the kept navigation drives the
   // canvas instead of the iframe.
+  // Let the canvas show through: the document's own background goes
+  // transparent so the page paints the fog canvas instead of Quarto white.
+  // The deck bridge already does the same for slides; this is the chapter
+  // half the parity commit dropped, and the pages went white without it.
+  function letCanvasShowThrough() {
+    document.body.style.background = 'transparent';
+    document.documentElement.style.background = 'transparent';
+  }
   function installCanvasListeners() {
     // Dark mode: toggle via postMessage from parent, only change backgrounds
     // and default text color — leave semantic colors (plots, colored text) alone
@@ -1402,6 +1410,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
       installCanvasListeners();
+      letCanvasShowThrough();
       // processWebRCells(); // Disabled — live-html includes WebR runtime
       // Early reports for fast anchor resolution, later reports for render accuracy
       setTimeout(reportHeight, 200);
@@ -1424,6 +1433,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
   } else {
     installCanvasListeners();
+    letCanvasShowThrough();
     // processWebRCells(); // Disabled — live-html includes WebR runtime
     setTimeout(reportHeight, 100);
     setTimeout(reportHeight, 2000);
