@@ -30,7 +30,9 @@
 #            pw runtime dir is in every agent fence's read/write roots, while
 #            the old in-tree path denied fenced agents outside the checkout.
 #            One hardcoded spelling for all callers: no alias, no second
-#            domain. Removal uses /bin/rm: the trash shim refuses paths
+#            domain. The lease store and touch dir live in the same root
+#            (cli/lib/resource-leases.mjs pwRuntimeDir); keep the three in
+#            sync. Removal uses /bin/rm: the trash shim refuses paths
 #            outside ~/work, and a lock file is owned ephemeral state).
 # Format:    one line, "<agent>\t<unix-timestamp>\t<pid>"  (pid 0 = none).
 # Stale:     timestamp older than $TLDA_PW_LOCK_STALE (default 90s) AND the

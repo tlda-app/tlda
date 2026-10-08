@@ -38,7 +38,7 @@ import { homedir, platform, totalmem } from 'os'
 import { fileURLToPath } from 'url'
 import { createHash } from 'crypto'
 import { getServerUrl } from '../../shared/config.mjs'
-import { acquireLease, releaseLease, releaseLeases } from './resource-leases.mjs'
+import { acquireLease, releaseLease, releaseLeases, pwRuntimeDir } from './resource-leases.mjs'
 import { materializePoolBrowserConfig } from './pw-browser-config.mjs'
 
 const REPO_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
@@ -295,7 +295,7 @@ function renewTabLease(tab = null) {
 // window has sat unused. Each verb refreshes it; release/park removes it. The
 // raw `id` (fleet id) is recorded so eliza can map the window back to an agent
 // to check liveness and warn it before parking.
-const TOUCH_DIR = join(homedir(), '.config', 'tlda', 'pw-touch')
+export const TOUCH_DIR = join(pwRuntimeDir(), 'pw-touch')
 function touchFile() { return join(TOUCH_DIR, `${myTabKey()}.json`) }
 function touchMine() {
   try {
@@ -343,7 +343,7 @@ function lockScript(repoRoot) {
 // every agent fence's read/write roots, while the old in-tree path denied
 // fenced agents outside the checkout. One hardcoded spelling for all callers
 // and harnesses: no alias, no second domain. Per-session separation kept.
-const PW_LOCK_DIR = '/tmp/tlda-pw-runtime'
+export const PW_LOCK_DIR = pwRuntimeDir()
 
 function lockFile(session = SESSION) {
   return join(PW_LOCK_DIR, session === SESSION_BASE ? '.pw.lock' : `.pw.${session}.lock`)

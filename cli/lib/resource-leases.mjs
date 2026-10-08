@@ -1,9 +1,16 @@
 /** Local resource authority for tlda-dev previews and Playwright. */
 import { mkdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
-import { homedir } from 'os'
 
-export const DEFAULT_LEASE_FILE = join(homedir(), '.config', 'tlda', 'dev-resource-leases.json')
+// One on-disk root for pool runtime state every seat can write: the lease
+// store, last-touch records, and lock files. cli/lib/pw.mjs resolves its lock
+// dir and touch dir from here (defining it there would be a module cycle);
+// bin/pw-lock.sh carries the same literal default. Env override is for tests.
+export function pwRuntimeDir() {
+  return process.env.TLDA_PW_RUNTIME_DIR || '/tmp/tlda-pw-runtime'
+}
+
+export const DEFAULT_LEASE_FILE = join(pwRuntimeDir(), 'dev-resource-leases.json')
 
 function readStore(file) {
   if (!existsSync(file)) return { version: 1, leases: [] }
