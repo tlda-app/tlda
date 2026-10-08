@@ -3,14 +3,14 @@ import { mkdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { dirname, join } from 'path'
 
 // One on-disk root for pool runtime state every seat can write: the lease
-// store, last-touch records, and lock files. cli/lib/pw.mjs resolves its lock
-// dir and touch dir from here (defining it there would be a module cycle);
-// bin/pw-lock.sh carries the same literal default. Env override is for tests.
-export function pwRuntimeDir() {
-  return process.env.TLDA_PW_RUNTIME_DIR || '/tmp/tlda-pw-runtime'
-}
+// store, last-touch records, and lock files. Single canonical spelling, no
+// env override — an override would let callers split the shared lock/store
+// domain. cli/lib/pw.mjs resolves its lock dir and touch dir from here
+// (defining it there would be a module cycle); bin/pw-lock.sh carries the
+// same literal default.
+export const PW_RUNTIME_DIR = '/tmp/tlda-pw-runtime'
 
-export const DEFAULT_LEASE_FILE = join(pwRuntimeDir(), 'dev-resource-leases.json')
+export const DEFAULT_LEASE_FILE = join(PW_RUNTIME_DIR, 'dev-resource-leases.json')
 
 function readStore(file) {
   if (!existsSync(file)) return { version: 1, leases: [] }

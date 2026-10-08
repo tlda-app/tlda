@@ -31,7 +31,7 @@
 #            the old in-tree path denied fenced agents outside the checkout.
 #            One hardcoded spelling for all callers: no alias, no second
 #            domain. The lease store and touch dir live in the same root
-#            (cli/lib/resource-leases.mjs pwRuntimeDir); keep the three in
+#            (cli/lib/resource-leases.mjs PW_RUNTIME_DIR); keep the three in
 #            sync. Removal uses /bin/rm: the trash shim refuses paths
 #            outside ~/work, and a lock file is owned ephemeral state).
 # Format:    one line, "<agent>\t<unix-timestamp>\t<pid>"  (pid 0 = none).

@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 
-import { pwRuntimeDir, DEFAULT_LEASE_FILE, acquireLease, listLeases } from './resource-leases.mjs'
+import { PW_RUNTIME_DIR, DEFAULT_LEASE_FILE, acquireLease, listLeases } from './resource-leases.mjs'
 import { PW_LOCK_DIR, TOUCH_DIR, releaseMissVerdict } from './pw.mjs'
 
 // Pool runtime state (locks, lease store, last-touch records) resolves to one
@@ -12,38 +12,18 @@ import { PW_LOCK_DIR, TOUCH_DIR, releaseMissVerdict } from './pw.mjs'
 // used to live under ~/.config/tlda, where fenced seats got EPERM —
 // acquisition succeeded while the ownership records silently never landed,
 // leaving the new tab reclaimable on any reclaim pass.
-const IMPORT_ROOT = process.env.TLDA_PW_RUNTIME_DIR || '/tmp/tlda-pw-runtime'
-
-test('pwRuntimeDir defaults to the shared runtime dir', () => {
-  const saved = process.env.TLDA_PW_RUNTIME_DIR
-  delete process.env.TLDA_PW_RUNTIME_DIR
-  try {
-    assert.equal(pwRuntimeDir(), '/tmp/tlda-pw-runtime')
-  } finally {
-    if (saved === undefined) delete process.env.TLDA_PW_RUNTIME_DIR
-    else process.env.TLDA_PW_RUNTIME_DIR = saved
-  }
+test('runtime root is the single canonical constant', () => {
+  assert.equal(PW_RUNTIME_DIR, '/tmp/tlda-pw-runtime')
 })
 
-test('pwRuntimeDir honors TLDA_PW_RUNTIME_DIR', () => {
-  const saved = process.env.TLDA_PW_RUNTIME_DIR
-  process.env.TLDA_PW_RUNTIME_DIR = '/tmp/pw-rt-override-probe'
-  try {
-    assert.equal(pwRuntimeDir(), '/tmp/pw-rt-override-probe')
-  } finally {
-    if (saved === undefined) delete process.env.TLDA_PW_RUNTIME_DIR
-    else process.env.TLDA_PW_RUNTIME_DIR = saved
-  }
-})
-
-test('lease store, lock dir, and touch dir share the import-time root', () => {
+test('lease store, lock dir, and touch dir share the canonical root', () => {
   assert.equal(basename(DEFAULT_LEASE_FILE), 'dev-resource-leases.json')
-  assert.equal(dirname(DEFAULT_LEASE_FILE), IMPORT_ROOT)
-  assert.equal(PW_LOCK_DIR, IMPORT_ROOT)
-  assert.equal(TOUCH_DIR, join(IMPORT_ROOT, 'pw-touch'))
+  assert.equal(dirname(DEFAULT_LEASE_FILE), PW_RUNTIME_DIR)
+  assert.equal(PW_LOCK_DIR, PW_RUNTIME_DIR)
+  assert.equal(TOUCH_DIR, join(PW_RUNTIME_DIR, 'pw-touch'))
 })
 
-test('lease store round-trips at an arbitrary runtime path', () => {
+test('lease store round-trips at an arbitrary file path', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'pw-lease-path-')), 'nested', 'leases.json')
   const lease = acquireLease(
     { kind: 'playwright-tab', resource_id: 'probe:tab', policy: { ttl_ms: 60_000 } },
