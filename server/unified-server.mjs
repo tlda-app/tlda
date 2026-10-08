@@ -11778,7 +11778,14 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
 
   if (type === 'rpc-reply') {
     const entry = pendingRpcs.get(msg.id)
-    if (!entry) return // unknown / already-timed-out RPC
+    if (!entry) {
+      // Still acked by the envelope below, but nobody was waiting: the caller
+      // timed out or never existed. Said out loud because a reply for a dead
+      // caller is otherwise indistinguishable from one for a live caller, which
+      // is how a wedged control lane goes unnoticed for days.
+      console.log(`[fleet-daemon] rpc-reply ${msg.id} acked with no caller waiting (unknown or already timed out)`)
+      return
+    }
     if (msg.error) entry.reject(rpcReplyError(msg))
     else entry.resolve(msg.result)
     return

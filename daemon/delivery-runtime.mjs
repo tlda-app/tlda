@@ -11,6 +11,16 @@ import {
 import { DAEMON_OUTBOX_ID_FIELD } from '../shared/daemon-delivery.mjs'
 import { OUTBOX_BACKPRESSURE_PAUSE_AT, OUTBOX_BACKPRESSURE_RESUME_AT } from './outbox.mjs'
 
+// Silence is measured in releases, but a human reads the dead-letter reason in
+// time. Releases are at least one inflight deadline apart, so the count
+// implies a minimum; the age states the row's actual lifetime at the decision.
+function formatUnansweredAge(ageMs) {
+  const totalMinutes = Math.max(0, Math.floor(ageMs / 60_000))
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  return hours > 0 ? `${hours}h${minutes}m` : `${minutes}m`
+}
+
 export class DaemonDeliveryRuntime {
   constructor({
     outbox,
@@ -30,6 +40,8 @@ export class DaemonDeliveryRuntime {
     outboxDepthWarnClearAt = OUTBOX_BACKPRESSURE_RESUME_AT,
     priorityFreshCutoffMs = 30000,
     replyReserveSlots = 10,
+    maxUnanswered = 5,
+    minUnansweredAgeMs = 3_600_000,
   }) {
     if (!Number.isFinite(inflightDeadlineMs) || inflightDeadlineMs <= 0) {
       throw new Error(`DaemonDeliveryRuntime requires a positive inflightDeadlineMs (got ${JSON.stringify(inflightDeadlineMs)})`)
@@ -45,6 +57,12 @@ export class DaemonDeliveryRuntime {
     }
     if (!Number.isInteger(replyReserveSlots) || replyReserveSlots < 0 || replyReserveSlots >= maxInflightPerLane) {
       throw new Error(`DaemonDeliveryRuntime requires an integer replyReserveSlots in [0, maxInflightPerLane) (got ${JSON.stringify(replyReserveSlots)})`)
+    }
+    if (!Number.isInteger(maxUnanswered) || maxUnanswered <= 0) {
+      throw new Error(`DaemonDeliveryRuntime requires a positive integer maxUnanswered (got ${JSON.stringify(maxUnanswered)})`)
+    }
+    if (!Number.isFinite(minUnansweredAgeMs) || minUnansweredAgeMs < 0) {
+      throw new Error(`DaemonDeliveryRuntime requires a non-negative minUnansweredAgeMs (got ${JSON.stringify(minUnansweredAgeMs)})`)
     }
     this.outbox = outbox
     this.sendDirect = send
@@ -72,6 +90,8 @@ export class DaemonDeliveryRuntime {
     this.outboxDepthWarnClearAt = outboxDepthWarnClearAt
     this.priorityFreshCutoffMs = priorityFreshCutoffMs
     this.replyReserveSlots = replyReserveSlots
+    this.maxUnanswered = maxUnanswered
+    this.minUnansweredAgeMs = minUnansweredAgeMs
     this._depthWarned = false
     this._depthWarnCheckedAt = 0
   }
@@ -139,6 +159,29 @@ export class DaemonDeliveryRuntime {
     this.scheduleFlush()
   }
 
+  // The second bound on an unanswered row: the count threshold was already met
+  // by the caller, and the row must also be older than minUnansweredAgeMs. A
+  // recent row survives no matter how high its count, so a counter that
+  // misbehaves cannot retire fresh work. The reason carries the evidence the
+  // decision was made from -- count, created_at, age -- because the reader of
+  // that column is whoever wonders, weeks later, why a message vanished.
+  maybeDeadLetterUnanswered(outboxId, type, unanswered) {
+    let row = null
+    try {
+      row = this.outbox.get?.(outboxId) ?? null
+    } catch {
+      row = null
+    }
+    if (!row || row.deadLetteredAt) return
+    const createdAt = row.createdAt ?? null
+    const ageMs = createdAt ? this.now() - Date.parse(createdAt) : NaN
+    if (!Number.isFinite(ageMs) || ageMs < this.minUnansweredAgeMs) return
+    const reason = `unanswered ${unanswered} times over ${formatUnansweredAge(ageMs)}, created ${createdAt}; the server received it and never answered`
+    this.outbox.deadLetter(outboxId, reason)
+    this.onDeadLetter?.(row.payload ?? null, outboxId)
+    this.log?.warn?.(`daemon durable message dead-lettered after ${unanswered} unanswered releases (type=${type || row.type || 'unknown'}, id=${outboxId}) — ${reason}`)
+  }
+
   noteReady() {
     this.inflight.clear()
     this.flushEphemeral()
@@ -186,8 +229,14 @@ export class DaemonDeliveryRuntime {
         const heldMs = now - sentAt
         if (heldMs >= this.inflightDeadlineMs) {
           this.log?.warn?.(`daemon durable message unanswered for ${Math.round(heldMs / 1000)}s (type=${type || 'unknown'}, id=${id}) — releasing its delivery slot and offering it again; the server received it and never answered`)
-          this.outbox.recordUnanswered(id)
+          const unanswered = this.outbox.recordUnanswered(id)
           this.inflight.delete(id)
+          // Silence past both bounds retires the row instead of re-offering it.
+          // An outbox that cannot report a count (older doubles return
+          // undefined) keeps the old behavior: record and re-offer.
+          if (Number.isFinite(unanswered) && unanswered >= this.maxUnanswered) {
+            this.maybeDeadLetterUnanswered(id, type, unanswered)
+          }
           continue
         }
       }
