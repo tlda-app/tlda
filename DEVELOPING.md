@@ -69,8 +69,8 @@ Environments:
 That gives you one environment called `local`, with both of its axes pointed at
 `http://localhost:5176` and no tldraw licence key — which is what you want for
 development, since the viewer is unrestricted on `localhost`. See
-[Environments](docs/environments.md) for what the fields mean and how to add a
-second one.
+`~/work/dot-claude/reference/environments.md` for what the fields mean and how
+to add a second one.
 
 It only writes files that are missing. Running it again over a config you've
 edited tells you so and changes nothing:

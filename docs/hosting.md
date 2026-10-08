@@ -123,18 +123,10 @@ Deepgram, and ordinary document collaboration works without LiveKit.
 Deepgram is an alternative voice backend that happens to work better than
 browser voice. Create an API key in a Deepgram project, then export
 `DEEPGRAM_API_KEY` in the tlda server process environment. The key does not
-belong in `daemon.yaml` or client-side configuration. On a Fly box (voice, pic,
-pic-dev, and live as of 2026-10-07) the same value goes in Fly secrets
-instead:
-
-```bash
-fly secrets set DEEPGRAM_API_KEY="<key>" --app <fly-app>
-```
+belong in `daemon.yaml` or client-side configuration.
 
 A server may run the bridge beside itself and expose it through its
-authenticated, same-origin `/voice/deepgram-sdk` WebSocket. The shared
-`tlda-voice` box is that bridge for the tailnet: a client with the direct URL
-reaches it without going through its own server.
+authenticated, same-origin `/voice/deepgram-sdk` WebSocket.
 
 Check setup without exposing the key:
 
@@ -153,16 +145,7 @@ performed as part of this documentation audit.
 LiveKit enables the document's mic/camera room controls, spatial remote audio,
 and remote video shapes. Create a LiveKit Cloud project (or provide an
 equivalent self-hosted server) and obtain its WebSocket URL, API key, and API
-secret. For this repository's remaining Fly applications (voice, pic, pic-dev,
-and live as of 2026-10-07 — pending the iMac cutover), put those three values
-in `~/.livekit` and run:
-
-```bash
-scripts/set-livekit-secrets.sh <fly-app>
-```
-
-The script sends `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and
-`LIVEKIT_API_SECRET` directly to Fly secrets. For another deployment, set those
+secret. For another deployment, set those
 three variables in the tlda server process environment.
 
 Check setup without exposing credentials:

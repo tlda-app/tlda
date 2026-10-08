@@ -3,7 +3,7 @@
 # checkout is the config authority: committed imac-*.yaml are installed over the
 # migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
 # Supervision is one restart loop per process (nohup + pidfiles); there is no
-# tmux or launchd on this box by design (see docs/imac-machine-role.md).
+# tmux or launchd on this box by design (see ~/work/dot-claude/reference/imac-machine-role.md).
 #
 # Versioned at scripts/imac-role/role-start.sh; installed to ~/apps/tlda/bin/
 # by copying. Edit in the repo and reinstall, never fork on the box.
