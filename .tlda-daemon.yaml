@@ -3,3 +3,6 @@
 # this project. Agents in the tlda project default to app-dev (machine-wide access,
 # secrets denied) rather than a cwd cage.
 default: app-dev
+# App-lane agents load the app guidance surface (base skills plus the app
+# skills) rather than the base surface, which is missing them.
+agentConfigDir: /Users/skip/.tlda/configs/app
