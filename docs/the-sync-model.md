@@ -191,10 +191,12 @@ An edit written on disk, reaching the server, on the deployed box:
 9s   10.2s  11.0s  11.4s  11.7s  12.6s  12.7s     and one 26.0s
 ```
 
-The 9s is from the post-repair verification below. Roughly 3s of any of them is
-a deliberate debounce (`quietMs = 3000`, nothing
-overrides it). About 7s is settle, push and admit. The remainder is the
-observer's own polling. The 26s outlier is not explained.
+The 9s is from the post-repair verification below. These runs predate the
+2026-09-04 change that lowered the deliberate debounce from `quietMs = 3000`
+to `quietMs = 250` (the default in `daemon/edit-cluster.mjs` and
+`daemon/git-sync-manager.mjs`, which nothing overrides); roughly 3s of any of
+them was that debounce. About 7s was settle, push and admit. The remainder was
+the observer's own polling. The 26s outlier is not explained.
 
 **Latency is part of the contract, not a footnote.** The complaint this model
 exists to answer has two halves — the files do not get there, *or they get there
@@ -228,8 +230,10 @@ used one ref for both jobs.
   comments. It is **not** a deletion risk — the browser's route ignores the
   manifest it is sent — but nothing that lists a project's files can see any.
 - **A build card's change summary is filtered to `*.tex`**, so a markdown or
-  qmd project reaches "no tex diff" and emits no card. That is a decision about
-  what a build card is for, not a path bug.
+  qmd project has no tex diff to summarize — but since 2026-09-22 the card is
+  emitted for every committed version anyway, with a null summary (see the
+  comment at `server/lib/build-runner.mjs` on card emission). That is a
+  decision about what a build card is for, not a path bug.
 - **A linked remote added after linking is never polled.** The daemon builds its
   polling bridge from `binding.remote`, which is written at link time only;
   `tlda project remote add` runs a plain `git remote add` in the checkout and
