@@ -5,7 +5,7 @@ import { dirname, join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import { pwRuntimeDir, DEFAULT_LEASE_FILE, acquireLease, listLeases } from './resource-leases.mjs'
-import { PW_LOCK_DIR, TOUCH_DIR } from './pw.mjs'
+import { PW_LOCK_DIR, TOUCH_DIR, releaseMissVerdict } from './pw.mjs'
 
 // Pool runtime state (locks, lease store, last-touch records) resolves to one
 // on-disk root every seat can write. Regression: the lease store and touch dir
@@ -55,3 +55,34 @@ test('lease store round-trips at an arbitrary runtime path', () => {
   assert.equal(listed[0].resource_id, 'probe:tab')
   assert.equal(listed[0].expired, false)
 })
+
+// Release must never report absence on an unreadable list: tab-list can come
+// back empty during the intermittent snapshot hang even though tabs exist.
+// Regression: release used an unretried listTabs and printed 'no window of
+// mine to park' on any miss, including wedged reads.
+test('release miss with a found tab needs no verdict', () => {
+  assert.equal(releaseMissVerdict({ found: true, tabCount: 2, sessionState: true, session: 'shared' }), null)
+})
+
+test('release miss on a readable list reports nothing to park, exit 0', () => {
+  const verdict = releaseMissVerdict({ found: false, tabCount: 3, sessionState: true, session: 'shared' })
+  assert.equal(verdict.text, 'no window of mine to park')
+  assert.equal(verdict.error, false)
+  assert.equal(verdict.exit, 0)
+})
+
+test('release miss on an empty list with the browser down exits 0', () => {
+  const verdict = releaseMissVerdict({ found: false, tabCount: 0, sessionState: false, session: 'shared' })
+  assert.match(verdict.text, /went down/)
+  assert.equal(verdict.error, false)
+  assert.equal(verdict.exit, 0)
+})
+
+for (const sessionState of [true, null]) {
+  test(`release miss on an empty list with session ${sessionState === null ? 'unknown' : 'up'} fails nonzero`, () => {
+    const verdict = releaseMissVerdict({ found: false, tabCount: 0, sessionState, session: 'shared' })
+    assert.match(verdict.text, /could not read tabs/)
+    assert.equal(verdict.error, true)
+    assert.equal(verdict.exit, 1)
+  })
+}

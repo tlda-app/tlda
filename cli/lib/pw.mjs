@@ -1055,6 +1055,18 @@ function stableTabs(retries = 5) {
   return [] // session up but tab-list stayed empty — wedged; fail clean
 }
 
+// Decides what a release may truthfully report when no owned tab is found.
+// NEVER reports absence on an unreadable list: an empty list with the browser
+// up (or in an unknown state) is a read failure that exits nonzero, not proof
+// of no tab. Only a readable non-empty list without a match, or a browser
+// confirmed down, may report nothing-to-park with exit 0.
+export function releaseMissVerdict({ found, tabCount, sessionState, session }) {
+  if (found) return null // caller parks; no verdict needed
+  if (tabCount > 0) return { text: 'no window of mine to park', error: false, exit: 0 }
+  if (sessionState === false) return { text: `browser for session "${session}" went down; nothing to park`, error: false, exit: 0 }
+  return { text: `could not read tabs for session "${session}" though the browser may be up — refusing to report an absence; try again`, error: true, exit: 1 }
+}
+
 // Find this agent's page, creating its own TAB if absent, make it the daemon's
 // current page, and CONFIRM the switch before returning. Confirmation matters
 // because `tab-select` runs in its own playwright-cli process and can lag the
@@ -1644,8 +1656,10 @@ export async function cmdPw(args, repoRoot) {
       console.error(`lock busy on session "${SESSION}" — ${lk ? `${formatLockStatus(lk)} holding` : 'another agent'}; window not parked`)
       process.exit(1)
     }
+    let missExit = 0
     try {
-      const mine = listTabs().find(isMine)
+      const tabs = stableTabs()
+      const mine = tabs.find(isMine)
       if (mine) {
         // Park, don't close: navigating to about:blank tears down the TLDraw
         // page (reclaims its memory) and clears the marker, returning the window
@@ -1654,10 +1668,15 @@ export async function cmdPw(args, repoRoot) {
         pw(['goto', 'about:blank'], { stdio: 'ignore' })
         clearTouch()
         console.log(`parked my window (#${mine.index}) back to the pool`)
-      } else console.log('no window of mine to park')
+      } else {
+        const verdict = releaseMissVerdict({ found: false, tabCount: tabs.length, sessionState: sessionOpen(), session: SESSION })
+        if (verdict.error) { console.error(verdict.text); missExit = verdict.exit }
+        else console.log(verdict.text)
+      }
     } finally {
       unlock(repoRoot, me)
     }
+    if (missExit) process.exit(missExit)
     return
   }
 
