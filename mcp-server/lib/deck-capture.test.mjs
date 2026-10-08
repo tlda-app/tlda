@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
   canonicalIdentity,
+  captureArtifactsRoot,
   captureRefusal,
   extractSlidesBridge,
   findReusableCapture,
@@ -70,8 +71,13 @@ test('reuse identity requires every field; unknowns refuse', () => {
   assert.equal(identitySatisfies({ ...base, bridgeSha: 's2' }, base), false)
   assert.equal(identitySatisfies({ ...base, walkVersion: 2 }, base), false)
   assert.equal(identitySatisfies({ ...base, capture: { viewportW: 1400, viewportH: 1000, dsf: 1 } }, base), false)
-  // Revision labels ride along but never decide: deckBytes subsumes them.
-  assert.equal(identitySatisfies({ ...base, buildId: 'b2', sourceRevision: 'r9' }, base), true)
+  // Build-closure revisions decide alongside deckBytes: an asset-only
+  // change leaves served HTML identical, so revisions carry that leg.
+  assert.equal(identitySatisfies({ ...base, buildId: 'b2' }, base), false)
+  assert.equal(identitySatisfies({ ...base, sourceRevision: 'r9' }, base), false)
+  // Untracked decks never reuse: 'unknown' on either side refuses.
+  assert.equal(identitySatisfies({ ...base, buildId: 'unknown' }, base), false)
+  assert.equal(identitySatisfies(base, { ...base, sourceRevision: 'unknown' }), false)
   const { walkVersion, ...missing } = base
   assert.equal(identitySatisfies(missing, base), false)
   assert.equal(identitySatisfies(base, null), false)
@@ -136,6 +142,7 @@ test('pointer record round-trips, caps, and finds reusable captures', () => {
   const dir = mkdtempSync(join(tmpdir(), 'deck-ptr-'))
   const file = pointerRecordPath(dir, 'testing')
   assert.deepEqual(loadPointerRecord(file), { captures: {} })
+  assert.equal(captureArtifactsRoot(dir, 'testing'), join(dir, 'deck-capture-artifacts', 'testing'))
   const identity = {
     project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
     sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1,
@@ -151,6 +158,21 @@ test('pointer record round-trips, caps, and finds reusable captures', () => {
   assert.ok(!back.captures.id0, 'oldest evicted first')
   assert.ok(findReusableCapture({ captures: { a: { identity } } }, identity))
   assert.equal(findReusableCapture({ captures: { a: { identity } } }, { ...identity, walkVersion: 9 }), null)
+})
+
+test('eviction deletes the evicted artifact PNG dir', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'deck-evict-'))
+  const file = pointerRecordPath(dir, 'testing')
+  const record = { captures: {} }
+  for (let i = 0; i < 21; i++) {
+    const pngDir = join(dir, 'pngs', `id${i}`)
+    mkdirSync(pngDir, { recursive: true })
+    writeFileSync(join(pngDir, 's.png'), 'x')
+    record.captures[`id${i}`] = { pngDir, savedAt: `2026-01-${String(i + 1).padStart(2, '0')}` }
+  }
+  savePointerRecord(file, record)
+  assert.equal(existsSync(join(dir, 'pngs', 'id0')), false)
+  assert.equal(existsSync(join(dir, 'pngs', 'id20', 's.png')), true)
 })
 
 test('walk version reads from the walk source', () => {

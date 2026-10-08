@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,9 +86,10 @@ export function artifactIdFor(identity) {
 /**
  * Whether a stored manifest's identity satisfies a current request.
  * Match fields must ALL match; anything missing or unknown refuses.
- * deckBytes (sha256 of the served deck HTML) is byte-exact where buildId
- * is merely conventional — raw-html decks have no build ids at all — so
- * deckBytes carries correctness and sourceRevision/buildId ride as labels.
+ * deckBytes pins the served HTML, but an asset-only change (edited figure)
+ * leaves it identical — so the build-closure revisions match too, and an
+ * untracked deck ('unknown' on either side) never reuses: raw-html decks
+ * capture on every read rather than risk stale images.
  */
 export function identitySatisfies(manifestIdentity, currentIdentity) {
   if (!manifestIdentity || !currentIdentity) return false
@@ -96,6 +97,12 @@ export function identitySatisfies(manifestIdentity, currentIdentity) {
   for (const key of keys) {
     if (manifestIdentity[key] === undefined || currentIdentity[key] === undefined) return false
     if (manifestIdentity[key] !== currentIdentity[key]) return false
+  }
+  for (const key of ['sourceRevision', 'buildId']) {
+    const a = manifestIdentity[key]
+    const b = currentIdentity[key]
+    if (a === undefined || b === undefined || a === 'unknown' || b === 'unknown') return false
+    if (a !== b) return false
   }
   const mc = manifestIdentity.capture
   const cc = currentIdentity.capture
@@ -107,21 +114,21 @@ export function identitySatisfies(manifestIdentity, currentIdentity) {
 }
 
 /**
- * Refusal rules for capture/upload. The upload store carries no auth and no
- * per-project gating (weaker than requireRead, far weaker than classroom
- * gates), so restricted classes are refused with an explicit error rather
- * than captured into it. Standard projects share the exposure class of the
- * existing screenshot uploads; that residual is documented, not hidden.
+ * Refusal rules for capture. Captures persist box-locally (this box serves
+ * many agents), so access-restricted classes are refused with an explicit
+ * error rather than captured into retained files. Nothing is published to
+ * network storage: the shared upload store carries no auth and no
+ * per-project gating, so captures never go there.
  * Returns an error string, or null when capture may proceed.
  */
 export function captureRefusal({ projectName, pageEntry }) {
   if (/^submission-/i.test(String(projectName || ''))) {
-    return `refusing deck capture for ${projectName}: student submission projects are access-restricted and captures persist to shared upload storage`
+    return `refusing deck capture for ${projectName}: student submission projects are access-restricted and captures persist box-locally`
   }
   const variant = pageEntry?.variant
   const sourceFile = pageEntry?.source?.file || ''
   if (variant === 'solutions' || /\.solutions\.qmd$/i.test(sourceFile)) {
-    return `refusing deck capture for ${projectName}: solution renderings are access-restricted and captures persist to shared upload storage`
+    return `refusing deck capture for ${projectName}: solution renderings are access-restricted and captures persist box-locally`
   }
   return null
 }
@@ -210,16 +217,21 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
   return { content }
 }
 
-// ---- Box-local pointer record: identity -> manifest. ----
-// The upload store holds the bytes (existing storage, existing lifecycle);
-// this record holds only pointers + manifests, capped, no daemon. Reuse is
-// same-box by construction: another box regenerates honestly. Removing the
-// file loses reuse and nothing else.
+// ---- Box-local capture store: identity -> manifest + PNG files. ----
+// Bytes stay on this box under artifactsRoot/<artifactId>/; the pointer
+// record maps identity to them. Bounded by construction: eviction deletes
+// the evicted artifact's PNG directory with its record entry. Same-box
+// reuse only — another box regenerates honestly. Nothing is published to
+// network storage. Removing these files loses reuse and nothing else.
 
 export const POINTER_RECORD_CAP = 20
 
 export function pointerRecordPath(configDir, env) {
   return join(configDir, `deck-capture.${env || 'testing'}.json`)
+}
+
+export function captureArtifactsRoot(configDir, env) {
+  return join(configDir, 'deck-capture-artifacts', env || 'testing')
 }
 
 export function loadPointerRecord(recordPath) {
@@ -237,7 +249,17 @@ export function savePointerRecord(recordPath, record) {
   mkdirSync(dirname(recordPath), { recursive: true })
   const entries = Object.entries(record.captures || {})
   entries.sort((a, b) => (a[1].savedAt || '').localeCompare(b[1].savedAt || ''))
-  while (entries.length > POINTER_RECORD_CAP) entries.shift()
+  while (entries.length > POINTER_RECORD_CAP) {
+    const [, evicted] = entries.shift()
+    // Eviction reclaims bytes, not just the record entry.
+    if (evicted && typeof evicted.pngDir === 'string' && evicted.pngDir) {
+      try {
+        rmSync(evicted.pngDir, { recursive: true, force: true })
+      } catch {
+        // Best-effort reclaim; the record entry is gone either way.
+      }
+    }
+  }
   writeFileSync(recordPath, JSON.stringify({ captures: Object.fromEntries(entries) }, null, 2))
 }
 

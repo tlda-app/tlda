@@ -47,6 +47,7 @@ import { parseRevealSlides } from '../server/lib/slides-parser.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
+  captureArtifactsRoot,
   captureRefusal,
   extractSlidesBridge,
   findReusableCapture,
@@ -2499,22 +2500,15 @@ async function resolveDeckForRead(projectName) {
   };
 }
 
-// PNG bytes for one uploaded capture artifact: same-machine local path
-// first, else an authenticated fetch. Throws when neither yields bytes.
-async function fetchDeckPngBytes(pngUrl) {
-  const m = String(pngUrl || '').match(/[?&]path=([^&]+)/);
-  if (m) {
-    try {
-      const localPath = decodeURIComponent(m[1]);
-      if (fs.existsSync(localPath)) return fs.readFileSync(localPath);
-    } catch {
-      // Local-path probe only: any failure falls through to the fetch below.
-    }
-  }
-  const res = await _tldaFetch(pngUrl, { server: getFleetServerUrl(), token: TLDA_TOKEN, raw: true, timeoutMs: 60000 });
-  if (!res?.ok) throw new Error(`PNG fetch failed: HTTP ${res?.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (!buf.length) throw new Error('PNG fetch returned no bytes');
+// PNG bytes for one captured state, from the box-local artifact dir.
+// Captures never leave this box (no network store: shared upload storage
+// carries no auth). Throws when the bytes are gone; callers treat that as
+// a miss and recapture rather than serving text-only.
+function readDeckPngBytes(entry, state) {
+  const file = entry?.pngDir ? path.join(entry.pngDir, state.pngFile) : null;
+  if (!file || !fs.existsSync(file)) throw new Error('captured PNG bytes missing from local store');
+  const buf = fs.readFileSync(file);
+  if (!buf.length) throw new Error('captured PNG file is empty');
   return buf;
 }
 
@@ -3555,7 +3549,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const t0 = Date.now();
         const bytesByKey = new Map();
         for (const st of states) {
-          bytesByKey.set(`${st.slideIndex}:${st.frame}`, await fetchDeckPngBytes(st.pngUrl));
+          bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(reusable, st));
         }
         const { content } = assembleDeckReadBlocks({
           states,
@@ -3568,10 +3562,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
       }
     }
-    // Miss path: restricted classes refuse (captures persist to shared
-    // upload storage, which carries no per-project gating); everything
-    // else prepares asynchronously. The 30s Codex tool ceiling rules out a
-    // synchronous capture here, so preparation always takes the mailbox.
+    // Miss path: restricted classes refuse (captures persist box-locally,
+    // never to network storage); everything else prepares asynchronously.
+    // The 30s Codex tool ceiling rules out a synchronous capture here, so
+    // preparation always takes the mailbox.
     const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
     if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
     const mailbox = startOperationMailbox('deck-capture', {
@@ -3614,23 +3608,28 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        const artifactId = artifactIdFor(result.identity);
+        const capturedAt = new Date().toISOString();
+        // Box-local retention: move PNGs into the capped artifact dir.
+        // Nothing is published to network storage.
+        const pngDir = path.join(captureArtifactsRoot(CONFIG_DIR, getActiveEnvName()), artifactId);
+        fs.mkdirSync(pngDir, { recursive: true });
         let totalBytes = 0;
         for (const st of result.states) {
-          const localPng = path.join(tmpDir, st.png);
-          const uploaded = await uploadFileToServer(localPng, getFleetServerUrl());
-          st.pngUrl = uploaded.url;
-          st.pngBytes = fs.statSync(localPng).size;
+          const pngFile = path.basename(st.png);
+          fs.renameSync(path.join(tmpDir, st.png), path.join(pngDir, pngFile));
+          st.pngFile = pngFile;
+          st.pngBytes = fs.statSync(path.join(pngDir, pngFile)).size;
           totalBytes += st.pngBytes;
           delete st.png;
         }
-        const artifactId = artifactIdFor(result.identity);
-        const capturedAt = new Date().toISOString();
         const record = loadPointerRecord(recordPath);
         record.captures = record.captures || {};
         record.captures[artifactId] = {
           identity: result.identity,
           artifactId,
-          manifest: { states: result.states, walkSummary: result.walkSummary },
+          manifest: { states: result.states, walkSummary: result.walkSummary, assetBytes: result.assetBytes },
+          pngDir,
           capturedAt,
           savedAt: capturedAt,
           bytes: totalBytes,

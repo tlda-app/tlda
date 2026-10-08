@@ -88,7 +88,11 @@ async function main() {
   }
   mkdirSync(outDir, { recursive: true })
 
-  // Auth: same credential the MCP server uses (env first, then config file).
+  // Auth: the app's supported browser pattern — ?token= on the page URL,
+  // which the viewer picks up and attaches to same-origin requests only
+  // (src/authToken.ts) and propagates to deck iframes (HtmlPageShape).
+  // Never setExtraHTTPHeaders: a page-level Bearer [REDACTED] would ride along
+  // on every subrequest including third-party origins.
   const { getRwToken } = await import(join(PROJECT_ROOT, 'shared', 'config.mjs'))
   const token = getRwToken()
   const headers = token ? { Authorization: `Bearer ${token}` } : {}
@@ -130,8 +134,35 @@ async function main() {
   const deadline = Date.now() + timeoutMs
   try {
     const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: 1 })
-    if (token) await page.setExtraHTTPHeaders(headers)
-    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1`
+    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1${token ? `&token=${encodeURIComponent(token)}` : ''}`
+    // Pin pixels to the bytes that rendered them: record every response the
+    // page loads. The deck HTML responses must all equal the pinned prefetch
+    // hash (a rebuild between prefetch and load fails the run instead of
+    // labeling new pixels with old metadata); all other subresource bodies
+    // fold into the asset digest (the measured leg of closure identity).
+    const deckPath = `/docs/${project}/${deckFile}`
+    const deckHtmlBodies = []
+    const assetHashes = []
+    let assetBytesTotal = 0
+    page.on('response', (resp) => {
+      void (async () => {
+        try {
+          const url = new URL(resp.url())
+          if (url.pathname.startsWith('/api/')) return
+          if (url.pathname === '/' || url.pathname === '/index.html') return
+          const body = Buffer.from(await resp.body())
+          if (url.pathname.endsWith(deckPath)) {
+            deckHtmlBodies.push(sha256Hex(body))
+            return
+          }
+          assetHashes.push(`${url.pathname}|${sha256Hex(body)}`)
+          assetBytesTotal += body.length
+        } catch {
+          // Unreadable bodies stay out of the digest; the deck HTML leg
+          // below fails closed when its bytes are missing.
+        }
+      })()
+    })
     await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(60000, timeoutMs) })
     // The walk's clone is opacity:0 (reader-invisible). Headless has no
     // reader: force it opaque and topmost via top-page CSS (same-origin to
@@ -204,6 +235,16 @@ async function main() {
     }
     if (!walkSummary) throw new Error('capture timed out waiting for the walk')
 
+    // Pin check: every deck HTML response the page actually rendered must
+    // equal the pinned prefetch bytes. None observed, or any drift, fails
+    // the run — pixels are never labeled with metadata from other bytes.
+    await page.waitForTimeout(500)
+    if (!deckHtmlBodies.length) throw new Error('no deck HTML response observed in the page; cannot pin pixels to bytes')
+    if (deckHtmlBodies.some(h => h !== deckSha)) {
+      throw new Error('served deck changed during capture (walked bytes differ from pinned bytes); retry deck_read')
+    }
+    assetHashes.sort()
+
     // Every requested slide must have produced at least its base state.
     for (const n of wanted) {
       if (!states.some(s => s.slideIndex === n)) throw new Error(`requested slide ${n} produced no captured states`)
@@ -214,6 +255,11 @@ async function main() {
         project, deckFile, sourceFile, sourceRevision, buildId,
         deckBytes: deckSha, bridgeSha, walkVersion,
         capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf: 1 },
+      },
+      assetBytes: {
+        digest: sha256Hex(assetHashes.join('\n')),
+        responses: assetHashes.length,
+        bytes: assetBytesTotal,
       },
       walkSummary,
       states,
