@@ -1,0 +1,245 @@
+#!/usr/bin/env node
+/**
+ * Headless capture driver for MCP deck reading — a DRIVER, not a walker.
+ *
+ * It loads the deck's app URL with ?linearize=1&captureHold=1, lets the
+ * existing client walk (src/linearizeDeckExport.ts) enumerate every fragment
+ * state in order, and natively screenshots each REQUESTED state as the walk
+ * holds for release. States outside the request are released immediately
+ * without a screenshot: capture pays walk time for the deck but ships
+ * pixels only for what was asked.
+ *
+ * The walk stays the single state enumerator: this file contains no Reveal
+ * calls, no fragment counting, and no measurement. It observes the walk's
+ * window stash (`__tldaLinearizeFrames` / `__tldaLinearizeResult`), asserts
+ * each reported slide box is fully inside the viewport before capturing
+ * (a clipped state fails the run instead of shipping), and merges per-slide
+ * title/source-line metadata parsed from the SAME served deck bytes the
+ * walk ran against — each returned state is pinned to the artifact walked.
+ *
+ * Lazy playwright import: requiring this module never loads a browser; only
+ * a capture run does. No global Playwright overhead.
+ *
+ * Usage:
+ *   node cli/lib/deck-capture.mjs --server <base> --project <name>
+ *     --deck-file <file> --source-file <qmd> --deck-sha <hex>
+ *     --bridge-sha <hex> --walk-version <n>
+ *     --source-revision <rev> --build-id <id>
+ *     --slides <1-3,5> --out <dir> [--timeout-ms N]
+ *
+ * --deck-sha pins the served bytes the walk must run against; drift fails
+ * the run. Revision labels ride into the manifest for humans; correctness
+ * rides on the byte hash.
+ *
+ * Exit 0 with out/result.json on success; exit 1 with out/result.json
+ * { ok:false, error } on any failure. Never partial: a failed run's PNGs
+ * are deleted so uncaptured states cannot masquerade as captured.
+ */
+
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PROJECT_ROOT = join(HERE, '..', '..')
+
+function arg(name, def = null) {
+  const i = process.argv.indexOf(`--${name}`)
+  if (i < 0) return def
+  return process.argv[i + 1] ?? def
+}
+
+function fail(outDir, error) {
+  // No result file without an --out dir: arg errors must not pollute CWD.
+  if (outDir) {
+    mkdirSync(outDir, { recursive: true })
+    writeFileSync(join(outDir, 'result.json'), JSON.stringify({ ok: false, error }, null, 2))
+  }
+  process.stderr.write(`[deck-capture] failed: ${error}\n`)
+  process.exit(1)
+}
+
+/** Slide ranges are spelled one way: the shared parser in mcp-server/lib. */
+
+async function main() {
+  const server = arg('server')
+  const project = arg('project')
+  const deckFile = arg('deck-file')
+  const sourceFile = arg('source-file') || '(raw html deck: no qmd source)'
+  const deckSha = arg('deck-sha')
+  const bridgeSha = arg('bridge-sha')
+  const sourceRevision = arg('source-revision') || 'unknown'
+  const buildId = arg('build-id') || 'unknown'
+  const walkVersion = Number(arg('walk-version'))
+  const slidesSpec = arg('slides')
+  const outDir = arg('out')
+  const timeoutMs = Number(arg('timeout-ms', '600000'))
+  for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
+    if (!v) fail(outDir, `missing --${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`)
+  }
+  if (!Number.isInteger(walkVersion)) fail(outDir, 'bad --walk-version')
+  const { parseSlideRange } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  let wanted
+  try {
+    wanted = parseSlideRange(slidesSpec)
+    if (!wanted.length) throw new Error('--slides selects no slides')
+  } catch (e) {
+    fail(outDir, e.message)
+  }
+  mkdirSync(outDir, { recursive: true })
+
+  // Auth: same credential the MCP server uses (env first, then config file).
+  const { getRwToken } = await import(join(PROJECT_ROOT, 'shared', 'config.mjs'))
+  const token = getRwToken()
+  const headers = token ? { Authorization: `Bearer ${token}` } : {}
+
+  // Pin metadata to the served bytes: fetch the deck HTML the walk will run
+  // against, verify its hash matches what the caller resolved (drift between
+  // resolve and capture fails honestly), and parse per-slide title/source
+  // lines from those same bytes.
+  const deckUrl = `${server.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${encodeURIComponent(deckFile)}`
+  let deckHtml
+  try {
+    const res = await fetch(deckUrl, { headers })
+    if (!res.ok) fail(outDir, `deck fetch ${res.status} for ${deckFile}`)
+    deckHtml = await res.text()
+  } catch (e) {
+    fail(outDir, `deck fetch failed: ${e.message}`)
+  }
+  const { sha256Hex, artifactIdFor } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  if (sha256Hex(deckHtml) !== deckSha) {
+    fail(outDir, 'served deck changed between resolve and capture (byte drift); retry deck_read')
+  }
+  const { parseRevealSlides } = await import(join(PROJECT_ROOT, 'server', 'lib', 'slides-parser.mjs'))
+  const parsed = parseRevealSlides(deckHtml)
+  if (!parsed.slides.length) fail(outDir, 'served deck HTML has no slides')
+  const metaByIndex = new Map(parsed.slides.map(s => [s.index + 1, s]))
+
+  // Lazy browser: nothing above this line touches playwright.
+  const { chromium } = await import('playwright')
+  const VIEWPORT = { w: 1400, h: 6200 }
+  const browser = await chromium.launch({ headless: true })
+  const release = async (code) => {
+    try {
+      await browser.close()
+    } catch {
+      // Best-effort teardown on the way out; the exit code carries the outcome.
+    }
+    process.exit(code)
+  }
+  const deadline = Date.now() + timeoutMs
+  try {
+    const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: 1 })
+    if (token) await page.setExtraHTTPHeaders(headers)
+    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1`
+    await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(60000, timeoutMs) })
+    // The walk's clone is opacity:0 (reader-invisible). Headless has no
+    // reader: force it opaque and topmost via top-page CSS (same-origin to
+    // this page). Injected after navigation (a tag cannot survive goto) but
+    // the rule matches present AND future iframes, and the walk takes
+    // seconds to reach its first frame — no race. The walk's own behavior
+    // is unchanged; it still cannot see us.
+    await page.addStyleTag({ content: 'iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important}' })
+
+    const states = []
+    const seen = new Set()
+    const wantedSet = new Set(wanted)
+    let walkSummary = null
+    while (Date.now() < deadline) {
+      const snapshot = await page.evaluate(() => ({
+        frames: Array.isArray(window.__tldaLinearizeFrames) ? window.__tldaLinearizeFrames : [],
+        outcome: window.__tldaLinearizeResult || null,
+      }))
+      for (const entry of snapshot.frames) {
+        if (seen.has(entry.key)) continue
+        seen.add(entry.key)
+        if (Number(entry.walkVersion) !== walkVersion) {
+          throw new Error(`walk version drift: served walk reports ${entry.walkVersion}, expected ${walkVersion}`)
+        }
+        if (wantedSet.has(entry.slideIndex)) {
+          const box = entry.slideBox
+          const boxOk = box && [box.x, box.y, box.w, box.h].every(Number.isFinite)
+            && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
+            && box.x + box.w <= entry.cloneW && box.y + box.h <= entry.cloneH
+            && entry.cloneW <= VIEWPORT.w && entry.cloneH <= VIEWPORT.h
+          if (!boxOk) throw new Error(`slide ${entry.slideIndex} frame ${entry.frame}: slide box not fully inside the viewport; refusing a clipped capture`)
+          const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
+          await page.screenshot({ path: join(outDir, pngName), clip: { x: box.x, y: box.y, width: box.w, height: box.h } })
+          const meta = metaByIndex.get(entry.slideIndex)
+          if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
+          states.push({
+            key: entry.key,
+            slideIndex: entry.slideIndex,
+            indexh: entry.indexh,
+            indexv: entry.indexv,
+            slideId: entry.slideId,
+            frame: entry.frame,
+            totalFrames: entry.totalFrames,
+            title: meta.title,
+            sourceFile,
+            sourceLine: meta.sourceLine,
+            png: pngName,
+            box,
+          })
+        }
+        await page.evaluate((key) => { window.__tldaLinearizeRelease = key }, entry.key)
+      }
+      const outcome = snapshot.outcome
+      if (outcome && outcome.state === 'done') {
+        walkSummary = { slideCount: outcome.slideCount, frameCount: outcome.frameCount, finishedAt: outcome.finishedAt }
+        // Merge measured text from the walk's structured frames (same run,
+        // same order — keyed by slide+frame, never mixed across runs).
+        const textByKey = new Map()
+        for (const f of outcome.frames || []) textByKey.set(`${f.slideIndex}:${f.frame}`, f)
+        for (const st of states) {
+          const f = textByKey.get(`${st.slideIndex}:${st.frame}`)
+          st.text = f ? f.blocks.map(b => b.text).join('\n') : ''
+          st.blockCount = f ? f.blocks.length : 0
+          st.figureCount = f ? f.figures.length : 0
+        }
+        break
+      }
+      if (outcome && outcome.state === 'error') throw new Error(`walk failed: ${outcome.error}`)
+      await page.waitForTimeout(250)
+    }
+    if (!walkSummary) throw new Error('capture timed out waiting for the walk')
+
+    // Every requested slide must have produced at least its base state.
+    for (const n of wanted) {
+      if (!states.some(s => s.slideIndex === n)) throw new Error(`requested slide ${n} produced no captured states`)
+    }
+    const result = {
+      ok: true,
+      identity: {
+        project, deckFile, sourceFile, sourceRevision, buildId,
+        deckBytes: deckSha, bridgeSha, walkVersion,
+        capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf: 1 },
+      },
+      walkSummary,
+      states,
+    }
+    result.artifactId = artifactIdFor(result.identity)
+    writeFileSync(join(outDir, 'result.json'), JSON.stringify(result, null, 2))
+    await release(0)
+  } catch (e) {
+    // Never partial: delete any PNGs so a failed run cannot be served.
+    for (const f of ['result.json']) {
+      try {
+        rmSync(join(outDir, f), { force: true })
+      } catch {
+        // Cleanup best-effort: the failure result below is what matters.
+      }
+    }
+    try {
+      for (const f of readdirSync(outDir)) if (f.endsWith('.png')) rmSync(join(outDir, f), { force: true })
+    } catch {
+      // Cleanup best-effort: the failure result below is what matters.
+    }
+    writeFileSync(join(outDir, 'result.json'), JSON.stringify({ ok: false, error: e.message || String(e) }, null, 2))
+    process.stderr.write(`[deck-capture] failed: ${e.message || e}\n`)
+    await release(1)
+  }
+}
+
+const invoked = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (invoked) main()

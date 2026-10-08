@@ -21,7 +21,25 @@
  * webR cells are NOT waited on: text and static figures are in the DOM once
  * Reveal is ready, and an interactive cell can run for minutes. The export
  * captures outputs as rendered and says so in its header.
+ *
+ * Capture hold (MCP deck reading): `?linearize=1&captureHold=1` additionally
+ * stashes each frame's metadata on `window.__tldaLinearizeFrames` and waits
+ * for `window.__tldaLinearizeRelease` before stepping on, so a headless
+ * invoker can natively screenshot each addressed slide in the clone. Same
+ * states in the same order — the hold paces the walk, it never re-walks.
+ * The clone is resized to the tallest slide so every state fits the viewport
+ * whole; the invoker asserts the reported slide box is contained before
+ * capturing, so a clipped state errors instead of shipping.
  */
+
+/**
+ * Walk identity for capture reuse. Bump on ANY change that can move a
+ * captured pixel or frame boundary (walk order, settle, measure, figures,
+ * hold protocol, clone sizing): a capture manifest records the version that
+ * ran, and reuse refuses a manifest whose version differs. Review discipline,
+ * enforced by reading the diff — there is no automated staleness check.
+ */
+export const WALK_VERSION = 1
 
 export interface LinearBlock {
   tag: string
@@ -47,6 +65,26 @@ export interface LinearFrame {
   totalFrames: number
   blocks: LinearBlock[]
   figures: LinearFigure[]
+  /** Addressed slide's box in clone-viewport CSS px at measure time, or null
+   * when the bridge predates the field. A capture invoker clips to this box
+   * and must refuse when it is not fully inside the viewport. */
+  slideBox: { x: number; y: number; w: number; h: number } | null
+}
+
+/** Per-frame capture metadata stashed for a headless invoker (hold mode). */
+export interface LinearizeCaptureFrame {
+  key: number
+  /** Walk that enumerated this state (WALK_VERSION at run time). */
+  walkVersion: number
+  slideIndex: number
+  indexh: number
+  indexv: number
+  slideId: string
+  frame: number
+  totalFrames: number
+  slideBox: { x: number; y: number; w: number; h: number } | null
+  cloneW: number
+  cloneH: number
 }
 
 export interface LinearizeProgress {
@@ -61,6 +99,7 @@ interface ExtentSlide {
   indexh: number
   indexv: number
   id: string
+  contentHeight?: number
 }
 
 function escapeHtml(value: string): string {
@@ -174,9 +213,17 @@ async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[
   return { blocks: Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : [] }
 }
 
-async function fragmentState(driver: CloneDriver): Promise<{ current: number; total: number }> {
-  const data = await driver.nextMessage<{ current?: number; total?: number }>('tlda-fragment-state', 10_000)
-  return { current: Number(data.current) || 0, total: Number(data.total) || 0 }
+function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
+  const box = data.slideBox as { x?: unknown; y?: unknown; w?: unknown; h?: unknown } | null | undefined
+  if (!box || typeof box !== 'object') return null
+  const nums = [box.x, box.y, box.w, box.h].map(Number)
+  if (nums.some(n => !Number.isFinite(n))) return null
+  return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
+}
+
+async function fragmentState(driver: CloneDriver): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
+  const data = await driver.nextMessage<{ current?: number; total?: number; slideBox?: unknown }>('tlda-fragment-state', 10_000)
+  return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data) }
 }
 
 function postClone(driver: CloneDriver, message: Record<string, unknown>): void {
@@ -212,11 +259,28 @@ export interface LinearDeck {
  * The reader's own deck is never touched: navigation happens only in the
  * clone, which is removed before this resolves or rejects.
  */
+/**
+ * Wait until a headless invoker releases frame `key` (hold mode only), so a
+ * native screenshot can land before the walk steps on. The 30s failsafe keeps
+ * a dead invoker from hanging the page: the walk fails loudly instead of
+ * shipping uncaptured states as captured.
+ */
+async function waitForRelease(key: number): Promise<void> {
+  await withTimeout(new Promise<void>((resolve) => {
+    const poll = () => {
+      if ((window.__tldaLinearizeRelease ?? 0) >= key) resolve()
+      else setTimeout(poll, 100)
+    }
+    poll()
+  }), 30_000, `capture release for frame ${key}`)
+}
+
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; signal?: AbortSignal } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; signal?: AbortSignal; captureHold?: boolean } = {},
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
+  const hold = opts.captureHold === true
   const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId))
   try {
     const driver = driveClone(frame)
@@ -235,17 +299,37 @@ export async function collectDeckLinear(
     }), 60_000, 'deck extent (Reveal ready) from the linearize clone')
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
+    // Hold mode only: size the clone to the tallest slide so every captured
+    // state fits the viewport whole. Widths never change here (the bridge
+    // reflows on width), only the height grows, and only before any
+    // measurement. The 6000px ceiling bounds the raster; a taller slide
+    // fails the invoker's containment assert honestly instead of clipping.
+    const cloneW = 1290
+    let cloneH = 1000
+    if (hold) {
+      const tallest = Math.max(1000, ...slides.map(s => Number(s.contentHeight) || 0))
+      cloneH = Math.min(Math.ceil(tallest) + 64, 6000)
+      frame.style.height = `${cloneH}px`
+    }
     const frames: LinearFrame[] = []
     let title = ''
     for (let s = 0; s < slides.length; s++) {
       checkAborted()
       const slide = slides[s]
-      postClone(driver, { type: 'tlda-slide-goto', indexh: slide.indexh, indexv: slide.indexv })
+      // Hold mode only: ask the clone to scroll the addressed slide into its
+      // own viewport (the flag is walk-only; the live navigator never sends
+      // it, so reader scroll is untouched). The goto still addresses without
+      // scrolling when the flag is absent.
+      postClone(driver, {
+        type: 'tlda-slide-goto', indexh: slide.indexh, indexv: slide.indexv,
+        ...(hold ? { scrollIntoView: true } : {}),
+      })
       // Settle: the goto handler reports fragment state; that arrival proves
       // the address landed before anything is measured.
       await fragmentState(driver)
       postClone(driver, { type: 'tlda-fragment-goto', indexh: slide.indexh, indexv: slide.indexv, current: 0 })
       const reset = await fragmentState(driver)
+      let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
       for (let f = 0; f < totalFrames; f++) {
         checkAborted()
@@ -262,10 +346,28 @@ export async function collectDeckLinear(
           totalFrames,
           blocks: measured.blocks,
           figures,
+          slideBox,
         })
+        if (hold) {
+          const entry: LinearizeCaptureFrame = {
+            key: frames.length,
+            walkVersion: WALK_VERSION,
+            slideIndex: s + 1,
+            indexh: slide.indexh,
+            indexv: slide.indexv,
+            slideId: slide.id,
+            frame: f + 1,
+            totalFrames,
+            slideBox,
+            cloneW,
+            cloneH,
+          }
+          window.__tldaLinearizeFrames = [...(window.__tldaLinearizeFrames ?? []), entry]
+          await waitForRelease(entry.key)
+        }
         if (f < totalFrames - 1) {
           postClone(driver, { type: 'tlda-fragment-next', indexh: slide.indexh, indexv: slide.indexv })
-          await fragmentState(driver)
+          slideBox = (await fragmentState(driver)).slideBox
         }
       }
     }
@@ -342,12 +444,16 @@ export interface LinearizeResult {
 
 export type LinearizeOutcome =
   | { state: 'running'; startedAt: string }
-  | { state: 'done'; filename: string; html: string; slideCount: number; frameCount: number; finishedAt: string }
+  | { state: 'done'; filename: string; html: string; slideCount: number; frameCount: number; finishedAt: string; frames: LinearFrame[] }
   | { state: 'error'; error: string; finishedAt: string }
 
 declare global {
   interface Window {
     __tldaLinearizeResult?: LinearizeOutcome
+    /** Hold-mode per-frame metadata for a headless capture invoker. */
+    __tldaLinearizeFrames?: LinearizeCaptureFrame[]
+    /** Highest released frame key (hold mode); the walk waits per frame. */
+    __tldaLinearizeRelease?: number
   }
 }
 
@@ -380,12 +486,23 @@ export function downloadLinearFile(filename: string, html: string): void {
  */
 export async function runQueryTriggeredLinearize(deckSrc: string, deckName: string): Promise<void> {
   window.__tldaLinearizeResult = { state: 'running', startedAt: new Date().toISOString() }
-  console.info(`[linearize] collecting ${deckName} in a hidden clone`)
+  // Hold mode is URL-armed (deterministic before load, no race with mount):
+  // a headless capture invoker loads ?linearize=1&captureHold=1.
+  let captureHold = false
+  try {
+    captureHold = new URLSearchParams(window.location.search).get('captureHold') === '1'
+  } catch { /* location unreadable: hold stays off */ }
+  if (captureHold) {
+    window.__tldaLinearizeFrames = []
+    window.__tldaLinearizeRelease = 0
+  }
+  console.info(`[linearize] collecting ${deckName} in a hidden clone${captureHold ? ' (capture hold)' : ''}`)
   try {
     const linear = await collectDeckLinear(deckSrc, {
       onProgress: (progress) => {
         console.info(`[linearize] slide ${progress.slide}/${progress.totalSlides} frame ${progress.frame}/${progress.totalFrames}`)
       },
+      captureHold,
     })
     const filename = linearizeFilename(deckName)
     const html = assembleLinearHtml(linear)
@@ -394,6 +511,7 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
     window.__tldaLinearizeResult = {
       state: 'done', filename, html, slideCount,
       frameCount: linear.frames.length, finishedAt: new Date().toISOString(),
+      frames: linear.frames,
     }
     console.info(`[linearize] done: ${filename}, ${slideCount} slides, ${linear.frames.length} frames`)
   } catch (e) {

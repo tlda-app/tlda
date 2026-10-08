@@ -1,0 +1,161 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  artifactIdFor,
+  assembleDeckReadBlocks,
+  canonicalIdentity,
+  captureRefusal,
+  extractSlidesBridge,
+  findReusableCapture,
+  identitySatisfies,
+  loadPointerRecord,
+  parseSlideRange,
+  pointerRecordPath,
+  readWalkVersion,
+  resolveSelection,
+  savePointerRecord,
+  sha256Hex,
+} from './deck-capture.mjs'
+
+const SLIDES = [
+  { index: 0, indexh: 0, indexv: 0, title: 'Deck Title', id: 'title-slide', fragmentSteps: 0, frames: 1, sourceLine: null },
+  { index: 1, indexh: 1, indexv: 0, title: 'Plain', id: 'plain', fragmentSteps: 0, frames: 1, sourceLine: 9 },
+  { index: 2, indexh: 2, indexv: 0, title: 'Grouped', id: 'grouped', fragmentSteps: 4, frames: 5, sourceLine: 20 },
+  { index: 3, indexh: 3, indexv: 0, title: 'Plain', id: 'plain-again', fragmentSteps: 1, frames: 2, sourceLine: 34 },
+]
+
+test('ranges select 1-based slides; unknown slides error', () => {
+  assert.deepEqual(parseSlideRange('1-3,5'), [1, 2, 3, 5])
+  assert.deepEqual(parseSlideRange('2'), [2])
+  assert.throws(() => parseSlideRange('0'), /bad slide range/)
+  assert.throws(() => parseSlideRange('3-2'), /bad slide range/)
+  assert.throws(() => parseSlideRange('x'), /bad slide range entry/)
+  const ok = resolveSelection(SLIDES, { range: '2-3' })
+  assert.deepEqual(ok.slides.map(s => s.id), ['plain', 'grouped'])
+  const miss = resolveSelection(SLIDES, { range: '4-6' })
+  assert.match(miss.error, /not in this deck: 5, 6/)
+})
+
+test('titles match exactly; duplicates error with candidates, never a guess', () => {
+  const solo = resolveSelection(SLIDES, { title: 'Grouped' })
+  assert.deepEqual(solo.slides.map(s => s.id), ['grouped'])
+  const dup = resolveSelection(SLIDES, { title: 'Plain' })
+  assert.match(dup.error, /matches 2 slides/)
+  assert.deepEqual(dup.candidates.map(c => c.slideIndex), [2, 4])
+  const miss = resolveSelection(SLIDES, { title: 'plain' })
+  assert.match(miss.error, /no slide titled exactly/)
+  const sub = resolveSelection(SLIDES, { title: 'Plai' })
+  assert.match(sub.error, /no slide titled exactly/)
+})
+
+test('slideId selects; selectors are exclusive', () => {
+  const ok = resolveSelection(SLIDES, { slideId: 'grouped' })
+  assert.deepEqual(ok.slides.map(s => s.title), ['Grouped'])
+  assert.match(resolveSelection(SLIDES, { slideId: 'nope' }).error, /no slide with id/)
+  assert.match(resolveSelection(SLIDES, { range: '1', title: 'x' }).error, /exactly one/)
+  assert.match(resolveSelection(SLIDES, {}).error, /exactly one/)
+})
+
+test('reuse identity requires every field; unknowns refuse', () => {
+  const base = {
+    project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
+    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1,
+    capture: { viewportW: 1400, viewportH: 6200, dsf: 1 },
+  }
+  assert.equal(identitySatisfies(base, { ...base }), true)
+  assert.equal(identitySatisfies({ ...base, deckBytes: 'h2' }, base), false)
+  assert.equal(identitySatisfies({ ...base, bridgeSha: 's2' }, base), false)
+  assert.equal(identitySatisfies({ ...base, walkVersion: 2 }, base), false)
+  assert.equal(identitySatisfies({ ...base, capture: { viewportW: 1400, viewportH: 1000, dsf: 1 } }, base), false)
+  // Revision labels ride along but never decide: deckBytes subsumes them.
+  assert.equal(identitySatisfies({ ...base, buildId: 'b2', sourceRevision: 'r9' }, base), true)
+  const { walkVersion, ...missing } = base
+  assert.equal(identitySatisfies(missing, base), false)
+  assert.equal(identitySatisfies(base, null), false)
+  assert.equal(artifactIdFor(base), sha256Hex(canonicalIdentity(base)))
+  const shuffled = { capture: base.capture, walkVersion: 1, bridgeSha: 's1', deckBytes: 'h1', buildId: 'b1', sourceRevision: 'r1', sourceFile: 'deck.qmd', deckFile: 'deck.html', project: 'd' }
+  assert.equal(artifactIdFor(shuffled), artifactIdFor(base))
+})
+
+test('restricted classes refuse capture; standard projects pass', () => {
+  assert.match(
+    captureRefusal({ projectName: 'submission-hw1-alice', pageEntry: { variant: 'slides' } }),
+    /student submission/,
+  )
+  assert.match(
+    captureRefusal({ projectName: 'ch1', pageEntry: { variant: 'solutions', source: { file: 'ch1.qmd' } } }),
+    /solution/,
+  )
+  assert.match(
+    captureRefusal({ projectName: 'hw0', pageEntry: { source: { file: 'hw0.solutions.qmd' } } }),
+    /solution/,
+  )
+  assert.equal(captureRefusal({ projectName: 'my-deck', pageEntry: { variant: 'slides', source: { file: 'd.qmd' } } }), null)
+})
+
+test('bridge extraction needs exactly one recognizable block', () => {
+  const bridge = `<script>\nvar params = 1;\n// tlda-fragment-state\n// setCurrentScrollPage\n</script>`
+  const html = `<html><head><script src="reveal.js"></script></head><body>${bridge}<script>other</script></body></html>`
+  const found = extractSlidesBridge(html)
+  assert.ok(found && found.includes('tlda-fragment-state'))
+  assert.equal(extractSlidesBridge('<html><body>no bridge</body></html>'), null)
+  assert.equal(extractSlidesBridge(`${bridge}${bridge}`), null)
+})
+
+test('read blocks interleave pinned headers with image blocks in order', () => {
+  const manifest = { artifactId: 'abc123def4567890', capturedAt: '2026-10-08T00:00:00.000Z' }
+  const states = [
+    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 2, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, png: 's2f2.png', pngBytes: 10, text: 'b text', blockCount: 1, figureCount: 0 },
+    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 1, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, png: 's2f1.png', pngBytes: 8, text: '', blockCount: 0, figureCount: 2 },
+  ]
+  const { content } = assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(8) })
+  assert.equal(content.length, 4)
+  assert.deepEqual(content.map(b => b.type), ['text', 'image', 'text', 'image'])
+  assert.match(content[0].text, /Slide 2 · frame 1\/5 · Grouped/)
+  assert.match(content[0].text, /source deck\.qmd:20 \(slide-level/)
+  assert.match(content[0].text, /artifact abc123def456/)
+  assert.match(content[0].text, /2 figure PNG\(s\)/)
+  assert.match(content[2].text, /frame 2\/5/)
+  assert.match(content[2].text, /b text/)
+  assert.equal(content[1].mimeType, 'image/png')
+  assert.ok(content[1].data.length > 0)
+  assert.throws(
+    () => assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(0) }),
+    /bytes missing/,
+  )
+  assert.throws(
+    () => assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(10 * 1024 * 1024 + 1) }),
+    /over the .* per-image ceiling/,
+  )
+})
+
+test('pointer record round-trips, caps, and finds reusable captures', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'deck-ptr-'))
+  const file = pointerRecordPath(dir, 'testing')
+  assert.deepEqual(loadPointerRecord(file), { captures: {} })
+  const identity = {
+    project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
+    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1,
+    capture: { viewportW: 1, viewportH: 1, dsf: 1 },
+  }
+  const record = { captures: {} }
+  for (let i = 0; i < 25; i++) {
+    record.captures[`id${i}`] = { identity, savedAt: `2026-01-${String(i + 1).padStart(2, '0')}` }
+  }
+  savePointerRecord(file, record)
+  const back = loadPointerRecord(file)
+  assert.equal(Object.keys(back.captures).length, 20)
+  assert.ok(!back.captures.id0, 'oldest evicted first')
+  assert.ok(findReusableCapture({ captures: { a: { identity } } }, identity))
+  assert.equal(findReusableCapture({ captures: { a: { identity } } }, { ...identity, walkVersion: 9 }), null)
+})
+
+test('walk version reads from the walk source', () => {
+  const version = readWalkVersion()
+  assert.equal(typeof version, 'number')
+  assert.ok(version >= 1)
+  assert.equal(readWalkVersion('/nonexistent-root'), null)
+})

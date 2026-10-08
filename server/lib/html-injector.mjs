@@ -2240,6 +2240,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // the two disagreed on 32 of 35 pages, agreeing only where page index
       // happened to equal h with v = 0.
       var at = Reveal.getIndices(slide) || {};
+      // Viewport-relative box of the addressed slide, for capture invokers
+      // that clip a native screenshot to it. Never throws: a report that
+      // throws would break the walk's settle, so failure reads as null and
+      // the invoker refuses to capture rather than guessing a region.
+      var slideBox = null;
+      try {
+        var rect = slide.getBoundingClientRect();
+        if (rect) slideBox = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+      } catch (boxError) { slideBox = null; }
       window.parent.postMessage({
         type: 'tlda-fragment-state',
         shapeId: shapeId,
@@ -2247,6 +2256,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         indexv: at.v || 0,
         current: current,
         total: total,
+        slideBox: slideBox,
       }, '*');
     }
 
@@ -2413,6 +2423,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           }
         }
         if (!movedByScrollPage) Reveal.slide(gotoH, gotoV, 0);
+        // Capture hold only: the linearizer walk asks the CLONE to scroll
+        // the addressed slide into its own viewport so a native screenshot
+        // sees it whole. Walk-only flag — the live navigator never sends it
+        // — and refused whenever the strip layout is applied (a laid-out
+        // deck never scrolls, see above), so reader scroll is untouched
+        // either way. The +50ms report below carries the resulting box.
+        if (e.data.scrollIntoView === true && !deckLayoutStyle) {
+          try {
+            var scrolled = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+            if (scrolled && scrolled.scrollIntoView) scrolled.scrollIntoView();
+          } catch (scrollError) { /* report still goes out; the box shows where we are */ }
+        }
         setTimeout(reportFragmentState, 50);
         setTimeout(reportSlideHeight, 50);
       }

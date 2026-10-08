@@ -31,6 +31,14 @@ const SENTINEL_RE = /^\s*tlda:(\d+)\s*$/
 const BLOCK_TAGS = new Set([
   'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'PRE',
   'BLOCKQUOTE', 'TABLE', 'FIGURE', 'DT', 'DD', 'DIV',
+  // Executable-cell output with no caption renders as a bare replaced element
+  // (an R plot is a lone <img>), not inside any block above. Without these an
+  // own-line sentinel ahead of such a cell resolves past its output onto the
+  // NEXT section's heading — a false anchor, measured on a reveal deck where
+  // line 15's sentinel stamped the following slide's h2 and the true heading
+  // sentinel then lost first-wins. Media elements anchor like blocks: readers
+  // querySelector any element, and the stamp is an attribute, not layout.
+  'IMG', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO',
 ])
 
 const OWN_LINE_BEFORE_RE = /^\s*(`{3,}|~{3,})/

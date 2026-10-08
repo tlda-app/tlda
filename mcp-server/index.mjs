@@ -43,6 +43,20 @@ import {
   PDF_WIDTH, PDF_HEIGHT, PAGE_WIDTH, PAGE_HEIGHT, PAGE_GAP,
 } from './lib/formatCoords.mjs';
 import { harnessFromEnv } from './lib/harness-adapters.mjs';
+import { parseRevealSlides } from '../server/lib/slides-parser.mjs';
+import {
+  artifactIdFor,
+  assembleDeckReadBlocks,
+  captureRefusal,
+  extractSlidesBridge,
+  findReusableCapture,
+  loadPointerRecord,
+  pointerRecordPath,
+  readWalkVersion,
+  resolveSelection,
+  savePointerRecord,
+  sha256Hex,
+} from './lib/deck-capture.mjs';
 
 import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_PORT } from '../shared/config.mjs'
 import { tldaFetch as _tldaFetch } from '../shared/http-client.mjs'
@@ -2244,6 +2258,31 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['project'],
       },
     },
+    {
+      name: 'deck_overview',
+      description: 'Lightweight ordered index of a slide deck for navigation: slide numbers, titles, fragment counts, stable ids, and slide-level QMD source lines. No images, no browser. Use the exact titles/ids it returns to select deck_read calls.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'Deck project name.' },
+        },
+        required: ['project'],
+      },
+    },
+    {
+      name: 'deck_read',
+      description: 'Read deck slides as ordered text + complete slide images: every requested fragment state arrives as a slide/fragment header with its QMD source location, the full visible slide image, and visible text. Select exactly one of range (1-based "1-3,5"), title (exact; duplicates error with candidates), or slideId; all fragment states are returned. First call for new/changed content starts async preparation and returns a receipt; the completion arrives in chat, then repeat the same call for the images.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'Deck project name.' },
+          range: { type: 'string', description: 'Contiguous 1-based slide selection, e.g. "2-4".' },
+          title: { type: 'string', description: 'Exact slide title (must match uniquely).' },
+          slideId: { type: 'string', description: 'Stable slide section id.' },
+        },
+        required: ['project'],
+      },
+    },
     ...getFleetTools(),
   ].filter(tool => ![
     'reply_note',
@@ -2409,6 +2448,76 @@ function formatStrokeResult(r, projectName, prefix, entry, agent) {
   return { content: [{ type: 'text', text }], page: pos?.page || null };
 }
 
+// ---- Deck reading: multimodal deck access over normal MCP ----
+// deck_overview serves the slide index (titles, fragment counts, stable ids,
+// slide-level source lines) from the served deck bytes — no capture, no
+// browser. deck_read serves complete per-fragment-state slide images plus
+// pinned text from a captured artifact, preparing one asynchronously on a
+// miss. Capture runs the existing client walk headless (cli/lib/deck-capture
+// drives it; the walk stays the single state enumerator) and uploads PNGs
+// to the existing upload store; a box-local pointer record maps artifact
+// identity to manifests (reuse is same-box by construction).
+
+const DECK_CAPTURE_OPTS = { viewportW: 1400, viewportH: 6200, dsf: 1 };
+
+// Resolve a deck project to its served bytes + parsed address space.
+// Returns { deckFile, sourceFile, sourceRevision, buildId, pageEntry,
+// deckHtml, slides } or throws an honest Error.
+async function resolveDeckForRead(projectName) {
+  let info;
+  try {
+    info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
+  } catch (e) {
+    throw new Error(`deck: unknown project "${projectName}" (${e.message}).`);
+  }
+  const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+  const entry = pageInfo.find(p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides)));
+  if (!entry?.file) {
+    throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
+  }
+  let deckHtml;
+  try {
+    deckHtml = await serverFetch(`/docs/${projectName}/${entry.file}`);
+  } catch (e) {
+    throw new Error(`deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
+  }
+  if (typeof deckHtml !== 'string' || !deckHtml.includes('<section')) {
+    throw new Error(`deck: built file "${entry.file}" is not deck HTML.`);
+  }
+  const { slides } = parseRevealSlides(deckHtml);
+  if (!slides.length) {
+    throw new Error(`deck: "${entry.file}" contains no reveal slides.`);
+  }
+  return {
+    deckFile: entry.file,
+    sourceFile: entry?.source?.file || null,
+    sourceRevision: info?.sourceRevision || 'unknown',
+    buildId: entry?.build?.buildId || 'unknown',
+    pageEntry: entry,
+    deckHtml,
+    slides,
+  };
+}
+
+// PNG bytes for one uploaded capture artifact: same-machine local path
+// first, else an authenticated fetch. Throws when neither yields bytes.
+async function fetchDeckPngBytes(pngUrl) {
+  const m = String(pngUrl || '').match(/[?&]path=([^&]+)/);
+  if (m) {
+    try {
+      const localPath = decodeURIComponent(m[1]);
+      if (fs.existsSync(localPath)) return fs.readFileSync(localPath);
+    } catch {
+      // Local-path probe only: any failure falls through to the fetch below.
+    }
+  }
+  const res = await _tldaFetch(pngUrl, { server: getFleetServerUrl(), token: TLDA_TOKEN, raw: true, timeoutMs: 60000 });
+  if (!res?.ok) throw new Error(`PNG fetch failed: HTTP ${res?.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new Error('PNG fetch returned no bytes');
+  return buf;
+}
+
 // Tools that need built document pages to work
 const TOOLS_NEEDING_BUILD = new Set([
   'screenshot',
@@ -2416,6 +2525,8 @@ const TOOLS_NEEDING_BUILD = new Set([
   'viewer', 'annotations',
   'draw',
   'ref',
+  'deck_overview',
+  'deck_read',
 ]);
 
 // Handle tool calls
@@ -3350,6 +3461,214 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const count = Object.keys(macros).length;
     const vnote = version ? ` (version "${version}" stored but not yet used for resolution)` : '';
     return { content: [{ type: 'text', text: `Preamble set to document "${doc}"${vnote} — ${count} macro(s) available. Your chat math and source-edit activity now render with ${doc}'s preamble; outgoing chat math is also linted with it. Physics-package commands are always available too.` }] };
+  }
+
+  if (name === 'deck_overview') {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'deck_overview: `project` is required.' }], isError: true };
+    let resolved;
+    try {
+      resolved = await resolveDeckForRead(project);
+    } catch (e) {
+      return { content: [{ type: 'text', text: e.message }], isError: true };
+    }
+    const overview = {
+      project,
+      deckFile: resolved.deckFile,
+      sourceFile: resolved.sourceFile,
+      sourceRevision: resolved.sourceRevision,
+      buildId: resolved.buildId,
+      slideCount: resolved.slides.length,
+      totalFrames: resolved.slides.reduce((n, s) => n + s.frames, 0),
+      slides: resolved.slides.map(s => ({
+        slideIndex: s.index + 1,
+        indexh: s.indexh,
+        indexv: s.indexv,
+        title: s.title,
+        id: s.id,
+        frames: s.frames,
+        fragmentSteps: s.fragmentSteps,
+        sourceLine: s.sourceLine,
+      })),
+    };
+    return { content: [{ type: 'text', text: JSON.stringify(overview, null, 2) }] };
+  }
+
+  if (name === 'deck_read') {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'deck_read: `project` is required.' }], isError: true };
+    let resolved;
+    try {
+      resolved = await resolveDeckForRead(project);
+    } catch (e) {
+      return { content: [{ type: 'text', text: e.message }], isError: true };
+    }
+    const selection = resolveSelection(resolved.slides, { range: args?.range, title: args?.title, slideId: args?.slideId });
+    if (selection.error) {
+      const extra = selection.candidates
+        ? `\nCandidates:\n${selection.candidates.map(c => `- slide ${c.slideIndex} id "${c.slideId}" (h${c.indexh}v${c.indexv})`).join('\n')}`
+        : '';
+      return { content: [{ type: 'text', text: `deck_read: ${selection.error}${extra}` }], isError: true };
+    }
+    const wantedSlides = selection.slides.map(s => s.index + 1);
+    // Artifact identity: served bytes + bridge + walk + capture opts. Any
+    // unknown refuses: reuse must never serve states it cannot pin.
+    const bridge = extractSlidesBridge(resolved.deckHtml);
+    if (!bridge) {
+      return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
+    }
+    const walkVersion = readWalkVersion(PROJECT_ROOT);
+    if (walkVersion == null) {
+      return { content: [{ type: 'text', text: 'deck_read: walk source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const identity = {
+      project,
+      deckFile: resolved.deckFile,
+      sourceFile: resolved.sourceFile,
+      sourceRevision: resolved.sourceRevision,
+      buildId: resolved.buildId,
+      deckBytes: sha256Hex(resolved.deckHtml),
+      bridgeSha: sha256Hex(bridge),
+      walkVersion,
+      capture: { ...DECK_CAPTURE_OPTS },
+    };
+    const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
+    // Ready path: one manifest covering every requested slide with all
+    // frames, served pinned to the artifact walked — never merged with
+    // live overview metadata. Any gap falls through to preparation.
+    const reusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+    if (reusable) {
+      try {
+        const bySlide = new Map();
+        for (const st of reusable.manifest.states) {
+          if (!bySlide.has(st.slideIndex)) bySlide.set(st.slideIndex, []);
+          bySlide.get(st.slideIndex).push(st);
+        }
+        const states = [];
+        for (const slide of selection.slides) {
+          const n = slide.index + 1;
+          const have = (bySlide.get(n) || []).sort((a, b) => a.frame - b.frame);
+          const frames = have.length ? have[0].totalFrames : slide.frames;
+          if (have.length !== frames || !have.every((st, i) => st.frame === i + 1)) throw new Error('incomplete');
+          states.push(...have);
+        }
+        const t0 = Date.now();
+        const bytesByKey = new Map();
+        for (const st of states) {
+          bytesByKey.set(`${st.slideIndex}:${st.frame}`, await fetchDeckPngBytes(st.pngUrl));
+        }
+        const { content } = assembleDeckReadBlocks({
+          states,
+          manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt },
+          pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+        });
+        process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
+        return { content };
+      } catch (e) {
+        process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
+      }
+    }
+    // Miss path: restricted classes refuse (captures persist to shared
+    // upload storage, which carries no per-project gating); everything
+    // else prepares asynchronously. The 30s Codex tool ceiling rules out a
+    // synchronous capture here, so preparation always takes the mailbox.
+    const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
+    if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
+    const mailbox = startOperationMailbox('deck-capture', {
+      label: `${project} slides ${wantedSlides.join(',')}`,
+      project,
+      slides: wantedSlides,
+    });
+    if (!mailbox) {
+      return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
+    }
+    const startedAt = Date.now();
+    const selectionSpec = wantedSlides.join(',');
+    (async () => {
+      let tmpDir = null;
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-deck-capture-'));
+        const runnerArgs = [
+          path.join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
+          '--server', TLDA_SERVER,
+          '--project', project,
+          '--deck-file', identity.deckFile,
+          ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
+          '--deck-sha', identity.deckBytes,
+          '--bridge-sha', identity.bridgeSha,
+          '--walk-version', String(identity.walkVersion),
+          '--source-revision', identity.sourceRevision,
+          '--build-id', identity.buildId,
+          '--slides', selectionSpec,
+          '--out', tmpDir,
+        ];
+        await new Promise((resolveRun, rejectRun) => {
+          const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
+          let stderr = '';
+          child.stderr.on('data', (d) => { stderr += d.toString(); });
+          child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
+          child.on('close', (code) => {
+            if (code === 0) resolveRun();
+            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+          });
+        });
+        const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+        if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        let totalBytes = 0;
+        for (const st of result.states) {
+          const localPng = path.join(tmpDir, st.png);
+          const uploaded = await uploadFileToServer(localPng, getFleetServerUrl());
+          st.pngUrl = uploaded.url;
+          st.pngBytes = fs.statSync(localPng).size;
+          totalBytes += st.pngBytes;
+          delete st.png;
+        }
+        const artifactId = artifactIdFor(result.identity);
+        const capturedAt = new Date().toISOString();
+        const record = loadPointerRecord(recordPath);
+        record.captures = record.captures || {};
+        record.captures[artifactId] = {
+          identity: result.identity,
+          artifactId,
+          manifest: { states: result.states, walkSummary: result.walkSummary },
+          capturedAt,
+          savedAt: capturedAt,
+          bytes: totalBytes,
+        };
+        savePointerRecord(recordPath, record);
+        const coldSec = Math.round((Date.now() - startedAt) / 1000);
+        const kb = Math.round(totalBytes / 1024);
+        // Ready announcement, not pixels: the completion says what is ready
+        // and names the exact re-call; the images arrive via that deck_read
+        // as direct blocks, which keeps range completeness independent of
+        // thread hydration caps. No thumbnail substitute for full states.
+        deliverOperationMailboxCompletion(mailbox, 'completed', {
+          label: `${project} slides ${selectionSpec}`,
+          doc: project,
+          artifactId,
+          states: result.states.length,
+          bytes: totalBytes,
+          coldMs: Date.now() - startedAt,
+          message: `Deck capture ready: ${project} slides ${selectionSpec} — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call to receive the images.`,
+        });
+      } catch (e) {
+        deliverOperationMailboxCompletion(mailbox, 'failed', {
+          label: `${project} slides ${selectionSpec}`,
+          error: e.message || String(e),
+        });
+      } finally {
+        if (tmpDir) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch (cleanupError) {
+            process.stderr.write(`[mcp] deck capture cleanup failed: ${cleanupError.message}\n`);
+          }
+        }
+      }
+    })();
+    return operationMailboxStartedResult(mailbox, {
+      extra: `project: ${project}\nselection: slides ${selectionSpec} (all fragment states)\nRepeat this same deck_read call when the completion arrives.`,
+    });
   }
 
   // Dispatch to fleet tools

@@ -88,6 +88,24 @@ test('stamp transfers sentinels onto blocks and leaves no residue', () => {
   assert.ok(!html.includes('tlda:'), 'sentinel comments must be fully stripped')
 })
 
+test('own-line sentinel ahead of bare media output stamps the media, not the next heading', () => {
+  // F1: an R plot renders as a lone <img> with no block wrapper. The cell's
+  // own-line sentinel must land on that img; resolving past it stamps the
+  // following slide's h2 (a false anchor) and costs the true heading line
+  // its first-wins stamp. Measured on a reveal deck (lines 15/20).
+  const html = `<!doctype html><html><body><div class="slides">`
+    + `<section><h2>A plot <!--tlda:13--></h2><!--tlda:15-->`
+    + `<img data-src="deck_files/figure-revealjs/plot-1.png"></section>`
+    + `<section><h2>Third slide <!--tlda:20--></h2></section>`
+    + `</div></body></html>`
+  const { html: out, stamped, unstamped } = stampQuartoSourceLines(html)
+  assert.equal(unstamped, 0)
+  assert.equal(stamped, 3)
+  assert.match(out, /<img[^>]*data-source-line="15"/)
+  assert.match(out, /<h2[^>]*data-source-line="20">Third slide<\/h2>/)
+  assert.ok(!out.includes('tlda:'), 'sentinel comments must be fully stripped')
+})
+
 test('stamp output matches the clean quarto render modulo markers', () => {
   const marked = readFileSync(new URL('./fixtures/quarto-marked-snack.html', import.meta.url), 'utf8')
   const clean = readFileSync(new URL('./fixtures/quarto-clean-snack.html', import.meta.url), 'utf8')

@@ -28,6 +28,55 @@ export function hasSlidesContainer(html) {
   return SLIDES_CONTAINER.test(html)
 }
 
+/**
+ * Fragment steps within one slide's HTML, by the same rule the deck bridge
+ * reports at runtime (`tlda-fragment-state`): distinct `data-fragment-index`
+ * values, plus one step per `.fragment` without an index. Two static
+ * adjustments keep the count equal to what the walk will report:
+ * - KaTeX `\class{fragment=N}` elements carry a numeric index but gain the
+ *   `.fragment` class only at render (the KaTeX shim adds it), so a numeric
+ *   index alone joins the set; a non-numeric index without the class does
+ *   not (the shim's /^\d+$/ gate refuses it, measured in the format).
+ * - An empty/non-numeric index WITH the class keys by its raw value,
+ *   exactly as the bridge's Set does.
+ * Grouping matches, so grouped fragments (shared index) count once here
+ * and once in the walk. Auto keys are positional within this scan; only
+ * the group COUNT crosses to callers (states = steps + 1).
+ */
+export function countFragmentSteps(sectionHtml) {
+  // Comments are not elements: a commented-out fragment must not count, the
+  // way the bridge's querySelectorAll never sees it.
+  const scanned = String(sectionHtml || '').replace(/<!--[\s\S]*?-->/g, '')
+  const groups = new Set()
+  const TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  let tag
+  let auto = 0
+  while ((tag = TAG_RE.exec(scanned)) !== null) {
+    const attrs = tag[2] || ''
+    const cls = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const classes = cls ? (cls[1] !== undefined ? cls[1] : cls[2]) : ''
+    const hasFragmentClass = classes.split(/\s+/).includes('fragment')
+    const idx = attrs.match(/\bdata-fragment-index\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    const idxVal = idx ? (idx[1] !== undefined ? idx[1] : idx[2]) : null
+    const numericIndex = idxVal !== null && /^\d+$/.test(idxVal)
+    if (!hasFragmentClass && !numericIndex) continue
+    if (idxVal !== null && (hasFragmentClass || numericIndex)) groups.add(`i:${idxVal}`)
+    else groups.add(`a:${auto++}`)
+  }
+  return groups.size
+}
+
+/**
+ * First `data-source-line` in document order within one slide's HTML: the
+ * slide's topmost stamped block (its heading when stamped), i.e. the slide's
+ * exact QMD line. Null when the render carries no stamps.
+ */
+export function firstSourceLine(sectionHtml) {
+  const scanned = String(sectionHtml || '').replace(/<!--[\s\S]*?-->/g, '')
+  const m = scanned.match(/\bdata-source-line\s*=\s*(?:"(\d+)"|'(\d+)')/)
+  return m ? Number(m[1] !== undefined ? m[1] : m[2]) : null
+}
+
 /** Deck dimensions from Reveal.initialize({ width: N, height: N }), or reveal's defaults. */
 function readDeckDimensions(html) {
   let width = 960
@@ -43,8 +92,28 @@ function readDeckDimensions(html) {
 }
 
 /**
+ * One slide entry: address + title + identity, plus the fragment frame model
+ * and the slide's source line. `fragmentSteps` counts distinct fragment
+ * groups (shared data-fragment-index counts once); `frames` is steps + 1
+ * (the unfragmented base state), matching what the linearizer walk reports
+ * per slide at runtime. `sourceLine` is the slide's exact QMD line (its
+ * topmost stamped block) or null when the render carries no stamps.
+ */
+function slideEntry(index, indexh, indexv, title, id, inner) {
+  const fragmentSteps = countFragmentSteps(inner)
+  return {
+    index, indexh, indexv,
+    title: title || `Slide ${index + 1}`,
+    id,
+    fragmentSteps,
+    frames: fragmentSteps + 1,
+    sourceLine: firstSourceLine(inner),
+  }
+}
+
+/**
  * @param {string} html - Full reveal.js HTML content
- * @returns {{ slides: Array<{index: number, title: string, id: string}>, width: number, height: number }}
+ * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null}>, width: number, height: number }}
  */
 export function parseRevealSlides(html) {
   const slides = []
@@ -76,8 +145,22 @@ export function parseRevealSlides(html) {
     if (match[0] === '</section>') {
       events.push({ type: 'close', pos: match.index })
     } else {
-      events.push({ type: 'open', attrs: match[1], pos: match.index })
+      events.push({ type: 'open', attrs: match[1], pos: match.index, tagEnd: match.index + match[0].length })
     }
+  }
+
+  // Inner HTML of the section opened at event index i (open tag excluded,
+  // matching close excluded). Empty string when no matching close exists.
+  const sectionInner = (i, openDepth) => {
+    let dd = openDepth
+    for (let j = i + 1; j < events.length; j++) {
+      if (events[j].type === 'open') dd++
+      else {
+        dd--
+        if (dd < openDepth) return content.slice(events[i].tagEnd, events[j].pos)
+      }
+    }
+    return ''
   }
 
   // Walk events to find slides, tracking (indexh, indexv) coordinates.
@@ -90,7 +173,8 @@ export function parseRevealSlides(html) {
   let indexv = 0
   let inWrapper = false  // depth-1 section that is NOT itself a slide
 
-  for (const event of events) {
+  for (let ei = 0; ei < events.length; ei++) {
+    const event = events[ei]
     if (event.type === 'open') {
       depth++
       const attrs = event.attrs || ''
@@ -121,7 +205,7 @@ export function parseRevealSlides(html) {
           let title = ''
           const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
           if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-          slides.push({ index: slideIndex++, indexh, indexv, title: title || `Slide ${slideIndex}`, id })
+          slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth)))
         } else {
           // Wrapper section — starts a new horizontal group
           indexh++
@@ -134,7 +218,7 @@ export function parseRevealSlides(html) {
         let title = ''
         const h1Match = afterSection.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/)
         if (h1Match) title = h1Match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-        slides.push({ index: slideIndex++, indexh, indexv, title: title || `Slide ${slideIndex}`, id })
+        slides.push(slideEntry(slideIndex++, indexh, indexv, title, id, sectionInner(ei, depth)))
         indexv++
       }
     } else {
@@ -183,6 +267,9 @@ export function deckPageInfo(html, filename) {
       indexv: s.indexv,
       title: s.title,
       id: s.id,
+      fragmentSteps: s.fragmentSteps,
+      frames: s.frames,
+      sourceLine: s.sourceLine,
     })),
   }
 }
