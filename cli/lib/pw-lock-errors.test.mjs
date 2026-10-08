@@ -1,14 +1,15 @@
-// Lock errors must tell contention apart from a broken lock file.
+// Lock error contract: contention and a broken lock file must be told apart.
 //
-// Measured 2026-10-08: a fenced agent's pool acquire failed six times with
-// "another agent is mid-verb" while the pool was provably free — the wrapper
-// discarded pw-lock.sh's write error and the status fallback read "unlocked".
-// A filesystem failure must surface inline (and fail fast, not burn the 20s
-// queue budget retrying an EPERM); real contention keeps queueing.
+// tryLock/lockWithWait report a live holder as contention (filesystemError
+// null, queueing preserved) and an unwritable lock path inline with the path
+// (failing fast instead of burning the queue budget). Mutual exclusion is
+// checked sequentially and under a concurrent race; the race asserts only
+// settled-state properties, since check-then-write atomicity is pre-existing
+// behavior this repair deliberately does not change.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs'
+import { spawnSync, spawn } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +19,7 @@ const { tryLock, lockWithWait } = await import('./pw.mjs')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const LOCK_SCRIPT = join(HERE, '..', '..', 'bin', 'pw-lock.sh')
+const REPO_ROOT = join(HERE, '..', '..')
 
 function runLock(args, lockPath) {
   return spawnSync('bash', [LOCK_SCRIPT, ...args], {
@@ -26,18 +28,13 @@ function runLock(args, lockPath) {
   })
 }
 
-// A fake repo root whose bin/pw-lock.sh is the real script, so the wrapper's
-// lock file lands in tmp instead of the checkout.
-function fakeRepoRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'pw-lock-root-'))
-  mkdirSync(join(root, 'bin'))
-  symlinkSync(LOCK_SCRIPT, join(root, 'bin', 'pw-lock.sh'))
-  return root
+function tmpLock(name) {
+  const dir = mkdtempSync(join(tmpdir(), name))
+  return join(dir, '.pw.lock')
 }
 
 test('pw-lock.sh: second agent sees LOCKED while a live holder owns the lock', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pw-lock-held-'))
-  const lock = join(dir, '.pw.lock')
+  const lock = tmpLock('pw-lock-held-')
   const first = runLock(['acquire', 'agent-a', '--pid', String(process.pid)], lock)
   assert.equal(first.status, 0)
   const second = runLock(['acquire', 'agent-b', '--pid', String(process.pid)], lock)
@@ -46,13 +43,46 @@ test('pw-lock.sh: second agent sees LOCKED while a live holder owns the lock', (
 })
 
 test('pw-lock.sh: release by the holder frees the lock for the next agent', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pw-lock-free-'))
-  const lock = join(dir, '.pw.lock')
+  const lock = tmpLock('pw-lock-free-')
   assert.equal(runLock(['acquire', 'agent-a', '--pid', String(process.pid)], lock).status, 0)
   assert.equal(runLock(['release', 'agent-a'], lock).status, 0)
   const next = runLock(['acquire', 'agent-b', '--pid', String(process.pid)], lock)
   assert.equal(next.status, 0)
   assert.match(next.stdout, /acquired by agent-b/)
+})
+
+test('pw-lock.sh: concurrent racers settle to one holder line; a contender then sees LOCKED', async () => {
+  const lock = tmpLock('pw-lock-race-')
+  const racers = ['r1', 'r2', 'r3', 'r4'].map(
+    who =>
+      new Promise(resolve => {
+        const child = spawn('bash', [LOCK_SCRIPT, 'acquire', who, '--pid', String(process.pid)], {
+          env: { ...process.env, TLDA_PW_LOCK: lock },
+        })
+        let out = ''
+        child.stdout.on('data', d => (out += d))
+        child.stderr.on('data', d => (out += d))
+        child.on('close', code => resolve({ who, code, out }))
+      }),
+  )
+  const results = await Promise.all(racers)
+  for (const r of results) assert.ok(r.code === 0 || r.code === 1, `${r.who} exited ${r.code}: ${r.out}`)
+  assert.ok(
+    results.some(r => /acquired by/.test(r.out)),
+    'at least one racer must acquire',
+  )
+  // Settle: whatever the race produced, a live holder blocks a contender and
+  // a free lock admits one — decided by reading the settled file, not assumed.
+  const status = runLock(['status'], lock)
+  assert.equal(status.status, 0)
+  const contender = runLock(['acquire', 'contender', '--pid', String(process.pid)], lock)
+  if (status.stdout.trim() === 'unlocked') {
+    assert.equal(contender.status, 0)
+  } else {
+    assert.equal(contender.status, 1)
+    assert.match(contender.stderr, /LOCKED by/)
+    assert.match(readFileSync(lock, 'utf8'), /^[^\t\n]+\t\d+\t\d+\n$/)
+  }
 })
 
 test('pw-lock.sh: an unwritable lock path exits 3 naming the path, not 1', () => {
@@ -66,30 +96,32 @@ test('pw-lock.sh: an unwritable lock path exits 3 naming the path, not 1', () =>
 })
 
 test('tryLock reports contention without a filesystem error', () => {
-  const root = fakeRepoRoot()
-  const lock = join(root, '.pw.lock')
-  writeFileSync(lock, `agent-a\t${Math.floor(Date.now() / 1000)}\t${process.pid}\n`)
-  const r = tryLock(root, 'agent-b')
+  const lock = tmpLock('pw-lock-tryheld-')
+  const held = runLock(['acquire', 'agent-a', '--pid', String(process.pid)], lock)
+  assert.equal(held.status, 0)
+  const r = tryLock(REPO_ROOT, 'agent-b', lock)
   assert.equal(r.ok, false)
   assert.equal(r.filesystemError, null)
   assert.match(r.detail, /LOCKED by agent-a/)
 })
 
 test('tryLock reports a filesystem failure inline with the path', () => {
-  const root = fakeRepoRoot()
-  mkdirSync(join(root, '.pw.lock'))
-  const r = tryLock(root, 'agent-b')
+  const dir = mkdtempSync(join(tmpdir(), 'pw-lock-trydeny-'))
+  const lock = join(dir, '.pw.lock')
+  mkdirSync(lock)
+  const r = tryLock(REPO_ROOT, 'agent-b', lock)
   assert.equal(r.ok, false)
   assert.ok(r.filesystemError)
   assert.match(r.filesystemError, /cannot write lock file/)
-  assert.ok(r.filesystemError.includes(join(root, '.pw.lock')))
+  assert.ok(r.filesystemError.includes(lock))
 })
 
 test('lockWithWait fails fast on a filesystem error instead of queueing', () => {
-  const root = fakeRepoRoot()
-  mkdirSync(join(root, '.pw.lock'))
+  const dir = mkdtempSync(join(tmpdir(), 'pw-lock-fast-'))
+  const lock = join(dir, '.pw.lock')
+  mkdirSync(lock)
   const start = Date.now()
-  const r = lockWithWait(root, 'agent-b', 20000)
+  const r = lockWithWait(REPO_ROOT, 'agent-b', 20000, lock)
   assert.equal(r.ok, false)
   assert.ok(r.filesystemError)
   assert.ok(Date.now() - start < 5000, `took ${Date.now() - start}ms, should not burn the queue budget`)

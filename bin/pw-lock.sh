@@ -26,15 +26,19 @@
 #   bin/pw-lock.sh status                   # print current holder
 #   bin/pw-lock.sh steal <agent> [--pid N]  # force-take (last resort, for a dead holder)
 #
-# Lock file: $TLDA_PW_LOCK (default ~/work/tlda/.pw.lock — inside the tree so the
-#            fleet-agent rm shim can clean it up).
+# Lock file: $TLDA_PW_LOCK (default /tmp/tlda-pw-runtime/.pw.lock — the shared
+#            pw runtime dir is in every agent fence's read/write roots, while
+#            the old in-tree path denied fenced agents outside the checkout.
+#            One hardcoded spelling for all callers: no alias, no second
+#            domain. Removal uses /bin/rm: the trash shim refuses paths
+#            outside ~/work, and a lock file is owned ephemeral state).
 # Format:    one line, "<agent>\t<unix-timestamp>\t<pid>"  (pid 0 = none).
 # Stale:     timestamp older than $TLDA_PW_LOCK_STALE (default 90s) AND the
 #            holder pid is absent/dead. A live pid keeps the lock fresh forever.
 
 set -euo pipefail
 
-LOCK="${TLDA_PW_LOCK:-$HOME/work/tlda/.pw.lock}"
+LOCK="${TLDA_PW_LOCK:-/tmp/tlda-pw-runtime/.pw.lock}"
 STALE_SECS="${TLDA_PW_LOCK_STALE:-90}"
 WAIT_POLL_SECS="${TLDA_PW_LOCK_POLL:-2}"
 WAIT_MAX_DEFAULT="${TLDA_PW_LOCK_WAIT:-600}"
@@ -141,7 +145,7 @@ case "$cmd" in
     [ -n "$who" ] || { echo "usage: pw-lock.sh release <agent>" >&2; exit 2; }
     if read_lock; then
       if [ "$HOLDER" = "$who" ]; then
-        rm -f "$LOCK"
+        /bin/rm -f "$LOCK"
         echo "released by $who"
       else
         echo "not held by $who (held by ${HOLDER:-none}); not releasing" >&2

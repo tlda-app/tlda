@@ -339,12 +339,18 @@ function lockScript(repoRoot) {
   return join(repoRoot, 'bin', 'pw-lock.sh')
 }
 
-function lockFile(repoRoot, session = SESSION) {
-  return join(repoRoot, session === SESSION_BASE ? '.pw.lock' : `.pw.${session}.lock`)
+// One lock file per pool session, in the shared pw runtime dir. That dir is in
+// every agent fence's read/write roots, while the old in-tree path denied
+// fenced agents outside the checkout. One hardcoded spelling for all callers
+// and harnesses: no alias, no second domain. Per-session separation kept.
+const PW_LOCK_DIR = '/tmp/tlda-pw-runtime'
+
+function lockFile(session = SESSION) {
+  return join(PW_LOCK_DIR, session === SESSION_BASE ? '.pw.lock' : `.pw.${session}.lock`)
 }
 
-function lockEnv(repoRoot, session = SESSION) {
-  return { ...process.env, TLDA_PW_LOCK: lockFile(repoRoot, session) }
+function lockEnv(lockPath = lockFile()) {
+  return { ...process.env, TLDA_PW_LOCK: lockPath }
 }
 
 // ---- hard disable (Skip's kill switch) ----
@@ -582,7 +588,7 @@ function canonicalSessionProcessesAreLive() {
 // ---- lock (short, per-verb) ----
 
 function lockStatus(repoRoot) {
-  const r = spawnSync('bash', [lockScript(repoRoot), 'status'], { encoding: 'utf8', env: lockEnv(repoRoot) })
+  const r = spawnSync('bash', [lockScript(repoRoot), 'status'], { encoding: 'utf8', env: lockEnv() })
   const out = (r.stdout || '').trim()
   if (!out || out === 'unlocked') return null
   // Status is "<holder> (acquired <N>s ago[, <pid info>])" — tolerate the
@@ -598,7 +604,7 @@ function formatLockStatus(lk) {
   return `${lk.holder} (${age}${lk.pidInfo ? `, ${lk.pidInfo}` : ''})`
 }
 
-export function tryLock(repoRoot, me) {
+export function tryLock(repoRoot, me, lockPath = lockFile()) {
   // Record THIS wrapper process as the liveness pid. A verb holds the lock only
   // for its own (short) lifetime, so while we run the pid is alive and other
   // agents queue; the instant this process exits or is killed, the pid is dead and
@@ -610,15 +616,15 @@ export function tryLock(repoRoot, me) {
   // pw-lock.sh exit 3 means the lock FILE is not writable (fence/permission) —
   // never contention. That detail rides along so callers report the real error
   // instead of guessing a holder, and so lockWithWait can fail fast on it.
-  const r = spawnSync('bash', [lockScript(repoRoot), 'acquire', me, '--pid', String(process.pid)], { encoding: 'utf8', env: lockEnv(repoRoot) })
+  const r = spawnSync('bash', [lockScript(repoRoot), 'acquire', me, '--pid', String(process.pid)], { encoding: 'utf8', env: lockEnv(lockPath) })
   const detail = ((r.stderr || '') + (r.stdout || '')).trim() || null
   if (r.status === 0) return { ok: true, detail, filesystemError: null }
-  if (r.status === 3) return { ok: false, detail, filesystemError: detail || `cannot write lock file ${lockFile(repoRoot, SESSION)}` }
+  if (r.status === 3) return { ok: false, detail, filesystemError: detail || `cannot write lock file ${lockPath}` }
   return { ok: false, detail, filesystemError: null }
 }
 
 function unlock(repoRoot, me) {
-  spawnSync('bash', [lockScript(repoRoot), 'release', me], { encoding: 'utf8', env: lockEnv(repoRoot) })
+  spawnSync('bash', [lockScript(repoRoot), 'release', me], { encoding: 'utf8', env: lockEnv() })
 }
 
 // Acquire the short lock, waiting up to ~timeoutMs for another agent's verb to
@@ -634,15 +640,15 @@ function unlock(repoRoot, me) {
 // a leak fix. It is written down here so the next person measures instead of
 // trusting the word "brief". This is also why the verb budgets above are NOT
 // derived from this number.
-export function lockWithWait(repoRoot, me, timeoutMs = 20000) {
+export function lockWithWait(repoRoot, me, timeoutMs = 20000, lockPath = lockFile()) {
   const deadline = Date.now() + timeoutMs
-  const first = tryLock(repoRoot, me)
+  const first = tryLock(repoRoot, me, lockPath)
   if (first.ok) return { ok: true, detail: first.detail, filesystemError: null }
   if (first.filesystemError) return first // unwritable lock: retrying a fence denial as a queue only burns the budget
   let last = first
   while (Date.now() < deadline) {
     spawnSync('sleep', ['0.2'])
-    last = tryLock(repoRoot, me)
+    last = tryLock(repoRoot, me, lockPath)
     if (last.ok) return { ok: true, detail: last.detail, filesystemError: null }
     if (last.filesystemError) return last
   }
@@ -1449,8 +1455,8 @@ export async function cmdPw(args, repoRoot) {
     writeDisable(me, rest.join(' '))
     // Take the browser down too, so a lock issued while it's up clears the screen.
     if (sessionOpen()) { pw(['close'], { stdio: 'inherit' }); console.log('browser reaped') }
-    spawnSync('bash', [lockScript(repoRoot), 'steal', `lock:${me}`], { encoding: 'utf8', env: lockEnv(repoRoot) })
-    spawnSync('bash', [lockScript(repoRoot), 'release', `lock:${me}`], { encoding: 'utf8', env: lockEnv(repoRoot) })
+    spawnSync('bash', [lockScript(repoRoot), 'steal', `lock:${me}`], { encoding: 'utf8', env: lockEnv() })
+    spawnSync('bash', [lockScript(repoRoot), 'release', `lock:${me}`], { encoding: 'utf8', env: lockEnv() })
     console.log('playwright LOCKED — `tlda-dev pw` will not open a browser for anyone. Unlock: tlda-dev pw unlock')
     return
   }
@@ -1680,8 +1686,8 @@ export async function cmdPw(args, repoRoot) {
     try { releaseLeases(lease => lease.metadata?.session === SESSION) } catch (error) { warnLeaseFailure('release session leases', error) }
     if (killed.length) console.log(`killed ${killed.length} playwright ${SESSION} process(es)`)
     // Reaping frees the lock regardless of holder.
-    spawnSync('bash', [lockScript(repoRoot), 'steal', `reaper:${me}`], { encoding: 'utf8', env: lockEnv(repoRoot) })
-    spawnSync('bash', [lockScript(repoRoot), 'release', `reaper:${me}`], { encoding: 'utf8', env: lockEnv(repoRoot) })
+    spawnSync('bash', [lockScript(repoRoot), 'steal', `reaper:${me}`], { encoding: 'utf8', env: lockEnv() })
+    spawnSync('bash', [lockScript(repoRoot), 'release', `reaper:${me}`], { encoding: 'utf8', env: lockEnv() })
     return
   }
 
