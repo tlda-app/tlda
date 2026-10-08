@@ -1870,9 +1870,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         (centerDefault || sec.classList.contains('center'))
       ) {
         var prevH = sec.style.getPropertyValue('height');
+        var prevPri = sec.style.getPropertyPriority('height');
         sec.style.setProperty('height', 'auto', 'important');
         var contentH = sec.scrollHeight || 0;
-        if (prevH) sec.style.setProperty('height', prevH);
+        if (prevH) sec.style.setProperty('height', prevH, prevPri);
         else sec.style.removeProperty('height');
         secTop = Math.max((rectQ.height - contentH) / 2, 0);
       }

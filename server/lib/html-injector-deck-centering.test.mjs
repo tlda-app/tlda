@@ -56,22 +56,30 @@ function extractFunction(src, name) {
   assert.fail('unbalanced braces in ' + name)
 }
 
-function stubStyle(preset = {}) {
+function stubStyle(preset = {}, presetPri = {}) {
   const props = { ...preset }
+  const pris = { ...presetPri }
   return {
     _props: props,
-    setProperty: (k, v) => {
+    setProperty: (k, v, p) => {
       props[k] = String(v)
+      if (p) pris[k] = p
+      else delete pris[k]
     },
     getPropertyValue: (k) => (k in props ? props[k] : ''),
+    getPropertyPriority: (k) => pris[k] || '',
     removeProperty: (k) => {
       delete props[k]
+      delete pris[k]
     },
   }
 }
 
-function stubSection({ scrollHeight = 100, classes = [], heightPreset } = {}) {
-  const style = stubStyle(heightPreset !== undefined ? { height: heightPreset } : {})
+function stubSection({ scrollHeight = 100, classes = [], heightPreset, heightPriority } = {}) {
+  const style = stubStyle(
+    heightPreset !== undefined ? { height: heightPreset } : {},
+    heightPriority ? { height: heightPriority } : {},
+  )
   const set = new Set(classes)
   return {
     scrollHeight,
@@ -187,6 +195,11 @@ test('the measure dance restores the previous inline height exactly', () => {
   const section = stubSection({ scrollHeight: 110, heightPreset: '500px' })
   runApplyDeckLayout([{ section, rectHeight: 1000 }], { height: 1000 })
   assert.equal(section.style.getPropertyValue('height'), '500px')
+  assert.equal(section.style.getPropertyPriority('height'), '')
+  const important = stubSection({ scrollHeight: 110, heightPreset: '500px', heightPriority: 'important' })
+  runApplyDeckLayout([{ section: important, rectHeight: 1000 }], { height: 1000 })
+  assert.equal(important.style.getPropertyValue('height'), '500px')
+  assert.equal(important.style.getPropertyPriority('height'), 'important')
   const bare = stubSection({ scrollHeight: 110 })
   runApplyDeckLayout([{ section: bare, rectHeight: 1000 }], { height: 1000 })
   assert.equal(bare.style.getPropertyValue('height'), '')
