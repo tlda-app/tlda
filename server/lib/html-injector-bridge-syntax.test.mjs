@@ -34,7 +34,11 @@ function injectedScripts() {
     if (end === -1) continue
     const raw = src.slice(open + 1, end)
     // Evaluate AS a template literal so the escaping is the runtime's, not ours.
-    const real = new vm.Script('`' + raw + '`').runInNewContext({})
+    // The slides bridge interpolates the rendered-lines bridge; stub it like
+    // the sibling deck tests do, since syntax is what's under test here.
+    const real = new vm.Script('`' + raw + '`').runInNewContext({
+      RENDERED_LINE_MEASUREMENT_BRIDGE: '',
+    })
     found.push({ name: m[1], text: real })
   }
   return found
