@@ -17,9 +17,23 @@ async function quartoBinary() {
   return path
 }
 
+// SGR (Select Graphic Rendition) runs: ESC [ numeric params m. Quarto writes
+// these to stderr even when it is not attached to a terminal, and the
+// `Output created:` record can arrive wrapped in them — a color reset
+// immediately before the record text is the observed shape. SGR changes
+// rendition, never characters, so detection reads through runs at either end
+// of the line. The reported path itself stays raw: only the decoration the
+// runs explain is ignored, and whitespace, control characters, or a second
+// record fail exactly as they would on a bare line. Other escape sequences
+// and carriage returns are left alone — this parser matches bytes it has
+// seen, not the display's stripping lens.
+const LEADING_SGR_RUN = /^(?:\x1b\[[0-9;]*m)+/
+const TRAILING_SGR_RUN = /(?:\x1b\[[0-9;]*m)+$/
+
 export function outputPathFromStderr(stderr, { projectDir, root, stdout = '', status = 0 }) {
   const prefix = 'Output created: '
   const records = String(stderr ?? '').split(/\r?\n/)
+    .map(line => line.replace(LEADING_SGR_RUN, '').replace(TRAILING_SGR_RUN, ''))
     .filter(line => line.startsWith(prefix))
     .map(line => line.slice(prefix.length))
   if (records.length !== 1) {

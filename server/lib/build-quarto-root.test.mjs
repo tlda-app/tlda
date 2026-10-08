@@ -90,3 +90,85 @@ test('a single reported record resolves to the rendered page', () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// The observed failure shape: quarto closes a color region with SGR 39
+// immediately before the record text, so the line is never bare. Detection
+// reads through the decoration and resolves the same page.
+test('a record with a leading SGR reset resolves to the rendered page', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-sgr-'))
+  try {
+    const page = join(dir, 'homework-bootstrap-solutions.html')
+    writeFileSync(page, '<!DOCTYPE html><html><head></head><body><p>x</p></body></html>')
+    const resolved = outputPathFromStderr(
+      'processing file: homework-bootstrap.solutions.qmd\n'
+      + '\x1b[39mOutput created: homework-bootstrap-solutions.html\n',
+      { projectDir: dir, root: 'homework-bootstrap.solutions.qmd' },
+    )
+    assert.equal(resolved, page)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The symmetric wrap: a colorized record region opens and closes around the
+// whole line. Same mechanism — SGR at either end is rendition, not content.
+test('an SGR-wrapped record resolves to the rendered page', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-wrap-'))
+  try {
+    const page = join(dir, 'x-solutions.html')
+    writeFileSync(page, '<!DOCTYPE html><html><head></head><body><p>x</p></body></html>')
+    const resolved = outputPathFromStderr(
+      '\x1b[32mOutput created: x-solutions.html\x1b[0m\n',
+      { projectDir: dir, root: 'x.qmd' },
+    )
+    assert.equal(resolved, page)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// Decoration does not relax the count: two wrapped records are two records,
+// and the single-record requirement rejects them with both named.
+test('duplicate SGR-wrapped records are rejected', () => {
+  assert.throws(
+    () => outputPathFromStderr(
+      '\x1b[39mOutput created: a.html\n\x1b[39mOutput created: b.html\n',
+      { projectDir: '/tmp/nowhere', root: 'x.qmd' },
+    ),
+    (error) => {
+      assert.match(error.message, /found 2: "a\.html", "b\.html"/)
+      return true
+    },
+  )
+})
+
+// Nor does it relax path validation: a control character inside the reported
+// path — raw or as an interior escape the end-runs do not explain — still
+// fails as malformed rather than resolving a scrubbed name.
+test('a wrapped record with control characters in the path is rejected', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quarto-malformed-'))
+  try {
+    assert.throws(
+      () => outputPathFromStderr(
+        '\x1b[39mOutput created: a\x07b.html\n',
+        { projectDir: dir, root: 'x.qmd' },
+      ),
+      (error) => {
+        assert.match(error.message, /reported a malformed output path/)
+        return true
+      },
+    )
+    assert.throws(
+      () => outputPathFromStderr(
+        'Output created: a\x1b[0mb.html\n',
+        { projectDir: dir, root: 'x.qmd' },
+      ),
+      (error) => {
+        assert.match(error.message, /reported a malformed output path/)
+        return true
+      },
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
