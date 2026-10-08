@@ -25,11 +25,14 @@
  *     --deck-file <file> --source-file <qmd> --deck-sha <hex>
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
- *     --slides <1-3,5> --out <dir> [--timeout-ms N]
+ *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
  *
  * --deck-sha pins the served bytes the walk must run against; drift fails
  * the run. Revision labels ride into the manifest for humans; correctness
- * rides on the byte hash.
+ * rides on the byte hash. --fragments narrows capture to 1-based frame
+ * numbers within each requested slide; omitted captures every walked state
+ * of the requested slides. A requested state the walk never reports fails
+ * the run instead of shipping short.
  *
  * Exit 0 with out/result.json on success; exit 1 with out/result.json
  * { ok:false, error } on any failure. Never partial: a failed run's PNGs
@@ -72,6 +75,7 @@ async function main() {
   const buildId = arg('build-id') || 'unknown'
   const walkVersion = Number(arg('walk-version'))
   const slidesSpec = arg('slides')
+  const fragmentsSpec = arg('fragments')
   const outDir = arg('out')
   const timeoutMs = Number(arg('timeout-ms', '600000'))
   for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
@@ -80,9 +84,14 @@ async function main() {
   if (!Number.isInteger(walkVersion)) fail(outDir, 'bad --walk-version')
   const { parseSlideRange } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   let wanted
+  let wantedFrames = null
   try {
     wanted = parseSlideRange(slidesSpec)
     if (!wanted.length) throw new Error('--slides selects no slides')
+    if (fragmentsSpec != null) {
+      wantedFrames = parseSlideRange(fragmentsSpec, 'fragment')
+      if (!wantedFrames.length) throw new Error('--fragments selects no states')
+    }
   } catch (e) {
     fail(outDir, e.message)
   }
@@ -139,42 +148,63 @@ async function main() {
     // page loads. The deck HTML responses must all equal the pinned prefetch
     // hash (a rebuild between prefetch and load fails the run instead of
     // labeling new pixels with old metadata); all other subresource bodies
-    // fold into the asset digest (the measured leg of closure identity).
+    // fold into the asset digest, which is observed-only — reported in the
+    // manifest, never matched for reuse. Deck-document body reads are
+    // tracked so the pin check below awaits the actual bytes that produced
+    // the walk; asset reads stay fire-and-forget.
     const deckPath = `/docs/${project}/${deckFile}`
     const deckHtmlBodies = []
+    const deckBodyJobs = new Set()
     const assetHashes = []
     let assetBytesTotal = 0
     page.on('response', (resp) => {
-      void (async () => {
+      let url
+      try {
+        url = new URL(resp.url())
+      } catch {
+        return
+      }
+      if (url.pathname.startsWith('/api/')) return
+      if (url.pathname === '/' || url.pathname === '/index.html') return
+      const isDeckDoc = url.pathname.endsWith(deckPath)
+      const job = (async () => {
         try {
-          const url = new URL(resp.url())
-          if (url.pathname.startsWith('/api/')) return
-          if (url.pathname === '/' || url.pathname === '/index.html') return
           const body = Buffer.from(await resp.body())
-          if (url.pathname.endsWith(deckPath)) {
+          if (isDeckDoc) {
             deckHtmlBodies.push(sha256Hex(body))
             return
           }
           assetHashes.push(`${url.pathname}|${sha256Hex(body)}`)
           assetBytesTotal += body.length
         } catch {
-          // Unreadable bodies stay out of the digest; the deck HTML leg
+          // Unreadable bodies stay out of the digests; the deck HTML leg
           // below fails closed when its bytes are missing.
         }
       })()
+      if (isDeckDoc) {
+        deckBodyJobs.add(job)
+        job.finally(() => deckBodyJobs.delete(job))
+      } else {
+        void job
+      }
     })
     await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(60000, timeoutMs) })
     // The walk's clone is opacity:0 (reader-invisible). Headless has no
     // reader: force it opaque and topmost via top-page CSS (same-origin to
-    // this page). Injected after navigation (a tag cannot survive goto) but
-    // the rule matches present AND future iframes, and the walk takes
-    // seconds to reach its first frame — no race. The walk's own behavior
-    // is unchanged; it still cannot see us.
-    await page.addStyleTag({ content: 'iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important}' })
+    // this page), with border/padding/margin zeroed so the content origin
+    // the clip math measures has nothing to hide behind. Injected after
+    // navigation (a tag cannot survive goto) but the rule matches present
+    // AND future iframes, and the walk takes seconds to reach its first
+    // frame — no race. The walk's own behavior is unchanged; it still
+    // cannot see us. (Width/height styles are content-box, so zeroing the
+    // border does not change the clone viewport the bridge lays out.)
+    await page.addStyleTag({ content: 'iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important}' })
 
     const states = []
     const seen = new Set()
     const wantedSet = new Set(wanted)
+    const wantedFrameSet = wantedFrames ? new Set(wantedFrames) : null
+    const walkedTotals = new Map()
     let walkSummary = null
     while (Date.now() < deadline) {
       const snapshot = await page.evaluate(() => ({
@@ -187,15 +217,79 @@ async function main() {
         if (Number(entry.walkVersion) !== walkVersion) {
           throw new Error(`walk version drift: served walk reports ${entry.walkVersion}, expected ${walkVersion}`)
         }
-        if (wantedSet.has(entry.slideIndex)) {
+        // Walked totals for every requested slide, captured or not, so a
+        // requested frame the walk never reported names the walked total.
+        if (wantedSet.has(entry.slideIndex) && !walkedTotals.has(entry.slideIndex)) {
+          walkedTotals.set(entry.slideIndex, entry.totalFrames)
+        }
+        if (wantedSet.has(entry.slideIndex) && (!wantedFrameSet || wantedFrameSet.has(entry.frame))) {
           const box = entry.slideBox
-          const boxOk = box && [box.x, box.y, box.w, box.h].every(Number.isFinite)
+          // The walk reports the slide box in CLONE-viewport coordinates
+          // (getBoundingClientRect inside the iframe). A page screenshot
+          // clips in PAGE-viewport coordinates, so measure the clone
+          // iframe's actual content origin and translate — never assume
+          // (0,0), and never trust a contained rectangle without it.
+          const origin = await page.evaluate(() => {
+            const frame = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes('linearize-'))
+            if (!frame) return { error: 'linearize clone iframe not found' }
+            const rect = frame.getBoundingClientRect()
+            const style = getComputedStyle(frame)
+            const num = (v) => {
+              const n = parseFloat(v)
+              return Number.isFinite(n) ? n : 0
+            }
+            const bl = num(style.borderLeftWidth)
+            const bt = num(style.borderTopWidth)
+            const br = num(style.borderRightWidth)
+            const bb = num(style.borderBottomWidth)
+            const pl = num(style.paddingLeft)
+            const pt = num(style.paddingTop)
+            const pr = num(style.paddingRight)
+            const pb = num(style.paddingBottom)
+            return {
+              x: rect.left + bl + pl,
+              y: rect.top + bt + pt,
+              contentW: rect.width - bl - br - pl - pr,
+              contentH: rect.height - bt - bb - pt - pb,
+            }
+          })
+          const where = `slide ${entry.slideIndex} frame ${entry.frame}`
+          if (origin.error) throw new Error(`${where}: ${origin.error}; refusing an unplaced capture`)
+          const boxOk = box && [box.x, box.y, box.w, box.h, origin.x, origin.y, origin.contentW, origin.contentH].every(Number.isFinite)
             && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
-            && box.x + box.w <= entry.cloneW && box.y + box.h <= entry.cloneH
-            && entry.cloneW <= VIEWPORT.w && entry.cloneH <= VIEWPORT.h
-          if (!boxOk) throw new Error(`slide ${entry.slideIndex} frame ${entry.frame}: slide box not fully inside the viewport; refusing a clipped capture`)
+            && box.x + box.w <= origin.contentW && box.y + box.h <= origin.contentH
+          if (!boxOk) throw new Error(`${where}: slide box not fully inside the clone viewport; refusing a clipped capture`)
+          // Round outward so fractional rect edges never shave a pixel, then
+          // require the translated clip inside the page viewport.
+          const clip = {
+            x: Math.floor(origin.x + box.x),
+            y: Math.floor(origin.y + box.y),
+            width: Math.ceil(origin.x + box.x + box.w) - Math.floor(origin.x + box.x),
+            height: Math.ceil(origin.y + box.y + box.h) - Math.floor(origin.y + box.y),
+          }
+          if (clip.x < 0 || clip.y < 0 || clip.width <= 0 || clip.height <= 0
+            || clip.x + clip.width > VIEWPORT.w || clip.y + clip.height > VIEWPORT.h) {
+            throw new Error(`${where}: translated clip falls outside the page viewport; refusing a cropped capture`)
+          }
+          // Overlay check: the clip center must hit the clone iframe, not
+          // app chrome above it. The clone carries pointer-events:none by
+          // construction (elementFromPoint would skip it), so lift that for
+          // the probe and restore it — rendering is unaffected either way.
+          const topmost = await page.evaluate(({ x, y }) => {
+            const frame = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes('linearize-'))
+            if (!frame) return 'clone iframe gone'
+            const prev = frame.style.pointerEvents
+            frame.style.pointerEvents = 'auto'
+            const el = document.elementFromPoint(x, y)
+            frame.style.pointerEvents = prev
+            if (!el) return 'none'
+            if (el === frame) return 'clone'
+            const cls = typeof el.className === 'string' ? el.className : ''
+            return `${el.tagName || '?'}${el.id ? `#${el.id}` : ''} ${cls}`.trim().slice(0, 120)
+          }, { x: clip.x + clip.width / 2, y: clip.y + clip.height / 2 })
+          if (topmost !== 'clone') throw new Error(`${where}: clip center is covered by ${topmost}; refusing an occluded capture`)
           const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
-          await page.screenshot({ path: join(outDir, pngName), clip: { x: box.x, y: box.y, width: box.w, height: box.h } })
+          await page.screenshot({ path: join(outDir, pngName), clip })
           const meta = metaByIndex.get(entry.slideIndex)
           if (!meta) throw new Error(`walked slide ${entry.slideIndex} is absent from served deck HTML; refusing to ship unpinned states`)
           states.push({
@@ -209,6 +303,7 @@ async function main() {
             title: meta.title,
             sourceFile,
             sourceLine: meta.sourceLine,
+            sourceLineIsHeading: meta.sourceLineIsHeading,
             png: pngName,
             box,
           })
@@ -238,16 +333,37 @@ async function main() {
     // Pin check: every deck HTML response the page actually rendered must
     // equal the pinned prefetch bytes. None observed, or any drift, fails
     // the run — pixels are never labeled with metadata from other bytes.
-    await page.waitForTimeout(500)
+    // The walk finishing proves the clone document loaded, but its body()
+    // read may still be in flight, so settle the TRACKED deck reads before
+    // judging: any other deck response satisfying nonempty while the read
+    // that produced the walk is pending would be a false pin.
+    const settleUntil = Date.now() + 15000
+    while (deckBodyJobs.size > 0 && Date.now() < settleUntil) {
+      await page.waitForTimeout(100)
+    }
+    await Promise.allSettled([...deckBodyJobs])
     if (!deckHtmlBodies.length) throw new Error('no deck HTML response observed in the page; cannot pin pixels to bytes')
     if (deckHtmlBodies.some(h => h !== deckSha)) {
       throw new Error('served deck changed during capture (walked bytes differ from pinned bytes); retry deck_read')
     }
     assetHashes.sort()
 
-    // Every requested slide must have produced at least its base state.
+    // Every requested (slide, frame) must have produced a captured state.
+    // A requested frame the walk never reported fails the run instead of
+    // shipping short: the caller re-reads the overview and re-requests.
     for (const n of wanted) {
-      if (!states.some(s => s.slideIndex === n)) throw new Error(`requested slide ${n} produced no captured states`)
+      const walked = states.filter(s => s.slideIndex === n)
+      if (wantedFrameSet) {
+        const walkedFrames = new Set(walked.map(s => s.frame))
+        const missing = [...wantedFrameSet].filter(f => !walkedFrames.has(f))
+        if (missing.length) {
+          const total = walkedTotals.get(n)
+          const totalNote = total != null ? ` (walked ${total} frame(s))` : ' (slide never walked)'
+          throw new Error(`requested slide ${n} frames ${missing.join(', ')} never appeared in the walk${totalNote}; refusing a short capture`)
+        }
+      } else if (!walked.length) {
+        throw new Error(`requested slide ${n} produced no captured states`)
+      }
     }
     const result = {
       ok: true,
@@ -260,6 +376,8 @@ async function main() {
         digest: sha256Hex(assetHashes.join('\n')),
         responses: assetHashes.length,
         bytes: assetBytesTotal,
+        scope: 'observed-subresources',
+        note: 'subresource responses observed during capture only; unreadable or still-pending bodies excluded; reported, never matched for reuse',
       },
       walkSummary,
       states,

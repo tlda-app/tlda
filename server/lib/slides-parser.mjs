@@ -67,14 +67,26 @@ export function countFragmentSteps(sectionHtml) {
 }
 
 /**
- * First `data-source-line` in document order within one slide's HTML: the
- * slide's topmost stamped block (its heading when stamped), i.e. the slide's
- * exact QMD line. Null when the render carries no stamps.
+ * First `data-source-line` stamp in document order within one slide's HTML,
+ * plus whether the stamped element is a heading. The stamp identifies the
+ * slide's topmost stamped block — its exact heading line only when the
+ * heading itself carries the stamp (a stamped paragraph above an unstamped
+ * heading is not the heading's line). Null when the render carries no
+ * stamps. Slide-level only: nothing here maps individual fragments.
  */
-export function firstSourceLine(sectionHtml) {
+export function firstSourceStamp(sectionHtml) {
   const scanned = String(sectionHtml || '').replace(/<!--[\s\S]*?-->/g, '')
-  const m = scanned.match(/\bdata-source-line\s*=\s*(?:"(\d+)"|'(\d+)')/)
-  return m ? Number(m[1] !== undefined ? m[1] : m[2]) : null
+  const TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g
+  let tag
+  while ((tag = TAG_RE.exec(scanned)) !== null) {
+    const m = (tag[2] || '').match(/\bdata-source-line\s*=\s*(?:"(\d+)"|'(\d+)')/i)
+    if (m) return { line: Number(m[1] !== undefined ? m[1] : m[2]), isHeading: /^h[1-6]$/i.test(tag[1]) }
+  }
+  return null
+}
+
+export function firstSourceLine(sectionHtml) {
+  return firstSourceStamp(sectionHtml)?.line ?? null
 }
 
 /** Deck dimensions from Reveal.initialize({ width: N, height: N }), or reveal's defaults. */
@@ -93,27 +105,30 @@ function readDeckDimensions(html) {
 
 /**
  * One slide entry: address + title + identity, plus the fragment frame model
- * and the slide's source line. `fragmentSteps` counts distinct fragment
+ * and the slide's source stamp. `fragmentSteps` counts distinct fragment
  * groups (shared data-fragment-index counts once); `frames` is steps + 1
  * (the unfragmented base state), matching what the linearizer walk reports
- * per slide at runtime. `sourceLine` is the slide's exact QMD line (its
- * topmost stamped block) or null when the render carries no stamps.
+ * per slide at runtime. `sourceLine` is the slide's topmost stamped block or
+ * null when the render carries no stamps; `sourceLineIsHeading` says whether
+ * that stamp sits on the heading (null when unstamped).
  */
 function slideEntry(index, indexh, indexv, title, id, inner) {
   const fragmentSteps = countFragmentSteps(inner)
+  const stamp = firstSourceStamp(inner)
   return {
     index, indexh, indexv,
     title: title || `Slide ${index + 1}`,
     id,
     fragmentSteps,
     frames: fragmentSteps + 1,
-    sourceLine: firstSourceLine(inner),
+    sourceLine: stamp?.line ?? null,
+    sourceLineIsHeading: stamp ? stamp.isHeading : null,
   }
 }
 
 /**
  * @param {string} html - Full reveal.js HTML content
- * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null}>, width: number, height: number }}
+ * @returns {{ slides: Array<{index: number, indexh: number, indexv: number, title: string, id: string, fragmentSteps: number, frames: number, sourceLine: number|null, sourceLineIsHeading: boolean|null}>, width: number, height: number }}
  */
 export function parseRevealSlides(html) {
   const slides = []
@@ -270,6 +285,7 @@ export function deckPageInfo(html, filename) {
       fragmentSteps: s.fragmentSteps,
       frames: s.frames,
       sourceLine: s.sourceLine,
+      sourceLineIsHeading: s.sourceLineIsHeading,
     })),
   }
 }

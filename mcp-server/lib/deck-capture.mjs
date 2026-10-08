@@ -56,21 +56,33 @@ export function readWalkVersion(projectRoot = PROJECT_ROOT) {
   }
 }
 
-/** Parse "1-3,5" (1-based slide numbers) into a sorted array. Shared by the
- * headless runner and MCP-side selection so both spell ranges one way. */
-export function parseSlideRange(spec) {
+/** Parse "1-3,5" (1-based numbers) into a sorted array. Shared by the
+ * headless runner and MCP-side selection so slides and fragment frames spell
+ * ranges one way; `label` names the thing in errors ('slide' or 'fragment'). */
+export function parseSlideRange(spec, label = 'slide') {
   const out = new Set()
   for (const part of String(spec || '').split(',')) {
     const trimmed = part.trim()
     if (!trimmed) continue
     const m = trimmed.match(/^(\d+)(?:-(\d+))?$/)
-    if (!m) throw new Error(`bad slide range entry: ${trimmed}`)
+    if (!m) throw new Error(`bad ${label} range entry: ${trimmed}`)
     const lo = Number(m[1])
     const hi = Number(m[2] || m[1])
-    if (lo < 1 || hi < lo) throw new Error(`bad slide range: ${trimmed}`)
+    if (lo < 1 || hi < lo) throw new Error(`bad ${label} range: ${trimmed}`)
     for (let n = lo; n <= hi; n++) out.add(n)
   }
   return [...out].sort((a, b) => a - b)
+}
+
+/**
+ * Stable fragment reference for one rendered state: the slide's section id
+ * when it has one, else its slide number — plus the 1-based frame. Overview
+ * advertises these; deck_read headers echo them, so a state can be named
+ * across calls without re-describing it.
+ */
+export function fragmentRef({ slideIndex, slideId, frame }) {
+  const key = slideId ? String(slideId) : `slide-${slideIndex}`
+  return `${key}:frame-${frame}`
 }
 
 export function canonicalIdentity(identity) {
@@ -85,24 +97,20 @@ export function artifactIdFor(identity) {
 
 /**
  * Whether a stored manifest's identity satisfies a current request.
- * Match fields must ALL match; anything missing or unknown refuses.
- * deckBytes pins the served HTML, but an asset-only change (edited figure)
- * leaves it identical — so the build-closure revisions match too, and an
- * untracked deck ('unknown' on either side) never reuses: raw-html decks
- * capture on every read rather than risk stale images.
+ * Match fields must ALL match; anything missing refuses, as does a revision
+ * leg present on one side and absent on the other. deckBytes pins the served
+ * HTML, but an asset-only change (edited figure) leaves it identical — so
+ * the build-closure revisions match too. Both sides 'unknown' (a raw or
+ * untracked deck, where no revision leg exists on either side) reuses on the
+ * byte-pinned legs; refusing that case would prepare forever and never serve
+ * a ready read. The observed asset digest is reported, never matched.
  */
 export function identitySatisfies(manifestIdentity, currentIdentity) {
   if (!manifestIdentity || !currentIdentity) return false
-  const keys = ['project', 'deckFile', 'sourceFile', 'deckBytes', 'bridgeSha', 'walkVersion']
+  const keys = ['project', 'deckFile', 'sourceFile', 'sourceRevision', 'buildId', 'deckBytes', 'bridgeSha', 'walkVersion']
   for (const key of keys) {
     if (manifestIdentity[key] === undefined || currentIdentity[key] === undefined) return false
     if (manifestIdentity[key] !== currentIdentity[key]) return false
-  }
-  for (const key of ['sourceRevision', 'buildId']) {
-    const a = manifestIdentity[key]
-    const b = currentIdentity[key]
-    if (a === undefined || b === undefined || a === 'unknown' || b === 'unknown') return false
-    if (a !== b) return false
   }
   const mc = manifestIdentity.capture
   const cc = currentIdentity.capture
@@ -135,15 +143,19 @@ export function captureRefusal({ projectName, pageEntry }) {
 
 /**
  * Resolve a deck_read selection against overview slides. Exactly one of
- * range (1-based "1-3,5"), title (exact), or slideId. Titles must match
- * exactly and uniquely — duplicates error with the candidates, never a
- * guess. No substring matching: overview supplies exact selectable titles.
- * Returns { slides: [{slideIndex,...}] } or { error, candidates? }.
+ * range (1-based "1-3,5"), title (exact), or slideId selects slides; the
+ * optional fragments modifier ("1-3,5", same syntax) selects 1-based frames
+ * within each selected slide, defaulting to all states. Titles and ids must
+ * match exactly and uniquely — duplicates error with the candidates, never
+ * a guess — and an empty id or an empty range errors before any preparation
+ * starts. No substring matching: overview supplies exact selectables.
+ * Returns { slides, frames } (frames null = all) or { error, candidates? }.
  */
-export function resolveSelection(slides, { range, title, slideId } = {}) {
+export function resolveSelection(slides, { range, title, slideId, fragments } = {}) {
   const given = [range !== undefined, title !== undefined, slideId !== undefined].filter(Boolean).length
   if (given !== 1) return { error: 'deck_read takes exactly one of range, title, or slideId' }
   const byIndex = new Map(slides.map(s => [s.index + 1, s]))
+  let selected
   if (range !== undefined) {
     let wanted
     try {
@@ -151,11 +163,11 @@ export function resolveSelection(slides, { range, title, slideId } = {}) {
     } catch (e) {
       return { error: e.message }
     }
+    if (wanted.length === 0) return { error: 'deck_read range selects no slides; pass a 1-based range like "2-4"' }
     const missing = wanted.filter(n => !byIndex.has(n))
     if (missing.length) return { error: `slides not in this deck: ${missing.join(', ')} (deck has ${slides.length})` }
-    return { slides: wanted.map(n => byIndex.get(n)) }
-  }
-  if (title !== undefined) {
+    selected = wanted.map(n => byIndex.get(n))
+  } else if (title !== undefined) {
     const hits = slides.filter(s => s.title === title)
     if (hits.length === 0) return { error: `no slide titled exactly ${JSON.stringify(title)}` }
     if (hits.length > 1) {
@@ -164,11 +176,36 @@ export function resolveSelection(slides, { range, title, slideId } = {}) {
         candidates: hits.map(s => ({ slideIndex: s.index + 1, slideId: s.id, indexh: s.indexh, indexv: s.indexv })),
       }
     }
-    return { slides: hits }
+    selected = hits
+  } else {
+    if (typeof slideId !== 'string' || slideId === '') {
+      return { error: 'deck_read slideId must be a nonempty exact slide id; id-less slides select by range (or by title when unique)' }
+    }
+    const hits = slides.filter(s => s.id === slideId)
+    if (hits.length === 0) return { error: `no slide with id ${JSON.stringify(slideId)}` }
+    if (hits.length > 1) {
+      return {
+        error: `slide id ${JSON.stringify(slideId)} matches ${hits.length} slides; select by range`,
+        candidates: hits.map(s => ({ slideIndex: s.index + 1, title: s.title, indexh: s.indexh, indexv: s.indexv })),
+      }
+    }
+    selected = hits
   }
-  const hit = slides.filter(s => s.id === slideId)
-  if (hit.length === 0) return { error: `no slide with id ${JSON.stringify(slideId)}` }
-  return { slides: hit }
+  if (fragments === undefined) return { slides: selected, frames: null }
+  let frames
+  try {
+    frames = parseSlideRange(fragments, 'fragment')
+  } catch (e) {
+    return { error: e.message }
+  }
+  if (frames.length === 0) return { error: 'deck_read fragments selects no states; pass 1-based frame numbers like "1-2" or omit for all states' }
+  const over = selected
+    .filter(s => frames.some(f => f > s.frames))
+    .map(s => `slide ${s.index + 1} ${JSON.stringify(s.title)} has ${s.frames} frame(s)`)
+  if (over.length) {
+    return { error: `deck_read fragments ${JSON.stringify(fragments)} exceed what is advertised: ${over.join('; ')}` }
+  }
+  return { slides: selected, frames }
 }
 
 /**
@@ -185,9 +222,9 @@ export const DECK_IMAGE_MAX_BYTES = 10 * 1024 * 1024
  * Assemble ordered MCP content blocks for captured states. Text and refs
  * come from the manifest PINNED to the walked artifact (artifactId,
  * capturedAt, per-state file:line as captured) — never merged with live
- * overview metadata. Source refs are slide-level (the slide's exact heading
- * line); the header says so, and never labels a heading line as the
- * newly revealed fragment's line.
+ * overview metadata. Source refs are slide-level; the header says exactly
+ * what the stamp identifies (heading line only when the stamp sits on the
+ * heading), and never labels a slide line as the newly revealed fragment's.
  * `pngBytesFor(state)` returns a Buffer per state; callers read files.
  */
 export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
@@ -203,10 +240,14 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
     }
     const lineRef = st.sourceFile == null
       ? '(raw html deck: no qmd source)'
-      : (st.sourceLine != null ? `${st.sourceFile}:${st.sourceLine}` : `${st.sourceFile} (line unstamped)`)
+      : st.sourceLine == null
+        ? `${st.sourceFile} (line unstamped)`
+        : st.sourceLineIsHeading === true
+          ? `${st.sourceFile}:${st.sourceLine} (slide-level: the slide's exact heading line)`
+          : `${st.sourceFile}:${st.sourceLine} (slide-level: first stamped block line, not the heading)`
     const header = [
-      `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames} · ${st.title}`,
-      `slide id ${st.slideId} (h${st.indexh}v${st.indexv}) · source ${lineRef} (slide-level: the slide's exact heading line)`,
+      `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames} · ${st.title} · ref ${fragmentRef(st)}`,
+      `slide id ${st.slideId} (h${st.indexh}v${st.indexv}) · source ${lineRef}`,
       `artifact ${manifest.artifactId.slice(0, 12)} · captured ${manifest.capturedAt} · ${bytes.length} bytes png`,
     ].join('\n')
     const body = st.text ? `\n\n${st.text}` : '\n\n(no measured text on this state)'
@@ -268,4 +309,22 @@ export function findReusableCapture(record, currentIdentity) {
     if (identitySatisfies(capture.identity, currentIdentity)) return capture
   }
   return null
+}
+
+/**
+ * Union prior captured states with newly captured ones, keyed by
+ * slide+frame with the new capture winning ties. The pointer record holds
+ * one entry per artifact identity (identity excludes selection, so every
+ * selection of one deck hashes to one id); without the union, disjoint
+ * ranges would evict each other's reusable captures on every save and
+ * ping-pong forever. Callers only merge entries whose identities satisfy —
+ * same key, same bytes — so the union never mixes decks or revisions. PNG
+ * files share the artifact dir under deterministic names, so merged states
+ * keep their bytes on disk; returns the merged states in slide/frame order.
+ */
+export function mergeCaptureStates(priorStates, newStates) {
+  const byKey = new Map()
+  for (const st of priorStates || []) byKey.set(`${st.slideIndex}:${st.frame}`, st)
+  for (const st of newStates || []) byKey.set(`${st.slideIndex}:${st.frame}`, st)
+  return [...byKey.values()].sort((a, b) => a.slideIndex - b.slideIndex || a.frame - b.frame)
 }

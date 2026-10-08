@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { countFragmentSteps, deckPageInfo, firstSourceLine, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
+import { countFragmentSteps, deckPageInfo, firstSourceLine, firstSourceStamp, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 
 // Slide/fragment/source extraction from reveal HTML. The frame model pins the
 // bridge contract: distinct fragment groups per slide (shared index counts
@@ -68,6 +68,22 @@ test('sourceLine is the slide topmost stamp or null without stamps', () => {
   assert.equal(byId['title-slide'].sourceLine, null)
   assert.equal(firstSourceLine(`<h2>No stamps</h2>`), null)
   assert.equal(firstSourceLine(`<p data-source-line='7'>x</p>`), 7)
+})
+
+test('sourceLineIsHeading is true only when the stamp sits on the heading', () => {
+  assert.deepEqual(firstSourceStamp(`<h2 data-source-line="9">Plain</h2>`), { line: 9, isHeading: true })
+  assert.deepEqual(firstSourceStamp(`<H2 DATA-SOURCE-LINE='9'>Plain</H2>`), { line: 9, isHeading: true })
+  // Stamped paragraph above an unstamped heading: the line is the block's.
+  assert.deepEqual(
+    firstSourceStamp(`<p data-source-line="4">kicker</p><h2>Title</h2>`),
+    { line: 4, isHeading: false },
+  )
+  assert.equal(firstSourceStamp(`<h2>No stamps</h2>`), null)
+  assert.equal(firstSourceStamp(`<!-- <h2 data-source-line="9">nope</h2> -->`), null)
+  const { slides } = parseRevealSlides(DECK)
+  const byId = Object.fromEntries(slides.map(s => [s.id, s]))
+  assert.equal(byId['plain'].sourceLineIsHeading, true)
+  assert.equal(byId['title-slide'].sourceLineIsHeading, null)
 })
 
 test('deckPageInfo carries the address space including frames and lines', () => {

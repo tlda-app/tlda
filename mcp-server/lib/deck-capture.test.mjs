@@ -11,8 +11,10 @@ import {
   captureRefusal,
   extractSlidesBridge,
   findReusableCapture,
+  fragmentRef,
   identitySatisfies,
   loadPointerRecord,
+  mergeCaptureStates,
   parseSlideRange,
   pointerRecordPath,
   readWalkVersion,
@@ -34,10 +36,14 @@ test('ranges select 1-based slides; unknown slides error', () => {
   assert.throws(() => parseSlideRange('0'), /bad slide range/)
   assert.throws(() => parseSlideRange('3-2'), /bad slide range/)
   assert.throws(() => parseSlideRange('x'), /bad slide range entry/)
+  assert.throws(() => parseSlideRange('x', 'fragment'), /bad fragment range entry/)
   const ok = resolveSelection(SLIDES, { range: '2-3' })
   assert.deepEqual(ok.slides.map(s => s.id), ['plain', 'grouped'])
+  assert.equal(ok.frames, null)
   const miss = resolveSelection(SLIDES, { range: '4-6' })
   assert.match(miss.error, /not in this deck: 5, 6/)
+  assert.match(resolveSelection(SLIDES, { range: '' }).error, /selects no slides/)
+  assert.match(resolveSelection(SLIDES, { range: '  ' }).error, /selects no slides/)
 })
 
 test('titles match exactly; duplicates error with candidates, never a guess', () => {
@@ -55,9 +61,43 @@ test('titles match exactly; duplicates error with candidates, never a guess', ()
 test('slideId selects; selectors are exclusive', () => {
   const ok = resolveSelection(SLIDES, { slideId: 'grouped' })
   assert.deepEqual(ok.slides.map(s => s.title), ['Grouped'])
+  assert.equal(ok.frames, null)
   assert.match(resolveSelection(SLIDES, { slideId: 'nope' }).error, /no slide with id/)
   assert.match(resolveSelection(SLIDES, { range: '1', title: 'x' }).error, /exactly one/)
   assert.match(resolveSelection(SLIDES, {}).error, /exactly one/)
+})
+
+test('slideId must be nonempty and unique, like titles', () => {
+  assert.match(resolveSelection(SLIDES, { slideId: '' }).error, /nonempty exact slide id/)
+  const dupes = [
+    { index: 0, indexh: 0, indexv: 0, title: 'A', id: 'same', fragmentSteps: 0, frames: 1, sourceLine: 1 },
+    { index: 1, indexh: 1, indexv: 0, title: 'B', id: 'same', fragmentSteps: 0, frames: 1, sourceLine: 5 },
+  ]
+  const dup = resolveSelection(dupes, { slideId: 'same' })
+  assert.match(dup.error, /matches 2 slides/)
+  assert.deepEqual(dup.candidates.map(c => c.slideIndex), [1, 2])
+  const idless = [
+    { index: 0, indexh: 0, indexv: 0, title: 'A', id: '', fragmentSteps: 0, frames: 1, sourceLine: 1 },
+    { index: 1, indexh: 1, indexv: 0, title: 'B', id: '', fragmentSteps: 0, frames: 1, sourceLine: 5 },
+  ]
+  assert.match(resolveSelection(idless, { slideId: '' }).error, /nonempty exact slide id/)
+})
+
+test('fragments default to all states and validate against advertised frames', () => {
+  const all = resolveSelection(SLIDES, { range: '3' })
+  assert.equal(all.frames, null)
+  const some = resolveSelection(SLIDES, { range: '3', fragments: '1-2,5' })
+  assert.deepEqual(some.frames, [1, 2, 5])
+  assert.match(resolveSelection(SLIDES, { range: '3', fragments: '' }).error, /selects no states/)
+  assert.match(resolveSelection(SLIDES, { range: '3', fragments: 'x' }).error, /bad fragment range entry/)
+  // Slide 3 ('Grouped') advertises 5 frames; frame 6 exceeds it.
+  assert.match(resolveSelection(SLIDES, { range: '3', fragments: '6' }).error, /has 5 frame\(s\)/)
+  // Slide 2 ('Plain') has 1 frame, so a shared "1-2" errors naming it.
+  const over = resolveSelection(SLIDES, { range: '2-3', fragments: '1-2' })
+  assert.match(over.error, /slide 2 "Plain" has 1 frame\(s\)/)
+  // Fragments modify any selector, not just ranges.
+  const byTitle = resolveSelection(SLIDES, { title: 'Grouped', fragments: '2' })
+  assert.deepEqual(byTitle.frames, [2])
 })
 
 test('reuse identity requires every field; unknowns refuse', () => {
@@ -75,9 +115,13 @@ test('reuse identity requires every field; unknowns refuse', () => {
   // change leaves served HTML identical, so revisions carry that leg.
   assert.equal(identitySatisfies({ ...base, buildId: 'b2' }, base), false)
   assert.equal(identitySatisfies({ ...base, sourceRevision: 'r9' }, base), false)
-  // Untracked decks never reuse: 'unknown' on either side refuses.
+  // A revision leg on one side only refuses; absent on both sides (raw or
+  // untracked decks) reuses on the byte-pinned legs instead of preparing
+  // forever without ever serving ready.
   assert.equal(identitySatisfies({ ...base, buildId: 'unknown' }, base), false)
   assert.equal(identitySatisfies(base, { ...base, sourceRevision: 'unknown' }), false)
+  const untracked = { ...base, sourceRevision: 'unknown', buildId: 'unknown' }
+  assert.equal(identitySatisfies(untracked, { ...untracked }), true)
   const { walkVersion, ...missing } = base
   assert.equal(identitySatisfies(missing, base), false)
   assert.equal(identitySatisfies(base, null), false)
@@ -111,20 +155,43 @@ test('bridge extraction needs exactly one recognizable block', () => {
   assert.equal(extractSlidesBridge(`${bridge}${bridge}`), null)
 })
 
+test('fragment refs name the slide id or number plus the frame', () => {
+  assert.equal(fragmentRef({ slideIndex: 2, slideId: 'grouped', frame: 1 }), 'grouped:frame-1')
+  assert.equal(fragmentRef({ slideIndex: 4, slideId: '', frame: 2 }), 'slide-4:frame-2')
+})
+
+test('capture-state merge unions disjoint ranges with the new capture winning ties', () => {
+  const prior = [
+    { slideIndex: 1, frame: 1, totalFrames: 1, pngFile: 'slide-1-frame-1.png', pngBytes: 10 },
+    { slideIndex: 2, frame: 1, totalFrames: 2, pngFile: 'slide-2-frame-1.png', pngBytes: 11 },
+    { slideIndex: 2, frame: 2, totalFrames: 2, pngFile: 'slide-2-frame-2.png', pngBytes: 12 },
+  ]
+  const fresh = [
+    { slideIndex: 2, frame: 2, totalFrames: 2, pngFile: 'slide-2-frame-2.png', pngBytes: 13 },
+    { slideIndex: 3, frame: 1, totalFrames: 1, pngFile: 'slide-3-frame-1.png', pngBytes: 14 },
+  ]
+  const merged = mergeCaptureStates(prior, fresh)
+  assert.deepEqual(merged.map(s => [s.slideIndex, s.frame]), [[1, 1], [2, 1], [2, 2], [3, 1]])
+  assert.equal(merged.find(s => s.slideIndex === 2 && s.frame === 2).pngBytes, 13)
+  assert.deepEqual(mergeCaptureStates(null, fresh).map(s => s.slideIndex), [2, 3])
+  assert.deepEqual(mergeCaptureStates(prior, []).map(s => s.slideIndex), [1, 2, 2])
+})
+
 test('read blocks interleave pinned headers with image blocks in order', () => {
   const manifest = { artifactId: 'abc123def4567890', capturedAt: '2026-10-08T00:00:00.000Z' }
   const states = [
-    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 2, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, png: 's2f2.png', pngBytes: 10, text: 'b text', blockCount: 1, figureCount: 0 },
-    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 1, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, png: 's2f1.png', pngBytes: 8, text: '', blockCount: 0, figureCount: 2 },
+    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 2, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, sourceLineIsHeading: false, png: 's2f2.png', pngBytes: 10, text: 'b text', blockCount: 1, figureCount: 0 },
+    { slideIndex: 2, indexh: 2, indexv: 0, slideId: 'grouped', frame: 1, totalFrames: 5, title: 'Grouped', sourceFile: 'deck.qmd', sourceLine: 20, sourceLineIsHeading: true, png: 's2f1.png', pngBytes: 8, text: '', blockCount: 0, figureCount: 2 },
   ]
   const { content } = assembleDeckReadBlocks({ states, manifest, pngBytesFor: () => Buffer.alloc(8) })
   assert.equal(content.length, 4)
   assert.deepEqual(content.map(b => b.type), ['text', 'image', 'text', 'image'])
-  assert.match(content[0].text, /Slide 2 · frame 1\/5 · Grouped/)
-  assert.match(content[0].text, /source deck\.qmd:20 \(slide-level/)
+  assert.match(content[0].text, /Slide 2 · frame 1\/5 · Grouped · ref grouped:frame-1/)
+  assert.match(content[0].text, /source deck\.qmd:20 \(slide-level: the slide's exact heading line\)/)
   assert.match(content[0].text, /artifact abc123def456/)
   assert.match(content[0].text, /2 figure PNG\(s\)/)
   assert.match(content[2].text, /frame 2\/5/)
+  assert.match(content[2].text, /first stamped block line, not the heading/)
   assert.match(content[2].text, /b text/)
   assert.equal(content[1].mimeType, 'image/png')
   assert.ok(content[1].data.length > 0)
