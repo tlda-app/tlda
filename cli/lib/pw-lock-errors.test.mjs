@@ -2,10 +2,12 @@
 //
 // tryLock/lockWithWait report a live holder as contention (filesystemError
 // null, queueing preserved) and an unwritable lock path inline with the path
-// (failing fast instead of burning the queue budget). Mutual exclusion is
-// checked sequentially and under a concurrent race; the race asserts only
-// settled-state properties, since check-then-write atomicity is pre-existing
-// behavior this repair deliberately does not change.
+// (failing fast instead of burning the queue budget). Sequential tests check
+// acquire/release/contended-acquire. The concurrent race pins the observed
+// discriminator — per-racer verdicts plus the settled file — and documents
+// the pre-existing check-then-write race it exposes (simultaneous acquirers
+// from a free lock can all report acquired; verified identical on pre-change
+// code), without claiming mutual exclusion the code does not provide.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs'
@@ -51,7 +53,7 @@ test('pw-lock.sh: release by the holder frees the lock for the next agent', () =
   assert.match(next.stdout, /acquired by agent-b/)
 })
 
-test('pw-lock.sh: concurrent racers settle to one holder line; a contender then sees LOCKED', async () => {
+test('pw-lock.sh: concurrent race reports per-racer verdicts; settled state decides the contender', async () => {
   const lock = tmpLock('pw-lock-race-')
   const racers = ['r1', 'r2', 'r3', 'r4'].map(
     who =>
@@ -66,23 +68,22 @@ test('pw-lock.sh: concurrent racers settle to one holder line; a contender then 
       }),
   )
   const results = await Promise.all(racers)
-  for (const r of results) assert.ok(r.code === 0 || r.code === 1, `${r.who} exited ${r.code}: ${r.out}`)
-  assert.ok(
-    results.some(r => /acquired by/.test(r.out)),
-    'at least one racer must acquire',
-  )
-  // Settle: whatever the race produced, a live holder blocks a contender and
-  // a free lock admits one — decided by reading the settled file, not assumed.
-  const status = runLock(['status'], lock)
-  assert.equal(status.status, 0)
-  const contender = runLock(['acquire', 'contender', '--pid', String(process.pid)], lock)
-  if (status.stdout.trim() === 'unlocked') {
-    assert.equal(contender.status, 0)
-  } else {
-    assert.equal(contender.status, 1)
-    assert.match(contender.stderr, /LOCKED by/)
-    assert.match(readFileSync(lock, 'utf8'), /^[^\t\n]+\t\d+\t\d+\n$/)
+  // Every verdict well-formed; at least one racer acquires (the first reader
+  // finds no file). More than one may: simultaneous readers all see a free
+  // lock — the pre-existing race, identical before this change.
+  const acquired = results.filter(r => /acquired by/.test(r.out))
+  for (const r of results) {
+    assert.ok(r.code === 0 || r.code === 1, `${r.who} exited ${r.code}: ${r.out}`)
+    assert.ok(/acquired by|LOCKED by/.test(r.out), `${r.who} has no verdict: ${r.out}`)
   }
+  assert.ok(acquired.length >= 1, 'at least one racer must acquire')
+  // Settle: a live holder blocks a contender and a free lock admits one —
+  // decided by reading the settled state, not assumed. The file holds one
+  // complete holder line (settled syntax, not an exclusion proof).
+  assert.match(readFileSync(lock, 'utf8'), /^[^\t\n]+\t\d+\t\d+\n$/)
+  const contender = runLock(['acquire', 'contender', '--pid', String(process.pid)], lock)
+  assert.equal(contender.status, 1)
+  assert.match(contender.stderr, /LOCKED by/)
 })
 
 test('pw-lock.sh: an unwritable lock path exits 3 naming the path, not 1', () => {
