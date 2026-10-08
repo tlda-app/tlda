@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { streamChildOutput, childFailureDetail } from './child-output.mjs'
@@ -54,6 +54,23 @@ function outputPathFromStderr(stderr, { projectDir, root }) {
     )
   }
   return outputPath
+}
+
+/**
+ * The render produced a file; this asks whether it produced a document. Quarto
+ * exits 0 and reports `Output created:` for a page whose body never rendered,
+ * and everything downstream retains, links, publishes, and reports success on
+ * those bytes. A page with no body element is that failure, so it throws here
+ * and the build fails with the reason on the card. The match is `<body` plus a
+ * boundary, never the bare tag: quarto writes attributes on it, and a strict
+ * `<body>` match rejects every healthy page.
+ */
+export function assertQuartoOutputHasBody(outputPath, root) {
+  const html = readFileSync(outputPath, 'utf8')
+  if (/<body[\s>]/i.test(html)) return
+  throw new Error(
+    `[quarto] ${root}: rendered HTML has no <body> (${statSync(outputPath).size} bytes at ${outputPath})`,
+  )
 }
 
 /**
@@ -128,5 +145,6 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
     detach()
   }
   const outputPath = outputPathFromStderr(output.stderr, { projectDir, root })
+  assertQuartoOutputHasBody(outputPath, root)
   return { root, ms: Date.now() - startedAt, outputPath }
 }
