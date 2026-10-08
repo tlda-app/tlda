@@ -305,6 +305,11 @@ const ALLOWED = {
       + 'library speaks the fleet protocol and would carry neither leg, and routing this through it would '
       + 'prove the library. Endpoints: /ws/fleet-daemon and /ws/fleet.',
   },
+  'server/lib/rpc-reply-unknown-caller-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Drives /ws/fleet-daemon raw to prove a daemon rpc-reply for a dead caller is still acked on the wire and named in the server log. The ack frame crossing the socket is the whole claim -- routing through the transport library would test the library instead of the server envelope path. Endpoint: /ws/fleet-daemon.',
+  },
   // --- exceptions: protocols the fleet transport does not carry ------------
   'src/voice.mjs': {
     count: 2,
