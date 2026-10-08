@@ -1770,12 +1770,22 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // the top and ends that far past the box: measured, every grown slide on
       // one deck overshot by exactly its offset (worst 234px), and the
       // strip-sized iframe viewport cut it there -- the severed equation at the
-      // frame with empty canvas below. Pin the section to the page top instead:
-      // tops parallel, bottoms free. Short slides are already effectively top
-      // (a centred 1000-box in a 1000-page sits at 0), so only grown slides
-      // move, upward into their own frames. Direct child only: anything nested
-      // keeps reveal's behaviour relative to its outer.
+      // frame with empty canvas below. Pin grown sections to the page top:
+      // tops parallel, bottoms free.
+      //
+      // Fitting pages keep paged reveal's vertical centring instead. Paged
+      // reveal centres sparse content in the slide box (its layout() sets
+      // top=(H-contentH)/2 per slide); pinning those too dragged every
+      // title/section slide to the top-left corner (measured: "Review" at
+      // y≈25 in the app against y≈455 static). A column flexbox with centred
+      // content reproduces that placement -- the same (H-contentH)/2 offset --
+      // without measuring anything, and it is immune to reveal's own
+      // layout() re-asserting inline tops, which CSS !important beats.
+      // Block children stack exactly as in block flow, so only the vertical
+      // offset changes. Direct child only: anything nested keeps reveal's
+      // behaviour relative to its outer.
       '.reveal-viewport.reveal-scroll .scroll-page-content>section{top:0!important;left:0!important;transform:none!important}',
+      '.reveal-viewport.reveal-scroll .scroll-page:not(.tlda-grown) .scroll-page-content>section{display:flex!important;flex-direction:column!important;justify-content:center!important}',
       // Reveal's scroll-snap markers. They are siblings of the slide inside
       // .scroll-page, they inherit the strip's height the same way the boxes
       // above did -- measured at 1290 x 31000, 39 of them -- and being later in
@@ -1792,6 +1802,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       '.reveal-viewport.reveal-scroll .scroll-page{background:transparent!important}',
     ].join('\\n');
 
+    // The parent grows a rect exactly when the measured content height
+    // exceeds the authored height (deckLayout), so a rect taller than
+    // authored IS grown by the same numbers -- not a second opinion, and
+    // the same getConfig() call the extent reported, so it cannot disagree.
+    var authoredHeight = (Reveal.getConfig ? Reveal.getConfig().height : 0) || 700;
     var byIndex = {};
     for (var i = 0; i < layout.rects.length; i++) byIndex[layout.rects[i].index] = layout.rects[i];
     for (var p = 0; p < pages.length; p++) {
@@ -1807,6 +1822,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-width', rect.width + 'px');
       pages[p].style.setProperty('--slide-height', rect.height + 'px');
       pages[p].style.setProperty('--slide-scale', '1');
+      // Grown pages pin their section top (the severed-equation repair);
+      // fitting pages centre their content like paged reveal. Toggled both
+      // ways: late arrivals that grow a slide re-mark it on the re-posted
+      // layout, and only then.
+      pages[p].classList.toggle('tlda-grown', rect.height > authoredHeight);
     }
 
     // Reveal sizes its scroll-view page boxes from the viewport at layout
