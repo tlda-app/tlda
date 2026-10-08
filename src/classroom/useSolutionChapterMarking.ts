@@ -22,15 +22,6 @@ import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
 
-/**
- * Whether one of this document's pages is the assignment's book page.
- *
- * `pageFiles` on a project are paths like `app/book/homework/x-solutions.html`,
- * and a page's `src` is that path under the project's base. Comparing by suffix
- * rather than by equality is deliberate: the record stores the project-relative
- * path and the page carries a URL, and the only part that is the same string in
- * both is the tail.
- */
 /** The rendered page of one student's handed-in work. */
 async function submissionPageUrl(contentRef: string, pagePath?: string | null): Promise<string | null> {
   // A submission that carries its own page needs no build record: the file is
