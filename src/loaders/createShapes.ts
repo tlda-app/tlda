@@ -5,6 +5,7 @@
  */
 import type { Editor, TLPageId, TLShapeId } from 'tldraw'
 import type { SvgDocument } from './types'
+import { sameDocumentIgnoringReloadToken } from '../html-page-navigation-helpers'
 
 function htmlPageSourceProp(source: SvgDocument['pages'][number]['source']) {
   // Page source arrives in two shapes: the typed markdown form
@@ -440,12 +441,18 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
       continue
     }
     if (!isHtmlPageShape(shape)) continue
+    // The served URL carries the last reload's token while page.src is
+    // canonical. The token is the reloader's nonce, not a document address,
+    // so a URL that names the same document apart from it is kept: rewriting
+    // it here would navigate the frame to a URL reloadHtmlPages supersedes
+    // immediately after. Any other URL change still rewrites.
+    const keepUrl = sameDocumentIgnoringReloadToken(shape.props?.url || '', page.src)
     if (
       shape.x === page.bounds.x &&
       shape.y === page.bounds.y &&
       shape.props?.w === page.bounds.w &&
       shape.props?.h === page.bounds.h &&
-      shape.props?.url === page.src
+      (shape.props?.url === page.src || keepUrl)
     ) continue
     putHtmlPageShape(editor, {
       ...shape,
@@ -456,7 +463,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
         ...shape.props,
         w: page.bounds.w,
         h: page.bounds.h,
-        url: page.src,
+        url: keepUrl ? shape.props.url : page.src,
       },
     })
     changed = true

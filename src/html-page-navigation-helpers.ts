@@ -65,6 +65,30 @@ export function htmlPageReloadUrl(url: string, timestamp: number) {
   return hash ? `${next}#${hash}` : next
 }
 
+/**
+ * The URL with the reload token removed, for comparing a shape's served URL
+ * against the loader's canonical page src. The token is a cache-busting
+ * nonce the reloader owns: it distinguishes one load from the next, never one
+ * document from another. Treating a token-only difference as a new document
+ * rewrites the shape to a URL the reloader immediately supersedes, so the
+ * frame navigates twice per reload; every other URL difference still rewrites.
+ */
+export function withoutReloadToken(url: string): string {
+  const [base, hash = ''] = String(url || '').split('#', 2)
+  const [path, query = ''] = base.split('?', 2)
+  if (!query) return hash ? `${base}#${hash}` : base
+  const params = new URLSearchParams(query)
+  params.delete('_tldaReload')
+  const next = params.toString()
+  const rebuilt = next ? `${path}?${next}` : path
+  return hash ? `${rebuilt}#${hash}` : rebuilt
+}
+
+/** True when the two URLs name the same document apart from the reload token. */
+export function sameDocumentIgnoringReloadToken(a: string, b: string): boolean {
+  return withoutReloadToken(a) === withoutReloadToken(b)
+}
+
 export function htmlPageFileFromUrl(url: string, basePath: string, locationHref = window.location.href) {
   const baseUrl = new URL(basePath, locationHref)
   const pageUrl = new URL(url, locationHref)
