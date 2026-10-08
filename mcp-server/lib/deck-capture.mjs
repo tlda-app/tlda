@@ -7,7 +7,8 @@
  * buildId alone is insufficient when served CSS/bridge/capture code changes
  * independently: reuse serves a manifest only when deck revision, walk
  * version, served bridge hash, and capture options ALL match. Anything
- * unknown fails closed to regeneration — never to a stale serve.
+ * unknown fails closed — never to a stale serve; untracked decks error
+ * upfront rather than preparing endlessly or reusing blindly.
  */
 
 import { createHash } from 'node:crypto'
@@ -97,20 +98,26 @@ export function artifactIdFor(identity) {
 
 /**
  * Whether a stored manifest's identity satisfies a current request.
- * Match fields must ALL match; anything missing refuses, as does a revision
- * leg present on one side and absent on the other. deckBytes pins the served
- * HTML, but an asset-only change (edited figure) leaves it identical — so
- * the build-closure revisions match too. Both sides 'unknown' (a raw or
- * untracked deck, where no revision leg exists on either side) reuses on the
- * byte-pinned legs; refusing that case would prepare forever and never serve
- * a ready read. The observed asset digest is reported, never matched.
+ * Match fields must ALL match; anything missing refuses, and an 'unknown'
+ * revision leg on either side refuses too — reusing an untracked deck by
+ * HTML hash alone would serve possibly-stale images as current whenever an
+ * asset changed without touching the deck bytes. Untracked decks error
+ * upfront via unsupportedIdentity (no endless preparation); this refuses
+ * them here as the backstop, including manifests saved by earlier builds.
+ * The observed asset digest is reported, never matched.
  */
 export function identitySatisfies(manifestIdentity, currentIdentity) {
   if (!manifestIdentity || !currentIdentity) return false
-  const keys = ['project', 'deckFile', 'sourceFile', 'sourceRevision', 'buildId', 'deckBytes', 'bridgeSha', 'walkVersion']
+  const keys = ['project', 'deckFile', 'sourceFile', 'deckBytes', 'bridgeSha', 'walkVersion']
   for (const key of keys) {
     if (manifestIdentity[key] === undefined || currentIdentity[key] === undefined) return false
     if (manifestIdentity[key] !== currentIdentity[key]) return false
+  }
+  for (const key of ['sourceRevision', 'buildId']) {
+    const a = manifestIdentity[key]
+    const b = currentIdentity[key]
+    if (a === undefined || b === undefined || a === 'unknown' || b === 'unknown') return false
+    if (a !== b) return false
   }
   const mc = manifestIdentity.capture
   const cc = currentIdentity.capture
@@ -119,6 +126,25 @@ export function identitySatisfies(manifestIdentity, currentIdentity) {
     if (mc[key] !== cc[key]) return false
   }
   return true
+}
+
+/**
+ * Prototype freshness boundary: capture requires a tracked revision
+ * identity (sourceRevision and buildId both known). Served HTML bytes alone
+ * cannot detect an asset-only change — an edited figure leaves deck bytes
+ * identical — so an untracked deck can neither reuse a prior capture as
+ * current nor prepare one it could later claim fresh: the first is a
+ * stale-current lie, the second an endless preparation that never serves.
+ * Returns an error string when capture cannot honestly proceed, or null
+ * when the identity supports capture. Overview never calls this: the index
+ * is navigation over current bytes, not a freshness claim about captures.
+ */
+export function unsupportedIdentity(identity) {
+  if (!identity) return 'missing capture identity'
+  if (identity.sourceRevision === 'unknown' || identity.buildId === 'unknown') {
+    return `untracked deck identity (sourceRevision ${JSON.stringify(identity.sourceRevision)}, buildId ${JSON.stringify(identity.buildId)}): this prototype captures only tracked decks, where revision identity lets reuse verify freshness against asset-only changes. Track the deck so its pages carry build provenance, then retry`
+  }
+  return null
 }
 
 /**

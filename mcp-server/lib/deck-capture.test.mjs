@@ -21,6 +21,7 @@ import {
   resolveSelection,
   savePointerRecord,
   sha256Hex,
+  unsupportedIdentity,
 } from './deck-capture.mjs'
 
 const SLIDES = [
@@ -115,19 +116,29 @@ test('reuse identity requires every field; unknowns refuse', () => {
   // change leaves served HTML identical, so revisions carry that leg.
   assert.equal(identitySatisfies({ ...base, buildId: 'b2' }, base), false)
   assert.equal(identitySatisfies({ ...base, sourceRevision: 'r9' }, base), false)
-  // A revision leg on one side only refuses; absent on both sides (raw or
-  // untracked decks) reuses on the byte-pinned legs instead of preparing
-  // forever without ever serving ready.
+  // 'unknown' on either side refuses — even both sides, since an
+  // asset-only change leaves deck bytes identical and hash-only reuse of an
+  // untracked deck would serve stale images as current. Untracked decks
+  // error upfront instead (unsupportedIdentity), never looping or lying.
   assert.equal(identitySatisfies({ ...base, buildId: 'unknown' }, base), false)
   assert.equal(identitySatisfies(base, { ...base, sourceRevision: 'unknown' }), false)
   const untracked = { ...base, sourceRevision: 'unknown', buildId: 'unknown' }
-  assert.equal(identitySatisfies(untracked, { ...untracked }), true)
+  assert.equal(identitySatisfies(untracked, { ...untracked }), false)
   const { walkVersion, ...missing } = base
   assert.equal(identitySatisfies(missing, base), false)
   assert.equal(identitySatisfies(base, null), false)
   assert.equal(artifactIdFor(base), sha256Hex(canonicalIdentity(base)))
   const shuffled = { capture: base.capture, walkVersion: 1, bridgeSha: 's1', deckBytes: 'h1', buildId: 'b1', sourceRevision: 'r1', sourceFile: 'deck.qmd', deckFile: 'deck.html', project: 'd' }
   assert.equal(artifactIdFor(shuffled), artifactIdFor(base))
+})
+
+test('untracked identities are unsupported for capture; tracked pass', () => {
+  const tracked = { sourceRevision: 'r1', buildId: 'b1' }
+  assert.equal(unsupportedIdentity(tracked), null)
+  assert.match(unsupportedIdentity({ sourceRevision: 'unknown', buildId: 'b1' }), /untracked deck identity/)
+  assert.match(unsupportedIdentity({ sourceRevision: 'r1', buildId: 'unknown' }), /untracked deck identity/)
+  assert.match(unsupportedIdentity({ sourceRevision: 'unknown', buildId: 'unknown' }), /tracked decks/)
+  assert.match(unsupportedIdentity(null), /missing capture identity/)
 })
 
 test('restricted classes refuse capture; standard projects pass', () => {

@@ -59,6 +59,7 @@ import {
   resolveSelection,
   savePointerRecord,
   sha256Hex,
+  unsupportedIdentity,
 } from './lib/deck-capture.mjs';
 
 import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_PORT } from '../shared/config.mjs'
@@ -3611,6 +3612,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       walkVersion,
       capture: { ...DECK_CAPTURE_OPTS },
     };
+    // Freshness boundary before either path: untracked decks error upfront
+    // here, never preparing endlessly nor reusing blindly as current.
+    const unsupported = unsupportedIdentity(identity);
+    if (unsupported) {
+      return { content: [{ type: 'text', text: `deck_read: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
+    }
     const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
     // Ready path: one manifest covering every requested (slide, frame),
     // served pinned to the artifact walked — never merged with live
