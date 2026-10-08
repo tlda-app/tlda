@@ -94,6 +94,7 @@ export class DaemonDeliveryRuntime {
     this.minUnansweredAgeMs = minUnansweredAgeMs
     this._depthWarned = false
     this._depthWarnCheckedAt = 0
+    this.lastAckAt = null
   }
 
   send(message) {
@@ -132,6 +133,9 @@ export class DaemonDeliveryRuntime {
 
   handleAck(outboxId) {
     if (!outboxId) return
+    // Upload-direction liveness for the send-stall watchdog: every ack proves
+    // a frame we sent arrived and was processed.
+    this.lastAckAt = this.now()
     const row = this.outbox.get(outboxId)
     this.recordActivityDelivery('daemonAcked', row?.payload || { type: row?.type || 'unknown' })
     if (row?.type === 'rpc-reply') {

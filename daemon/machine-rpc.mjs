@@ -34,6 +34,7 @@ export function createMachineRpc({
   if (typeof sendMsg !== 'function') throw new Error('createMachineRpc requires sendMsg')
 
   let requestSeq = 0
+  let lastMatchedReplyAt = null
   const maxExecutions = Math.max(0, Math.floor(Number(replayLimit) || 0))
   const pendingReplies = new Map()
   const handlers = new Map()
@@ -172,6 +173,10 @@ export function createMachineRpc({
   function handleReply(msg) {
     if (!msg?.id || !pendingReplies.has(msg.id)) return false
     const pending = pendingReplies.get(msg.id)
+    // Upload-direction liveness for the send-stall watchdog: a matched reply
+    // proves the request arrived and was answered. Replies for dead ids say
+    // nothing and must not refresh it.
+    lastMatchedReplyAt = now()
     if (msg.error) pending.reject(new Error(msg.error?.message || msg.error))
     else pending.resolve(msg.result)
     return true
@@ -202,5 +207,7 @@ export function createMachineRpc({
     handleReply,
     requestWithReply,
     clearPending,
+    pendingReplyCount: () => pendingReplies.size,
+    lastMatchedReplyAt: () => lastMatchedReplyAt,
   }
 }

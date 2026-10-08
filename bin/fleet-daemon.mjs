@@ -109,6 +109,7 @@ import {
   projectJsonlAgentsFromProcessBindings,
 } from '../daemon/jsonl-local-bindings.mjs'
 import { createMachineRpc } from '../daemon/machine-rpc.mjs'
+import { createSendStallWatchdog } from '../daemon/send-stall-watchdog.mjs'
 import { createTerminalRpc } from '../daemon/terminal-rpc.mjs'
 import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
@@ -416,6 +417,7 @@ let daemonMintCore
 
 let _rws = null  // ResilientWS instance, created at startup
 let _serverReady = false
+let _lastServerInboundAtMs = null  // last open/message/ping, for the send-stall watchdog
 let agents = []                   // current agent list (from welcome / updates)
 let agentStatusSeq = 0
 let serverProjects = []           // unfiltered project list from this world server
@@ -2597,6 +2599,7 @@ function connect() {
     // not a teardown predicate; ResilientWS reconnects on close/error,
     // connect-timeout, or send failure.
     heartbeatTimeoutMs: 90_000,
+    onActivity: () => { _lastServerInboundAtMs = Date.now() },
     onRetryScheduled: (attemptId, delayMs) => {
       traceGate1('retry-scheduled', {
         daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
@@ -2690,7 +2693,28 @@ function connect() {
     },
   })
   _rws.connect()
+  // Send-stall watchdog with recovery: on 2026-10-08 the upload direction
+  // stalled ~14 min on a live socket with ~0 acks while pings still arrived,
+  // and nothing reconnected because no signal watches upload drought. Past
+  // the threshold with outbound work pending, recycle the socket: fresh TCP
+  // state plus durable re-offer clears a wedge at any layer below the app.
+  sendStallWatchdog.start()
 }
+
+// Created once the transport pieces exist; started with the connection above.
+const sendStallWatchdog = createSendStallWatchdog({
+  getState: () => ({
+    connected: _rws?.connected === true,
+    inflight: daemonDelivery.inflight.size,
+    pendingRpcs: machineRpc.pendingReplyCount(),
+    bufferedAmount: _rws?.bufferedAmount ?? 0,
+    lastAckAt: daemonDelivery.lastAckAt,
+    lastMatchedReplyAt: machineRpc.lastMatchedReplyAt(),
+    lastInboundAt: _lastServerInboundAtMs,
+  }),
+  recycle: () => _rws?.reconnect(),
+  log: (message) => log.warn(message),
+})
 
 function reconcileRoster(reason) {
   _lastSessionWatcherRosterSig = reconcileDaemonRoster({

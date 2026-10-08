@@ -87,6 +87,10 @@ export class ResilientWS {
   get ws() { return this._ws }
   get connected() { return this._ws?.readyState === WebSocket.OPEN }
   get attemptId() { return this._lastAttemptId }
+  // Bytes queued in the socket that the peer has not read yet. The send-stall
+  // watchdog reads this: unbounded growth with no acks is the upload direction
+  // dying while `send()` keeps reporting success.
+  get bufferedAmount() { return this._ws?.bufferedAmount ?? 0 }
 
   send(obj) {
     if (!this.connected) return false
