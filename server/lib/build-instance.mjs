@@ -108,21 +108,26 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
 // copying bytes, so carrying a 357MB render tree costs metadata instead of a
 // read and a write of every file.
 //
-// A REFUSED CLONE THROWS. There is no fallback copy: substituting a byte copy of
-// a 357MB tree is a different operation with a different cost, and choosing it
-// silently is the fallback this repository forbids -- reporting it in a timing
-// line afterwards does not authorize it. So the consequence is deliberate and
-// worth stating plainly: on a filesystem that cannot clone, qmd builds FAIL
-// rather than run slowly. `cp -Rc` was verified on both filesystems that matter
-// on the iMac -- the projects directory and the executor tmpdir -- before this
+// A REFUSED CLONE THROWS. There is no silent fallback copy: substituting a byte
+// copy of a 357MB tree is a different operation with a different cost, and
+// choosing it silently is the fallback this repository forbids -- reporting it
+// in a timing line afterwards does not authorize it. The one exception is the
+// GNU retry below, which is an explicit measured spelling rather than a silent
+// substitution. `cp -Rc` was verified on both filesystems that matter on the
+// iMac -- the projects directory and the executor tmpdir -- before this
 // landed, which is a measurement of that box today rather than a guarantee.
 //
-// A MISSING FLAG RETRIES WITH THE PORTABLE SPELLING. That is not the forbidden
-// fallback: GNU cp has no `-c`, and `cp --reflink=always -RP` is the same
-// operation -- reflink or fail, never a silent byte copy -- spelled portably.
-// On 2026-10-08 every week3 unit build on PIC (Linux) failed with
-// `cp: invalid option -- 'c'` because only the Darwin spelling was tried, on
-// filesystems that clone perfectly well.
+// A MISSING FLAG RETRIES WITH THE PORTABLE SPELLING. GNU cp has no `-c`, so
+// the retry is `cp --reflink=auto -RP`: reflink where the filesystem allows,
+// byte copy otherwise. That copy is the one case this file permits, and it is
+// permitted by measurement, not by tolerance: on PIC the source
+// (/app/server/persist, device 65056) and the destination (/tmp, device 21)
+// are different filesystems, so a reflink is impossible and `--reflink=always`
+// refuses every build with `Invalid cross-device link` (measured 2026-10-08
+// on the app machine, including a dry `--reflink=auto` across those mounts).
+// On 2026-10-08 every week3 unit build on PIC failed first with
+// `cp: invalid option -- 'c'` because only the Darwin spelling was tried,
+// then on the `--reflink=always` retry for exactly this reason.
 //
 // One AWAITED subprocess per carried tree, three per build, not one per file: this
 // repository measured per-file spawning at ~8.5ms, where 800 files cost 6755ms
@@ -144,7 +149,7 @@ function isCloneFlagUnsupported(error) {
 function cloneFailure(from, into, error, retried) {
   const detail = [error?.code ? `exit ${error.code}` : null, String(error?.stderr || '').trim() || error?.message]
     .filter(Boolean).join(' — ')
-  const via = retried ? ' (`cp -Rc` unsupported here, `--reflink=always -RP` also refused)' : ''
+  const via = retried ? ' (`cp -Rc` unsupported here, `--reflink=auto -RP` also refused)' : ''
   return new Error(`[instance] cannot clone ${from} to ${into}: ${detail}${via}`, { cause: error })
 }
 
@@ -158,10 +163,12 @@ async function cloneTree(from, into) {
   // clone would have held the loop for every browser, every agent and the
   // voice relay. Both attempts below stay awaited for the same reason.
   //
-  // A REFUSED CLONE STILL THROWS, on either spelling. No substitute byte copy:
-  // that is a different operation with a different cost, and choosing it
-  // silently is the fallback this repository forbids. The partial destination
-  // goes with the instance its owner removes, not from here.
+  // A REFUSED CLONE STILL THROWS, on either spelling. The `--reflink=auto`
+  // retry already copies bytes where a reflink is impossible, so a refusal
+  // past it is genuine (an unreadable path, a full disk), not a spelling
+  // problem -- and substituting anything further would be the silent fallback
+  // this repository forbids. The partial destination goes with the instance
+  // its owner removes, not from here.
   //
   // NO LOCAL CLEANUP. `materializeBuildInstance` already owns the whole
   // allocated `instanceRoot`: it catches this throw, removes that tree, and if
@@ -176,7 +183,7 @@ async function cloneTree(from, into) {
   } catch (error) {
     if (!isCloneFlagUnsupported(error)) throw cloneFailure(from, into, error, false)
     try {
-      await execFileAsync('cp', ['--reflink=always', '-RP', from, into])
+      await execFileAsync('cp', ['--reflink=auto', '-RP', from, into])
       return
     } catch (retryError) {
       throw cloneFailure(from, into, retryError, true)

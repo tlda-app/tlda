@@ -244,23 +244,36 @@ test('a clone that cannot be performed fails instead of copying', async () => {
 
 // A cp WITHOUT the clonefile flag must get the portable spelling, not a
 // failure. GNU cp (Linux) rejects `-c` with `cp: invalid option -- 'c'`; the
-// clone retries as `--reflink=always -RP`, which is the same reflink-or-fail
-// operation. On 2026-10-08 every week3 unit build on PIC failed this way
-// because only the Darwin spelling was tried.
+// clone retries as `--reflink=auto -RP`, which reflinks where the filesystem
+// allows and copies bytes otherwise. On 2026-10-08 every week3 unit build on
+// PIC failed first on the Darwin-only spelling, then on the `--reflink=always`
+// retry, because PIC's source (/app/server/persist) and destination (/tmp)
+// are different devices and a reflink cannot cross devices.
 //
 // Driven with a shim `cp` first on PATH that refuses `-c` exactly the way GNU
-// does and emulates a successful `--reflink` by delegating to the real binary
-// without the flag (this box's cp has no `--reflink`; the bytes landing is
-// what the test asserts, and the call log proves which spelling ran).
+// does and emulates `--reflink` by delegating to the real binary without the
+// flag (this box's cp has no `--reflink`; the bytes landing is what the test
+// asserts, and the call log proves which spelling ran). With
+// CP_SHIM_CROSS_DEVICE=1 the shim additionally refuses `--reflink=always`
+// exactly the way GNU does across devices, while `--reflink=auto` still
+// succeeds by copying -- which is the PIC case.
 const writeGnuCpShim = (bin, callsLog) => {
   writeFileSync(join(bin, 'cp'), [
     '#!/bin/sh',
     // The test's tmp paths contain no spaces; the shim does not quote for them.
     'printf \'%s\\n\' "$*" >> "$CP_SHIM_LOG"',
+    'if [ "$CP_SHIM_CROSS_DEVICE" = 1 ]; then',
+    '  for a in "$@"; do',
+    '    case "$a" in --reflink=always)',
+    '      echo "cp: failed to clone: Invalid cross-device link" >&2',
+    '      exit 1;;',
+    '    esac',
+    '  done',
+    'fi',
     'for a in "$@"; do',
-    '  case "$a" in --reflink=always)',
+    '  case "$a" in --reflink=auto)',
     '    args=""',
-    '    for b in "$@"; do case "$b" in --reflink=always) ;; *) args="$args $b";; esac; done',
+    '    for b in "$@"; do case "$b" in --reflink=auto) ;; *) args="$args $b";; esac; done',
     '    # shellcheck disable=SC2086',
     '    exec /bin/cp $args;;',
     '  esac',
@@ -280,7 +293,7 @@ const writeGnuCpShim = (bin, callsLog) => {
   chmodSync(join(bin, 'cp'), 0o755)
 }
 
-test('a clone carries the tree when cp lacks -c, via --reflink', async () => {
+test('a clone carries the tree when cp lacks -c, via --reflink=auto', async () => {
   const root = mkdtempSync(join(tmpdir(), 'clone-gnu-cp-'))
   const origPath = process.env.PATH
   const origShimLog = process.env.CP_SHIM_LOG
@@ -301,13 +314,49 @@ test('a clone carries the tree when cp lacks -c, via --reflink', async () => {
     assert.ok(existsSync(join(instance.project, 'build-cache', 'cached.txt')))
     const calls = readFileSync(callsLog, 'utf8')
     assert.match(calls, /-Rc/, 'the Darwin spelling must be tried first')
-    assert.match(calls, /--reflink=always/, 'the portable spelling must carry the retry')
+    assert.match(calls, /--reflink=auto/, 'the portable spelling must carry the retry')
     rmSync(instance.root, { recursive: true, force: true })
   } finally {
     if (origPath === undefined) delete process.env.PATH
     else process.env.PATH = origPath
     if (origShimLog === undefined) delete process.env.CP_SHIM_LOG
     else process.env.CP_SHIM_LOG = origShimLog
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a clone across devices succeeds via --reflink=auto where --reflink=always refuses', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'clone-cross-device-'))
+  const origPath = process.env.PATH
+  const origShimLog = process.env.CP_SHIM_LOG
+  const origCrossDevice = process.env.CP_SHIM_CROSS_DEVICE
+  try {
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    const callsLog = join(root, 'calls.log')
+    writeGnuCpShim(bin, callsLog)
+    process.env.PATH = `${bin}${delimiter}${origPath}`
+    process.env.CP_SHIM_LOG = callsLog
+    process.env.CP_SHIM_CROSS_DEVICE = '1'
+    const live = seedLiveProject(root, { withQuartoState: true })
+    const instance = await materializeBuildInstance({
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
+      seedProject: live, temporaryRoot: root,
+    })
+    assert.ok(existsSync(join(instance.project, '.quarto', 'xref', 'INDEX')),
+      'the tree must land across devices via the auto fallback')
+    const calls = readFileSync(callsLog, 'utf8')
+    assert.match(calls, /--reflink=auto/, 'the cross-device retry must use --reflink=auto')
+    assert.ok(!calls.includes('--reflink=always'),
+      `nothing may attempt the always spelling across devices, got: ${JSON.stringify(calls)}`)
+    rmSync(instance.root, { recursive: true, force: true })
+  } finally {
+    if (origPath === undefined) delete process.env.PATH
+    else process.env.PATH = origPath
+    if (origShimLog === undefined) delete process.env.CP_SHIM_LOG
+    else process.env.CP_SHIM_LOG = origShimLog
+    if (origCrossDevice === undefined) delete process.env.CP_SHIM_CROSS_DEVICE
+    else process.env.CP_SHIM_CROSS_DEVICE = origCrossDevice
     rmSync(root, { recursive: true, force: true })
   }
 })
@@ -340,7 +389,7 @@ test('a genuine refusal still throws without retrying the spelling', async () =>
     )
     chmodSync(join(live, 'source', '.quarto', 'idx'), 0o755)
     const calls = readFileSync(callsLog, 'utf8')
-    assert.ok(!calls.includes('--reflink=always'),
+    assert.ok(!calls.includes('--reflink='),
       `a path refusal must not trigger the spelling retry, got: ${JSON.stringify(calls)}`)
   } finally {
     if (origPath === undefined) delete process.env.PATH
