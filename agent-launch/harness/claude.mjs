@@ -8,7 +8,7 @@ import { ledgerSessionId } from '../../agent-runtime/ledger-session-tail.mjs'
 import { activeEnvName, gitAuthorEnv } from '../identity.mjs'
 import { repoRoot } from '../identity.mjs'
 import { resolveClaudeModel, resolveClaudeModelSelection } from '../models.mjs'
-import { playwrightMcpBrowserArgs } from '../playwright-mcp-browser.mjs'
+import { playwrightMcpAllowedForGrant, playwrightMcpBrowserArgs } from '../playwright-mcp-browser.mjs'
 import { resolveHarnessLaunchOptions } from '../permissions.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
 import { claudeJsonlPath } from '../resume.mjs'
@@ -40,7 +40,7 @@ function passthroughConfigEnv(env = {}) {
     .map(key => [key, String(env[key])])
 }
 
-function mcpConfig({ env = process.env } = {}) {
+function mcpConfig({ env = process.env, permissionGrant = null } = {}) {
   return {
     mcpServers: {
       tlda: {
@@ -51,11 +51,15 @@ function mcpConfig({ env = process.env } = {}) {
       // Browser flags from the shared resolver (same list muse spawns
       // with): bare the server defaults to the `chrome` channel and
       // every tool call fails on machines without installed Chrome.
-      playwright: {
-        type: 'stdio',
-        command: process.execPath,
-        args: [path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js'), ...playwrightMcpBrowserArgs({ env })],
-      },
+      // Withheld outright for denied grants (math): the entry is absent,
+      // so no server spawns and no browser tool is advertised.
+      ...(playwrightMcpAllowedForGrant(permissionGrant) ? {
+        playwright: {
+          type: 'stdio',
+          command: process.execPath,
+          args: [path.join(repoRoot(), 'node_modules', '@playwright', 'mcp', 'cli.js'), ...playwrightMcpBrowserArgs({ env })],
+        },
+      } : {}),
     },
   }
 }
@@ -87,6 +91,7 @@ export function buildCmd({
   env = process.env,
   config = {},
   harnessOptions = null,
+  permissionGrant = null,
 } = {}) {
   const effectiveHarnessOptions = harnessOptions && Object.keys(harnessOptions).length
     ? harnessOptions
@@ -200,7 +205,7 @@ export function buildCmd({
     },
   }))}`)
   appendLaunchFlags(parts, effectiveHarnessOptions)
-  parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv } })))}`)
+  parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv }, permissionGrant })))}`)
   if (resumeId) parts.push(`--resume ${sq(resumeId)}`)
   else if (freshSessionId) parts.push(`--session-id ${sq(freshSessionId)}`)
   parts.push(`--model ${sq(model)}`)
