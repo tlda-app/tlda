@@ -19,6 +19,8 @@ import { installSolutionMarking, type MarkableAnswer } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
 import type { ActiveMarkingPair } from './MarkingInkOverlay'
 import { appendToken } from '../authToken'
+import { presentationRoute } from '../presentationRoute'
+import { assignmentForOpenedPage } from './assignmentMatch'
 
 /**
  * Whether one of this document's pages is the assignment's book page.
@@ -29,18 +31,6 @@ import { appendToken } from '../authToken'
  * path and the page carries a URL, and the only part that is the same string in
  * both is the tail.
  */
-function documentIsAssignmentPage(document: SvgDocument, assignment: Assignment): boolean {
-  const page = assignment.bookPageFile
-  if (!page) return false
-  return document.pages.some(p => {
-    try {
-      return decodeURIComponent(new URL(p.src, window.location.origin).pathname).endsWith(page)
-    } catch {
-      return p.src.endsWith(page)
-    }
-  })
-}
-
 /** The rendered page of one student's handed-in work. */
 async function submissionPageUrl(contentRef: string, pagePath?: string | null): Promise<string | null> {
   // A submission that carries its own page needs no build record: the file is
@@ -120,7 +110,8 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
       if (cancelled || !identity) return
 
       const { assignments } = await classroomApi.assignments(identity.courseId).catch(() => ({ assignments: [] as Assignment[] }))
-      const assignment = assignments.find(candidate => documentIsAssignmentPage(document, candidate))
+      const routedLocation = presentationRoute(window.location.pathname, window.location.search)?.location ?? null
+      const assignment = assignmentForOpenedPage(assignments, document, routedLocation || null)
       // A chapter no assignment claims is an ordinary chapter. No buttons, no
       // fetches, nothing said — he is reading, not marking.
       if (cancelled || !assignment) return
