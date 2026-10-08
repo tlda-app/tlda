@@ -574,7 +574,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   }
 
   const btnStyle: React.CSSProperties = {
-    width: 42,
+    width: 48,
     height: 72,
     borderRadius: 999,
     border: 'none',
@@ -595,16 +595,17 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     opacity: 0.14,
   }
 
-  // Compact diamond target: a 20px box clipped to a 19px circle is both
-  // the visible bounds and the hit region (clip-path shapes both, no
-  // listeners or routing). 19px stays below the 19.87px minimum center
-  // separation with positive clearance. The 24px glyph overflows visibly
-  // with flex-shrink 0 while its ink stays inside the circle.
+  // Finger-sized diamond targets: 44px boxes clipped to 44px circles, so the
+  // visible bounds and the hit region coincide (clip-path shapes both). The
+  // 20px boxes they replace were unhittable with a finger or pen while a
+  // drawing tool was active — a miss starts a mark instead of navigating.
+  // Centers sit 48px apart (34 right, 34 vertical), keeping the circles
+  // disjoint with clearance. The 24px glyph stays centered inside.
   const diamondBtnStyle: React.CSSProperties = {
     ...btnStyle,
-    width: 20,
-    height: 20,
-    clipPath: 'circle(9.5px at center)',
+    width: 44,
+    height: 44,
+    clipPath: 'circle(22px at center)',
   }
 
   // Each arrow shows only while its action is usable; unavailable
@@ -651,7 +652,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       {showNextSlide && (
         <button
           className="slides-nav-button slides-nav-button--diamond slides-nav-button--next"
-          style={{ ...diamondBtnStyle, right: 'max(19px, calc(env(safe-area-inset-right) + 19px))' }}
+          style={{ ...diamondBtnStyle, right: 'max(8px, calc(env(safe-area-inset-right) + 8px))' }}
           onClick={handleNextSlideOnly}
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
@@ -667,7 +668,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       {showPrevFragment && (
         <button
           className="slides-nav-button slides-nav-button--diamond slides-nav-button--fragment-up"
-          style={{ ...diamondBtnStyle, right: 'max(34.3px, calc(env(safe-area-inset-right) + 34.3px))', top: 'calc(50% - 24.67px)', transform: 'none' }}
+          style={{ ...diamondBtnStyle, right: 'max(42px, calc(env(safe-area-inset-right) + 42px))', top: 'calc(50% - 56px)', transform: 'none' }}
           onClick={() => handleFragmentStep('prev')}
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
@@ -683,7 +684,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       {showNextFragment && (
         <button
           className="slides-nav-button slides-nav-button--diamond slides-nav-button--fragment-down"
-          style={{ ...diamondBtnStyle, right: 'max(34.3px, calc(env(safe-area-inset-right) + 34.3px))', top: 'calc(50% + 4.67px)', transform: 'none' }}
+          style={{ ...diamondBtnStyle, right: 'max(42px, calc(env(safe-area-inset-right) + 42px))', top: 'calc(50% + 12px)', transform: 'none' }}
           onClick={() => handleFragmentStep('next')}
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
@@ -748,22 +749,21 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
             width: 44px !important;
             height: 84px !important;
           }
-          /* Compact diamond keeps its 20px boxes with 19px circular targets
-             and takes its own one-third offsets: the narrow baseline differs
-             from desktop (pair 38/50 off-center vs 44/44), so the tops cannot
-             share. */
+          /* Diamond keeps its 44px targets with the same diamond offsets as
+             desktop: coarse pointers are exactly the fingers this sizing is
+             for, so the geometry cannot shrink here. */
           .slides-nav-button--diamond.slides-nav-button--next {
-            right: max(20px, calc(env(safe-area-inset-right) + 20px)) !important;
+            right: max(8px, calc(env(safe-area-inset-right) + 8px)) !important;
           }
           .slides-nav-button--diamond.slides-nav-button--fragment-up,
           .slides-nav-button--diamond.slides-nav-button--fragment-down {
-            right: max(35.3px, calc(env(safe-area-inset-right) + 35.3px)) !important;
+            right: max(42px, calc(env(safe-area-inset-right) + 42px)) !important;
           }
           .slides-nav-button--diamond.slides-nav-button--fragment-up {
-            top: calc(50% - 22.67px) !important;
+            top: calc(50% - 56px) !important;
           }
           .slides-nav-button--diamond.slides-nav-button--fragment-down {
-            top: calc(50% + 6.67px) !important;
+            top: calc(50% + 12px) !important;
           }
         }
         body.slides-mode .tl-background,
