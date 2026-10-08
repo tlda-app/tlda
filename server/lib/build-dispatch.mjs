@@ -444,7 +444,7 @@ export function carryFreezeOutOfFailedInstance(name, instanceProject) {
  * live project that has none — so `build/status` says `error` while
  * `tlda project errors` says `Clean.` about the same build.
  */
-export function publishBuildDiagnostics(name, instanceProject, failureReason = null) {
+export function publishBuildDiagnostics(name, instanceProject, failureReason = null, options = {}) {
   const liveProject = projectDir(name)
   const copied = []
   for (const file of instanceProject ? BUILD_DIAGNOSTIC_FILES : []) {
@@ -492,18 +492,41 @@ export function publishBuildDiagnostics(name, instanceProject, failureReason = n
   if (failureReason) {
     try {
       const buildLog = join(liveProject, 'build.log')
+      const block = `[build] ${failureReason}\n`
       if (copied.includes('build.log')) {
         const separator = readFileSync(buildLog, 'utf8').endsWith('\n') ? '' : '\n'
-        appendFileSync(buildLog, `${separator}[build] ${failureReason}\n`)
+        appendFileSync(buildLog, `${separator}${block}`)
+        wrote = 'build.log'
+      } else if (options.alreadyPublished && logEndsWith(buildLog, block)) {
+        // This attempt's worker already published this exact diagnostic; the
+        // full log stands and there is nothing to add. The acknowledgment —
+        // not the text — authorized this branch; identical text from another
+        // attempt arrives without it and takes the overwrite below.
+      } else if (options.alreadyPublished && existsSync(buildLog)) {
+        // The worker published, but failure detail arrived after its write
+        // (a later report or persistence failure grew the message). Append
+        // the current account without replacing the carried streams.
+        const separator = readFileSync(buildLog, 'utf8').endsWith('\n') ? '' : '\n'
+        appendFileSync(buildLog, `${separator}${block}`)
+        wrote = 'build.log'
+      } else {
+        writeFileSync(buildLog, block)
+        wrote = 'build.log'
       }
-      else writeFileSync(buildLog, `[build] ${failureReason}\n`)
-      wrote = 'build.log'
     } catch (e) {
       // Never let recording the reason replace the failure being recorded.
       console.error(`[build] could not write failure log for ${name}: ${e?.message || e}`)
     }
   }
   return { copied, wrote, carriedFreeze }
+}
+
+function logEndsWith(path, block) {
+  try {
+    return readFileSync(path, 'utf8').endsWith(block)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -1641,9 +1664,16 @@ async function recordDisposition(job, state, result = null) {
   }
   // No instance: this path runs after the worker is gone and its instance has
   // been removed, so the reason is the only account that exists. This is the
-  // same call the worker makes, doing the same thing with the same writer.
+  // same call the worker makes, doing the same thing with the same writer —
+  // with one exception: when this attempt's worker already published (its
+  // acknowledgment rides result.diagnostics), the full log it carried out
+  // must stand, completed with any failure detail that arrived after its
+  // write rather than replaced. Text cannot authorize this — an identical
+  // failure with a failed publication looks the same — so only the ack for
+  // THIS attempt passes the flag. Missing ack keeps the exact fallback.
+  const published = result?.diagnostics?.wrote === 'build.log'
   try {
-    publishBuildDiagnostics(job.name, null, diagnostic)
+    publishBuildDiagnostics(job.name, null, diagnostic, published ? { alreadyPublished: true } : {})
   } catch (e) {
     // Never let recording the reason replace the failure being recorded.
     console.error(`[build] could not write failure log for ${job.name}: ${e?.message || e}`)

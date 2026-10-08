@@ -371,11 +371,17 @@ process.on('message', async (msg) => {
     // `instanceProject` is still null for failures before materialization,
     // and the reason is passed so there is always something to write when
     // there was nothing to carry out.
+    // The publication's acknowledgment rides the done envelope so settle can
+    // tell this attempt's landed diagnostics from a stale prior log: text
+    // matching cannot — an identical failure with a failed publication looks
+    // the same. Minimal payload: whether bytes landed, nothing else.
+    let diagnostics = null
     try {
       const reason = e?.message || String(e)
       const stack = e?.remoteStack || e?.stack
       const diagnostic = stack ? `${reason}\n${stack}` : reason
-      await callParent('publishBuildDiagnostics', [msg.name, instanceProject, diagnostic])
+      const published = await callParent('publishBuildDiagnostics', [msg.name, instanceProject, diagnostic])
+      diagnostics = { wrote: published?.wrote ?? null }
     } catch (diagError) {
       // Never let saving the explanation replace the failure being explained.
       console.error(`[build-worker] could not preserve diagnostics for ${msg.name}: ${diagError?.message || diagError}`)
@@ -400,6 +406,7 @@ process.on('message', async (msg) => {
       t: 'done', ok: false,
       error: e?.message || String(e),
       errorStack: e?.remoteStack || e?.stack || null,
+      diagnostics,
     })
     setImmediate(() => process.exit(1))
   }

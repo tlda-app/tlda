@@ -270,6 +270,7 @@ export function createBuildQueue({
       if (message?.t === 'done' && message.ok === false) {
         workerFailure = new Error(message.error || `build worker for ${job.name} failed`)
         workerFailure.remoteStack = message.errorStack || null
+        workerFailure.diagnostics = message.diagnostics ?? null
       }
       relays = relays.then(async () => {
         if (message?.t === 'rpc') {
@@ -314,6 +315,7 @@ export function createBuildQueue({
                 errorStack: workerFailure.remoteStack || workerFailure.stack,
                 exitCode: code,
                 ...(budgetExceeded ? { reason: 'build-time-budget' } : {}),
+                diagnostics: workerFailure.diagnostics ?? null,
               }
             : cancelled
               ? { reason: job.cancelReason || 'cancelled', exitCode: code }

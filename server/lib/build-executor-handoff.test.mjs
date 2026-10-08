@@ -178,6 +178,24 @@ test('messages without an instance pass through untouched', async () => {
   assert.deepEqual(sent[1], nullInstance)
 })
 
+test('a failure done envelope keeps its diagnostics acknowledgment across the handoff', async () => {
+  const sent = []
+  const handle = createHandoff({
+    job: { name: 'course', stagePath: '/nonexistent' },
+    send: payload => sent.push(payload),
+    rsyncParent: '/nonexistent-module',
+  })
+  // The remote worker's done crosses to the server through this handoff; the
+  // acknowledgment must arrive intact for settle to honor it.
+  const done = {
+    t: 'done', ok: false, error: 'render failed',
+    errorStack: 'Error: render failed\n at fake',
+    diagnostics: { wrote: 'build.log' },
+  }
+  await handle(done, 'channel')
+  assert.deepEqual(sent, [done])
+})
+
 test('the rsync module transfers as root against 0700 instance dirs', () => {
   const conf = rsyncDaemonModuleConfig({ module: 'instances', path: '/srv/instances', secretsFile: '/srv/rsyncd.secrets' })
   assert.match(conf, /^\[instances\]$/m)

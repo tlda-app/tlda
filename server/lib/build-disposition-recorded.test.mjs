@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -226,4 +226,186 @@ test('a job that stops being a descendant while queued never starts', async t =>
   assert.equal(refused.build.result.stage, 'before-start')
   assert.equal(projectRevisionStatus(journal).status, 'superseded')
   assert.equal((await readProject('doc')).buildStatus, 'none')
+})
+
+// A worker that published its full log must survive settle: the settle
+// fallback re-writing the same diagnostic destroyed the carried streams.
+//
+// Settle completion is awaited through the transport's own onExit promise —
+// polling running.length exits when the row clears, which precedes
+// recordDisposition's log write and reads pre-settle bytes.
+function exitTransport(run) {
+  let exited = null
+  return {
+    start(_job, handlers) {
+      setImmediate(() => { exited = run(handlers) })
+      return { cancel() {} }
+    },
+    waitExited: async () => {
+      for (let i = 0; i < 100 && !exited; i++) await new Promise(r => setTimeout(r, 20))
+      await exited
+    },
+  }
+}
+
+async function settleFailedAttempt({ root, transport }) {
+  await initProjectStore(root)
+  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  const dispatcher = createDispatcherWithOptions(transport, {
+    store: new BuildQueueStore(':memory:'),
+  })
+  await dispatcher.admitBuild('doc', { revision: 'r1', daemonId: 'd1', branch: 'main' })
+  await transport.waitExited()
+}
+
+test('settle preserves a worker-published full log without duplicating the diagnostic', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-disposition-keep-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const instance = mkdtempSync(join(tmpdir(), 'tlda-disposition-instance-'))
+  t.after(() => rmSync(instance, { recursive: true, force: true }))
+  writeFileSync(join(instance, 'build.log'),
+    '[build] render failed\n[build] full stderr:\nRAW-STREAM-MARKER-7f3a\n')
+  const stack = 'Error: render failed\n    at fake-render.mjs:1:1'
+  let publishReply = null
+  const transport = exitTransport(({ onMessage, onExit }) => new Promise(resolve => {
+    onMessage({
+      t: 'rpc', id: 1, m: 'publishBuildDiagnostics',
+      a: ['doc', instance, `render failed\n${stack}`],
+    }, {
+      send(reply) {
+        publishReply = reply
+        // The worker derives this from the RPC return it just received;
+        // the done envelope carries it to settle.
+        const wrote = reply?.result?.wrote ?? null
+        onMessage({
+          t: 'done', ok: false, error: 'render failed', errorStack: stack,
+          diagnostics: wrote ? { wrote } : null,
+        })
+        resolve(onExit(1))
+      },
+    })
+  }))
+  await settleFailedAttempt({ root, transport })
+
+  assert.equal(publishReply?.result?.wrote, 'build.log')
+  const log = readFileSync(join(root, 'doc', 'build.log'), 'utf8')
+  assert.ok(log.includes('RAW-STREAM-MARKER-7f3a'),
+    'settle must not destroy the worker-published full streams')
+  assert.equal(log.split('at fake-render.mjs:1:1').length - 1, 1,
+    'settle must not duplicate a diagnostic the worker already appended')
+  assert.equal((await readProject('doc')).buildStatus, 'error')
+})
+
+test('a pre-worker failure replaces a stale prior log', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-disposition-stale-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await initProjectStore(root)
+  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  writeFileSync(join(root, 'doc', 'build.log'), '[build] older failure\nSTALE-MARKER-9c1e\n')
+  const transport = exitTransport(({ onExit }) => onExit(1))
+  const dispatcher = createDispatcherWithOptions(transport, {
+    store: new BuildQueueStore(':memory:'),
+  })
+  await dispatcher.admitBuild('doc', { revision: 'r1', daemonId: 'd1', branch: 'main' })
+  await transport.waitExited()
+
+  const log = readFileSync(join(root, 'doc', 'build.log'), 'utf8')
+  assert.ok(!log.includes('STALE-MARKER-9c1e'), 'a pre-worker failure must replace stale diagnostics')
+  assert.match(log, /exited with code 1/, 'the fresh reason must be recorded')
+})
+
+test('a failed result with no prior log still records the reason', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-disposition-missing-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const transport = exitTransport(({ onMessage, onExit }) => {
+    onMessage({ t: 'done', ok: false, error: 'render failed', diagnostics: null })
+    return onExit(1)
+  })
+  await settleFailedAttempt({ root, transport })
+
+  const log = readFileSync(join(root, 'doc', 'build.log'), 'utf8')
+  assert.match(log, /render failed/, 'a failed publication must still record the current reason')
+})
+
+test('an identical stale log with a failed publication is replaced, not kept', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-disposition-identical-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await initProjectStore(root)
+  createProject({ name: 'doc', mainFile: 'index.qmd', format: 'qmd' })
+  // Byte-identical to what this attempt's failure would write — text alone
+  // cannot tell it from this attempt's publication, so only the missing
+  // acknowledgment may authorize the replacement.
+  const stack = 'Error: render failed\n    at fake-render.mjs:1:1'
+  writeFileSync(join(root, 'doc', 'build.log'), `[build] render failed\n${stack}\n`)
+  const seededAt = Date.now() - 60000
+  utimesSync(join(root, 'doc', 'build.log'), seededAt / 1000, seededAt / 1000)
+  const transport = exitTransport(({ onMessage, onExit }) => {
+    onMessage({
+      t: 'done', ok: false, error: 'render failed', errorStack: stack,
+      diagnostics: null,
+    })
+    return onExit(1)
+  })
+  const dispatcher = createDispatcherWithOptions(transport, {
+    store: new BuildQueueStore(':memory:'),
+  })
+  await dispatcher.admitBuild('doc', { revision: 'r1', daemonId: 'd1', branch: 'main' })
+  await transport.waitExited()
+
+  const path = join(root, 'doc', 'build.log')
+  assert.ok(statSync(path).mtimeMs > seededAt, 'a failed publication must replace the stale file')
+  assert.match(readFileSync(path, 'utf8'), /render failed/)
+})
+
+test('settle appends later failure detail to a published log without replacing its streams', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-disposition-later-'))
+  t.after(async () => {
+    await closeProjectStore()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const instance = mkdtempSync(join(tmpdir(), 'tlda-disposition-instance-'))
+  t.after(() => rmSync(instance, { recursive: true, force: true }))
+  const stack = 'Error: render failed\n    at fake-render.mjs:1:1'
+  writeFileSync(join(instance, 'build.log'),
+    '[build] render failed\n[build] full stderr:\nRAW-STREAM-MARKER-4b8d\n')
+  // The worker published with the original message, then a later report RPC
+  // failed and grew it — the done envelope carries the grown message with
+  // the publication acknowledgment, exactly as failBuild sends it.
+  const grown = 'render failed; report RPC failed: parent unreachable'
+  const transport = exitTransport(({ onMessage, onExit }) => new Promise(resolve => {
+    onMessage({
+      t: 'rpc', id: 1, m: 'publishBuildDiagnostics',
+      a: ['doc', instance, `render failed\n${stack}`],
+    }, {
+      send(reply) {
+        const wrote = reply?.result?.wrote ?? null
+        onMessage({
+          t: 'done', ok: false, error: grown, errorStack: stack,
+          diagnostics: wrote ? { wrote } : null,
+        })
+        resolve(onExit(1))
+      },
+    })
+  }))
+  await settleFailedAttempt({ root, transport })
+
+  const log = readFileSync(join(root, 'doc', 'build.log'), 'utf8')
+  assert.ok(log.includes('RAW-STREAM-MARKER-4b8d'),
+    'later detail must not replace the published streams')
+  assert.ok(log.includes('report RPC failed: parent unreachable'),
+    'settle must append failure detail that arrived after publication')
+  assert.ok(log.includes('[build] render failed\n'),
+    'the worker-published diagnostic must stand')
 })

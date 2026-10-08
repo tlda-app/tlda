@@ -221,6 +221,37 @@ test('a failed ancestor releases its slot and a surviving descendant starts', as
   assert.equal(h.dispositions.find(item => item.revision === 'old').state, 'failed')
 })
 
+// The diagnostics-publication acknowledgment rides the failure result to
+// settle, which uses it — not log text — to decide whether this attempt's
+// published log already stands. Absent on older workers, which keep the
+// overwrite fallback.
+test('a failed done carries its diagnostics acknowledgment to the disposition', async () => {
+  const h = harness({ slots: 1, draws: [0.1], heads: { paper: 'head' } })
+  await h.submit('r1', 'a')
+  await h.flush()
+  h.started[0].handlers.onMessage({
+    t: 'done', ok: false, error: 'render failed', errorStack: 'Error: render failed\n at x',
+    diagnostics: { wrote: 'build.log' },
+  })
+  await h.started[0].handlers.onExit(1)
+  await h.flush()
+  const settled = h.dispositions.find(item => item.revision === 'r1')
+  assert.equal(settled.state, 'failed')
+  assert.deepEqual(settled.result.diagnostics, { wrote: 'build.log' })
+})
+
+test('a failed done without an acknowledgment settles without one', async () => {
+  const h = harness({ slots: 1, draws: [0.1], heads: { paper: 'head' } })
+  await h.submit('r1', 'a')
+  await h.flush()
+  h.started[0].handlers.onMessage({ t: 'done', ok: false, error: 'expected failure' })
+  await h.started[0].handlers.onExit(1)
+  await h.flush()
+  const settled = h.dispositions.find(item => item.revision === 'r1')
+  assert.equal(settled.state, 'failed')
+  assert.equal(settled.result.diagnostics ?? null, null)
+})
+
 test('B running descendants plus newest pending bound one edit line at B+1', async () => {
   const ancestors = {}
   for (let i = 0; i < 20; i++) for (let j = i + 1; j < 20; j++) ancestors[`r${i}>r${j}`] = true
