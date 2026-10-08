@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   findChromeForTestingExecutable,
   playwrightBrowsersRoot,
+  playwrightMcpAllowedForGrant,
   playwrightMcpBrowserArgs,
   playwrightMcpConfigPath,
 } from './playwright-mcp-browser.mjs'
@@ -146,4 +147,19 @@ test('the MCP flag set without an installed binary keeps the channel and fails l
   } finally {
     rmSync(browsers, { recursive: true, force: true })
   }
+})
+
+test('the math permission profile launches with no Playwright MCP server', () => {
+  assert.equal(playwrightMcpAllowedForGrant('math'), false)
+})
+
+test('every other grant keeps the Playwright MCP server', () => {
+  for (const grant of ['app-dev', 'ops', 'wd', 'test-publisher', 'doctor-yolo']) {
+    assert.equal(playwrightMcpAllowedForGrant(grant), true, grant)
+  }
+  // Fail open: an intersection, a missing grant, or anything unrecognised is
+  // today's behavior (browser attached), never a silent withholding.
+  assert.equal(playwrightMcpAllowedForGrant({ type: 'permission-intersection', profiles: ['math', 'app-dev'] }), true)
+  assert.equal(playwrightMcpAllowedForGrant(null), true)
+  assert.equal(playwrightMcpAllowedForGrant(undefined), true)
 })

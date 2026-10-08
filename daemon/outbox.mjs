@@ -100,6 +100,7 @@ export class DaemonOutbox {
       SET unanswered_count = COALESCE(unanswered_count, 0) + 1,
           last_unanswered_at = ?
       WHERE id = ?
+      RETURNING unanswered_count
     `)
     // Band-claim statements are prepared lazily per (type set, band): the class
     // sets are fixed (see delivery-policy), so at most six statements exist.
@@ -246,11 +247,11 @@ export class DaemonOutbox {
     return { deadLettered: false, attempts: this.get(id)?.attempts || 0, error: message }
   }
 
-  // The server took this row and never answered. Observability only: it
-  // touches neither attempts nor last_error nor dead-letter state, so no
-  // message's fate changes -- the silence just stops vanishing.
+  // The server took this row and never answered. Recording touches neither
+  // attempts nor last_error; the delivery runtime decides the row's fate from
+  // the returned count. 0 when the ledger no longer holds the id.
   recordUnanswered(id) {
-    this.recordUnansweredStmt.run(this.clock(), id)
+    return this.recordUnansweredStmt.get(this.clock(), id)?.unanswered_count ?? 0
   }
 
   deadLetter(id, reason) {

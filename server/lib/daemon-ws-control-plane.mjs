@@ -31,6 +31,19 @@ export function createDaemonWsControlPlane({
   // observe, they never reorder or parallelize.
   onDispatchDiag = null,
   performanceNow = () => performance.now(),
+  // Stall reporter. While one envelope is being processed, this fires with
+  // { type, outboxId, elapsedMs, count } once the envelope exceeds
+  // stallWarnAfterMs, and again every stallWarnEveryMs until it settles.
+  // Observation only: it never answers, reorders, or skips the frame, and the
+  // only state is the timer and start stamp held by the in-flight call. A
+  // frame that never settles reports once a minute until the process ends,
+  // which is the point: on 2026-10-08 the daemon-ws chain answered nothing
+  // for 15 minutes and the server log could not name the frame it was on.
+  // Null by default: no timers, dispatch behavior unchanged.
+  onStalledFrame = null,
+  stallWarnAfterMs = 30_000,
+  stallWarnEveryMs = 60_000,
+  clearTimeoutFn = clearTimeout,
 } = {}) {
   // No store-missing guard on either of these. A null statement used to mean
   // "never processed" and "don't record", which would have replayed every
@@ -187,6 +200,23 @@ export function createDaemonWsControlPlane({
     const diag = (kind, extra = {}) => {
       onDispatchDiag?.({ type, outboxId, kind, queueWaitMs, handlerMs: 0, markProcessedMs: 0, ...extra })
     }
+    // The stall watch. Armed for the whole envelope and cleared in the
+    // finally, so every return path disarms it. The re-arm schedules from
+    // each firing, so reports land at afterMs, afterMs + everyMs, ... until
+    // the envelope settles.
+    const workStartedAt = performanceNow()
+    let stallCount = 0
+    let stallTimer = null
+    const armStallTimer = delayMs => {
+      if (!onStalledFrame) return
+      stallTimer = setTimeoutFn(() => {
+        stallCount += 1
+        onStalledFrame({ type, outboxId, elapsedMs: performanceNow() - workStartedAt, count: stallCount })
+        armStallTimer(stallWarnEveryMs)
+      }, delayMs)
+      stallTimer?.unref?.()
+    }
+    armStallTimer(stallWarnAfterMs)
     try {
       if (msg?.type === SERVER_DAEMON_OUTBOX_ACK_TYPE) {
         await ackServerDaemonOutboxMessage(msg)
@@ -218,6 +248,8 @@ export function createDaemonWsControlPlane({
       errorDaemonOutboxMessage(ws, msg, e)
       diag('error', { error: e?.message || String(e) })
       return { handled: false, kind: 'error', error: e }
+    } finally {
+      if (stallTimer) clearTimeoutFn(stallTimer)
     }
   }
 

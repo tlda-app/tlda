@@ -42,6 +42,30 @@ test('fleet launches carry the Playwright MCP server alongside tlda', () => {
   assert.ok(!cmd.includes('npx'))
 })
 
+test('a math-grant launch carries tlda but no Playwright MCP server', () => {
+  const cmd = buildCmd({
+    ...base,
+    fleetId: 'fleet:example',
+    permissionGrant: 'math',
+    env: { META_API_KEY: 'deployment-secret' },
+  })
+  assert.ok(cmd.includes('--mcp-config'))
+  assert.ok(cmd.includes('mcp-server'))
+  assert.ok(!cmd.includes('playwright'))
+  assert.ok(!cmd.includes('node_modules/@playwright/mcp/cli.js'))
+})
+
+test('an app-dev-grant launch keeps the Playwright MCP server', () => {
+  const cmd = buildCmd({
+    ...base,
+    fleetId: 'fleet:example',
+    permissionGrant: 'app-dev',
+    env: { META_API_KEY: 'deployment-secret' },
+  })
+  assert.ok(cmd.includes('playwright'))
+  assert.ok(cmd.includes('node_modules/@playwright/mcp/cli.js'))
+})
+
 test('fleet launches point the Playwright MCP at the installed bundled browser', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-pw-browser-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

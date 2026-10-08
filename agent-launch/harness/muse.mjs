@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { activeEnvName, repoRoot } from '../identity.mjs'
-import { playwrightMcpBrowserArgs } from '../playwright-mcp-browser.mjs'
+import { playwrightMcpAllowedForGrant, playwrightMcpBrowserArgs } from '../playwright-mcp-browser.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { museSessionIdFromPath, museTranscriptPathForSession, resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
@@ -149,7 +149,7 @@ export function launchEnvHasApiKey({ env = process.env, harnessOptions = {} } = 
   return Boolean({ ...env, ...(harnessOptions.env || {}) }.META_API_KEY)
 }
 
-export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, env = process.env, harnessOptions = {} }) {
+export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, env = process.env, harnessOptions = {}, permissionGrant = null }) {
   const sourceEnv = { ...env, ...(harnessOptions.env || {}) }
   const sourceRoot = sourceEnv.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
   const identity = localAgentId || fleetId
@@ -186,7 +186,7 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
       env: mcpEnv,
       framing: 'line_delimited_json',
     },
-    ...(settings.mcpServers?.playwright ? {} : {
+    ...(settings.mcpServers?.playwright || !playwrightMcpAllowedForGrant(permissionGrant) ? {} : {
       // Absolute repo-local server file, never npx: spawning `npx -y`
       // @playwright/mcp pays registry resolution plus a fresh install
       // check (measured 38s warm), which exceeds the harness MCP startup
@@ -204,6 +204,9 @@ export function prepareFleetConfig({ fleetId, localAgentId, tmuxSession, name, e
       },
     }),
   }
+  // A denied grant (math) withholds the browser outright: strip an inherited
+  // playwright entry too, so the server neither spawns nor is advertised.
+  if (!playwrightMcpAllowedForGrant(permissionGrant)) delete settings.mcpServers.playwright
   fs.mkdirSync(target, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(target, 'settings.json'), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
   if (!usesApiKey) {

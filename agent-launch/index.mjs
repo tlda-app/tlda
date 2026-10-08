@@ -347,6 +347,7 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
       modelProvider,
       effort,
       mode: permissionMode,
+      permissionGrant,
       name,
       api,
       dnsAlias,
