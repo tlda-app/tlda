@@ -6,7 +6,9 @@ import { isCacheFailure } from './cache-failure.mjs'
 // Verbatim (modulo the hash) from the 2026-10-06 deck failure that motivated
 // cache-failure notifications: knitr died loading a seed-carried chunk cache
 // entry for an unchanged chunk after the deck flipped cache:false -> true.
-const DECK_ERROR = `Error in get(name, envir = knit_global(), mode = mode, inherits = FALSE) : 
+// The trailing \x20 is a significant space in the R output, escaped so the
+// source line itself carries no literal trailing whitespace.
+const DECK_ERROR = `Error in get(name, envir = knit_global(), mode = mode, inherits = FALSE) :\x20
   object '.chapter-normal-approximation-slides_cache/revealjs/unnamed-chunk-1_54d4563f2c3103de50e479545da185d3' of mode 'character' was not found
 Calls: .main ... withCallingHandlers -> process_group -> call_block -> <Anonymous> -> get
 
