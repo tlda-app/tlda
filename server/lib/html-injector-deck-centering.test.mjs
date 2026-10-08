@@ -9,19 +9,24 @@ const here = dirname(fileURLToPath(import.meta.url))
 const INJECTOR = join(here, 'html-injector.mjs')
 
 /**
- * Fitting deck slides keep paged reveal's vertical centring; grown slides
- * keep the top pin that stops the clipping. Two regressions this pins:
+ * Fitting deck slides keep paged reveal's vertical placement; grown,
+ * uncentred, and stack slides pin at the top. These tests EXECUTE the
+ * shipped applyDeckLayout against stub pages -- source-string checks
+ * cannot expose layout-behavior regressions, so there are none here.
+ *
+ * Two regressions this pins:
  *
  *   1. The unconditional top pin coming back: pinning every section dragged
  *      sparse title/section slides to the top-left corner (measured: "Review"
- *      at y≈25 in the app against y≈455 static). The pin must reach grown
- *      pages only, and fitting pages must centre like paged reveal.
+ *      at y~25 in the app against y~455 static). Fitting centred slides must
+ *      take reveal's own (H-contentH)/2 offset.
  *   2. The severed-equation repair going missing: a grown slide whose section
  *      is reveal-centred overshoots its box by (H-1000)/2 and the strip-sized
- *      iframe viewport cuts it there. The grown mark must keep pinning those.
+ *      iframe viewport cuts it there. Grown slides must keep pinning at 0.
  *
  * The grown mark is the parent's own rect taller than authored -- the same
- * numbers deckLayout grew by, not a re-measure -- so it cannot disagree.
+ * numbers deckLayout grew by, not a re-measure -- and the centring condition
+ * is reveal's own: config.center, or the slide's .center class.
  */
 function extractBridge() {
   const src = readFileSync(INJECTOR, 'utf8')
@@ -51,63 +56,158 @@ function extractFunction(src, name) {
   assert.fail('unbalanced braces in ' + name)
 }
 
-const NEUTRALIZE =
-  '.reveal-viewport.reveal-scroll .scroll-page-content>section{top:0!important;left:0!important;transform:none!important}'
-const CENTER_FITTING =
-  '.reveal-viewport.reveal-scroll .scroll-page:not(.tlda-grown) .scroll-page-content>section' +
-  '{display:flex!important;flex-direction:column!important;justify-content:center!important}'
+function stubStyle(preset = {}) {
+  const props = { ...preset }
+  return {
+    _props: props,
+    setProperty: (k, v) => {
+      props[k] = String(v)
+    },
+    getPropertyValue: (k) => (k in props ? props[k] : ''),
+    removeProperty: (k) => {
+      delete props[k]
+    },
+  }
+}
 
-test('reveal scroll positioning is neutralized for every page', () => {
+function stubSection({ scrollHeight = 100, classes = [], heightPreset } = {}) {
+  const style = stubStyle(heightPreset !== undefined ? { height: heightPreset } : {})
+  const set = new Set(classes)
+  return {
+    scrollHeight,
+    style,
+    classList: { contains: (c) => set.has(c) },
+  }
+}
+
+function stubPage(section) {
+  return {
+    querySelector: (sel) => (sel === 'section' ? section : null),
+    style: stubStyle(),
+  }
+}
+
+/**
+ * Run the shipped applyDeckLayout once against stub pages. `slides` pairs a
+ * section stub with its parent rect; `config` is what Reveal.getConfig()
+ * answers. Returns the pages (read .style._props) and the stylesheet text
+ * the bridge emitted -- what the browser would actually receive.
+ */
+function runApplyDeckLayout(slides, config = {}) {
   const bridge = extractBridge()
-  assert.ok(
-    bridge.includes(NEUTRALIZE),
-    'missing blanket top/left/transform neutralize rule',
+  const src =
+    extractFunction(bridge, 'deckSectionOf') + '\n' + extractFunction(bridge, 'applyDeckLayout')
+  const pages = slides.map((s) => stubPage(s.section))
+  const styleEl = { textContent: '' }
+  const sandbox = {
+    pendingDeckLayout: null,
+    deckLayoutRetry: null,
+    deckLayoutStyle: null,
+    setTimeout,
+    clearTimeout,
+    Reveal: {
+      isScrollView: () => true,
+      getConfig: () => config,
+    },
+    document: {
+      querySelector: (sel) => (sel === '.scroll-page' ? pages[0] || null : null),
+      querySelectorAll: (sel) => (sel === '.scroll-page' ? pages : []),
+      createElement: () => styleEl,
+      head: { appendChild: () => {} },
+    },
+    __layout: {
+      rects: slides.map((s, i) => ({ index: i, indexh: i, indexv: 0, x: i * 1900, y: 0, width: 1290, height: s.rectHeight })),
+    },
+    __pages: pages,
+    __styleEl: styleEl,
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(src + '\napplyDeckLayout(__layout);', sandbox)
+  return { pages, css: styleEl.textContent }
+}
+
+function sectionTop(page) {
+  return page.style._props['--tlda-section-top']
+}
+
+test('fitting centred slide takes reveal offset (H-contentH)/2', () => {
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110 }), rectHeight: 1000 }],
+    { height: 1000 },
   )
+  assert.equal(sectionTop(pages[0]), '445px')
+  // The rect still applies: positioning is the offset, not instead of it.
+  assert.equal(pages[0].style._props.width, '1290px')
+  assert.equal(pages[0].style._props.height, '1000px')
 })
 
-test('fitting pages centre their content like paged reveal', () => {
-  const bridge = extractBridge()
-  assert.ok(
-    bridge.includes(CENTER_FITTING),
-    'missing fitting-page flex-centre rule (or it lost its :not(.tlda-grown) scope)',
+test('grown slide pins at 0 (severed-equation repair intact)', () => {
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 1500 }), rectHeight: 1500 }],
+    { height: 1000 },
   )
+  assert.equal(sectionTop(pages[0]), '0px')
 })
 
-test('no unconditional section centring or pinning beyond the two rules', () => {
-  // The centre rule must be scoped to fitting pages and the pin to grown
-  // ones; a bare section rule doing either job for all pages is one of the
-  // two regressions back.
-  const bridge = extractBridge()
-  const idx = bridge.indexOf('justify-content:center!important}')
-  assert.notEqual(idx, -1, 'flex-centre rule is gone from the bridge')
-  const ruleStart = bridge.lastIndexOf("'", idx)
-  const rule = bridge.slice(ruleStart + 1, idx + 'justify-content:center!important}'.length)
-  assert.ok(
-    rule.includes(':not(.tlda-grown)'),
-    'flex-centre rule must be scoped to fitting pages, got: ' + rule,
+test('center:false deck pins fitting slides (authored setting honored)', () => {
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110 }), rectHeight: 1000 }],
+    { height: 1000, center: false },
   )
+  assert.equal(sectionTop(pages[0]), '0px')
 })
 
-test('each page is marked grown from the parent rect, both ways', () => {
-  const bridge = extractBridge()
-  const fn = extractFunction(bridge, 'applyDeckLayout')
-  assert.ok(
-    fn.includes("classList.toggle('tlda-grown', rect.height > authoredHeight)"),
-    'applyDeckLayout must toggle tlda-grown from rect.height vs authored',
+test('.center class centres despite center:false (reveal condition mirrored)', () => {
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110, classes: ['center'] }), rectHeight: 1000 }],
+    { height: 1000, center: false },
   )
-  assert.ok(
-    fn.includes('authoredHeight'),
-    'applyDeckLayout must read the authored height for the comparison',
-  )
+  assert.equal(sectionTop(pages[0]), '445px')
 })
 
-test('the authored height is reveal config, the same call the extent reported', () => {
-  // reportDeckExtent posts config.height; comparing the rect against anything
-  // else would be a second opinion that can disagree across rebuilds.
-  const bridge = extractBridge()
-  const fn = extractFunction(bridge, 'applyDeckLayout')
+test('stack sections pin (reveal stack exception mirrored)', () => {
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110, classes: ['stack'] }), rectHeight: 1000 }],
+    { height: 1000 },
+  )
+  assert.equal(sectionTop(pages[0]), '0px')
+})
+
+test('overflowing content in a fitting rect clamps to 0, never negative', () => {
+  // Stale rect or unmeasured growth: the offset must degrade to the pin,
+  // not lift the slide above its frame.
+  const { pages } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 1400 }), rectHeight: 1000 }],
+    { height: 1000 },
+  )
+  assert.equal(sectionTop(pages[0]), '0px')
+})
+
+test('the measure dance restores the previous inline height exactly', () => {
+  const section = stubSection({ scrollHeight: 110, heightPreset: '500px' })
+  runApplyDeckLayout([{ section, rectHeight: 1000 }], { height: 1000 })
+  assert.equal(section.style.getPropertyValue('height'), '500px')
+  const bare = stubSection({ scrollHeight: 110 })
+  runApplyDeckLayout([{ section: bare, rectHeight: 1000 }], { height: 1000 })
+  assert.equal(bare.style.getPropertyValue('height'), '')
+})
+
+test('emitted stylesheet positions via the var, restyles nothing', () => {
+  // What the browser receives: the section top reads the per-page custom
+  // property with a 0 default (the pin), and no rule touches display --
+  // slide contents keep their authored layout semantics.
+  const { css } = runApplyDeckLayout(
+    [{ section: stubSection({ scrollHeight: 110 }), rectHeight: 1000 }],
+    { height: 1000 },
+  )
   assert.ok(
-    fn.includes('Reveal.getConfig().height'),
-    'grown comparison must use Reveal.getConfig().height',
+    css.includes('section{top:var(--tlda-section-top,0px)!important;left:0!important;transform:none!important}'),
+    'missing var-driven neutralize rule in emitted CSS',
+  )
+  // The strip rules legitimately set display on containers; no rule may
+  // restyle the slide section itself -- its layout semantics stay authored.
+  assert.ok(
+    !/section\{[^}]*display\s*:/.test(css),
+    'emitted CSS must not restyle section display, got: ' + css,
   )
 })

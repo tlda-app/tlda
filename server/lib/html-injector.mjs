@@ -1773,19 +1773,21 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // frame with empty canvas below. Pin grown sections to the page top:
       // tops parallel, bottoms free.
       //
-      // Fitting pages keep paged reveal's vertical centring instead. Paged
-      // reveal centres sparse content in the slide box (its layout() sets
-      // top=(H-contentH)/2 per slide); pinning those too dragged every
-      // title/section slide to the top-left corner (measured: "Review" at
-      // y≈25 in the app against y≈455 static). A column flexbox with centred
-      // content reproduces that placement -- the same (H-contentH)/2 offset --
-      // without measuring anything, and it is immune to reveal's own
-      // layout() re-asserting inline tops, which CSS !important beats.
-      // Block children stack exactly as in block flow, so only the vertical
-      // offset changes. Direct child only: anything nested keeps reveal's
-      // behaviour relative to its outer.
-      '.reveal-viewport.reveal-scroll .scroll-page-content>section{top:0!important;left:0!important;transform:none!important}',
-      '.reveal-viewport.reveal-scroll .scroll-page:not(.tlda-grown) .scroll-page-content>section{display:flex!important;flex-direction:column!important;justify-content:center!important}',
+      // Fitting pages keep paged reveal's vertical placement instead. Paged
+      // reveal offsets each non-stack slide top=(H-contentH)/2 when centring
+      // is on (its layout(), measured in the served bundle); pinning those
+      // too dragged every title/section slide to the top-left corner
+      // (measured: "Review" at y~25 in the app against y~455 static). So the
+      // section top is a per-page value, not a constant: grown and
+      // uncentred pages sit at 0 (the pin), fitting centred pages sit at
+      // reveal's own offset. A stylesheet !important carrying a per-page
+      // custom property holds against reveal's later inline tops, which
+      // would otherwise re-assert its scroll-view numbers over ours.
+      // Nothing about the section's display changes: this reuses reveal's
+      // positioning path rather than restyling slide contents. Direct child
+      // only: anything nested keeps reveal's behaviour relative to its
+      // outer.
+      '.reveal-viewport.reveal-scroll .scroll-page-content>section{top:var(--tlda-section-top,0px)!important;left:0!important;transform:none!important}',
       // Reveal's scroll-snap markers. They are siblings of the slide inside
       // .scroll-page, they inherit the strip's height the same way the boxes
       // above did -- measured at 1290 x 31000, 39 of them -- and being later in
@@ -1806,7 +1808,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // exceeds the authored height (deckLayout), so a rect taller than
     // authored IS grown by the same numbers -- not a second opinion, and
     // the same getConfig() call the extent reported, so it cannot disagree.
-    var authoredHeight = (Reveal.getConfig ? Reveal.getConfig().height : 0) || 700;
+    var deckConfig = Reveal.getConfig ? Reveal.getConfig() : {};
+    var authoredHeight = deckConfig.height || 700;
     var byIndex = {};
     for (var i = 0; i < layout.rects.length; i++) byIndex[layout.rects[i].index] = layout.rects[i];
     for (var p = 0; p < pages.length; p++) {
@@ -1822,11 +1825,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       pages[p].style.setProperty('--slide-width', rect.width + 'px');
       pages[p].style.setProperty('--slide-height', rect.height + 'px');
       pages[p].style.setProperty('--slide-scale', '1');
-      // Grown pages pin their section top (the severed-equation repair);
-      // fitting pages centre their content like paged reveal. Toggled both
-      // ways: late arrivals that grow a slide re-mark it on the re-posted
-      // layout, and only then.
-      pages[p].classList.toggle('tlda-grown', rect.height > authoredHeight);
     }
 
     // Reveal sizes its scroll-view page boxes from the viewport at layout
@@ -1848,6 +1846,37 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // pinned section height (see restoreStretchFigures); put the authored
       // sizes back before anything paints.
       restoreStretchFigures();
+    }
+
+    // Section tops, after reveal and stretch have settled: measuring before
+    // the layout pass above would read pre-stretch figure sizes. Grown
+    // pages pin at 0 (the severed-equation repair); fitting pages take
+    // reveal's own offset when its centring condition holds --
+    // config.center, or the slide's own .center class -- and stacks and
+    // uncentred pages pin like grown ones. The scroll view forces section
+    // height to the slide box, so content height needs the temporary
+    // height:auto: the same measure dance restoreStretchFigures does, with
+    // the previous inline value put back exactly.
+    var centerDefault = deckConfig.center !== false;
+    for (var q = 0; q < pages.length; q++) {
+      var rectQ = byIndex[q];
+      if (!rectQ) continue;
+      var sec = deckSectionOf(pages[q]);
+      var secTop = 0;
+      if (
+        sec &&
+        rectQ.height <= authoredHeight &&
+        !sec.classList.contains('stack') &&
+        (centerDefault || sec.classList.contains('center'))
+      ) {
+        var prevH = sec.style.getPropertyValue('height');
+        sec.style.setProperty('height', 'auto', 'important');
+        var contentH = sec.scrollHeight || 0;
+        if (prevH) sec.style.setProperty('height', prevH);
+        else sec.style.removeProperty('height');
+        secTop = Math.max((rectQ.height - contentH) / 2, 0);
+      }
+      pages[q].style.setProperty('--tlda-section-top', Math.round(secTop) + 'px');
     }
   }
 
