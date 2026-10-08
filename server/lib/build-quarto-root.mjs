@@ -17,17 +17,28 @@ async function quartoBinary() {
   return path
 }
 
-function outputPathFromStderr(stderr, { projectDir, root }) {
+export function outputPathFromStderr(stderr, { projectDir, root, stdout = '', status = 0 }) {
   const prefix = 'Output created: '
   const records = String(stderr ?? '').split(/\r?\n/)
     .filter(line => line.startsWith(prefix))
     .map(line => line.slice(prefix.length))
   if (records.length !== 1) {
     const found = records.length ? `: ${records.map(record => JSON.stringify(record)).join(', ')}` : ''
-    throw new Error(
+    // The count alone cannot diagnose a silent render: carry both streams
+    // plus the exit status through the existing bounded detail, so a count
+    // mismatch names what ran instead of only what it missed. The bounded
+    // card is lossy by design, so the raw streams ride on the error itself,
+    // exactly as the exec-failure wrapper below does — otherwise the middle
+    // output this diagnostic exists to recover is lost again downstream.
+    const detail = childFailureDetail({ code: status, stderr, stdout })
+    const failure = new Error(
       `[quarto] ${root}: expected exactly one bare "Output created: <path>" record on stderr;`
-      + ` found ${records.length}${found}`,
+      + ` found ${records.length}${found}; ${detail}`,
     )
+    failure.stderr = stderr
+    failure.stdout = stdout
+    failure.status = status
+    throw failure
   }
 
   const reportedPath = records[0]
@@ -144,7 +155,9 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
   } finally {
     detach()
   }
-  const outputPath = outputPathFromStderr(output.stderr, { projectDir, root })
+  // `execFileAsync` resolves only on status 0: reaching the parse means quarto
+  // exited cleanly, and the status rides along so a count mismatch says that.
+  const outputPath = outputPathFromStderr(output.stderr, { projectDir, root, stdout: output.stdout, status: 0 })
   assertQuartoOutputHasBody(outputPath, root)
   return { root, ms: Date.now() - startedAt, outputPath }
 }
