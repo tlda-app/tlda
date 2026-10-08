@@ -1516,6 +1516,12 @@ const SLIDES_BRIDGE_SCRIPT = `
   var indexh = parseInt(params.get('_tldaH') || '0', 10);
   var indexv = parseInt(params.get('_tldaV') || '0', 10);
   var deckMode = params.get('_tldaDeck') === '1';
+  // Legacy per-slide iframes lock to their slide; a standalone deck page
+  // (no parent) navigates natively instead. The lock exists for book-viewer
+  // iframes that each show one slide -- without it, keys inside one frame
+  // would walk the whole deck. Standalone has no parent to drive it, so
+  // locking there strands every deck on slide 1 with dead keys.
+  var legacySlideLock = legacySlideLockApplies(deckMode, window.parent !== window);
   var tldaWheelOwner = 'page';
   var tldaWheelViewportId = '';
   var slideBackground = null;
@@ -1523,6 +1529,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
   function isVisibleColor(color) {
     return color && color !== 'transparent' && !/^rgba\\([^)]*,\\s*0\\s*\\)$/.test(color);
+  }
+
+  // The lock matrix, one definition for both lock sites so they cannot
+  // drift: legacy mode pins its slide only when embedded. Deck mode never
+  // locks (the parent drives it); standalone never locks (nothing would
+  // drive it back, so the snap-back would eat all navigation, keys and
+  // fragments included).
+  function legacySlideLockApplies(deckModeFlag, isEmbedded) {
+    return !deckModeFlag && isEmbedded;
   }
 
   function readSlideBackground() {
@@ -2057,7 +2072,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
     // Legacy per-slide iframes lock to one slide. Deck-mode iframes keep the
     // whole Reveal instance alive and are driven by parent messages.
-    if (!deckMode) Reveal.slide(indexh, indexv, 0);
+    // Standalone skips the pin so native navigation (and deep links) work.
+    if (legacySlideLock) Reveal.slide(indexh, indexv, 0);
 
     if (deckMode) {
       // Reveal builds its .scroll-page wrappers asynchronously, so neither half
@@ -2105,9 +2121,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       setTldaNavActive(tldaNavWanted);
     }
 
-    // Prevent reveal from changing slides (lock to this slide)
+    // Prevent reveal from changing slides (lock to this slide). Embedded
+    // legacy iframes only: standalone lets every move stand.
     Reveal.on('slidechanged', function(ev) {
-      if (!deckMode && (ev.indexh !== indexh || ev.indexv !== indexv)) {
+      if (legacySlideLock && (ev.indexh !== indexh || ev.indexv !== indexv)) {
         Reveal.slide(indexh, indexv, 0);
       }
       if (deckMode) {
