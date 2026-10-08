@@ -14,6 +14,9 @@ the release archive.
 
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
 - [LiveKit](livekit.md) — voice/video setup
+- [Classroom tooling](classroom-tooling.md) — how a course is operated: publishing
+  one book item, the render gates, push authentication, and what decides which
+  items students can see
 - [What the promote endpoint does](promote-endpoint-what-it-does.md) — preconditions
   and effects of `POST /api/projects/:name/promote`
 - [`serve --sandbox` and the project verbs](serve-sandbox-does-not-reach-the-project-verbs.md)
