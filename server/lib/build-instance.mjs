@@ -117,6 +117,13 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
 // on the iMac -- the projects directory and the executor tmpdir -- before this
 // landed, which is a measurement of that box today rather than a guarantee.
 //
+// A MISSING FLAG RETRIES WITH THE PORTABLE SPELLING. That is not the forbidden
+// fallback: GNU cp has no `-c`, and `cp --reflink=always -RP` is the same
+// operation -- reflink or fail, never a silent byte copy -- spelled portably.
+// On 2026-10-08 every week3 unit build on PIC (Linux) failed with
+// `cp: invalid option -- 'c'` because only the Darwin spelling was tried, on
+// filesystems that clone perfectly well.
+//
 // One AWAITED subprocess per carried tree, three per build, not one per file: this
 // repository measured per-file spawning at ~8.5ms, where 800 files cost 6755ms
 // against 434ms for 49, the file COUNT being the whole expense. Node's
@@ -124,33 +131,56 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
 // returns ENOSYS on this box's projects filesystem and tmpdir, so it is not
 // available here -- which says that call is unsupported there, not that no
 // in-process clone could exist.
+
+// GNU cp reports an unknown short flag as `cp: invalid option -- 'c'` (BusyBox:
+// `cp: invalid option -- c`). BSD cp says `illegal option`, so this matches
+// only the Linux refusal, never a macOS failure and never a genuine clone
+// refusal, which names a path instead of a flag.
+function isCloneFlagUnsupported(error) {
+  const text = `${error?.stderr || ''}\n${error?.message || ''}`
+  return /invalid option -- ['"]?c['"]?/.test(text)
+}
+
+function cloneFailure(from, into, error, retried) {
+  const detail = [error?.code ? `exit ${error.code}` : null, String(error?.stderr || '').trim() || error?.message]
+    .filter(Boolean).join(' — ')
+  const via = retried ? ' (`cp -Rc` unsupported here, `--reflink=always -RP` also refused)' : ''
+  return new Error(`[instance] cannot clone ${from} to ${into}: ${detail}${via}`, { cause: error })
+}
+
 async function cloneTree(from, into) {
   mkdirSync(dirname(into), { recursive: true })
+  // NOTHING SYNCHRONOUS ON THE EVENT LOOP. This was `spawnSync` and the deploy
+  // guard rejected it, correctly: `bin/sync-on-event-loop-guard.mjs` forbids
+  // subprocess calls in `server/` and `daemon/` because the server is
+  // single-threaded, and Skip's own account of the cost is that it froze for
+  // 1.2-2.0s at a time and he could not get a sentence transcribed. A 357MB
+  // clone would have held the loop for every browser, every agent and the
+  // voice relay. Both attempts below stay awaited for the same reason.
+  //
+  // A REFUSED CLONE STILL THROWS, on either spelling. No substitute byte copy:
+  // that is a different operation with a different cost, and choosing it
+  // silently is the fallback this repository forbids. The partial destination
+  // goes with the instance its owner removes, not from here.
+  //
+  // NO LOCAL CLEANUP. `materializeBuildInstance` already owns the whole
+  // allocated `instanceRoot`: it catches this throw, removes that tree, and if
+  // the removal itself fails it combines the original failure with the cleanup
+  // failure and names the orphan path. A local `rmSync` here removed one
+  // subdirectory of what the owner removes anyway, and discarded its own
+  // failure in a bare `catch` — claiming the throw below reported it, which it
+  // does not. Let the owner do its job.
   try {
     await execFileAsync('cp', ['-Rc', from, into])
+    return
   } catch (error) {
-    // NOTHING SYNCHRONOUS ON THE EVENT LOOP. This was `spawnSync` and the deploy
-    // guard rejected it, correctly: `bin/sync-on-event-loop-guard.mjs` forbids
-    // subprocess calls in `server/` and `daemon/` because the server is
-    // single-threaded, and Skip's own account of the cost is that it froze for
-    // 1.2-2.0s at a time and he could not get a sentence transcribed. A 357MB
-    // clone would have held the loop for every browser, every agent and the
-    // voice relay.
-    //
-    // A REFUSED CLONE STILL THROWS. No substitute byte copy: that is a different
-    // operation with a different cost, and choosing it silently is the fallback
-    // this repository forbids. The partial destination goes with the instance
-    // its owner removes, not from here.
-    const detail = [error?.code ? `exit ${error.code}` : null, String(error?.stderr || '').trim() || error?.message]
-      .filter(Boolean).join(' — ')
-    // NO LOCAL CLEANUP. `materializeBuildInstance` already owns the whole
-    // allocated `instanceRoot`: it catches this throw, removes that tree, and if
-    // the removal itself fails it combines the original failure with the cleanup
-    // failure and names the orphan path. A local `rmSync` here removed one
-    // subdirectory of what the owner removes anyway, and discarded its own
-    // failure in a bare `catch` — claiming the throw below reported it, which it
-    // does not. Let the owner do its job.
-    throw new Error(`[instance] cannot clone ${from} to ${into}: ${detail}`, { cause: error })
+    if (!isCloneFlagUnsupported(error)) throw cloneFailure(from, into, error, false)
+    try {
+      await execFileAsync('cp', ['--reflink=always', '-RP', from, into])
+      return
+    } catch (retryError) {
+      throw cloneFailure(from, into, retryError, true)
+    }
   }
 }
 

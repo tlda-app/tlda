@@ -17,13 +17,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { materializeBuildInstance } from './build-instance.mjs'
 import { PUBLISH_REPLACED_ITEMS } from './build-dispatch.mjs'
 
 const QUARTO_STATE = ['.quarto/xref', '.quarto/idx', '.quarto/cites']
 
 // Enough of a lifecycle for the non-link branch: one revision, one file.
+// The module requires a buildTree naming the tree to assemble; the stub
+// ignores what it is handed, so every call below passes a fixed id.
 const stubLifecycle = () => ({
   readRevision: async () => ({ files: [{ path: 'index.qmd', mode: '100644' }] }),
   readRevisionFiles: async () => new Map([['index.qmd', Buffer.from('# hi\n')]]),
@@ -52,7 +54,7 @@ test('the crossref index survives into a build instance, parent directory and al
   try {
     const live = seedLiveProject(root, { withQuartoState: true })
     const instance = await materializeBuildInstance({
-      name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
       seedProject: live, temporaryRoot: root,
     })
 
@@ -83,7 +85,7 @@ test('a project with no Quarto state still builds — the seed skips what is abs
   try {
     const live = seedLiveProject(root, { withQuartoState: false })
     const instance = await materializeBuildInstance({
-      name: 'notes', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+      name: 'notes', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
       seedProject: live, temporaryRoot: root,
     })
     assert.ok(!existsSync(join(instance.project, '.quarto')),
@@ -117,7 +119,7 @@ test('DELIBERATE RED: the rig can fail', async () => {
   try {
     const live = seedLiveProject(root, { withQuartoState: true })
     const instance = await materializeBuildInstance({
-      name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
       seedProject: live, temporaryRoot: root,
     })
     assert.ok(existsSync(join(instance.project, '.quarto', 'xref', 'NOT-THERE')),
@@ -143,7 +145,7 @@ test('compiler state written under the Quarto project root is carried at that le
     writeFileSync(join(live, 'source', '_freeze', 'chapters', 'a.json'), '{"frozen":true}')
 
     const instance = await materializeBuildInstance({
-      name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
       seedProject: live, temporaryRoot: root,
     })
 
@@ -185,7 +187,7 @@ test('an enabled chunk cache survives the instance it was written in', async () 
     writeFileSync(join(live, 'source', 'chapters', 'notes_cache'), 'not a directory')
 
     const instance = await materializeBuildInstance({
-      name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
       seedProject: live, temporaryRoot: root,
     })
 
@@ -228,7 +230,7 @@ test('a clone that cannot be performed fails instead of copying', async () => {
     chmodSync(join(live, 'source', '.quarto', 'idx'), 0o000)
     await assert.rejects(
       () => materializeBuildInstance({
-        name: 'course', sourceRevision: 'rev1', lifecycle: stubLifecycle(),
+        name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
         seedProject: live, temporaryRoot: root,
       }),
       /cannot clone/,
@@ -236,6 +238,117 @@ test('a clone that cannot be performed fails instead of copying', async () => {
     )
     chmodSync(join(live, 'source', '.quarto', 'idx'), 0o755)
   } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// A cp WITHOUT the clonefile flag must get the portable spelling, not a
+// failure. GNU cp (Linux) rejects `-c` with `cp: invalid option -- 'c'`; the
+// clone retries as `--reflink=always -RP`, which is the same reflink-or-fail
+// operation. On 2026-10-08 every week3 unit build on PIC failed this way
+// because only the Darwin spelling was tried.
+//
+// Driven with a shim `cp` first on PATH that refuses `-c` exactly the way GNU
+// does and emulates a successful `--reflink` by delegating to the real binary
+// without the flag (this box's cp has no `--reflink`; the bytes landing is
+// what the test asserts, and the call log proves which spelling ran).
+const writeGnuCpShim = (bin, callsLog) => {
+  writeFileSync(join(bin, 'cp'), [
+    '#!/bin/sh',
+    // The test's tmp paths contain no spaces; the shim does not quote for them.
+    'printf \'%s\\n\' "$*" >> "$CP_SHIM_LOG"',
+    'for a in "$@"; do',
+    '  case "$a" in --reflink=always)',
+    '    args=""',
+    '    for b in "$@"; do case "$b" in --reflink=always) ;; *) args="$args $b";; esac; done',
+    '    # shellcheck disable=SC2086',
+    '    exec /bin/cp $args;;',
+    '  esac',
+    'done',
+    'if [ "$CP_SHIM_ACCEPT_C" != 1 ]; then',
+    '  for a in "$@"; do',
+    '    case "$a" in -*) case "$a" in *c*)',
+    '      echo "cp: invalid option -- \'c\'" >&2',
+    '      echo "Try \'cp --help\' for more information." >&2',
+    '      exit 1;;',
+    '    esac;; esac',
+    '  done',
+    'fi',
+    'exec /bin/cp "$@"',
+    '',
+  ].join('\n'))
+  chmodSync(join(bin, 'cp'), 0o755)
+}
+
+test('a clone carries the tree when cp lacks -c, via --reflink', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'clone-gnu-cp-'))
+  const origPath = process.env.PATH
+  const origShimLog = process.env.CP_SHIM_LOG
+  try {
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    const callsLog = join(root, 'calls.log')
+    writeGnuCpShim(bin, callsLog)
+    process.env.PATH = `${bin}${delimiter}${origPath}`
+    process.env.CP_SHIM_LOG = callsLog
+    const live = seedLiveProject(root, { withQuartoState: true })
+    const instance = await materializeBuildInstance({
+      name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
+      seedProject: live, temporaryRoot: root,
+    })
+    assert.ok(existsSync(join(instance.project, '.quarto', 'xref', 'INDEX')),
+      'the tree must land even though cp has no -c')
+    assert.ok(existsSync(join(instance.project, 'build-cache', 'cached.txt')))
+    const calls = readFileSync(callsLog, 'utf8')
+    assert.match(calls, /-Rc/, 'the Darwin spelling must be tried first')
+    assert.match(calls, /--reflink=always/, 'the portable spelling must carry the retry')
+    rmSync(instance.root, { recursive: true, force: true })
+  } finally {
+    if (origPath === undefined) delete process.env.PATH
+    else process.env.PATH = origPath
+    if (origShimLog === undefined) delete process.env.CP_SHIM_LOG
+    else process.env.CP_SHIM_LOG = origShimLog
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a genuine refusal still throws without retrying the spelling', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'clone-gnu-refused-'))
+  const origPath = process.env.PATH
+  const origShimLog = process.env.CP_SHIM_LOG
+  const origAcceptC = process.env.CP_SHIM_ACCEPT_C
+  try {
+    const bin = join(root, 'bin')
+    mkdirSync(bin)
+    const callsLog = join(root, 'calls.log')
+    writeGnuCpShim(bin, callsLog)
+    process.env.PATH = `${bin}${delimiter}${origPath}`
+    process.env.CP_SHIM_LOG = callsLog
+    // The shim accepts -c here, so the only failure is the unreadable path.
+    process.env.CP_SHIM_ACCEPT_C = '1'
+    const live = join(root, 'live')
+    mkdirSync(join(live, 'source', '.quarto', 'idx'), { recursive: true })
+    writeFileSync(join(live, 'source', '.quarto', 'idx', 'f.json'), '{}')
+    chmodSync(join(live, 'source', '.quarto', 'idx'), 0o000)
+    await assert.rejects(
+      () => materializeBuildInstance({
+        name: 'course', sourceRevision: 'rev1', buildTree: 'tree-rev1', lifecycle: stubLifecycle(),
+        seedProject: live, temporaryRoot: root,
+      }),
+      /cannot clone/,
+      'a refused clone must surface, not be replaced by a copy',
+    )
+    chmodSync(join(live, 'source', '.quarto', 'idx'), 0o755)
+    const calls = readFileSync(callsLog, 'utf8')
+    assert.ok(!calls.includes('--reflink=always'),
+      `a path refusal must not trigger the spelling retry, got: ${JSON.stringify(calls)}`)
+  } finally {
+    if (origPath === undefined) delete process.env.PATH
+    else process.env.PATH = origPath
+    if (origShimLog === undefined) delete process.env.CP_SHIM_LOG
+    else process.env.CP_SHIM_LOG = origShimLog
+    if (origAcceptC === undefined) delete process.env.CP_SHIM_ACCEPT_C
+    else process.env.CP_SHIM_ACCEPT_C = origAcceptC
     rmSync(root, { recursive: true, force: true })
   }
 })
