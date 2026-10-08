@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, chmodSync, existsSync } from 'node:fs'
 import { dirname, join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 import { PW_RUNTIME_DIR, DEFAULT_LEASE_FILE, acquireLease, listLeases } from './resource-leases.mjs'
 import { PW_LOCK_DIR, TOUCH_DIR, releaseMissVerdict } from './pw.mjs'
@@ -66,3 +68,31 @@ for (const sessionState of [true, null]) {
     assert.equal(verdict.exit, 1)
   })
 }
+
+// Behavioral: drive the real `pw release` against a stub daemon that reports
+// the session up but yields no tabs. Must exit nonzero (never a false
+// absence) with the session lock released. Isolated by construction: stub
+// PLAYWRIGHT_CLI_BIN (no browser touched) and a probe TLDA_PW_SESSION whose
+// lock file is unique to this test.
+test('release against an unreadable live session fails nonzero with unlock executed', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pw-release-unreadable-'))
+  const stub = join(dir, 'playwright-cli-stub.sh')
+  writeFileSync(stub, '#!/bin/sh\nfor a in "$@"; do\n  case "$a" in\n    list) printf -- "- %s:\\n  - status: open\\n" "$TLDA_PW_SESSION"; exit 0;;\n    tab-list) exit 0;;\n  esac\ndone\nexit 0\n')
+  chmodSync(stub, 0o755)
+  const probe = `probe-rel-${process.pid}`
+  const lockPath = join(PW_RUNTIME_DIR, `.pw.${probe}.lock`)
+  const tldaDev = fileURLToPath(new URL('../tlda-dev.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [tldaDev, 'pw', 'release'], {
+    encoding: 'utf8',
+    timeout: 60000,
+    env: {
+      ...process.env,
+      TLDA_PW_SESSION: probe,
+      TLDA_PW_ALLOW_ISOLATED_SESSION: '1',
+      PLAYWRIGHT_CLI_BIN: stub,
+    },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr || '', /could not read tabs/)
+  assert.equal(existsSync(lockPath), false)
+})
