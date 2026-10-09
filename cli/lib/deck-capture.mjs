@@ -51,15 +51,18 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = join(HERE, '..', '..')
 
 /**
- * Capture session color scheme: light, always. The bridged deck renders
- * transparent (the bridge kills quarto's sole light layer), so captures
- * ground on the session's canvas color — and a fresh headless profile
- * resolves the app theme through prefers-color-scheme (useFleetTheme
- * defaults to 'system'), which follows the host OS into dark. Grounding
- * dark-on-dark text (#131516 on #0f0f1a, ~1.1:1) is unreadable; grounding
- * the same transparent deck on the light canvas reproduces Skip's live
- * reads. This option pins the session light so the first-opaque ground the
- * runner measures is a light one. It changes no grounding logic: an
+ * Capture session theme: light, always. The bridged deck renders transparent
+ * (the bridge kills quarto's sole light layer), so captures ground on the
+ * session's canvas color, and dark-on-dark text (#131516 on #0f0f1a, ~1.1:1)
+ * is unreadable; the light canvas reproduces Skip's live reads. A browser
+ * colorScheme cannot pin this on its own: the app forces automated browsers
+ * (navigator.webdriver — true in this runner's Playwright browser — or
+ * ?pw=1) to a stored dark scheme before React mounts (src/main.tsx), and the
+ * stored scheme, not prefers-color-scheme, decides the rendered canvas. The
+ * runner therefore seeds the app's stored theme family and scheme light with
+ * an init script before app initialization, and fails the run when the seed
+ * did not take. CAPTURE_COLOR_SCHEME remains as the media fallback for any
+ * path that resolves through 'system'. Grounding logic is unchanged: an
  * ungroundable capture still fails rather than guessing.
  */
 export const CAPTURE_COLOR_SCHEME = 'light'
@@ -172,6 +175,17 @@ async function main() {
   const deadline = Date.now() + timeoutMs
   try {
     const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: dsf, colorScheme: CAPTURE_COLOR_SCHEME })
+    // Seed the app's stored theme light before any app script runs. The app
+    // forces automated browsers to a stored dark scheme at module time
+    // (src/main.tsx), and its theme migration gates on the family key — a
+    // non-null family plus scheme light is what actually pins the capture
+    // theme; the read-back after navigation fails the run when the seed did
+    // not take. No catch: a storage write that cannot happen is a capture
+    // that must not proceed.
+    await page.addInitScript(() => {
+      localStorage.setItem('tlda-theme-family', '')
+      localStorage.setItem('tlda-color-scheme', 'light')
+    })
     const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
     // page loads. The deck HTML responses must all equal the pinned prefetch
@@ -222,6 +236,17 @@ async function main() {
       }
     })
     await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(60000, timeoutMs) })
+    // The seed runs before any app script, so the stored preference is
+    // settled by domcontentloaded: read it back and fail the run when it did
+    // not take. The values are not repaired here — an unseeded session would
+    // ground on the app's forced dark canvas, so the capture refuses instead.
+    const storedTheme = await page.evaluate(() => ({
+      family: localStorage.getItem('tlda-theme-family'),
+      scheme: localStorage.getItem('tlda-color-scheme'),
+    }))
+    if (storedTheme.family !== '' || storedTheme.scheme !== 'light') {
+      throw new Error(`capture theme preference not established (family ${JSON.stringify(storedTheme.family)}, scheme ${JSON.stringify(storedTheme.scheme)}); refusing to capture without the pinned light theme`)
+    }
     // The walk's clone is opacity:0 (reader-invisible). Headless has no
     // reader: force it opaque and topmost via top-page CSS (same-origin to
     // this page), with border/padding/margin zeroed so the content origin
