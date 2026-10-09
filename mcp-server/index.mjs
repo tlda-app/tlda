@@ -49,6 +49,7 @@ import {
   assembleDeckReadBlocks,
   captureArtifactsRoot,
   captureRefusal,
+  deckDocPath,
   extractSlidesBridge,
   findReusableCapture,
   fragmentRef,
@@ -2501,7 +2502,7 @@ async function resolveDeckForRead(projectName, { deckFile } = {}) {
   }
   let deckHtml;
   try {
-    deckHtml = await serverFetch(`/docs/${projectName}/${entry.file}`);
+    deckHtml = await serverFetch(deckDocPath(projectName, entry.file));
   } catch (e) {
     throw new Error(`deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
   }

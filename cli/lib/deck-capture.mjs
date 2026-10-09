@@ -109,8 +109,10 @@ async function main() {
   // Pin metadata to the served bytes: fetch the deck HTML the walk will run
   // against, verify its hash matches what the caller resolved (drift between
   // resolve and capture fails honestly), and parse per-slide title/source
-  // lines from those same bytes.
-  const deckUrl = `${server.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${encodeURIComponent(deckFile)}`
+  // lines from those same bytes. The URL is spelled by the shared helper so
+  // this prefetch addresses exactly what MCP-side resolve addressed.
+  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  const deckUrl = deckDocUrl(server, project, deckFile)
   let deckHtml
   try {
     const res = await fetch(deckUrl, { headers })
@@ -119,7 +121,6 @@ async function main() {
   } catch (e) {
     fail(outDir, `deck fetch failed: ${e.message}`)
   }
-  const { sha256Hex, artifactIdFor } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   if (sha256Hex(deckHtml) !== deckSha) {
     fail(outDir, 'served deck changed between resolve and capture (byte drift); retry deck_read')
   }
@@ -152,7 +153,11 @@ async function main() {
     // manifest, never matched for reuse. Deck-document body reads are
     // tracked so the pin check below awaits the actual bytes that produced
     // the walk; asset reads stay fire-and-forget.
+    // The clone iframe's request is addressed by the app, in either the raw
+    // or the segment-encoded spelling; a deck-document response in either
+    // spelling pins (both name the same output-relative file).
     const deckPath = `/docs/${project}/${deckFile}`
+    const deckPathEncoded = deckDocPath(project, deckFile)
     const deckHtmlBodies = []
     const deckBodyJobs = new Set()
     const assetHashes = []
@@ -166,7 +171,7 @@ async function main() {
       }
       if (url.pathname.startsWith('/api/')) return
       if (url.pathname === '/' || url.pathname === '/index.html') return
-      const isDeckDoc = url.pathname.endsWith(deckPath)
+      const isDeckDoc = url.pathname.endsWith(deckPath) || url.pathname.endsWith(deckPathEncoded)
       const job = (async () => {
         try {
           const body = Buffer.from(await resp.body())

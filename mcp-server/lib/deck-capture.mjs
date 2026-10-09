@@ -86,6 +86,27 @@ export function fragmentRef({ slideIndex, slideId, frame }) {
   return `${key}:frame-${frame}`
 }
 
+/**
+ * The served-bytes address of a deck page, spelled exactly one way so
+ * MCP-side resolve and the headless runner fetch identical bytes. Page
+ * entries are output-relative paths that may hold subdirectories
+ * (`decks/x.html`), and the /docs/ route splits the still-encoded request
+ * path on slashes — so the file keeps its slashes with each segment
+ * encoded (encoding the whole file as one segment turns `/` into `%2F`
+ * and 404s on any deck in a subdirectory). The project goes raw: it is a
+ * single path segment, and the route serves a bare `:` where `%3A` 404s
+ * (see docsProjectName). deckDocPath is the path form for serverFetch;
+ * deckDocUrl prefixes the server base for direct fetch.
+ */
+export function deckDocPath(project, deckFile) {
+  const file = String(deckFile || '').split('/').map(encodeURIComponent).join('/')
+  return `/docs/${project}/${file}`
+}
+
+export function deckDocUrl(server, project, deckFile) {
+  return `${String(server).replace(/\/$/, '')}${deckDocPath(project, deckFile)}`
+}
+
 export function canonicalIdentity(identity) {
   const sorted = {}
   for (const key of Object.keys(identity).sort()) sorted[key] = identity[key]

@@ -9,6 +9,8 @@ import {
   canonicalIdentity,
   captureArtifactsRoot,
   captureRefusal,
+  deckDocPath,
+  deckDocUrl,
   extractSlidesBridge,
   findReusableCapture,
   fragmentRef,
@@ -164,6 +166,23 @@ test('bridge extraction needs exactly one recognizable block', () => {
   assert.ok(found && found.includes('tlda-fragment-state'))
   assert.equal(extractSlidesBridge('<html><body>no bridge</body></html>'), null)
   assert.equal(extractSlidesBridge(`${bridge}${bridge}`), null)
+})
+
+test('deck doc URLs keep file slashes with segments encoded', () => {
+  // The live 404: a subdirectory deck encoded whole turns `/` into `%2F`,
+  // which the /docs/ route never matches. Slashes stay slashes.
+  assert.equal(
+    deckDocPath('deck-reload-proof', 'decks/chapter-bias-and-coverage-slides.html'),
+    '/docs/deck-reload-proof/decks/chapter-bias-and-coverage-slides.html',
+  )
+  assert.equal(
+    deckDocUrl('https://srv/', 'deck-reload-proof', 'decks/chapter-bias-and-coverage-slides.html'),
+    'https://srv/docs/deck-reload-proof/decks/chapter-bias-and-coverage-slides.html',
+  )
+  // Specials inside a segment still encode; the project goes raw.
+  assert.equal(deckDocPath('p', 'decks/my deck.html'), '/docs/p/decks/my%20deck.html')
+  assert.equal(deckDocPath('submission-hw1-c:ada', 'd.html'), '/docs/submission-hw1-c:ada/d.html')
+  assert.equal(deckDocPath('p', 'd.html'), '/docs/p/d.html')
 })
 
 test('fragment refs name the slide id or number plus the frame', () => {
