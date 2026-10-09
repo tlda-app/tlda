@@ -29,6 +29,7 @@
  *     --bridge-sha <hex> --walk-version <n>
  *     --source-revision <rev> --build-id <id>
  *     --slides <1-3,5> [--fragments <1-2>] --out <dir> [--timeout-ms N]
+ *     [--viewport-w N] [--viewport-h N] [--dsf N]
  *
  * --deck-sha pins the served bytes the walk must run against; drift fails
  * the run. Revision labels ride into the manifest for humans; correctness
@@ -95,10 +96,20 @@ async function main() {
   const fragmentsSpec = arg('fragments')
   const outDir = arg('out')
   const timeoutMs = Number(arg('timeout-ms', '600000'))
+  // Capture geometry, from the MCP side's named resolution (default full =
+  // 1400x6200@1x, the geometry every capture before the parameter used).
+  // Defaults keep old invocations working; validation fails the run rather
+  // than capturing at a geometry the manifest then mislabels.
+  const viewportW = Number(arg('viewport-w', '1400'))
+  const viewportH = Number(arg('viewport-h', '6200'))
+  const dsf = Number(arg('dsf', '1'))
   for (const [k, v] of Object.entries({ server, project, deckFile, deckSha, bridgeSha, slides: slidesSpec, out: outDir })) {
     if (!v) fail(outDir, `missing --${k.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`)
   }
   if (!Number.isInteger(walkVersion)) fail(outDir, 'bad --walk-version')
+  if (!Number.isInteger(viewportW) || viewportW <= 0) fail(outDir, 'bad --viewport-w')
+  if (!Number.isInteger(viewportH) || viewportH <= 0) fail(outDir, 'bad --viewport-h')
+  if (!Number.isInteger(dsf) || dsf <= 0) fail(outDir, 'bad --dsf')
   const { parseSlideRange } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   let wanted
   let wantedFrames = null
@@ -148,7 +159,7 @@ async function main() {
 
   // Lazy browser: nothing above this line touches playwright.
   const { chromium } = await import('playwright')
-  const VIEWPORT = { w: 1400, h: 6200 }
+  const VIEWPORT = { w: viewportW, h: viewportH }
   const browser = await chromium.launch({ headless: true })
   const release = async (code) => {
     try {
@@ -160,7 +171,7 @@ async function main() {
   }
   const deadline = Date.now() + timeoutMs
   try {
-    const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: 1, colorScheme: CAPTURE_COLOR_SCHEME })
+    const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: dsf, colorScheme: CAPTURE_COLOR_SCHEME })
     const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
     // page loads. The deck HTML responses must all equal the pinned prefetch
@@ -415,7 +426,7 @@ async function main() {
         // Self-hash: the recorded runner leg always describes the code that
         // produced these pixels, so any runner change misses prior captures.
         runnerSha: sha256Hex(readFileSync(fileURLToPath(import.meta.url), 'utf8')),
-        capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf: 1 },
+        capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf },
       },
       assetBytes: {
         digest: sha256Hex(assetHashes.join('\n')),

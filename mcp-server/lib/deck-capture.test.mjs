@@ -23,6 +23,8 @@ import {
   pointerRecordPath,
   readRunnerSha,
   readWalkVersion,
+  resolveCaptureOpts,
+  RESOLUTION_PRESETS,
   resolveSelection,
   savePointerRecord,
   sha256Hex,
@@ -127,6 +129,38 @@ test('fragments default to all states and validate against advertised frames', (
   // Fragments modify any selector, not just ranges.
   const byTitle = resolveSelection(SLIDES, { title: 'Grouped', fragments: '2' })
   assert.deepEqual(byTitle.frames, [2])
+})
+
+test('resolutions resolve to named geometries; default is today\'s capture', () => {
+  // Omitted/null/full all resolve to the geometry every capture before the
+  // parameter used, so default requests hash to pre-parameter artifact ids.
+  assert.deepEqual(resolveCaptureOpts(undefined), { viewportW: 1400, viewportH: 6200, dsf: 1 })
+  assert.deepEqual(resolveCaptureOpts(null), { viewportW: 1400, viewportH: 6200, dsf: 1 })
+  assert.deepEqual(resolveCaptureOpts('full'), { viewportW: 1400, viewportH: 6200, dsf: 1 })
+  assert.deepEqual(resolveCaptureOpts('half'), { viewportW: 700, viewportH: 6200, dsf: 1 })
+  assert.deepEqual(Object.keys(RESOLUTION_PRESETS), ['full', 'half'])
+  assert.throws(() => resolveCaptureOpts('quarter'), /unknown deck capture resolution/)
+  assert.throws(() => resolveCaptureOpts(''), /unknown deck capture resolution/)
+  // Copies, not aliases: mutating a resolution must not move the preset.
+  const a = resolveCaptureOpts('half')
+  a.viewportW = 1
+  assert.deepEqual(resolveCaptureOpts('half'), { viewportW: 700, viewportH: 6200, dsf: 1 })
+})
+
+test('reuse identity refuses across resolutions; artifacts hash apart', () => {
+  const base = {
+    project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
+    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1, runnerSha: 'c1',
+    capture: resolveCaptureOpts('full'),
+  }
+  const half = { ...base, capture: resolveCaptureOpts('half') }
+  assert.equal(identitySatisfies(base, half), false)
+  assert.equal(identitySatisfies(half, base), false)
+  assert.notEqual(artifactIdFor(base), artifactIdFor(half))
+  // Default (omitted resolution) is byte-identical to today's full capture.
+  const def = { ...base, capture: resolveCaptureOpts(undefined) }
+  assert.equal(artifactIdFor(def), artifactIdFor(base))
+  assert.equal(identitySatisfies(def, base), true)
 })
 
 test('reuse identity requires every field; unknowns refuse', () => {

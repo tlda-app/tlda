@@ -163,6 +163,30 @@ export function artifactIdFor(identity) {
 }
 
 /**
+ * Named capture resolutions for deck reading. `full` is today's capture
+ * (1400px wide @1x) and the default — requests that omit `resolution` resolve
+ * here, so their artifact identity is byte-identical to captures from before
+ * the parameter existed. `half` halves the viewport width (same height: the
+ * page viewport must still contain the translated clip) for cheap reads.
+ * The set stays small and named on purpose: every distinct value multiplies
+ * the stored artifacts per deck (identity `capture` already keys
+ * viewportW/H/dsf, and identitySatisfies refuses across values).
+ */
+export const RESOLUTION_PRESETS = {
+  full: { viewportW: 1400, viewportH: 6200, dsf: 1 },
+  half: { viewportW: 700, viewportH: 6200, dsf: 1 },
+}
+
+export function resolveCaptureOpts(resolution) {
+  if (resolution === undefined || resolution === null || resolution === 'full') return { ...RESOLUTION_PRESETS.full }
+  const preset = RESOLUTION_PRESETS[resolution]
+  if (!preset) {
+    throw new Error(`unknown deck capture resolution ${JSON.stringify(resolution)} (known: ${Object.keys(RESOLUTION_PRESETS).join(', ')})`)
+  }
+  return { ...preset }
+}
+
+/**
  * Whether a stored manifest's identity satisfies a current request.
  * Match fields must ALL match; anything missing refuses, and an 'unknown'
  * revision leg on either side refuses too — reusing an untracked deck by

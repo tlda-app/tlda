@@ -58,6 +58,8 @@ import {
   pointerRecordPath,
   readRunnerSha,
   readWalkVersion,
+  resolveCaptureOpts,
+  RESOLUTION_PRESETS,
   resolveSelection,
   savePointerRecord,
   sha256Hex,
@@ -2272,6 +2274,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         properties: {
           project: { type: 'string', description: 'Deck project name.' },
           deckFile: { type: 'string', description: 'Built deck filename, when the project holds more than one eligible deck (the ambiguity error lists them).' },
+          resolution: { type: 'string', description: 'Capture resolution the prepared refs describe: "full" (default, 1400px) or "half" (700px, cheaper to read).' },
         },
         required: ['project'],
       },
@@ -2288,6 +2291,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           slideId: { type: 'string', description: 'Exact nonempty slide section id (must match uniquely).' },
           fragments: { type: 'string', description: '1-based frame selection within each selected slide, e.g. "1-2"; omit for all states.' },
           deckFile: { type: 'string', description: 'Built deck filename, when the project holds more than one eligible deck (the ambiguity error lists them).' },
+          resolution: { type: 'string', description: 'Capture resolution for the images: "full" (default, 1400px) or "half" (700px, cheaper to read); repeat the same value on the re-call.' },
         },
         required: ['project'],
       },
@@ -2468,7 +2472,10 @@ function formatStrokeResult(r, projectName, prefix, entry, agent) {
 // box-local pointer record maps artifact identity to manifests (reuse is
 // same-box by construction; nothing reaches network storage).
 
-const DECK_CAPTURE_OPTS = { viewportW: 1400, viewportH: 6200, dsf: 1 };
+// Capture geometry comes from the request's named resolution
+// (resolveCaptureOpts in ./lib/deck-capture.mjs; default full), never from a
+// module constant: the constant this comment replaces pinned one geometry for
+// every request, which is exactly what the resolution parameter removes.
 
 // Resolve a deck project to its served bytes + parsed address space.
 // Returns { deckFile, sourceFile, sourceRevision, buildId, pageEntry,
@@ -2522,6 +2529,22 @@ async function resolveDeckForRead(projectName, { deckFile } = {}) {
     pageEntry: entry,
     deckHtml,
     slides,
+  };
+}
+
+// The overview's prepared-capture summary for one reusable artifact entry,
+// or null when nothing is prepared. One shape, used for both `prepared` and
+// every `preparedByResolution` value, so readers parse them one way.
+function toPreparedBlock(entry) {
+  if (!entry) return null;
+  return {
+    artifactId: entry.artifactId,
+    capturedAt: entry.capturedAt,
+    artifactDir: entry.pngDir,
+    states: (entry.manifest?.states || []).length,
+    bytes: entry.bytes,
+    walkSummary: entry.manifest?.walkSummary || null,
+    assetBytes: entry.manifest?.assetBytes || null,
   };
 }
 
@@ -3494,13 +3517,26 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // Prepared capture refs, when this box holds a reusable artifact for the
     // CURRENT served bytes. Best-effort: overview is navigation and never
     // fails on identity or store reads; deck_read re-resolves honestly.
+    // `resolution` selects which capture the refs describe (default full);
+    // `prepared` keeps its exact shape for that resolution, and
+    // `preparedByResolution` shows every named resolution alongside, so
+    // readers that parse `prepared` keep working unchanged.
+    let captureOpts;
+    try {
+      captureOpts = resolveCaptureOpts(args?.resolution);
+    } catch (e) {
+      return { content: [{ type: 'text', text: `deck_overview: ${e.message}` }], isError: true };
+    }
+    const resolution = args?.resolution ?? 'full';
     let prepared = null;
+    let preparedByResolution = null;
     try {
       const bridge = extractSlidesBridge(resolved.deckHtml);
       const walkVersion = readWalkVersion(PROJECT_ROOT);
       const runnerSha = readRunnerSha(PROJECT_ROOT);
       if (bridge && walkVersion != null && runnerSha != null) {
-        const identity = {
+        const record = loadPointerRecord(pointerRecordPath(CONFIG_DIR, getActiveEnvName()));
+        const identityFor = (capture) => ({
           project,
           deckFile: resolved.deckFile,
           sourceFile: resolved.sourceFile,
@@ -3510,12 +3546,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           bridgeSha: sha256Hex(bridge),
           walkVersion,
           runnerSha,
-          capture: { ...DECK_CAPTURE_OPTS },
-        };
-        prepared = findReusableCapture(loadPointerRecord(pointerRecordPath(CONFIG_DIR, getActiveEnvName())), identity);
+          capture,
+        });
+        prepared = findReusableCapture(record, identityFor(captureOpts));
+        preparedByResolution = {};
+        for (const name of Object.keys(RESOLUTION_PRESETS)) {
+          const entry = findReusableCapture(record, identityFor(resolveCaptureOpts(name)));
+          preparedByResolution[name] = toPreparedBlock(entry);
+        }
       }
     } catch {
       prepared = null; // Identity/store trouble hides prepared refs, not the index.
+      preparedByResolution = null;
     }
     const preparedBySlide = new Map();
     if (prepared) {
@@ -3536,15 +3578,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // ride on prepared artifacts when available (walkedTotalFrames and
       // countAgreesWithWalk per slide). Live proof compares the two.
       countsBasis: 'static-parse',
-      prepared: prepared ? {
-        artifactId: prepared.artifactId,
-        capturedAt: prepared.capturedAt,
-        artifactDir: prepared.pngDir,
-        states: (prepared.manifest?.states || []).length,
-        bytes: prepared.bytes,
-        walkSummary: prepared.manifest?.walkSummary || null,
-        assetBytes: prepared.manifest?.assetBytes || null,
-      } : null,
+      // The resolution these refs describe (the request's, default full).
+      resolution,
+      // `prepared` is unchanged in shape: the reusable artifact for the
+      // effective resolution, or null. `preparedByResolution` carries the
+      // same block per named resolution; existing readers ignore the newcomer.
+      prepared: toPreparedBlock(prepared),
+      preparedByResolution,
       slides: resolved.slides.map(s => {
         const n = s.index + 1;
         const have = (preparedBySlide.get(n) || []).slice().sort((a, b) => a.frame - b.frame);
@@ -3597,6 +3637,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const wantedSlides = selection.slides.map(s => s.index + 1);
     // Artifact identity: served bytes + bridge + walk + runner + capture
     // opts. Any unknown refuses: reuse must never serve states it cannot pin.
+    // The capture opts come from the request's resolution (default full, which
+    // is byte-identical to captures from before the parameter existed).
+    let captureOpts;
+    try {
+      captureOpts = resolveCaptureOpts(args?.resolution);
+    } catch (e) {
+      return { content: [{ type: 'text', text: `deck_read: ${e.message}` }], isError: true };
+    }
+    const resolution = args?.resolution ?? 'full';
     const bridge = extractSlidesBridge(resolved.deckHtml);
     if (!bridge) {
       return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
@@ -3619,7 +3668,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       bridgeSha: sha256Hex(bridge),
       walkVersion,
       runnerSha,
-      capture: { ...DECK_CAPTURE_OPTS },
+      capture: captureOpts,
     };
     // Freshness boundary before either path: untracked decks error upfront
     // here, never preparing endlessly nor reusing blindly as current.
@@ -3673,11 +3722,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
     if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
     const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
+    const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
     const mailbox = startOperationMailbox('deck-capture', {
-      label: `${project} slides ${wantedSlides.join(',')} (${framesDesc})`,
+      label: `${project} slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})`,
       project,
       slides: wantedSlides,
       frames: selection.frames,
+      resolution,
     });
     if (!mailbox) {
       return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
@@ -3702,6 +3753,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           '--build-id', identity.buildId,
           '--slides', selectionSpec,
           ...(fragmentsSpec ? ['--fragments', fragmentsSpec] : []),
+          '--viewport-w', String(identity.capture.viewportW),
+          '--viewport-h', String(identity.capture.viewportH),
+          '--dsf', String(identity.capture.dsf),
           '--out', tmpDir,
         ];
         await new Promise((resolveRun, rejectRun) => {
@@ -3762,17 +3816,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // thread hydration caps. No thumbnail substitute for full states.
         // Counts describe this preparation, not the merged artifact total.
         deliverOperationMailboxCompletion(mailbox, 'completed', {
-          label: `${project} slides ${selectionSpec} (${framesDesc})`,
+          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
           doc: project,
           artifactId,
           states: result.states.length,
           bytes: newBytes,
           coldMs: Date.now() - startedAt,
-          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call to receive the images.`,
+          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution) to receive the images.`,
         });
       } catch (e) {
         deliverOperationMailboxCompletion(mailbox, 'failed', {
-          label: `${project} slides ${selectionSpec} (${framesDesc})`,
+          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
           error: e.message || String(e),
         });
       } finally {
@@ -3786,7 +3840,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
     })();
     return operationMailboxStartedResult(mailbox, {
-      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc})\nRepeat this same deck_read call when the completion arrives.`,
+      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nRepeat this same deck_read call when the completion arrives.`,
     });
   }
 
