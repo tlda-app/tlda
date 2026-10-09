@@ -21,6 +21,7 @@ import {
   deckPositionKey,
   fragmentKeyForReport,
   fragmentKeyForSlide,
+  hasJumpOpportunity,
   nextSlideAction,
   prevSlideAction,
   resolveInitialSlide,
@@ -455,8 +456,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     })
   }, [document, goToSlide])
 
-  // The edge buttons change whole slides only, bypassing fragments in
-  // both directions. Fragment stepping lives on the up/down pair below.
+  // The left edge button changes whole slides only, bypassing fragments.
+  // The right diamond is advance (fragment-first), jump (next slide,
+  // skipping this slide's remaining fragments), and previous-fragment
+  // (this slide's own fragments only, never a slide change).
   const handleNextSlideOnly = useCallback(() => {
     if (currentSlide < totalSlides - 1) goToSlide(currentSlide + 1)
   }, [currentSlide, totalSlides, goToSlide])
@@ -465,17 +468,16 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (currentSlide > 0) goToSlide(currentSlide - 1)
   }, [currentSlide, goToSlide])
 
-  // The fragment pair steps this slide's own fragments and never changes
-  // slides. Disabled states (not slide fallbacks) cover the boundaries.
+  // Previous-fragment steps this slide's own fragments back and never
+  // changes slides; slide retreat lives on the left edge button.
   const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
     const box = slideBoxes(document)[currentSlide]
     if (!box) return
     stepFragment(box.shapeId, direction, box)
   }, [currentSlide, document])
 
-  // Keyboard keeps the established fragment-first behavior: arrows and space
-  // step this slide's fragments before moving the camera. The buttons above
-  // deliberately do not share this path.
+  // Fragment-first advance: this slide's unstepped fragments step before
+  // the camera moves. The advance button and keyboard share this path.
   const handleNext = useCallback(() => {
     const box = slideBoxes(document)[currentSlide]
     if (!box) return
@@ -492,6 +494,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }, [currentSlide, totalSlides, document, goToSlide])
 
+  // Keyboard only: ArrowLeft steps back through this slide's fragments,
+  // then retreats a slide. No button shares this path — previous-fragment
+  // never leaves the slide, and the left edge button never steps one.
   const handlePrev = useCallback(() => {
     const box = slideBoxes(document)[currentSlide]
     if (!box) return
@@ -611,10 +616,18 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // Each arrow shows only while its action is usable; unavailable
   // actions hide independently and positions never shift.
   const showPrevSlide = currentSlide > 0
-  const showNextSlide = currentSlide < totalSlides - 1
   const hasFragments = !!fragmentInfo && fragmentInfo.total > 0
   const showPrevFragment = hasFragments && (fragmentInfo?.current ?? 0) > 0
-  const showNextFragment = !!fragmentInfo && fragmentInfo.current < fragmentInfo.total
+  // Advance hides only where nothing is left to advance to: the last slide
+  // with its fragments exhausted. Anywhere else it steps a fragment or
+  // moves the camera — the same action its handler takes.
+  const hereBox = slideBoxes(document)[currentSlide]
+  const showAdvance = hereBox
+    ? nextSlideAction(fragmentState, fragmentKeyForBox(hereBox), currentSlide, totalSlides) !== 'stay'
+    : false
+  // Jump skips this slide's remaining fragments for the next slide: it
+  // shows only while fragments remain to skip with a slide to land on.
+  const showJump = hasJumpOpportunity(fragmentInfo ?? undefined, currentSlide, totalSlides)
 
   // Buttons stop pointer/touch propagation (the chrome convention —
   // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
@@ -649,16 +662,16 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           </span>
         )}
       </span>
-      {showNextSlide && (
+      {showAdvance && (
         <button
           className="slides-nav-button slides-nav-button--diamond slides-nav-button--next"
           style={{ ...diamondBtnStyle, right: 'max(8px, calc(env(safe-area-inset-right) + 8px))' }}
-          onClick={handleNextSlideOnly}
+          onClick={handleNext}
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
           onTouchStart={stopEventPropagation}
           onTouchEnd={stopEventPropagation}
-          aria-label="Next slide"
+          aria-label="Advance"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" style={{ flexShrink: 0 }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <polyline points="9 6 15 12 9 18" />
@@ -681,19 +694,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           </svg>
         </button>
       )}
-      {showNextFragment && (
+      {showJump && (
         <button
-          className="slides-nav-button slides-nav-button--diamond slides-nav-button--fragment-down"
+          className="slides-nav-button slides-nav-button--diamond slides-nav-button--jump"
           style={{ ...diamondBtnStyle, right: 'max(42px, calc(env(safe-area-inset-right) + 42px))', top: 'calc(50% + 12px)', transform: 'none' }}
-          onClick={() => handleFragmentStep('next')}
+          onClick={handleNextSlideOnly}
           onPointerDown={stopEventPropagation}
           onPointerUp={stopEventPropagation}
           onTouchStart={stopEventPropagation}
           onTouchEnd={stopEventPropagation}
-          aria-label="Next fragment"
+          aria-label="Next slide"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" style={{ flexShrink: 0 }} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="6 9 12 15 18 9" />
+            <polyline points="7 6 13 12 7 18" />
+            <line x1="17" y1="6" x2="17" y2="18" />
           </svg>
         </button>
       )}
@@ -756,13 +770,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
             right: max(8px, calc(env(safe-area-inset-right) + 8px)) !important;
           }
           .slides-nav-button--diamond.slides-nav-button--fragment-up,
-          .slides-nav-button--diamond.slides-nav-button--fragment-down {
+          .slides-nav-button--diamond.slides-nav-button--jump {
             right: max(42px, calc(env(safe-area-inset-right) + 42px)) !important;
           }
           .slides-nav-button--diamond.slides-nav-button--fragment-up {
             top: calc(50% - 56px) !important;
           }
-          .slides-nav-button--diamond.slides-nav-button--fragment-down {
+          .slides-nav-button--diamond.slides-nav-button--jump {
             top: calc(50% + 12px) !important;
           }
         }
