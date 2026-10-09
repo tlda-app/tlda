@@ -886,6 +886,66 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   }, [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
   const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearMainViewport
 
+  // A draw tool puts the page at `pointer-events: none`, so a touch over it is
+  // a canvas stroke and never reaches the document. A tap on a callout's fold
+  // header should still fold it, without leaving a stroke behind: that one
+  // point is consumed in the capture phase before tldraw sees the pointer, and
+  // delivered as a click on release. Every other point is left alone, so
+  // strokes and the canvas keep their behavior. Inert pages keep the relay
+  // above, where the whole surface is relayed; this is only the tool case.
+  const drawTapStart = useRef<{ x: number; y: number; t: number } | null>(null)
+  useEffect(() => {
+    if (iframeActive || isPageInert || !isNearViewport) return
+    const foldControlAt = (clientX: number, clientY: number): HTMLElement | null => {
+      const iframe = iframeRef.current
+      const doc = iframe?.contentDocument
+      if (!iframe || !doc) return null
+      const rect = iframe.getBoundingClientRect()
+      if (!rect.width || !rect.height) return null
+      // Screen px to the iframe's own CSS px, as in the inert relay above.
+      const x = (clientX - rect.left) * (iframe.clientWidth / rect.width)
+      const y = (clientY - rect.top) * (iframe.clientHeight / rect.height)
+      try {
+        const target = doc.elementFromPoint(x, y)
+        if (!(target instanceof doc.defaultView!.HTMLElement)) return null
+        // The fold control declares itself: Quarto's collapsible callout header
+        // carries Bootstrap's collapse toggle. Tabs and everything else have
+        // their own toggles or none, and a tap there stays a stroke.
+        return target.closest('[data-bs-toggle="collapse"]') as HTMLElement | null
+      } catch {
+        return null
+      }
+    }
+    const onDown = (e: PointerEvent) => {
+      if (!e.isPrimary) return
+      if (!foldControlAt(e.clientX, e.clientY)) return
+      drawTapStart.current = { x: e.clientX, y: e.clientY, t: Date.now() }
+      e.stopPropagation()
+    }
+    const onUp = (e: PointerEvent) => {
+      const start = drawTapStart.current
+      if (!start) return
+      drawTapStart.current = null
+      e.stopPropagation()
+      if (!e.isPrimary) return
+      // A tap, not a drag.
+      if (Date.now() - start.t > 400) return
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return
+      foldControlAt(e.clientX, e.clientY)?.click()
+    }
+    const onCancel = () => {
+      drawTapStart.current = null
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onCancel, true)
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onCancel, true)
+    }
+  }, [iframeActive, isPageInert, isNearViewport])
+
   // When entering local interaction mode, listen for clicks or wheel outside to exit.
   // The wheel listener is capture-phase: the canvas stops bubble-phase wheels
   // (zoom/pan), so a bubble listener on window never fires.
