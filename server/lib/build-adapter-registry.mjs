@@ -23,6 +23,9 @@ const adapters = [
     // compile nothing and report success.
     liveRootsToCompile: context.liveRootsToCompile,
     ordinaryRoots: context.ordinaryRoots ?? null,
+    // The revision's complete live-root declaration, which the adapter LINKS
+    // from retained artifacts -- never the compile subset.
+    liveRoots: context.liveRoots ?? null,
     project: context.project ?? null,
     branch: context.branch ?? 'main',
     sourceRevision: context.sourceRevision ?? null,

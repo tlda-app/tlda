@@ -181,6 +181,7 @@ export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
   liveRootsToCompile = null,
+  liveRoots = null,
   declaredRoots = null,
   ordinaryRoots = null,
   branch = 'main',
@@ -217,7 +218,17 @@ export async function buildQuartoProject(name, log = console.log, {
   // `ordinaryRoots` is the project record's roots, which the worker already supplies from
   // `declaredRootOf`. So this is a deletion, and what remains is the rule every other format
   // already follows.
-  const declared = declaredRoots || (ordinaryRoots || [])
+  // THE DECLARED SET, AND WHERE THE REVISION SPEAKS IT IS THE SNAPSHOT. A
+  // revision carrying `tlda.liveRoots` declares its roots in its own bytes.
+  // That complete list is what this build LINKS -- every declared root, from
+  // its retained artifact -- while `liveRootsToCompile` above is only what it
+  // COMPILES (the changed subset). Linking from the compile subset dropped
+  // every unchanged root: a built, retained solutions page went unlinked and
+  // unserved for exactly this (HW5, 2026-10-09: "1 retained root(s) not
+  // declared here" while the render phase had compiled and retained both).
+  // Absent a snapshot nothing changes: the passed declared/ordinary roots
+  // stand exactly as before, which is the legacy contract.
+  const declared = liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || []))
   const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
   // An ordinary project that declares no root has nothing this adapter could
   // build, and saying so is the point: resolving to an empty list and returning

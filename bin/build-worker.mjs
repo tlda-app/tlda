@@ -308,6 +308,15 @@ async function renderRelevance(msg, lifecycle) {
       // forced rebuild sets the scope set to the whole manifest, so it still
       // compiles every live root.
       liveRootsToCompile: selectLiveRootsToCompile(msg.liveRoots, scopeChangedFiles),
+      // THE COMPLETE SNAPSHOT, beside the changed subset. `liveRootsToCompile`
+      // above is what to COMPILE -- the snapshot intersected with the change
+      // set. The adapter must never LINK from that subset: a revision that
+      // changed one root still links every declared root from its retained
+      // artifact, and linking from the subset dropped the unchanged ones. A
+      // built, retained solutions page went unlinked and unserved for exactly
+      // that reason (HW5, 2026-10-09). `null` when the revision carries no
+      // declaration, which keeps the legacy path untouched.
+      liveRoots: Array.isArray(msg.liveRoots) ? msg.liveRoots : null,
       // Which roots the project declares. Supplied ONLY for a project that does
       // not select among roots, because its root is `project.mainFile` and a
       // talk or worksheet has no `book.chapters` for the adapter to read -- left
@@ -563,6 +572,10 @@ process.on('message', async (msg) => {
           // to be passed, and `.scratch/check-relevance-wiring.mjs` now fails
           // when one is not.
           ordinaryRoots: relevance?.ordinaryRoots ?? null,
+          // The revision's COMPLETE live-root declaration, distinct from the
+          // compile subset above: the adapter links every declared root from
+          // its retained artifact, and only compiles the changed ones.
+          liveRoots: relevance?.liveRoots ?? null,
           branch: msg.branch || 'main',
           reporter: getBuildReporter(),
           log: console.log,
