@@ -11,7 +11,7 @@ import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { parse as parseYaml } from 'yaml'
+import { parse as parseYaml, parseDocument } from 'yaml'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -70,6 +70,95 @@ export function restoreMarkedQuartoRoot(projectDir, root, marked, log = () => {}
   if (!marked) return
   writeFileSync(join(projectDir, root), marked.original)
   log(`[qmd] ${root}: restored unmarked source after render`)
+}
+
+/**
+ * Whether this project is a student hand-in, and therefore renders
+ * error-tolerantly. See prepareErrorTolerantQuartoRoot for what that means.
+ *
+ * Only the classroom submit path names projects this way: every hand-in's
+ * content ref is `submission-<assignment>-<student>`, built in
+ * `server/routes/classroom.mjs` and read back by exact match in
+ * `classroom-store.mjs` (`submissionDocumentOwner`). The prefix is the one
+ * render-side signal that survives to the build worker — the project record
+ * carries no classroom flag — and matching it is deliberately not "parsing
+ * the split": which submission it is stays the store's question.
+ */
+export function isSubmissionProjectName(name) {
+  return String(name ?? '').startsWith('submission-')
+}
+
+/**
+ * ERROR TOLERANCE FOR SUBMISSION RENDERS.
+ *
+ * A hand-in is rendered all-or-nothing: knitr's default `error = false` stops
+ * at the first failing chunk, quarto exits non-zero, and the page the marking
+ * surface wants is never produced. Measured on the real failures, 2026-10-09:
+ * one broken chunk blanks the entire page — seven of HW3's eight submissions
+ * had no page at all, each dying at a different student-authored defect.
+ *
+ * `execute: error: true` is the mechanism that makes the page readable: the
+ * failing chunk renders its own error in place and the document continues.
+ * Measured in quarto 1.9.38: a chunk that fails to parse and a chunk that
+ * throws both render an error block, and the following chunks still execute;
+ * without it, the same document produces no HTML and exit 1. THE ERROR IS THE
+ * POINT — nothing here swallows it: the page shows the broken spot and
+ * everything around it, which is exactly what marking needs to see.
+ *
+ * DELIVERED AS A DIRECTORY-METADATA FILE, NOT AS AN EDIT TO THE ROOT. Quarto
+ * merges a `_metadata.yml` standing beside a document into that document's
+ * metadata, in project and standalone renders alike (measured both). Writing
+ * it into the disposable build instance means the person's bytes are never
+ * touched — which also keeps them byte-identical to the submitted revision —
+ * and the marked-root pass above is unaffected: it numbers sentinels from the
+ * text it reads, and an extra line in the root would shift every number after
+ * it.
+ *
+ * A PRE-EXISTING `_metadata.yml` is MERGED, never replaced: the document's
+ * other directory metadata stands, `execute.error` is set on top, and the
+ * original bytes are restored afterwards. A file that cannot be read as YAML
+ * refuses loudly rather than rendering without tolerance — quarto itself
+ * would refuse that file, and rendering on past it would be the silent
+ * degradation this feature exists to prevent.
+ *
+ * SCOPE. Only submission projects take this path (isSubmissionProjectName).
+ * An ordinary project's render keeps failing loudly on a content error, which
+ * is the signal its authors want and a decision this change does not make.
+ */
+const TOLERANT_RENDER_METADATA = 'execute:\n  error: true\n'
+
+export function prepareErrorTolerantQuartoRoot(projectDir, root, log = () => {}) {
+  const relative = join(dirname(root), '_metadata.yml')
+  const path = join(projectDir, relative)
+  const existing = existsSync(path) ? readFileSync(path, 'utf8') : null
+  let text = TOLERANT_RENDER_METADATA
+  if (existing !== null) {
+    const doc = parseDocument(existing)
+    if (doc.errors.length > 0) {
+      throw new Error(
+        `[qmd] ${root}: ${relative} beside the root cannot be read as YAML (${doc.errors[0].message}),`
+        + ' so a tolerant render cannot be prepared over it.',
+      )
+    }
+    doc.setIn(['execute', 'error'], true)
+    text = String(doc)
+  }
+  writeFileSync(path, text)
+  log(`[qmd] ${root}: rendering error-tolerantly (${relative} carries execute.error)`)
+  return { path, existing }
+}
+
+/**
+ * Put the directory metadata back the way the render found it: the original
+ * bytes when one was merged over, and nothing at all when this build created
+ * it. A failed removal throws — a leftover would leak into whatever reads the
+ * instance next, and a swallowed cleanup error is the defect this repository
+ * forbids (see materializeBuildInstance for the same rule).
+ */
+export function restoreErrorTolerantQuartoRoot(tolerant) {
+  if (!tolerant) return
+  if (tolerant.existing !== null) writeFileSync(tolerant.path, tolerant.existing)
+  else rmSync(tolerant.path, { force: true })
 }
 
 /**
@@ -143,18 +232,29 @@ export async function buildQuartoProject(name, log = console.log, {
   if (toCompile.length > 0) await generateSharedCode(projectDir, name, log)
 
   const compiled = []
+  // A submission renders error-tolerantly — one broken chunk must not blank
+  // the whole page. See prepareErrorTolerantQuartoRoot for the mechanism and
+  // why it is scoped to submissions.
+  const errorTolerant = isSubmissionProjectName(name)
   for (const root of toCompile) {
     // Source-line markers for the editor coupling: render a marked copy of
     // the root in the disposable build tree, stamp the rendered HTML, and
     // restore the original bytes before staging, so nothing downstream ever
     // sees the sentinels. Roots with no markable blocks (or non-markdown
     // roots like notebooks) render exactly as before.
+    // The tolerant metadata and the marked root are separate files, so their
+    // order does not matter; both restores run even if the first throws.
+    const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
     const marked = prepareMarkedQuartoRoot(projectDir, root, log)
     let result
     try {
       result = await compileQuartoRoot({ projectDir, root, name, log })
     } finally {
-      restoreMarkedQuartoRoot(projectDir, root, marked, log)
+      try {
+        restoreMarkedQuartoRoot(projectDir, root, marked, log)
+      } finally {
+        restoreErrorTolerantQuartoRoot(tolerant)
+      }
     }
     if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log)
     // Retained immediately, per root, before the next one compiles. A later
