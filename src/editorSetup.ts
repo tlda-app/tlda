@@ -35,12 +35,27 @@ import {
 // getRole import removed (unused)
 import { cleanupHtmlShapeData } from './shapes/HtmlPageShape'
 import { SPATIAL_MAP_ZOOM_STEPS } from './spatialDocumentWorld'
+import {
+  deckReloadNowMs,
+  deckReloadWallMs,
+  emitDeckReloadTelemetry,
+  findIframeByToken,
+  readRenderedDeckIdentity,
+  type DeckReloadPut,
+  type DeckReloadTrigger,
+} from './deckReloadTelemetry'
 
 export type ReloadResult = {
   failedPages: number[]
   remapResult?: { failed: number; total: number }
   /** The page layout was reconciled from the published manifest. */
   layoutChanged?: boolean
+  /** URL swaps applied, for reload telemetry (shape id plus reload token). */
+  puts?: DeckReloadPut[]
+  /** Count of iframe shapes whose URL was swapped. */
+  refreshed?: number
+  /** Monotonic time right after the URL swaps landed in the store. */
+  tPuts?: number | null
 }
 
 type AnnotationMeta = {
@@ -385,6 +400,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
   const pageShapeIds = new Set(document.pages.map(page => page.shapeId))
   const reloads: Promise<void>[] = []
   const watches: HtmlReloadWatch[] = []
+  const puts: DeckReloadPut[] = []
   let refreshed = 0
   const records: unknown[] = editor.store.allRecords()
   for (const record of records) {
@@ -412,8 +428,10 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
         url: nextUrl,
       },
     })
+    puts.push({ shapeId: shape.id, token: nextUrl.match(/_tldaReload=(\d+)/)?.[1] ?? null })
     refreshed += 1
   }
+  const tPuts = deckReloadNowMs()
 
   console.log(`[Reload] Refreshed ${refreshed} html-page iframe(s)`)
 
@@ -433,7 +451,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
   if (editor.isDisposed) {
     cancelWatches()
     releaseCancel()
-    return { failedPages: [] }
+    return { failedPages: [], puts, refreshed, tPuts }
   }
 
   const remapResult = await remapAnnotations(editor, document)
@@ -448,7 +466,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
   // Stop holding the editor's disposable once every wait has settled, so a long
   // session does not accumulate one per reload.
   void Promise.allSettled(late).then(releaseCancel)
-  return { failedPages: [], remapResult }
+  return { failedPages: [], remapResult, puts, refreshed, tPuts }
 }
 
 /**
@@ -574,6 +592,7 @@ export async function reloadPages(
   editor: Editor,
   document: SvgDocument,
   pageNumbers: number[] | null, // null = all pages
+  telemetry?: DeckReloadTrigger,
 ): Promise<ReloadResult> {
   // A deck's pages are iframes too, so it reloads the same way: swap each
   // shape's URL and let the iframe re-fetch. document-formats.mjs keeps `slides`
@@ -604,8 +623,32 @@ export async function reloadPages(
     //
     // Same shape as the count refresh the SVG path does below, and for the same
     // reason.
+    const previousCount = document.pages.length
     await reconcileSlideLayout(editor, document)
-    return reloadHtmlPages(editor, document)
+    const result = await reloadHtmlPages(editor, document)
+    if (telemetry) {
+      try {
+        const puts = result.puts ?? []
+        emitDeckReloadTelemetry({
+          trigger: telemetry,
+          previousCount,
+          freshCount: document.pages.length,
+          puts,
+          refreshed: result.refreshed ?? 0,
+          rendered: puts.map(p =>
+            readRenderedDeckIdentity(findIframeByToken(p.token), p.shapeId),
+          ),
+          tPuts: result.tPuts ?? null,
+          tSettled: deckReloadNowMs(),
+          wallSettled: deckReloadWallMs(),
+          outcome: (result.refreshed ?? 0) === 0 ? 'no-shapes' : 'ok',
+          error: null,
+        })
+      } catch {
+        // Telemetry must never throw into reload code.
+      }
+    }
+    return result
   }
   if (HTML_PAGE_FORMATS.has(document.format || '')) {
     const gen = (htmlLayoutGeneration.get(editor) ?? 0) + 1

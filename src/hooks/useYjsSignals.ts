@@ -7,6 +7,7 @@ import * as sourceMap from '../sourceMap'
 import type { LookupData } from '../synctexLookup'
 import { reloadPages } from '../editorSetup'
 import type { ReloadResult } from '../editorSetup'
+import { deckReloadNowMs, deckReloadWallMs, emitDeckReloadTelemetry, type DeckReloadTrigger } from '../deckReloadTelemetry'
 import type { SvgDocument } from '../svgDocumentLoader'
 import { getPageRenderHash, getSvgText } from '../stores'
 import { createDocVersionReloadObserver, docVersionHashFromRecord, hasRenderedPageMismatch } from './docVersionReload'
@@ -57,6 +58,30 @@ export interface ScreenshotCaptureState {
   shapeTypes?: string[]
 }
 
+function readReloadTriggerTelemetry(editor: Editor, firedHash: string): DeckReloadTrigger {
+  const trigger: DeckReloadTrigger = {
+    commitHash: firedHash,
+    buildReadyAt: null,
+    sourceRevision: null,
+    acceptSeq: null,
+    tFire: deckReloadNowMs(),
+    wallFire: deckReloadWallMs(),
+  }
+  try {
+    const record = editor.store.get('shape:doc-version--sentinel' as TLShapeId) as unknown as {
+      props?: { buildReadyAt?: unknown; sourceRevision?: unknown; acceptSeq?: unknown }
+    } | null
+    const props = record?.props
+    if (!props) return trigger
+    if (typeof props.buildReadyAt === 'number') trigger.buildReadyAt = props.buildReadyAt
+    if (typeof props.sourceRevision === 'string') trigger.sourceRevision = props.sourceRevision
+    if (typeof props.acceptSeq === 'number') trigger.acceptSeq = props.acceptSeq
+  } catch {
+    // Best-effort trigger read; the firing hash above is the authoritative part.
+  }
+  return trigger
+}
+
 interface UseYjsSignalsParams {
   editorRef: React.MutableRefObject<Editor | null>
   editorMounted: number
@@ -91,18 +116,35 @@ export function useYjsSignals({
     loadLookup(document.name).then(data => { lookupSnapshotRef.current = data })
   }, [hasSynctex, document.name])
 
-  const runFullDocumentReload = (editor: Editor) => {
+  const runFullDocumentReload = (editor: Editor, firedHash: string) => {
     clearLookupCache(document.name)
     sourceMap.clear()
     if (hasSynctex) sourceMap.load(document.name)
     proofDataRef.current = null
     setProofDataReady(false)
     setProofFetchSeq(s => s + 1)
-    reloadPages(editor, document, null).then(async result => {
+    // The firing hash is authoritative from the observer; the rest is read
+    // best-effort at fire handling and may postdate the firing advance when
+    // builds land back to back.
+    const telemetry = readReloadTriggerTelemetry(editor, firedHash)
+    reloadPages(editor, document, null, telemetry).then(async result => {
       onReloadResult?.(result)
       lookupSnapshotRef.current = hasSynctex ? await loadLookup(document.name) : null
     }).catch((e) => {
       const message = e instanceof Error ? e.message : String(e)
+      emitDeckReloadTelemetry({
+        trigger: telemetry,
+        previousCount: document.pages.length,
+        freshCount: document.pages.length,
+        puts: [],
+        refreshed: 0,
+        rendered: [],
+        tPuts: null,
+        tSettled: deckReloadNowMs(),
+        wallSettled: deckReloadWallMs(),
+        outcome: 'error',
+        error: message.slice(0, 200),
+      })
       onReloadError?.(`The document changed, but the viewer could not reload it: ${message}`)
     })
   }
@@ -119,7 +161,7 @@ export function useYjsSignals({
         if (document.format === 'slides' || HTML_PAGE_FORMATS.has(document.format || '')) return true
         return hasRenderedPageMismatch(document.pages, hash, getSvgText, getPageRenderHash)
       },
-      reload: () => runFullDocumentReload(editor),
+      reload: (nextHash: string) => runFullDocumentReload(editor, nextHash),
     })
     return editor.store.listen(observer, { source: 'remote', scope: 'all' })
   }, [editorMounted, document, hasSynctex])

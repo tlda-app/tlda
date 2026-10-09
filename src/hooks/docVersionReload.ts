@@ -3,7 +3,7 @@ export type RenderedPage = { shapeId: string }
 type DocVersionReloadObserverOptions = {
   readHash: () => string | null
   hasMismatchedRender: (hash: string) => boolean
-  reload: () => void
+  reload: (nextHash: string) => void
 }
 
 export function docVersionHashFromRecord(record: unknown): string | null {
@@ -55,6 +55,7 @@ export function createDocVersionReloadObserver({
     if (!nextHash || nextHash === previousHash) return
     const hadPreviousHash = previousHash !== null
     previousHash = nextHash
-    if (hadPreviousHash && hasMismatchedRender(nextHash)) reload()
+    // The firing hash rides along so reload telemetry can name its trigger.
+    if (hadPreviousHash && hasMismatchedRender(nextHash)) reload(nextHash)
   }
 }

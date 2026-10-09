@@ -11,6 +11,7 @@ test('version stamp change reloads mismatched render without a signal', () => {
   let hash = '1111111aaaa'
   let renderHash = '1111111'
   let reloads = 0
+  const firedHashes = []
   const observer = createDocVersionReloadObserver({
     readHash: () => hash,
     hasMismatchedRender: nextHash =>
@@ -20,7 +21,7 @@ test('version stamp change reloads mismatched render without a signal', () => {
         () => '<svg>old</svg>',
         () => renderHash,
       ),
-    reload: () => { reloads += 1 },
+    reload: (nextHash) => { reloads += 1; firedHashes.push(nextHash) },
   })
 
   observer()
@@ -29,6 +30,7 @@ test('version stamp change reloads mismatched render without a signal', () => {
   hash = '2222222bbbb'
   observer()
   assert.equal(reloads, 1)
+  assert.deepEqual(firedHashes, ['2222222bbbb'])
 
   renderHash = '2222222'
   observer()
