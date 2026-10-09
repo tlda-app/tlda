@@ -55,6 +55,7 @@ import { installChatImageRetry } from '../fleet/chat-image-retry.mjs'
 // @ts-ignore — vanilla JS module
 import { anchorChatScrollPosition, anchoredTailTop, chatScrollStartOf, chatScrollStoreKey, collapseLandingScrollTop, decideScrollRestore, isReaderInputInFlight, nextEarlierChatHistoryWindow, readChatScrollState, shouldPrefetchEarlierChatHistory, writeChatScrollState, CHAT_SCROLL_STORE_VERSION } from './chatViewportAnchor.mjs'
 import { createReversalDetector, createEngageWatcher } from './chatScrollDetectors.mjs'
+import { decideGestureFollowIntent } from './chatGestureFollowIntent.mjs'
 import { useProjectPreambleMacros } from '../fleet/useProjectPreambleMacros'
 // @ts-ignore — vanilla JS module
 import {
@@ -2606,7 +2607,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     onTailModeChange?.(next, getDetail())
   }, [onTailModeChange])
 
-  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, pinDown?: boolean }) => {
+  const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean }) => {
     const prevTop = modelTopRef.current
     // pinDown is the commit-effect's one-sided arrival pin (see there): the
     // position may move down-list toward the tail, never up-list away from
@@ -2653,7 +2654,20 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // and no list-driven move reaches this branch. A reader parked 30px up
       // sits still, so no gesture arrives and no arrival yanks him; only his
       // own downward hand re-engages.
-      if (newBottom <= tailEpsRef.current && newBottom < prevBottom) {
+      // The decision lives in chatGestureFollowIntent.mjs (unit-tested): the
+      // hand's direction, not the model's displacement, since a clamp or tail
+      // growth between samples can invert displacement under a steady push.
+      const gestureIntent = decideGestureFollowIntent({
+        newBottom,
+        prevBottom,
+        tailEps: tailEpsRef.current,
+        departEps: departEpsRef.current,
+        following: tailModeRef.current,
+        gestureDown: opts?.gestureDown === true,
+        gestureUp: opts?.gestureUp === true,
+        settleArmed: followOffSettleTimerRef.current !== 0,
+      })
+      if (gestureIntent === 'engage') {
         // Moving down into the bottom region: re-engage. A momentum glide
         // that stops short OUTSIDE the region is not an arrival and stays
         // off; one that reaches it was bottom-bound.
@@ -2663,7 +2677,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
         }
         pendingDepartureRef.current = false
         setTailMode(true, getDetail)
-      } else if (newBottom > departEpsRef.current && newBottom > prevBottom && tailModeRef.current && !followOffSettleTimerRef.current) {
+      } else if (gestureIntent === 'arm-departure') {
         // Moving up past the tight radius while following: arm a departure.
         // The settle gives an ordinary bounce a chance to return on its own
         // before it counts as leaving; only staying away commits.
@@ -3200,8 +3214,19 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // Native scroll movement is his hand (wheel, trackpad, touch, and the
       // momentum glides that continue them) — the one caller besides the
       // explicit jump that may change follow intent.
-      if (Math.abs(nextTop - previousTop) > 0.5) setModelTop(nextTop, { fromGesture: true })
-      else if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
+      const gestureDown = delta > 0.5
+      const gestureUp = delta < -0.5
+      if (Math.abs(nextTop - previousTop) > 0.5) {
+        setModelTop(nextTop, { fromGesture: true, gestureDown, gestureUp })
+      } else {
+        // Fully clamped: the model cannot move, but a downward push against
+        // the tail edge is still bottom-bound intent. Without this the reader
+        // parked at the edge with follow off can never re-engage, because no
+        // later downward gesture moves the model either — only up-then-down
+        // escapes. Upward no-ops (hard top) evaluate nothing, as before.
+        if (gestureDown) setModelTop(previousTop, { fromGesture: true, gestureDown, gestureUp })
+        if (nextSensorTop !== ANCHORED_SENSOR_MID) recenterSensor(el)
+      }
     }
     if (nextSensorTop < ANCHORED_SENSOR_EDGE || nextSensorTop > ANCHORED_SENSOR_HEIGHT - ANCHORED_SENSOR_EDGE) recenterSensor(el)
   }, [clampTop, recenterSensor, setModelTop])
