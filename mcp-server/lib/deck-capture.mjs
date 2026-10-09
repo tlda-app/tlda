@@ -107,6 +107,33 @@ export function deckDocUrl(server, project, deckFile) {
   return `${String(server).replace(/\/$/, '')}${deckDocPath(project, deckFile)}`
 }
 
+/**
+ * First opaque ground color wins. The capture browser renders the full app,
+ * and the deck document is transparent by bridge design (html/body/.reveal
+ * all `background: transparent`, so the canvas shows through) — so without
+ * an explicit ground the live session UI beneath shows through the capture.
+ * The runner grounds the clone iframe element in the same opaque color the
+ * live deck sits on. Takes computed backgroundColor strings in
+ * front-to-back order (.tl-background, .tl-container, body, root) and
+ * returns the first one that actually paints, or null when nothing does
+ * (callers refuse a transparent capture rather than guessing white).
+ */
+export function pickOpaqueGround(colors) {
+  for (const color of colors || []) {
+    if (typeof color !== 'string' || !color) continue
+    if (color === 'transparent') continue
+    // Any fractional alpha — clear or merely translucent — is not a ground:
+    // session UI would show through it, faintly or fully. rgb() and
+    // alpha-1 rgba() paint opaque.
+    const alpha = color.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([\d.]+)\s*\)$/)
+    if (alpha && Number(alpha[1]) < 1) continue
+    const hsla = color.match(/^hsla\(\s*\d+\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*([\d.]+)\s*\)$/)
+    if (hsla && Number(hsla[1]) < 1) continue
+    return color
+  }
+  return null
+}
+
 export function canonicalIdentity(identity) {
   const sorted = {}
   for (const key of Object.keys(identity).sort()) sorted[key] = identity[key]

@@ -18,6 +18,7 @@ import {
   loadPointerRecord,
   mergeCaptureStates,
   parseSlideRange,
+  pickOpaqueGround,
   pointerRecordPath,
   readWalkVersion,
   resolveSelection,
@@ -183,6 +184,22 @@ test('deck doc URLs keep file slashes with segments encoded', () => {
   assert.equal(deckDocPath('p', 'decks/my deck.html'), '/docs/p/decks/my%20deck.html')
   assert.equal(deckDocPath('submission-hw1-c:ada', 'd.html'), '/docs/submission-hw1-c:ada/d.html')
   assert.equal(deckDocPath('p', 'd.html'), '/docs/p/d.html')
+})
+
+test('ground pick takes the first opaque color front to back', () => {
+  assert.equal(pickOpaqueGround(['rgb(29, 29, 32)', 'rgb(255, 255, 255)']), 'rgb(29, 29, 32)')
+  assert.equal(
+    pickOpaqueGround(['transparent', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)', 'rgb(0, 0, 0)']),
+    'rgb(255, 255, 255)',
+  )
+  assert.equal(pickOpaqueGround(['rgba(0,0,0,0)', 'rgba(10, 20, 30, 0)']), null)
+  assert.equal(pickOpaqueGround(['transparent']), null)
+  assert.equal(pickOpaqueGround([null, '', undefined]), null)
+  assert.equal(pickOpaqueGround(null), null)
+  // Translucent is not a ground (UI would show through faintly); alpha-1 is.
+  assert.equal(pickOpaqueGround(['rgba(0, 0, 0, 0.12)', 'rgb(40, 40, 44)']), 'rgb(40, 40, 44)')
+  assert.equal(pickOpaqueGround(['rgba(0, 0, 0, 0.12)']), null)
+  assert.equal(pickOpaqueGround(['rgba(0, 0, 0, 1)']), 'rgba(0, 0, 0, 1)')
 })
 
 test('fragment refs name the slide id or number plus the frame', () => {

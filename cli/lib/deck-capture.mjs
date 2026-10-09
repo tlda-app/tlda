@@ -13,7 +13,10 @@
  * calls, no fragment counting, and no measurement. It observes the walk's
  * window stash (`__tldaLinearizeFrames` / `__tldaLinearizeResult`), asserts
  * each reported slide box is fully inside the viewport before capturing
- * (a clipped state fails the run instead of shipping), and merges per-slide
+ * (a clipped state fails the run instead of shipping), grounds the clone
+ * iframe element in the opaque canvas color the live deck sits on (the deck
+ * document is transparent by bridge design; an ungroundable capture fails
+ * instead of shipping session UI showing through), and merges per-slide
  * title/source-line metadata parsed from the SAME served deck bytes the
  * walk ran against — each returned state is pinned to the artifact walked.
  *
@@ -111,7 +114,7 @@ async function main() {
   // resolve and capture fails honestly), and parse per-slide title/source
   // lines from those same bytes. The URL is spelled by the shared helper so
   // this prefetch addresses exactly what MCP-side resolve addressed.
-  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
+  const { sha256Hex, artifactIdFor, deckDocPath, deckDocUrl, pickOpaqueGround } = await import(join(PROJECT_ROOT, 'mcp-server', 'lib', 'deck-capture.mjs'))
   const deckUrl = deckDocUrl(server, project, deckFile)
   let deckHtml
   try {
@@ -251,15 +254,30 @@ async function main() {
             const pt = num(style.paddingTop)
             const pr = num(style.paddingRight)
             const pb = num(style.paddingBottom)
+            // Ground candidates, front to back: the opaque color the live
+            // deck sits on. The deck document is transparent by bridge
+            // design, so without grounding the session UI beneath would
+            // show through the capture.
+            const groundCandidates = ['.tl-background', '.tl-container'].map((sel) => {
+              const el = document.querySelector(sel)
+              return el ? getComputedStyle(el).backgroundColor : null
+            })
+            groundCandidates.push(
+              getComputedStyle(document.body).backgroundColor,
+              getComputedStyle(document.documentElement).backgroundColor,
+            )
             return {
               x: rect.left + bl + pl,
               y: rect.top + bt + pt,
               contentW: rect.width - bl - br - pl - pr,
               contentH: rect.height - bt - bb - pt - pb,
+              groundCandidates,
             }
           })
           const where = `slide ${entry.slideIndex} frame ${entry.frame}`
           if (origin.error) throw new Error(`${where}: ${origin.error}; refusing an unplaced capture`)
+          const ground = pickOpaqueGround(origin.groundCandidates)
+          if (!ground) throw new Error(`${where}: no opaque ground behind the clone; refusing a transparent capture`)
           const boxOk = box && [box.x, box.y, box.w, box.h, origin.x, origin.y, origin.contentW, origin.contentH].every(Number.isFinite)
             && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
             && box.x + box.w <= origin.contentW && box.y + box.h <= origin.contentH
@@ -280,9 +298,13 @@ async function main() {
           // app chrome above it. The clone carries pointer-events:none by
           // construction (elementFromPoint would skip it), so lift that for
           // the probe and restore it — rendering is unaffected either way.
-          const topmost = await page.evaluate(({ x, y }) => {
+          // The probe also grounds the iframe element: the deck document is
+          // transparent by bridge design, so the element's own background
+          // supplies the opaque ground the live deck's canvas gives it.
+          const topmost = await page.evaluate(({ x, y, ground: groundColor }) => {
             const frame = [...document.querySelectorAll('iframe')].find(f => (f.getAttribute('src') || '').includes('linearize-'))
             if (!frame) return 'clone iframe gone'
+            frame.style.backgroundColor = groundColor
             const prev = frame.style.pointerEvents
             frame.style.pointerEvents = 'auto'
             const el = document.elementFromPoint(x, y)
@@ -291,7 +313,7 @@ async function main() {
             if (el === frame) return 'clone'
             const cls = typeof el.className === 'string' ? el.className : ''
             return `${el.tagName || '?'}${el.id ? `#${el.id}` : ''} ${cls}`.trim().slice(0, 120)
-          }, { x: clip.x + clip.width / 2, y: clip.y + clip.height / 2 })
+          }, { x: clip.x + clip.width / 2, y: clip.y + clip.height / 2, ground })
           if (topmost !== 'clone') throw new Error(`${where}: clip center is covered by ${topmost}; refusing an occluded capture`)
           const pngName = `slide-${entry.slideIndex}-frame-${entry.frame}.png`
           await page.screenshot({ path: join(outDir, pngName), clip })
@@ -311,6 +333,7 @@ async function main() {
             sourceLineIsHeading: meta.sourceLineIsHeading,
             png: pngName,
             box,
+            ground,
           })
         }
         await page.evaluate((key) => { window.__tldaLinearizeRelease = key }, entry.key)
