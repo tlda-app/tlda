@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
+import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 
 // Timing is reported because this phase is HALF the wall clock of a build and
@@ -21,7 +22,7 @@ import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false }) {
+export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, changedFiles = null }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
   // THE TREE A BUILD IS ASSEMBLED FROM IS NOT ALWAYS ITS IDENTITY.
   //
@@ -74,7 +75,7 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   // tree.
   try {
     return await materializeInto({
-      instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks,
+      instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles,
     })
   } catch (error) {
     // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
@@ -203,7 +204,7 @@ function listPriorOutputPages(root, prefix = '') {
   return pages
 }
 
-async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks }) {
+async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles = null }) {
   const project = join(instanceRoot, name)
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
@@ -380,6 +381,14 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
   }
   const writeSourceMs = since(mark)
 
+  let staleCacheMs = 0
+  let staleChunkCaches = []
+  if (Array.isArray(changedFiles) && changedFiles.length > 0) {
+    mark = process.hrtime.bigint()
+    staleChunkCaches = clearStaleChunkCaches(source, changedFiles)
+    staleCacheMs = since(mark)
+  }
+
   return {
     root: instanceRoot,
     project,
@@ -391,11 +400,71 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       seedOutputMs,
       seedCachesMs,
       writeSourceMs,
-      totalMs: seedOutputMs + seedCachesMs + writeSourceMs,
+      staleCacheMs,
+      staleChunkCaches,
+      totalMs: seedOutputMs + seedCachesMs + writeSourceMs + staleCacheMs,
       sourceFiles: fileCount,
       sourceBytes: byteCount,
       materializedLinks: materializeLinks,
       clonedTrees,
     },
   }
+}
+
+// Git reports project-relative paths; the closure walk does too. Both are
+// normalized the same way so a stray leading `./` or `\` cannot silently miss.
+function normalizeProjectPath(value) {
+  return String(value ?? '').replace(/\\/g, '/').replace(/^\.?\/+/, '')
+}
+
+const CHUNK_CACHE_SUFFIX = '_cache'
+const DOCUMENT_EXTENSIONS = ['.qmd', '.Rmd', '.rmd', '.md', '.markdown', '.ipynb']
+
+// Which document a `<stem>_cache/` directory belongs to, or null when no
+// document of that stem is in the tree — an orphaned cache from a rename reads
+// nothing, so it is left alone rather than attributed to a guess.
+function chunkCacheDocument(sourceRoot, cacheDir) {
+  const stem = cacheDir.slice(0, -CHUNK_CACHE_SUFFIX.length)
+  for (const extension of DOCUMENT_EXTENSIONS) {
+    const candidate = `${stem}${extension}`
+    if (existsSync(join(sourceRoot, candidate))) return candidate
+  }
+  return null
+}
+
+/**
+ * KNITR CHUNK CACHES A REVISION MADE STALE, and their removal.
+ *
+ * The caches in the instance were written by the last BUILT revision, and a
+ * knitr cache hit replays saved markup without executing — its key is the
+ * chunk's own code, and it cannot see a helper the chunk calls redefined in
+ * another chunk or an included file. Measured 2026-10-09: `S = 1000` ->
+ * `S = 100000` inside a helper in an included file, caller chunk untouched,
+ * and the served Means figure kept the old draws; the two figures that DID
+ * update are the two whose own chunk code had been edited that day. Reproduced
+ * with plain knitr: the second render re-executes the changed chunk, the
+ * caller prints the old value. So a document whose declared closure intersects
+ * the change set has its cache cleared and re-executes; every other document
+ * keeps its warmth, which is the point of carrying the caches at all.
+ *
+ * The test is the same include/asset/`source()` closure the rest of the build
+ * path walks (shared/markdown-deps.mjs), and it includes the document itself,
+ * so any change to the document re-runs its chunks. Navigation links are
+ * excluded, as everywhere else — a page linking this one does not change it.
+ *
+ * Returns what it cleared; the caller reports it.
+ */
+export function clearStaleChunkCaches(sourceRoot, changedFiles) {
+  const changed = new Set((changedFiles || []).map(normalizeProjectPath))
+  const cleared = []
+  for (const cacheDir of chunkCacheDirectories(sourceRoot)) {
+    const document = chunkCacheDocument(sourceRoot, cacheDir)
+    if (!document) continue
+    const closure = scanMarkdownDependencyClosure(document, sourceRoot, { includeNavigationLinks: false })
+    const hit = closure.files.find(file => changed.has(file))
+    if (!hit) continue
+    rmSync(join(sourceRoot, cacheDir), { recursive: true, force: true })
+    cleared.push({ document, changed: hit })
+  }
+  return cleared
 }

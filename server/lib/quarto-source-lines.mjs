@@ -10,7 +10,9 @@
  *      person's file), placing inert `<!--tlda:N-->` sentinel comments that
  *      pandoc passes through untouched. Only blocks with an exact 1:1
  *      source mapping mark: ATX headings and visible paragraphs take a
- *      trailing inline comment; top-level fenced code and display math take
+ *      trailing inline comment — before the heading's trailing `{...}`
+ *      attribute block when it has one, because pandoc parses that block only
+ *      while it ends the line; top-level fenced code and display math take
  *      an own-line comment before the block. Everything else is skipped —
  *      tight-list content (a trailing comment loosens `<li>a</li>` into
  *      `<li><p>a</p></li>`, measured), setext underlines, tables, div
@@ -51,6 +53,10 @@ const FRONT_MATTER_OPEN_RE = /^---\s*$/
 const FRONT_MATTER_CLOSE_RE = /^(---|\.\.\.)\s*$/
 const DISPLAY_MATH_RE = /^\s*\$\$\s*$/
 const HTML_TAG_LINE_RE = /^\s*<\/?[a-zA-Z][^>]*>\s*$/
+// A trailing brace group on an ATX heading line: `{#id}`, `{.class}`, or their
+// combination, with no nesting. Only for headings — nothing else in markdown
+// gives a trailing `{...}` meaning, and pandoc only reads one there.
+const TRAILING_BRACE_GROUP_RE = /\{[^{}]*\}\s*$/
 
 function frontMatterEnd(lines) {
   if (!FRONT_MATTER_OPEN_RE.test(lines[0] ?? '')) return -1
@@ -98,9 +104,9 @@ export function injectQuartoSourceLines(sourceText) {
   const md = new MarkdownIt({ html: true })
   const tokens = md.parse(lines.join('\n'), {})
   const injections = []
-  const mark = (index, text, mode, line) => {
+  const mark = (index, text, mode, line, extra = null) => {
     if (index <= fmEnd) return
-    injections.push({ index, text, mode, line })
+    injections.push({ index, text, mode, line, ...(extra || {}) })
   }
 
   for (const token of tokens) {
@@ -109,7 +115,22 @@ export function injectQuartoSourceLines(sourceText) {
     if (start <= fmEnd) continue
     if (token.type === 'heading_open') {
       if (!isAtxHeadingLine(lines[start] ?? '')) continue
-      mark(end - 1, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+      const index = end - 1
+      const line = lines[index] ?? ''
+      // AN ATTRIBUTE BLOCK MUST STAY LAST ON THE LINE, or pandoc does not
+      // parse it: `## T {#id} <!--tlda:N-->` ships `{#id}` as literal text
+      // with a slug id, and every `@sec-...` pointing at it stays a question
+      // mark. Measured against the bundled pandoc, 2026-10-09: appending the
+      // sentinel after `{#sec-sds-squaring-sums}` produced exactly that on
+      // the served Means page. So when the heading ends with a brace group,
+      // the sentinel goes before it — `## T <!--tlda:N--> {#id}` parses the
+      // same as the clean line and stamps the same h2.
+      const trailingGroup = TRAILING_BRACE_GROUP_RE.exec(line)
+      if (trailingGroup) {
+        mark(index, SENTINEL(start + 1), 'before-attr', start + 1, { suffix: trailingGroup[0] })
+      } else {
+        mark(index, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+      }
     } else if (token.type === 'paragraph_open') {
       if (token.hidden) continue
       const first = lines[start] ?? ''
@@ -141,6 +162,13 @@ export function injectQuartoSourceLines(sourceText) {
   const out = [...lines]
   for (const inj of injections.sort((a, b) => b.index - a.index)) {
     if (inj.mode === 'trailing') out[inj.index] = `${out[inj.index] ?? ''}${inj.text}`
+    else if (inj.mode === 'before-attr') {
+      // `suffix` is the trailing brace group verbatim; the text before it
+      // loses its run of whitespace to the single space the sentinel brings.
+      const line = out[inj.index] ?? ''
+      const before = line.slice(0, line.length - inj.suffix.length).replace(/\s+$/, '')
+      out[inj.index] = `${before} ${inj.text} ${inj.suffix}`
+    }
     else out.splice(inj.index, 0, inj.text)
   }
   return {
