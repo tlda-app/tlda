@@ -24,19 +24,25 @@ import { assignmentForOpenedPage } from './assignmentMatch'
 
 /** The rendered page of one student's handed-in work. */
 async function submissionPageUrl(contentRef: string, pagePath?: string | null): Promise<string | null> {
-  // A submission that carries its own page needs no build record: the file is
-  // addressed straight from the submission. Null means "ask the project", which
-  // is the only behaviour that ever existed — a build that ran wrote
-  // `pageFiles[0]`, and that is still read exactly as before.
+  // THE PROJECT'S CURRENT PAGE WINS OVER THE RECORDED HINT. The hint is
+  // written when the submission is uploaded and names the page as the layout
+  // was THEN; a later build can place the page at a different path — measured
+  // 2026-10-09: the flat `homework-bootstrap.html` hint shadowed the fresh
+  // `homework-bootstrap/homework-bootstrap.html` the build had just linked and
+  // the record called success, so marking extracted answers from a page two
+  // revisions old. `pageFiles` is derived from the current output, so it is
+  // asked first; the hint remains only for the submission that carries its own
+  // page and has no build record.
+  const response = await fetch(appendToken(`/api/projects/${encodeURIComponent(contentRef)}`))
+  if (response.ok) {
+    const project = await response.json() as { pageFiles?: string[] }
+    const page = project.pageFiles?.[0]
+    if (page) return pageUrl(contentRef, page)
+  }
   if (pagePath?.trim()) {
     return pageUrl(contentRef, pagePath.trim())
   }
-  const response = await fetch(appendToken(`/api/projects/${encodeURIComponent(contentRef)}`))
-  if (!response.ok) return null
-  const project = await response.json() as { pageFiles?: string[] }
-  const page = project.pageFiles?.[0]
-  if (!page) return null
-  return pageUrl(contentRef, page)
+  return null
 }
 
 function pageUrl(contentRef: string, page: string): string {
