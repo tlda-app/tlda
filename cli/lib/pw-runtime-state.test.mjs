@@ -60,14 +60,23 @@ test('release miss on an empty list with the browser down exits 0', () => {
   assert.equal(verdict.exit, 0)
 })
 
-for (const sessionState of [true, null]) {
-  test(`release miss on an empty list with session ${sessionState === null ? 'unknown' : 'up'} fails nonzero`, () => {
-    const verdict = releaseMissVerdict({ found: false, tabCount: 0, sessionState, session: 'shared' })
-    assert.match(verdict.text, /could not read tabs/)
-    assert.equal(verdict.error, true)
-    assert.equal(verdict.exit, 1)
-  })
-}
+test('release miss on an empty list with the browser up states up explicitly', () => {
+  const verdict = releaseMissVerdict({ found: false, tabCount: 0, sessionState: true, session: 'shared' })
+  assert.match(verdict.text, /could not read tabs/)
+  assert.match(verdict.text, /browser is up/)
+  assert.match(verdict.text, /exhausted read/)
+  assert.equal(verdict.error, true)
+  assert.equal(verdict.exit, 1)
+})
+
+test('release miss on an empty list with unknown session states unknown explicitly', () => {
+  const verdict = releaseMissVerdict({ found: false, tabCount: 0, sessionState: null, session: 'shared' })
+  assert.match(verdict.text, /could not read tabs/)
+  assert.match(verdict.text, /state unknown/)
+  assert.match(verdict.text, /exhausted read/)
+  assert.equal(verdict.error, true)
+  assert.equal(verdict.exit, 1)
+})
 
 // Behavioral: drive the real `pw release` against a stub daemon that reports
 // the session up but yields no tabs. Must exit nonzero (never a false
@@ -94,5 +103,6 @@ test('release against an unreadable live session fails nonzero with unlock execu
   })
   assert.equal(result.status, 1)
   assert.match(result.stderr || '', /could not read tabs/)
+  assert.match(result.stderr || '', /browser is up/)
   assert.equal(existsSync(lockPath), false)
 })

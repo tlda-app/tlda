@@ -1064,7 +1064,8 @@ export function releaseMissVerdict({ found, tabCount, sessionState, session }) {
   if (found) return null // caller parks; no verdict needed
   if (tabCount > 0) return { text: 'no window of mine to park', error: false, exit: 0 }
   if (sessionState === false) return { text: `browser for session "${session}" went down; nothing to park`, error: false, exit: 0 }
-  return { text: `could not read tabs for session "${session}" though the browser may be up — refusing to report an absence; try again`, error: true, exit: 1 }
+  const state = sessionState === true ? 'is up' : 'state unknown'
+  return { text: `could not read tabs for session "${session}" though the browser ${state} (empty tab-list after exhausted read) — refusing to report an absence; try again`, error: true, exit: 1 }
 }
 
 // Find this agent's page, creating its own TAB if absent, make it the daemon's
