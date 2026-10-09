@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
@@ -27,6 +28,9 @@ import {
   sha256Hex,
   unsupportedIdentity,
 } from './deck-capture.mjs'
+// Runner module import is side-effect-free (main() runs only when invoked
+// as a script), so the suite can lock runner-owned capture constants here.
+import { CAPTURE_COLOR_SCHEME } from '../../cli/lib/deck-capture.mjs'
 
 const SLIDES = [
   { index: 0, indexh: 0, indexv: 0, title: 'Deck Title', id: 'title-slide', fragmentSteps: 0, frames: 1, sourceLine: null },
@@ -34,6 +38,26 @@ const SLIDES = [
   { index: 2, indexh: 2, indexv: 0, title: 'Grouped', id: 'grouped', fragmentSteps: 4, frames: 5, sourceLine: 20 },
   { index: 3, indexh: 3, indexv: 0, title: 'Plain', id: 'plain-again', fragmentSteps: 1, frames: 2, sourceLine: 34 },
 ]
+
+test('capture session is pinned light so transparent decks ground readable', () => {
+  // The bridged deck renders transparent over the session canvas, and a
+  // fresh headless profile resolves the app theme through
+  // prefers-color-scheme into dark. A non-light session grounds dark text
+  // (#131516) on near-black (#0f0f1a, ~1.1:1) and ships unreadable pixels.
+  // This locks the runner's light session; dropping the option must fail
+  // here, not silently darken captures.
+  assert.equal(CAPTURE_COLOR_SCHEME, 'light')
+  // The constant alone proves nothing unless the runner passes it into the
+  // page it screenshots with: read the runner source (the way the
+  // sha/walk-version tests do) and assert the newPage call wires the
+  // constant. Dropping the option — or inlining the string instead of the
+  // single source of truth — fails here, not in dark pixels.
+  const runnerSource = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'deck-capture.mjs'),
+    'utf8',
+  )
+  assert.match(runnerSource, /colorScheme:\s*CAPTURE_COLOR_SCHEME/)
+})
 
 test('ranges select 1-based slides; unknown slides error', () => {
   assert.deepEqual(parseSlideRange('1-3,5'), [1, 2, 3, 5])

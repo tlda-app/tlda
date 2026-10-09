@@ -49,6 +49,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = join(HERE, '..', '..')
 
+/**
+ * Capture session color scheme: light, always. The bridged deck renders
+ * transparent (the bridge kills quarto's sole light layer), so captures
+ * ground on the session's canvas color — and a fresh headless profile
+ * resolves the app theme through prefers-color-scheme (useFleetTheme
+ * defaults to 'system'), which follows the host OS into dark. Grounding
+ * dark-on-dark text (#131516 on #0f0f1a, ~1.1:1) is unreadable; grounding
+ * the same transparent deck on the light canvas reproduces Skip's live
+ * reads. This option pins the session light so the first-opaque ground the
+ * runner measures is a light one. It changes no grounding logic: an
+ * ungroundable capture still fails rather than guessing.
+ */
+export const CAPTURE_COLOR_SCHEME = 'light'
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -146,7 +160,7 @@ async function main() {
   }
   const deadline = Date.now() + timeoutMs
   try {
-    const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: 1 })
+    const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: 1, colorScheme: CAPTURE_COLOR_SCHEME })
     const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
     // page loads. The deck HTML responses must all equal the pinned prefetch
