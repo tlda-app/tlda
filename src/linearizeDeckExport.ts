@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 1
+export const WALK_VERSION = 2
 
 export interface LinearBlock {
   tag: string
@@ -364,6 +364,12 @@ export async function collectDeckLinear(
           }
           window.__tldaLinearizeFrames = [...(window.__tldaLinearizeFrames ?? []), entry]
           await waitForRelease(entry.key)
+          // The invoker screenshotted during the hold: re-measure text now so
+          // the sidecar describes the screenshotted state. A caption commit
+          // landing between the pre-hold measure and the screenshot otherwise
+          // ships stale text with fresh pixels, one state behind.
+          const remeasured = await measureFrame(driver)
+          frames[frames.length - 1].blocks = remeasured.blocks
         }
         if (f < totalFrames - 1) {
           postClone(driver, { type: 'tlda-fragment-next', indexh: slide.indexh, indexv: slide.indexv })
