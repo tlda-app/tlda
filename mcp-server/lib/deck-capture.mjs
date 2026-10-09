@@ -6,9 +6,9 @@
  * Identity covers the rendered artifact AND capture-affecting code, because
  * buildId alone is insufficient when served CSS/bridge/capture code changes
  * independently: reuse serves a manifest only when deck revision, walk
- * version, served bridge hash, and capture options ALL match. Anything
- * unknown fails closed — never to a stale serve; untracked decks error
- * upfront rather than preparing endlessly or reusing blindly.
+ * version, served bridge hash, runner code hash, and capture options ALL
+ * match. Anything unknown fails closed — never to a stale serve; untracked
+ * decks error upfront rather than preparing endlessly or reusing blindly.
  */
 
 import { createHash } from 'node:crypto'
@@ -52,6 +52,24 @@ export function readWalkVersion(projectRoot = PROJECT_ROOT) {
     const src = readFileSync(join(projectRoot, 'src', 'linearizeDeckExport.ts'), 'utf8')
     const m = src.match(/export const WALK_VERSION = (\d+)/)
     return m ? Number(m[1]) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Content hash of the capture runner (cli/lib/deck-capture.mjs), the
+ * capture-code leg of artifact identity. Any runner change — framing,
+ * grounding, clip math — invalidates prior captures automatically, with no
+ * manual version discipline; over-invalidation on comment-only edits costs
+ * one honest recapture, never a stale serve. Null when unreadable —
+ * callers refuse capture rather than pinning to unknown code. The runner
+ * hashes its own file at run time, so the recorded leg always describes
+ * the code that produced the pixels.
+ */
+export function readRunnerSha(projectRoot = PROJECT_ROOT) {
+  try {
+    return sha256Hex(readFileSync(join(projectRoot, 'cli', 'lib', 'deck-capture.mjs'), 'utf8'))
   } catch {
     return null
   }
@@ -152,11 +170,14 @@ export function artifactIdFor(identity) {
  * asset changed without touching the deck bytes. Untracked decks error
  * upfront via unsupportedIdentity (no endless preparation); this refuses
  * them here as the backstop, including manifests saved by earlier builds.
- * The observed asset digest is reported, never matched.
+ * The observed asset digest is reported, never matched. runnerSha pins the
+ * capture code itself: manifests saved before it existed (or by any other
+ * runner bytes) refuse, so a capture-code fix can never keep serving the
+ * pixels it repaired.
  */
 export function identitySatisfies(manifestIdentity, currentIdentity) {
   if (!manifestIdentity || !currentIdentity) return false
-  const keys = ['project', 'deckFile', 'sourceFile', 'deckBytes', 'bridgeSha', 'walkVersion']
+  const keys = ['project', 'deckFile', 'sourceFile', 'deckBytes', 'bridgeSha', 'walkVersion', 'runnerSha']
   for (const key of keys) {
     if (manifestIdentity[key] === undefined || currentIdentity[key] === undefined) return false
     if (manifestIdentity[key] !== currentIdentity[key]) return false

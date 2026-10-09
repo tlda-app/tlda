@@ -20,6 +20,7 @@ import {
   parseSlideRange,
   pickOpaqueGround,
   pointerRecordPath,
+  readRunnerSha,
   readWalkVersion,
   resolveSelection,
   savePointerRecord,
@@ -107,13 +108,18 @@ test('fragments default to all states and validate against advertised frames', (
 test('reuse identity requires every field; unknowns refuse', () => {
   const base = {
     project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
-    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1,
+    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1, runnerSha: 'c1',
     capture: { viewportW: 1400, viewportH: 6200, dsf: 1 },
   }
   assert.equal(identitySatisfies(base, { ...base }), true)
   assert.equal(identitySatisfies({ ...base, deckBytes: 'h2' }, base), false)
   assert.equal(identitySatisfies({ ...base, bridgeSha: 's2' }, base), false)
   assert.equal(identitySatisfies({ ...base, walkVersion: 2 }, base), false)
+  // Runner bytes are identity: any capture-code change misses, and manifests
+  // saved before the leg existed refuse — a fix never serves repaired pixels.
+  assert.equal(identitySatisfies({ ...base, runnerSha: 'c2' }, base), false)
+  const { runnerSha, ...preRunner } = base
+  assert.equal(identitySatisfies(preRunner, base), false)
   assert.equal(identitySatisfies({ ...base, capture: { viewportW: 1400, viewportH: 1000, dsf: 1 } }, base), false)
   // Build-closure revisions decide alongside deckBytes: an asset-only
   // change leaves served HTML identical, so revisions carry that leg.
@@ -131,7 +137,7 @@ test('reuse identity requires every field; unknowns refuse', () => {
   assert.equal(identitySatisfies(missing, base), false)
   assert.equal(identitySatisfies(base, null), false)
   assert.equal(artifactIdFor(base), sha256Hex(canonicalIdentity(base)))
-  const shuffled = { capture: base.capture, walkVersion: 1, bridgeSha: 's1', deckBytes: 'h1', buildId: 'b1', sourceRevision: 'r1', sourceFile: 'deck.qmd', deckFile: 'deck.html', project: 'd' }
+  const shuffled = { capture: base.capture, runnerSha: 'c1', walkVersion: 1, bridgeSha: 's1', deckBytes: 'h1', buildId: 'b1', sourceRevision: 'r1', sourceFile: 'deck.qmd', deckFile: 'deck.html', project: 'd' }
   assert.equal(artifactIdFor(shuffled), artifactIdFor(base))
 })
 
@@ -259,7 +265,7 @@ test('pointer record round-trips, caps, and finds reusable captures', () => {
   assert.equal(captureArtifactsRoot(dir, 'testing'), join(dir, 'deck-capture-artifacts', 'testing'))
   const identity = {
     project: 'd', deckFile: 'deck.html', sourceFile: 'deck.qmd',
-    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1,
+    sourceRevision: 'r1', buildId: 'b1', deckBytes: 'h1', bridgeSha: 's1', walkVersion: 1, runnerSha: 'c1',
     capture: { viewportW: 1, viewportH: 1, dsf: 1 },
   }
   const record = { captures: {} }
@@ -294,4 +300,10 @@ test('walk version reads from the walk source', () => {
   assert.equal(typeof version, 'number')
   assert.ok(version >= 1)
   assert.equal(readWalkVersion('/nonexistent-root'), null)
+})
+
+test('runner sha hashes the runner source', () => {
+  const sha = readRunnerSha()
+  assert.match(sha, /^[0-9a-f]{64}$/)
+  assert.equal(readRunnerSha('/nonexistent-root'), null)
 })

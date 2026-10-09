@@ -56,6 +56,7 @@ import {
   loadPointerRecord,
   mergeCaptureStates,
   pointerRecordPath,
+  readRunnerSha,
   readWalkVersion,
   resolveSelection,
   savePointerRecord,
@@ -3497,7 +3498,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     try {
       const bridge = extractSlidesBridge(resolved.deckHtml);
       const walkVersion = readWalkVersion(PROJECT_ROOT);
-      if (bridge && walkVersion != null) {
+      const runnerSha = readRunnerSha(PROJECT_ROOT);
+      if (bridge && walkVersion != null && runnerSha != null) {
         const identity = {
           project,
           deckFile: resolved.deckFile,
@@ -3507,6 +3509,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           deckBytes: sha256Hex(resolved.deckHtml),
           bridgeSha: sha256Hex(bridge),
           walkVersion,
+          runnerSha,
           capture: { ...DECK_CAPTURE_OPTS },
         };
         prepared = findReusableCapture(loadPointerRecord(pointerRecordPath(CONFIG_DIR, getActiveEnvName())), identity);
@@ -3592,8 +3595,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return { content: [{ type: 'text', text: `deck_read: ${selection.error}${extra}` }], isError: true };
     }
     const wantedSlides = selection.slides.map(s => s.index + 1);
-    // Artifact identity: served bytes + bridge + walk + capture opts. Any
-    // unknown refuses: reuse must never serve states it cannot pin.
+    // Artifact identity: served bytes + bridge + walk + runner + capture
+    // opts. Any unknown refuses: reuse must never serve states it cannot pin.
     const bridge = extractSlidesBridge(resolved.deckHtml);
     if (!bridge) {
       return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
@@ -3601,6 +3604,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const walkVersion = readWalkVersion(PROJECT_ROOT);
     if (walkVersion == null) {
       return { content: [{ type: 'text', text: 'deck_read: walk source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const runnerSha = readRunnerSha(PROJECT_ROOT);
+    if (runnerSha == null) {
+      return { content: [{ type: 'text', text: 'deck_read: runner source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
     }
     const identity = {
       project,
@@ -3611,6 +3618,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       deckBytes: sha256Hex(resolved.deckHtml),
       bridgeSha: sha256Hex(bridge),
       walkVersion,
+      runnerSha,
       capture: { ...DECK_CAPTURE_OPTS },
     };
     // Freshness boundary before either path: untracked decks error upfront

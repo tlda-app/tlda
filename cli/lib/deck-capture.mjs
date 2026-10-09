@@ -398,6 +398,9 @@ async function main() {
       identity: {
         project, deckFile, sourceFile, sourceRevision, buildId,
         deckBytes: deckSha, bridgeSha, walkVersion,
+        // Self-hash: the recorded runner leg always describes the code that
+        // produced these pixels, so any runner change misses prior captures.
+        runnerSha: sha256Hex(readFileSync(fileURLToPath(import.meta.url), 'utf8')),
         capture: { viewportW: VIEWPORT.w, viewportH: VIEWPORT.h, dsf: 1 },
       },
       assetBytes: {
