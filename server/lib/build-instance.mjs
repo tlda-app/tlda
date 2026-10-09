@@ -204,8 +204,28 @@ function listPriorOutputPages(root, prefix = '') {
   return pages
 }
 
+/**
+ * A directory-safe segment for the project's name.
+ *
+ * THE INSTANCE PATH IS NOT THE PROJECT'S NAME. Inside this tree the name is
+ * only a directory segment, and a content ref can carry a `:` — every
+ * classroom hand-in is `submission-<assignment>-<course>:<student>`. A colon
+ * is legal in a directory and illegal to whatever parses colons as list
+ * separators: measured on pic 2026-10-09, with the colon in this path every
+ * submission render measured died in the theme compile, and the reason stayed
+ * invisible because dart-sass answered on STDOUT, where quarto does not look —
+ * `Duplicate source "/tmp/tlda-build-instance-…/submission-week3-homework-qtm285"`
+ * (the load path truncated at the colon) — which reached the build record as
+ * the empty `Theme file compilation failed:` every prior investigation chased.
+ * The identical tree renders anywhere colon-free; this segment is the only
+ * place the name enters a path a sass compile can see.
+ */
+function instanceDirectoryName(name) {
+  return String(name).replace(/[:/\\]/g, '-')
+}
+
 async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles = null }) {
-  const project = join(instanceRoot, name)
+  const project = join(instanceRoot, instanceDirectoryName(name))
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
   const output = join(project, 'output')
