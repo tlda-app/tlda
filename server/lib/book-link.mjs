@@ -33,7 +33,7 @@ const HTML_PAGE_HEIGHT = 1000
  * transaction, never one root's raw render — which is what stops a partial
  * state ever being live.
  */
-export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, into, storeRoot = null, items = null, log = console.log }) {
+export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, pageNames = null, into, storeRoot = null, items = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
   const retained = items === null
     ? listArtifacts(project, branch, storeRoot)
@@ -59,6 +59,16 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   // manifest. Levels come from the revision's own config, matched on the exact
   // source path.
   const levelFor = new Map((declaredEntries || []).map(entry => [entry.path, entry.level]))
+  // The served page name per root, when its declaration overrides the stem
+  // (the course's solutions documents declare a `-solutions.html`
+  // `output-file`, and the render's own cross-document links use that name —
+  // see `declaredPageNameFor` in build-quarto-project.mjs). Absent an override
+  // the page is the stem, exactly as before. A path-shaped or malformed entry
+  // is ignored rather than trusted.
+  const pageNameFor = new Map((pageNames || [])
+    .filter(entry => typeof entry?.path === 'string' && typeof entry?.page === 'string'
+      && entry.page.trim() && !entry.page.includes('/') && !entry.page.includes('\\'))
+    .map(entry => [entry.path, entry.page.trim()]))
 
   const pages = []
   const entries = []
@@ -76,7 +86,7 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
     // artifact's bytes were just copied in -- and `extractHtmlToc` refuses a
     // declared page whose HTML is absent, which is the check that catches a
     // retained artifact missing its page.
-    const page = pageFileFor(root)
+    const page = pageNameFor.get(root) || pageFileFor(root)
     // NO TITLE. The extractor's order is
     // `stripPositionPrefix(entry.title) || firstHeadingText(html) || entry.title`,
     // so ANY title here wins over the document's own first heading -- measured:

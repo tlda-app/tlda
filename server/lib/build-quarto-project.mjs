@@ -320,6 +320,18 @@ export async function buildQuartoProject(name, log = console.log, {
   const linkStartedAt = Date.now()
   const toc = linkBook({
     project: name, branch, into: outputDir, storeRoot, log, declaredRoots: declared,
+    // The served page name per declared root: the root's own `output-file`
+    // declaration where it carries one (see declaredPageNameFor — the stage
+    // names the page the same way, so the linker finds the staged bytes and
+    // the render's cross-document links, emitted against the declaration,
+    // resolve).
+    pageNames: declared.map(root => {
+      const declaredName = declaredPageNameFor(projectDir, root)
+      const dir = dirname(root) === '.' ? '' : `${dirname(root)}/`
+      // The linker's page is output-root-relative, exactly as `pageFileFor`
+      // computes it for a root without a declaration.
+      return { path: root, page: declaredName ? `${dir}${declaredName}` : root.replace(/\.qmd$/i, '.html') }
+    }),
     // The part/chapter classification, from this revision's own config.
     // Read from the config directly, rather than gated on whether this project "is a book".
     //
@@ -859,6 +871,51 @@ function copyTreeMaterialized(from, to, ancestors) {
   }
 }
 
+/**
+ * The page name a root's front matter DECLARES (`output-file`), or null.
+ * Callers compose: the stage names the page inside the root's own directory
+ * (declaration or stem), the linker's page is output-root-relative
+ * (declaration under the root's directory, or the stem path).
+ *
+ * WHY THE DECLARATION WINS. This course's homework solutions documents declare
+ * `output-file: "<stem>-solutions.html"` (dash) — the name the classroom
+ * machinery and the content's own generators use, including
+ * `bin/generate-index.py`'s reverse map from `-solutions.html` back to
+ * `.solutions.qmd`. Quarto emits THAT declared name in every cross-document
+ * link it generates — the master's figure references to the solutions
+ * document's figures resolve to `<stem>-solutions.html#fig-...`, and its
+ * sidebar and pagination links to `<stem>-solutions.html` — while it renders
+ * the page file and its own `<stem>_files` references under the source stem
+ * (measured on the served pages 2026-10-09: the solutions page's own figure
+ * references are stem-spelled and resolve, and the five dash links in the
+ * master 404). The build previously overrode the declaration at the stage
+ * (`${stem}.html`) and in the linker (`pageFileFor`), so the served file never
+ * matched the links the render itself wrote.
+ *
+ * SO THE SPLIT IS MIRRORED, NOT INVENTED: the page takes the declared name
+ * (references to and from it resolve), the `_files` assets directory keeps the
+ * stem (the rendered page's own references point there). A root without the
+ * declaration — every root but the course's solutions — is untouched: callers
+ * keep the stem, exactly as before. A declared value that is not a plain
+ * filename is refused rather than guessed at (null), and the caller falls back.
+ */
+export function declaredPageNameFor(projectDir, root) {
+  try {
+    const text = readFileSync(join(projectDir, root), 'utf8')
+    const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)
+    if (!frontMatter) return null
+    const parsed = parseYaml(frontMatter[1])
+    const declared = parsed?.['output-file'] ?? parsed?.output_file
+    if (typeof declared !== 'string' || !declared.trim()) return null
+    const name = declared.trim()
+    // A path shape would need a directory this staging does not lay out.
+    if (name.includes('/') || name.includes('\\')) return null
+    return name
+  } catch {
+    return null
+  }
+}
+
 export function stageRootOutput(projectDir, root, outputPath, log = () => {}, buildId = null) {
   if (typeof outputPath !== 'string' || !outputPath) {
     throw new Error(`[qmd] ${root}: the renderer did not provide its output path`)
@@ -889,6 +946,10 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   }
   const pageRelative = sourcePageRelative.replace(/\\/g, '/')
   const stem = basename(root).replace(/\.qmd$/i, '')
+  // The page's served name is the root's declaration; the `_files` directory
+  // below keeps the stem, because that is where the rendered page's own
+  // references point. See declaredPageNameFor.
+  const pageName = declaredPageNameFor(projectDir, root) ?? `${stem}.html`
   const relativeDir = dirname(root) === '.' ? '' : dirname(root)
   const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-'))
   const into = relativeDir ? join(staging, relativeDir) : staging
@@ -907,7 +968,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     const { html, trees: ojsTrees } = rewriteOjsModuleAssetReferences({
       html: withScopedAttributes, rendered, pageRelative, buildId, log,
     })
-    writeFileSync(join(into, `${stem}.html`), html)
+    writeFileSync(join(into, pageName), html)
     // UNION. A tree reached only from an ojs cell must be staged too, or its
     // rewritten path points at bytes nobody copied.
     for (const tree of new Set([...trees, ...ojsTrees])) {
@@ -916,7 +977,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   } else {
     // No build id: the page travels unmodified. Used only by the local staging
     // check, which exercises the root-scoping rule on its own.
-    cpSync(page, join(into, `${stem}.html`))
+    cpSync(page, join(into, pageName))
   }
   const assets = join(rendered, relativeDir, `${stem}_files`)
   if (existsSync(assets)) cpSync(assets, join(into, `${stem}_files`), { recursive: true })
@@ -928,7 +989,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   // actual references -- no name is constructed here. SCOPE LIMIT, STATED:
   // only this page's own companion directory is checked; a figure path
   // outside it is not covered by this refusal and is not claimed to be.
-  const stagedPage = join(into, `${stem}.html`)
+  const stagedPage = join(into, pageName)
   const stagedFigures = join(into, `${stem}_files`) + sep
   const missingOwn = []
   for (const match of readFileSync(stagedPage, 'utf8').matchAll(/(src|href)="([^"]+)"/g)) {
@@ -945,7 +1006,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     // refusal that leaks it fills tmp with one dead tree per failed build.
     rmSync(staging, { recursive: true, force: true })
     throw new Error(
-      `[qmd] ${root}: staged ${stem}.html references ${missingOwn.length} missing own figure(s): `
+      `[qmd] ${root}: staged ${pageName} references ${missingOwn.length} missing own figure(s): `
       + missingOwn.join(', '),
     )
   }
@@ -961,7 +1022,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   // until then a chapter links with its sections reported missing rather than
   // with a sibling's sections presented as its own. A wrong table of contents
   // is worse than a named incomplete one.
-  log(`[qmd] ${root}: staged ${stem}.html${existsSync(assets) ? ` + ${stem}_files` : ''} for retention`)
+  log(`[qmd] ${root}: staged ${pageName}${existsSync(assets) ? ` + ${stem}_files` : ''} for retention`)
   return staging
 }
 
