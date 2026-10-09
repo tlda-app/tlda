@@ -34,6 +34,8 @@
  * the iframe where nothing can clip it. See `answerDocument.ts` for why it goes
  * as a document rather than as an element.
  */
+import katex from 'katex'
+import { getActiveMacros } from '../katexMacros'
 
 const PAIR_CLASS = 'tlda-marking-pair'
 /** The answer callout's class, shared with the pane that renders it as two documents. */
@@ -485,6 +487,31 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
   for (const collapsed of copy.querySelectorAll('.callout-header.collapsed')) {
     collapsed.classList.remove('collapsed')
     collapsed.setAttribute('aria-expanded', 'true')
+  }
+  // MATH ARRIVES RAW AND NOTHING IN THE PANE TYPESETS IT.
+  //
+  // The submission is Quarto/MathJax-rendered, so the answer's math arrives as
+  // `span.math` carrying raw `\(...\)` / `\[...\]` TeX — and the pane is a
+  // script-free document that runs no MathJax, so it stayed raw beside the
+  // typeset solution. Typeset here, at the import, with the app's own KaTeX;
+  // the pane already carries the book chapter's stylesheets, which is where
+  // the KaTeX rules come from. A span that will not render — a macro only the
+  // course preamble knows — keeps its original text: raw TeX beside the answer
+  // beats an error span inside it.
+  for (const span of copy.querySelectorAll<HTMLElement>('span.math.inline, span.math.display')) {
+    const displayMode = span.classList.contains('display')
+    const open = displayMode ? '\\[' : '\\('
+    const close = displayMode ? '\\]' : '\\)'
+    const raw = span.textContent ?? ''
+    if (!raw.startsWith(open) || !raw.endsWith(close)) continue
+    try {
+      span.innerHTML = katex.renderToString(raw.slice(open.length, raw.length - close.length), {
+        displayMode,
+        macros: getActiveMacros(),
+      })
+    } catch {
+      // Keep the original span: see above.
+    }
   }
   const header = doc.createElement('div')
   header.className = ANSWER_HEADER_CLASS
