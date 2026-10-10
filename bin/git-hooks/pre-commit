@@ -1,13 +1,70 @@
 #!/bin/sh
-# tlda pre-commit hook: run the suppression-pattern lint on staged changes.
+# tlda pre-commit hook: the main-branch guard, then the suppression lint.
 #
-# Mostly advisory — findings print to stderr. With --block, it BLOCKS the commit
-# (exit 1) only when the staged diff ADDS an error-swallowing catch or bare
-# `except: pass` (BLOCKING_PATTERNS). Net-new only: legacy hits stay advisory,
-# and a reason comment inside the catch exempts a deliberate swallow. Genuine
+# MAIN-BRANCH GUARD. main moves only by merging in a branch, never by
+# direct commits — agents committing on main in shared checkouts collide,
+# and a direct commit is how that starts. On main, any commit made without
+# MERGE_HEAD is refused with the landing ritual below. Allowed: merge
+# landings (`git merge --no-ff <branch>` from main), commits on any other
+# branch, detached-HEAD work. Genuine emergency bypass:
+# `git commit --no-verify` — a non-merge landing is still refused at
+# deploy time on repos with a deploy gate.
+#
+# SUPPRESSION LINT. Run on staged changes. Mostly advisory — findings
+# print to stderr. With --block, it BLOCKS the commit (exit 1) only when
+# the staged diff ADDS an error-swallowing catch or bare `except: pass`
+# (BLOCKING_PATTERNS). Net-new only: legacy hits stay advisory, and a
+# reason comment inside the catch exempts a deliberate swallow. Genuine
 # emergency bypass: `git commit --no-verify`.
 #
-# Install once with: bin/install-git-hooks.sh
+# Install once with: bin/install-git-hooks.sh (this repo), or
+# bin/install-git-hooks.sh --repo <path> --hooks pre-commit (teaching).
+
+branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || branch=""
+if [ "$branch" = "main" ] && [ ! -e "$(git rev-parse --git-dir 2>/dev/null)/MERGE_HEAD" ]; then
+  cat >&2 <<'EOF'
+
+  ✗ direct commit to main is blocked
+
+    main moves only by merging in a branch:
+
+        git checkout -b <branch>   # do the work there, commit freely
+        git checkout main
+        git merge --no-ff <branch>  # the landing; this is the commit main gets
+
+    To undo a landing, revert it on a branch and merge that; main is
+    never rewound. Genuine emergency bypass: git commit --no-verify
+    (a non-merge landing is still refused at deploy time on repos
+    with a deploy gate).
+
+    AGENTS.md § ONE VERSION. ONE LOCATION.
+
+EOF
+  exit 1
+fi
+
+# AGENTS.md LOCK. This file is published on GitHub and is Skip's, not a
+# scratchpad for process notes. Agents have repeatedly appended guidance to it
+# and he has had to filter-repo it back out. Any commit whose staged changes
+# touch AGENTS.md is refused. Skip edits it with `git commit --no-verify`.
+
+if git diff --cached --name-only 2>/dev/null | grep -qx 'AGENTS.md'; then
+  cat >&2 <<'EOF'
+
+  ✗ AGENTS.md is locked
+
+    This file is published on GitHub and is Skip's. Agents do not edit it.
+    The staged change to AGENTS.md was refused; nothing else was committed.
+
+        git restore --staged AGENTS.md    # unstage it, keep your other work
+        git checkout -- AGENTS.md         # discard the edit entirely
+
+    If you believe guidance belongs here, that is a finding to report, not
+    an edit to make. Skip's own bypass: git commit --no-verify
+
+EOF
+  exit 1
+fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"
 if [ -z "$REPO_ROOT" ]; then
