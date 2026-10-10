@@ -14,7 +14,7 @@ import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, htmlPageReloadUrl, iframeServesShapeId, isFailedDocumentLoad } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, htmlPageReloadUrl, iframeServesShapeId, isFailedDocumentLoad, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -181,6 +181,14 @@ export const htmlScrollyRegions = new Map<string, ScrollyRegion[]>()
 // tlda-figures handler). Skipped inactive-pane indices are never
 // re-reported, which is what used to leave them painting stale figures.
 const htmlFigureKeys = new Map<string, string>()
+
+// Last fragment step reported per deck shape, with the slide it was on.
+// A deck reload rewrites only `_tldaReload`: the slide address survives, but
+// which frame of the slide is showing does not, so the restored document
+// snaps back to frame zero and the picture on screen changes under the
+// presenter with no user action. The reported step rides here across the
+// reload and is re-applied once the fresh document reports in.
+const htmlFragmentStates = new Map<string, { step: number; indexh: number; indexv: number }>()
 
 // Post-hydration figure reconcile, called once per document from the
 // synced-remote effect in SvgDocument. Any baseline present now was set by a
@@ -987,6 +995,12 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   const [failedForUrl, setFailedForUrl] = useState<string | null>(null)
   const loadFailed = failedForUrl !== null && failedForUrl === shape.props.url
 
+  // Same-document reload bookkeeping for the fragment restore below: the last
+  // load's token and document identity, and whether the load now settling is a
+  // reload of the document already on screen (token moved, identity unchanged).
+  const lastLoadRef = useRef<{ token: string | null; document: string } | null>(null)
+  const fragmentRestorePendingRef = useRef(false)
+
   // Also send on iframe load
   const handleIframeLoad = useCallback(() => {
     const iframe = iframeRef.current
@@ -1000,6 +1014,13 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     } else {
       setFailedForUrl(null)
     }
+    const src = iframe.getAttribute('src') || shape.props.url || ''
+    const token = src.match(/_tldaReload=(\d+)/)?.[1] || null
+    const prev = lastLoadRef.current
+    lastLoadRef.current = { token, document: withoutReloadToken(src) }
+    fragmentRestorePendingRef.current = !!(
+      prev && prev.token && token && token !== prev.token && prev.document === withoutReloadToken(src)
+    )
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to
@@ -1513,6 +1534,30 @@ function HtmlPageComponent({ shape }: { shape: any }) {
       }
       if (e.data?.type === 'tlda-scrolly-regions' && e.data.shapeId === shape.id) {
         htmlScrollyRegions.set(shape.id, e.data.regions)
+        return
+      }
+      if (e.data?.type === 'tlda-fragment-state' && e.data.shapeId === shape.id) {
+        const step = Number(e.data.current) || 0
+        const indexh = Number(e.data.indexh) || 0
+        const indexv = Number(e.data.indexv) || 0
+        if (step > 0) htmlFragmentStates.set(shape.id, { step, indexh, indexv })
+        // First report settling after a same-document reload: the fresh
+        // document reports frame zero even though the presenter was further
+        // in. Put the shown frame back, once, through the existing goto
+        // message. A different slide's report (or a live navigation) never
+        // matches the remembered slide, so nothing replays across slides.
+        if (fragmentRestorePendingRef.current) {
+          fragmentRestorePendingRef.current = false
+          const last = htmlFragmentStates.get(shape.id)
+          if (last && last.step > step && last.indexh === indexh && last.indexv === indexv) {
+            iframeRef.current?.contentWindow?.postMessage({
+              type: 'tlda-fragment-goto',
+              current: last.step,
+              indexh: last.indexh,
+              indexv: last.indexv,
+            }, '*')
+          }
+        }
         return
       }
       if (e.data?.type === 'tlda-figures' && e.data.shapeId === shape.id) {
