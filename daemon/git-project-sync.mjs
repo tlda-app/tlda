@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { scanTexDependencyClosure } from '../shared/tex-deps.mjs'
-import { buildTreeMessageBody } from '../shared/build-tree-trailers.mjs'
+import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
@@ -847,7 +847,23 @@ export function createGitProjectSync({
       // requested pin, and the parent carries whatever pin it was written with, or none. Reusing
       // it would answer a pinned request with a revision pinned to something else, which is the
       // guarantee the room's guarded path depends on rather than a trailer detail.
-      if (!extraTrailers && parent && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
+      //
+      // AND NOT WHEN THE BUILD TREE WOULD MOVE. The closure tree is not the whole build input:
+      // the revision also names a build tree, and a change confined to files the closure omits —
+      // a pre-render hook, its data, anything no document root reaches — leaves the closure
+      // identical. Reusing the parent then keeps the build tree it already named, so the repair
+      // can never reach a build, and that is exactly the class of file the build tree exists to
+      // deliver. Measured 2026-10-10 on `index`: a committed fix to its `bin/generate-index.py`
+      // pre-render hook stayed invisible to every build, and `tlda build` kept reporting the
+      // identical pre-fix failure because it reassembled the same pinned tree.
+      const namedBuildTree = namesBuildTree && /^[0-9a-f]{40}$/i.test(workingCommit)
+        ? workingCommit.toLowerCase()
+        : null
+      const parentBuildTree = parent
+        ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', parent])).stdout)
+        : null
+      if (!extraTrailers && parent && parentBuildTree === namedBuildTree
+          && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
         return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
       }
       // THE BUILD TREE THIS REVISION NAMES. `workingCommit` is the branch's commit — the whole
