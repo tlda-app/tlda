@@ -1,6 +1,7 @@
 // Tool contracts shared by the local and hosted document readers.
 export const SOURCE_TOOL = {
       name: 'ref',
+      mutates: 'no',
       description: 'Read a tlda project\'s source (read-only) — project- and version-aware. Resolves the project name to a source file and reads a paginated line window (default 400 lines). Pass `version` (a git hash) to read a past version from the project\'s snapshot history, or `sourceRevision` to pin a source commit in the owning checkout. These selectors are mutually exclusive; omit both for current synchronized source. Pass `ref` (a label/theorem number like "thm:main" or "2.1") to jump straight to that location. Header reports the window + total lines, with a hint to page. For annotations use annotations.',
       inputSchema: {
         type: 'object',
@@ -21,6 +22,7 @@ export const SOURCE_TOOL = {
     };
 export const VIEW_TOOL = {
       name: 'view',
+      mutates: 'conditional',
       description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId (or pass overview: true or outline: true for synchronous text without launching a browser); optional fragments, resolution, file, version (a recorded build), depth (1..5 with outline: true) and annotations (draw the canvas marks over the slides). Reveal slides have a 1000px base height and stretch downward as needed without vertical clipping. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
       inputSchema: {
         type: 'object',

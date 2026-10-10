@@ -41,6 +41,7 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   set_preamble: 'yes',
   deck_overview: 'no',        // explicitly no images, no browser
   deck_read: 'conditional',   // read-only on a cache hit; browser walk + persisted artifact on a miss
+  view: 'conditional',       // same shape as deck_read: a chapter capture prepares on first use, so a miss drives a browser
 
   // --- mcp-server/fleet-tools.mjs: fleet surface ---
   region_transfer: 'yes',

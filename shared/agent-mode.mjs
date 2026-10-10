@@ -262,11 +262,11 @@ function conditionalClass(short, toolInput) {
       ? { class: 'read', why: 'subscription list is a read' }
       : { class: 'write', why: `subscription ${action} changes server state` }
   }
-  if (short === 'deck_read') {
+  if (short === 'view' || short === 'deck_read') {
     // Read-only on a cache hit, a browser walk plus a persisted artifact on a
     // miss, and the caller cannot tell which. Treated as write: the cheap
     // wrong answer here would let Look start a browser.
-    return { class: 'write', why: 'deck_read prepares a capture on a cache miss' }
+    return { class: 'write', why: `${short} prepares a browser capture on a cache miss` }
   }
   return { class: 'unknown', why: `"${short}" is marked conditional but has no argument rule` }
 }
