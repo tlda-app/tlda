@@ -469,12 +469,26 @@ type HtmlCenteringEditor = {
   setCamera?: (camera: { x: number; y: number; z: number }, options?: { animation?: { duration: number } }) => void
 }
 
-function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number) {
+// Most source lines carry no marker in the rendered page (blank lines, code,
+// tables, display math). Asking for exactly the wanted line stalled editor
+// scrolling on the first unmarked one, so step from it in the scroll direction
+// to the nearest marked line.
+const HTML_LINE_SEARCH = 60
+
+function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1) {
   if (!mainEditor) return null
   const shape = htmlShapeForSourceFile(mainEditor.getCurrentPageShapes?.() || [], file)
   if (!shape) return null
   const bounds = mainEditor.getShapePageBounds?.((shape as { id: string }).id)
-  const positioned = htmlSourceLineCanvasPosition(shape, bounds, line)
+  const step = direction < 0 ? -1 : 1
+  let positioned: ReturnType<typeof htmlSourceLineCanvasPosition> = null
+  for (let i = 0; i <= HTML_LINE_SEARCH; i++) {
+    const candidate = line + i * step
+    if (candidate < 1) break
+    const hit = htmlSourceLineCanvasPosition(shape, bounds, candidate)
+    if (!hit) break
+    if (hit.anchored) { positioned = hit; break }
+  }
   if (!positioned || !positioned.anchored) return null
   const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
   const viewport = mainEditor.getViewportScreenBounds?.()
@@ -1452,7 +1466,11 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         }
 	        setStatus('ready')
 	        setStatusText(trackedAnchorStatusText(sourceWindow))
-	        if (!canShowSourceCursorLaser(trackedAnchor)) {
+	        // Same gate as the follow effect: a Quarto (html-page) anchor scrolls
+	        // the editor on load too. This was the one place still LaTeX-only, so
+	        // opening a .qmd left the editor at the top instead of at the reader's
+	        // place.
+	        if (!shouldScrollEditorForAnchor(trackedAnchor)) {
 	          clearCursorLaser()
 	          return
 	        }
@@ -1555,7 +1573,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setTrackedAnchor({ file: entry.file, line: entry.line, page: entry.page, source: 'synctex', anchored: true })
       return
     }
-    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta)
+    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta, lineDelta)
     if (!htmlEntry) return
     setTrackedAnchor({ file: htmlEntry.file, line: htmlEntry.line, page: htmlEntry.page, source: 'html-page', anchored: true })
   }
