@@ -141,12 +141,42 @@ export function readMode(fleetId, { env = process.env, readFileSync = fs.readFil
 // discovered: see the report. Everything else is classified.
 export const PARTICIPATION_TOOLS = Object.freeze(['mcp__tlda__login', 'mcp__tlda__inbox', 'mcp__tlda__chat'])
 
-// Native tools that only read. Anything not named here is treated as mutating,
-// so a new native tool denies in Look until it is classified.
-const NATIVE_READ_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'NotebookRead', 'TodoWrite'])
+// Native tools that only read, and that Look therefore permits.
+//
+// This list being incomplete makes Look MORE restrictive than intended, which
+// is safe and visible. It can no longer break `write`, because write allows
+// everything without consulting any of this — see decide(). That separation is
+// the lesson from `ToolSearch`: an enumeration will always lag the harness, so
+// nothing load-bearing may depend on it being complete.
+//
+// `ToolSearch` is here because it reads tool schemas and is how a deferred
+// tool becomes callable; denying it leaves an agent unable to reach deferred
+// tools at all. `Skill` reads instructions. `TodoWrite` mutates only the
+// agent's own in-session list, which is the same self-state reasoning that
+// puts `inbox` in the participation set.
+const NATIVE_READ_TOOLS = Object.freeze([
+  'Read', 'Grep', 'Glob', 'NotebookRead', 'TodoWrite',
+  'ToolSearch', 'Skill', 'ListAgents', 'EnterPlanMode',
+])
 
-// Native tools that put bytes somewhere or start work.
-const NATIVE_WRITE_TOOLS = Object.freeze(['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task', 'KillShell', 'BashOutput'])
+// DELIBERATELY NOT read-class, so Look denies them, and each for a reason
+// rather than by omission:
+//   WebFetch, WebSearch   — outbound requests to third parties. Skip's §1 table
+//                           gives Look no external actions, and a web read is
+//                           not a project read. Loosen if he wants it.
+//   AskUserQuestion       — interrupts Skip with a modal, which his guidance
+//                           forbids outright regardless of mode.
+//   ExitPlanMode          — asks for an approval, which is an action.
+
+// Native tools that put bytes somewhere, start work, or reach outside.
+const NATIVE_WRITE_TOOLS = Object.freeze([
+  'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task',
+  'KillShell', 'BashOutput', 'WebFetch', 'WebSearch', 'AskUserQuestion',
+  'ExitPlanMode', 'SendMessage', 'Monitor', 'TaskStop', 'ScheduleWakeup',
+  'SendFeedback', 'ReportFindings', 'Workflow', 'EndConversation',
+  'CronCreate', 'CronDelete', 'CronList', 'PushNotification', 'RemoteTrigger',
+  'DesignSync', 'Artifact', 'ArtifactComments', 'ArtifactData',
+])
 
 export function classifyTool(toolName, toolInput = {}) {
   const name = String(toolName || '')
@@ -229,6 +259,22 @@ export function decide({ mode, toolName, toolInput = {} }) {
   if (!MODES.includes(mode)) {
     return { allow: false, reason: `Interaction mode "${mode}" is not recognised, so the gate cannot decide. Recognised modes: ${MODES.join(', ')}.` }
   }
+  // WRITE ALLOWS EVERYTHING, AND CLASSIFIES NOTHING.
+  //
+  // Write is the unrestricted mode, so the gate's job here is nothing, and it
+  // must not be able to refuse a call for a reason of its own. The first
+  // version of this classified in every mode and denied an unclassified tool
+  // everywhere — which took `ToolSearch` away from every freshly minted agent
+  // in `write`, measured live on 2026-10-10. `ToolSearch` is how a deferred
+  // tool's schema is loaded, so those agents could not reach deferred tools at
+  // all.
+  //
+  // Enumerating more native tools would not have fixed that: the next tool the
+  // harness adds would break it again the same way. The fix is that only the
+  // RESTRICTIVE modes need a classification, and only there is failing closed
+  // on an unknown tool the right behaviour. In write there is nothing to fail
+  // closed about.
+  if (mode === 'write') return { allow: true }
   const klass = classifyTool(toolName, toolInput)
   if (klass.class === 'unknown') {
     return {
