@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 
 // Config isolation BEFORE any tlda import: the upload dir and project store
 // must be temp dirs, never the live ~/.config.
@@ -16,7 +16,7 @@ process.env.TLDA_CONFIG_DIR = configDir
 writeFileSync(join(configDir, 'server.yaml'), `uploadDir: ${JSON.stringify(uploadsDir)}\n`)
 
 const express = (await import('express')).default
-const { initProjectStore, closeProjectStore, createProject } = await import('../server/lib/project-store.mjs')
+const { initProjectStore, closeProjectStore, createProject, sourceLifecycleStore } = await import('../server/lib/project-store.mjs')
 await initProjectStore(projectsDir)
 const { default: projectsRouter } = await import('../server/routes/projects.mjs')
 
@@ -43,9 +43,31 @@ function stubApp() {
     throw new Error(`Project ${PROJECT} has no source checkout binding`)
   }
   app.locals.sourceRoomDaemon = {
-    submitFiles: async (...args) => {
-      calls.push(['submitFiles', ...args])
-      return { status: 200, body: { ok: true, revision: 'test-rev-1' } }
+    submitFiles: async (name, body) => {
+      calls.push(['submitFiles', name, body])
+      // The real submission, in the same motion the daemon makes: accept a
+      // revision carrying the filed file, advance the head to it, land the
+      // file in the live source tree the docs resolvers read (the publish's
+      // swap), and record the build phase — the certificate is these existing
+      // records, not a simulated output file.
+      const lifecycle = await sourceLifecycleStore(name, {
+        context: { referencedRoots: (body?.files || []).map(f => f.path) },
+      })
+      const git = await lifecycle.gitRepository()
+      const revision = await git.acceptRevision({
+        project: name,
+        files: body?.files || [],
+        message: 'test clicked-file filing',
+      })
+      await git.advanceHead(name, revision, null)
+      for (const file of body?.files || []) {
+        const target = join(projectsDir, name, 'source', file.path)
+        mkdirSync(dirname(target), { recursive: true })
+        writeFileSync(target, file.content)
+      }
+      lifecycle.recordRevisionAdmission(name, revision, null)
+      lifecycle.recordRevisionPhase(name, revision, 'build', 'built', { ok: true })
+      return { status: 200, body: { ok: true, revision } }
     },
   }
   app.use('/api/projects', projectsRouter)

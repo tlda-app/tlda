@@ -631,6 +631,48 @@ async function waitForClickedDocument(name, projectPath, revision, options) {
   throw new Error(`${name}: ${projectPath} did not become a live document within 120 seconds (submitted revision ${revision || 'checkout settle'})`)
 }
 
+// The filed-upload leg answers with the reader's contract: the column it
+// produces opens `/docs/<name>/<outputFile>`, and the docs route serves that
+// address from the project's live source through the same two resolvers this
+// waits on. The response must not answer on source occupancy alone, so it
+// waits for the published head to contain the requested revision — the
+// publication swaps the source tree before advancing the head, and a
+// source-only publication correctly records `not_required`, so the head is
+// the gate, not a build state — and for the addressed document to be found
+// there. The resolved column must be THIS project-source path: the same
+// output address can be a part under the parts root, and a part is a
+// different document from the filed branch file. Build-failure states for the
+// submitted revision stop the wait loudly, exactly as the sibling legs read
+// them; the deadline is a visible failure, never a quiet return, because a
+// response is a promise that the document opens.
+async function waitForServedDocument(name, projectPath, outputFile, revision) {
+  const lifecycle = await sourceLifecycleStore(name)
+  const git = await lifecycle.gitRepository()
+  const srcDir = getSourceDir(name)
+  const deadline = Date.now() + 120000
+  while (Date.now() < deadline) {
+    const head = await git.head(name)
+    const contains = head && (!revision || head === revision || await git.isAncestor(revision, head))
+    if (contains) {
+      const project = await readProject(name)
+      if (project) {
+        const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+        const column = columns.find(item => item.file === outputFile)
+          || (project.format === 'markdown'
+            ? await markdownDocumentColumnForOutputFile(name, outputFile, { srcDir })
+            : null)
+        if (column && column.sourceRoot === srcDir && column.sourceFile === projectPath) return
+      }
+    }
+    const outcome = revision && lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === revision)?.build
+    if (outcome && ['build_failed', 'partial', 'cancelled', 'superseded'].includes(outcome.state)) {
+      throw new Error(`${name}: adding ${projectPath} ended ${outcome.state}: ${JSON.stringify(outcome.result)}`)
+    }
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  throw new Error(`${name}: ${projectPath} was not servable from a published revision within 120 seconds (requested revision ${revision || 'current head'})`)
+}
+
 // A click whose file is not in a bound checkout enters the project's
 // versioned source — the same boundary every edit rides. The upload is
 // filed under its sender's last two segments and pinned to the branch
@@ -727,11 +769,18 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
       const filed = await submitClickedUploadToBranch(req, name, req.body)
       if (filed.ok) {
         emitGlobalEvent('project-changed', { name })
+        const outputFile = markdownColumnFileForSource(filed.branchPath)
+        // Fresh filings and re-clicks alike: the response is the reader's
+        // promise, so it waits for the document's revision to be published
+        // and the docs resolvers to find it (see waitForServedDocument). A
+        // re-click of an occupied name is no exception — source occupancy is
+        // not proof of service.
+        await waitForServedDocument(name, filed.branchPath, outputFile, filed.revision)
         return res.json({
           ok: true,
           ...liveDocumentForBranchPath({ project: name, projectPath: filed.branchPath, title: req.body?.title, provenance: req.body?.provenance }),
           branchAdd: { path: filed.branchPath, revision: filed.revision, reused: filed.reused },
-          outputFile: markdownColumnFileForSource(filed.branchPath),
+          outputFile,
         })
       }
       if (filed.reason !== 'not-an-uploaded-file' && filed.reason !== 'outside-upload-dir') {
