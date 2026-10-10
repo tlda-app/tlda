@@ -1786,7 +1786,11 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
   const showStatusBar = status === 'dirty' || status === 'syncing'
   const reserveStatusBar = useVim || showStatusBar
-  const showVersionPicker = documentVersions.length > 0
+  // The git-branch version picker drew a full-width "Current document" box over
+  // the source. It was not Skip's design and he does not want it (2026-10-10):
+  // this panel is a light view of the source behind the canvas. Hidden; the
+  // version-switching logic below is left for whoever re-homes or removes it.
+  const showVersionPicker = false
 
 	  return (
 	    <div
