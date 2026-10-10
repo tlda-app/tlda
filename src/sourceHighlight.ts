@@ -7,7 +7,7 @@ import { tags as t } from '@lezer/highlight'
 // The colours are the theme's own variables rather than a palette of ours, so
 // each theme (light and dark) supplies values it already reads well in; the
 // fallbacks only apply where a theme defines none.
-export const sourceHighlight = syntaxHighlighting(HighlightStyle.define([
+const sourceHighlight = syntaxHighlighting(HighlightStyle.define([
   { tag: [t.keyword, t.operator], color: 'var(--purple, #8e6bd1)' },
   { tag: t.heading, color: 'var(--blue, #4a86c8)', fontWeight: '600' },
   { tag: [t.className, t.typeName], color: 'var(--cyan, #2a9ba6)' },
@@ -18,3 +18,12 @@ export const sourceHighlight = syntaxHighlighting(HighlightStyle.define([
   { tag: [t.comment, t.bracket], color: 'var(--text-dim, #8888a0)' },
   { tag: t.comment, fontStyle: 'italic' },
 ]))
+
+// Only where the parser's reading of the file is the file's own: in TeX a `%` is
+// a comment, in a `.qmd` it is a percent sign in prose, and the same parser
+// draws the rest of that line as a comment. Other files keep today's colours.
+const TEX_FAMILY = /\.(tex|sty|cls|bib|ltx|dtx)$/i
+
+export function sourceHighlightFor(file: string) {
+  return TEX_FAMILY.test(file) ? sourceHighlight : []
+}
