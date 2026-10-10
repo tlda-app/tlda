@@ -38,7 +38,7 @@ html[data-theme="dark"] {
   left: 0;
   width: max-content;
   max-width: min(600px, calc(100vw - 48px));
-  max-height: 320px;
+  max-height: min(320px, 40vh);
   overflow-y: auto;
   background: #fafafa;
   border: 1px solid color-mix(in srgb, var(--build-error-pill-color) 30%, transparent);
