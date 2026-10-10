@@ -1808,7 +1808,18 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     >
       <FleetPanelButtonGroup editor={editor} shape={shape} />
       {showVersionPicker && (
-        <label className="fleet-source-editor-version-picker" onPointerDown={stopEventPropagation}>
+        <label
+          className="fleet-source-editor-version-picker"
+          onPointerDown={stopEventPropagation}
+          title={activeDocumentVersion ? documentVersionLabel(activeDocumentVersion) : 'Current document'}
+        >
+          {/* A small branch icon; the native select sits invisibly over it so a click opens the list. */}
+          <svg className="fleet-source-editor-branch-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <circle cx="4" cy="3" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <circle cx="4" cy="13" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <circle cx="12" cy="5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M4 4.6v6.8M12 6.6c0 3-8 2.4-8 4.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
           <select
             aria-label="Document version"
             value={activeDocumentVersion ? documentVersionKey(activeDocumentVersion) : ''}

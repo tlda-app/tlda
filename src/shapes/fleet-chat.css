@@ -4743,22 +4743,28 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-source-editor-version-picker:focus-within {
   opacity: var(--ui-tone-active);
 }
-.fleet-source-editor-version-picker select {
-  max-width: min(300px, calc(100% - 16px));
-  border: 0;
-  border-radius: 0;
-  padding: 2px 18px 2px 4px;
-  background: var(--glass-bg, rgba(0,0,0,0.35));
+.fleet-source-editor-version-picker {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
   color: var(--text-dim, #8888a0);
-  font: calc(var(--fleet-base-font, 11px) * 0.909091)/1.2 "SF Mono", Menlo, Monaco, "Courier New", monospace;
+}
+/* The select is invisible and covers the icon, so a click opens the native list. */
+.fleet-source-editor-version-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 .fleet-source-editor-body {
   position: absolute;
   inset: 0;
 }
-.fleet-source-editor-with-version-picker .fleet-source-editor-body {
-  top: 28px;
-}
+
 .fleet-source-editor-version-busy .fleet-source-editor-body {
   pointer-events: none;
   opacity: var(--ui-tone-dormant);
