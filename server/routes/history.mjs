@@ -240,6 +240,13 @@ router.get('/shadow/diff', requireRead, async (req, res) => {
   const { ref1, ref2 = 'HEAD' } = req.query
 
   if (!ref1) return res.status(400).json({ error: 'ref1 is required' })
+  // The refs went into a shell string, so a crafted ref ran commands. Accept
+  // only commit hashes (as /shadow/source does) and HEAD, and call git
+  // without a shell.
+  const refPattern = /^(?:[0-9a-f]{7,40}|HEAD)$/i
+  if (![ref1, ref2].every(r => typeof r === 'string' && refPattern.test(r))) {
+    return res.status(400).json({ error: `ref1/ref2 must be commit hashes or HEAD; got ref1=${JSON.stringify(ref1)} ref2=${JSON.stringify(ref2)}` })
+  }
 
   const project = await readProject(name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
@@ -250,8 +257,8 @@ router.get('/shadow/diff', requireRead, async (req, res) => {
   }
 
   try {
-    const { stdout } = await execAsync(
-      `git diff "${ref1}" "${ref2}"`,
+    const { stdout } = await execFileAsync(
+      'git', ['diff', ref1, ref2],
       { cwd: repoDir, timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
     )
     res.json({ diff: stdout, ref1, ref2 })
