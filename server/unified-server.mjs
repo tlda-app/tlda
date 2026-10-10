@@ -33,6 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { HARNESS } from '../shared/harness.ts'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
+import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
 import './lib/observability/otel-node.mjs'
 import express from 'express'
@@ -9218,6 +9219,31 @@ async function dispatchFleetWsMessage(ws, msg) {
     for (const wake of amendWakes) {
       await requestWake(wake.to, wake.text, from, amendTraceId, { sourceEventId: amendId, priority: 'normal' })
     }
+    return
+  }
+
+  if (type === 'chat-mark') {
+    // A highlighter mark on a chat message (shared/chat-marks.mjs): live, cut
+    // or question, over a quoted span. Stored in the message's metadata; the
+    // text is never changed. A person's mark wins over an agent's.
+    const { from: rawFrom, event_id, quote, occurrence, status, remove, mark_id } = msg
+    const isOwner = rawFrom === SERVER_OWNER_NAME || rawFrom === SERVER_OWNER_ID
+    const fromAgent = rawFrom && !isOwner ? await fleetStore?.findAgent(rawFrom) : null
+    const from = isOwner ? SERVER_OWNER_ID : fromAgent?.id
+    if (!from) { reply({ ok: false, error: rawFrom ? `no agent or person named ${JSON.stringify(rawFrom)}` : 'missing from' }); return }
+    const byHuman = isOwner || !!fromAgent?.human
+    const target = event_id != null ? await fleetStore.getEventById(Number(event_id)) : null
+    if (!target) { reply({ ok: false, error: `no message with id ${event_id}` }); return }
+    if (target.type !== 'chat') { reply({ ok: false, error: `event ${event_id} is a ${target.type}, not a chat message` }); return }
+    const current = target.metadata?.chat_marks || []
+    const result = remove != null
+      ? removeChatMark(current, { id: String(remove), byHuman })
+      : mark_id != null
+      ? restatusChatMark(current, { id: String(mark_id), status, by: from, byHuman })
+      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), status, by: from, byHuman })
+    if (result.error) { reply({ ok: false, error: result.error }); return }
+    await patchEventMetadata(target.id, metadata => ({ ...metadata, chat_marks: result.marks }))
+    reply({ ok: true, event_id: target.id, marks: result.marks, ...(result.mark ? { mark: result.mark } : {}), ...(result.replaced?.length ? { replaced: result.replaced } : {}) })
     return
   }
 

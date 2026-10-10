@@ -884,7 +884,12 @@ export function renderChatLine(m, ctx) {
   // Long message: block display
   const rawLineCount = (m.text || '').split('\n').length
   const isLongMsg = rawLineCount > 20
-  let bodyText = `<span class="message-body${isLongMsg ? ' message-long' : ''}">${displayText}</span>`
+  // Highlighter marks (shared/chat-marks.mjs) ride on the body; the chat
+  // draws them after render (src/fleet/chat-marks-dom.ts).
+  const marksAttr = Array.isArray(m.metadata?.chat_marks) && m.metadata.chat_marks.length > 0
+    ? ` data-chat-marks="${esc(JSON.stringify(m.metadata.chat_marks))}"`
+    : ''
+  let bodyText = `<span class="message-body${isLongMsg ? ' message-long' : ''}"${marksAttr}>${displayText}</span>`
   // Provenance chip: a message body baked from a file section (chat/amend with
   // file+section) carries metadata.source = { file, section }. Show a subtle
   // "from <file> §<section>" chip so the reader can see/open the source. Reuses

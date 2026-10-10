@@ -3,6 +3,7 @@
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
 import { execSync, execFileSync, exec, execFile } from 'child_process';
+import { CHAT_MARK_COLORS, formatChatMarks } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
 import fs from 'fs';
 import http from 'http';
@@ -2249,6 +2250,21 @@ export function getFleetTools() {
       },
     },
     {
+      name: 'chat_mark',
+      description: 'Highlight part of a chat message to say what it is in a planning conversation: "live" (green) is the current version of something Skip asked for, "cut" (black) is a version a later message replaced, "question" (orange) is a part you cannot tell, which you ask him about. Quote the words exactly as they appear in the message; a quote that is not in it is refused. A new mark replaces the marks it overlaps. Skip corrects marks with his highlighter, and a mark of his cannot be replaced or removed by you. Marks show inline in thread() as ⟦live: quoted words⟧ (⟦live✎: …⟧ when Skip made it).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message_id: { type: ['number', 'string'], description: 'The message, as thread() prints it ("chat#8722106") or the bare number.' },
+          quote: { type: 'string', description: 'The exact words to mark, copied from the message text.' },
+          status: { type: 'string', enum: ['live', 'cut', 'question'], description: 'live (green), cut (black) or question (orange).' },
+          occurrence: { type: 'number', description: 'Which occurrence of the quote, when it occurs more than once (1-based; default 1).' },
+          remove: { type: 'string', description: 'Instead of marking, remove the mark with this id (as returned when it was made).' },
+        },
+        required: ['message_id'],
+      },
+    },
+    {
       name: 'dismiss',
       description: 'Dismiss a required-skill block when you are genuinely sure the skill does not apply to what you are doing (e.g. you are editing a .tex file only to fix a build path, not to write prose). This is the ONE deliberate way past a sticky skill block — the alternative is to actually read the skill with the Skill tool. A reason is REQUIRED and is shown to Skip as a card, so dismiss honestly: if the skill might apply, read it instead. You can dismiss several skills at once. Edit-specific skills are dismissed for the current file; dispositional/tool skills for the session.',
       inputSchema: {
@@ -3867,6 +3883,25 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
   }
 
   // ==== Messaging ====
+
+  if (name === 'chat_mark') {
+    if (!activeAgentId()) return { content: [{ type: 'text', text: 'Cannot mark: not logged in. Call login() first.' }], isError: true };
+    const eventId = Number(String(args.message_id ?? '').replace(/^[a-z_]+#/i, ''));
+    if (!Number.isInteger(eventId) || eventId <= 0) return { content: [{ type: 'text', text: `message_id ${JSON.stringify(args.message_id)} is not a message id; thread() prints them as chat#<number>` }], isError: true };
+    const body = args.remove != null
+      ? { from: activeAgentId(), event_id: eventId, remove: String(args.remove) }
+      : { from: activeAgentId(), event_id: eventId, quote: args.quote, status: args.status, ...(args.occurrence != null ? { occurrence: args.occurrence } : {}) };
+    try {
+      const data = await mcpFleetTransport.durable('chat-mark', body);
+      if (!data?.ok) return { content: [{ type: 'text', text: `Mark refused on chat#${eventId}: ${data?.error || 'no reason given'}` }], isError: true };
+      const marks = data.marks || [];
+      const summary = marks.map(m => `${m.id} ${m.status} (${CHAT_MARK_COLORS[m.status]})${m.human ? ' by Skip' : ''}: "${m.quote}"`).join('\n') || 'none';
+      const replaced = data.replaced?.length ? `\nReplaced: ${data.replaced.map(m => `${m.status} "${m.quote}"`).join('; ')}` : '';
+      return { content: [{ type: 'text', text: `${args.remove != null ? `Removed mark ${args.remove}` : `Marked ${args.status}`} on chat#${eventId}.${replaced}\nMarks on chat#${eventId} now:\n${summary}` }] };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `Mark on chat#${eventId} failed: ${e.message}` }], isError: true };
+    }
+  }
 
   if (name === 'dismiss') {
     if (!activeAgentId()) return { content: [{ type: 'text', text: 'Cannot dismiss: not logged in. Call login() first.' }], isError: true };
@@ -6185,9 +6220,12 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       });
       // Blank line between the two: without it the recorded text runs straight
       // on from the card's last bullet and reads as another item in that list.
+      // Highlighter marks on the message (live / cut / question), inline as
+      // ⟦status: quoted words⟧; ✎ marks a person's mark (shared/chat-marks.mjs).
+      const markedText = formatChatMarks(m.text, m.metadata?.chat_marks);
       const body = card
-        ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${m.text}`)
-        : m.text;
+        ? (card.textIsRedundant ? card.markdown : `${card.markdown}\n\n${markedText}`)
+        : markedText;
       const line = `[${ts}${verStr}${refMark}] ${from} → ${to}${amendMark}${taskMark}\n${body}`;
       const lineBytes = Buffer.byteLength(line + SEP, 'utf8');
 

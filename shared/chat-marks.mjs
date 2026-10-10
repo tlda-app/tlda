@@ -1,0 +1,111 @@
+/**
+ * Highlighter marks on chat messages: a reader's statement of what each part
+ * of a planning conversation is.
+ *
+ *   live     — the current version of something he asked for   (green)
+ *   cut      — a version a later message replaced              (black)
+ *   question — the reader cannot tell                          (orange)
+ *
+ * A mark covers an exact span of the message text, found by quoting it, so a
+ * mark can only cover words that are actually in the message. Marks live in
+ * the message's metadata (`chat_marks`); the text itself is never changed.
+ *
+ * A human's mark wins: a new mark replaces the marks it overlaps, except that
+ * an agent cannot replace a human's mark. A human erases or re-marks; the
+ * agent reads the result back.
+ */
+
+export const CHAT_MARK_STATUSES = ['live', 'cut', 'question']
+
+export const CHAT_MARK_COLORS = { live: 'green', cut: 'black', question: 'orange' }
+
+/** Start offset of the nth (1-based) occurrence of quote in text, or -1. */
+function occurrenceStart(text, quote, occurrence) {
+  let at = -1
+  for (let i = 0; i < occurrence; i++) {
+    at = text.indexOf(quote, at + 1)
+    if (at < 0) return -1
+  }
+  return at
+}
+
+function countOccurrences(text, quote) {
+  let n = 0
+  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) n++
+  return n
+}
+
+/**
+ * Add a mark. Returns { marks } on success or { error } with what was found.
+ * `by` is the marker's id; `byHuman` says whether it is a person.
+ */
+export function addChatMark(marks, { text, quote, occurrence = 1, status, by, byHuman = false, at = new Date().toISOString(), id }) {
+  const current = Array.isArray(marks) ? marks : []
+  if (!CHAT_MARK_STATUSES.includes(status)) {
+    return { error: `status must be one of ${CHAT_MARK_STATUSES.join(', ')}; got ${JSON.stringify(status)}` }
+  }
+  if (typeof quote !== 'string' || !quote.trim()) return { error: 'quote is empty' }
+  if (typeof text !== 'string') return { error: 'the message has no text' }
+  const n = countOccurrences(text, quote)
+  if (n === 0) {
+    return { error: `the quote does not occur in the message. Quote: ${JSON.stringify(quote)}. Message text (${text.length} chars): ${JSON.stringify(text.length > 600 ? text.slice(0, 600) + '…' : text)}` }
+  }
+  const occ = Number.isInteger(occurrence) && occurrence >= 1 ? occurrence : 1
+  if (occ > n) return { error: `the quote occurs ${n} time(s) in the message; occurrence ${occ} does not exist` }
+  const start = occurrenceStart(text, quote, occ)
+  const end = start + quote.length
+  const overlapping = current.filter(m => m.start < end && start < m.end)
+  if (!byHuman) {
+    const human = overlapping.find(m => m.human)
+    if (human) {
+      return { error: `${human.by} marked ${JSON.stringify(text.slice(human.start, human.end))} as ${human.status} at ${human.at}; a person's mark is not replaced by an agent's` }
+    }
+  }
+  const mark = {
+    id: id || `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    start, end, quote, status, by, at,
+    ...(byHuman ? { human: true } : {}),
+  }
+  const kept = current.filter(m => !overlapping.includes(m))
+  return { marks: [...kept, mark].sort((a, b) => a.start - b.start), mark, replaced: overlapping }
+}
+
+/** Remove a mark by id. An agent cannot remove a human's mark. */
+export function removeChatMark(marks, { id, byHuman = false }) {
+  const current = Array.isArray(marks) ? marks : []
+  const mark = current.find(m => m.id === id)
+  if (!mark) return { error: `no mark ${JSON.stringify(id)} on this message; its marks: ${current.map(m => `${m.id} (${m.status})`).join(', ') || 'none'}` }
+  if (mark.human && !byHuman) return { error: `${mark.by} made mark ${id}; a person's mark is not removed by an agent` }
+  return { marks: current.filter(m => m.id !== id), removed: mark }
+}
+
+/** Change a mark's status in place. An agent cannot change a human's mark. */
+export function restatusChatMark(marks, { id, status, by, byHuman = false, at = new Date().toISOString() }) {
+  const current = Array.isArray(marks) ? marks : []
+  if (!CHAT_MARK_STATUSES.includes(status)) {
+    return { error: `status must be one of ${CHAT_MARK_STATUSES.join(', ')}; got ${JSON.stringify(status)}` }
+  }
+  const mark = current.find(m => m.id === id)
+  if (!mark) return { error: `no mark ${JSON.stringify(id)} on this message; its marks: ${current.map(m => `${m.id} (${m.status})`).join(', ') || 'none'}` }
+  if (mark.human && !byHuman) return { error: `${mark.by} made mark ${id}; a person's mark is not changed by an agent` }
+  const { human: _human, ...rest } = mark
+  const next = { ...rest, status, by, at, ...(byHuman ? { human: true } : {}) }
+  return { marks: current.map(m => (m.id === id ? next : m)), mark: next }
+}
+
+/**
+ * The message text with its marks inline, for agents:
+ *   ⟦live: same center different widths⟧   (an agent's mark)
+ *   ⟦cut✎: the matrix slide⟧               (✎ = a person marked it)
+ */
+export function formatChatMarks(text, marks) {
+  if (typeof text !== 'string' || !Array.isArray(marks) || marks.length === 0) return text
+  let out = ''
+  let at = 0
+  for (const m of [...marks].sort((a, b) => a.start - b.start)) {
+    if (m.start < at || m.end > text.length || text.slice(m.start, m.end) !== m.quote) continue
+    out += text.slice(at, m.start) + `⟦${m.status}${m.human ? '✎' : ''}: ${m.quote}⟧`
+    at = m.end
+  }
+  return out + text.slice(at)
+}

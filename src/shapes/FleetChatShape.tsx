@@ -6,6 +6,7 @@
  */
 import {
   BaseBoxShapeUtil,
+  DefaultColorStyle,
   EditorContext,
   HTMLContainer,
   createShapeId,
@@ -139,6 +140,7 @@ import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
 import { deckSlideInView } from '../loaders/bookDeckInView'
+import { applyChatMarks, cycleChatMark, markChatSelection } from '../fleet/chat-marks-dom'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -3407,6 +3409,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       })
     }
     restorePrettyExpansions(el)
+    applyChatMarks(el)
     // No `:semantic:` expansion state to restore: the only control that wrote
     // those keys was the search card's expand button, and it is gone along with
     // the clipped preview it toggled. (`semantic-chat-operation-open`, the other
@@ -5613,6 +5616,14 @@ function FleetChatInner({ shape }: { shape: any }) {
 	      sendWithFailedRetry(to, text, tempId)
 	    }
 	    function onClick(e: Event) {
+      // A highlighter mark on a message: a tap moves it live → cut → question
+      // → erased (src/fleet/chat-marks-dom.ts).
+      const markEl = (e.target as HTMLElement).closest('mark.chat-mark') as HTMLElement | null
+      if (markEl) {
+        e.stopPropagation()
+        cycleChatMark(markEl, fleetDurable, getHumanId())
+        return
+      }
       // Amend version stepper ◀▶ — step through a message's versions in place.
       const amendArrow = (e.target as HTMLElement).closest('.amend-arrow') as HTMLElement | null
       if (amendArrow) {
@@ -5965,6 +5976,13 @@ function FleetChatInner({ shape }: { shape: any }) {
       e.preventDefault()
     }
     const onTapUp = (e: PointerEvent) => {
+      // Words selected in a message with the highlighter become a mark in its
+      // color: green live, black cut, orange question.
+      const mainEd = (window as any).__tldraw_editor__
+      if (mainEd?.getCurrentToolId?.() === 'highlight') {
+        const color = mainEd.getStyleForNextShape?.(DefaultColorStyle)
+        if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId())) return
+      }
       if (Math.abs(e.clientX - tapDownX) > 16 || Math.abs(e.clientY - tapDownY) > 16) return
       const t = e.target as HTMLElement
       const resend = t.closest('.chat-resend-btn') as HTMLButtonElement | null
@@ -5978,7 +5996,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return
       if (t.closest('button')) return
       const hit = t.closest(
-        '.code-block-toggle, .build-result-header, .pretty-expand-btn, .lc-message, .lc-terminal-card, .bullet-card-go, .plan-badge-click',
+        'mark.chat-mark, .code-block-toggle, .build-result-header, .pretty-expand-btn, .lc-message, .lc-terminal-card, .bullet-card-go, .plan-badge-click',
       ) as HTMLElement | null
       if (hit) {
         redispatchedTapUntil = Date.now() + 700
