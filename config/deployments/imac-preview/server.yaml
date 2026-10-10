@@ -1,0 +1,22 @@
+# Server settings for the preview store on the office iMac: the second tlda
+# server on the role, holding the preview's marks apart from the live ones
+# (see config/deployments/preview-store/server.yaml, which this mirrors with
+# iMac paths).
+appName: PIC preview
+
+# GATED, LIKE THE PUBLISHED SITE, BECAUSE IT IS THE PUBLISHED SITE WITH A
+# DIFFERENT CONFIG PATCHED IN (Skip, 2026-09-21: "a preview matches the fking
+# published version"). Same mechanism, same settings as the live store.
+tokenGating: true
+
+tokensFromEnvironmentOnly: true
+
+# One search child rather than the default four. This server holds the
+# preview's marks -- a handful of rooms, not a corpus -- on a box whose first
+# server is the one the course is served from.
+searchWorkers: 1
+
+uploadDir: /Users/dhirsh3/apps/tlda/data/preview-store/uploads
+
+notifications:
+  ackTimeout: 5s
