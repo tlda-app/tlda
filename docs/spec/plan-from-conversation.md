@@ -77,9 +77,12 @@ live description / superseded etc'".
   the plan.
 - **What each piece shows:** his own chat text about that slide, in order, highlighted programmatically
   (Skip: "it could just be text programmatically highlighted"):
-  - the live parts highlighted;
-  - superseded parts struck through or dimmed;
+  - live parts in one highlighter color;
+  - superseded parts in a second highlighter color;
   - talk that adds nothing left plain.
+
+  The colors are the same two his highlighter uses for corrections, so re-marking a passage changes its status.
+  Which two colors is his call.
 
   No rewritten summary: the reading is marks on his words.
 - **Correctable:**
