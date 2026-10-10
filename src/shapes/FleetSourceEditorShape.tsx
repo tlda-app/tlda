@@ -1799,12 +1799,6 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       onWheel={handleWheel}
     >
       <FleetPanelButtonGroup editor={editor} shape={shape} />
-      <div className="fleet-source-editor-header" onPointerDown={stopEventPropagation}>
-        <span className="fleet-source-editor-file" title={file}>{file || 'no file'}</span>
-        <span className="fleet-source-editor-version">
-          {activeDocumentVersion ? documentVersionLabel(activeDocumentVersion) : 'current'}
-        </span>
-      </div>
       {showVersionPicker && (
         <label className="fleet-source-editor-version-picker" onPointerDown={stopEventPropagation}>
           <select
