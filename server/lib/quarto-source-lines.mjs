@@ -52,6 +52,8 @@ const SETEXT_RE = /^\s*(=+|-+)\s*$/
 const FRONT_MATTER_OPEN_RE = /^---\s*$/
 const FRONT_MATTER_CLOSE_RE = /^(---|\.\.\.)\s*$/
 const DISPLAY_MATH_RE = /^\s*\$\$\s*$/
+// A closing `$$` followed by an equation label: `$$ {#eq-name}`.
+const DISPLAY_MATH_LABELED_RE = /^\s*\$\$\s*\{#[^}]*\}\s*$/
 const HTML_TAG_LINE_RE = /^\s*<\/?[a-zA-Z][^>]*>\s*$/
 // A trailing brace group on an ATX heading line: `{#id}`, `{.class}`, or their
 // combination, with no nesting. Only for headings — nothing else in markdown
@@ -177,6 +179,21 @@ export function injectQuartoSourceLines(sourceText) {
       // Display-math opener: a lone `$$` paragraph at top level marks
       // own-line so the math block itself never carries inline content.
       if (token.level === 0 && end - start === 1 && DISPLAY_MATH_RE.test(first)) {
+        mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+        continue
+      }
+      // A paragraph that contains display math (`$$` on its own line, with or
+      // without prose around it, optionally closed by `$$ {#eq-x}`) used to get
+      // no marker at all, so the highlighter and every region-to-source mapping
+      // snapped to a neighbour. Mark it on its own line before the paragraph:
+      // nothing is appended to a math or label line, so an equation label stays
+      // last on its line and cross-references keep working.
+      const opensMath = (l) => DISPLAY_MATH_RE.test(l) || DISPLAY_MATH_LABELED_RE.test(l)
+      let mathLines = 0
+      for (let i = start; i < end; i++) if (opensMath(lines[i] ?? '')) mathLines++
+      if (mathLines > 0) {
+        if (token.level !== 0 || mathLines % 2 !== 0) continue
+        if (DIV_FENCE_RE.test(first) || TABLE_ROW_RE.test(first) || SHORTCODE_RE.test(first)) continue
         mark(start, SENTINEL(start + 1), 'own-line', start + 1)
         continue
       }

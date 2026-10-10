@@ -138,3 +138,11 @@ test('no sentinel lands inside an author comment left open across lines', () => 
   assert.match(text, /Intro\. <!--tlda:1-->/)
   assert.match(text, /After\. <!--tlda:7-->/)
 })
+
+test('display-math paragraphs get an own-line marker and labels stay last on their line', () => {
+  const src = 'Intro.\n\nThe estimator is\n$$\nx\n$$\nso it is small.\n\n$$\ny = 1\n$$ {#eq-y}\n\nLast.\n'
+  const { text } = injectQuartoSourceLines(src)
+  assert.match(text, /<!--tlda:3-->\nThe estimator is/)
+  assert.match(text, /<!--tlda:9-->\n\$\$\ny = 1\n\$\$ \{#eq-y\}\n/)
+  assert.doesNotMatch(text, /\{#eq-y\} <!--/)
+})
