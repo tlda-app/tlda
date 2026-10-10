@@ -105,8 +105,9 @@ live description / superseded etc'".
 - **One source:** the associations and the strokes, stored as annotations. No plan file for decks.
 - **What they hold onto:**
   - **Chat side:** the message id and span. These do not move.
-  - **Deck side:** a span of the deck's `.qmd` source, not a slide id, because slides split and merge. The slide
-    an association shows above is derived from its source span on each build:
+  - **Deck side (open; Skip: "source ugh"):** not a slide id, because slides split and merge. Either a span of the
+    `.qmd` source, or a quote of the rendered slide's content found again on each build. Either way, the slide an
+    association shows above is derived on each build:
     - split: it shows above whichever new slide holds the span, or above both if it straddles them;
     - merge: the chunks show above the merged slide;
     - edited text: the span follows the edit, as source-anchored annotations already do;
