@@ -77,17 +77,16 @@ live description / superseded etc'".
   the plan.
 - **What each piece shows:** his own chat text about that slide, in order, highlighted programmatically
   (Skip: "it could just be text programmatically highlighted"):
-  - live parts in one highlighter color;
-  - superseded parts in a second highlighter color;
-  - talk that adds nothing left plain.
+  - **black (cut):** superseded;
+  - **green (approve):** live and accurate;
+  - **orange (question):** maybe; the builder asks him about orange passages and nothing else;
+  - talk that adds nothing is left plain.
 
   The marks are real highlighter strokes on the canvas, not styling of the text. A highlighter stroke can be
   seen through and erased (Skip: "you can see through it; it's erasable"):
   - he erases a wrong mark with the eraser;
   - he draws a right one with his highlighter;
   - the agent reads the strokes back by overlap.
-
-  Which two colors is his call.
 
   No rewritten summary: the reading is marks on his words.
 - **Correctable:**
