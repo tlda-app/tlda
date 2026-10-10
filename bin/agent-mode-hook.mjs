@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+/**
+ * PreToolUse hook: interaction-mode enforcement.
+ *
+ * FAILS CLOSED. This is the opposite of bin/education-hook.mjs, which exits 0
+ * on every unexpected condition so a broken education system never blocks work.
+ * A mode that fails open silently becomes Write, which is the one outcome the
+ * feature exists to prevent — so every fault here denies the call and says what
+ * the fault was.
+ *
+ * It reads one local file and nothing else: no network, no server, nothing to
+ * time out. Skip rejected the server hop for exactly that reason (chat#9234657,
+ * "wouldn't the hop be stupid?").
+ *
+ * Fail-closed is NOT a silent downgrade to Talk. A missing or broken file is an
+ * infrastructure fault and the message says so, names the path and the error,
+ * and gives the one command that re-establishes the file — so a dead daemon
+ * cannot wedge an agent with no route out. Skip's reason for Write-at-mint was
+ * "incapacitated agents in a crisis" (chat#9234823); a fault that presented
+ * itself as Talk would reintroduce exactly that.
+ */
+
+import { decide, readModeForEnv, modeIdentityCandidates, MODE_LABELS } from '../shared/agent-mode.mjs'
+
+// Even the watchdog denies. A hook that exits 0 on timeout is a hook that opens
+// the gate whenever the box is slow.
+const watchdog = setTimeout(() => {
+  deny('The interaction-mode hook did not finish within 5 seconds, so the mode could not be established. The gate denies rather than assuming a mode.')
+}, 5000)
+watchdog.unref?.()
+
+function emit(payload) {
+  process.stdout.write(JSON.stringify(payload))
+  process.exit(0)
+}
+
+function allow() {
+  clearTimeout(watchdog)
+  // A bare allow is deliberate: PreToolUse with no decision lets the call
+  // proceed to whatever other gates exist (the education gate, the fence).
+  // Returning permissionDecision: "allow" would short-circuit those.
+  emit({ suppressOutput: true })
+}
+
+function deny(reason) {
+  clearTimeout(watchdog)
+  emit({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  })
+}
+
+function faultMessage(fault, detail, identity) {
+  const repair = `Set it with: tlda agent mode --agent ${identity || '<agent>'} --mode write`
+  const head = {
+    missing: 'no interaction-mode file exists for this agent',
+    unreadable: 'this agent\'s interaction-mode file could not be read',
+    malformed: 'this agent\'s interaction-mode file is not valid JSON',
+    'unknown-mode': 'this agent\'s interaction-mode file names a mode the gate does not recognise',
+    'bad-identity': 'this agent\'s fleet id cannot name a mode file',
+    'no-identity': 'this process carries none of FLEET_ID, FLEET_LOCAL_ID or FLEET_MINT_ID, so the gate cannot tell which agent it is gating',
+  }[fault] || 'the interaction mode could not be established'
+  return `Interaction-mode gate: ${head}, so the gate cannot tell which mode you are in and denies the call.\n\n`
+    + `Fault: ${fault}\nDetail: ${detail}\n\n`
+    + `This is an infrastructure fault, NOT ${MODE_LABELS.talk} mode — nothing has decided you may not work. `
+    + `The daemon writes this file at mint and rewrites it on change; its absence usually means the daemon has not written it yet.\n`
+    + `${repair}`
+}
+
+async function main() {
+  let input = {}
+  try {
+    const chunks = []
+    for await (const chunk of process.stdin) chunks.push(chunk)
+    input = JSON.parse(Buffer.concat(chunks).toString())
+  } catch (e) {
+    // Unparseable input means the hook cannot know what it is being asked
+    // about. education-hook exits 0 here; this one cannot.
+    return deny(`Interaction-mode gate: the hook could not read its own input (${e.message}), so it cannot tell which tool is being called. The gate denies rather than guessing.`)
+  }
+
+  const toolName = input.tool_name || ''
+  const toolInput = input.tool_input || {}
+
+  // Any of FLEET_ID / FLEET_LOCAL_ID / FLEET_MINT_ID identifies the agent.
+  // FLEET_ID alone is not enough: it is absent for a freshly minted agent
+  // whose server registration has not landed, and keying on it alone would
+  // deny that agent every tool call from birth.
+  const identities = modeIdentityCandidates()
+  const state = readModeForEnv()
+  if (state.fault) return deny(faultMessage(state.fault, state.detail, state.identity || identities[0]))
+
+  let verdict
+  try {
+    verdict = decide({ mode: state.mode, toolName, toolInput })
+  } catch (e) {
+    return deny(`Interaction-mode gate: the policy threw while deciding about \`${toolName}\` (${e.message}). The gate denies rather than allowing a call it failed to evaluate.`)
+  }
+  if (verdict.allow) return allow()
+  return deny(verdict.reason)
+}
+
+main().catch((e) => {
+  deny(`Interaction-mode gate: the hook failed unexpectedly (${e?.message || e}). The gate denies rather than allowing a call it could not evaluate.`)
+})
