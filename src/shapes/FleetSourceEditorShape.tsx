@@ -22,6 +22,14 @@ import * as Y from 'yjs'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
+
+// The LaTeX language (and its checker) only for LaTeX files. It was loaded for
+// every file, so a .qmd was parsed as broken LaTeX and every line carried an
+// orange squiggle (Skip's screenshot, 2026-10-10). Other files get plain text
+// until a markdown/Quarto mode is added.
+function sourceLanguageFor(file: string | null | undefined) {
+  return /\.(tex|sty|cls|bib|ltx)$/i.test(String(file || '')) ? [latex()] : []
+}
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
@@ -1231,7 +1239,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
               doc: text,
               extensions: [
                 lineNumbers(),
-                latex(),
+                ...sourceLanguageFor(file),
                 EditorState.readOnly.of(true),
                 EditorView.editable.of(false),
                 EditorView.lineWrapping,
@@ -1368,7 +1376,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
-            latex(),
+            ...sourceLanguageFor(file),
             yCollab(ytext, null),
             ...(mergeDocs
               ? [unifiedMergeView({
@@ -1629,7 +1637,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
-            latex(),
+            ...sourceLanguageFor(activeSecondaryFile),
             EditorView.lineWrapping,
             sourceEditorTheme,
             EditorView.updateListener.of((update) => {
@@ -1836,6 +1844,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         <div className={`fleet-source-editor-split${secondaryFile && sourceSplit ? ' fleet-source-editor-split-active' : ''}`}>
           <div
             ref={cmHostRef}
+            // Which file and version this is, on hover only: no chrome.
+            title={`${file}${activeDocumentVersion ? ` · ${documentVersionLabel(activeDocumentVersion)}` : ''}`}
             className="fleet-source-editor-cm fleet-source-editor-pane"
             style={{ order: primaryOnTop ? 0 : 2 }}
           />
