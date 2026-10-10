@@ -105,13 +105,15 @@ live description / superseded etc'".
 - **One source:** the associations and the strokes, stored as annotations. No plan file for decks.
 - **What they hold onto:**
   - **Chat side:** the message id and span. These do not move.
-  - **Deck side (open; Skip: "source ugh"):** not a slide id, because slides split and merge. Either a span of the
-    `.qmd` source, or a quote of the rendered slide's content found again on each build. Either way, the slide an
-    association shows above is derived on each build:
-    - split: it shows above whichever new slide holds the span, or above both if it straddles them;
-    - merge: the chunks show above the merged slide;
-    - edited text: the span follows the edit, as source-anchored annotations already do;
-    - deleted or rewritten from scratch: it shows as orphaned, never dropped, until someone re-associates it.
+  - **Deck side:** pinned to what he saw, then followed forward. In the record (one 2026-09-29 deck review), no
+    property of a slide stays stable: titles change most and repeat, ids are mostly absent, and position and source
+    lines change with every move. But each step between builds is one small edit.
+    - **The pin:** the build he was viewing and the slide the reader assigns in it. That never changes.
+    - **How the reader assigns the slide:** what he names (title words, a figure, a claim), motion words
+      ("next", "prev"), then the camera stored with the message against that build's deck layout. When they
+      disagree, what he said wins over where he was looking. A slide that does not exist yet is an empty slot.
+    - **Following forward:** from build to build, by title, text and figure chunk label across one step at a time.
+    - **Merged or deleted:** the association says so; it never attaches to whatever now sits in that position.
 - **Readers keep nothing in their heads.** The next reader starts from the stored associations and reads only
   messages after the last accounted-for one. A message with no association and no "adds nothing" mark is unread,
   and the app shows it as plain.
