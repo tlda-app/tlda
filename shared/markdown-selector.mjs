@@ -237,29 +237,58 @@ function parseSelector(selector) {
   return parts
 }
 
-function matchSimple(node, simple) {
-  const isMatch = simple.match(/^:is\((.*)\)$/)
-  if (isMatch) return splitSelectorList(isMatch[1]).some(part => matchSelector(node, part))
-  let rest = simple
-  const tag = rest.match(/^[a-zA-Z][\w-]*/)
+// Split a compound selector into its parts: an optional tag, then #id, .class,
+// [attr], :is(...) and :not(...), with balanced parentheses. Anything else is an
+// error, never a silent mismatch.
+function compoundParts(simple) {
+  const parts = []
+  let i = 0
+  const tag = simple.match(/^[a-zA-Z][\w-]*/)
   if (tag) {
-    if (node.tag !== tag[0] && node.type !== tag[0]) return false
-    rest = rest.slice(tag[0].length)
+    parts.push({ kind: 'tag', value: tag[0] })
+    i = tag[0].length
   }
-  for (const id of rest.matchAll(/#([\w:-]+)/g)) {
-    if (node.id !== id[1]) return false
+  while (i < simple.length) {
+    const rest = simple.slice(i)
+    let m
+    if ((m = rest.match(/^#([\w:-]+)/))) {
+      parts.push({ kind: 'id', value: m[1] })
+    } else if ((m = rest.match(/^\.([\w:-]+)/))) {
+      parts.push({ kind: 'class', value: m[1] })
+    } else if ((m = rest.match(/^\[([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/))) {
+      parts.push({ kind: 'attr', name: m[1], want: m[2] ?? m[3] ?? m[4] })
+    } else if ((m = rest.match(/^:(is|not)\(/))) {
+      let depth = 1
+      let j = m[0].length
+      while (j < rest.length && depth > 0) {
+        if (rest[j] === '(') depth++
+        if (rest[j] === ')') depth--
+        j++
+      }
+      if (depth !== 0) throw new Error(`unbalanced parentheses in "${simple}"`)
+      parts.push({ kind: m[1], value: rest.slice(m[0].length, j - 1) })
+      m = [rest.slice(0, j)]
+    } else {
+      throw new Error(`unsupported selector fragment "${rest}"`)
+    }
+    i += m[0].length
   }
-  for (const cls of rest.matchAll(/\.([\w:-]+)/g)) {
-    if (!node.classes.includes(cls[1])) return false
+  return parts
+}
+
+function matchSimple(node, simple) {
+  for (const part of compoundParts(simple)) {
+    if (part.kind === 'tag' && node.tag !== part.value && node.type !== part.value) return false
+    if (part.kind === 'id' && node.id !== part.value) return false
+    if (part.kind === 'class' && !node.classes.includes(part.value)) return false
+    if (part.kind === 'attr') {
+      const value = node.attrs[part.name]
+      if (value == null) return false
+      if (part.want != null && String(value) !== String(part.want).trim()) return false
+    }
+    if (part.kind === 'is' && !splitSelectorList(part.value).some(sel => matchSelector(node, sel))) return false
+    if (part.kind === 'not' && splitSelectorList(part.value).some(sel => matchSelector(node, sel))) return false
   }
-  for (const attr of rest.matchAll(/\[([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]+)))?\]/g)) {
-    const value = node.attrs[attr[1]]
-    if (value == null) return false
-    const want = attr[2] ?? attr[3] ?? attr[4]
-    if (want != null && String(value) !== String(want).trim()) return false
-  }
-  const leftover = rest.replace(/:is\([^)]*\)|#[\w:-]+|\.[\w:-]+|\[[^\]]+\]/g, '').trim()
-  if (leftover) throw new Error(`unsupported selector fragment "${leftover}"`)
   return true
 }
 

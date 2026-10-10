@@ -60,3 +60,33 @@ Second body.`,
   )
   assert.equal(selectMarkdown(source, '.app > p').body, 'First body.')
 })
+
+test('surface selectors: several tags mean any, surface plus harness means both', () => {
+  const source = `# T
+
+untagged
+
+::: {.class .math}
+content-rule
+:::
+
+::: {.app}
+app-rule
+:::
+
+::: {.app .claude}
+app-claude-rule
+:::
+`
+  const loads = drop => ['untagged', 'content-rule', 'app-rule', 'app-claude-rule']
+    .filter(word => filterMarkdown(source, { drop }).body.includes(word))
+  assert.deepEqual(loads(':is(.math, .app, .ops):not(.class), :is(.codex, .goose)'), ['untagged', 'content-rule'])
+  assert.deepEqual(loads(':is(.class, .app, .ops):not(.math), :is(.codex, .goose)'), ['untagged', 'content-rule'])
+  assert.deepEqual(loads(':is(.math, .class, .ops):not(.app), :is(.codex, .goose)'), ['untagged', 'app-rule', 'app-claude-rule'])
+  assert.deepEqual(loads(':is(.math, .class, .ops):not(.app), :is(.claude, .goose)'), ['untagged', 'app-rule'])
+})
+
+test('unsupported selector syntax fails loudly instead of mismatching', () => {
+  assert.throws(() => filterMarkdown('# T\n\nx\n', { drop: ':has(.app)' }), /unsupported selector fragment/)
+  assert.throws(() => filterMarkdown('# T\n\nx\n', { drop: ':not(.app' }), /invalid selector syntax|unbalanced/)
+})
