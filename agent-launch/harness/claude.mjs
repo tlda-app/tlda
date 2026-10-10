@@ -1,6 +1,7 @@
 import fs from 'fs'
 import { execFile } from 'child_process'
 import path from 'path'
+import { fileURLToPath } from 'url'
 import { promisify } from 'util'
 import { resolveTranscript } from '../../agent-runtime/resolve-transcript.mjs'
 import { ledgerSessionId } from '../../agent-runtime/ledger-session-tail.mjs'
@@ -180,6 +181,15 @@ export function buildCmd({
     parts.push(`TLDA_NODE_DNS_ALIAS_ADDR=${sq(dnsAlias.address)}`)
   }
   parts.push('claude')
+  // Interaction-mode gate. Catch-all matcher, like the status hook below it:
+  // Talk has to be able to refuse EVERY tool, so enumerating tool names here
+  // would leave a hole every time a tool is added. The hook reads one local
+  // file and fails closed; it never calls the server.
+  const modeHook = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../bin/agent-mode-hook.mjs')
+  const modeHookEntry = {
+    matcher: '',
+    hooks: [{ type: 'command', command: `${process.execPath} ${modeHook}`, timeout: 5 }],
+  }
   // Every hook is one curl to the server's /api/fleet/agent-hook
   // (agent-hook-command.mjs, server/lib/agent-hook.mjs). The status edges
   // (PreToolUse / Stop / StopFailure) reach the daemon's machines, which the
@@ -210,17 +220,20 @@ export function buildCmd({
       ...(async ? { async: true } : {}),
     }],
   })
-  if (hookCommand) {
-    parts.push(`--settings ${sq(JSON.stringify({
-      hooks: {
-        UserPromptSubmit: [hookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
-        SessionStart: [hookEntry()],
-        PreToolUse: [hookEntry({ async: true })],
-        Stop: [hookEntry({ async: true })],
-        StopFailure: [hookEntry({ async: true })],
-      },
-    }))}`)
-  }
+  // The mode gate runs FIRST: a denied call should not be reported as
+  // started. Claude runs every matching PreToolUse entry, so the status
+  // hook still observes the attempt.
+  parts.push(`--settings ${sq(JSON.stringify({
+    hooks: hookCommand ? {
+      UserPromptSubmit: [hookEntry({ timeout: PROMPT_HOOK_TIMEOUT_SECONDS })],
+      SessionStart: [hookEntry()],
+      PreToolUse: [modeHookEntry, hookEntry({ async: true })],
+      Stop: [hookEntry({ async: true })],
+      StopFailure: [hookEntry({ async: true })],
+    } : {
+      PreToolUse: [modeHookEntry],
+    },
+  }))}`)
   appendLaunchFlags(parts, effectiveHarnessOptions)
   parts.push(`--mcp-config ${sq(JSON.stringify(mcpConfig({ env: { ...env, ...launchEnv, TLDA_ENV: configName }, permissionGrant })))}`)
   if (resumeId) parts.push(`--resume ${sq(resumeId)}`)

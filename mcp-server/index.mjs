@@ -1943,6 +1943,7 @@ const listTools = () => ({
   tools: [
     {
       name: 'screenshot',
+      mutates: 'yes',
       description: 'Capture an image of part of the document viewer: the current document viewport, an annotation region (via screenshotRef from a chat message attachment), requested shapes, or explicit canvas bounds. This does not capture the user\'s screen or browser UI. It cannot draw a slide deck\'s slides; on a deck it refuses and names the `view` call that draws them with their marks.',
       inputSchema: {
         type: 'object',
@@ -1983,6 +1984,7 @@ const listTools = () => ({
     },
     {
       name: 'note',
+      mutates: 'yes',
       description: 'Write note text at a location. A source/page location creates a note; an existing note id appends to that note.',
       inputSchema: {
         type: 'object',
@@ -2009,6 +2011,7 @@ const listTools = () => ({
     },
     {
       name: 'card',
+      mutates: 'yes',
       description: 'Put another document next to a line of this one: a live view of another project\'s rendered page (or a past version of it), opened at a line. The reader can scroll it, zoom it and draw on it. Use it to set an old solution, a related passage or an earlier version beside the place it is needed. It never edits either document. To let the reader place the card themselves, link the place in chat instead: `/docs/<project>/<file>.html#L<line>` (see chat).',
       inputSchema: {
         type: 'object',
@@ -2031,6 +2034,7 @@ const listTools = () => ({
     SOURCE_TOOL,
     {
       name: 'annotations',
+      mutates: 'no',
       description: 'Read all annotations in a document: math notes, highlighter strokes, pen strokes, arrows, rectangles/ellipses. Returns formatted text with highlighted regions marked using ⟦⟧ brackets. Sorted by document position (default) or time.',
       inputSchema: {
         type: 'object',
@@ -2052,6 +2056,7 @@ const listTools = () => ({
     },
     {
       name: 'reply_note',
+      mutates: 'yes',
       description: 'Reply to a note by appending text to it. Adds a separator and the reply text below the existing content.',
       inputSchema: {
         type: 'object',
@@ -2065,6 +2070,7 @@ const listTools = () => ({
     },
     {
       name: 'delete',
+      mutates: 'yes',
       description: 'Delete an annotation by its shape ID.',
       inputSchema: {
         type: 'object',
@@ -2077,6 +2083,7 @@ const listTools = () => ({
     },
     {
       name: 'draw',
+      mutates: 'yes',
       description: 'Draw a highlight or arrow annotation.',
       inputSchema: {
         type: 'object',
@@ -2099,6 +2106,7 @@ const listTools = () => ({
     },
     {
       name: 'draw_arrow',
+      mutates: 'yes',
       description: 'Draw a curved arrow on the canvas connecting two source locations. The arrow bends through the margin so it does not obscure the text. Use for cross-references, connecting related passages, or pointing from a note to a specific location.',
       inputSchema: {
         type: 'object',
@@ -2117,6 +2125,7 @@ const listTools = () => ({
     },
     {
       name: 'set_understanding',
+      mutates: 'yes',
       description: 'Set understanding map status for a range of source lines. Used to pre-populate understanding from provenance (e.g. mark author lines as "understood") or to record reading progress.',
       inputSchema: {
         type: 'object',
@@ -2138,6 +2147,7 @@ const listTools = () => ({
     },
     {
       name: 'get_understanding',
+      mutates: 'no',
       description: 'Get the understanding map for a document — all users\' line-level statuses.',
       inputSchema: {
         type: 'object',
@@ -2149,6 +2159,7 @@ const listTools = () => ({
     },
     {
       name: 'scroll_to_line',
+      mutates: 'yes',
       description: 'Scroll the viewer to a source line. DISRUPTIVE — moves the user\'s viewport. Prefer mentioning a label or line number in chat (auto-links to hoverable reference). Only use scroll_to_line when the user explicitly asks to be shown something.',
       inputSchema: {
         type: 'object',
@@ -2162,6 +2173,7 @@ const listTools = () => ({
     },
     {
       name: 'set_chat_target',
+      mutates: 'yes',
       description: 'Change which agent a fleet chat panel targets. Used for hands-free layout — Skip says "give me historian" and the agent calls this to reconfigure the panel. Pass chatShapeId from the message context to target the specific panel the user is chatting in.',
       inputSchema: {
         type: 'object',
@@ -2176,6 +2188,7 @@ const listTools = () => ({
     },
     {
       name: 'project_version',
+      mutates: 'no',
       description: 'List the history of a project. Each successful build becomes a version. Returns recent versions with their hash and timestamp, or the version active at a given time.',
       inputSchema: {
         type: 'object',
@@ -2189,6 +2202,7 @@ const listTools = () => ({
     },
     {
       name: 'rebuild_accepted_revision',
+      mutates: 'yes',
       description: 'Retry an exact server-held accepted revision only if its recorded build failed or was killed. Does not submit local checkout edits. Waits for the exact replacement attempt and reports refusals and terminal build failures to the caller.',
       inputSchema: {
         type: 'object',
@@ -2203,6 +2217,7 @@ const listTools = () => ({
     },
     {
       name: 'build',
+      mutates: 'yes',
       description: 'Trigger a build (LaTeX/markdown compilation) for a tlda project. If a build is already in progress, polls and returns its status instead of triggering a new one. Returns build status including any errors.',
       inputSchema: {
         type: 'object',
@@ -2216,6 +2231,7 @@ const listTools = () => ({
     },
     {
       name: 'lookup_theorem',
+      mutates: 'no',
       description: 'Look up any labeled item in a tlda project — theorems, lemmas, equations, sections, figures, etc. Query by number ("4.3", "B.2") or label ("thm:rate-main", "eq:modulus-as-dual", "sec:intro"). Returns label, type, number, page, source line, and title.',
       inputSchema: {
         type: 'object',
@@ -2228,6 +2244,7 @@ const listTools = () => ({
     },
     {
       name: 'set_preamble',
+      mutates: 'yes',
       description: 'Point your chat preamble at a document. Your math in chat is rendered (and linted) with that document\'s macros, and every message you send carries the reference so readers see it rendered with your preamble — not theirs. By default your preamble is the project in your working directory; use this to override it to any document (e.g. when you are not working inside a paper\'s source dir). Physics-package commands (\\norm, \\qty, …) are always available regardless.',
       inputSchema: {
         type: 'object',

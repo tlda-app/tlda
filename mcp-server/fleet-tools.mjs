@@ -2141,6 +2141,7 @@ export function getFleetTools() {
     // ---- Registration & Identity ----
     {
       name: 'region_transfer',
+      mutates: 'yes',
       description: 'Atomically replace one exact string found inside a bounded target line range with bytes from a Markdown staging-file line range. The exact string must occur once in that range. Line ranges are 1-based and inclusive; the final selected line ending is outside each range. The call has no inline replacement text.',
       inputSchema: {
         type: 'object',
@@ -2159,6 +2160,7 @@ export function getFleetTools() {
     },
     {
       name: 'login',
+      mutates: 'yes',
       description: 'Log this agent process into an existing server-created shell. Spawned agents call this at session start.',
       inputSchema: {
         type: 'object',
@@ -2168,6 +2170,7 @@ export function getFleetTools() {
     },
     {
       name: 'propose_lecture_interval',
+      mutates: 'yes',
       description: 'Propose the class interval for a private lecture recording. The server records the authenticated fleet agent as proposer; this tool cannot publish.',
       inputSchema: {
         type: 'object',
@@ -2184,6 +2187,7 @@ export function getFleetTools() {
     // ---- Task Management ----
     {
       name: 'delegate',
+      mutates: 'yes',
       description: 'Assign a task to an agent. Pass `task_id` to transfer an existing task by appending `message` and changing its owner. Pass `mint: {}` instead of `agent` to mint a fresh agent and delegate in one call — no name required. To hand your own task to a successor, pass `task_id` and `handoff: true` with `agent` or `mint`: the successor reports to whoever delegated the task, not to you.',
       inputSchema: {
         type: 'object',
@@ -2239,6 +2243,7 @@ export function getFleetTools() {
     // ---- Messaging ----
     {
       name: 'chat',
+      mutates: 'yes',
       description: 'Send a message — or, with `amend_id`, fix broken compilation, KaTeX/markdown syntax, or broken links/references on one you just sent before it is read. Sending is allowed to offline or hibernating agents. The result may report accepted, delivered, and read states separately; do not treat `accepted` as `delivered`. `to` is an agent-set expression matching agent name/id/labels: `|` = or, `&` = and, `!` = not, parens group (e.g. "fleet:skip", "awake & reviewers", "mathy & !goose"). A bare name/id sends to that one agent. `to` is required for a new message. Format with markdown.\n\nTwo ways to give the message body: (1) `message` — an inline string (filenames in it auto-become clickable chips); or (2) `file` + `selector` — select markdown from a file using CSS structural selection. Use the file form for a report or any longer, proofread-worthy message: write it in a file, then chat the selected markdown. Bare heading ids are accepted as shorthand, e.g. `selector: "the-plan"` means `#the-plan`. The referenced selection is the message; the rest of the file is your workspace / extended detail.\n\nWrite every link into tlda as a relative route on this server, never with the server\'s address. To open a project\'s workspace -- the standard link for a deck, homework, chapter or paper project -- write `[Open <project>](/?project=<project>)`. To open a chapter or heading inside a multi-page book workspace, write `[Open the section](/docs/<project>/app/<file>.html#<heading-id>)`. Never give `/docs/<project>/<file>.html` without `/app/` (or a `#L<line>` place, below) as a link to a project: that route leaves the workspace for the static page. Use the document\'s served heading id; omit the fragment for the top. The source path changes its extension to `.html`. Clicking it opens the editable app workspace; hovering it in chat shows that section. Source-line references that create canvas cards use the separate form below.\n\nTo point at a place in a document — this project or any other — link the page\'s route with the line: `[the shrinkage estimator](/docs/<project>/<file>.html#L420)`, where `<file>` is the source path with `.html` for its extension (`exams/practice-final.qmd` → `exams/practice-final.html`). It shows as a chip; hovering it shows that place (for a deck, its slide), and the reader drags it onto the canvas, or clicks it, to open a card of that place. A slide is linked the same way by its id, `/docs/<project>/<deck>.html#<slide-id>`, or `#<slide-id>:frame-<n>` for a fragment step. That follows the latest build. For the text as it is now, even after later edits, pin it to a build: `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L420`, with `<hash>` the first 7 characters of a version from `project_version`. A local file path is not a place: it uploads a copy of the file.\n\nTo author clickable choice chips with the chat, add a markdown section whose heading has `.suggest`, e.g. `## Pick one {.suggest}` followed by pure Markdown list items like `- **label** — optional hover text *optional command*`. The section stays visible as normal markdown and also posts chips for the single resolved chat recipient.\n\nPass `amend_id` (the id returned by a previous chat()) ONLY to fix broken compilation, broken KaTeX/markdown syntax, or broken links/references in place before the message is read — never rewrite substantive prose, numbers, schedules, or proposals in place. If substantive content needs changing, send a new follow-up message instead. The original text is kept in the message\'s history.',
       inputSchema: {
         type: 'object',
@@ -2290,6 +2295,7 @@ export function getFleetTools() {
     },
     {
       name: 'dismiss',
+      mutates: 'yes',
       description: 'Dismiss a required-skill block when you are genuinely sure the skill does not apply to what you are doing (e.g. you are editing a .tex file only to fix a build path, not to write prose). This is the ONE deliberate way past a sticky skill block — the alternative is to actually read the skill with the Skill tool. A reason is REQUIRED and is shown to Skip as a card, so dismiss honestly: if the skill might apply, read it instead. You can dismiss several skills at once. Edit-specific skills are dismissed for the current file; dispositional/tool skills for the session.',
       inputSchema: {
         type: 'object',
@@ -2302,6 +2308,7 @@ export function getFleetTools() {
     },
     {
       name: 'spawn-mailbox',
+      mutates: 'no',
       description: 'Poll a mint launch verdict by the mint_mailbox_id the delegate result names. Pending (still launching, with the bound on waiting), completed (joined and addressable), failed (launch failed — re-mint rather than wait), indeterminate (daemon restarted mid-launch), or unknown (wrong id, or the server restarted and the in-memory record is gone).',
       inputSchema: {
         type: 'object',
@@ -2313,6 +2320,7 @@ export function getFleetTools() {
     },
     {
       name: 'tasks',
+      mutates: 'no',
       description: 'List a page of active (non-done) tasks, plus registered agents. Call at session start. Paginated: the reply always states the whole-fleet total, and gives a cursor to pass back when more pages remain.',
       inputSchema: {
         type: 'object',
@@ -2324,6 +2332,7 @@ export function getFleetTools() {
     },
     {
       name: 'terminal',
+      mutates: 'no',
       description: 'Read an agent\'s tmux terminal pane. Returns the visible output. Pass agent name or ID.',
       inputSchema: {
         type: 'object',
@@ -2335,6 +2344,7 @@ export function getFleetTools() {
     },
     {
       name: 'inbox',
+      mutates: 'conditional',
       description: 'Show this agent\'s current obligation inbox. View is read-time presentation only; notification status is controlled by configuration().',
       inputSchema: {
         type: 'object',
@@ -2361,6 +2371,7 @@ export function getFleetTools() {
     },
     {
       name: 'configuration',
+      mutates: 'yes',
       description: 'Update notification or document-rendering configuration. Agent notification fields apply to yourself unless `agent` names a managed agent. Document preamble requires `project` and is available on the full document MCP surface.',
       inputSchema: {
         type: 'object',
@@ -2376,6 +2387,7 @@ export function getFleetTools() {
     },
     {
       name: 'label',
+      mutates: 'yes',
       description: 'Set an agent\'s friendly name and/or labels.',
       inputSchema: {
         type: 'object',
@@ -2397,6 +2409,7 @@ export function getFleetTools() {
     },
     {
       name: 'lifecycle',
+      mutates: 'yes',
       description: 'Wake hibernating agents, hibernate/kill running sessions, or reanimate dead agents. `reanimate` is only for `dead`; use `wake` for hibernating.',
       inputSchema: {
         type: 'object',
@@ -2410,6 +2423,7 @@ export function getFleetTools() {
     // ---- Search & History ----
     {
       name: 'search',
+      mutates: 'no',
       description: 'Full-text search across all agent session logs and event history. Returns matching snippets with source info. Powered by FTS5 index (fast). NOTE: this returns snippets, not full conversations. To read a complete conversation thread, use thread(agent) instead.',
       inputSchema: {
         type: 'object',
@@ -2428,6 +2442,7 @@ export function getFleetTools() {
     },
     {
       name: 'thread',
+      mutates: 'no',
       description: 'Read a conversation thread. A thread is between you and one other agent: thread(agent: "skip") returns everything the two of you said to each other, in both directions. That is the usual read and the one to reach for whenever you are going back over what someone told YOU. filter: "from:skip" is a different thing and is rarely what you want — it returns that agent talking to everybody, so most of what comes back was addressed to other agents; agents have read those as their own instructions and acted on them. Use filter only when you deliberately want a set that is not between you and one other party. task_id reads one task\'s history, and message_id reads the single message an id names. Returns complete formatted messages in chronological order. This is the PRIMARY tool for reading what was said — do NOT read JSONL files directly, use this instead. Attached images are described in text (type, caption, durable identity) without loading pixels; pass hydrate: true — or read a single message_id, which hydrates by default — to also receive the image content.',
       inputSchema: {
         type: 'object',
@@ -2452,6 +2467,7 @@ export function getFleetTools() {
     // ---- Interrupts ----
     {
       name: 'interrupt',
+      mutates: 'yes',
       description: 'Stop an agent through its owning daemon. Sends ESC repeatedly until the agent reaches its prompt (up to 5 attempts, ~12s max). Returns whether the agent was confirmed stopped. Use chat() separately if you need to send a message.',
       inputSchema: {
         type: 'object',
@@ -2463,6 +2479,7 @@ export function getFleetTools() {
     },
     {
       name: 'task-append',
+      mutates: 'yes',
       description: 'Append a follow-up to a task without transferring it. Owner, recording delegator, or human only — anyone else is refused. The owner is nudged to re-read only after arrival; a still-starting owner reads the follow-up at pickup, so no nudge is sent.',
       inputSchema: {
         type: 'object',
@@ -2478,6 +2495,7 @@ export function getFleetTools() {
     // ---- Fleet Operations ----
     {
       name: 'roster',
+      mutates: 'no',
       description: "Fleet roster: whole-fleet awake/hibernating/dead totals plus a row per agent (name, status, last-seen, model, current activity). Passive read — reads the registry, wakes no one. Filter to a slice with a filter expression (the same one chat uses) so you don't pull the whole fleet: e.g. awake agents, a label, a name, or model:<model>.",
       inputSchema: {
         type: 'object',
@@ -2486,6 +2504,7 @@ export function getFleetTools() {
     },
     {
       name: 'viewer',
+      mutates: 'conditional',
       description: "Read or set the user's current document-viewer location. Omit location fields to read; pass project/page/file/line to move the viewer.",
       inputSchema: {
         type: 'object',
@@ -2501,6 +2520,7 @@ export function getFleetTools() {
     // ---- Utilities ----
     {
       name: 'timer',
+      mutates: 'yes',
       description: 'Set a non-blocking timer. Returns immediately — you get a 📬 notification when it fires. Use instead of `sleep X && ...` in bash.',
       inputSchema: {
         type: 'object',
@@ -2530,6 +2550,7 @@ export function getFleetTools() {
     // ---- Playback ----
     {
       name: 'playback_record',
+      mutates: 'yes',
       description: 'Extract events from sources into a new playback recording. Sources: session logs, agent events, tlda changelogs. Returns playback ID and event count.',
       inputSchema: {
         type: 'object',
@@ -2557,6 +2578,7 @@ export function getFleetTools() {
     },
     {
       name: 'playback_list',
+      mutates: 'no',
       description: 'List available playback recordings, optionally filtered by project or agent.',
       inputSchema: {
         type: 'object',
@@ -2569,6 +2591,7 @@ export function getFleetTools() {
     },
     {
       name: 'playback_get',
+      mutates: 'no',
       description: 'Get a playback recording by ID. Format: "full" (all data), "summary" (metadata + event counts), "events_only" (just events).',
       inputSchema: {
         type: 'object',
@@ -2581,6 +2604,7 @@ export function getFleetTools() {
     },
     {
       name: 'playback_edit',
+      mutates: 'yes',
       description: 'Apply editing operations to a playback. Supports: trim (select time range), annotate (add markers), speed (adjust playback speed for regions), focus (frost non-focus panels with narration overlay).',
       inputSchema: {
         type: 'object',
@@ -2610,6 +2634,7 @@ export function getFleetTools() {
     },
     {
       name: 'playback_transcript',
+      mutates: 'no',
       description: 'Generate a human-readable transcript of a playback. Shows chat messages, annotations, focus/layout changes. Includes content density analysis to find empty stretches.',
       inputSchema: {
         type: 'object',
@@ -2627,6 +2652,7 @@ export function getFleetTools() {
     // ---- Report Gate ----
     {
       name: 'subscription',
+      mutates: 'conditional',
       description: 'List, create, change the policy of, or remove persisted server-side notification subscriptions. Listing is not gated — you may list any agent\'s subscriptions. Creating, changing, and removing for another agent is a small coordination fence, not a security boundary. A mandatory row (the `to:me` slot every agent is minted with) cannot be removed; `policy` is how you turn it down to `hold`.',
       inputSchema: {
         type: 'object',
@@ -2641,6 +2667,7 @@ export function getFleetTools() {
     },
     {
       name: 'report',
+      mutates: 'yes',
       description: 'Submit a completed-task report. Defaults to the current task; pass task_id to report or close another task assigned to you, delegated by you, or authorized by human ownership. Messaging is not gated on recipient wake state; delivery queues or bounces at the messaging layer.',
       inputSchema: {
         type: 'object',

@@ -13,6 +13,7 @@ import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolv
 import { findLiveSessionProcess, injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
+import { ensureModeAtMint } from './agent-mode-file.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
 import {
   agentConfigDirForSessionPath,
@@ -372,6 +373,28 @@ function shellReservationOptions(params = {}) {
 async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmuxSession, model, modelProvider = null, name, cwd, effort, permissionMode, permissionGrant, api, dnsAlias, resumeId = null, freshSessionId = null, includePrompt = true, leasePolicy = null, enforceFence = false, harnessOptions = {}, config = undefined, env = process.env, botScript = null, botName = null, botPidFile = null, botHeartbeatFile = null, botWaitChannel = null, botEnv = null }) {
   let cmd
   let sendKeys = false
+  // The interaction-mode file must exist before the agent's first tool call,
+  // because the gate hook fails closed on its absence. This sits in
+  // buildCommand rather than at each caller because every launch path --
+  // mint, fresh, respawn, refresh, session -- converges here, and a woken
+  // agent needs a mode exactly as much as a newly minted one. The hook is
+  // installed a few lines below, so the file and its reader are created
+  // together.
+  //
+  // Default `write`, which is Skip's call and his reason: "i think rw on mint
+  // bc otherwise like...incapacitated agents in a crisis" (chat#9234823). An
+  // existing mode is kept, so a wake never promotes an agent out of Talk.
+  //
+  // `fleetId` is frequently null here -- a fresh mint's server id is not
+  // resolved until registration lands -- which is why the file is keyed on the
+  // local id too and why the hook accepts either.
+  //
+  // Claude only: codex and muse install no gate, and writing them a mode file
+  // would show a mode in the UI for an agent nothing is enforcing against.
+  let modeAtLaunch = null
+  if (requestedKind === 'claude') {
+    modeAtLaunch = ensureModeAtMint({ localAgentId, fleetId, setBy: 'launch', env })
+  }
   if (requestedKind === 'codex') {
     // Codex reads trust from the HOME of the process we are about to launch.
     // The daemon can deliberately launch with an isolated HOME, so writing the
@@ -474,6 +497,9 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
     sendKeys,
     cleanupCommand,
     commandTrace: {
+      modeAtLaunch: modeAtLaunch
+        ? { mode: modeAtLaunch.mode, written: modeAtLaunch.written, kept: modeAtLaunch.kept }
+        : null,
       hasLeasePolicy: !!leasePolicy,
       wrappedByFence: !!leasePolicy && !!effectiveEnforce,
       commandContainsFence: /(?:^|['"\s/])fence(?:['"\s]|$)/.test(cmd),
@@ -916,6 +942,7 @@ async function spawnFresh(params) {
       modelProvider: modelResolved.provider,
       cwd,
       tmuxSession,
+      modeAtLaunch: commandTrace.modeAtLaunch,
       hasLeasePolicy: commandTrace.hasLeasePolicy,
       wrappedByFence: commandTrace.wrappedByFence,
       commandContainsFence: commandTrace.commandContainsFence,

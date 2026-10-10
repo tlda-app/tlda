@@ -91,6 +91,25 @@ test('removal clears both names', () => {
   assert.equal(readMode('fleet:abc', { env }).fault, 'missing')
 })
 
+test('the mode file is ensured in buildCommand, so every launch path gets one', () => {
+  // There are seven buildCommand call sites (mint, fresh, respawn, refresh,
+  // doctor, codex session, claude session). A woken agent needs a mode exactly
+  // as much as a minted one, and an agent with no file is denied every call.
+  // Putting the call at each site is how one of those silently loses it, so
+  // this asserts the single-call-in-the-funnel shape rather than the behaviour
+  // of any one path.
+  const src = fs.readFileSync(new URL('../agent-launch/index.mjs', import.meta.url), 'utf8')
+  const calls = [...src.matchAll(/ensureModeAtMint\(/g)]
+  assert.equal(calls.length, 1, `expected exactly one ensureModeAtMint call in agent-launch/index.mjs, found ${calls.length}. More than one means a per-call-site sprinkle, which is how a launch path loses its mode file.`)
+  const buildCommandStart = src.indexOf('async function buildCommand({')
+  const nextFunction = src.indexOf('\n// Low-level executor for the daemon mint core', buildCommandStart)
+  assert.ok(buildCommandStart >= 0 && nextFunction > buildCommandStart, 'could not locate buildCommand to check the call is inside it')
+  assert.ok(
+    calls[0].index > buildCommandStart && calls[0].index < nextFunction,
+    'the ensureModeAtMint call is outside buildCommand, so launch paths that do not go through that caller get no mode file',
+  )
+})
+
 test('the real claude launch command installs the mode hook on a catch-all PreToolUse matcher', () => {
   const cmd = buildCmd({
     fleetId: 'fleet:abc',
@@ -115,5 +134,5 @@ test('the real claude launch command installs the mode hook on a catch-all PreTo
   assert.equal(pre.indexOf(modeEntry), 0, 'the mode gate should run before the status hook')
   // The status hook must survive: this change adds a gate, it does not replace
   // the daemon's existing observation.
-  assert.ok(pre.some(e => e.hooks?.some(h => String(h.command).includes('claude-status-hook.mjs'))), 'the status hook was displaced')
+  assert.ok(pre.some(e => e.hooks?.some(h => String(h.command).includes('/api/fleet/agent-hook'))), 'the status hook was displaced')
 })
