@@ -33,7 +33,7 @@ import { getIndexAbove } from '@tldraw/utils';
 import { findRenderedText } from './svg-text.mjs';
 import { initDataSource, readJsonSync, readJson, readManifestSync, readManifest, localProjectDir, isRemote } from './data-source.mjs';
 import { resolveToken } from './resolve-token.mjs';
-import { formatHighlight, formatNote } from './format-annotation.mjs';
+import { annotationWhere, formatHighlight, formatNote } from './format-annotation.mjs';
 import { formatDisplayTimestamp } from '../shared/display-time.mjs';
 import { stageNote, stageHighlight } from './lib/annotate.mjs';
 import { resolveMarkdownSelectorBody } from './lib/markdown-selector-body.mjs';
@@ -862,6 +862,10 @@ async function collectDrawnShapes(projectName) {
     const shapeType = record.type;
     const color = record.props?.color || 'black';
     const createdAt = record.meta?.createdAt || null;
+    // Stamped at creation on a deck (src/anchorCluster.ts): which slide the
+    // mark is on, since a deck's page number cannot tell slides apart.
+    const deckSlide = record.meta?.deckSlide || null;
+    const pushShape = (entry) => shapes.push(deckSlide ? { ...entry, deckSlide } : entry);
 
     if (shapeType === 'draw' || shapeType === 'highlight') {
       const bbox = getDrawShapeBBox(record);
@@ -878,7 +882,7 @@ async function collectDrawnShapes(projectName) {
       // Handwriting recognition metadata
       const transcription = record.meta?.transcription || null;
       const transcriptionVerified = record.meta?.transcriptionVerified || false;
-      shapes.push({ id, shapeType: tool, color, gesture, page: pos.page, position: pos.description,
+      pushShape({ id, shapeType: tool, color, gesture, page: pos.page, position: pos.description,
         bbox, lines: nearbyLines, rendered, createdAt, highlightText, highlightLines, sourceLine,
         transcription, transcriptionVerified });
       continue;
@@ -897,7 +901,7 @@ async function collectDrawnShapes(projectName) {
       const endBound = record.props?.end?.boundShapeId || null;
       const rendered = getRenderedText(projectName, bbox);
       const pos = describePagePosition(projectName, bbox);
-      shapes.push({
+      pushShape({
         id, shapeType: 'arrow', color, label, page: pos.page, position: pos.description, bbox,
         startPage: pdfStart.page, endPage: pdfEnd.page,
         startLines, endLines, startBound, endBound, rendered, createdAt,
@@ -913,7 +917,7 @@ async function collectDrawnShapes(projectName) {
       const pos = describePagePosition(projectName, bbox);
       const label = record.props?.text || '';
       const rendered = getRenderedText(projectName, bbox);
-      shapes.push({ id, shapeType: 'geo', geo, color, label, page: pos.page, position: pos.description,
+      pushShape({ id, shapeType: 'geo', geo, color, label, page: pos.page, position: pos.description,
         bbox, lines: nearbyLines, rendered, createdAt });
       continue;
     }
@@ -925,7 +929,7 @@ async function collectDrawnShapes(projectName) {
       const pos = describePagePosition(projectName, bbox);
       const nearbyLines = findNearbyLines(projectName, bbox);
       const rendered = getRenderedText(projectName, bbox);
-      shapes.push({ id, shapeType: 'text', color, text, page: pos.page, position: pos.description,
+      pushShape({ id, shapeType: 'text', color, text, page: pos.page, position: pos.description,
         bbox, lines: nearbyLines, rendered, createdAt });
       continue;
     }
@@ -947,7 +951,7 @@ async function collectDrawnShapes(projectName) {
       const nearbyLines = findNearbyLines(projectName, bbox);
       const pos = describePagePosition(projectName, bbox);
       const rendered = getRenderedText(projectName, bbox);
-      shapes.push({ id, shapeType: 'line', color, page: pos.page, position: pos.description,
+      pushShape({ id, shapeType: 'line', color, page: pos.page, position: pos.description,
         bbox, lines: nearbyLines, rendered, createdAt });
       continue;
     }
@@ -961,7 +965,7 @@ async function collectDrawnShapes(projectName) {
         const fakeBBox = { minX: record.x, minY: record.y, maxX: record.x + 10, maxY: record.y + 10 };
         pos = describePagePosition(projectName, fakeBBox);
       }
-      shapes.push({
+      pushShape({
         id, shapeType: 'note', color, text,
         page: pos?.page || null, position: pos?.description || null,
         anchor: anchor ? `${anchor.file}:${anchor.line}` : null,
@@ -2985,6 +2989,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             annotationType: aType,
             color: s.color,
             page: s.page,
+            deckSlide: s.deckSlide || null,
             lines: s.lines,
             highlightText: s.highlightText || null,
             highlightedText: s.meta?.highlightedText || s.meta?.highlightText || null,
@@ -3000,7 +3005,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (sortOrder === 'time') {
         items.sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
       } else {
-        items.sort((a, b) => (a.page || 0) - (b.page || 0) || (a.sortLine || 0) - (b.sortLine || 0));
+        items.sort((a, b) => (a.page || 0) - (b.page || 0) || (a.deckSlide?.n || 0) - (b.deckSlide?.n || 0) || (a.sortLine || 0) - (b.sortLine || 0));
       }
 
       if (items.length === 0) return { content: [{ type: 'text', text: 'No annotations found.' }] };
@@ -3013,14 +3018,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         } else if (a.annotationType === 'note') {
           out += formatNote(a) + `\n  id: ${a.id}\n`;
         } else if (a.annotationType === 'draw' || a.annotationType === 'pen') {
-          const lineRef = a.sortLine ? `L${a.sortLine}` : (a.page ? `p${a.page}` : '');
+          const lineRef = annotationWhere(a);
           out += `[pen] ${a.color} ${lineRef}\n  id: ${a.id}\n`;
           if (a.lines?.length > 0) out += `  near: "${a.lines[0].content?.substring(0, 60)}"\n`;
         } else if (a.annotationType === 'arrow') {
-          const lineRef = a.sortLine ? `L${a.sortLine}` : (a.page ? `p${a.page}` : '');
+          const lineRef = annotationWhere(a);
           out += `[arrow] ${a.color} ${lineRef}\n  id: ${a.id}\n`;
         } else {
-          const lineRef = a.sortLine ? `L${a.sortLine}` : (a.page ? `p${a.page}` : '');
+          const lineRef = annotationWhere(a);
           out += `[${a.annotationType}] ${a.color} ${lineRef}\n  id: ${a.id}\n`;
           if (a.text) out += `  "${a.text}"\n`;
         }

@@ -1786,7 +1786,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
               bounds: { x: p.bounds.x, y: p.bounds.y, width: p.bounds.width, height: p.bounds.height },
               width: p.width,
               height: p.height
-            }))
+            })),
+            deckLayout: document.deckLayout,
+            slideInfo: document.slideInfo,
           })
 
           // Cmd-click → open source in editor via texsync:// URL scheme

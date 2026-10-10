@@ -15,8 +15,18 @@ import { displayZoneOptions } from '../shared/display-time.mjs'
  *   color, sortLine, page, lines, highlightedText, highlightText, id
  * @returns {string}
  */
+/**
+ * Where an annotation is, for agents: its slide on a deck (stamped when the
+ * mark was drawn), else its source line, else its page.
+ */
+export function annotationWhere(annotation) {
+  const slide = annotation.deckSlide
+  if (slide?.n) return `${slide.near ? 'near slide' : 'slide'} ${slide.n}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}`
+  return annotation.sortLine ? `L${annotation.sortLine}` : (annotation.page ? `p${annotation.page}` : '')
+}
+
 export function formatHighlight(annotation) {
-  const lineRef = annotation.sortLine ? `L${annotation.sortLine}` : (annotation.page ? `p${annotation.page}` : '')
+  const lineRef = annotationWhere(annotation)
   const hlText = annotation.highlightedText || annotation.highlightText || ''
   const fileRef = annotation.sourceFile ? ` ${annotation.sourceFile}` : (annotation.file ? ` ${annotation.file}` : '')
   let out = `[highlight] ${annotation.color || 'yellow'} ${lineRef}${fileRef}`
