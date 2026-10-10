@@ -16,7 +16,12 @@ are allowed only when they match the deployment-owned copies byte for byte.
 Private server/daemon configuration lives in four files under
 `~/apps/tlda/config/deployments/{imac-testing,imac-preview}/`, with `server.yaml`
 and `daemon.yaml` in each directory. The role start script copies those files
-to its persistent data config directories at boot. Preview delivery reads the
+to its persistent data config directories at boot. A preview-only change to
+those files is installed on the running role by `role-apply-preview-config.sh`,
+which copies them into the preview store's config directory and touches no
+listener. The preview's promotion-source lookup rereads that config per
+request; settings read at startup take effect at the next boot, and a testing
+change always needs one. Preview delivery reads the
 private preview directory. Secrets remain in `config/imac.env`.
 
 Write `~/apps/tlda/config/deploy.json` with the actual tailnet HTTPS origins
