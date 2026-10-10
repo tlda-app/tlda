@@ -6115,11 +6115,27 @@ export async function dismissAgent(name, {
     exitImpl(1)
     return { ok: false, error: 'missing-name' }
   }
-  const state = await apiImpl('GET', '/api/state')
-  const agents = Array.isArray(state?.agents) ? state.agents : []
+  // `/api/state` carries one uncursored page of the live roster — 100 rows
+  // against a fleet of tens of thousands — so a record past that page was
+  // unreachable, and real agents answered "No agent found" (measured
+  // 2026-10-10 on a never-logged-in mint, which the alive pages exclude
+  // entirely, not merely off page one). The fleet table is the filtered read
+  // the fleet tools' roster already uses: one bounded call reaches the whole
+  // fleet by name or id.
+  const table = await apiImpl('GET', `/api/fleet-table?limit=500&filter=${encodeURIComponent(name)}`)
+  // The table's row is a projection, not the agent record: the display name
+  // rides `name` and death rides `status`. Normalize to the vocabulary the
+  // shared resolver and the dead-check below read.
+  const agents = (Array.isArray(table?.agents) ? table.agents : [])
+    .map(row => ({ id: row.id, friendly_name: row.name, dead: row.status === 'dead' }))
   const agent = resolveAgentQuery(agents, name)
   if (!agent) {
-    log.error(`No agent found for "${name}".`)
+    const elsewhere = (Array.isArray(table?.resolved_elsewhere) ? table.resolved_elsewhere : [])
+      .map(r => `${r.token} is known to the store as ${(r.ids || []).join(', ')}`)
+      .join('; ')
+    log.error(elsewhere
+      ? `No agent found for "${name}" — ${elsewhere}, but it has no roster row to act on.`
+      : `No agent found for "${name}".`)
     exitImpl(1)
     return { ok: false, error: 'agent-not-found' }
   }
