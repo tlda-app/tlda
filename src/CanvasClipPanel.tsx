@@ -400,10 +400,20 @@ export function CanvasClipPanel({
         y: points.reduce((sum, p) => sum + p.y, 0) / points.length,
       }
     }
+    // Pan only for input that means "move the view". A finger always pans. The
+    // pen never does: a stroke with a drawing tool out has to reach the canvas
+    // through this panel (draw-through). The mouse pans with the select or hand
+    // tool, or while pan mode is on, and otherwise draws like the pen. This
+    // used to take every press regardless of tool, so a pen stroke in a pinned
+    // viewer moved the view instead of marking the document.
     const shouldHandle = (e: PointerEvent) => {
       if (!(e.target instanceof Element) || isEditableWheelTarget(e.target)) return false
-      if (e.pointerType === 'mouse') return e.button === 0
-      return e.pointerType === 'touch' || e.pointerType === 'pen'
+      if (e.pointerType === 'touch') return true
+      if (e.pointerType === 'pen') return false
+      if (e.pointerType !== 'mouse' || e.button !== 0) return false
+      if (document.body.classList.contains('tlda-pan-mode')) return true
+      const tool = mainEditor.getCurrentToolId()
+      return tool === 'select' || tool === 'hand'
     }
 
     const onPointerDown = (e: PointerEvent) => {
@@ -460,7 +470,7 @@ export function CanvasClipPanel({
       panel.removeEventListener('pointerup', onPointerUp, { capture: true })
       panel.removeEventListener('pointercancel', onPointerUp, { capture: true })
     }
-  }, [bounds, cameraOptions, canvasHeight, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning])
+  }, [bounds, cameraOptions, canvasHeight, mainEditor, panelWidth, plannedCamera, readOnlyCameraInteraction, unboundedPanning])
 
   const handleReadOnlyWheelCapture = useCallback((e: WheelEvent) => {
     if (!readOnlyCameraInteraction || !bounds) return
