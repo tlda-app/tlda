@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  MCP_BROWSER_IDLE_TIMEOUT_MS,
   findChromeForTestingExecutable,
   playwrightBrowsersRoot,
   playwrightMcpAllowedForGrant,
@@ -127,6 +128,13 @@ test('the MCP flag set names the bundled browser and the installed binary', t =>
       'checked-in config must carry the LNA disable (public page -> tailnet sync hangs without it)'
     )
     assert.ok(!args.includes('--headless'), 'headed always, also via config')
+    // The browser must not outlive use by more than the idle window: the
+    // server's headed default is "never close", which accumulates one tree
+    // per browsing agent on the Mini (measured 2026-10-10).
+    const idleAt = args.indexOf('--idle-timeout')
+    assert.notEqual(idleAt, -1, 'idle timeout must travel with the flag set')
+    assert.equal(Number(args[idleAt + 1]), MCP_BROWSER_IDLE_TIMEOUT_MS)
+    assert.ok(Number.isInteger(MCP_BROWSER_IDLE_TIMEOUT_MS) && MCP_BROWSER_IDLE_TIMEOUT_MS > 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -93,6 +93,31 @@ export function playwrightMcpConfigPath() {
 }
 
 /**
+ * How long an MCP browser may sit unused before it closes itself.
+ *
+ * Without it a browser lives exactly as long as its MCP server: the server's
+ * own default is `never` for headed browsers (installed help, measured
+ * 2026-10-10: "Defaults to one hour for headless browsers, never for headed
+ * ones, 0 disables") and the fleet never runs headless. One ~1GB tree per
+ * browsing agent then accumulates on the Mini with nothing to take it down
+ * short of the agent's exit — the per-agent counterpart of the leak the
+ * pooled browser does not have (pool sessions are reaped by the dev bot's
+ * cleanup within minutes of the last parked tab).
+ *
+ * With the timeout the browser population tracks live use: the browser
+ * closes itself after this long with no completed tool call, and the next
+ * tool call relaunches it invisibly. Verified against the real server,
+ * 2026-10-10: with `--idle-timeout 60000` the browser closed at ~65s idle
+ * and a later navigate relaunched it; without the flag the same setup
+ * persisted across a full 3-minute idle watch.
+ *
+ * 30 minutes is chosen against observed inter-call gaps of real walks
+ * (seconds to a few minutes; a long-running call counts as activity until it
+ * completes). One constant to tune if a use shows up that idles longer.
+ */
+export const MCP_BROWSER_IDLE_TIMEOUT_MS = 30 * 60_000
+
+/**
  * The full Playwright MCP browser flag set both harnesses spawn with. One
  * function owns the list so the two harnesses cannot drift into disagreeing
  * about it again — that drift is the defect that broke the fleet's cameras.
@@ -105,6 +130,9 @@ export function playwrightMcpConfigPath() {
  * spawn). Today that is only the LocalNetworkAccessChecks disable — see the
  * config file for what it turns off, why, and the residual. Fleet agent
  * browsers only: nothing on Skip's own browser path reads this file.
+ *
+ * `--idle-timeout` bounds the browser's lifetime by use, not by the server's
+ * — see the constant above for the measured why.
  */
 export function playwrightMcpBrowserArgs(deps = {}) {
   const executablePath = findChromeForTestingExecutable(deps)
@@ -114,6 +142,7 @@ export function playwrightMcpBrowserArgs(deps = {}) {
     '--no-sandbox',
     ...(executablePath ? ['--executable-path', executablePath] : []),
     '--config', playwrightMcpConfigPath(),
+    '--idle-timeout', String(MCP_BROWSER_IDLE_TIMEOUT_MS),
   ]
 }
 
