@@ -68,6 +68,28 @@ Checked in code at `1f9ebed`; not exercised in the app.
   and prints extras and gaps. The builder runs it, and so does the reviewer before anything goes to Skip.
 - **No new UI.** The plan is an existing file-backed outline. Nothing else is added.
 
+## For a deck: the plan sits above its slides
+
+Skip, 2026-10-10: "chunked chat above slides"; "a correctable like 'this is this slide; with like ok here is the
+live description / superseded etc'".
+
+- **Where:** at mid zoom the deck shows as a sketch (`78e72ed`). Above each slide sits that slide's piece of
+  the plan.
+- **What each piece shows:**
+  - the live description: his last settled version, with the message it came from;
+  - superseded versions under it, struck through, each with its message;
+  - nothing else.
+- **Correctable:**
+  - a chunk on the wrong slide moves to the right one;
+  - a superseded chunk can be made live again, and a live one superseded;
+  - "something goes here" between two slides makes an empty slot.
+  - A correction edits the plan file. The plan reader keeps it on every later read, and the builder builds from
+    it.
+- **Status marks:** his pen or highlighter marks on a slide (yes / no / redo) are read by overlap with the slide's
+  box. This uses the `annotations` tool if it reports which slide a mark is on; otherwise that is added.
+- **One source:** the plan file (`plans/<deck>.md`, one section per slide). The canvas shows it, and agents read
+  and write it.
+
 ## Open, for Skip
 
 - Whether he wants to see the plan before a build, or only after when something looks off. The default: never
