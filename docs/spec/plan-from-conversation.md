@@ -89,16 +89,20 @@ live description / superseded etc'".
   - the agent reads the strokes back by overlap.
 
   No rewritten summary: the reading is marks on his words.
+- **The chunks are associations.** Each one is an annotation linking a span of his chat to a slide: "this is
+  this slide" (Skip: "it's an annotation..an association"). It is the same object as a tagged range in the tools
+  spec (dot-claude `revision/tools/find-and-cards.md` §1), with a chat span as its source.
+  - The app cannot read the conversation. Its only first guess is where he was (the slide in view when he
+    said it).
+  - Agents make the associations.
+  - The chat text shows above the slide it is associated with.
 - **Correctable:**
-  - a chunk on the wrong slide moves to the right one;
-  - a superseded chunk can be made live again, and a live one superseded;
+  - he drags a chunk on the wrong slide to the right one, which re-associates it;
+  - he re-marks status with the highlighter;
   - "something goes here" between two slides makes an empty slot.
-  - A correction edits the plan file. The plan reader keeps it on every later read, and the builder builds from
-    it.
 - **Status marks:** his pen or highlighter marks on a slide (yes / no / redo) are read by overlap with the slide's
   box. This uses the `annotations` tool if it reports which slide a mark is on; otherwise that is added.
-- **One source:** the plan file (`plans/<deck>.md`, one section per slide). The canvas shows it, and agents read
-  and write it.
+- **One source:** the associations and the strokes, stored as annotations. No plan file for decks.
 
 ## Open, for Skip
 
