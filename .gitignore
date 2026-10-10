@@ -104,5 +104,3 @@ extensions/tlda-classroom-positron/*.vsix
 
 # Agent scratch notes: working state, never source.
 .scratch/
-config/deployments/imac-preview/
-config/deployments/imac-testing/
