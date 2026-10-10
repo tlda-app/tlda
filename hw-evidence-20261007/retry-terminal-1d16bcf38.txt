@@ -1,0 +1,92 @@
+qtm285-bootstrap-solutions: revision dcc5fa5011e8bda2c2c275f5ceeb986935c41f61, submission 78220: pending
+qtm285-bootstrap-solutions: revision dcc5fa5011e8bda2c2c275f5ceeb986935c41f61, submission 78220: running
+qtm285-bootstrap-solutions: revision dcc5fa5011e8bda2c2c275f5ceeb986935c41f61, submission 78220: failed
+Error: qtm285-bootstrap-solutions: submission 78220 for dcc5fa5011e8bda2c2c275f5ceeb986935c41f61 ended failed: [quarto] homework/homework-bootstrap.solutions.qmd: expected exactly one bare "Output created: <path>" record on stderr; found 0; exited with status 0. Its last output was:
+stderr:
+processing file: homework-bootstrap.solutions.qmd
+1/80                                   
+2/80 [unnamed-chunk-1]                 
+3/80                                   
+4/80 [load-libraries]                  
+5/80                                   
+6/80 [ggplot-themes]                   
+7/80                                   
+8/80 [define-shapes]                   
+9/80                                   
+10/80 [define-colors]                   
+11/80                                   
+12/80 [table-styling]                   
+13/80                                   
+14/80 [with-seed]                       
+15/80                                   
+16/80 [test-with-seed]                  
+17/80                                   
+18/80 [ggplot-utils]                    
+19/80 [summary-lookup]                  
+20/80                                   
+21/80 [coarsen]                         
+22/80                                   
+23/80 [calibrated-width]                
+24/80                                   
+25/80 [distribution-plot-annotations]   
+26/80                                   
+27/80 [ca-income-visualization-defaults]
+28/80                                   
+29/80 [last-shared-code-chunk]          
+30/80                                   
+31/80 [ga-turnout-setup]                
+32/80                                   
+33/80 [ga-maps]                         
+34/80                                   
+35/80 [make-state-maps]                 
+36/80                                   
+37/80 [ga-population]                   
+38/80                                   
+39/80 [ga-homework-sample]              
+40/80                                   
+41/80 [ga-population-xy]                
+42/80                                   
+43/80 [ga-sample]                       
+44/80                                   
+45/80 [plot-ga-sample-and-population]   
+46/80                                   
+47/80 [old-names]                       
+48/80                                   
+49/80 [last-ga-turnout-chunk]           
+50/80                                   
+51/80 [ga-turnout-summary]              
+52/80                                   
+53/80 [hw3-draw-sample]                 
+54/80                                   
+55/80 [hw3-bootstrap-vs-binomial]       
+56/80                                   
+57/80 [hw3-binary-interval-function]    
+58/80                                   
+59/80 [hw3-binomial-interval-functions] 
+60/80                                   
+61/80 [hw3-binary-coverage-comparison]  
+62/80                                   
+63/80 [hw3-coverage-vs-reps-function]   
+64/80                                   
+65
+…
+: simple
+  callout-icon: false
+  title: 'Homework: Bootstrap'
+  tlda-classroom-server: https://pic.cormorant-matrix.ts.net
+  tlda-classroom-assignment: week3-homework
+  solutions-download:
+    url: https://qtm285.github.io/static/book/homework/handouts/homework-bootstrap-handout.zip
+    filename: homework-bootstrap.qmd
+  code-annotations: below
+  
+DRAWABLE FILTER LOADED
+WARNING (/Applications/quarto/share/filters/main.lua:16152) List item 1 has no corresponding annotation in the code cell
+(Reuse Part A’s polls and saved bootstrap means. The dotted turnout guide is Part A’s centered Binomial coverage. For the second population, calculate its guide on its own fixed polls.)
+WARNING (/Applications/quarto/share/filters/main.lua:16152) List item 2 has no corresponding annotation in the code cell
+(Construct a population with four zeros and one one, so its frequency of ones is 0.2.)
+WARNING (/Applications/quarto/share/filters/main.lua:16152) List item 3 has no corresponding annotation in the code cell
+(Label the results before combining them so the plot can distinguish the populations.)
+WARNING (/Applications/quarto/share/filters/main.lua:16152) List item 4 has no corresponding annotation in the code cell
+(Display the repetition counts on the requested logarithmic axis.)
+Output created: homework-bootstrap-solutions.html

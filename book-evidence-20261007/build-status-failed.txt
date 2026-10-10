@@ -1,0 +1,14 @@
+Project: qtm285-book
+  Status: error
+  Phase: build
+  Last build (completed): 2026-10-07T10:19:44.255Z
+
+Build log (IN FLIGHT, written 2026-10-07T19:31:06.438Z):
+[build] [qmd] part1-moments.qmd: staged part1-moments.html references 1 missing own figure(s): part1-moments_files/figure-html/fig-moments-part-sampling-1.svg
+Error: [qmd] part1-moments.qmd: staged part1-moments.html references 1 missing own figure(s): part1-moments_files/figure-html/fig-moments-part-sampling-1.svg
+    at stageRootOutput (file:///Users/dhirsh3/apps/tlda/checkout/server/lib/build-quarto-project.mjs:759:11)
+    at buildQuartoProject (file:///Users/dhirsh3/apps/tlda/checkout/server/lib/build-quarto-project.mjs:114:16)
+    at async withBuildLog (file:///Users/dhirsh3/apps/tlda/checkout/server/lib/format-builders.mjs:68:12)
+    at async buildDocument (file:///Users/dhirsh3/apps/tlda/checkout/server/lib/build-document.mjs:60:57)
+    at async process.<anonymous> (file:///Users/dhirsh3/apps/tlda/checkout/bin/build-worker.mjs:524:27)
+
