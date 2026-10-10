@@ -140,8 +140,9 @@ import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
 import { evictNoticeFor, exitCodeForEvictNotice } from '../daemon/evict-notice.mjs'
 import { launchMetadataFromRecipe, launchMintProcess, spawnOptionMetadata } from '../agent-launch/index.mjs'
 import { permissionMetadata } from '../agent-launch/permissions.mjs'
+import { ensureModesForLiveAgents } from '../agent-launch/agent-mode-file.mjs'
 import { listRuntimeSessionNames, listRunningSessionNames, listSessionNames, sessionConfirmedDead, sessionRuntimeState, terminateOwnedTmuxPane, terminateTmuxSession } from '../agent-launch/tmux.mjs'
-import { mintSessionName, repoRoot } from '../agent-launch/identity.mjs'
+import { mintSessionName, repoRoot, sanitizeSessionName } from '../agent-launch/identity.mjs'
 import { resolvePartialMintRuntime } from '../daemon/partial-mint-runtime-recovery.mjs'
 import { resolvePartialMintPermissionAuthority } from '../daemon/partial-mint-permission-authority.mjs'
 import { markAgentDead, wsMintShell } from '../agent-launch/register.mjs'
@@ -2980,6 +2981,35 @@ async function handleServerMessage(msg) {
     // the linger clock when observation becomes possible rather than before
     // the connection exists.
     log.info(`agent status watcher sync: armed=${await agentStatus.armAllObservable()}`)
+    // Interaction modes: make sure every claude agent bound to THIS daemon has
+    // a mode file. `daemon-welcome` fires on first connect and on every
+    // reconnect, so this covers the launchd restart.
+    //
+    // This is the LOCAL half of a two-source design, not a fallback standing in
+    // for the server: the server's agents row is the authority and overrides
+    // whatever this leaves, but a daemon can come back before any server-side
+    // mode exists, and the gate hook denies every call when the file is absent.
+    // Idempotent — an existing mode is kept, so it can never promote an agent
+    // out of Talk.
+    //
+    // Claude only, by `sessionKind`: nothing else installs the gate, and a mode
+    // file for an unenforced harness would show a mode in the UI that nothing
+    // enforces.
+    try {
+      const bindings = permissionLedger.listProcessBindings()
+        .filter(row => row.daemonKey === `${MACHINE_ID}:${ACTIVE_ENV}` && row.sessionKind === 'claude')
+        .map(row => ({ fleetId: row.id, harness: 'claude' }))
+      const ensured = ensureModesForLiveAgents(bindings)
+      const wrote = ensured.filter(row => row.written?.length).length
+      const failed = ensured.filter(row => row.error).length
+      log.info(`interaction modes: ${ensured.length} claude agents on this daemon, ${wrote} mode files written, ${ensured.length - wrote - failed} already present${failed ? `, ${failed} failed` : ''}`)
+    } catch (error) {
+      // Never fatal to the welcome: a daemon that cannot write mode files is a
+      // daemon whose agents get a denying gate with a message naming the path
+      // and the repair, which is the designed failure. Refusing to come up
+      // would turn that into no agents at all.
+      log.warn(`interaction modes: re-ensure on welcome failed: ${error?.message || error}`)
+    }
     jsonlIngestor.resumeAfterServerReady()
     jsonlIngestor.startMuseHistoricalBackfill()
     jsonlIngestor.retryPendingNativeSubagents()

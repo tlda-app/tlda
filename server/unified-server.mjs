@@ -5322,6 +5322,38 @@ app.post('/api/fleet/prefs/:key', requireRead, async (req, res) => {
   res.json({ ok: true })
 })
 
+// Interaction mode. The UI sets it here; this route and the fleet store are the
+// only writers, and the enforcing hook never calls either — it reads a local
+// file the daemon mirrors, because Skip rejected the server hop (chat#9234657).
+//
+// Deliberately not an MCP tool. Skip's spec §2: "An agent may request a
+// transition when necessary, but cannot authorize it." An agent CAN still edit
+// its own mirrored file, which Skip accepted by design (chat#9236416, "frankly
+// in an emergency i'd hope they would") — but it does not get a route for
+// promoting itself through the authority.
+app.post('/api/fleet/agents/:id/interaction-mode', requireRead, async (req, res) => {
+  if (!fleetStore) return res.status(503).json({ error: 'fleet store unavailable' })
+  const { mode, setBy } = req.body || {}
+  if (!mode) return res.status(400).json({ error: 'Missing mode in body' })
+  try {
+    const next = fleetStore.setAgentInteractionMode(req.params.id, mode, { setBy: setBy || null })
+    res.json({ ok: true, interactionMode: next })
+  } catch (e) {
+    // The store refuses an unknown mode and refuses to invent an agent row.
+    // Both are the caller's error, and the message already says which.
+    const missingAgent = /no agent row/.test(e.message)
+    res.status(missingAgent ? 404 : 400).json({ error: e.message })
+  }
+})
+
+app.get('/api/fleet/agents/:id/interaction-mode', requireRead, async (req, res) => {
+  if (!fleetStore) return res.status(503).json({ error: 'fleet store unavailable' })
+  // null is a real answer: no mode has been set, which is NOT the same as
+  // `write`. The mint-time default is written by the daemon at launch; the
+  // server having no opinion must not read as a mode.
+  res.json({ ok: true, interactionMode: fleetStore.getAgentInteractionMode(req.params.id) })
+})
+
 app.get('/api/runtime-status', requireRead, async (_req, res) => {
   res.json(buildRuntimeStatus({
     env: process.env,

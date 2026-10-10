@@ -87,6 +87,40 @@ export function ensureModeAtMint({ localAgentId = null, fleetId = null, setBy = 
 }
 
 /**
+ * Daemon ready (first connect and every reconnect, so this covers a restart):
+ * make sure every agent this daemon believes is live has a mode file.
+ *
+ * This is the LOCAL half of a two-source design, declared rather than
+ * substituted. The server is the authority and `rebuildModeFiles` below is the
+ * half that applies it; this one exists because a daemon can come back before
+ * any server-side mode has been set, and an agent whose file vanished would
+ * then be denied every call until someone noticed. Idempotent: an existing mode
+ * is kept, so this can never promote an agent out of Talk, and it never
+ * overrides a server row — when a server mode arrives, rebuildModeFiles writes
+ * over whatever this left.
+ *
+ * `liveAgents` is [{ fleetId, localAgentId, harness }]. Claude only: nothing
+ * else installs the gate, and a mode file for an unenforced harness would show
+ * a mode in the UI that nothing is enforcing.
+ */
+export function ensureModesForLiveAgents(liveAgents = [], { env = process.env } = {}) {
+  const outcome = []
+  for (const agent of liveAgents) {
+    if (String(agent?.harness || 'claude').toLowerCase() !== 'claude') continue
+    const localAgentId = agent?.localAgentId || null
+    const fleetId = agent?.fleetId || null
+    if (!localAgentId && !fleetId) continue
+    try {
+      const result = ensureModeAtMint({ localAgentId, fleetId, setBy: 'daemon-ready', env })
+      outcome.push({ fleetId, localAgentId, ...result })
+    } catch (e) {
+      outcome.push({ fleetId, localAgentId, error: e.message })
+    }
+  }
+  return outcome
+}
+
+/**
  * Daemon start: rebuild files from the server's rows, which are the authority.
  * `rows` is [{ fleetId, localAgentId, mode, revision }]. Returns a per-row
  * outcome so the caller can log what it actually did rather than claim a count.

@@ -23,6 +23,7 @@ import { pretty_name_parts, pretty_name_plain_text } from '../../shared/pretty_n
 import { uniqueLiveAgentForLabel } from './send-target-binding.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { terminalGlyphHtml } from './terminal-glyph.mjs'
+import { MODE_GLYPHS, MODE_LABELS } from '../../shared/agent-mode.mjs'
 import { timeShort } from '../../shared/time-short.mjs'
 import { isChatEventVisible } from './fleet-chat-visibility.mjs'
 
@@ -322,6 +323,33 @@ function leadingPrettyGlyphHtml(agentId, getAgents) {
   return part ? glyphHtml(part) : ''
 }
 
+// Interaction-mode glyph on the name in chat. Skip, chat#9234910: "little mode
+// icons on the name in chat prob". Placed beside leadingPrettyGlyphHtml above,
+// which is the existing precedent for a leading glyph on a chat nick, so this
+// adds no new layout.
+//
+// The mode comes from the SERVER row (metadata.interactionMode), which is the
+// only mode the frontend can see.
+//
+// NO PENDING MARKER, and this is a correction to my own design note rather than
+// an omission. The note said the control would show the file's mode with a
+// pending marker when the row and the file disagree. The frontend cannot see
+// the file, and nothing reports the daemon's applied revision back to the
+// server, so a pending marker would be computed from data that does not exist.
+// Showing one anyway would be a fallback presented as a fact. The hole is where
+// the applied-revision comparison goes once the daemon reports it.
+function interactionModeGlyphHtml(agentId, getAgents) {
+  if (!getAgents) return ''
+  const agents = getAgents()
+  const agent = agents?.find(x => x.id === agentId)
+  const mode = agent?.metadata?.interactionMode?.mode
+  const glyph = MODE_GLYPHS[mode]
+  if (!glyph) return ''
+  // An agent with no mode set renders nothing rather than a default: the
+  // server having no opinion is not the same as `write`.
+  return `<span class="agent-mode-glyph" data-mode="${esc(mode)}" title="${esc(MODE_LABELS[mode])}">${glyph}</span>`
+}
+
 function prettyNameTextOnly(pretty_name, friendlyName = '') {
   const text = pretty_name_parts(pretty_name ?? friendlyName)
     .filter(part => typeof part === 'string')
@@ -531,9 +559,10 @@ export function renderChatLine(m, ctx) {
     const dimClass = msgAgo === null ? '' : msgAgo > 1800 ? 'chat-line-old' : msgAgo > 600 ? 'chat-line-mid' : 'chat-line-recent'
     const isFromUser = isHumanId(m.from)
     const fromPrettyGlyph = leadingPrettyGlyphHtml(m.from, getAgents)
+    const fromModeGlyph = interactionModeGlyphHtml(m.from, getAgents)
     const nickHtml = isFromUser
       ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span>`
-      : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}<span class="chat-arrow">&rarr;</span>${recipientNicksHtml(recipients, ctx, m)}:</span>`
+      : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${fromModeGlyph}${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}<span class="chat-arrow">&rarr;</span>${recipientNicksHtml(recipients, ctx, m)}:</span>`
     const gapClass = bigGapClass(m, ctx)
     return `<div class="chat-line terminal-msg ${dimClass}${isFromUser ? ' from-user' : ''}${gapClass}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span> <span class="terminal-source-mark" title="from a terminal">${terminalGlyphHtml()}</span> ${nickHtml} ${text}</div>`
   }
@@ -938,14 +967,15 @@ export function renderChatLine(m, ctx) {
   const planTitle = planModeType === 'outline' ? 'outline mode' : 'plan mode'
   const planBadge = planMode ? `<span class="plan-mode-badge plan-badge-click" data-agent-id="${esc(m.from)}" title="Click to exit ${planTitle}">${planEmoji}</span>` : ''
   const fromPrettyGlyph = leadingPrettyGlyphHtml(m.from, getAgents)
+  const fromModeGlyph = interactionModeGlyphHtml(m.from, getAgents)
   const fromTitle = nowTitle(m.from, m.fromNameNow)
   // The arrow + recipient list appear on ANY line whose target is not the
   // panel's default, sender human or not — that is the whole rule. `isAmbient`
   // keeps its separate job below (line class, and which trailing controls the
   // line carries).
   const nickHtml = showRecipients
-    ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}<span class="chat-arrow">${arrowHtml}</span>${toHtml}:</span>`
-    : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}:</span>`
+    ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromModeGlyph}${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}<span class="chat-arrow">${arrowHtml}</span>${toHtml}:</span>`
+    : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromModeGlyph}${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}:</span>`
   // Long message: block display
   const rawLineCount = (m.text || '').split('\n').length
   const isLongMsg = rawLineCount > 20

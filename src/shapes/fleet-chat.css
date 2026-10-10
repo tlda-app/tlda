@@ -911,6 +911,15 @@ html.mousemove .fleet-chat-shape .lifecycle-card:hover > .drag-handle {
   touch-action: none;
 }
 
+/* Interaction-mode glyph on the chat nick. Skip chose Egyptian hieroglyphs
+   (A2 talk, M17 write, D4 look), so the font has to be named or the browser
+   falls back to a box. Font and a space only -- the glyph inherits the nick's
+   color and size, and adds no padding, border or background. */
+.fleet-chat-shape .agent-mode-glyph {
+  font-family: 'Noto Sans Egyptian Hieroglyphs', serif;
+  margin-right: 0.25em;
+}
+
 /* --- Nick colors --- */
 .fleet-chat-shape .nick-human { color: #9370db; }
 .fleet-chat-shape .nick-manager { color: var(--green); }

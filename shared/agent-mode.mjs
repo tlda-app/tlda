@@ -30,6 +30,26 @@ export const MODE_LABELS = Object.freeze({
   write: 'Go write',
 })
 
+// Skip's chosen glyphs for the name in chat (chat#9234910, "little mode icons
+// on the name in chat prob"). Egyptian hieroglyphs, as text, in
+// `Noto Sans Egyptian Hieroglyphs` — verified present in the system font at
+// /System/Library/Fonts/Supplemental/NotoSansEgyptianHieroglyphs-Regular.ttf.
+// Single constants on purpose: do not substitute other symbols if one does not
+// render, report it instead.
+//
+//   talk  A2  (U+13001) — the man with hand to mouth; Skip: "A2 i think tbh"
+//   write M17 (U+131CB) — the flowering reed, the `j` sign; Skip: "let's go for
+//         'j' like flowering reed vs feather", replacing the Maat feather H6 he
+//         first chose. He had rejected Y3, the scribe's kit, as "too complex".
+//   look  D4  (U+13079) — the eye. NOT confirmed by Skip; this is the default
+//         standing in until he says otherwise.
+export const MODE_GLYPHS = Object.freeze({
+  talk: '\u{13001}',
+  look: '\u{13079}',
+  write: '\u{131CB}',
+})
+export const MODE_GLYPH_FONT = 'Noto Sans Egyptian Hieroglyphs'
+
 export function modeDir(env = process.env) {
   return path.join(env.HOME || os.homedir(), '.config', 'tlda', 'agent-modes')
 }

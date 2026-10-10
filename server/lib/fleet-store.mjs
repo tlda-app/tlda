@@ -31,6 +31,7 @@ import { parseUnifiedFilter } from '../../shared/unified-filter-grammar.mjs';
 import { setRecipientAttachmentState } from '../../shared/inbox-reference-materialization.mjs';
 import { normalizeActivityHealth } from '../../shared/activity-health.mjs';
 import { ownerLabelRecipientId } from '../../shared/hosted-events-config.mjs';
+import { MODES as INTERACTION_MODES } from '../../shared/agent-mode.mjs';
 
 // isFleetRosterAgent only. fleetRosterCategory went with the count's move:
 // the store no longer categorises an agent, it is told which ids are alive and
@@ -3461,6 +3462,83 @@ export class FleetStore {
   listAllHostedEventSubscriptions() {
     return this.db.prepare('SELECT record_json FROM hosted_event_subscriptions ORDER BY id')
       .all().map(row => JSON.parse(row.record_json));
+  }
+
+  // Interaction mode: the SERVER is the authority, and these are the only
+  // writers of it.
+  //
+  // It lives under `metadata.interactionMode` on the agents row rather than in
+  // a new table, because that row already survives restart and compaction and
+  // is already the thing the daemon reads per machine. The daemon mirrors it
+  // into a per-agent local file that the enforcing hook reads; the hook never
+  // calls the server, because Skip rejected the hop (chat#9234657).
+  //
+  // Deliberately NOT routed through upsertAgent: a mode is authority state, and
+  // the ordinary agent-upsert path is reachable by an agent describing itself.
+  // The revision is monotonic per agent so a mirrored file can be told to be
+  // stale, which is what lets the UI show "pending" rather than claiming a mode
+  // the machine has not applied yet.
+  setAgentInteractionMode(agentId, mode, { setBy = null } = {}) {
+    const id = String(agentId || '').trim();
+    if (!id) throw new Error('setAgentInteractionMode requires an agent id');
+    if (!INTERACTION_MODES.includes(mode)) {
+      throw new Error(`interaction mode must be one of ${INTERACTION_MODES.join(', ')}, got ${JSON.stringify(mode)}`);
+    }
+    const current = this.getAgentInteractionMode(id);
+    const next = {
+      mode,
+      revision: (Number(current?.revision) || 0) + 1,
+      setBy: setBy || 'server',
+      at: new Date().toISOString(),
+    };
+    const changed = this.db.prepare(
+      `UPDATE agents
+          SET metadata = json_set(COALESCE(metadata, '{}'), '$.interactionMode', json(?))
+        WHERE id = ?`
+    ).run(JSON.stringify(next), id).changes;
+    if (!changed) throw new Error(`no agent row for ${id}; refusing to create one from a mode change`);
+    this._bustAgentsCache();
+    this._syncAgentRegistry(id);
+    return next;
+  }
+
+  getAgentInteractionMode(agentId) {
+    const id = String(agentId || '').trim();
+    if (!id) return null;
+    const row = this.db.prepare(
+      `SELECT json_extract(metadata, '$.interactionMode') AS m FROM agents WHERE id = ?`
+    ).get(id);
+    if (!row?.m) return null;
+    try {
+      const parsed = JSON.parse(row.m);
+      return INTERACTION_MODES.includes(parsed?.mode) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Every live agent's mode on one daemon, for the daemon's rebuild after a
+  // restart. Dead agents are excluded: death frees the name and stops delivery,
+  // so rebuilding their files would grow the directory forever.
+  interactionModesForDaemon(daemonKey) {
+    const key = String(daemonKey || '').trim();
+    if (!key) return [];
+    const rows = this.db.prepare(
+      `SELECT agents.id AS fleetId,
+              json_extract(agents.metadata, '$.interactionMode') AS m
+         FROM agents
+         JOIN agent_daemon_routes route ON route.agent_id = agents.id
+        WHERE agents.dead = 0 AND agents.human = 0 AND route.daemon_key = ?`
+    ).all(key);
+    const out = [];
+    for (const row of rows) {
+      if (!row.m) continue;
+      let parsed;
+      try { parsed = JSON.parse(row.m); } catch { continue; }
+      if (!INTERACTION_MODES.includes(parsed?.mode)) continue;
+      out.push({ fleetId: row.fleetId, mode: parsed.mode, revision: parsed.revision ?? null });
+    }
+    return out;
   }
 
   upsertAgent(agent, { allowProtectedAgentFields = false } = {}) {

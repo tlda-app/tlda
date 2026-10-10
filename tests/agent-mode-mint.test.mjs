@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ensureModeAtMint, rebuildModeFiles, removeModeFiles, writeModeFile } from '../agent-launch/agent-mode-file.mjs'
+import { ensureModeAtMint, ensureModesForLiveAgents, rebuildModeFiles, removeModeFiles, writeModeFile } from '../agent-launch/agent-mode-file.mjs'
 import { readMode, readModeForEnv, modeFilePath, DEFAULT_MINT_MODE } from '../shared/agent-mode.mjs'
 import { buildCmd } from '../agent-launch/harness/claude.mjs'
 
@@ -89,6 +89,39 @@ test('removal clears both names', () => {
   const removed = removeModeFiles({ localAgentId: 'local:abc', fleetId: 'fleet:abc', env })
   assert.equal(removed.length, 2)
   assert.equal(readMode('fleet:abc', { env }).fault, 'missing')
+})
+
+test('the welcome re-ensure gives every live claude agent a file and skips unenforced harnesses', () => {
+  const env = scratchHome()
+  const out = ensureModesForLiveAgents([
+    { fleetId: 'fleet:c1', harness: 'claude' },
+    { fleetId: 'fleet:c2', harness: 'claude' },
+    { fleetId: 'fleet:x1', harness: 'codex' },
+    { fleetId: 'fleet:m1', harness: 'muse' },
+  ], { env })
+  assert.deepEqual(out.map(r => r.fleetId), ['fleet:c1', 'fleet:c2'], 'codex and muse install no gate; a mode file for them would show a mode nothing enforces')
+  assert.equal(readMode('fleet:c1', { env }).mode, 'write')
+  assert.equal(readMode('fleet:x1', { env }).fault, 'missing')
+})
+
+test('the welcome re-ensure is idempotent and cannot promote an agent out of Talk', () => {
+  const env = scratchHome()
+  writeModeFile({ id: 'fleet:c1', mode: 'talk', setBy: 'skip', env })
+  ensureModesForLiveAgents([{ fleetId: 'fleet:c1', harness: 'claude' }], { env })
+  assert.equal(readMode('fleet:c1', { env }).mode, 'talk', 'a restart must not hand an agent back its tools')
+  // And it is the restart leg: a file that went missing comes back.
+  fs.rmSync(modeFilePath('fleet:c1', env))
+  ensureModesForLiveAgents([{ fleetId: 'fleet:c1', harness: 'claude' }], { env })
+  assert.equal(readMode('fleet:c1', { env }).mode, 'write', 'a missing file is restored to the mint default')
+})
+
+test('the server rows override what the local re-ensure left, which is what keeps the server authoritative', () => {
+  const env = scratchHome()
+  ensureModesForLiveAgents([{ fleetId: 'fleet:c1', harness: 'claude' }], { env })
+  assert.equal(readMode('fleet:c1', { env }).mode, 'write')
+  rebuildModeFiles([{ fleetId: 'fleet:c1', mode: 'talk', revision: 4 }], { env })
+  assert.equal(readMode('fleet:c1', { env }).mode, 'talk')
+  assert.equal(readMode('fleet:c1', { env }).revision, 4)
 })
 
 test('the mode file is ensured in buildCommand, so every launch path gets one', () => {
