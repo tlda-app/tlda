@@ -321,6 +321,21 @@ function agentNameTextOnly(agentId, getAgents, plainName = '') {
   return a ? prettyNameTextOnly(a.pretty_name, a.friendly_name) : plainName
 }
 
+export function agentNameTitle(id, ctx, existingTitle = '') {
+  const options = ctx.agentSpawnOptions?.(id) || []
+  const lastLaunch = options.length ? `Last launched with: ${options.join(' · ')}` : ''
+  const title = [existingTitle, lastLaunch].filter(Boolean).join(' — ')
+  return title ? ` title="${esc(title)}"` : ''
+}
+
+export function agentLaunchWarningIcon(id, ctx) {
+  const warnings = ctx.agentLaunchWarnings?.(id) || []
+  const options = [...new Set(warnings.map(warning => warning?.option).filter(option => typeof option === 'string' && option.trim()))]
+  if (!options.length) return ''
+  const title = `Launch warning: ${options.map(option => `${option} was accepted anyway on the last launch`).join('; ')}`
+  return ` <span class="agent-launch-warning" role="img" title="${esc(title)}" aria-label="${esc(title)}">⚠</span>`
+}
+
 // HTML pretty_name primitive. Rendered output is display-only and must never be
 // fed back into behavior.
 export function agentNameHtml(pretty_name, friendlyName = '') {
@@ -375,8 +390,8 @@ function recipientNicksHtml(recipients, ctx, m) {
         ? period.at
         : agentNameTextOnly(id, getAgents, agentLabel(id))
       const now = period?.now ?? null
-      const title = now != null ? ` title="now: ${esc(now)} · ${esc(id || '')}"` : ''
-      return `<span class="agent-nick ${getNickClass(id)}" data-agent-id="${esc(id)}"${title}>${leadingPrettyGlyphHtml(id, getAgents)}${esc(nick)}</span>`
+      const title = now != null ? `now: ${now} · ${id || ''}` : ''
+      return `<span class="agent-nick ${getNickClass(id)}" data-agent-id="${esc(id)}"${agentNameTitle(id, ctx, title)}>${leadingPrettyGlyphHtml(id, getAgents)}${esc(nick)}</span>${agentLaunchWarningIcon(id, ctx)}`
     })
     .join('<span class="recipient-separator">,</span>')
 }
@@ -399,8 +414,7 @@ export function renderChatLine(m, ctx) {
   const periodNick = (id, stamped) => stamped != null
     ? stamped
     : agentNameTextOnly(id, getAgents, agentLabel(id))
-  const nowTitle = (id, nowName) => nowName != null
-    ? ` title="now: ${esc(nowName)} · ${esc(id || '')}"` : ''
+  const nowTitle = (id, nowName) => agentNameTitle(id, ctx, nowName != null ? `now: ${nowName} · ${id || ''}` : '')
 
   // Timer countdown: live countdown for active timers. Remaining is computed
   // from data-timer-until at render time and re-ticked each second by the
@@ -413,14 +427,14 @@ export function renderChatLine(m, ctx) {
     const secs = r % 60
     const timeStr = mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`
     const msg = esc(m._timerMessage)
-    return `<div class="chat-line chat-timer-countdown" data-msg-from="${esc(m.from || '')}" data-timer-until="${esc(m._timerUntil || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> <span class="timer-msg">\u23F1 <span class="ticker-countdown">${timeStr}</span> \u2192 ${msg}</span></div>`
+    return `<div class="chat-line chat-timer-countdown" data-msg-from="${esc(m.from || '')}" data-timer-until="${esc(m._timerUntil || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="timer-msg">\u23F1 <span class="ticker-countdown">${timeStr}</span> \u2192 ${msg}</span></div>`
   }
   // Timer cancelled in its grace window \u2014 struck, terminal.
   if (m._timerCancelled) {
     const nick = agentLabel(m.from)
     const cls = getNickClass(m.from)
     const msg = esc(timerDoneLabel(m._timerMessage))
-    return `<div class="chat-line chat-timer-cancelled" data-msg-from="${esc(m.from || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> <span class="timer-msg">\uD83D\uDEAB ${msg} \u2014 cancelled</span></div>`
+    return `<div class="chat-line chat-timer-cancelled" data-msg-from="${esc(m.from || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="timer-msg">\uD83D\uDEAB ${msg} \u2014 cancelled</span></div>`
   }
   // Timer fired \u2014 terminal, but stays in the log so the countdown's outcome
   // remains visible. A timer is a chat event: it counts to zero and then sits
@@ -430,21 +444,21 @@ export function renderChatLine(m, ctx) {
     const nick = agentLabel(m.from)
     const cls = getNickClass(m.from)
     const msg = esc(timerDoneLabel(m._timerMessage))
-    return `<div class="chat-line chat-timer-fired" data-msg-from="${esc(m.from || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> <span class="timer-msg">\u2705 ${msg}</span></div>`
+    return `<div class="chat-line chat-timer-fired" data-msg-from="${esc(m.from || '')}"><span class="chat-ts">${timeShort(m.timestamp)}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="timer-msg">\u2705 ${msg}</span></div>`
   }
   // Compacting indicator
   if (m._compacting) {
     const nick = agentLabel(m.from)
     const cls = getNickClass(m.from)
     const ts = timeShort(m.timestamp)
-    return `<div class="chat-line compacting"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> compacting...</div>`
+    return `<div class="chat-line compacting"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} compacting...</div>`
   }
   // Unreachable indicator
   if (m._unreachable) {
     const nick = agentLabel(m.from)
     const cls = getNickClass(m.from)
     const ts = timeShort(m.timestamp)
-    return `<div class="chat-line unreachable"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> unreachable</div>`
+    return `<div class="chat-line unreachable"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} unreachable</div>`
   }
   // Chat break markers: skip
   if (m._chatBreak) return ''
@@ -454,7 +468,7 @@ export function renderChatLine(m, ctx) {
     const cls = getNickClass(m.from)
     const ts = timeShort(m.timestamp)
     const msg = esc((m.text || '').replace(/^⏰\s*/, ''))
-    return `<div class="chat-line chat-timer-msg"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}">${esc(nick)}</span> <span class="timer-msg">\u23F1 ${msg}</span></div>`
+    return `<div class="chat-line chat-timer-msg"><span class="chat-ts">${ts}</span> <span class="agent-nick ${cls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="timer-msg">\u23F1 ${msg}</span></div>`
   }
 
   // System notices — brief activity events, no routing
@@ -502,8 +516,8 @@ export function renderChatLine(m, ctx) {
     const isFromUser = isHumanId(m.from)
     const fromPrettyGlyph = leadingPrettyGlyphHtml(m.from, getAgents)
     const nickHtml = isFromUser
-      ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${esc(nick)}:</span></span>`
-      : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${fromPrettyGlyph}${esc(nick)}</span><span class="chat-arrow">&rarr;</span>${recipientNicksHtml(recipients, ctx, m)}:</span>`
+      ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span>`
+      : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${nowTitle(m.from, m.fromNameNow)}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}<span class="chat-arrow">&rarr;</span>${recipientNicksHtml(recipients, ctx, m)}:</span>`
     const gapClass = bigGapClass(m, ctx)
     return `<div class="chat-line terminal-msg ${dimClass}${isFromUser ? ' from-user' : ''}${gapClass}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span> <span class="terminal-source-mark" title="from a terminal">${terminalGlyphHtml()}</span> ${nickHtml} ${text}</div>`
   }
@@ -522,7 +536,7 @@ export function renderChatLine(m, ctx) {
     return `<div class="chat-line plan-approval-card" data-agent-id="${agentId}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}">
       <span class="chat-ts">${ts}</span>
       <div class="lifecycle-card lc-plan-approval">
-        <div class="lc-header"><span class="lc-icon">\uD83D\uDCCB</span> <span class="lc-title">Ready to proceed</span> <span class="lc-routing"><span class="${agentCls}">${label}</span> wants to start implementation</span></div>
+        <div class="lc-header"><span class="lc-icon">\uD83D\uDCCB</span> <span class="lc-title">Ready to proceed</span> <span class="lc-routing"><span class="${agentCls}"${agentNameTitle(m._agentId || m.from || '', ctx)}>${label}</span>${agentLaunchWarningIcon(m._agentId || m.from || '', ctx)} wants to start implementation</span></div>
         ${planHtml}
         <div class="plan-approval-hint">Reply <strong>yes</strong> / <strong>no</strong> in chat, or use buttons above</div>
       </div></div>`
@@ -545,7 +559,7 @@ export function renderChatLine(m, ctx) {
     const snippet = m._snippet ? `<div class="lc-prompt-body"><pre>${esc(m._snippet)}</pre></div>` : ''
     return `<div class="chat-line" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts">${ts}</span>
       <div class="lifecycle-card lc-attention ${cardCls}${responseCls}" data-lc-type="attention" data-agent-id="${esc(m.from)}">
-        <div class="lc-header"><span class="lc-icon">\u26A0</span> <span class="lc-title">${reason}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(m.from)}">${label}</span></span>${actionBtns}</div>${snippet}
+        <div class="lc-header"><span class="lc-icon">\u26A0</span> <span class="lc-title">${reason}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${label}</span>${agentLaunchWarningIcon(m.from, ctx)}</span>${actionBtns}</div>${snippet}
       </div></div>`
   }
 
@@ -558,7 +572,7 @@ export function renderChatLine(m, ctx) {
     const agentCls = getNickClass(m.from)
     return `<div class="chat-line"><span class="chat-ts">${ts}</span>
       <div class="lifecycle-card lc-attention lc-terminal-card" data-lc-type="attention" data-agent-id="${esc(m.from)}">
-        <div class="lc-header"><span class="lc-icon">\u26A0</span> <span class="lc-title">${reason}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(m.from)}">${label}</span></span></div>
+        <div class="lc-header"><span class="lc-icon">\u26A0</span> <span class="lc-title">${reason}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${label}</span>${agentLaunchWarningIcon(m.from, ctx)}</span></div>
       </div></div>`
   }
 
@@ -609,7 +623,7 @@ export function renderChatLine(m, ctx) {
       <div class="lifecycle-card lc-delegate${hasBody ? ' lc-collapsible' : ''}" data-task-id="${esc(taskId)}" data-lc-type="delegate">
         <div class="drag-handle" title="Drag"></div>
         ${collapseShellHtml}
-        <div class="lc-header"><span class="lc-icon">\u25B6</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(fromLabel)}</span> <span class="lc-arrow">\u2192</span> <span class="agent-nick ${toCls}" data-agent-id="${esc(toId)}">${esc(toLabel)}</span></span></div>
+        <div class="lc-header"><span class="lc-icon">\u25B6</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(fromLabel)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="lc-arrow">\u2192</span> <span class="agent-nick ${toCls}" data-agent-id="${esc(toId)}"${agentNameTitle(toId, ctx)}>${esc(toLabel)}</span>${agentLaunchWarningIcon(toId, ctx)}</span></div>
         ${scheduleHtml}
         ${toggleHtml}
         ${moreHtml}
@@ -625,7 +639,7 @@ export function renderChatLine(m, ctx) {
     return `<div class="chat-line" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span>
       <div class="lifecycle-card lc-done" data-task-id="${esc(taskId)}" data-lc-type="done">
         <div class="drag-handle" title="Drag"></div>
-        <div class="lc-header"><span class="lc-icon">\u2713</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(agentId)}">${esc(agentName)}</span></span></div>
+        <div class="lc-header"><span class="lc-icon">\u2713</span> <span class="lc-title">${desc}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${agentCls}" data-agent-id="${esc(agentId)}"${agentNameTitle(agentId, ctx)}>${esc(agentName)}</span>${agentLaunchWarningIcon(agentId, ctx)}</span></div>
       </div></div>`
   }
   if (/^\*\*Task bounced back:\*\*/.test(m.text || '')) {
@@ -639,7 +653,7 @@ export function renderChatLine(m, ctx) {
     const feedback = (m.text || '').replace(/^\*\*Task bounced back:\*\*\s*/, '')
     return `<div class="chat-line" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts" draggable="true">${ts}</span>
       <div class="lifecycle-card lc-bounced" data-lc-type="bounced">
-        <div class="lc-header"><span class="lc-icon">\u21A9</span> <span class="lc-title">${esc(feedback)}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(fromLabel)}</span> <span class="lc-arrow">\u2192</span> <span class="agent-nick ${toCls}" data-agent-id="${esc(toId)}">${esc(toLabel)}</span></span></div>
+        <div class="lc-header"><span class="lc-icon">\u21A9</span> <span class="lc-title">${esc(feedback)}</span> <span class="lc-chain"></span> <span class="lc-routing"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(fromLabel)}</span>${agentLaunchWarningIcon(m.from, ctx)} <span class="lc-arrow">\u2192</span> <span class="agent-nick ${toCls}" data-agent-id="${esc(toId)}"${agentNameTitle(toId, ctx)}>${esc(toLabel)}</span>${agentLaunchWarningIcon(toId, ctx)}</span></div>
       </div></div>`
   }
 
@@ -818,22 +832,22 @@ export function renderChatLine(m, ctx) {
   // Queued local messages reached the durable outbox and will deliver on
   // reconnect. They are not resendable failures.
   if (m._queued) {
-    return `<div class="chat-line from-user chat-queued" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}" data-queued-tempid="${esc(m._tempId || '')}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(nick)}:</span></span> ${displayText} <span class="chat-queued-text">waiting for connection</span></div>`
+    return `<div class="chat-line from-user chat-queued" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}" data-queued-tempid="${esc(m._tempId || '')}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span> ${displayText} <span class="chat-queued-text">waiting for connection</span></div>`
   }
   // Failed local messages
   if (m._failed) {
     const tempId = esc(m._tempId || '')
-    return `<div class="chat-line from-user" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}" data-failed-tempid="${tempId}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(nick)}:</span></span> ${displayText} <span class="chat-warning">\u26A0 not sent</span> <button class="chat-resend-btn" data-resend-to="${esc(recipients.join('|'))}" data-resend-text="${esc(m.text || '')}" data-resend-tempid="${tempId}" title="Resend">\u21BB</button><button class="chat-dismiss-failed-btn" data-dismiss-tempid="${tempId}" title="Dismiss failed message" aria-label="Dismiss failed message">&times;</button></div>`
+    return `<div class="chat-line from-user" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}" data-failed-tempid="${tempId}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span> ${displayText} <span class="chat-warning">\u26A0 not sent</span> <button class="chat-resend-btn" data-resend-to="${esc(recipients.join('|'))}" data-resend-text="${esc(m.text || '')}" data-resend-tempid="${tempId}" title="Resend">\u21BB</button><button class="chat-dismiss-failed-btn" data-dismiss-tempid="${tempId}" title="Dismiss failed message" aria-label="Dismiss failed message">&times;</button></div>`
   }
   // Voicemail
   if (m._voicemail) {
     const vmColor = m._voicemailReason === 'unreachable' ? 'var(--red, #e55)' : 'var(--orange)'
     const vmLabel = m._voicemailReason || 'queued'
-    return `<div class="chat-line from-user chat-queued chat-voicemail" data-vm-color="${vmColor}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(nick)}:</span></span> ${displayText} <span class="chat-voicemail-label">${vmLabel}</span></div>`
+    return `<div class="chat-line from-user chat-queued chat-voicemail" data-vm-color="${vmColor}" data-msg-ts="${esc(m.timestamp || '')}" data-msg-from="${esc(m.from || '')}" data-msg-id="${esc(String(m._dbId || ''))}"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span> ${displayText} <span class="chat-voicemail-label">${vmLabel}</span></div>`
   }
   // Retracted messages
   if (m._retracted) {
-    return `<div class="chat-line from-user chat-retracted"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}">${esc(nick)}:</span></span> ${displayText}</div>`
+    return `<div class="chat-line from-user chat-retracted"><span class="chat-ts">${ts}</span> <span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${agentNameTitle(m.from, ctx)}>${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}:</span> ${displayText}</div>`
   }
   // Retract button for recent user messages
   const msgAge = Date.now() - new Date(m.timestamp).getTime()
@@ -865,8 +879,8 @@ export function renderChatLine(m, ctx) {
   // keeps its separate job below (line class, and which trailing controls the
   // line carries).
   const nickHtml = showRecipients
-    ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${planBadge}<span class="chat-arrow">${arrowHtml}</span>${toHtml}:</span>`
-    : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${planBadge}:</span>`
+    ? `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}<span class="chat-arrow">${arrowHtml}</span>${toHtml}:</span>`
+    : `<span class="chat-nick"><span class="agent-nick ${fromCls}" data-agent-id="${esc(m.from)}"${fromTitle}>${fromPrettyGlyph}${esc(nick)}</span>${agentLaunchWarningIcon(m.from, ctx)}${planBadge}:</span>`
   // Long message: block display
   const rawLineCount = (m.text || '').split('\n').length
   const isLongMsg = rawLineCount > 20

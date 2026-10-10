@@ -31,7 +31,7 @@ import { buildFailureRetentionText } from '../fleet/build-failure-retention.mjs'
 import { ANCHORED_BOTTOM_TOLERANCE_PX, ANCHORED_FOLLOW_OFF_TOLERANCE_PX } from './anchoredBottomEps.mjs'
 
 // @ts-ignore — vanilla JS module
-import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature } from '../fleet/chat-render.mjs'
+import { renderChatLine, resolveInlineAttachments, esc, chatLineAttachmentRenderSignature, agentNameTitle, agentLaunchWarningIcon } from '../fleet/chat-render.mjs'
 // @ts-ignore — vanilla JS module
 import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 // @ts-ignore — vanilla JS module
@@ -74,6 +74,7 @@ import { TERMINAL_GLYPH_PATHS, TERMINAL_GLYPH_UNAVAILABLE_PATH, TERMINAL_GLYPH_V
 import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
+import { formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
 import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
@@ -1888,9 +1889,10 @@ const nickHexMap = new Map<string, string>()
 let nickIdx = 0
 
 function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, string>) {
+  const agentById = (id: string) => agents.find((agent: any) => agent.id === id)
   const agentLabel = (id: string) => {
     if (!id) return '[unknown]'
-    const a = agents.find((a: any) => a.id === id)
+    const a = agentById(id)
     if (a) return agentDisplayLabel(a)
     return typeof id === 'string' ? id : String(id)
   }
@@ -1916,13 +1918,20 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
   }
   const agentPrettyName = (id: string) => {
     if (!id) return null
-    const a = agents.find((a: any) => a.id === id)
+    const a = agentById(id)
     return a?.pretty_name ?? null
+  }
+  const agentSpawnOptions = (id: string) => formatFleetAgentSpawnOptions(agentById(id)?.metadata)
+  const agentLaunchWarnings = (id: string) => {
+    const warnings = agentById(id)?.metadata?.launchWarnings
+    return Array.isArray(warnings) ? warnings : []
   }
   return {
     agentLabel,
     agentFullName,
     agentPrettyName,
+    agentSpawnOptions,
+    agentLaunchWarnings,
     getNickClass,
     getAgentColor,
     isHumanId: (id: string) => {
@@ -1955,7 +1964,7 @@ function makeCtx(agents: any[], tasks: any[], preambleMacros: Record<string, str
 
 function addEventParticipantIds(ids: Set<string>, event: any) {
   if (!event) return
-  for (const id of [event.from, event.from_id, event.agent, event.agent_id]) {
+  for (const id of [event.from, event.from_id, event.agent, event.agent_id, event._agent, event._agentId]) {
     if (typeof id === 'string' && id) ids.add(id)
   }
   if (Array.isArray(event.recipients)) {
@@ -1974,6 +1983,9 @@ function agentRenderSignature(agent: any) {
     agent.metadata?.inPlanMode,
     agent.metadata?.permission_mode,
     agent.metadata?.planModeType,
+    agent.metadata?.modelOptions,
+    agent.metadata?.effort,
+    agent.metadata?.launchWarnings,
   ]
 }
 
@@ -4186,7 +4198,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const planResponseCls = m._planResponse === 'approved' ? ' plan-card-approved' : m._planResponse === 'supervised' ? ' plan-card-supervised' : m._planResponse === 'rejected' ? ' plan-card-rejected' : ''
         const html = `<div class="plan-card${planResponseCls}" data-agent-id="${esc(agentId)}">` +
           `<div class="plan-card-header"><span class="plan-card-icon">📋</span>` +
-          `<span class="plan-card-title">Plan from <strong>${esc(agentName)}</strong></span></div>` +
+          `<span class="plan-card-title">Plan from <strong${agentNameTitle(agentId, renderCtx)}>${esc(agentName)}</strong>${agentLaunchWarningIcon(agentId, renderCtx)}</span></div>` +
           `<div class="plan-card-body">${planBodyHtml}</div>` +
           `<div class="plan-card-actions">` +
           `<button class="plan-approve-btn" data-agent-id="${esc(agentId)}">✓ Auto</button>` +
@@ -4202,7 +4214,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const targetId = m.recipients?.[0] || ''
         const targetAgent = agentObjs.find((a: any) => a.id === targetId)
         const targetName = targetAgent?.friendly_name || targetId.replace('fleet:', '')
-        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong>${esc(targetName)}</strong></span></div>`
+        const html = `<div class="kill-session-card"><span class="kill-session-icon">⚡</span><span class="kill-session-text">Session killed: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}</span></div>`
         items.push({ key: m._dbId || m._tempId || `${m.timestamp}:${m.from}:kill`, html })
       } else if (m.type === 'interrupt') {
         flushActivity()
@@ -4212,7 +4224,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const targetId = m.recipients?.[0] || ''
         const targetAgent = agentObjs.find((a: any) => a.id === targetId)
         const targetName = targetAgent?.friendly_name || targetId.replace('fleet:', '')
-        const html = `<div class="kill-session-card"><span class="kill-session-icon">⏸</span><span class="kill-session-text">Interrupted: <strong>${esc(targetName)}</strong></span></div>`
+        const html = `<div class="kill-session-card"><span class="kill-session-icon">⏸</span><span class="kill-session-text">Interrupted: <strong${agentNameTitle(targetId, renderCtx)}>${esc(targetName)}</strong>${agentLaunchWarningIcon(targetId, renderCtx)}</span></div>`
         items.push({ key: m._dbId || m._tempId || `${m.timestamp}:${m.from}:interrupt`, html })
       } else {
         flushActivity()
@@ -4247,13 +4259,14 @@ function FleetChatInner({ shape }: { shape: any }) {
           ? renderCtx
           : { ...renderCtx, renderMarkdown: (input: string) => tldaRenderMarkdown(input, lineMacros) }
         const itemKey = m._dbId || m._tempId || `${m.timestamp}:${m.from}`
-        const participantRenderKey = [m.from, ...(m.recipients || []), m.agent, m.agent_id]
-          .filter(Boolean)
-          .map((id: string) => {
-            const agent = agentById.get(id)
-            return agent ? agentRenderSignature(agent).join('~') : id
-          })
-          .join('|')
+        const participantRenderKey = JSON.stringify(
+          [m.from, ...(m.recipients || []), m.agent, m.agent_id, m._agent, m._agentId]
+            .filter(Boolean)
+            .map((id: string) => {
+              const agent = agentById.get(id)
+              return agent ? [id, agentRenderSignature(agent)] : id
+            }),
+        )
         const instrumentedLineCtx = {
           ...lineCtx,
           previousMessageTimestamp: previousChatLineTimestamp,
