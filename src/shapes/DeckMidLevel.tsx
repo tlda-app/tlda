@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
+import { htmlIframeElements } from '../htmlIframeRegistry'
 import { deckLayout, type DeckSlide, type DeckSlideRect } from '../loaders/deckLayout'
 import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
 import './DeckMidLevel.css'
@@ -19,12 +20,13 @@ type DeckPageInfo = {
 }
 
 /**
- * Mid-level deck sketch: every slide as a clickable cell, in place.
+ * Mid-level deck: a clickable cell over every slide, in place.
  *
- * A deck shape is one whole-strip iframe, so without this the deck jumps
- * from full content straight to a blank placeholder. The cells come from the
- * build's page-info.json run through the same deckLayout the loader used, so
- * they sit exactly where the slides are. Clicking one zooms the canvas to it.
+ * The deck's own page stays live underneath, drawn as a sketch by its bridge
+ * (text as bars, figures kept; html-injector.mjs, tlda-gestalt). The cells
+ * come from the build's page-info.json run through the same deckLayout the
+ * loader used, so they sit exactly over the slides. Hovering one shows that
+ * slide in full; clicking one zooms the canvas to it.
  */
 export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const editor = useEditor()
@@ -62,17 +64,24 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
     void load()
     return () => { live = false; controller.abort() }
   }, [shape.props.url])
-  // Canvas-space lengths shrink with the zoom; sizing against it keeps
-  // titles, padding, and the cell hairline constant in screen px.
+  // Canvas-space lengths shrink with the zoom; sizing against it keeps the
+  // cell hairline constant in screen px.
   const z = Math.max(zoom, SPATIAL_MAP_ZOOM)
-  const titlePx = 13 / z
-  const padPx = 10 / z
   const hairPx = 1.2 / z
+  // Pen and highlighter marks go to the canvas; the cells only take the
+  // pointer under select and hand.
+  const cellsTakePointer = useValue(`deck-mid-tool-${shape.id}`, () => {
+    const tool = editor.getCurrentToolId()
+    return tool === 'select' || tool === 'hand'
+  }, [editor, shape.id])
+  const reveal = (slide: { h: number; v: number } | null) => {
+    htmlIframeElements.get(shape.id)?.contentWindow?.postMessage({ type: 'tlda-gestalt-reveal', slide }, '*')
+  }
   return (
     <HTMLContainer>
       <div
         className="deck-mid-level"
-        style={{ width: shape.props.w, height: shape.props.h }}
+        style={{ width: shape.props.w, height: shape.props.h, pointerEvents: cellsTakePointer ? undefined : 'none' }}
       >
         {cells.map(cell => (
           <button
@@ -86,6 +95,8 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
               height: cell.rect.height,
               boxShadow: `inset 0 0 0 ${hairPx}px color-mix(in srgb, currentColor 22%, transparent)`,
             }}
+            onPointerEnter={() => reveal({ h: cell.rect.indexh, v: cell.rect.indexv })}
+            onPointerLeave={() => reveal(null)}
             onPointerDown={(event) => stopEventPropagation(event)}
             onClick={() => {
               editor.zoomToBounds({
@@ -95,15 +106,8 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
                 h: cell.rect.height,
               }, { animation: { duration: 300 } })
             }}
-            title={cell.title}
-          >
-            <span
-              className="deck-mid-cell-title"
-              style={{ fontSize: titlePx, top: padPx, left: padPx, right: padPx }}
-            >
-              {cell.title}
-            </span>
-          </button>
+            aria-label={cell.title}
+          />
         ))}
       </div>
     </HTMLContainer>

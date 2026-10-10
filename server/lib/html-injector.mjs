@@ -2092,6 +2092,60 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
   });
 
+  // Mid-zoom sketch of a deck (the parent asks for it below a zoom level):
+  // text drawn as gray bars, headings darker, figures kept and stilled, every
+  // fragment in its final state. A slide the parent marks revealed shows in
+  // full. CSS only; the layout is the deck's own.
+  var GESTALT_SLIDE = 'html.tlda-gestalt .reveal .slides section:not(.tlda-gestalt-reveal)';
+  var GESTALT_TEXT = ':is(p, li, dt, dd, td, th, figcaption, blockquote)';
+  var GESTALT_HEAD = ':is(h1, h2, h3, h4, h5, h6)';
+  var GESTALT_ALL = ':is(p, li, dt, dd, td, th, figcaption, blockquote, pre, h1, h2, h3, h4, h5, h6)';
+  function gestaltBars(color) {
+    return 'repeating-linear-gradient(to bottom, transparent 0 0.3lh, ' + color + ' 0.3lh 0.75lh, transparent 0.75lh 1lh) !important';
+  }
+  function ensureGestaltStyle() {
+    if (document.getElementById('tlda-gestalt-style')) return;
+    var style = document.createElement('style');
+    style.id = 'tlda-gestalt-style';
+    style.textContent = [
+      GESTALT_SLIDE + ' ' + GESTALT_ALL + ', ' + GESTALT_SLIDE + ' ' + GESTALT_ALL + ' :not(svg):not(svg *) { color: transparent !important; text-shadow: none !important; }',
+      GESTALT_SLIDE + ' ' + GESTALT_TEXT + ' { background-image: ' + gestaltBars('#cfd4d9') + '; }',
+      GESTALT_SLIDE + ' ' + GESTALT_HEAD + ' { background-image: ' + gestaltBars('#8e959c') + '; }',
+      GESTALT_SLIDE + ' :is(pre, mjx-container[display="true"], .math.display, .katex-display) { background: #e2e6e9 !important; border-radius: 4px; }',
+      GESTALT_SLIDE + ' .fragment:not(.fade-out):not(.current-visible) { opacity: 1 !important; visibility: inherit !important; }',
+      GESTALT_SLIDE + ' .fragment.fade-out { visibility: hidden !important; }',
+      GESTALT_SLIDE + ' svg * { animation-play-state: paused !important; }',
+    ].join(' ');
+    (document.head || document.documentElement).appendChild(style);
+  }
+  function setGestalt(on) {
+    if (on) ensureGestaltStyle();
+    document.documentElement.classList.toggle('tlda-gestalt', !!on);
+    var svgs = document.querySelectorAll('svg');
+    for (var i = 0; i < svgs.length; i++) {
+      var svg = svgs[i];
+      if (on && svg.pauseAnimations) svg.pauseAnimations();
+      else if (!on && svg.unpauseAnimations) svg.unpauseAnimations();
+    }
+    if (!on) revealGestaltSlide(null);
+  }
+  function revealGestaltSlide(at) {
+    var shown = document.querySelectorAll('section.tlda-gestalt-reveal');
+    for (var i = 0; i < shown.length; i++) shown[i].classList.remove('tlda-gestalt-reveal');
+    if (!at || typeof Reveal === 'undefined' || !Reveal.getSlide) return;
+    var node = Reveal.getSlide(at.h, at.v);
+    // A vertical stack nests slides in an outer section; reveal both.
+    while (node && node.nodeName && node.nodeName.toLowerCase() === 'section') {
+      node.classList.add('tlda-gestalt-reveal');
+      node = node.parentElement;
+    }
+  }
+  window.addEventListener('message', function(e) {
+    if (!e.data || !deckMode) return;
+    if (e.data.type === 'tlda-gestalt') setGestalt(!!e.data.on);
+    else if (e.data.type === 'tlda-gestalt-reveal') revealGestaltSlide(e.data.slide);
+  });
+
   // Registered outside init for the same reason: images whose bytes arrive
   // before Reveal is ready are already complete at the first pass, and every
   // later arrival fires this natively. Reveal swaps data-src to src in its

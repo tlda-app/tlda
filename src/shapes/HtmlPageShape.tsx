@@ -641,10 +641,16 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
   if (level === 'map') {
     return <HTMLContainer><MapPagePlaceholder shape={shape} /></HTMLContainer>
   }
-  if (level === 'mid' && String(shape.props.url || '').includes('_tldaDeck=1')) {
-    return <DeckMidLevel shape={shape} />
-  }
-  return <HtmlPageComponent shape={shape} />
+  // A deck at mid zoom keeps its live page, drawn as a sketch, with the
+  // slide cells over it. One tree for both levels, so crossing the zoom
+  // threshold never remounts (reloads) the deck.
+  const deckSketch = level === 'mid' && String(shape.props.url || '').includes('_tldaDeck=1')
+  return (
+    <>
+      <HtmlPageComponent shape={shape} gestalt={deckSketch} />
+      {deckSketch ? <DeckMidLevel shape={shape} /> : null}
+    </>
+  )
 }
 
 function MapPagePlaceholder({ shape }: { shape: any }) {
@@ -710,7 +716,13 @@ function applyIframeDarkMode(iframe: HTMLIFrameElement, dark: boolean) {
   iframe.contentWindow?.postMessage({ type: 'tlda-dark-mode', dark }, '*')
 }
 
-function HtmlPageComponent({ shape }: { shape: any }) {
+// The deck's mid-zoom look: the bridge draws text as bars and keeps figures,
+// so the whole deck reads at a glance (html-injector.mjs, tlda-gestalt).
+function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
+  iframe.contentWindow?.postMessage({ type: 'tlda-gestalt', on }, '*')
+}
+
+function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: boolean }) {
   const editor = useEditor()
   const [isDark, setIsDark] = useState(
     () => document.documentElement.dataset.theme === 'dark'
@@ -994,6 +1006,14 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     applyIframeDarkMode(iframe, isDark)
   }, [isDark])
 
+  const gestaltRef = useRef(gestalt)
+  gestaltRef.current = gestalt
+  useEffect(() => {
+    const iframe = iframeRef.current
+    if (!iframe) return
+    applyIframeGestalt(iframe, gestalt)
+  }, [gestalt])
+
   // The shape URL whose load produced a server error body instead of a
   // document, or null when the frame holds a document (or nothing has loaded
   // yet). Set from the load event, which fires for HTTP errors too. The
@@ -1034,6 +1054,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     noteHtmlIframeLoaded(shape.id, iframe)
     readPageInert(iframe)
     applyIframeDarkMode(iframe, isDark)
+    applyIframeGestalt(iframe, gestaltRef.current)
     // Bind any rgl WebGL figures in this deck to the shared orientation props.
     // Runs on every load, including the remount that follows the viewport-gated
     // teardown below — that remount is why a figure would otherwise silently
