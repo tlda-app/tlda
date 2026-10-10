@@ -390,7 +390,11 @@ export function createSourceRoomDaemon({
     // So it stands on `tlda/<project>` like every other checkout, and is bound
     // like every other checkout. `standOnWorkBranch` is the same call the disk
     // route makes; it was simply never made here.
-    gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null })
+    //
+    // No declared selection, explicitly: `bindSource` merges over the prior
+    // binding, so an omitted `documentRoots` would retain a stale persisted
+    // list. The branch decides a room's roots.
+    gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null, documentRoots: [] })
       sharedGitStarted = true
       await gitSync.sync(projectRecord ? [projectRecord] : [])
       const stood = await standRoomOnProjectBranch(project, join(paths.root, 'working'))
@@ -1192,7 +1196,7 @@ export function createSourceRoomDaemon({
       // room, and it published the same partial tree with the same deletions.
       gitSync.bindSource(project, root, {
         mainFile: projectRecord.mainFile || null,
-        documentRoots: projectRecord.documentRoots || [],
+        documentRoots: [], // explicit empty clears any selection a previous caller persisted
       })
       // Prepare-only startup for this explicit operation: the runtime exists
       // but neither recover() nor the startup settle runs, so a cold room
