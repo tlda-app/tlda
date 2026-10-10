@@ -4732,7 +4732,7 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 }
 .fleet-source-editor-version-picker {
   position: absolute;
-  left: 8px;
+  right: 8px;
   top: 6px;
   z-index: 3;
   pointer-events: all;
