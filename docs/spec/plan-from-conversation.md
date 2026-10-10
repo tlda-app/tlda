@@ -81,7 +81,12 @@ live description / superseded etc'".
   - superseded parts in a second highlighter color;
   - talk that adds nothing left plain.
 
-  The colors are the same two his highlighter uses for corrections, so re-marking a passage changes its status.
+  The marks are real highlighter strokes on the canvas, not styling of the text. A highlighter stroke can be
+  seen through and erased (Skip: "you can see through it; it's erasable"):
+  - he erases a wrong mark with the eraser;
+  - he draws a right one with his highlighter;
+  - the agent reads the strokes back by overlap.
+
   Which two colors is his call.
 
   No rewritten summary: the reading is marks on his words.
