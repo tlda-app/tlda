@@ -48,7 +48,7 @@ export function formatViewingHint(ctx, { terse = false } = {}) {
       const sl = ctx.sourceLine
       const srcHint = sl ? ` ${sl.file}:${sl.startLine}${sl.endLine && sl.endLine !== sl.startLine ? '-' + sl.endLine : ''}` : ''
       const where = ctx.slide
-        ? ` slide ${ctx.slide.n}${ctx.slide.title ? ' ' + JSON.stringify(ctx.slide.title) : ''}`
+        ? ` ${ctx.slide.near ? 'near slide' : 'slide'} ${ctx.slide.n}${ctx.slide.title ? ' ' + JSON.stringify(ctx.slide.title) : ''}`
         : ctx.page ? ' p' + (Array.isArray(ctx.page) ? ctx.page.join(',') : ctx.page) : ''
       inner = `viewing ${ctx.doc}${ctx.version ? '@' + ctx.version : ''}${where}${srcHint}${staleHint(ctx)}`
     }

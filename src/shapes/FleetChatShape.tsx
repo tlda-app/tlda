@@ -1389,7 +1389,7 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
   // A deck is one page, so the page number cannot tell slides apart: name
   // the slide in view from the deck's layout.
   const deckPage = doc.deckLayout && doc.pages?.length === 1 ? doc.pages[0] : null
-  if (deckPage?.bounds && viewport && visiblePages.length === 1) {
+  if (deckPage?.bounds && viewport) {
     const b = deckPage.bounds
     const slide = deckSlideInView(
       { x: b.x, y: b.y, w: b.w ?? b.width ?? 0, h: b.h ?? b.height ?? 0 },
@@ -1397,7 +1397,7 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
       doc.slideInfo?.[0]?.slides ?? [],
       viewport,
     )
-    if (slide) ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id }
+    if (slide) ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id, ...(slide.near ? { near: true } : {}) }
   }
   const stale = computeStaleness(mainEd, doc, version, visiblePages, viewport)
   if (stale) ctx.stale = stale
