@@ -392,12 +392,15 @@ async function main() {
       if (outcome && outcome.state === 'done') {
         walkSummary = { slideCount: outcome.slideCount, frameCount: outcome.frameCount, finishedAt: outcome.finishedAt }
         // Merge measured text from the walk's structured frames (same run,
-        // same order — keyed by slide+frame, never mixed across runs).
+        // same order — keyed by slide+frame, never mixed across runs). The
+        // measured line partition rides through: newlines land at the deck's
+        // rendered wraps, and a blank line separates blocks — so deck_read
+        // shows which blocks wrap on the slide.
         const textByKey = new Map()
         for (const f of outcome.frames || []) textByKey.set(`${f.slideIndex}:${f.frame}`, f)
         for (const st of states) {
           const f = textByKey.get(`${st.slideIndex}:${st.frame}`)
-          st.text = f ? f.blocks.map(b => b.text).join('\n') : ''
+          st.text = f ? f.blocks.map(b => b.lines.join('\n')).join('\n\n') : ''
           st.blockCount = f ? f.blocks.length : 0
           st.figureCount = f ? f.figures.length : 0
         }
