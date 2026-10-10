@@ -22,6 +22,7 @@ import * as Y from 'yjs'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
+import { sourceHighlight } from '../sourceHighlight'
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
@@ -1218,6 +1219,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
               extensions: [
                 lineNumbers(),
                 latex(),
+                sourceHighlight,
                 EditorState.readOnly.of(true),
                 EditorView.editable.of(false),
                 EditorView.lineWrapping,
@@ -1355,6 +1357,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             lineNumbers(),
             history({ minDepth: 10000 }),
             latex(),
+            sourceHighlight,
             yCollab(ytext, null),
             ...(mergeDocs
               ? [unifiedMergeView({
@@ -1612,6 +1615,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             lineNumbers(),
             history({ minDepth: 10000 }),
             latex(),
+            sourceHighlight,
             EditorView.lineWrapping,
             sourceEditorTheme,
             EditorView.updateListener.of((update) => {
