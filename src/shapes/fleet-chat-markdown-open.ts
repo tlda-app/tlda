@@ -85,14 +85,33 @@ function managedViewportSize() {
   }
 }
 
-/** Open a chip as a live document of the currently open project. */
-export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
-  const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
-  const sourceRect = sourceEl.getBoundingClientRect()
-  const left = Math.max(12, sourceRect.left)
-  const top = Math.max(12, sourceRect.bottom + 8)
-  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
-  const chipAnchor = clientPointToPage(mainEditor, { x: left, y: top })
+type ClientRectLike = { left: number; top: number; right: number; bottom: number; width: number; height: number }
+
+type LiveMarkdownViewerOptions = {
+  mainEditor: Editor
+  /** Page point the column is placed from. */
+  anchor: { x: number; y: number }
+  /** Where the viewer is placed on screen, read when the viewer opens. */
+  placementRect: () => ClientRectLike
+  title: string
+  sourcePath?: string
+  sourceUrl?: string
+  sourceShapeId?: string
+  logPrefix: string
+  showError?: (message: string) => void
+  projectName?: string | null
+}
+
+/**
+ * Resolve a chip's file as a live document of the open project and open it in
+ * the managed viewer. Clicking a chip and dropping one on the canvas both open
+ * through here. The drop used to resolve on its own -- without the chip's
+ * uploaded copy (`sourceUrl`), so a file on another machine could not resolve --
+ * and to build a separate fleet-docview panel. Click worked; drag did not
+ * (Skip, 2026-10-10).
+ */
+export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Promise<void> {
+  const { mainEditor, anchor, placementRect, title, sourcePath, sourceUrl, sourceShapeId, logPrefix, showError } = options
 
   // The open document, not the address bar: pathname routes and in-app
   // navigation open projects ?project= never names, and every chip in such
@@ -134,27 +153,26 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
       return
     }
     const url = `/docs/${projectName}/${resolved.outputFile}?t=${Date.now()}`
-    return createTemporaryMarkdownColumn(mainEditor, chipAnchor, title, '', {
-      sourceChatShapeId: sourceShapeId,
+    return createTemporaryMarkdownColumn(mainEditor, anchor, title, '', {
+      ...(sourceShapeId ? { sourceChatShapeId: sourceShapeId } : {}),
       materializedDoc: projectName,
       materializedFile: resolved.outputFile,
     }, url)
   }).then((result) => {
     if (!result?.bounds) return
-    const chipRect = sourceEl.getBoundingClientRect()
-    const placementRect = placementEl?.getBoundingClientRect() ?? chipRect
+    const placement = placementRect()
     dispatchManagedAnnotationViewerRequest({
       surfaceKey: result.surface.surfaceId,
       bounds: { x: result.bounds.x, y: result.bounds.y, w: result.bounds.w, h: result.bounds.h },
       shapeIds: [result.surface.payload.shapeId],
       label: title || 'Markdown chip',
       chipRect: {
-        left: placementRect.left,
-        top: placementRect.top,
-        right: placementRect.right,
-        bottom: placementRect.bottom,
-        width: placementRect.width,
-        height: placementRect.height,
+        left: placement.left,
+        top: placement.top,
+        right: placement.right,
+        bottom: placement.bottom,
+        width: placement.width,
+        height: placement.height,
       },
       useFullBounds: true,
       pinned: true,
@@ -169,6 +187,28 @@ export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<
       error: err instanceof Error ? err.message : String(err),
     })
     showError?.(CHIP_OPEN_FAILED)
+  })
+}
+
+
+/** Open a clicked chip as a live document of the currently open project. */
+export function openChatMarkdownColumn(options: MarkdownColumnOptions): Promise<void> {
+  const { editor, sourceShapeId, title, sourceEl, placementEl, sourcePath, sourceUrl, logPrefix, showError } = options
+  const sourceRect = sourceEl.getBoundingClientRect()
+  const left = Math.max(12, sourceRect.left)
+  const top = Math.max(12, sourceRect.bottom + 8)
+  const mainEditor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__ || editor
+  return openLiveMarkdownViewer({
+    mainEditor,
+    anchor: clientPointToPage(mainEditor, { x: left, y: top }),
+    placementRect: () => (placementEl ?? sourceEl).getBoundingClientRect(),
+    title,
+    sourcePath,
+    sourceUrl,
+    sourceShapeId,
+    logPrefix,
+    showError,
+    projectName: options.projectName,
   })
 }
 

@@ -39,7 +39,7 @@ import {
   frameFromHudPresence,
   type FleetInteractionFrame,
 } from '../wm/fleet-interaction-frame'
-import { CHIP_OPEN_FAILED } from './fleet-chat-markdown-open'
+import { CHIP_OPEN_FAILED, openLiveMarkdownViewer } from './fleet-chat-markdown-open'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
   applyFilterPreviewWithIntent,
@@ -291,18 +291,24 @@ async function createMarkdownDocviewShapeFromPill(
       showError?.(CHIP_OPEN_FAILED)
       return true
     }
-    const resolved = await resolveLiveMarkdownPart(projectName, filePath, title)
-    if (!resolved) {
-      console.error('[fleet-pill] markdown chip drop could not resolve; opening no document')
-      showError?.(CHIP_OPEN_FAILED)
-      return true
-    }
-    await createMarkdownDocviewFromContent(editor, pagePoint, title, '', {
-      materializedDoc: projectName,
-      materializedFile: resolved.outputFile,
-      sharedDocPath: filePath,
-      sharedDoc: true,
-    }, resolved.url)
+    // Open exactly as a click on the same chip does, placed at the drop point.
+    // This used to resolve without the chip's uploaded copy and build its own
+    // fleet-docview panel; the click's path embedded the document and this one
+    // did not.
+    await openLiveMarkdownViewer({
+      mainEditor: editor,
+      anchor: pagePoint,
+      placementRect: () => {
+        const c = pagePointToClient(editor, pagePoint)
+        return { left: c.x, top: c.y, right: c.x, bottom: c.y, width: 0, height: 0 }
+      },
+      title,
+      sourcePath: filePath,
+      sourceUrl: fileUrl,
+      logPrefix: 'fleet-pill',
+      showError,
+      projectName,
+    })
     return true
   } catch (e) {
     console.error('[fleet-pill] markdown chip drop failed; opening no document:', e instanceof Error ? e.message : e)
