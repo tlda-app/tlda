@@ -128,7 +128,7 @@ function applyNormalizedOptions(params = {}, modelSpec = {}) {
   }
 }
 
-function spawnOptionMetadata(params = {}) {
+function spawnOptionMetadata(params = {}, modelSpec = {}) {
   const options = params.modelOptions && typeof params.modelOptions === 'object' && !Array.isArray(params.modelOptions)
     ? params.modelOptions
     : {}
@@ -136,7 +136,29 @@ function spawnOptionMetadata(params = {}) {
   for (const [key, value] of Object.entries(options)) {
     if (value != null && value !== '') clean[key] = String(value)
   }
-  return Object.keys(clean).length ? { modelOptions: clean } : {}
+  // The launch warnings go on the row for the same reason the options do: the
+  // mint is the only place that knows them, and until now the only copy went
+  // into the minting agent's reply text and was then gone. Skip, 2026-10-10:
+  // "i have zero visability into effort levels" / "'launch warnings' should
+  // appear as like, fucking a warning icon next to the agents name in chat".
+  // An agent still RUNNING at a warned configuration was unreadable from any
+  // surface, which is how a seat gets minted past a warning and nobody can
+  // see it afterwards.
+  const raw = Array.isArray(modelSpec?.normalizedModelRequest?.warnings)
+    ? modelSpec.normalizedModelRequest.warnings
+    : []
+  const launchWarnings = raw
+    .filter(w => w && w.message)
+    .map(w => ({
+      option: String(w.option || ''),
+      value: String(w.value || ''),
+      model: String(w.model || ''),
+      message: String(w.message),
+    }))
+  return {
+    ...(Object.keys(clean).length ? { modelOptions: clean } : {}),
+    ...(launchWarnings.length ? { launchWarnings } : {}),
+  }
 }
 
 function resolveLaunchSpec(rawModel, config, kwargs = {}) {
@@ -677,7 +699,7 @@ async function spawnFresh(params) {
                 model,
                 effort: params.effort,
                 kind: requestedKind,
-                metadata: { ...permissionMetadata(launchPolicy.permissionGrant, launchPolicy.leasePolicy), ...spawnOptionMetadata(params) },
+                metadata: { ...permissionMetadata(launchPolicy.permissionGrant, launchPolicy.leasePolicy), ...spawnOptionMetadata(params, modelSpec) },
                 machineId: params.machineId,
                 api,
                 ...shellReservationOptions(params),
@@ -690,7 +712,7 @@ async function spawnFresh(params) {
                 model,
                 effort: params.effort,
                 kind: requestedKind,
-                metadata: { ...permissionMetadata(launchPolicy.permissionGrant, launchPolicy.leasePolicy), ...spawnOptionMetadata(params) },
+                metadata: { ...permissionMetadata(launchPolicy.permissionGrant, launchPolicy.leasePolicy), ...spawnOptionMetadata(params, modelSpec) },
                 machineId: params.machineId,
                 api,
                 ...shellReservationOptions(params),
