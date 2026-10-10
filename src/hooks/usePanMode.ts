@@ -236,12 +236,39 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
       })
     }
 
+    // A side-button press inside a rendered page (iframe) arrives as a message
+    // from the page's injected script, in the frame's own coordinates. Convert
+    // through the frame's on-screen box (which carries the canvas zoom) and
+    // toggle exactly as a press on tlda's own window does.
+    const handleFrameMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'tlda-pan-toggle') return
+      const frame = Array.from(document.querySelectorAll('iframe'))
+        .find(f => f.contentWindow === e.source)
+      if (!frame) return
+      const rect = frame.getBoundingClientRect()
+      const scaleX = frame.offsetWidth ? rect.width / frame.offsetWidth : 1
+      const scaleY = frame.offsetHeight ? rect.height / frame.offsetHeight : 1
+      const clientX = rect.left + Number(e.data.clientX || 0) * scaleX
+      const clientY = rect.top + Number(e.data.clientY || 0) * scaleY
+      const newActive = !panModeActive
+      setPanMode(newActive)
+      if (newActive) {
+        lastPosRef.current = { x: clientX, y: clientY }
+        startEdgeRaf()
+      } else {
+        lastPosRef.current = null
+        stopEdgeRaf()
+      }
+    }
+
+    window.addEventListener('message', handleFrameMessage)
     window.addEventListener('mousedown', handleMouseDown, { capture: true })
     window.addEventListener('mouseup', preventNav, { capture: true })
     window.addEventListener('auxclick', preventNav, { capture: true })
     window.addEventListener('mousemove', handleMouseMove, { passive: true })
 
     return () => {
+      window.removeEventListener('message', handleFrameMessage)
       window.removeEventListener('mousedown', handleMouseDown, { capture: true })
       window.removeEventListener('mouseup', preventNav, { capture: true })
       window.removeEventListener('auxclick', preventNav, { capture: true })
