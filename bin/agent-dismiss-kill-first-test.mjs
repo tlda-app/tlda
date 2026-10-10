@@ -4,6 +4,11 @@
 // process is very likely still running). Confirmed-absent proceeds.
 //
 // Fails against the pre-F1 dismiss, which posted mark-dead with no kill.
+//
+// The resolution read is part of the pin since 2026-10-10: dismiss resolves
+// through the filtered fleet-table lookup (the uncursored /api/state page
+// could not reach a record past page one), so the mock serves that route and
+// throws on anything a case did not expect.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -13,7 +18,11 @@ import { dismissAgent } from '../cli/tlda.mjs'
 function harness({ agents, kill }) {
   const posts = []
   const apiImpl = async (method, url, body) => {
-    if (method === 'GET' && url === '/api/state') return { agents }
+    if (method === 'GET' && url.startsWith('/api/fleet-table')) {
+      const filter = decodeURIComponent(new URLSearchParams(url.split('?')[1] || '').get('filter') || '')
+      const rows = agents.filter(a => a.id === filter || a.friendly_name === filter)
+      return { agents: rows.map(a => ({ id: a.id, name: a.friendly_name, status: a.dead ? 'dead' : 'hibernating' })) }
+    }
     if (method === 'POST' && url === '/api/kill-session') {
       posts.push(['kill-session', body])
       if (kill instanceof Error) throw kill
