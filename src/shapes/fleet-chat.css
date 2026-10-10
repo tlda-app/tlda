@@ -5189,6 +5189,8 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-chat-shape .build-result-error {
   margin: 0 0 4px;
   color: var(--red, #d9342b);
+  /* Captured compiler output is multi-line; collapsing it ran it together. */
+  white-space: pre-wrap;
 }
 .fleet-chat-shape .build-result-last-good {
   margin: 0 0 4px;

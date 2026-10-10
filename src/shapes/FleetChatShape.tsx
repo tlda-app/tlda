@@ -4174,7 +4174,11 @@ function FleetChatInner({ shape }: { shape: any }) {
           : runtimeError
           ? `${runtimeErrorKind === 'capability' ? 'Document capability failed' : 'Runtime error'} — <strong>${esc(projectName)}</strong>`
           : `Build <code>${esc(hash)}</code> — <strong>${esc(projectName)}</strong>`
-        const html = `<div class="build-result-card ${statusCls}">` +
+        // A failure opens with its reason showing. Collapsed, a failed card was
+        // only "Build failed — <project>" over a hidden body, which is the empty
+        // card Skip kept reporting; nothing marked the header as clickable.
+        const openCls = statusCls === 'build-result-failed' && hasDetails ? ' build-result-expanded' : ''
+        const html = `<div class="build-result-card ${statusCls}${openCls}">` +
           `<div class="build-result-header">` +
           `<span class="build-result-icon">🔨</span>` +
           `<span class="build-result-title">${title}</span>` +
