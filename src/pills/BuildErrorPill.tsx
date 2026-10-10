@@ -15,12 +15,8 @@ import type { TLShapeId } from 'tldraw'
 import { ProjectContext } from '../PanelContext'
 import { showBuildErrorInReferenceDocviews } from '../docviewReference'
 import type { BuildError } from '../useYjsSync'
+import { distinctErrors, splitErrorMessage } from './build-error-message.mjs'
 import './BuildErrorPill.css'
-
-/** Strip the leading "! " / "! LaTeX Error: " noise for display. */
-function cleanMessage(msg: string): string {
-  return String(msg).split('\n')[0].replace(/^!\s*/, '').replace(/^LaTeX Error:\s*/i, '')
-}
 
 export function BuildErrorPill() {
   const editor = useEditor()
@@ -54,6 +50,7 @@ export function BuildErrorPill() {
   }, [showList])
 
   if (errors.length === 0) return null
+  const shown = distinctErrors(errors)
 
   return (
     <div className="build-error-container" ref={containerRef}>
@@ -61,12 +58,13 @@ export function BuildErrorPill() {
         className="build-error-badge"
         onClick={() => setShowList(s => !s)}
         onPointerDown={e => e.stopPropagation()}
-        title={errors.length + ' build error' + (errors.length !== 1 ? 's' : '')}
-      >&#9888;{errors.length}</span>
+        title={shown.length + ' build error' + (shown.length !== 1 ? 's' : '')}
+      >&#9888;{shown.length}</span>
       {showList && (
         <div className="build-error-list" onPointerDown={e => e.stopPropagation()}>
-          {errors.map((err, i) => {
+          {shown.map((err, i) => {
             const hasLine = err.line != null
+            const { head, rest } = splitErrorMessage(err.message)
             return (
               <div
                 key={i}
@@ -76,7 +74,8 @@ export function BuildErrorPill() {
                 } : undefined}
               >
                 {hasLine && <span className="build-error-loc">{(err.file || '').split('/').pop()}:{err.line}</span>}
-                {cleanMessage(err.message)}
+                <span className="build-error-head">{head}</span>
+                {rest && <div className="build-error-rest">{rest}</div>}
               </div>
             )
           })}

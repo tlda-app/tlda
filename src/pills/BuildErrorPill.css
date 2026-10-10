@@ -66,6 +66,9 @@ html[data-theme="dark"] {
   margin-right: 6px;
 }
 
+.build-error-head { font-weight: 600; }
+.build-error-rest { margin-top: 3px; opacity: 0.75; }
+
 .build-error-item.clickable { cursor: pointer; }
 .build-error-item.clickable:hover { background: color-mix(in srgb, var(--build-error-pill-color) 8%, transparent); }
 
