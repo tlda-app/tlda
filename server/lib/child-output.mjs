@@ -171,3 +171,18 @@ export function childFailureDetail(error, { maxOutputChars = 4000 } = {}) {
     .join('\n')
   return `${how}. Its last output was:\n${printed}`
 }
+
+/**
+ * A failure's reason followed by its stack, as one block for `build.log`.
+ *
+ * The stack goes under its own `[stack] ` tag. The error list built from the log
+ * (`buildLogErrors`) treats a `[tag] ` line as the end of the entry before it,
+ * and an entry whose reason announces output ("... Its last output was:") keeps
+ * every untagged line that follows. Joined with a bare newline, the worker's JS
+ * stack was kept as part of the reason, so one failure listed its reason a
+ * second time with a stack of tlda's own frames after it. Tagged, the stack
+ * stays in the log where it lives and the reason is listed once.
+ */
+export function reasonWithStack(reason, stack) {
+  return stack ? `${reason}\n[stack] ${stack}` : reason
+}

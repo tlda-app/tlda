@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { reasonWithStack } from './child-output.mjs'
 import test from 'node:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -273,7 +274,7 @@ test('settle preserves a worker-published full log without duplicating the diagn
   const transport = exitTransport(({ onMessage, onExit }) => new Promise(resolve => {
     onMessage({
       t: 'rpc', id: 1, m: 'publishBuildDiagnostics',
-      a: ['doc', instance, `render failed\n${stack}`],
+      a: ['doc', instance, reasonWithStack('render failed', stack)],
     }, {
       send(reply) {
         publishReply = reply
@@ -348,7 +349,7 @@ test('an identical stale log with a failed publication is replaced, not kept', a
   // cannot tell it from this attempt's publication, so only the missing
   // acknowledgment may authorize the replacement.
   const stack = 'Error: render failed\n    at fake-render.mjs:1:1'
-  writeFileSync(join(root, 'doc', 'build.log'), `[build] render failed\n${stack}\n`)
+  writeFileSync(join(root, 'doc', 'build.log'), `[build] ${reasonWithStack('render failed', stack)}\n`)
   const seededAt = Date.now() - 60000
   utimesSync(join(root, 'doc', 'build.log'), seededAt / 1000, seededAt / 1000)
   const transport = exitTransport(({ onMessage, onExit }) => {
@@ -387,7 +388,7 @@ test('settle appends later failure detail to a published log without replacing i
   const transport = exitTransport(({ onMessage, onExit }) => new Promise(resolve => {
     onMessage({
       t: 'rpc', id: 1, m: 'publishBuildDiagnostics',
-      a: ['doc', instance, `render failed\n${stack}`],
+      a: ['doc', instance, reasonWithStack('render failed', stack)],
     }, {
       send(reply) {
         const wrote = reply?.result?.wrote ?? null

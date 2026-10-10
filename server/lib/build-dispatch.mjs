@@ -22,6 +22,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
+import { reasonWithStack } from './child-output.mjs'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
@@ -1636,7 +1637,7 @@ async function recordDisposition(job, state, result = null) {
   if (state === 'complete') return
   if (state !== 'failed') return
   const reason = result?.error || result?.reason || 'build worker exited without recording a reason'
-  const diagnostic = result?.errorStack ? `${reason}\n${result.errorStack}` : reason
+  const diagnostic = reasonWithStack(reason, result?.errorStack)
   // The admission is written first because `recordRevisionPhase` refuses a
   // revision it has never seen; admission normally already exists from the
   // admit path, so this is a no-op that covers only the ordering gap.

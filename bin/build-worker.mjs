@@ -9,6 +9,7 @@
 
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
 import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
+import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
@@ -388,7 +389,7 @@ process.on('message', async (msg) => {
     try {
       const reason = e?.message || String(e)
       const stack = e?.remoteStack || e?.stack
-      const diagnostic = stack ? `${reason}\n${stack}` : reason
+      const diagnostic = reasonWithStack(reason, stack)
       const published = await callParent('publishBuildDiagnostics', [msg.name, instanceProject, diagnostic])
       diagnostics = { wrote: published?.wrote ?? null }
     } catch (diagError) {
