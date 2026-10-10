@@ -62,7 +62,7 @@ export function BuildErrorPill() {
       >&#9888;{shown.length}</span>
       {showList && (
         <div className="build-error-list" onPointerDown={e => e.stopPropagation()}>
-          {shown.map((err, i) => {
+          {shown.map((err: BuildError, i: number) => {
             const hasLine = err.line != null
             const { head, rest } = splitErrorMessage(err.message)
             return (
