@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 // Config isolation BEFORE any tlda import: the upload dir and project store
 // must be temp dirs, never the live ~/.config.
-const root = mkdtempSync(join(tmpdir(), 'tlda-chat-parts-'))
+const root = mkdtempSync(join(tmpdir(), 'tlda-clicked-branch-'))
 const configDir = join(root, 'config')
 const uploadsDir = join(root, 'uploads')
 const projectsDir = join(root, 'projects')
@@ -19,10 +19,9 @@ const express = (await import('express')).default
 const { initProjectStore, closeProjectStore, createProject } = await import('../server/lib/project-store.mjs')
 await initProjectStore(projectsDir)
 const { default: projectsRouter } = await import('../server/routes/projects.mjs')
-const { readProjectPartsManifest } = await import('../server/lib/project-store.mjs')
 
-const PROJECT = 'chat-probe'
-createProject({ name: PROJECT, title: 'chat probe', mainFile: 'main.md', format: 'markdown' })
+const PROJECT = 'clicked-branch-probe'
+createProject({ name: PROJECT, title: 'clicked branch probe', mainFile: 'main.md', format: 'markdown' })
 mkdirSync(join(projectsDir, PROJECT, 'source'), { recursive: true })
 writeFileSync(join(projectsDir, PROJECT, 'source', 'main.md'), '# Main\n')
 
@@ -32,9 +31,9 @@ function writeUpload(name, bytes) {
   return { abs, url: `/api/file?path=${encodeURIComponent(abs)}` }
 }
 
-// The stubs fail LOUDLY: the part path must never touch the daemon, the
-// source room, or the build queue. If it does, the test errors rather than
-// hanging in a 120s publication wait.
+// The daemon stub records submissions and accepts them. The local-adopt leg
+// fails loudly so the route must file the upload into the branch — a re-click
+// of an occupied name is the branch tree's answer, not another submit.
 function stubApp() {
   const calls = []
   const app = express()
@@ -46,7 +45,7 @@ function stubApp() {
   app.locals.sourceRoomDaemon = {
     submitFiles: async (...args) => {
       calls.push(['submitFiles', ...args])
-      throw new Error('source-room must not be touched by the part path')
+      return { status: 200, body: { ok: true, revision: 'test-rev-1' } }
     },
   }
   app.use('/api/projects', projectsRouter)
@@ -69,11 +68,11 @@ async function postParts(app, body) {
   }
 }
 
-test('a chat click with uploaded bytes opens as a part without touching the branch', async () => {
-  // Skip, 2026-10-07: every markdown chip flashed and opened nothing. The
-  // click adopted the checkout path and waited up to 120s for a settle that
-  // never carries scratch files (no document root reaches them), while the
-  // uploaded bytes sat unused. Bytes in hand must open as a part instead.
+test('a click files the upload into the project branch and resolves that file directly', async () => {
+  // Skip, 2026-10-04: "it should be added to whatever fucking project i click
+  // on it from" and "we ONLY have live updating documents. that's the fucking
+  // design." The opened document is the branch file — versioned, editable,
+  // synced, in history — never a display copy under parts/.
   const { app, calls } = stubApp()
   const upload = writeUpload('1791406522606-register-proposals.md', '# Register proposals\n\nv1\n')
   const res = await postParts(app, {
@@ -83,44 +82,24 @@ test('a chat click with uploaded bytes opens as a part without touching the bran
   })
   assert.equal(res.status, 200)
   assert.equal(res.body.ok, true)
-  assert.match(res.body.outputFile, /^chat\/register-proposals-[0-9a-f]{8}\.html$/)
-  assert.equal(calls.length, 0, `part path must not call daemon/source-room: ${JSON.stringify(calls)}`)
-  const manifest = await readProjectPartsManifest(PROJECT)
-  assert.equal(manifest.parts.length, 1)
-  const [part] = manifest.parts
-  assert.equal(part.id, res.body.part.id)
-  assert.match(part.path, /^chat\/register-proposals-[0-9a-f]{8}\.md$/)
-  assert.equal(part.metadata.sourcePath, '/Users/skip/work/teaching/qtm285-materials/_projects/homework-random-variables-and-moments/scratch/register-proposals.md')
+  assert.equal(res.body.kind, 'project-document')
+  assert.equal(res.body.live, true)
+  assert.equal(res.body.projectPath, 'scratch/register-proposals.md')
+  assert.equal(res.body.outputFile, 'scratch/register-proposals.html')
+  assert.equal(res.body.branchAdd.path, 'scratch/register-proposals.md')
+  assert.equal(res.body.branchAdd.reused, false)
+  const submitted = calls.filter(([op]) => op === 'submitFiles')
+  assert.equal(submitted.length, 1, `exactly one submission: ${JSON.stringify(calls)}`)
+  const [, name, body] = submitted[0]
+  assert.equal(name, PROJECT)
+  assert.equal(body.files[0].path, 'scratch/register-proposals.md')
+  assert.equal(body.files[0].content, '# Register proposals\n\nv1\n')
+  assert.equal(body.files[0].encoding, 'utf8')
+  assert.equal(body.expectedRevision, null)
 })
 
-test('re-clicking the same file refreshes the part instead of adding another', async () => {
-  const { app } = stubApp()
-  const first = writeUpload('111-register-proposals.md', '# Register proposals\n\nv1\n')
-  const sourcePath = '/abs/scratch/register-proposals.md'
-  const r1 = await postParts(app, { sourcePath, title: 'register-proposals.md', sourceUrl: first.url })
-  assert.equal(r1.status, 200)
-  const second = writeUpload('222-register-proposals.md', '# Register proposals\n\nv2 edited\n')
-  const r2 = await postParts(app, { sourcePath, title: 'register-proposals.md', sourceUrl: second.url })
-  assert.equal(r2.status, 200)
-  assert.equal(r2.body.outputFile, r1.body.outputFile)
-  assert.equal(r2.body.part.id, r1.body.part.id)
-  const manifest = await readProjectPartsManifest(PROJECT)
-  const chatParts = manifest.parts.filter(p => String(p.id).startsWith('chat-'))
-  const mine = chatParts.filter(p => p.metadata?.sourcePath === sourcePath)
-  assert.equal(mine.length, 1)
-})
-
-test('inline markdown bytes open as a part', async () => {
+test('a non-markdown upload is refused before the branch is touched', async () => {
   const { app, calls } = stubApp()
-  const res = await postParts(app, { markdown: '# Dropped note\n\nbody\n', title: 'note.md' })
-  assert.equal(res.status, 200)
-  assert.equal(res.body.ok, true)
-  assert.match(res.body.outputFile, /^chat\/note-[0-9a-f]{8}\.html$/)
-  assert.equal(calls.length, 0)
-})
-
-test('a non-markdown upload is not written as a part', async () => {
-  const { app } = stubApp()
   const upload = writeUpload('1791406522606-data.txt', 'not markdown\n')
   const res = await postParts(app, {
     sourcePath: '/abs/scratch/data.txt',
@@ -129,18 +108,28 @@ test('a non-markdown upload is not written as a part', async () => {
   })
   assert.equal(res.status, 500)
   assert.equal(res.body.ok, false)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
-test('a click with no bytes falls through to the branch chain with a clear error', async () => {
-  // No upload, no inline bytes, no daemon binding: the legacy chain is the
-  // only route, and its failure must be a JSON error, not a crash. This is
-  // the positive control that the route still reaches the legacy chain.
+test('an upload outside the upload directory falls through to the legacy leg with a clear error', async () => {
+  const { app, calls } = stubApp()
+  const res = await postParts(app, {
+    sourcePath: '/abs/scratch/member.md',
+    title: 'member.md',
+    sourceUrl: '/api/file?path=%2Fsomewhere%2Felse%2Fmember.md',
+  })
+  assert.equal(res.status, 500)
+  assert.equal(res.body.ok, false)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+})
+
+test('a click with no upload and no binding reports the legacy chain error', async () => {
   const { app, calls } = stubApp()
   const res = await postParts(app, { sourcePath: '/abs/scratch/member.md', title: 'member.md' })
   assert.equal(res.status, 500)
   assert.equal(res.body.ok, false)
   assert.match(res.body.error, /uploaded attachment|checkout binding|daemon/i)
-  assert.ok(calls.length >= 0)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
 test('an unknown project is a 404', async () => {

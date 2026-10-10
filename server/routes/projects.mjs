@@ -79,7 +79,6 @@ import { classroomPrincipal, requireClassroomDocumentAccess } from './classroom.
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
-import { resolveClickedPartBytes, writeChatPart } from '../lib/chat-part-ingest.mjs'
 
 const router = Router()
 const execFileAsync = promisify(execFile)
@@ -632,42 +631,116 @@ async function waitForClickedDocument(name, projectPath, revision, options) {
   throw new Error(`${name}: ${projectPath} did not become a live document within 120 seconds (submitted revision ${revision || 'checkout settle'})`)
 }
 
+// A click whose file is not in a bound checkout enters the project's
+// versioned source — the same boundary every edit rides. The upload is
+// filed under its sender's last two segments and pinned to the branch
+// head that the collision check was read at, so a re-click of the same
+// file reopens the branch's CURRENT content and never overwrites it with
+// the old upload. (Skip, 2026-10-04: "it should be added to whatever
+// fucking project i click on it from" and "we ONLY have live updating
+// documents. that's the fucking design." — the branch file is the live
+// versioned document, not a display copy.)
+async function submitClickedUploadToBranch(req, name, body) {
+  const daemon = req.app?.locals?.sourceRoomDaemon
+  if (!daemon?.submitFiles) return { ok: false, reason: 'no-source-room' }
+  const parsed = new URL(String(body?.sourceUrl || ''), 'https://tlda.invalid')
+  const uploadPath = parsed.pathname === '/api/file' && parsed.searchParams.get('path')
+  if (!uploadPath) return { ok: false, reason: 'not-an-uploaded-file' }
+  const upload = resolve(uploadPath)
+  if (!upload.startsWith(`${RESOLVED_UPLOAD_DIR}${sep}`)) return { ok: false, reason: 'outside-upload-dir' }
+  // The sender's last directory as well as the filename: a bare basename
+  // makes the resolution far too loose — any notes.md anywhere would match
+  // this one — and two segments cost nothing.
+  const senderPath = String(body?.sourcePath || upload).replace(/\\/g, '/')
+  const segments = senderPath.split('/').filter(Boolean).slice(-2)
+  const branchPath = segments.join('/')
+  const leaf = segments[segments.length - 1] || ''
+  if (!branchPath || segments.some(part => part.startsWith('.')) || !/\.(md|markdown)$/i.test(leaf)) {
+    return { ok: false, reason: 'unusable-name', branchPath }
+  }
+  // Head first, then the collision check AT that head, then a write pinned
+  // to it. Reading the head afterwards would leave a gap: a writer who took
+  // this name in between would move the head, the pin would match theirs,
+  // and their file would be overwritten. An occupied name means a re-click:
+  // the branch's current content is the document, not the upload.
+  let expectedRevision, occupied
+  try {
+    const git = await (await sourceLifecycleStore(name)).gitRepository()
+    expectedRevision = (await git.head(name)) || null
+    const manifest = expectedRevision ? await git.readManifest(expectedRevision) : []
+    occupied = manifest.some(entry => String(entry?.path ?? entry) === branchPath)
+  } catch (error) {
+    return { ok: false, reason: 'branch-tree-unreadable', branchPath, detail: error.message }
+  }
+  if (occupied) return { ok: true, branchPath, revision: expectedRevision, reused: true }
+  let content
+  try {
+    content = await readFile(upload, 'utf8')
+  } catch (error) {
+    return { ok: false, reason: 'unreadable-upload', detail: error.message }
+  }
+  const submitted = await daemon.submitFiles(name, {
+    files: [{ path: branchPath, content, encoding: 'utf8' }],
+    expectedRevision,
+  })
+  if (!submitted || submitted.status >= 400) {
+    return { ok: false, reason: 'submit-refused', status: submitted?.status, detail: submitted?.body?.error || null }
+  }
+  return { ok: true, branchPath, revision: submitted?.body?.revision || null, reused: false }
+}
+
+// The exact branch file that was just filed or found, resolved directly:
+// we know precisely which branch file this is, and going back through the
+// path resolver would re-enter the author-absolute-path guard.
+function liveDocumentForBranchPath({ project, projectPath, title = null, provenance = null }) {
+  return {
+    kind: 'project-document',
+    live: true,
+    title: title || null,
+    state: 'available',
+    status: 'ready',
+    project,
+    projectArtifactId: null,
+    projectPath,
+    localPath: null,
+    localPathVerified: false,
+    contentType: 'text/markdown',
+    provenance,
+    error: null,
+    render: { kind: 'markdown', project, projectPath },
+    ready: true,
+    recipientRef: null,
+  }
+}
+
 router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
-    // Bytes in hand open as a part: instant, and independent of branch
-    // state, build health, and daemon bindings. /docs renders parts lazily,
-    // so there is nothing to wait for. (chat-part-ingest.mjs says why the
-    // branch chain below cannot do this job.)
-    const clicked = await resolveClickedPartBytes(req.body, { uploadDir: RESOLVED_UPLOAD_DIR })
-    if (clicked) {
-      const part = await writeChatPart(name, {
-        bytes: clicked.bytes,
-        title: req.body?.title,
-        sourcePath: req.body?.sourcePath,
-        nameHint: clicked.nameHint,
-        provenance: req.body?.provenance,
-      })
-      emitGlobalEvent('project-changed', { name })
-      return res.json({
-        ok: true,
-        kind: 'project-part',
-        project: name,
-        projectPath: part.partPath,
-        title: req.body?.title || null,
-        outputFile: part.outputFile,
-        part: { id: part.partId, path: part.partPath },
-      })
-    }
-    // No bytes: resolve through the branch. A local-adopt failure (no
-    // binding, no daemon, a file git cannot stage) must not abort the
-    // request before the uploaded copy is tried — it is caught, and the
-    // attachment leg reports the actual reason.
+    // A local-adopt failure (no binding, no daemon, a file git cannot
+    // stage) must not abort the request before the uploaded copy is filed.
     const local = await stageClickedProjectFile(req, name, req.body?.sourcePath).catch(error => {
-      console.warn(`[projects] clicked-file local adopt failed for ${name}, trying attachment: ${error?.message || error}`)
+      console.warn(`[projects] clicked-file local adopt failed for ${name}, trying uploaded copy: ${error?.message || error}`)
       return null
     })
+    if (!local) {
+      const filed = await submitClickedUploadToBranch(req, name, req.body)
+      if (filed.ok) {
+        emitGlobalEvent('project-changed', { name })
+        return res.json({
+          ok: true,
+          ...liveDocumentForBranchPath({ project: name, projectPath: filed.branchPath, title: req.body?.title, provenance: req.body?.provenance }),
+          branchAdd: { path: filed.branchPath, revision: filed.revision, reused: filed.reused },
+          outputFile: markdownColumnFileForSource(filed.branchPath),
+        })
+      }
+      if (filed.reason !== 'not-an-uploaded-file' && filed.reason !== 'outside-upload-dir') {
+        // The upload was usable but the branch write did not land. Say what
+        // happened rather than falling through to a slower leg.
+        console.warn(`[projects] clicked-upload branch filing failed for ${name}: ${JSON.stringify(filed)}`)
+        return res.status(500).json({ ok: false, error: `${name}: filing the clicked file into the project branch failed (${filed.reason})`, filing: filed })
+      }
+    }
     const attachment = local ? null : await addClickedAttachment(req, name, req.body)
     const projectPath = local?.path || attachment.projectPath
     const result = await waitForClickedDocument(name, projectPath, attachment?.revision, {
