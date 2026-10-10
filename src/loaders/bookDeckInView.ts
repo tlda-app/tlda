@@ -49,3 +49,41 @@ export function deckFileInView(
   }
   return null
 }
+
+export interface InViewDeckSlide {
+  index: number
+  indexh: number
+  indexv: number
+  title?: string
+  id?: string
+}
+
+/**
+ * Which slide of a deck the viewport is on: the slide whose box covers the
+ * most of the viewport. `pageBounds` is the deck page on the canvas; the
+ * layout's rects are in the deck's own strip coordinates and are scaled onto
+ * it. Null when no slide is in view.
+ */
+export function deckSlideInView(
+  pageBounds: { x: number; y: number; w: number; h: number },
+  layout: { rects: Array<{ index: number; indexh: number; indexv: number; x: number; y: number; width: number; height: number }>; stripWidth: number; stripHeight: number },
+  slides: Array<{ index: number; title?: string; id?: string }>,
+  viewport: InViewBounds,
+): InViewDeckSlide | null {
+  if (!layout.stripWidth || !layout.stripHeight) return null
+  const sx = pageBounds.w / layout.stripWidth
+  const sy = pageBounds.h / layout.stripHeight
+  let best: InViewDeckSlide | null = null
+  let bestArea = 0
+  for (const r of layout.rects) {
+    const minX = pageBounds.x + r.x * sx
+    const minY = pageBounds.y + r.y * sy
+    const w = Math.min(viewport.maxX, minX + r.width * sx) - Math.max(viewport.minX, minX)
+    const h = Math.min(viewport.maxY, minY + r.height * sy) - Math.max(viewport.minY, minY)
+    if (w <= 0 || h <= 0 || w * h <= bestArea) continue
+    bestArea = w * h
+    const slide = slides.find(s => s.index === r.index)
+    best = { index: r.index, indexh: r.indexh, indexv: r.indexv, title: slide?.title, id: slide?.id }
+  }
+  return best
+}

@@ -138,6 +138,7 @@ import { FleetSearchResultsView } from './FleetSearchResultsView'
 import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
+import { deckSlideInView } from '../loaders/bookDeckInView'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -1384,6 +1385,19 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     chatShapeId: chatShapeId || undefined,
     browser: /Chrome/.test(navigator.userAgent) ? 'chrome' : /Safari/.test(navigator.userAgent) ? 'safari' : /Firefox/.test(navigator.userAgent) ? 'firefox' : 'unknown',
     _viewportEdges: viewportEdges,
+  }
+  // A deck is one page, so the page number cannot tell slides apart: name
+  // the slide in view from the deck's layout.
+  const deckPage = doc.deckLayout && doc.pages?.length === 1 ? doc.pages[0] : null
+  if (deckPage?.bounds && viewport && visiblePages.length === 1) {
+    const b = deckPage.bounds
+    const slide = deckSlideInView(
+      { x: b.x, y: b.y, w: b.w ?? b.width ?? 0, h: b.h ?? b.height ?? 0 },
+      doc.deckLayout,
+      doc.slideInfo?.[0]?.slides ?? [],
+      viewport,
+    )
+    if (slide) ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id }
   }
   const stale = computeStaleness(mainEd, doc, version, visiblePages, viewport)
   if (stale) ctx.stale = stale
