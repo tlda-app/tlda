@@ -3471,7 +3471,7 @@ export class FleetStore {
   // a new table, because that row already survives restart and compaction and
   // is already the thing the daemon reads per machine. The daemon mirrors it
   // into a per-agent local file that the enforcing hook reads; the hook never
-  // calls the server, because Skip rejected the hop (chat#9234657).
+  // calls the server, so no tool call depends on reaching it.
   //
   // Deliberately NOT routed through upsertAgent: a mode is authority state, and
   // the ordinary agent-upsert path is reachable by an agent describing itself.

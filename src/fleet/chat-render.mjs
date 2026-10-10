@@ -323,8 +323,8 @@ function leadingPrettyGlyphHtml(agentId, getAgents) {
   return part ? glyphHtml(part) : ''
 }
 
-// Interaction-mode glyph on the name in chat. Skip, chat#9234910: "little mode
-// icons on the name in chat prob". Placed beside leadingPrettyGlyphHtml above,
+// Interaction-mode glyph on an agent's name in chat. Placed beside
+// leadingPrettyGlyphHtml above,
 // which is the existing precedent for a leading glyph on a chat nick, so this
 // adds no new layout.
 //

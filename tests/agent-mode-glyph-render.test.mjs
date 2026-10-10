@@ -37,7 +37,7 @@ function nickHtmlFor(mode) {
   return typeof out === 'string' ? out : String(out?.html ?? JSON.stringify(out))
 }
 
-test('Skip\'s three glyphs are the exact codepoints he chose', () => {
+test('the three glyphs are the exact intended codepoints', () => {
   assert.equal(MODE_GLYPHS.talk.codePointAt(0), 0x13001, 'A2, the man with hand to mouth')
   assert.equal(MODE_GLYPHS.write.codePointAt(0), 0x131CB, 'M17, the flowering reed — the "j" sign he picked over the Maat feather')
   assert.equal(MODE_GLYPHS.look.codePointAt(0), 0x13079, 'D4, the eye — the unconfirmed default')

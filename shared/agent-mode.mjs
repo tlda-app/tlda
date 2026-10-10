@@ -1,7 +1,7 @@
 /**
  * Interaction modes: the one canonical policy.
  *
- * Three modes, from Skip's spec (chat#9231625):
+ * Three modes:
  *   talk  — conversation only. No tools beyond the participation set.
  *   look  — read-only investigation. No edit, no build, no git-state change.
  *   write — authorized execution, subject to every existing guard.
@@ -23,26 +23,23 @@ import { TOOL_MUTATION_CLASS } from './agent-mode-tools.mjs'
 export const MODES = Object.freeze(['talk', 'look', 'write'])
 export const DEFAULT_MINT_MODE = 'write'
 
-// The labels Skip uses, for the UI and for block messages.
+// Mode labels, for the UI and for block messages.
 export const MODE_LABELS = Object.freeze({
   talk: "Let's talk",
   look: 'Go look',
   write: 'Go write',
 })
 
-// Skip's chosen glyphs for the name in chat (chat#9234910, "little mode icons
-// on the name in chat prob"). Egyptian hieroglyphs, as text, in
+// Glyphs for the mode, shown on an agent's name in chat.
+// Egyptian hieroglyphs, as text, in
 // `Noto Sans Egyptian Hieroglyphs` — verified present in the system font at
 // /System/Library/Fonts/Supplemental/NotoSansEgyptianHieroglyphs-Regular.ttf.
-// Single constants on purpose: do not substitute other symbols if one does not
-// render, report it instead.
+// Single constants on purpose: if one does not render, report it rather than
+// substituting another symbol.
 //
-//   talk  A2  (U+13001) — the man with hand to mouth; Skip: "A2 i think tbh"
-//   write M17 (U+131CB) — the flowering reed, the `j` sign; Skip: "let's go for
-//         'j' like flowering reed vs feather", replacing the Maat feather H6 he
-//         first chose. He had rejected Y3, the scribe's kit, as "too complex".
-//   look  D4  (U+13079) — the eye. NOT confirmed by Skip; this is the default
-//         standing in until he says otherwise.
+//   talk  A2  (U+13001) — the man with hand to mouth
+//   write M17 (U+131CB) — the flowering reed, the `j` sign
+//   look  D4  (U+13079) — the eye
 export const MODE_GLYPHS = Object.freeze({
   talk: '\u{13001}',
   look: '\u{13079}',
@@ -71,8 +68,8 @@ export function modeFilePath(fleetId, env = process.env) {
  * until after the command is built, while FLEET_LOCAL_ID / FLEET_MINT_ID are
  * set whenever a local id exists. A gate keyed on FLEET_ID alone therefore
  * denies every call made by a freshly minted agent whose server registration
- * has not landed — an agent bricked at birth, which is the outcome Skip's
- * Write-at-mint default exists to prevent (chat#9234823).
+ * has not landed — an agent bricked at birth, which is the outcome the
+ * Write-at-mint default exists to prevent.
  *
  * The same precedence already has a precedent two lines below that one:
  * gitAuthorEnv(fleetId || localAgentId, ...), for the same reason.
@@ -96,10 +93,10 @@ export function readModeForEnv({ env = process.env, readFileSync = fs.readFileSy
   // EVERY identity is read, not just the first that answers.
   //
   // Taking the first used to mean the fleet-id file silently overrode the
-  // local-id file. Measured live on 2026-10-10: the daemon re-ensure wrote a
+  // local-id file: the daemon re-ensure could write a
   // fleet-id file saying `write` for an agent whose local-id file said `talk`,
   // and the agent then read /etc/hosts. That is the gate handing back the tools
-  // Skip had taken away — the one thing it exists to prevent.
+  // the human had taken away — the one thing it exists to prevent.
   //
   // A disagreement DENIES and names both files. It is not resolved by
   // preferring one identity, and not by taking the most restrictive: the first
@@ -165,8 +162,8 @@ export function readMode(fleetId, { env = process.env, readFileSync = fs.readFil
 // Being a fleet participant is not doing work. An agent in Talk still has to be
 // able to join its shell, read what it was sent, and answer — otherwise Talk is
 // not "conversation only", it is an agent that cannot speak. These three are
-// allowed in every mode BY DESIGN, and the design is declared rather than
-// discovered: see the report. Everything else is classified.
+// allowed in every mode BY DESIGN. Everything else is classified.
+//
 export const PARTICIPATION_TOOLS = Object.freeze(['mcp__tlda__login', 'mcp__tlda__inbox', 'mcp__tlda__chat'])
 
 // Native tools that only read, and that Look therefore permits.
@@ -189,11 +186,11 @@ const NATIVE_READ_TOOLS = Object.freeze([
 
 // DELIBERATELY NOT read-class, so Look denies them, and each for a reason
 // rather than by omission:
-//   WebFetch, WebSearch   — outbound requests to third parties. Skip's §1 table
-//                           gives Look no external actions, and a web read is
-//                           not a project read. Loosen if he wants it.
-//   AskUserQuestion       — interrupts Skip with a modal, which his guidance
-//                           forbids outright regardless of mode.
+//   WebFetch, WebSearch   — outbound requests to third parties. Look grants
+//                           no external actions, and a web read is not a
+//                           project read.
+//   AskUserQuestion       — interrupts the human with a modal dialog, which a
+//                           gated agent should not be able to do.
 //   ExitPlanMode          — asks for an approval, which is an action.
 
 // Native tools that put bytes somewhere, start work, or reach outside.
@@ -253,7 +250,7 @@ function conditionalClass(short, toolInput) {
   if (short === 'viewer') {
     const moves = ['project', 'page', 'file', 'line'].some(k => toolInput?.[k] != null)
     return moves
-      ? { class: 'write', why: "viewer with location fields moves Skip's viewport" }
+      ? { class: 'write', why: "viewer with location fields moves the human's viewport" }
       : { class: 'read', why: 'viewer with no location fields is a read' }
   }
   if (short === 'subscription') {
@@ -293,7 +290,7 @@ export function decide({ mode, toolName, toolInput = {} }) {
   // must not be able to refuse a call for a reason of its own. The first
   // version of this classified in every mode and denied an unclassified tool
   // everywhere — which took `ToolSearch` away from every freshly minted agent
-  // in `write`, measured live on 2026-10-10. `ToolSearch` is how a deferred
+  // in `write`. `ToolSearch` is how a deferred
   // tool's schema is loaded, so those agents could not reach deferred tools at
   // all.
   //
@@ -319,7 +316,7 @@ export function decide({ mode, toolName, toolInput = {} }) {
   const needed = MODES.find(m => PERMITTED[m].includes(klass.class))
   return {
     allow: false,
-    reason: `Refused in ${MODE_LABELS[mode]} mode: \`${toolName}\` is ${klass.class}-class (${klass.why}). ${needed ? `It is permitted in ${MODE_LABELS[needed]}.` : ''} Skip sets the mode; asking him to switch it is not part of doing the work.`,
+    reason: `Refused in ${MODE_LABELS[mode]} mode: \`${toolName}\` is ${klass.class}-class (${klass.why}). ${needed ? `It is permitted in ${MODE_LABELS[needed]}.` : ''} The mode is set by the human or the manager; asking for a switch is not part of doing the work.`,
   }
 }
 

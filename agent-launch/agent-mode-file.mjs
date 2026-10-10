@@ -3,8 +3,8 @@
  *
  * The daemon owns this. The agent's own MCP server does not, because the MCP
  * server is a child of the process being gated and dies with the session: the
- * gated party must not own the gate state. Skip's lean, for the reason he gave
- * — "advantage of daemon is it's like, persistent" (chat#9234981).
+ * gated party must not own the gate state. The daemon is chosen because it is
+ * persistent: it outlives any one agent session.
  *
  * The server stays the authority: the UI sets the mode on the agents row, and
  * the daemon mirrors its own machine's agents into these files. This module is
@@ -44,8 +44,8 @@ export function writeModeFile({ id, mode, setBy, revision = null, env = process.
 /**
  * At mint: make sure the agent has a mode before its first tool call.
  *
- * Default is `write`, which is Skip's decision and his reason — "i think rw on
- * mint bc otherwise like...incapacitated agents in a crisis" (chat#9234823).
+ * Default is `write`. An agent that comes up unable to act is the failure this
+ * avoids, which matters most in an emergency.
  * An agent that comes up unable to act is the failure being avoided, so this
  * runs before launch rather than after registration.
  *
@@ -56,7 +56,7 @@ export function writeModeFile({ id, mode, setBy, revision = null, env = process.
  * freshly minted agent ungated-and-denied or the UI's change unreadable.
  *
  * An existing file is never overwritten: a wake or resume must not silently
- * promote an agent Skip had put in Talk back to Write.
+ * promote an agent out of Talk back into Write.
  */
 export function ensureModeAtMint({ localAgentId = null, fleetId = null, setBy = 'mint', env = process.env } = {}) {
   const ids = [fleetId, localAgentId].map(v => String(v || '').trim()).filter(Boolean)
@@ -92,8 +92,8 @@ export function ensureModeAtMint({ localAgentId = null, fleetId = null, setBy = 
  *
  * This is the only way a mode should be changed. Writing one identity's file
  * and leaving the other is what produced the live promotion defect on
- * 2026-10-10 — a fleet-id file saying `write` beside a local-id file saying
- * `talk`, after which the agent read a file Skip had put it out of reach of.
+ * a fleet-id file saying `write` beside a local-id file saying
+ * `talk`, after which the agent read a file it had been put out of reach of.
  * The reader now refuses to guess between two disagreeing files, so a partial
  * write here does not silently promote an agent; it stops it working and says
  * why. Either way the fix is to never write a partial set.

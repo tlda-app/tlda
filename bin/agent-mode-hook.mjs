@@ -9,14 +9,14 @@
  * the fault was.
  *
  * It reads one local file and nothing else: no network, no server, nothing to
- * time out. Skip rejected the server hop for exactly that reason (chat#9234657,
- * "wouldn't the hop be stupid?").
+ * time out. A server round trip per tool call was rejected for exactly that
+ * reason.
  *
  * Fail-closed is NOT a silent downgrade to Talk. A missing or broken file is an
  * infrastructure fault and the message says so, names the path and the error,
  * and gives the one command that re-establishes the file — so a dead daemon
- * cannot wedge an agent with no route out. Skip's reason for Write-at-mint was
- * "incapacitated agents in a crisis" (chat#9234823); a fault that presented
+ * cannot wedge an agent with no route out. The Write-at-mint default exists so
+ * an agent is never incapacitated in an emergency; a fault that presented
  * itself as Talk would reintroduce exactly that.
  */
 

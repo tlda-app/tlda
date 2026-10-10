@@ -22,7 +22,7 @@
 
 export const TOOL_MUTATION_CLASS = Object.freeze({
   // --- mcp-server/index.mjs: document, canvas and build surface ---
-  screenshot: 'yes',          // broadcasts a signal to Skip's browser, uploads a PNG, posts a chat message
+  screenshot: 'yes',          // signals the human's browser, uploads a PNG, posts a chat message
   note: 'yes',
   ref: 'no',                  // explicitly read-only, project- and version-aware
   annotations: 'no',
@@ -32,8 +32,8 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   draw_arrow: 'yes',
   set_understanding: 'yes',
   get_understanding: 'no',
-  scroll_to_line: 'yes',      // mutates nothing on disk; moves Skip's viewport, which Look must not do
-  set_chat_target: 'yes',     // reconfigures a panel Skip is looking at
+  scroll_to_line: 'yes',      // mutates nothing on disk; moves the human's viewport, which Look must not do
+  set_chat_target: 'yes',     // reconfigures a panel the human is looking at
   project_version: 'no',
   rebuild_accepted_revision: 'yes',
   build: 'yes',
@@ -62,7 +62,7 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   interrupt: 'yes',           // sends ESC to another agent's pane
   'task-append': 'yes',
   roster: 'no',               // documented passive read, wakes no one
-  viewer: 'conditional',      // read with no location fields; moves Skip's viewport with them
+  viewer: 'conditional',      // read with no location fields; moves the human's viewport with them
   timer: 'yes',
   playback_record: 'yes',
   playback_list: 'no',

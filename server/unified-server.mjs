@@ -5324,13 +5324,11 @@ app.post('/api/fleet/prefs/:key', requireRead, async (req, res) => {
 
 // Interaction mode. The UI sets it here; this route and the fleet store are the
 // only writers, and the enforcing hook never calls either — it reads a local
-// file the daemon mirrors, because Skip rejected the server hop (chat#9234657).
+// file the daemon mirrors, so no tool call depends on reaching the server.
 //
-// Deliberately not an MCP tool. Skip's spec §2: "An agent may request a
-// transition when necessary, but cannot authorize it." An agent CAN still edit
-// its own mirrored file, which Skip accepted by design (chat#9236416, "frankly
-// in an emergency i'd hope they would") — but it does not get a route for
-// promoting itself through the authority.
+// Deliberately not an MCP tool: an agent may request a transition, but does not
+// get a route for promoting itself. An agent CAN still edit its own mirrored
+// file, which is accepted by design — in an emergency that is the escape hatch.
 app.post('/api/fleet/agents/:id/interaction-mode', requireRead, async (req, res) => {
   if (!fleetStore) return res.status(503).json({ error: 'fleet store unavailable' })
   const { mode, setBy } = req.body || {}

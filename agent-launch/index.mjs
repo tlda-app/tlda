@@ -381,8 +381,8 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
   // installed a few lines below, so the file and its reader are created
   // together.
   //
-  // Default `write`, which is Skip's call and his reason: "i think rw on mint
-  // bc otherwise like...incapacitated agents in a crisis" (chat#9234823). An
+  // Default `write`: an agent that comes up unable to act is the failure this
+  // avoids, which matters most in an emergency. An
   // existing mode is kept, so a wake never promotes an agent out of Talk.
   //
   // `fleetId` is frequently null here -- a fresh mint's server id is not

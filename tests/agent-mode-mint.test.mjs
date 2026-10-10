@@ -27,7 +27,7 @@ test('mint writes the default mode for both identities, because FLEET_ID may not
   const env = scratchHome()
   const out = ensureModeAtMint({ localAgentId: 'local:abc', fleetId: null, env })
   assert.equal(out.mode, DEFAULT_MINT_MODE)
-  assert.equal(out.mode, 'write', "Skip's decision: rw at mint")
+  assert.equal(out.mode, 'write', 'the mint default is write')
   assert.deepEqual(out.written, ['local:abc'])
   // The freshly minted agent, which has only a local id in its environment,
   // must resolve a mode. This is the brick-on-mint case.
@@ -171,11 +171,11 @@ test('the real claude launch command installs the mode hook on a catch-all PreTo
   assert.ok(pre.some(e => e.hooks?.some(h => String(h.command).includes('/api/fleet/agent-hook'))), 'the status hook was displaced')
 })
 
-// --- The identity-precedence defect, measured live 2026-10-10 ---
+// --- The identity-precedence defect ---
 //
 // The daemon re-ensure wrote a fleet-id file saying `write` for an agent whose
 // local-id file said `talk`, the reader took the fleet id first, and the agent
-// read /etc/hosts. The gate handed back tools Skip had taken away.
+// read /etc/hosts. The gate handed back tools that had been taken away.
 //
 // Two halves, and both are needed. The writer keeps every identity file equal;
 // the reader refuses to guess when they are not. Neither alone is enough: a

@@ -32,7 +32,7 @@ const VALID = new Set(['no', 'yes', 'conditional'])
 // This used to require a `mutates:` line to follow the `name:` line, and
 // `continue`d when it did not — so a tool added without the field was
 // invisible to the whole suite rather than caught by it. That is a test that
-// passes BECAUSE the thing it guards is missing. Found on 2026-10-10 when a
+// passes BECAUSE the thing it guards is missing. Found when a
 // rebase onto main brought in a new `view` tool: the runtime correctly denied
 // it in Look and Talk, and all ten tests here passed anyway.
 //
@@ -123,7 +123,7 @@ test('the count matches, so neither file was silently skipped', () => {
   )
 })
 
-// --- Regression: the ToolSearch defect, measured live 2026-10-10 ---
+// --- Regression: the ToolSearch defect ---
 //
 // The first version classified in every mode and denied an unclassified tool
 // everywhere, which took `ToolSearch` away from every freshly minted agent in
