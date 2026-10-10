@@ -93,16 +93,44 @@ export function readModeForEnv({ env = process.env, readFileSync = fs.readFileSy
   if (!candidates.length) {
     return { fault: 'no-identity', detail: 'none of FLEET_ID, FLEET_LOCAL_ID or FLEET_MINT_ID is set in this process' }
   }
+  // EVERY identity is read, not just the first that answers.
+  //
+  // Taking the first used to mean the fleet-id file silently overrode the
+  // local-id file. Measured live on 2026-10-10: the daemon re-ensure wrote a
+  // fleet-id file saying `write` for an agent whose local-id file said `talk`,
+  // and the agent then read /etc/hosts. That is the gate handing back the tools
+  // Skip had taken away — the one thing it exists to prevent.
+  //
+  // A disagreement DENIES and names both files. It is not resolved by
+  // preferring one identity, and not by taking the most restrictive: the first
+  // hides which file is stale, and the second would make a Talk-to-Write
+  // change impossible whenever either file lagged. Both leave the real problem
+  // — two files for one agent that do not agree — invisible. The writer's job
+  // is to keep them equal; the reader's job is to refuse to guess when they
+  // are not.
+  const seen = []
   const faults = []
   for (const id of candidates) {
     const result = readMode(id, { env, readFileSync })
-    if (!result.fault) return { ...result, identity: id }
+    if (!result.fault) { seen.push({ ...result, identity: id }); continue }
     faults.push(`${id}: ${result.fault}`)
     // A file that exists but is broken is a real fault and must not be masked
-    // by falling through to another identity that happens to have none.
+    // by an identity that happens to have none.
     if (result.fault !== 'missing') return { ...result, identity: id }
   }
-  return { fault: 'missing', detail: `no mode file for any identity of this process (${faults.join('; ')})`, candidates }
+  if (!seen.length) {
+    return { fault: 'missing', detail: `no mode file for any identity of this process (${faults.join('; ')})`, candidates }
+  }
+  const distinct = [...new Set(seen.map(row => row.mode))]
+  if (distinct.length > 1) {
+    return {
+      fault: 'identities-disagree',
+      detail: seen.map(row => `${row.file} says "${row.mode}"`).join(' but '),
+      modes: distinct,
+      identities: seen.map(row => row.identity),
+    }
+  }
+  return seen[0]
 }
 
 /**

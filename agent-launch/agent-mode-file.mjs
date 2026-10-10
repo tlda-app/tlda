@@ -19,6 +19,7 @@
 import fs from 'fs'
 import path from 'path'
 import { DEFAULT_MINT_MODE, MODES, modeDir, modeFilePath, readMode } from '../shared/agent-mode.mjs'
+import { createLocalAgentLedger } from './local-agent-ledger.mjs'
 
 /** Write one agent's mode file atomically. Returns the path written. */
 export function writeModeFile({ id, mode, setBy, revision = null, env = process.env } = {}) {
@@ -87,6 +88,36 @@ export function ensureModeAtMint({ localAgentId = null, fleetId = null, setBy = 
 }
 
 /**
+ * Change an agent's mode: writes EVERY identity file for it, in one step.
+ *
+ * This is the only way a mode should be changed. Writing one identity's file
+ * and leaving the other is what produced the live promotion defect on
+ * 2026-10-10 — a fleet-id file saying `write` beside a local-id file saying
+ * `talk`, after which the agent read a file Skip had put it out of reach of.
+ * The reader now refuses to guess between two disagreeing files, so a partial
+ * write here does not silently promote an agent; it stops it working and says
+ * why. Either way the fix is to never write a partial set.
+ *
+ * Returns the files written, so a caller can report what it did rather than
+ * assume. A failure to write any one of them leaves the agent in the
+ * disagreeing state the reader refuses, which is loud by design.
+ */
+export function setModeForAgent({ fleetId = null, localAgentId = null, mode, setBy = 'mode-change', revision = null, env = process.env } = {}) {
+  const ids = [fleetId, localAgentId].map(v => String(v || '').trim()).filter(Boolean)
+  if (!ids.length) throw new Error('setModeForAgent requires a fleet id or a local agent id')
+  const written = []
+  const failed = []
+  for (const id of ids) {
+    try {
+      written.push(writeModeFile({ id, mode, setBy, revision, env }))
+    } catch (e) {
+      failed.push({ id, error: e.message })
+    }
+  }
+  return { mode, written, failed, partial: failed.length > 0 && written.length > 0 }
+}
+
+/**
  * Daemon ready (first connect and every reconnect, so this covers a restart):
  * make sure every agent this daemon believes is live has a mode file.
  *
@@ -102,20 +133,57 @@ export function ensureModeAtMint({ localAgentId = null, fleetId = null, setBy = 
  * `liveAgents` is [{ fleetId, localAgentId, harness }]. Claude only: nothing
  * else installs the gate, and a mode file for an unenforced harness would show
  * a mode in the UI that nothing is enforcing.
+ *
+ * BOTH identities must be supplied when both are known. Passing only the fleet
+ * id is what caused the live promotion defect: ensureModeAtMint could not see
+ * the local-id file, found no mode for the fleet id, and defaulted it to
+ * `write` beside a local file that said `talk`. The daemon resolves the local
+ * id from its own ledger before calling this. An agent whose local id cannot be
+ * resolved is SKIPPED rather than given a fleet-only file, because a half-known
+ * agent is exactly the case that produced two disagreeing files.
  */
-export function ensureModesForLiveAgents(liveAgents = [], { env = process.env } = {}) {
+export function ensureModesForLiveAgents(liveAgents = [], { env = process.env, requireBothIdentities = true, resolveLocalAgentId = null } = {}) {
+  // The caller (the daemon) knows only fleet ids, from its permission-ledger
+  // bindings. The local id lives in the local agent ledger, which resolves by
+  // either identity. Opened once per call rather than held by the daemon: this
+  // runs on connect and reconnect, not in a loop.
+  let ownedLedger = null
+  let resolve = resolveLocalAgentId
+  if (!resolve) {
+    try {
+      ownedLedger = createLocalAgentLedger()
+      resolve = (fleetId) => ownedLedger.get(fleetId)?.localAgentId || null
+    } catch {
+      // No ledger means no local ids, so every fleet-only agent is skipped
+      // below rather than given a half-written mode. Loud by omission.
+      resolve = () => null
+    }
+  }
   const outcome = []
+  try {
   for (const agent of liveAgents) {
     if (String(agent?.harness || 'claude').toLowerCase() !== 'claude') continue
-    const localAgentId = agent?.localAgentId || null
     const fleetId = agent?.fleetId || null
+    let localAgentId = agent?.localAgentId || null
+    if (!localAgentId && fleetId) {
+      try { localAgentId = resolve(fleetId) } catch { localAgentId = null }
+    }
     if (!localAgentId && !fleetId) continue
+    // A fleet id with no resolvable local id is skipped. Writing a fleet-only
+    // file for an agent that may already have a local-id file is the defect.
+    if (requireBothIdentities && fleetId && !localAgentId) {
+      outcome.push({ fleetId, localAgentId: null, skipped: 'local agent id unresolved; refusing to write a fleet-only mode file' })
+      continue
+    }
     try {
       const result = ensureModeAtMint({ localAgentId, fleetId, setBy: 'daemon-ready', env })
       outcome.push({ fleetId, localAgentId, ...result })
     } catch (e) {
       outcome.push({ fleetId, localAgentId, error: e.message })
     }
+  }
+  } finally {
+    try { ownedLedger?.close?.() } catch { /* a closed ledger is the desired state */ }
   }
   return outcome
 }
