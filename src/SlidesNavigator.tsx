@@ -205,6 +205,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // Latest grown rects from deck extents carrying measured heights; null
   // until the bridge settles. The camera fits these, not the authored rects.
   const grownRectsRef = useRef<DeckSlideRect[] | null>(null)
+  // What the mount init resolved the landing request against: the totalSlides
+  // in scope, and whether measured rects were in yet. A landing resolved
+  // before the deck's real layout was in (total clamped against the single
+  // page shape, or the aim converted against fallback geometry) must be
+  // re-resolved when that layout arrives — the ?slide link names a manifest
+  // row, and the fallback must not decide which slide it lands on. Null until
+  // the init resolves, and stays null when embedded (no resolution happens).
+  const landingResolvedRef = useRef<{ total: number; rects: boolean } | null>(null)
   // Heights the camera last fitted; refit only when these move.
   const lastFitHeightsRef = useRef<number[] | null>(null)
   // The camera the navigator last asked for. A settle refit only moves the
@@ -281,9 +289,31 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           height: e.data.height,
         })
         grownRectsRef.current = layout.rects
+        // The init may have resolved the landing before this layout existed:
+        // totalSlides then clamped against the single page shape, or the aim
+        // converted against fallback rects. Re-resolve the same request
+        // (?slide link first, stored position second) against the now-real
+        // total so the manifest row the link names owns the index; the aim
+        // below then fits the rects this extent carried. The index correction
+        // is state and applies even if the camera has been moved since; only
+        // the camera motion keeps the user's framing.
+        const landing = landingResolvedRef.current
+        const staleLanding = !!landing && (landing.total !== totalSlides || !landing.rects)
+        let aimIndex = currentSlide
+        if (staleLanding) {
+          const positionKey = deckPositionKey(document.name)
+          aimIndex = resolveInitialSlide(
+            new URLSearchParams(window.location.search).get('slide'),
+            readStoredSlide(positionKey),
+            totalSlides,
+          )
+          landingResolvedRef.current = { total: totalSlides, rects: true }
+          setCurrentSlide(aimIndex)
+          storeSlide(positionKey, aimIndex)
+        }
         const heights = layout.rects.map(r => r.height)
         const prev = lastFitHeightsRef.current
-        const moved =
+        const moved = staleLanding ||
           !prev || prev.length !== heights.length ||
           heights.some((h, i) => Math.abs(h - prev[i]) > 5)
         if (moved) {
@@ -296,7 +326,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           )
           if (!userMovedCamera) {
             lastFitHeightsRef.current = heights
-            const refit = navigateToSlide(editor, documentForFit(document, layout.rects), currentSlide, false)
+            const refit = navigateToSlide(editor, documentForFit(document, layout.rects), aimIndex, false)
             if (refit) lastNavTargetRef.current = refit
           }
         }
@@ -405,6 +435,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           readStoredSlide(positionKey),
           totalSlides,
         )
+        landingResolvedRef.current = { total: totalSlides, rects: grownRectsRef.current !== null }
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
         const initialTarget = navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
