@@ -188,7 +188,15 @@ const htmlFigureKeys = new Map<string, string>()
 // snaps back to frame zero and the picture on screen changes under the
 // presenter with no user action. The reported step rides here across the
 // reload and is re-applied once the fresh document reports in.
+//
+// Both books live at module scope, not in component refs: the reload path can
+// remount the shape component (fresh refs would forget the token history and
+// the restore would never fire — measured) and the module maps are this
+// file's own idiom for per-shape bridge state.
 const htmlFragmentStates = new Map<string, { step: number; indexh: number; indexv: number }>()
+const htmlLastLoads = new Map<string, { token: string | null; document: string }>()
+const htmlFragmentRestores = new Map<string, boolean>()
+const htmlFragmentRestoreTries = new Map<string, number>()
 
 // Post-hydration figure reconcile, called once per document from the
 // synced-remote effect in SvgDocument. Any baseline present now was set by a
@@ -995,12 +1003,6 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   const [failedForUrl, setFailedForUrl] = useState<string | null>(null)
   const loadFailed = failedForUrl !== null && failedForUrl === shape.props.url
 
-  // Same-document reload bookkeeping for the fragment restore below: the last
-  // load's token and document identity, and whether the load now settling is a
-  // reload of the document already on screen (token moved, identity unchanged).
-  const lastLoadRef = useRef<{ token: string | null; document: string } | null>(null)
-  const fragmentRestorePendingRef = useRef(false)
-
   // Also send on iframe load
   const handleIframeLoad = useCallback(() => {
     const iframe = iframeRef.current
@@ -1014,13 +1016,17 @@ function HtmlPageComponent({ shape }: { shape: any }) {
     } else {
       setFailedForUrl(null)
     }
+    // A load whose token moved while the document identity stayed is a reload
+    // of what is already on screen; mark the fragment restore that the next
+    // state report will carry out. A URL naming a different document is a
+    // navigation, not a reload, and must not replay an old step.
     const src = iframe.getAttribute('src') || shape.props.url || ''
     const token = src.match(/_tldaReload=(\d+)/)?.[1] || null
-    const prev = lastLoadRef.current
-    lastLoadRef.current = { token, document: withoutReloadToken(src) }
-    fragmentRestorePendingRef.current = !!(
+    const prev = htmlLastLoads.get(shape.id)
+    htmlLastLoads.set(shape.id, { token, document: withoutReloadToken(src) })
+    htmlFragmentRestores.set(shape.id, !!(
       prev && prev.token && token && token !== prev.token && prev.document === withoutReloadToken(src)
-    )
+    ))
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to
@@ -1541,21 +1547,34 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         const indexh = Number(e.data.indexh) || 0
         const indexv = Number(e.data.indexv) || 0
         if (step > 0) htmlFragmentStates.set(shape.id, { step, indexh, indexv })
-        // First report settling after a same-document reload: the fresh
-        // document reports frame zero even though the presenter was further
-        // in. Put the shown frame back, once, through the existing goto
-        // message. A different slide's report (or a live navigation) never
-        // matches the remembered slide, so nothing replays across slides.
-        if (fragmentRestorePendingRef.current) {
-          fragmentRestorePendingRef.current = false
+        // Restore after a same-document reload: the fresh document reports
+        // frame zero even though the presenter was further in. Replay the
+        // app's own fragment-next message — the exact one a live step sends —
+        // until the bridge reports the remembered step back, one step per
+        // report so the replay never outruns the reveal transitions. A report
+        // from a different slide (a pre-init transient, or a live navigation)
+        // doesn't match the remembered address, so nothing replays across
+        // slides; a bounded try count keeps a wedged bridge from looping.
+        if (htmlFragmentRestores.get(shape.id)) {
           const last = htmlFragmentStates.get(shape.id)
-          if (last && last.step > step && last.indexh === indexh && last.indexv === indexv) {
-            iframeRef.current?.contentWindow?.postMessage({
-              type: 'tlda-fragment-goto',
-              current: last.step,
-              indexh: last.indexh,
-              indexv: last.indexv,
-            }, '*')
+          if (last && last.indexh === indexh && last.indexv === indexv) {
+            if (last.step > step) {
+              const tries = (htmlFragmentRestoreTries.get(shape.id) || 0) + 1
+              htmlFragmentRestoreTries.set(shape.id, tries)
+              if (tries <= 12) {
+                iframeRef.current?.contentWindow?.postMessage({
+                  type: 'tlda-fragment-next',
+                  indexh,
+                  indexv,
+                }, '*')
+              } else {
+                htmlFragmentRestores.set(shape.id, false)
+                htmlFragmentRestoreTries.set(shape.id, 0)
+              }
+            } else {
+              htmlFragmentRestores.set(shape.id, false)
+              htmlFragmentRestoreTries.set(shape.id, 0)
+            }
           }
         }
         return
