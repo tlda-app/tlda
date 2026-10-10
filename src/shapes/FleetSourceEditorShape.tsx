@@ -1844,8 +1844,6 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         <div className={`fleet-source-editor-split${secondaryFile && sourceSplit ? ' fleet-source-editor-split-active' : ''}`}>
           <div
             ref={cmHostRef}
-            // Which file and version this is, on hover only: no chrome.
-            title={`${file}${activeDocumentVersion ? ` · ${documentVersionLabel(activeDocumentVersion)}` : ''}`}
             className="fleet-source-editor-cm fleet-source-editor-pane"
             style={{ order: primaryOnTop ? 0 : 2 }}
           />
