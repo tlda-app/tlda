@@ -103,6 +103,17 @@ live description / superseded etc'".
 - **Status marks:** his pen or highlighter marks on a slide (yes / no / redo) are read by overlap with the slide's
   box. This uses the `annotations` tool if it reports which slide a mark is on; otherwise that is added.
 - **One source:** the associations and the strokes, stored as annotations. No plan file for decks.
+- **What they hold onto:**
+  - **Chat side:** the message id and span. These do not move.
+  - **Deck side:** a span of the deck's `.qmd` source, not a slide id, because slides split and merge. The slide
+    an association shows above is derived from its source span on each build:
+    - split: it shows above whichever new slide holds the span, or above both if it straddles them;
+    - merge: the chunks show above the merged slide;
+    - edited text: the span follows the edit, as source-anchored annotations already do;
+    - deleted or rewritten from scratch: it shows as orphaned, never dropped, until someone re-associates it.
+- **Readers keep nothing in their heads.** The next reader starts from the stored associations and reads only
+  messages after the last accounted-for one. A message with no association and no "adds nothing" mark is unread,
+  and the app shows it as plain.
 
 ## Open, for Skip
 
