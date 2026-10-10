@@ -75,10 +75,13 @@ live description / superseded etc'".
 
 - **Where:** at mid zoom the deck shows as a sketch (`78e72ed`). Above each slide sits that slide's piece of
   the plan.
-- **What each piece shows:**
-  - the live description: his last settled version, with the message it came from;
-  - superseded versions under it, struck through, each with its message;
-  - nothing else.
+- **What each piece shows:** his own chat text about that slide, in order, highlighted programmatically
+  (Skip: "it could just be text programmatically highlighted"):
+  - the live parts highlighted;
+  - superseded parts struck through or dimmed;
+  - talk that adds nothing left plain.
+
+  No rewritten summary: the reading is marks on his words.
 - **Correctable:**
   - a chunk on the wrong slide moves to the right one;
   - a superseded chunk can be made live again, and a live one superseded;
