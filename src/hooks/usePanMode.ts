@@ -262,14 +262,18 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
     }
 
     window.addEventListener('message', handleFrameMessage)
-    window.addEventListener('mousedown', handleMouseDown, { capture: true })
+    // pointerdown, not mousedown: when a canvas shape's handler calls
+    // preventDefault on pointerdown, the browser never fires the compatibility
+    // mousedown, so the side-button toggle worked over some shapes and silently
+    // did nothing over others.
+    window.addEventListener('pointerdown', handleMouseDown, { capture: true })
     window.addEventListener('mouseup', preventNav, { capture: true })
     window.addEventListener('auxclick', preventNav, { capture: true })
     window.addEventListener('mousemove', handleMouseMove, { passive: true })
 
     return () => {
       window.removeEventListener('message', handleFrameMessage)
-      window.removeEventListener('mousedown', handleMouseDown, { capture: true })
+      window.removeEventListener('pointerdown', handleMouseDown, { capture: true })
       window.removeEventListener('mouseup', preventNav, { capture: true })
       window.removeEventListener('auxclick', preventNav, { capture: true })
       window.removeEventListener('mousemove', handleMouseMove)
