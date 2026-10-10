@@ -204,6 +204,9 @@ function renderPrettyResult(toolName, text, ctx, input, ts, arg = '') {
   if (tool === 'schedulewakeup') {
     return renderScheduleResult(text, input, ts)
   }
+  if (tool === 'view' || tool.endsWith('/view')) {
+    return renderViewResult(toolName, text, ctx)
+  }
   if (MARKDOWN_PRETTY_TOOLS.has(tool)) {
     return renderMarkdownPrettyResult(toolName, text, ctx)
   }
@@ -313,6 +316,21 @@ function renderScheduleResult(text, input, ts) {
     ${fireTime ? `<span class="schedule-at">@ ${esc(fireTime)}</span>` : ''}
     ${reason ? `<span class="schedule-reason">— ${esc(reason)}</span>` : ''}
   </div>`
+}
+
+// A view result is reader content: measured text plus captures referenced by
+// uploaded fleet URLs in its own markdown, so it draws as the markdown card.
+// One line is transport, not content: the daemon extracts a tool result's
+// first image block to a box-local /tmp file and appends "image:<path>" to
+// the text (the transport the screenshot card consumes). For a view result
+// that path is dead -- its images arrive as the uploaded URLs -- so exactly
+// that line is dropped, never other content.
+function renderViewResult(toolName, text, ctx) {
+  const cleaned = String(text || '')
+    .split('\n')
+    .filter(line => !/^image:\/tmp\/[^\s]+\.png\s*$/.test(line))
+    .join('\n')
+  return renderMarkdownPrettyResult(toolName, cleaned, ctx)
 }
 
 function renderScreenshotResult(text) {

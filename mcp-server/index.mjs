@@ -65,10 +65,22 @@ import {
   sha256Hex,
   unsupportedIdentity,
 } from './lib/deck-capture.mjs';
+import {
+  CHAPTER_CANDIDATES,
+  assembleChapterViewText,
+  chapterViewArtifactId,
+  chapterViewArtifactsRoot,
+  chapterViewIdMatches,
+  chapterViewIdentity,
+  chapterViewRecordPath,
+  extractMeasurementBridge,
+  normalizeViewSelection,
+  selectViewBlocks,
+} from './lib/document-view.mjs';
 
 import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_PORT } from '../shared/config.mjs'
 import { tldaFetch as _tldaFetch } from '../shared/http-client.mjs'
-import { uploadFileToServer } from '../shared/chat-file-processing.mjs'
+import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
@@ -2296,6 +2308,29 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['project'],
       },
     },
+    {
+      name: 'view',
+      description: 'Agent-focused view of one tlda document, rendered content in reading order. Decks: the deck reader\'s output — per-fragment slide images plus pinned text (select with exactly one of range/title/slideId; optional fragments, resolution, file). Chapters and other served HTML documents: the selected section\'s measured text (headings, paragraphs, lists, captions, tables, display math) plus a screenshot of the section as rendered (select with exactly one of lines ("120" or "120-186", source lines) or heading (exact heading text); optional file). A chapter capture prepares on first use: that call returns a receipt, a completion message arrives, and repeating the same call returns the content.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'Document project name.' },
+          // Deck selectors
+          range: { type: 'string', description: 'Decks: 1-based slide selection, e.g. "2-4" or "1-3,5".' },
+          title: { type: 'string', description: 'Decks: exact slide title (must match uniquely).' },
+          slideId: { type: 'string', description: 'Decks: exact nonempty slide section id (must match uniquely).' },
+          fragments: { type: 'string', description: 'Decks: 1-based frame selection within each slide, e.g. "1-2"; omit for all states.' },
+          resolution: { type: 'string', description: 'Decks: capture resolution, "full" (default) or "half".' },
+          // Chapter selection
+          lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the section(s) it spans.' },
+          heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },
+          // Shared
+          file: { type: 'string', description: 'The page to view when the project holds more than one (decks: the deck file; chapters: the HTML page file).' },
+          deckFile: { type: 'string', description: 'Decks: deck file, when the project holds more than one eligible deck.' },
+        },
+        required: ['project'],
+      },
+    },
     ...getFleetTools(),
   ].filter(tool => ![
     'reply_note',
@@ -2569,6 +2604,7 @@ const TOOLS_NEEDING_BUILD = new Set([
   'ref',
   'deck_overview',
   'deck_read',
+  'view',
 ]);
 
 // Handle tool calls
@@ -3618,9 +3654,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return { content: [{ type: 'text', text: JSON.stringify(overview, null, 2) }] };
   }
 
-  if (name === 'deck_read') {
-    const project = args?.project;
-    if (!project) return { content: [{ type: 'text', text: 'deck_read: `project` is required.' }], isError: true };
+  // The deck reading flow, extracted so `view`'s deck case dispatches into
+  // the same path rather than a second implementation. deck_read's behavior
+  // is unchanged: same errors, same content; the ready path additionally
+  // returns `uploads` (the captured PNG buffers, in state order) for callers
+  // that render the result as a card.
+  async function runDeckRead(project, args) {
     let resolved;
     try {
       resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile });
@@ -3710,7 +3749,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
         });
         process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
-        return { content };
+        const uploads = states.map(st => ({
+          name: `slide-${st.slideIndex}-frame-${st.frame}.png`,
+          bytes: bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+          artifactId: reusable.artifactId,
+        }));
+        return { content, uploads };
       } catch (e) {
         process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
       }
@@ -3841,6 +3885,274 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     })();
     return operationMailboxStartedResult(mailbox, {
       extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nRepeat this same deck_read call when the completion arrives.`,
+    });
+  }
+
+  if (name === 'deck_read') {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'deck_read: `project` is required.' }], isError: true };
+    const result = await runDeckRead(project, args);
+    // The uploads array exists for view's card; deck_read's result is exactly
+    // the shape it always was.
+    delete result.uploads;
+    return result;
+  }
+
+  // ---- view: one agent-focused view over a document's rendered content ----
+  //
+  // Deck case: dispatches into runDeckRead (same served bytes, selection,
+  // capture identity and box-local artifacts), then uploads each captured
+  // state's PNG and hangs its URL off that state's text block, so a chat card
+  // drawn from the result shows text and pixels together. The agent-facing
+  // content is unchanged.
+  //
+  // Chapter case (served HTML documents): the selected section's measured
+  // blocks plus a screenshot of the section's full DOM extent, from one
+  // box-local capture; first use prepares asynchronously (the deck path's
+  // mailbox pattern, for the same reason) and a completion message names the
+  // exact re-call.
+  if (name === 'view') {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
+    const deckStyle = ['range', 'title', 'slideId', 'fragments', 'resolution'].some(k => args?.[k] !== undefined);
+    const chapterStyle = args?.lines !== undefined || args?.heading !== undefined;
+    if (deckStyle && chapterStyle) {
+      return { content: [{ type: 'text', text: 'view: pass either deck selectors (range/title/slideId, optional fragments/resolution) or a chapter selection (lines/heading), not both.' }], isError: true };
+    }
+    if (!deckStyle && !chapterStyle) {
+      return { content: [{ type: 'text', text: 'view: select what to view — decks: exactly one of range, title or slideId (optional fragments, resolution); chapters and other served HTML documents: exactly one of lines ("120" or "120-186") or heading (exact heading text).' }], isError: true };
+    }
+    let info;
+    try {
+      info = await serverFetch(`/api/projects/${project}?include=page-info`);
+    } catch (e) {
+      return { content: [{ type: 'text', text: `view: unknown project "${project}" (${e.message}).` }], isError: true };
+    }
+    const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+    const isDeckEntry = p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides));
+    const deckEntries = pageInfo.filter(isDeckEntry);
+    const htmlEntries = pageInfo.filter(p => typeof p?.file === 'string' && p.file.endsWith('.html') && !isDeckEntry(p));
+
+    if (deckStyle) {
+      if (!deckEntries.length) {
+        const hint = htmlEntries.length ? '; it has served HTML pages — select those with lines or heading' : '';
+        return { content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true };
+      }
+      const deckResult = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile });
+      if (deckResult.isError || !Array.isArray(deckResult.uploads) || !deckResult.uploads.length) return deckResult;
+      // Card material: the capture record carries the uploaded URL per state
+      // (uploadStore entries are timestamped, so one upload per capture is
+      // reused across reads). An upload that fails fails the CALL -- a card
+      // missing one state's image is not the contract.
+      const deckRecordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
+      const deckRecord = loadPointerRecord(deckRecordPath);
+      const deckEntry = Object.values(deckRecord.captures || {}).find(c => c.artifactId === deckResult.uploads[0].artifactId);
+      if (!deckEntry) {
+        return { content: [{ type: 'text', text: `view: capture ${String(deckResult.uploads[0].artifactId).slice(0, 12)} has no record entry; retry the read.` }], isError: true };
+      }
+      const viewUploads = deckEntry.viewUploads && typeof deckEntry.viewUploads === 'object' ? { ...deckEntry.viewUploads } : {};
+      const uploaded = [];
+      let uploadsChanged = false;
+      for (const up of deckResult.uploads) {
+        let url = viewUploads[up.name];
+        if (!url) {
+          try {
+            ({ url } = await uploadBufferToServer(up.bytes, up.name, getFleetServerUrl()));
+          } catch (e) {
+            return { content: [{ type: 'text', text: `view: could not upload the ${up.name.replace(/\.png$/, '')} capture (${e.message}); the card would show no image for that state, so the call reports failure rather than partial content.` }], isError: true };
+          }
+          viewUploads[up.name] = url;
+          uploadsChanged = true;
+        }
+        uploaded.push({ url, label: up.name.replace(/\.png$/, '') });
+      }
+      if (uploadsChanged) {
+        deckEntry.viewUploads = viewUploads;
+        savePointerRecord(deckRecordPath, deckRecord);
+      }
+      const content = deckResult.content.map(block => ({ ...block }));
+      let textIndex = 0;
+      for (let i = 0; i < content.length && textIndex < uploaded.length; i++) {
+        if (content[i]?.type !== 'text') continue;
+        const up = uploaded[textIndex];
+        content[i] = { ...content[i], text: `${content[i].text}\n\n![${up.label}](${up.url})` };
+        textIndex++;
+      }
+      return { content };
+    }
+
+    // Chapter case.
+    const normalized = normalizeViewSelection(args);
+    if (normalized.error) return { content: [{ type: 'text', text: `view: ${normalized.error}` }], isError: true };
+    const selection = normalized.selection;
+    let page;
+    if (args?.file !== undefined) {
+      page = htmlEntries.find(p => p.file === args.file);
+      if (!page) {
+        const listing = htmlEntries.length ? htmlEntries.map(p => JSON.stringify(p.file)).join(', ') : 'none';
+        return { content: [{ type: 'text', text: `view: project "${project}" has no served HTML page ${JSON.stringify(args.file)} (HTML pages: ${listing}).` }], isError: true };
+      }
+    } else if (htmlEntries.length === 1) {
+      page = htmlEntries[0];
+    } else if (htmlEntries.length === 0) {
+      const what = deckEntries.length ? 'its deck page uses deck selectors (range/title/slideId)' : 'paged (SVG/PDF) documents are not viewable yet';
+      return { content: [{ type: 'text', text: `view: project "${project}" has no served HTML page for a chapter selection — ${what}.` }], isError: true };
+    } else {
+      return { content: [{ type: 'text', text: `view: project "${project}" holds ${htmlEntries.length} HTML pages; pass file to select one: ${htmlEntries.map(p => JSON.stringify(p.file)).join(', ')}.` }], isError: true };
+    }
+    let pageHtml;
+    try {
+      pageHtml = await serverFetch(deckDocPath(project, page.file));
+    } catch (e) {
+      return { content: [{ type: 'text', text: `view: cannot fetch served page "${page.file}" (${e.message}).` }], isError: true };
+    }
+    const pageSha = sha256Hex(pageHtml);
+    const bridge = extractMeasurementBridge(pageHtml);
+    if (!bridge) {
+      return { content: [{ type: 'text', text: `view: served page "${page.file}" carries no measurement bridge (published static pages serve raw build output); it cannot be viewed.` }], isError: true };
+    }
+    const bridgeSha = sha256Hex(bridge);
+    let viewRunnerSha;
+    try {
+      viewRunnerSha = sha256Hex(fs.readFileSync(path.join(PROJECT_ROOT, 'cli', 'lib', 'document-view-capture.mjs'), 'utf8'));
+    } catch {
+      return { content: [{ type: 'text', text: 'view: capture driver source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const identity = chapterViewIdentity({
+      project,
+      pageFile: page.file,
+      sourceFile: page?.source?.file || null,
+      sourceRevision: info?.sourceRevision || 'unknown',
+      buildId: page?.build?.buildId || 'unknown',
+      pageSha,
+      bridgeSha,
+      runnerSha: viewRunnerSha,
+      candidates: CHAPTER_CANDIDATES,
+      selection,
+      capture: { ...RESOLUTION_PRESETS.full },
+    });
+    const artifactId = chapterViewArtifactId(identity);
+    const viewRecordPath = chapterViewRecordPath(CONFIG_DIR, getActiveEnvName());
+    const viewArtifactsRoot = chapterViewArtifactsRoot(CONFIG_DIR, getActiveEnvName());
+    const viewDir = path.join(viewArtifactsRoot, artifactId);
+    const existing = Object.values(loadPointerRecord(viewRecordPath).captures || {})
+      .find(entry => chapterViewIdMatches(entry.identity, identity));
+    if (existing) {
+      try {
+        const stored = JSON.parse(fs.readFileSync(path.join(existing.pngDir, 'result.json'), 'utf8'));
+        const selected = selectViewBlocks(stored.blocks, selection);
+        if (selected.error) throw new Error(selected.error);
+        const pngBytes = fs.readFileSync(path.join(existing.pngDir, stored.png));
+        const text = assembleChapterViewText({
+          project, pageFile: identity.pageFile, sourceFile: identity.sourceFile,
+          sourceRevision: identity.sourceRevision, buildId: identity.buildId,
+          artifactId, capturedAt: existing.capturedAt, selection, blocks: selected.blocks,
+        });
+        // The capture record carries the uploaded URL (the upload store is
+        // timestamped, not content-addressed), so one upload serves every
+        // read of this capture. A failed upload fails the call — a card
+        // missing its image is not the contract.
+        let url = existing.uploadUrl;
+        if (!url) {
+          try {
+            ({ url } = await uploadBufferToServer(pngBytes, `${project}-view.png`, getFleetServerUrl()));
+          } catch (e) {
+            return { content: [{ type: 'text', text: `view: could not upload the capture (${e.message}); the card would show no image, so the call reports failure rather than partial content.` }], isError: true };
+          }
+          const recordWithUrl = loadPointerRecord(viewRecordPath);
+          const entryWithUrl = Object.values(recordWithUrl.captures || {}).find(c => c.artifactId === artifactId);
+          if (entryWithUrl) {
+            entryWithUrl.uploadUrl = url;
+            savePointerRecord(viewRecordPath, recordWithUrl);
+          }
+        }
+        process.stderr.write(`[mcp] view ready: ${project} ${identity.pageFile} ${selection.describe} (${selected.blocks.length} blocks) from ${artifactId.slice(0, 12)}\n`);
+        return { content: [
+          { type: 'text', text: `${text}\n\n![${project} · ${identity.pageFile} · ${selection.describe}](${url})` },
+          { type: 'image', data: pngBytes.toString('base64'), mimeType: 'image/png' },
+        ] };
+      } catch (e) {
+        process.stderr.write(`[mcp] view reusable chapter capture unusable, preparing: ${e.message}\n`);
+      }
+    }
+    const mailbox = startOperationMailbox('document-view', {
+      label: `${project} ${identity.pageFile} (${selection.describe})`,
+      project,
+    });
+    if (!mailbox) {
+      return { content: [{ type: 'text', text: 'view: no active agent; mailbox preparation unavailable.' }], isError: true };
+    }
+    const selectionArgs = selection.heading !== undefined
+      ? ['--heading', selection.heading]
+      : ['--lines', `${selection.startLine}-${selection.endLine}`];
+    (async () => {
+      let tmpDir = null;
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-document-view-'));
+        const runnerArgs = [
+          path.join(PROJECT_ROOT, 'cli', 'lib', 'document-view-capture.mjs'),
+          '--server', TLDA_SERVER,
+          '--project', project,
+          '--page-file', identity.pageFile,
+          ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
+          '--page-sha', identity.pageSha,
+          '--source-revision', identity.sourceRevision,
+          '--build-id', identity.buildId,
+          ...selectionArgs,
+          '--out', tmpDir,
+        ];
+        await new Promise((resolveRun, rejectRun) => {
+          const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
+          let stderr = '';
+          child.stderr.on('data', (d) => { stderr += d.toString(); });
+          child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
+          child.on('close', (code) => {
+            if (code === 0) resolveRun();
+            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+          });
+        });
+        const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+        if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        fs.mkdirSync(viewDir, { recursive: true });
+        for (const f of [result.png || 'capture.png', 'result.json']) {
+          fs.renameSync(path.join(tmpDir, f), path.join(viewDir, f));
+        }
+        const capturedAt = new Date().toISOString();
+        const record = loadPointerRecord(viewRecordPath);
+        record.captures = record.captures || {};
+        record.captures[artifactId] = {
+          identity,
+          artifactId,
+          pngDir: viewDir,
+          capturedAt,
+          savedAt: capturedAt,
+          bytes: fs.statSync(path.join(viewDir, result.png || 'capture.png')).size,
+        };
+        savePointerRecord(viewRecordPath, record);
+        const regionDesc = result.region ? `${result.region.w}×${result.region.h}px` : 'capture';
+        deliverOperationMailboxCompletion(mailbox, 'completed', {
+          label: `${project} ${identity.pageFile} (${selection.describe})`,
+          doc: project,
+          artifactId,
+          message: `View capture ready: ${project} ${identity.pageFile} ${selection.describe} — ${result.blocks.length} blocks, ${regionDesc}.\n\nRepeat the same view call (same selection) to receive the content.`,
+        });
+      } catch (e) {
+        deliverOperationMailboxCompletion(mailbox, 'failed', {
+          label: `${project} ${identity.pageFile} (${selection.describe})`,
+          error: e.message || String(e),
+        });
+      } finally {
+        if (tmpDir) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch (cleanupError) {
+            process.stderr.write(`[mcp] view capture cleanup failed: ${cleanupError.message}\n`);
+          }
+        }
+      }
+    })();
+    return operationMailboxStartedResult(mailbox, {
+      extra: `project: ${project}\nfile: ${identity.pageFile}\nselection: ${selection.describe}\nRepeat this same view call when the completion arrives.`,
     });
   }
 

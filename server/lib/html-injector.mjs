@@ -290,7 +290,7 @@ const FAULT_BEACON_SCRIPT = `
 `
 
 const RENDERED_LINE_MEASUREMENT_BRIDGE = `
-  function tldaMeasureRenderedLines() {
+  function tldaMeasureRenderedLines(candidatesSelector) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
     // addressed slide. Measure that first (the hidden!==root guard below keeps
@@ -307,7 +307,14 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       document.querySelector('.reveal .slides section.present') ||
       document.querySelector('main') || document.body;
     var blocks = [];
-    var candidates = root.querySelectorAll('h1, h2, h3, h4, li, p');
+    // The default candidate set is the prose skeleton, and it is what every
+    // deck walk gets: the walk passes no selector, so deck output is the same
+    // blocks in the same order as before this parameter existed. A caller may
+    // widen the set per request -- the chapter view asks for captions, tables
+    // and display math alongside prose -- and every match comes back in the
+    // one block shape below. The parameter is request-local; no caller reads
+    // or writes any state outside its own call.
+    var candidates = root.querySelectorAll(candidatesSelector || 'h1, h2, h3, h4, li, p');
     for (var blockIndex = 0; blockIndex < candidates.length; blockIndex++) {
       var block = candidates[blockIndex];
       if (block.closest('svg') || block.querySelector('svg')) continue;
@@ -348,12 +355,48 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         line.words.push(word.word);
       });
       if (lines.length) {
-        blocks.push({
+        // A widened request (the chapter view passes a candidate selector;
+        // the deck walk never does) gets two additions on the block shape:
+        //   - tables join cells with " | " and rows with " / ", because a
+        //     table's textContent concatenates cells with no separator and
+        //     "AB12" is not a readable row (tables are never matched under
+        //     the default set, so this can only fire for a widened request);
+        //   - sourceLine (from the build's data-source-line stamp; null when
+        //     unstamped, absence stated rather than guessed) and rect
+        //     (viewport coordinates at measurement time, for region math on
+        //     an unscrolled page).
+        // A default request takes the exact object it always took: no new
+        // keys, so deck measurement output is byte-identical field for
+        // field, not merely compatible.
+        var viewRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
+        var blockText = (block.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (viewRequest && block.tagName === 'TABLE' && typeof block.querySelectorAll === 'function') {
+          var rows = [];
+          var trs = block.querySelectorAll('tr');
+          for (var rowIndex = 0; rowIndex < trs.length; rowIndex++) {
+            var cells = [];
+            var tds = trs[rowIndex].querySelectorAll('th, td');
+            for (var cellIndex = 0; cellIndex < tds.length; cellIndex++) {
+              cells.push((tds[cellIndex].textContent || '').replace(/\\s+/g, ' ').trim());
+            }
+            rows.push(cells.join(' | '));
+          }
+          if (rows.length) blockText = rows.join(' / ');
+        }
+        var entry = {
           tag: block.tagName.toLowerCase(),
           id: block.id || null,
-          text: (block.textContent || '').replace(/\\s+/g, ' ').trim(),
+          text: blockText,
           lines: lines.map(function(line) { return line.words.join(' '); }),
-        });
+        };
+        if (viewRequest) {
+          var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
+          var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
+          var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
+          entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
+          entry.rect = blockRect ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
+        }
+        blocks.push(entry);
       }
     }
     return { url: window.location.href, title: document.title, blocks: blocks };
@@ -370,7 +413,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             type: 'tlda-rendered-lines',
             shapeId: shapeId,
             requestId: requestId,
-            measurement: tldaMeasureRenderedLines(),
+            measurement: tldaMeasureRenderedLines(
+              typeof event.data.candidates === 'string' && event.data.candidates
+                ? event.data.candidates
+                : null,
+            ),
           }, '*');
         });
       });

@@ -5,7 +5,9 @@ import vm from 'node:vm'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 
 function injectedFunction(html, name) {
-  const start = html.indexOf(`function ${name}()`)
+  // The declaration may carry a parameter list; match the name and opening
+  // paren, then find the body brace below.
+  const start = html.indexOf(`function ${name}(`)
   assert.notEqual(start, -1, `${name} is present in the generated bridge`)
   const open = html.indexOf('{', start)
   let depth = 0

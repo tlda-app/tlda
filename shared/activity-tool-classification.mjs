@@ -57,6 +57,7 @@ export const PRETTY_PRINT_TOOLS = new Set([
   'tlda__propose_edit',
   'propose_edit',
   'region_transfer',
+  'view',
 ])
 
 export function toolBaseName(name) {
@@ -88,6 +89,11 @@ export function isPrettyPrintTool(name) {
  */
 export const RESULT_BEARING_CARDS = new Set([
   'region_transfer',
+  // A view card is the tool's content: the measured text, and the capture
+  // images the text references by uploaded URL. None of it can be re-read
+  // from anywhere else at render time — the result string is the only copy
+  // that reaches the browser — so the result crosses with the event.
+  'view',
 ])
 
 export function cardIsBuiltFromResult(name) {
