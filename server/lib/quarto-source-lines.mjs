@@ -103,9 +103,48 @@ export function injectQuartoSourceLines(sourceText) {
   const fmEnd = frontMatterEnd(lines)
   const md = new MarkdownIt({ html: true })
   const tokens = md.parse(lines.join('\n'), {})
+  // An author's `<!--` can stay open across lines, even across a blank line,
+  // which markdown-it then splits into separate paragraphs. A sentinel placed
+  // inside such a comment ends it early with its own `-->`, and the rest of the
+  // comment renders as visible text on the page. Record, per line, whether an
+  // author comment is open at its start and at its end, and place no marker
+  // inside one. Code fences are skipped: `<!--` in code is not a comment.
+  const openAtEnd = new Array(lines.length).fill(false)
+  {
+    let open = false
+    let fence = null
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? ''
+      const f = /^\s*(`{3,}|~{3,})/.exec(line)
+      if (!open && f) {
+        if (!fence) fence = f[1][0]
+        else if (f[1][0] === fence) fence = null
+        openAtEnd[i] = false
+        continue
+      }
+      if (fence) { openAtEnd[i] = false; continue }
+      let pos = 0
+      while (pos <= line.length) {
+        if (open) {
+          const close = line.indexOf('-->', pos)
+          if (close < 0) break
+          open = false
+          pos = close + 3
+        } else {
+          const start = line.indexOf('<!--', pos)
+          if (start < 0) break
+          open = true
+          pos = start + 4
+        }
+      }
+      openAtEnd[i] = open
+    }
+  }
+  const openAtStart = (index) => index > 0 && openAtEnd[index - 1]
   const injections = []
   const mark = (index, text, mode, line, extra = null) => {
     if (index <= fmEnd) return
+    if (mode === 'own-line' ? openAtStart(index) : (openAtStart(index) || openAtEnd[index])) return
     injections.push({ index, text, mode, line, ...(extra || {}) })
   }
 

@@ -123,3 +123,18 @@ function signatureOf(html) {
   const texts = [...main.replace(/<[^>]+>/g, '\n').split('\n')].map(t => t.replace(/\s+/g, ' ')).filter(t => t.trim())
   return JSON.stringify({ tags, texts })
 }
+
+test('no sentinel lands inside an author comment left open across lines', () => {
+  // A comment that starts mid-line and spans a blank line: markdown-it splits it
+  // into paragraphs, and a sentinel inside would close it early, so the rest of
+  // the comment would render as visible text.
+  const src = 'Intro.\n\nText <!-- note\n\nstill note -->\n\nAfter.\n'
+  const { text } = injectQuartoSourceLines(src)
+  let open = false
+  for (const m of text.matchAll(/<!--tlda:\d+-->|<!--|-->/g)) {
+    if (m[0].startsWith('<!--tlda')) assert.equal(open, false, `sentinel inside a comment: ${JSON.stringify(text)}`)
+    else open = m[0] === '<!--'
+  }
+  assert.match(text, /Intro\. <!--tlda:1-->/)
+  assert.match(text, /After\. <!--tlda:7-->/)
+})
