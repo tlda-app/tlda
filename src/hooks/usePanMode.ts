@@ -38,6 +38,11 @@ const AXIS_LOCK_SHARPNESS = 1.4
 
 const AXIS_EMA_EPSILON = 0.001
 
+// Edge scrolling runs only while the pointer has moved recently. A pointer left
+// resting at a window edge in pan mode used to scroll the canvas continuously
+// (up to CANVAS_MAX_SPEED), so slides drifted away mid-talk.
+const EDGE_IDLE_MS = 400
+
 // Module-level so event handlers always see current value without closure staleness
 let panModeActive = false
 let axisEmaX = 0
@@ -101,6 +106,7 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
     // RAF loop state (closure-scoped so cleanup can cancel it)
     let edgeRafId: number | null = null
     let edgePrevTs: number | null = null
+    let lastMoveTs = 0
 
     const edgeTick = (ts: number) => {
       if (!panModeActive) { edgeRafId = null; return }
@@ -109,7 +115,8 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
       edgePrevTs = ts
 
       const pos = lastPosRef.current
-      if (pos && dt > 0) {
+      const pointerIdle = performance.now() - lastMoveTs > EDGE_IDLE_MS
+      if (pos && dt > 0 && !pointerIdle) {
         const curveFn = curveRef.current
 
         // --- 1. Chat edge zones (innermost wins) ---
@@ -209,6 +216,7 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
       // Capture old position for delta, then update to current
       const last = lastPosRef.current
       lastPosRef.current = { x: e.clientX, y: e.clientY }
+      lastMoveTs = performance.now()
       if (!last) return
       const dx = e.clientX - last.x
       const dy = e.clientY - last.y
