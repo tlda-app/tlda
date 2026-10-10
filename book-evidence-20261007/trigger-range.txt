@@ -1,9 +1,0 @@
-c0f136e5ff1b9b408d6448e7253ecb4e8a256e32 2026-10-07 15:30:18 -0400 slate-content-muse tlda settled edit cluster
-e4c40c8c69acfdd27e918f1160eb40dfedd025a3 2026-10-07 05:09:00 -0400 nsw-arc-2 thursday deck: power simulation draws from a population with mean 6,349 and the NSW sd, not a resample of the 185
-310bdf4d179dde53f09e87923a18598cec70a47b 2026-10-07 04:45:51 -0400 nsw-arc Revert "thursday deck: drop the weird-draw and n = 500 slides for time"
-4c8a4c6c08cbbdd26adf19ff252d495b3038798d 2026-10-07 04:43:45 -0400 nsw-arc thursday deck: name every number on the slides (NSW mean, peer mean)
-cdd2bb4e2126885dc3388e9140e3ee09541e6a09 2026-10-07 04:43:14 -0400 nsw-arc thursday deck: drop the weird-draw and n = 500 slides for time
-a8576203ad41effb0e735784869fed7d2de2cc97 2026-10-07 04:40:47 -0400 nsw-arc thursday deck: \hat\mu for the estimator in the coverage slides, per Skip
-3ab64489aa8fe876e38f6657ee0a2b38b8710cde 2026-10-07 04:39:45 -0400 nsw-arc thursday deck: Skip's Lecture13 coverage slides wrapped in the NSW/CPS context
-d1657dce21f50516e88303c53f27d7e75d225320 2026-10-07 04:22:57 -0400 nsw-arc thursday deck: exact dollar amounts in the prose, not K-rounded
-ad92993ee36f25935da93100359ee2a61c64ce0a 2026-10-07 04:17:36 -0400 nsw-arc thursday deck: power, bias and coverage on the CPS peer benchmark, per Skip's three-exercise plan; review carries the without-replacement correction; experiment elided until the last slide
