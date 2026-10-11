@@ -992,6 +992,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var key = foldKeyOf(el);
       if (!key || !tabSyncChannel) return;
       if (remoteExpect[key] === open) { delete remoteExpect[key]; return; }
+      foldStateSettled = true;
       try { tabSyncChannel.postMessage({ t: 'tlda-fold', doc: tabSyncDocKey(), key: key, open: !!open }); } catch (e) { /* mirroring is advisory */ }
     }
     function applyFold(key, open) {
@@ -1043,10 +1044,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         } else if (msg.t === 'tlda-fold') {
           applyFold(msg.key, !!msg.open);
         } else if (msg.t === 'tlda-fold-query') {
+          // Only a frame whose state is settled answers. A frame that has just
+          // loaded holds every fold shut, and the first answer wins, so its
+          // answer could tell a sibling loading beside it that nothing was open.
+          if (!foldStateSettled) return;
           try { tabSyncChannel.postMessage({ t: 'tlda-fold-state', doc: tabSyncDocKey(), to: msg.from, state: foldState() }); } catch (e) { /* advisory */ }
         } else if (msg.t === 'tlda-fold-state' && msg.to === foldSyncId && !foldStateApplied) {
-          // The first answer wins; every frame showing the page holds the same state.
+          // The first answer wins; every settled frame holds the same state.
           foldStateApplied = true;
+          foldStateSettled = true;
           var folds = (msg.state && msg.state.folds) || {};
           Object.keys(folds).forEach(function(key) { applyFold(key, !!folds[key]); });
           ((msg.state && msg.state.panes) || []).forEach(function(pane) { openTabPaneById(pane, false); });
@@ -1056,11 +1062,17 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // reloaded by a rebuild) takes the state the others are showing.
       var foldSyncId = Math.random().toString(36).slice(2);
       var foldStateApplied = false;
+      var foldStateSettled = false;
       var askFoldState = function() {
         try { tabSyncChannel.postMessage({ t: 'tlda-fold-query', doc: tabSyncDocKey(), from: foldSyncId }); } catch (e) { /* advisory */ }
+        // No settled frame answered: this one is the first showing the page,
+        // and what it shows is the state.
+        setTimeout(function() { foldStateSettled = true; }, 600);
       };
-      if (document.readyState === 'complete') askFoldState();
-      else window.addEventListener('load', askFoldState);
+      // Ask once the document is parsed, not on load: the folds exist then,
+      // and load waits for every subresource, which can be a long time or never.
+      if (document.readyState !== 'loading') askFoldState();
+      else document.addEventListener('DOMContentLoaded', askFoldState);
     }
     // Late joiners (a docview iframe mounting after the click missed the
     // broadcast) converge through the parent instead: on a peek the parent

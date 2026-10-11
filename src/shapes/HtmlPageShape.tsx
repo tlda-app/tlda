@@ -734,7 +734,14 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // HW4 solutions: with the callouts opened on the canvas, the panel's copy
   // (callouts shut) kept setting the page back to its collapsed height, and
   // the page flipped between 12518 and 14299 every few seconds.
-  const ownsPageLayout = !useVisibilityViewportId()
+  //
+  // But a page parked away from the reader -- a card's document, a chip's --
+  // is culled on the canvas: still mounted, `display: none`, so its canvas
+  // copy has no layout to report and the page would never get its height.
+  // While the canvas copy is culled, the copies shown in panels speak instead.
+  const viewportId = useVisibilityViewportId()
+  const culledOnCanvas = useValue(`html-page-culled-${shape.id}`, () => editor.getCulledShapes().has(shape.id), [editor, shape.id])
+  const ownsPageLayout = viewportId ? culledOnCanvas : !culledOnCanvas
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const measuredGeometryWriterRef = useRef(createMeasuredGeometryWriter())
   const markingDocumentWidthRef = useRef<number | null>(null)

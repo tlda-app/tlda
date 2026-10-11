@@ -11,7 +11,7 @@
  * This replaces the old copy-store approach (separate editor + bidirectional sync).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { TldrawViewport, Vec, stopEventPropagation } from 'tldraw'
+import { TldrawViewport, Vec, stopEventPropagation, useValue } from 'tldraw'
 import type { Editor, TLShape, TLViewportId } from 'tldraw'
 import {
   canvasClipSurfaceCamera,
@@ -316,6 +316,16 @@ export function CanvasClipPanel({
     return next
   })()
   const camera = interactiveCamera ?? cameraOverride ?? syncedCamera ?? plannedCamera
+  const drawingToolOut = useValue('clip-panel-drawing-tool', () => {
+    const tool = mainEditor.getCurrentToolId()
+    return tool !== 'select' && tool !== 'hand'
+  }, [mainEditor])
+  // Where a pan or wheel starts from before the reader has moved this panel:
+  // the camera on screen, not the planned one. Starting from the plan threw
+  // away a caller's camera (a card opened at a line) and the first scroll
+  // jumped to the top of the document.
+  const restingCameraRef = useRef(plannedCamera)
+  restingCameraRef.current = cameraOverride ?? syncedCamera ?? plannedCamera
 
   useEffect(() => {
     applyViewportCameraToDom(canvasRef.current, camera)
@@ -439,7 +449,7 @@ export function CanvasClipPanel({
       const dy = nextCenter.y - lastCenter.y
       lastCenter = nextCenter
       setInteractiveCamera(prev => {
-        const base = prev ?? plannedCamera
+        const base = prev ?? restingCameraRef.current
         return canvasClipPanCamera(base, -dx, -dy, bounds, panelWidth, canvasHeight, {
           unboundedPan: unboundedPanning,
           cameraOptions,
@@ -477,7 +487,7 @@ export function CanvasClipPanel({
     e.preventDefault()
     e.stopPropagation()
     setInteractiveCamera(prev => {
-      const base = prev ?? plannedCamera
+      const base = prev ?? restingCameraRef.current
       return canvasClipWheelCamera(base, e.deltaX, e.deltaY, bounds, panelWidth, canvasHeight, {
         zoom: e.ctrlKey || e.metaKey,
         unboundedPan: unboundedPanning,
@@ -511,7 +521,7 @@ export function CanvasClipPanel({
       const deltaY = Number(e.data.deltaY || 0)
       if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return
       setInteractiveCamera(prev => {
-        const base = prev ?? plannedCamera
+        const base = prev ?? restingCameraRef.current
         return canvasClipWheelCamera(base, deltaX, deltaY, bounds, panelWidth, canvasHeight, {
           zoom: !!e.data.ctrlKey || !!e.data.metaKey,
           unboundedPan: unboundedPanning,
@@ -648,7 +658,11 @@ export function CanvasClipPanel({
               position: 'absolute',
               inset: 0,
               zIndex: 10,
-              pointerEvents: 'auto',
+              // Over the content, this layer took every press, so a stroke
+              // with a drawing tool out never reached the canvas under it and
+              // draw-through drew nothing. It catches input only while the tool
+              // is one that moves the view.
+              pointerEvents: drawingToolOut ? 'none' : 'auto',
               background: 'transparent',
             }}
           />

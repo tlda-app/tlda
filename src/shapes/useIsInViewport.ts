@@ -91,9 +91,14 @@ export function useIsInViewport(shapeId: string): boolean {
       // false "not in viewport" for fleet shapes (which live far off the main
       // canvas), triggering a MOUNT→UNMOUNT→MOUNT flicker on every HUD init.
       if (!registered) return true
+      // tldraw's own rule for a viewport (`getViewportPageBounds`): the camera
+      // is relative to the viewport's box, so where that box sits on screen is
+      // not part of it. Adding the box's screen offset put every panel away
+      // from the screen's corner looking at the wrong place, and a page shown
+      // only in such a panel (a card's document) never loaded.
       const z = registered.camera.z || 1
-      const x = registered.screenBounds.x / z - registered.camera.x
-      const y = registered.screenBounds.y / z - registered.camera.y
+      const x = -registered.camera.x
+      const y = -registered.camera.y
       vp = {
         ...vp,
         x,
