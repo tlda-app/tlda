@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
-import { newBuildId, retainArtifact } from './build-artifacts.mjs'
+import { newBuildId, readArtifact, retainArtifact } from './build-artifacts.mjs'
+import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
@@ -235,9 +236,38 @@ export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => 
   return { stamped, unstamped }
 }
 
+/**
+ * Which of an ordinary project's roots a revision has to compile.
+ *
+ * Every declared root, unless the change cannot have touched some of them: when
+ * every changed file is a Quarto/Markdown document, a root none of them is in the
+ * closure of (includes, assets, `source()`) renders exactly as last time, and
+ * its retained artifact is linked instead. Measured 2026-10-11: opening a
+ * markdown chip from chat adds the .md to the project, and that re-rendered the
+ * practice final, R chunks and all, for minutes -- for a file no chapter uses.
+ *
+ * Deliberately narrow. Any other kind of change (data an R chunk reads, a
+ * stylesheet, `_quarto.yml`, an extension) may reach a root the closure walk
+ * does not see, so it compiles everything, as before. So does a root with no
+ * retained artifact on this branch, and an unknown change set.
+ */
+const DOCUMENT_RE = /\.(?:md|markdown|qmd|rmd)$/i
+export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRetained) {
+  if (!Array.isArray(changedFiles)) return declared
+  const changed = changedFiles.map(file => String(file).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
+  if (changed.length === 0 || !changed.every(file => DOCUMENT_RE.test(file))) return declared
+  const changedSet = new Set(changed)
+  return declared.filter((root) => {
+    if (!hasRetained(root)) return true
+    const closure = scanMarkdownDependencyClosure(root, projectDir, { includeNavigationLinks: false })
+    return closure.files.some(file => changedSet.has(file))
+  })
+}
+
 export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
+  changedFiles = null,
   liveRootsToCompile = null,
   liveRoots = null,
   declaredRoots = null,
@@ -287,7 +317,12 @@ export async function buildQuartoProject(name, log = console.log, {
   // Absent a snapshot nothing changes: the passed declared/ordinary roots
   // stand exactly as before, which is the legacy contract.
   const declared = liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || []))
-  const toCompile = liveRootsToCompile === null ? declared : liveRootsToCompile
+  const toCompile = liveRootsToCompile !== null
+    ? liveRootsToCompile
+    : ordinaryRootsToCompile(declared, projectDir, changedFiles, root => !!readArtifact(name, root, branch, { storeRoot }))
+  if (liveRootsToCompile === null && toCompile.length < declared.length) {
+    log(`[qmd] ${name}: ${declared.length - toCompile.length} of ${declared.length} root(s) untouched by this change (${(changedFiles || []).join(', ')}); linking their retained build`)
+  }
   // An ordinary project that declares no root has nothing this adapter could
   // build, and saying so is the point: resolving to an empty list and returning
   // `ok: true` is how a build reports success for work it never did.

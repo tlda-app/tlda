@@ -16,6 +16,9 @@ const adapters = [
   { id: 'quarto', renderer: 'quarto', build: (context) => buildQuartoProject(context.name, context.log, {
     projectDir: context.projectDir,
     outputDir: context.outputDir,
+    // What differs from the last BUILT revision, so an ordinary project skips
+    // roots a change cannot have touched (ordinaryRootsToCompile).
+    changedFiles: context.scopeChangedFiles ?? null,
     // NULL IS NOT AN EMPTY LIST. `null` means this project does not select
     // among roots, so the adapter builds its declared root the ordinary way;
     // `[]` means a live-root project where nothing live changed, which compiles
