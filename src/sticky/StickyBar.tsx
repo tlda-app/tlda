@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Editor, TLRecord, TLShapeId, TLShapePartial } from 'tldraw'
+import type { Editor, JsonObject, TLRecord, TLShapeId, TLShapePartial } from 'tldraw'
 import {
   detachRecordingEditor,
   getRecorderState,
@@ -33,6 +33,8 @@ import {
   requestStickyWrap,
   setStickySession,
   subscribeStickySession,
+  type StickyMarks,
+  type StickyThread,
 } from './stickySession'
 import './StickyBar.css'
 
@@ -48,6 +50,8 @@ interface StickyBarProps {
   mineRoomId: string | null
   /** Make the reader's own layer the write target. */
   targetMine: () => void
+  /** Which side of a marking conversation the reader is on, if any. */
+  readerRole: 'student' | 'instructor' | null
 }
 
 export function StickyBar({ documentEditor, ...props }: StickyBarProps) {
@@ -65,14 +69,14 @@ export function StickyBar({ documentEditor, ...props }: StickyBarProps) {
 }
 
 /**
- * A shape placed in the document's page coordinates, moved into `editor`'s.
- * Layers can sit offset from the document, so the move goes through the screen
- * both are drawn on.
+ * A shape placed in `from`'s page coordinates, moved into `editor`'s. Layers
+ * can sit offset from each other, so the move goes through the screen both are
+ * drawn on.
  */
-function intoLayer(shape: TLShapePartial, documentEditor: Editor, editor: Editor): TLShapePartial {
-  if (editor === documentEditor) return shape
-  const at = editor.screenToPage(documentEditor.pageToScreen({ x: shape.x ?? 0, y: shape.y ?? 0 }))
-  const scale = documentEditor.getZoomLevel() / editor.getZoomLevel()
+function intoLayer(shape: TLShapePartial, from: Editor, editor: Editor): TLShapePartial {
+  if (editor === from) return shape
+  const at = editor.screenToPage(from.pageToScreen({ x: shape.x ?? 0, y: shape.y ?? 0 }))
+  const scale = from.getZoomLevel() / editor.getZoomLevel()
   const props = shape.props as { w?: number; h?: number } | undefined
   return {
     ...shape,
@@ -84,6 +88,27 @@ function intoLayer(shape: TLShapePartial, documentEditor: Editor, editor: Editor
   } as TLShapePartial
 }
 
+/**
+ * What a wrapped sticky remembers about where it can go. A marking sticky
+ * knows whose answer it marks, so it can be returned; a reply in a marking
+ * conversation goes back to the other side of it — the instructor returns
+ * theirs to the student, the student sends theirs to the instructor.
+ */
+function wrappedMeta({ marks, thread, readerRole, roomId }: {
+  marks: StickyMarks | null
+  thread: StickyThread | null
+  readerRole: 'student' | 'instructor' | null
+  roomId: string
+}): JsonObject {
+  if (marks) return { marks: { ...marks, bookRoomId: roomId } }
+  if (!thread) return {}
+  if (readerRole === 'instructor') {
+    const { assignmentId, studentId, problemId, studentName, bookRoomId } = thread
+    return { marks: { assignmentId, studentId, problemId, studentName, bookRoomId } }
+  }
+  return { sendTo: { ...thread } }
+}
+
 function OpenSticky({
   roomId,
   doc,
@@ -93,9 +118,10 @@ function OpenSticky({
   mineEditor,
   mineRoomId,
   targetMine,
+  readerRole,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const { token, status, seed, inMine, marks } = session
+  const { token, status, seed, inMine, marks, thread, seedFrom } = session
   // The sticky's own recording, beside any other that is running.
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
   const [elapsed, setElapsed] = useState(0)
@@ -143,14 +169,15 @@ function OpenSticky({
     // attach does not place it twice.
     const missing = seed.filter(shape => !editor.getShape(shape.id))
     if (missing.length) {
-      editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, documentEditor, editor), isLocked: true })))
+      const from = seedFrom && !seedFrom.isDisposed ? seedFrom : documentEditor
+      editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
     }
     return () => {
       unlisten()
       if (stopListening.current === unlisten) stopListening.current = null
       detachRecordingEditor(token, editor)
     }
-  }, [token, editor, room, seed, documentEditor])
+  }, [token, editor, room, seed, seedFrom, documentEditor])
 
   // A document that closes while its sticky is still being written takes the
   // sticky with it, rather than leaving a recording running with nothing on
@@ -247,13 +274,12 @@ function OpenSticky({
           x: frame.x,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
-          // A marking sticky remembers whose answer it marks, so it can be returned.
-          meta: marks ? { marks: { ...marks, bookRoomId: roomId } } : {},
+          meta: wrappedMeta({ marks, thread, readerRole, roomId }),
         })
       }, { ignoreShapeLock: true })
       endStickySession()
     })()
-  }, [status, token, editor, doc, marks, roomId])
+  }, [status, token, editor, doc, marks, thread, readerRole, roomId])
 
   return (
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">

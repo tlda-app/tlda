@@ -15,7 +15,7 @@
  * written into a sticky.
  */
 
-import type { TLShapePartial } from 'tldraw'
+import type { Editor, TLShapePartial } from 'tldraw'
 import { discardRecording, startRecording } from '../recording/recorder'
 
 export type StickyStatus = 'idle' | 'starting' | 'recording' | 'wrapping'
@@ -38,6 +38,25 @@ export interface StickySession {
   inMine: boolean
   /** The answer a marking sticky marks, which is who it can be returned to. */
   marks: StickyMarks | null
+  /** The conversation a reply belongs to: who it goes back to when wrapped. */
+  thread: StickyThread | null
+  /** The canvas whose page coordinates `seed` is in, when not the document's. */
+  seedFrom: Editor | null
+}
+
+/**
+ * A marking conversation: one student's answer to one problem, between that
+ * student and the instructor who returned to them. A returned sticky carries
+ * it, so whoever receives one can reply and send the reply back.
+ */
+export interface StickyThread {
+  assignmentId: string
+  problemId: string
+  studentId: string
+  studentName: string
+  instructorId: string
+  instructorName: string
+  bookRoomId: string
 }
 
 /** The answer a marking sticky marks. */
@@ -48,7 +67,7 @@ export interface StickyMarks {
   studentName: string
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -79,12 +98,21 @@ export function endStickySession(error: string | null = null): void {
  * whatever else is recording — a lecture goes on, and neither hears the
  * other's ink. A refusal ends the session with the recorder's own reason.
  */
-export async function startSticky(doc: string, { seed = [], inMine = false, marks = null }: { seed?: TLShapePartial[]; inMine?: boolean; marks?: StickyMarks | null } = {}): Promise<void> {
+export async function startSticky(
+  doc: string,
+  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null }: {
+    seed?: TLShapePartial[]
+    inMine?: boolean
+    marks?: StickyMarks | null
+    thread?: StickyThread | null
+    seedFrom?: Editor | null
+  } = {},
+): Promise<void> {
   if (session.status !== 'idle') {
     setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
     return
   }
-  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks })
+  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom })
   let token: string | null = null
   try {
     token = await startRecording(null, doc, { userInitiated: true, alongside: true })

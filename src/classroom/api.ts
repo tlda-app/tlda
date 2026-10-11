@@ -103,4 +103,11 @@ export const classroomApi = {
   returnSticky: (assignmentId: string, studentId: string, body: { problemId: string; bookRoomId: string; sticky: unknown }) => request<Submission & { returnedSticky: { roomId: string; shapeId: string; recordingId: string } }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return-sticky`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
+  /**
+   * Send a reply sticky back: the student whose answer the thread is about
+   * sends it to the instructor, into that instructor's own layer.
+   */
+  replySticky: (assignmentId: string, studentId: string, body: { problemId: string; bookRoomId: string; instructorId: string; sticky: unknown }) => request<{ sentSticky: { roomId: string; shapeId: string; recordingId: string } }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/reply-sticky`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
 }

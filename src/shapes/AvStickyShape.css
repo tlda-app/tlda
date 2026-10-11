@@ -10,8 +10,11 @@
 .tlda-av-sticky {
   display: flex;
   flex-direction: column;
-  /* The HUD shapes' border: present, not loud. */
-  border: 1px solid rgba(128, 128, 128, 0.1);
+  /* The HUD shapes' border: present, not loud. An outline rather than a
+   * border, so it takes no room: a border moved the ink inside it by its
+   * width, and a reply nests stickies, so the drift added up a pixel a level. */
+  outline: 1px solid rgba(128, 128, 128, 0.1);
+  outline-offset: -1px;
   box-sizing: border-box;
   overflow: hidden;
   color: var(--text);

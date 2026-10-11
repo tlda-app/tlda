@@ -162,13 +162,33 @@ Marking during a recorded class
 records the sticky alongside the lecture, so the marks stay in the marker's
 Mine and out of the lecture.
 
+## Replies (built)
+
+A reply is a sticky with the sticky it answers inside it. **Reply**, on any
+sticky's transport, starts a new sticky holding a copy of that one, at the same
+place; the reader writes and talks over it and wraps, and the new sticky is the
+bounding box of both. Played, the outer sticky's ink and voice run, and the one
+inside plays from its own recording. A conversation is stickies nested in
+stickies (`src/shapes/AvStickyBody.tsx`).
+
+In a marking conversation, a returned sticky carries its thread
+(`meta.thread`: the assignment, problem, student and instructor), so a reply
+knows where it goes back to. A student's reply is written in their Mine and
+offers **Send to** the instructor
+(`POST /api/classroom/assignments/:a/submissions/:s/reply-sticky`, which puts
+the copy in that instructor's Mine and changes nothing about the
+submission); an instructor's reply offers **Return to** the student, as a
+marking sticky does. Outside one, a reply is written in whatever layer the
+reader is writing in, for whoever reads that layer.
+
+A copy carries everything inside it. Each nested sticky plays from its own
+recording, and a recording is as visible as its room, so sending or returning a
+sticky copies every recording it holds, at every depth, into the receiver's
+room and points the copies at the copies. Otherwise the receiver would play the
+outer sticky and find the conversation inside it locked in someone else's layer.
+
 ## Open
 
-- **Where a received sticky lands:** in the recipient's own layer, where they
-  can move or delete it, or in a read-only layer.
-- **The recording on send:** a thread layer's recording is stored per project
-  and read through the private-draft route. Send has to copy the recording with
-  the frame rather than grant access to it.
 - **The recipient's render differs:** when the subject renders at a different
   width for the recipient, does the sticky scale to fit or keep its size and pin
   to a corner?

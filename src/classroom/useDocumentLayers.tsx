@@ -270,6 +270,7 @@ export function useDocumentLayers({
         mineEditor={overlayEditors.get('mine') ?? null}
         mineRoomId={roomForLayer('mine')}
         targetMine={targetMine}
+        readerRole={identity?.role ?? null}
       />
       {identity?.role === 'instructor' && courseId && classroomRoster.map(student => {
         const layerId = `student:${student.id}` as const

@@ -4,10 +4,10 @@
  * component.
  */
 
-import { useMemo, useState } from 'react'
-import { HTMLContainer, Tldraw, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
+import { createContext, useContext, useMemo, useState } from 'react'
+import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
 import { classroomApi } from '../classroom/api'
-import type { StickyMarks } from '../sticky/stickySession'
+import { startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
 import { useDocViewPlayback } from '../recording/useDocViewPlayback'
 import { documentShapeUtils } from '../recording/docViewPlayback'
@@ -36,55 +36,128 @@ function uncullable(utils: TLAnyShapeUtilConstructor[]): TLAnyShapeUtilConstruct
 
 const PLAYER_COMPONENTS = { Background: null, Grid: null }
 
-interface StickyMarksMeta extends StickyMarks {
-  bookRoomId: string
-  returned?: { recordingId: string; at: string }
+interface Sent {
+  sent?: { recordingId: string; at: string }
 }
 
+interface StickyMeta {
+  /** A marking sticky, or an instructor's reply: Return to the student. */
+  marks?: StickyMarks & { bookRoomId: string } & { returned?: Sent['sent'] }
+  /** A student's reply: Send to the instructor. */
+  sendTo?: StickyThread & Sent
+  /** A sticky that came to its reader in a conversation, which they can answer. */
+  thread?: StickyThread
+}
+
+/** Inside another sticky's player: played, not acted on. */
+const InPlayer = createContext(false)
+
 /**
- * Return, on a marking sticky: the server copies the sticky and its recording
- * into the student's own layer and marks their submission returned. The
- * sticky here stays the marker's and remembers that it went.
+ * Send this sticky to the other side of its conversation: the server copies it,
+ * and every sticky inside it, into their own layer. The sticky here stays its
+ * writer's and remembers that it went.
  */
-function ReturnSticky({ shape, marks }: { shape: AvStickyShape; marks: StickyMarksMeta }) {
+function SendSticky({ shape, label, sentLabel, sentAt, send, remember }: {
+  shape: AvStickyShape
+  label: string
+  sentLabel: string
+  sentAt: string | undefined
+  send: (sticky: unknown) => Promise<{ recordingId: string }>
+  remember: (meta: StickyMeta, sent: { recordingId: string; at: string }) => StickyMeta
+}) {
   const editor = useEditor()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  if (marks.returned) {
-    return <span className="tlda-av-sticky-returned" title={`Returned ${new Date(marks.returned.at).toLocaleString()}`}>returned to {marks.studentName}</span>
+  if (sentAt) {
+    return <span className="tlda-av-sticky-returned" title={new Date(sentAt).toLocaleString()}>{sentLabel}</span>
   }
-  const send = async () => {
+  const go = async () => {
     setBusy(true)
     setError('')
     try {
-      const sticky = editor.getShape(shape.id as TLShapeId)
-      const { returnedSticky } = await classroomApi.returnSticky(marks.assignmentId, marks.studentId, {
-        problemId: marks.problemId,
-        bookRoomId: marks.bookRoomId,
-        sticky,
-      })
+      const { recordingId } = await send(editor.getShape(shape.id as TLShapeId))
       // Through the store: the layer may not be the write target by now, and a
       // read-only editor ignores updates.
       editor.store.update(shape.id as TLShapeId, record => ({
         ...record,
-        meta: { ...record.meta, marks: { ...marks, returned: { recordingId: returnedSticky.recordingId, at: new Date().toISOString() } } },
+        meta: remember(record.meta as StickyMeta, { recordingId, at: new Date().toISOString() }) as typeof record.meta,
       }))
     } catch (failure) {
-      setError(`Not returned: ${(failure as Error).message}`)
+      setError(`Not sent: ${(failure as Error).message}`)
     } finally {
       setBusy(false)
     }
   }
   return (
     <>
-      <button type="button" onClick={send} disabled={busy}>{busy ? 'Returning…' : `Return to ${marks.studentName}`}</button>
+      <button type="button" onClick={go} disabled={busy}>{busy ? 'Sending…' : label}</button>
       {error && <span className="tlda-av-sticky-error" role="alert">{error}</span>}
+    </>
+  )
+}
+
+/**
+ * Reply: a new sticky with this one inside it, written the way any sticky is
+ * and wrapped around both. In a marking conversation it is written in the
+ * reader's own layer and goes back to the other side; elsewhere it is written
+ * in the layer the reader is writing in, for whoever reads that layer.
+ */
+function ReplyToSticky({ shape, thread }: { shape: AvStickyShape; thread: StickyThread | null }) {
+  const editor = useEditor()
+  const reply = () => {
+    const held = editor.getShape(shape.id as TLShapeId)
+    if (!held) return
+    void startSticky(shape.props.doc, {
+      seed: [{ ...held, id: createShapeId(), meta: {} }],
+      seedFrom: editor,
+      inMine: !!thread,
+      thread,
+    })
+  }
+  return <button type="button" onClick={reply}>Reply</button>
+}
+
+function StickyActions({ shape }: { shape: AvStickyShape }) {
+  const meta = shape.meta as StickyMeta
+  return (
+    <>
+      <ReplyToSticky shape={shape} thread={meta.thread ?? meta.sendTo ?? null} />
+      {meta.marks && (
+        <SendSticky
+          shape={shape}
+          label={`Return to ${meta.marks.studentName}`}
+          sentLabel={`returned to ${meta.marks.studentName}`}
+          sentAt={meta.marks.returned?.at}
+          send={async sticky => (await classroomApi.returnSticky(meta.marks!.assignmentId, meta.marks!.studentId, {
+            problemId: meta.marks!.problemId,
+            bookRoomId: meta.marks!.bookRoomId,
+            sticky,
+          })).returnedSticky}
+          remember={(current, sent) => ({ ...current, marks: { ...current.marks!, returned: sent } })}
+        />
+      )}
+      {meta.sendTo && (
+        <SendSticky
+          shape={shape}
+          label={`Send to ${meta.sendTo.instructorName}`}
+          sentLabel={`sent to ${meta.sendTo.instructorName}`}
+          sentAt={meta.sendTo.sent?.at}
+          send={async sticky => (await classroomApi.replySticky(meta.sendTo!.assignmentId, meta.sendTo!.studentId, {
+            problemId: meta.sendTo!.problemId,
+            bookRoomId: meta.sendTo!.bookRoomId,
+            instructorId: meta.sendTo!.instructorId,
+            sticky,
+          })).sentSticky}
+          remember={(current, sent) => ({ ...current, sendTo: { ...current.sendTo!, sent } })}
+        />
+      )}
     </>
   )
 }
 
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const { w, h, doc, recordingId, originX, originY } = shape.props
+  const inPlayer = useContext(InPlayer)
   const inkH = Math.max(0, h - STICKY_TRANSPORT_H)
   // The recording's own coordinates are the page the ink was written on, so
   // the player looks at the region the sticky was cut from, wherever it is now.
@@ -103,14 +176,16 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
     <HTMLContainer className="tlda-av-sticky" style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH }}>
         {store && shapeUtils ? (
-          <Tldraw
-            store={store}
-            shapeUtils={shapeUtils}
-            licenseKey={LICENSE_KEY}
-            hideUi
-            components={PLAYER_COMPONENTS}
-            onMount={playback.onEditorMount}
-          />
+          <InPlayer.Provider value>
+            <Tldraw
+              store={store}
+              shapeUtils={shapeUtils}
+              licenseKey={LICENSE_KEY}
+              hideUi
+              components={PLAYER_COMPONENTS}
+              onMount={playback.onEditorMount}
+            />
+          </InPlayer.Provider>
         ) : (
           <span className="tlda-av-sticky-status">{meta ? 'loading…' : 'loading recording…'}</span>
         )}
@@ -141,9 +216,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
-        {(shape.meta as { marks?: StickyMarksMeta }).marks && (
-          <ReturnSticky shape={shape} marks={(shape.meta as { marks: StickyMarksMeta }).marks} />
-        )}
+        {!inPlayer && <StickyActions shape={shape} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
     </HTMLContainer>

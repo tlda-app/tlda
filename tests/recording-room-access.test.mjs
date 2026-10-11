@@ -114,6 +114,56 @@ test('a recording is as visible as the layer it was made in', async () => {
     assert.equal(await play(copy, 'ada-token'), 200, 'the student plays the copy returned to her')
     assert.equal(await play(copy, 'bo-token'), 403, 'a classmate does not')
     assert.equal(await play(copy, 'prof-token'), 200, 'and the course\'s instructor still can')
+
+    // A conversation: Ada replies with a sticky holding the one returned to
+    // her, and sends it; the instructor replies with a sticky holding hers, and
+    // returns it. Each copy carries every sticky inside it into the receiver's
+    // layer, so the whole thread plays for whoever has it, and for no one else.
+    const PROF_MINE = studentOverlayRoomId(BOOK_ROOM, 'c:prof')
+    const stickyShape = (recordingId, extra = {}) => ({
+      id: `shape:${recordingId}`, typeName: 'shape', type: 'av-sticky', x: 0, y: 0, rotation: 0, isLocked: false, opacity: 1,
+      parentId: 'page:page', index: 'a1', meta: {},
+      props: { w: 100, h: 100, doc: CHAPTER, recordingId, originX: 0, originY: 0 }, ...extra,
+    })
+    const holding = (id, room, innerRecordingId) => {
+      writeFileSync(join(recordings, `${id}.json`), JSON.stringify({
+        id, doc: CHAPTER, duration_ms: 1000, room,
+        events: [{ t: 0, kind: 'stroke', put: [stickyShape(innerRecordingId)], remove: [] }],
+      }))
+      writeFileSync(join(recordings, `${id}.audio`), 'opus')
+    }
+    const innerOf = id => JSON.parse(readFileSync(join(recordings, `${id}.json`), 'utf8')).events[0].put[0].props.recordingId
+    const roomOf = id => JSON.parse(readFileSync(join(recordings, `${id}.json`), 'utf8')).room
+
+    holding('rec-ada-reply', ADA_MINE, copy)
+    const send = (path, token, body) => fetch(`${base}/classroom/assignments/hw1/submissions/c%3Aada/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...as(token) }, body: JSON.stringify(body),
+    })
+    const replyBody = { problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, instructorId: 'c:prof', sticky: stickyShape('rec-ada-reply') }
+    assert.equal((await send('reply-sticky', 'bo-token', replyBody)).status, 403, 'a classmate cannot send in Ada\'s thread')
+    assert.equal((await send('reply-sticky', 'ada-token', { ...replyBody, instructorId: 'c:nobody' })).status, 404, 'nor to someone who is not an instructor of the course')
+    const sentReply = await send('reply-sticky', 'ada-token', replyBody)
+    const sentBody = await sentReply.json()
+    assert.equal(sentReply.status, 200, JSON.stringify(sentBody))
+    const atProf = sentBody.sentSticky.recordingId
+    assert.equal(roomOf(atProf), PROF_MINE, 'the reply lands in the instructor\'s own layer')
+    assert.equal(roomOf(innerOf(atProf)), PROF_MINE, 'with the sticky it answers copied there too')
+    assert.notEqual(innerOf(atProf), copy)
+    assert.equal(await play(atProf, 'prof-token'), 200)
+    assert.equal(await play(innerOf(atProf), 'prof-token'), 200)
+
+    holding('rec-prof-reply', PROF_MINE, atProf)
+    const back = await send('return-sticky', 'prof-token', { problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyShape('rec-prof-reply') })
+    const backBody = await back.json()
+    assert.equal(back.status, 200, JSON.stringify(backBody))
+    const atAda = backBody.returnedSticky.recordingId
+    const level1 = innerOf(atAda)
+    const level2 = innerOf(level1)
+    for (const [id, what] of [[atAda, 'the instructor\'s reply'], [level1, 'her reply inside it'], [level2, 'the first sticky inside that']]) {
+      assert.equal(roomOf(id), ADA_MINE, `${what} is in Ada's layer`)
+      assert.equal(await play(id, 'ada-token'), 200, `Ada plays ${what}`)
+      assert.equal(await play(id, 'bo-token'), 403, `Bo does not play ${what}`)
+    }
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve))
     await closeProjectStore()
