@@ -16,6 +16,7 @@ import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
 import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
+import { yankHighlightSource } from './highlightYank'
 import { log } from './logger'
 import { processHighlightFeedback } from './highlightFeedback'
 import { processRibbonHighlight, isInRibbonZone, clearLineYIndexCache, remapRibbonSegments, initRibbon, setupRibbonEraser } from './ribbonInteraction'
@@ -1078,6 +1079,9 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
           // HTML/markdown pages have no SyncTeX data; snap to rendered text
           // instead. Each snap is a no-op on the other's page kind.
           snapHtmlHighlightToText(editor, shape.id)
+          // Black is cut: the source behind the stroke goes into the editor's
+          // yank register (highlightYank.ts). Other colors are untouched.
+          void yankHighlightSource(editor, shape.id)
           processHighlightFeedback(editor, shape.id, document.name)
         }
 

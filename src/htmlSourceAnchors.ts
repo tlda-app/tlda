@@ -214,6 +214,51 @@ export function htmlSourceLineAnchorAtCanvasY(
   return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
 }
 
+/**
+ * The marked blocks behind a vertical stretch of a rendered page: the line the
+ * block at `minY` starts on, and the line the block at `maxY` starts on. Where
+ * that last block ends is a question for the source (its blank line or closing
+ * fence), not for the page, which may hide what follows. Null while the page
+ * cannot answer.
+ */
+export function htmlSourceLineRangeInCanvasY(
+  shape: { id: string; props?: { h?: number; source?: string; url?: string } },
+  bounds: any,
+  minY: number,
+  maxY: number,
+): { file: string; startLine: number; lastBlockLine: number } | null {
+  const context = htmlAnchorContext(shape, bounds)
+  if (!context || !context.ok) return null
+  const toDocY = (canvasY: number) => {
+    const localY = Math.max(0, Math.min(canvasY - context.pageY, context.pageH))
+    const iframeY = context.iframeH && context.pageH ? localY * (context.iframeH / context.pageH) : localY
+    return iframeY + context.scrollY
+  }
+  const win = context.doc.defaultView
+  const scroll = win?.scrollY || 0
+  // Measured from the document's top, not offsetTop: a block inside a callout
+  // or a list has a positioned parent, and its offsetTop is relative to that.
+  const anchors = Array.from(context.doc.querySelectorAll<HTMLElement>(SOURCE_LINE_SELECTOR))
+    .map((el) => {
+      const line = sourceLineOfElement(el)
+      if (line == null || !isRendered(el)) return null
+      return { line, file: sourceFileOfElement(el, context.file), top: el.getBoundingClientRect().top + scroll }
+    })
+    .filter((entry): entry is { line: number; file: string; top: number } => !!entry)
+    .sort((a, b) => a.top - b.top || a.line - b.line)
+  if (!anchors.length) return null
+  const top = toDocY(minY)
+  const bottom = toDocY(maxY)
+  let first = anchors[0]
+  let last = anchors[0]
+  for (const a of anchors) {
+    if (a.top <= top) first = a
+    if (a.top <= bottom) last = a
+  }
+  const lastBlockLine = last.file === first.file ? Math.max(last.line, first.line) : first.line
+  return { file: first.file, startLine: first.line, lastBlockLine }
+}
+
 export function htmlSourceLineCanvasPosition(
   shape: { id: string; props?: { h?: number; source?: string } },
   bounds: any,
