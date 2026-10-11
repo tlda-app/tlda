@@ -1655,3 +1655,31 @@ html[data-theme="dark"] .identity-auto-notice {
     margin-right: auto;
   }
 }
+
+/* A card's fold and close controls: hover only, in its top corners over the
+   page. Fold is the sticky note's top-left dot. Outside the card they sat
+   beyond its bounds, where other shapes took the press. */
+.doc-card .doc-card-ctl {
+  position: absolute;
+  top: 2px;
+  opacity: 0;
+  transition: opacity 0.3s;
+  cursor: pointer;
+  z-index: 2;
+}
+.doc-card:hover .doc-card-ctl {
+  opacity: 0.8;
+}
+.doc-card .doc-card-fold {
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #9370db;
+}
+.doc-card .doc-card-close {
+  right: 4px;
+  font-size: 13px;
+  line-height: 10px;
+  color: var(--color-text-3, #888);
+}

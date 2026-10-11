@@ -1,6 +1,7 @@
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
+  Rectangle2d,
   T,
   createShapeId,
   stopEventPropagation,
@@ -31,6 +32,8 @@ export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
     // Where to open a rendered page: a source line, and the file it is in.
     line: T.optional(T.number),
     file: T.optional(T.string),
+    // Folded to a dot in place, like a sticky note; a tap opens it again.
+    collapsed: T.optional(T.boolean),
   }
 
   getDefaultProps() {
@@ -38,9 +41,17 @@ export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
   }
 
   override canEdit = () => false
-  override canResize = () => true
+  override canResize = (shape: any) => !shape.props.collapsed
   override hideRotateHandle = () => true
   override canBind = () => false
+  override hideResizeHandles = (shape: any) => !!shape.props.collapsed
+  override hideSelectionBoundsBg = (shape: any) => !!shape.props.collapsed
+  override hideSelectionBoundsFg = (shape: any) => !!shape.props.collapsed
+
+  override getGeometry(shape: any) {
+    if (shape.props.collapsed) return new Rectangle2d({ width: DOT, height: DOT, isFilled: true })
+    return new Rectangle2d({ width: shape.props.w, height: shape.props.h, isFilled: true })
+  }
 
   component(shape: any) {
     return <InlineDocComponent shape={shape} />
@@ -48,13 +59,53 @@ export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
 
   getIndicatorPath(shape: any) {
     const path = new Path2D()
-    path.rect(0, 0, shape.props.w, shape.props.h)
+    if (shape.props.collapsed) path.arc(DOT / 2, DOT / 2, DOT / 2, 0, Math.PI * 2)
+    else path.rect(0, 0, shape.props.w, shape.props.h)
     return path
   }
 
   indicator(shape: any) {
+    if (shape.props.collapsed) return <circle cx={DOT / 2} cy={DOT / 2} r={DOT / 2} />
     return <rect width={shape.props.w} height={shape.props.h} rx={2} ry={2} />
   }
+}
+
+const DOT = 10
+const CARD_COLOR = '#9370db'
+
+function setCollapsed(editor: Editor, shape: any, collapsed: boolean) {
+  editor.updateShape({ id: shape.id, type: shape.type, props: { collapsed } } as Parameters<Editor['updateShape']>[0])
+}
+
+/**
+ * A folded card: a dot where the card was. Hover names it; a tap (not a drag,
+ * which moves it) opens it, as a sticky note's dot does.
+ */
+function CardDot({ shape }: { shape: any }) {
+  const editor = useEditor()
+  return (
+    <HTMLContainer style={{ overflow: 'visible', pointerEvents: 'none' }}>
+      <div
+        className="doc-card-dot"
+        title={shape.props.title}
+        // The release is read on the window: the canvas captures the pointer on
+        // the press (so a drag moves the dot), and the dot never sees the up.
+        onPointerDown={(e) => {
+          const start = { x: e.clientX, y: e.clientY }
+          const up = (ev: PointerEvent) => {
+            window.removeEventListener('pointerup', up, true)
+            if (Math.abs(ev.clientX - start.x) > 8 || Math.abs(ev.clientY - start.y) > 8) return
+            setCollapsed(editor, shape, false)
+          }
+          window.addEventListener('pointerup', up, true)
+        }}
+        style={{
+          width: DOT, height: DOT, borderRadius: '50%', pointerEvents: 'auto', cursor: 'pointer',
+          backgroundColor: CARD_COLOR, boxShadow: `0 0 0 2px ${CARD_COLOR}33`,
+        }}
+      />
+    </HTMLContainer>
+  )
 }
 
 const CARD_W = 520
@@ -126,6 +177,7 @@ export function openDocPlaceChip(target: HTMLElement): boolean {
 }
 
 function InlineDocComponent({ shape }: { shape: any }) {
+  if (shape.props.collapsed) return <CardDot shape={shape} />
   if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />
   return <InlineDocFrame shape={shape} />
 }
@@ -340,7 +392,18 @@ function DocCard({ shape }: { shape: any }) {
 
   return (
     <HTMLContainer style={{ pointerEvents: 'all' }}>
-      <div className="doc-card" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box' }}>
+      <div className="doc-card" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box', position: 'relative' }}>
+        {/* Shown on hover only: fold to a dot (top left, as a sticky note does) and close. */}
+        <div
+          className="doc-card-ctl doc-card-fold"
+          title="Fold to a dot"
+          onPointerDown={(e) => { stopEventPropagation(e); setCollapsed(editor, shape, true) }}
+        />
+        <div
+          className="doc-card-ctl doc-card-close"
+          title="Close"
+          onPointerDown={(e) => { stopEventPropagation(e); editor.deleteShapes([shape.id]) }}
+        >×</div>
         <div
           ref={contentRef}
           className="doc-card-content"

@@ -333,6 +333,7 @@ const customShapeSchemas = {
       title: T.string,
       line: T.optional(T.number),
       file: T.optional(T.string),
+      collapsed: T.optional(T.boolean),
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.inline-doc',
