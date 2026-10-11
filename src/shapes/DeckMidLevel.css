@@ -22,3 +22,6 @@
 .deck-plan-chunk { margin-bottom: 0.5em; }
 .deck-plan-gap mark.chat-mark { cursor: pointer; }
 .deck-plan-new { opacity: 0.6; font-style: italic; }
+.deck-plan-chunk { touch-action: none; }
+.deck-plan-dragging { position: relative; z-index: 2; opacity: 0.85; cursor: grabbing; }
+.deck-plan-gap:has(.deck-plan-dragging) { overflow: visible; z-index: 3; }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 import { deckLayout, type DeckSlide, type DeckSlideRect } from '../loaders/deckLayout'
@@ -73,7 +73,12 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const editor = useEditor()
   const [cells, setCells] = useState<Array<{ rect: DeckSlideRect; title: string }>>([])
   const doc = useContext(ProjectContext) as any
-  const plan = useDeckPlan(doc?.projectName || doc?.name || null)
+  const deckName: string | null = doc?.projectName || doc?.name || null
+  const plan = useDeckPlan(deckName)
+  // Dragging a chunk to another slide. A press that moves past a few pixels is
+  // a drag; one that does not is a tap, which cycles the status.
+  const drag = useRef<{ el: HTMLElement; markId: string; eventId: number; x0: number; y0: number; moved: boolean } | null>(null)
+  const suppressClick = useRef(false)
   const zoom = useValue(`deck-mid-zoom-${shape.id}`, () => editor.getZoomLevel(), [editor, shape.id])
   useEffect(() => {
     const controller = new AbortController()
@@ -173,8 +178,59 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
               key={`plan-${cell.rect.index}`}
               className="deck-plan-gap"
               style={{ left: g.x + pad, top: g.y, width: Math.max(g.w - 2 * pad, 0), maxHeight: g.h, fontSize: chunkPx }}
-              onPointerDown={(event) => stopEventPropagation(event)}
+              onPointerDown={(event) => {
+                stopEventPropagation(event)
+                const chunkEl = (event.target as HTMLElement).closest('.deck-plan-chunk') as HTMLElement | null
+                const markEl = chunkEl?.querySelector('mark.chat-mark') as HTMLElement | null
+                if (!chunkEl || !markEl?.dataset.markId) return
+                chunkEl.setPointerCapture(event.pointerId)
+                drag.current = { el: chunkEl, markId: markEl.dataset.markId, eventId: Number(chunkEl.dataset.msgId), x0: event.clientX, y0: event.clientY, moved: false }
+              }}
+              onPointerMove={(event) => {
+                const d = drag.current
+                if (!d) return
+                const dx = event.clientX - d.x0
+                const dy = event.clientY - d.y0
+                if (!d.moved && Math.hypot(dx, dy) < 6) return
+                d.moved = true
+                d.el.style.transform = `translate(${dx / z}px, ${dy / z}px)`
+                d.el.classList.add('deck-plan-dragging')
+              }}
+              onPointerUp={(event) => {
+                const d = drag.current
+                drag.current = null
+                if (!d?.moved) return
+                d.el.style.transform = ''
+                d.el.classList.remove('deck-plan-dragging')
+                suppressClick.current = true
+                // The slide whose box, or the gap beside it, holds the drop.
+                const page = editor.screenToPage({ x: event.clientX, y: event.clientY })
+                const lx = page.x - shape.x
+                const ly = page.y - shape.y
+                const target = cells.findIndex((c, k) => {
+                  const g = gapBeside(k)
+                  const inSlide = lx >= c.rect.x && lx <= c.rect.x + c.rect.width && ly >= c.rect.y && ly <= c.rect.y + c.rect.height
+                  const inGap = lx >= g.x && lx <= g.x + g.w && ly >= g.y && ly <= g.y + g.h
+                  return inSlide || inGap
+                })
+                if (target < 0 || target === i) return
+                const t = cells[target]
+                fleetDurable('chat-mark', {
+                  from: getHumanId(),
+                  event_id: d.eventId,
+                  mark_id: d.markId,
+                  slide: { n: target + 1, ...(t.title ? { title: t.title } : {}), ...(deckName ? { deck: deckName } : {}) },
+                })
+                  .then((r: any) => { if (!r?.ok) console.warn('[deck-plan] move refused:', r?.error) })
+                  .catch((e: any) => console.warn('[deck-plan] move failed:', e?.message || e))
+              }}
+              onPointerCancel={() => {
+                const d = drag.current
+                drag.current = null
+                if (d) { d.el.style.transform = ''; d.el.classList.remove('deck-plan-dragging') }
+              }}
               onClick={(event) => {
+                if (suppressClick.current) { suppressClick.current = false; return }
                 const markEl = (event.target as HTMLElement).closest('mark.chat-mark') as HTMLElement | null
                 if (markEl) cycleChatMark(markEl, fleetDurable, getHumanId())
               }}
