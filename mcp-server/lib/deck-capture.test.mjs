@@ -32,7 +32,7 @@ import {
 } from './deck-capture.mjs'
 // Runner module import is side-effect-free (main() runs only when invoked
 // as a script), so the suite can lock runner-owned capture constants here.
-import { CAPTURE_COLOR_SCHEME } from '../../cli/lib/deck-capture.mjs'
+import { CAPTURE_COLOR_SCHEME, slideCaptureClip } from '../../cli/lib/deck-capture.mjs'
 
 const SLIDES = [
   { index: 0, indexh: 0, indexv: 0, title: 'Deck Title', id: 'title-slide', fragmentSteps: 0, frames: 1, sourceLine: null },
@@ -40,6 +40,30 @@ const SLIDES = [
   { index: 2, indexh: 2, indexv: 0, title: 'Grouped', id: 'grouped', fragmentSteps: 4, frames: 5, sourceLine: 20 },
   { index: 3, indexh: 3, indexv: 0, title: 'Plain', id: 'plain-again', fragmentSteps: 1, frames: 2, sourceLine: 34 },
 ]
+
+test('half capture scales the whole authored slide without reflow or cropping', () => {
+  const box = { x: 0, y: 0, w: 1290, h: 1000 }
+  const origin = { x: 0, y: 0, contentW: 1290, contentH: 1064, scaleX: 1, scaleY: 1 }
+  const full = { w: 1400, h: 6200 }
+  const half = { w: 700, h: 6200 }
+  assert.deepEqual(slideCaptureClip(box, origin, full, 'full'), { x: 0, y: 0, width: 1290, height: 1000 })
+  // Original geometry: a narrow page alone cannot contain the authored slide.
+  assert.throws(() => slideCaptureClip(box, origin, half, 'unscaled'), /refusing a cropped capture/)
+  const scaled = { ...origin, scaleX: 0.5, scaleY: 0.5 }
+  assert.deepEqual(slideCaptureClip(box, scaled, half, 'half'), { x: 0, y: 0, width: 645, height: 500 })
+  // Scaling must not certify slide pixels already outside the clone viewport.
+  assert.throws(() => slideCaptureClip({ ...box, h: 1065 }, scaled, half, 'overflow'), /refusing a clipped capture/)
+  // Nor may it certify a translated rectangle outside the page.
+  assert.throws(() => slideCaptureClip(box, { ...scaled, x: 60 }, half, 'shifted'), /refusing a cropped capture/)
+})
+
+test('scaled capture rounds outward at each fractional edge', () => {
+  const box = { x: 0.5, y: 1.5, w: 1289, h: 999 }
+  const origin = { x: 0, y: 0, contentW: 1290, contentH: 1064, scaleX: 0.5, scaleY: 0.5 }
+  assert.deepEqual(slideCaptureClip(box, origin, { w: 700, h: 6200 }, 'fractional'), {
+    x: 0, y: 0, width: 645, height: 501,
+  })
+})
 
 test('capture session is pinned light so transparent decks ground readable', () => {
   // The bridged deck renders transparent over the session canvas, and a

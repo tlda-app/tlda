@@ -67,6 +67,28 @@ const PROJECT_ROOT = join(HERE, '..', '..')
  */
 export const CAPTURE_COLOR_SCHEME = 'light'
 
+/** Translate a whole slide from clone CSS pixels into page CSS pixels. */
+export function slideCaptureClip(box, origin, viewport, where) {
+  const boxOk = box && [box.x, box.y, box.w, box.h, origin.x, origin.y, origin.contentW, origin.contentH, origin.scaleX, origin.scaleY].every(Number.isFinite)
+    && origin.scaleX > 0 && origin.scaleY > 0
+    && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
+    && box.x + box.w <= origin.contentW && box.y + box.h <= origin.contentH
+  if (!boxOk) throw new Error(`${where}: slide box not fully inside the clone viewport; refusing a clipped capture`)
+  const left = origin.x + box.x * origin.scaleX
+  const top = origin.y + box.y * origin.scaleY
+  const clip = {
+    x: Math.floor(left),
+    y: Math.floor(top),
+    width: Math.ceil(left + box.w * origin.scaleX) - Math.floor(left),
+    height: Math.ceil(top + box.h * origin.scaleY) - Math.floor(top),
+  }
+  if (clip.x < 0 || clip.y < 0 || clip.width <= 0 || clip.height <= 0
+    || clip.x + clip.width > viewport.w || clip.y + clip.height > viewport.h) {
+    throw new Error(`${where}: translated clip falls outside the page viewport; refusing a cropped capture`)
+  }
+  return clip
+}
+
 function arg(name, def = null) {
   const i = process.argv.indexOf(`--${name}`)
   if (i < 0) return def
@@ -256,7 +278,10 @@ async function main() {
     // frame — no race. The walk's own behavior is unchanged; it still
     // cannot see us. (Width/height styles are content-box, so zeroing the
     // border does not change the clone viewport the bridge lays out.)
-    await page.addStyleTag({ content: 'iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important}' })
+    // Reduce painted pixels, keeping the walk's authored layout and viewport.
+    // Narrowing only the page leaves the 1290px clone outside a half capture.
+    const captureScale = Math.min(1, VIEWPORT.w / 1400)
+    await page.addStyleTag({ content: `iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important;transform-origin:0 0 !important;transform:scale(${captureScale}) !important}` })
 
     const states = []
     const seen = new Set()
@@ -304,6 +329,8 @@ async function main() {
             const pt = num(style.paddingTop)
             const pr = num(style.paddingRight)
             const pb = num(style.paddingBottom)
+            const scaleX = rect.width / frame.offsetWidth
+            const scaleY = rect.height / frame.offsetHeight
             // Ground candidates, front to back: the opaque color the live
             // deck sits on. The deck document is transparent by bridge
             // design, so without grounding the session UI beneath would
@@ -317,10 +344,12 @@ async function main() {
               getComputedStyle(document.documentElement).backgroundColor,
             )
             return {
-              x: rect.left + bl + pl,
-              y: rect.top + bt + pt,
-              contentW: rect.width - bl - br - pl - pr,
-              contentH: rect.height - bt - bb - pt - pb,
+              x: rect.left + (bl + pl) * scaleX,
+              y: rect.top + (bt + pt) * scaleY,
+              contentW: frame.offsetWidth - bl - br - pl - pr,
+              contentH: frame.offsetHeight - bt - bb - pt - pb,
+              scaleX,
+              scaleY,
               groundCandidates,
             }
           })
@@ -328,22 +357,9 @@ async function main() {
           if (origin.error) throw new Error(`${where}: ${origin.error}; refusing an unplaced capture`)
           const ground = pickOpaqueGround(origin.groundCandidates)
           if (!ground) throw new Error(`${where}: no opaque ground behind the clone; refusing a transparent capture`)
-          const boxOk = box && [box.x, box.y, box.w, box.h, origin.x, origin.y, origin.contentW, origin.contentH].every(Number.isFinite)
-            && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
-            && box.x + box.w <= origin.contentW && box.y + box.h <= origin.contentH
-          if (!boxOk) throw new Error(`${where}: slide box not fully inside the clone viewport; refusing a clipped capture`)
           // Round outward so fractional rect edges never shave a pixel, then
           // require the translated clip inside the page viewport.
-          const clip = {
-            x: Math.floor(origin.x + box.x),
-            y: Math.floor(origin.y + box.y),
-            width: Math.ceil(origin.x + box.x + box.w) - Math.floor(origin.x + box.x),
-            height: Math.ceil(origin.y + box.y + box.h) - Math.floor(origin.y + box.y),
-          }
-          if (clip.x < 0 || clip.y < 0 || clip.width <= 0 || clip.height <= 0
-            || clip.x + clip.width > VIEWPORT.w || clip.y + clip.height > VIEWPORT.h) {
-            throw new Error(`${where}: translated clip falls outside the page viewport; refusing a cropped capture`)
-          }
+          const clip = slideCaptureClip(box, origin, VIEWPORT, where)
           // Overlay check: the clip center must hit the clone iframe, not
           // app chrome above it. The clone carries pointer-events:none by
           // construction (elementFromPoint would skip it), so lift that for
