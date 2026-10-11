@@ -589,14 +589,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           setTimeout(function() { el.style.outline = ''; el.style.outlineOffset = ''; }, 2000);
         }
       }
-      if (e.data?.type === 'tlda-figure-transform') {
-        var wrapper = document.querySelector('[data-figure-idx="' + e.data.figureIdx + '"]');
-        if (!wrapper) return;
-        var svg = wrapper.querySelector('svg');
-        if (!svg) return;
-        svg.style.transformOrigin = '0 0';
-        svg.style.transform = 'scale(' + e.data.zoom + ') translate(' + e.data.panX + 'px, ' + e.data.panY + 'px)';
-      }
     });
     // Prevent iframe from capturing wheel/touch scroll events (Safari ignores
     // pointer-events:none on iframes for scroll gestures).
@@ -1195,66 +1187,19 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return x;
   }
 
+  // Figures stay in the page. They used to be lifted onto the canvas: an
+  // image figure was hidden here and redrawn over the page on a plate, and an
+  // inline SVG got a transparent pane over it that turned the wheel into a
+  // zoom of that figure. The plates trailed the text after every reflow and the
+  // panes took the wheel away from the canvas (Skip: "some images take scroll",
+  // "misplaced white plate scrolling svgs"; "ZOOM WORKS ON THE FULL CANVAS").
+  //
+  // What remains: inline SVGs are made to scale with their container, and the
+  // page still says it has no figures to lift. That empty report, under a key,
+  // is what retires the figure records earlier loads left in the room.
   function reportFigures() {
-    var result = [];
-    var globalIdx = 0;
-    // Membership fingerprint, in index order: every candidate that takes an
-    // index contributes, INCLUDING ones skipped below for an inactive pane.
-    // The index is not stable across document versions — a rebuild can move,
-    // add or remove figures above — so the parent drops all of this page's
-    // figure records when the key changes. Skipped indices are never
-    // re-reported, which is what used to leave stale shapes painting old
-    // figures at old positions indefinitely (measured: records for figures
-    // absent from the current document, with no pane to hide them).
-    var keyParts = [];
-
-    // 1. Old-style: <figure> with <img src="...svg">
-    var figures = document.querySelectorAll('figure.figure, figure.quarto-float');
-    figures.forEach(function(fig) {
-      var img = fig.querySelector('img[src$=".svg"]');
-      if (!img) return;
-      if (fig.closest('.image-toggle')) return;
-      // The index is the figure's position among ALL candidates in document
-      // order — figures skipped for an inactive tab pane still take their
-      // number, so a later report cannot re-address a figure that an earlier
-      // one already shaped under the same index.
-      var figIndex = globalIdx++;
-      keyParts.push('u' + img.src);
-      var tabPane = fig.closest('.tab-pane');
-      if (tabPane && !tabPane.classList.contains('active')) return;
-      // Measure the img, not the figure: the overlay paints the plot into
-      // the reported box, and the SVG centers itself there, so a
-      // figure-sized box drops the plot over the caption text.
-      var rect = img.getBoundingClientRect();
-      if (rect.height < 10) return;
-      img.style.visibility = 'hidden';
-      var tabset = fig.closest('.panel-tabset');
-      result.push({
-        svgUrl: img.src,
-        offsetX: getOffsetX(img),
-        offsetY: getOffsetY(img),
-        w: rect.width,
-        h: rect.height,
-        id: img.id || fig.id || null,
-        caption: (fig.querySelector('figcaption') || {}).textContent || null,
-        index: figIndex,
-        group: tabset ? (tabset.id || 'tabset-' + tabset.dataset.group || null) : null,
-        pane: tabPane ? (tabPane.id || null) : null,
-      });
-    });
-
-    // 2. Inline SVGs from the inline-svg Lua filter
-    // The overlay is a transparent glass pane — content stays in the iframe for styling.
-    // Each wrapper gets a data-figure-idx for targeted transform messages.
     var inlineSvgs = document.querySelectorAll('div.inlined-svg > svg');
     inlineSvgs.forEach(function(svg) {
-      var wrapper = svg.parentElement;
-      if (wrapper.closest('.image-toggle')) return;
-      var figIndex = globalIdx++;
-      var inlineFigEl = wrapper.closest('figure');
-      keyParts.push('i' + ((inlineFigEl && inlineFigEl.id) || wrapper.id || ''));
-      var tabPane = wrapper.closest('.tab-pane');
-      if (tabPane && !tabPane.classList.contains('active')) return;
       // Fix case-sensitive viewBox attribute (svglite outputs lowercase "viewbox")
       // and make SVG scale responsively within its container
       if (!svg.getAttribute('viewBox') && svg.getAttribute('viewbox')) {
@@ -1268,33 +1213,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       svg.style.height = 'auto';
       svg.removeAttribute('width');
       svg.removeAttribute('height');
-      var wrapperRect = wrapper.getBoundingClientRect();
-      if (wrapperRect.height < 10) return;
-      // Tag wrapper for transform messages and set up clipping
-      wrapper.dataset.figureIdx = String(figIndex);
-      wrapper.style.overflow = 'hidden';
-      var tabset = wrapper.closest('.panel-tabset');
-      var figEl = wrapper.closest('figure');
-      result.push({
-        svgUrl: '',
-        inline: true,
-        offsetX: getOffsetX(wrapper),
-        offsetY: getOffsetY(wrapper),
-        w: wrapperRect.width,
-        h: wrapperRect.height,
-        id: (figEl && figEl.id) || wrapper.id || null,
-        caption: figEl ? (figEl.querySelector('figcaption') || {}).textContent || null : null,
-        index: figIndex,
-        group: tabset ? (tabset.id || 'tabset-' + (tabset.dataset.group || figIndex)) : null,
-        pane: tabPane ? (tabPane.id || null) : null,
-      });
     });
-
-    // The key posts even when nothing is reportable: an empty result is
-    // still authoritative — no figure shapes should exist for it — so the
-    // parent clears on a changed key rather than keeping stale records.
     if (window.parent !== window) {
-      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figuresKey: JSON.stringify(keyParts), figures: result }, '*');
+      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figuresKey: 'in-page', figures: [] }, '*');
     }
   }
 

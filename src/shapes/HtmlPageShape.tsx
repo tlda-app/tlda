@@ -728,6 +728,13 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     () => document.documentElement.dataset.theme === 'dark'
   )
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  // The same page can be drawn twice: on the canvas, and in a doc-view panel's
+  // own viewport. Each copy has its own frame and its own folds open or shut,
+  // so only the canvas copy speaks for the page's size and layout. Measured on
+  // HW4 solutions: with the callouts opened on the canvas, the panel's copy
+  // (callouts shut) kept setting the page back to its collapsed height, and
+  // the page flipped between 12518 and 14299 every few seconds.
+  const ownsPageLayout = !useVisibilityViewportId()
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const measuredGeometryWriterRef = useRef(createMeasuredGeometryWriter())
   const markingDocumentWidthRef = useRef<number | null>(null)
@@ -1072,6 +1079,17 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // when multiple postMessages arrive between React re-renders
   useEffect(() => {
     const handler = (e: MessageEvent) => {
+      // Only this copy's own frame speaks to it. Every frame showing this page
+      // posts under the same shape id, so the id alone let each copy act on
+      // the other's reports.
+      if (e.source && iframeRef.current?.contentWindow && e.source !== iframeRef.current.contentWindow) return
+      if (!ownsPageLayout && (
+        e.data?.type === 'tlda-resize'
+        || e.data?.type === 'tlda-headings'
+        || e.data?.type === 'tlda-scrolly-regions'
+        || e.data?.type === 'tlda-figures'
+        || e.data?.type === 'tlda-mermaid-diagrams'
+      )) return
       const htmlDocLinkBounds = () => {
         if (e.data?.shapeId !== shape.id) return null
         const current = editor.store.get(shape.id)
@@ -1902,7 +1920,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
       window.removeEventListener('wheel', noteDocviewTouch, true)
       if (docLinkHoverTimerRef.current) clearTimeout(docLinkHoverTimerRef.current)
     }
-  }, [shape.id, editor])
+  }, [shape.id, editor, ownsPageLayout])
 
   // A published copy renders shapes synced from every other copy: a url
   // authored under the live root 404s on a project-pages subpath, where the
