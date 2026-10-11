@@ -115,7 +115,7 @@ export async function resolveAnnotationSourceAnchor(
     const htmlAnchor = anchor as Extract<HtmlSourceLineAnchor, { anchored: true }>
     const page = htmlPageForSource(editor, htmlAnchor)
     if (!page) return { anchored: false, reason: 'unresolved', file: htmlAnchor.file, page: 0, shapeId: htmlAnchor.shapeId || '' }
-    const resolved = htmlSourceLineCanvasPosition(page.shape, page.bounds, htmlAnchor.line)
+    const resolved = htmlSourceLineCanvasPosition(page.shape, page.bounds, htmlAnchor.line, htmlAnchor.file)
     if (!resolved) return null
     if (resolved.anchored) return { anchored: true, canvasY: resolved.canvasY }
     return resolved

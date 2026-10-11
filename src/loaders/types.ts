@@ -11,6 +11,9 @@ export let currentDocumentInfo: {
   name: string
   format?: SvgDocument['format']
   pages: Array<{ bounds: { x: number, y: number, width: number, height: number }, width: number, height: number }>
+  /** A deck's slide layout and address space, so marks can name their slide. */
+  deckLayout?: SvgDocument['deckLayout']
+  slideInfo?: SvgDocument['slideInfo']
 } | null = null
 
 export function setCurrentDocumentInfo(info: typeof currentDocumentInfo) {

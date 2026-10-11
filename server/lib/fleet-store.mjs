@@ -6643,6 +6643,25 @@ export class FleetStore {
     return { ...event, metadata: event.metadata ? JSON.parse(event.metadata) : null };
   }
 
+  // Chat messages that carry highlighter marks (metadata.chat_marks), oldest
+  // first. The LIKE prefilter keeps json_extract off rows that cannot match.
+  getChatMarkedEvents({ since = null, limit = 2000 } = {}) {
+    const rows = this.db.prepare(`
+      SELECT ${this._EVT}
+      FROM events
+      WHERE type = 'chat'
+        AND metadata LIKE '%"chat_marks"%'
+        AND json_array_length(json_extract(metadata, '$.chat_marks')) > 0
+        AND (? IS NULL OR timestamp >= ?)
+      ORDER BY timestamp ASC
+      LIMIT ?
+    `).all(since, since, limit);
+    return rows.map(row => {
+      const event = FleetStore.hydrateEvent(row);
+      return { ...event, metadata: event.metadata ? JSON.parse(event.metadata) : null };
+    });
+  }
+
   getLatestAmendForEvent(eventId) {
     const row = this.db.prepare(`
       SELECT ${this._EVT}

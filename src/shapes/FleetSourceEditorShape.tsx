@@ -22,12 +22,40 @@ import * as Y from 'yjs'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
-import { sourceHighlightFor } from '../sourceHighlight'
+import { markdown } from '@codemirror/lang-markdown'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
+
+// The languages only tag tokens; this is what colors them. Without it the
+// editor showed every file as plain text (Skip, chat#9257369).
+const sourceHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading, fontWeight: 'bold', color: '#6aa0e0' },
+  { tag: [tags.emphasis], fontStyle: 'italic' },
+  { tag: [tags.strong], fontWeight: 'bold' },
+  { tag: [tags.link, tags.url], color: '#5fa8a0' },
+  { tag: [tags.monospace, tags.string], color: '#c08a3e' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#8a8f98', fontStyle: 'italic' },
+  { tag: [tags.keyword, tags.tagName, tags.macroName], color: '#c0607a' },
+  { tag: [tags.meta, tags.processingInstruction, tags.contentSeparator], color: '#9a7fd1' },
+  { tag: [tags.bracket, tags.punctuation], color: '#8a8f98' },
+])
+
+// The LaTeX language (and its checker) only for LaTeX files. It was loaded for
+// every file, so a .qmd was parsed as broken LaTeX and every line carried an
+// orange squiggle (Skip's screenshot, 2026-10-10). Quarto and Markdown files
+// get the Markdown language; anything else stays plain text.
+function sourceLanguageFor(file: string | null | undefined) {
+  const name = String(file || '')
+  if (/\.(tex|sty|cls|bib|ltx)$/i.test(name)) return [latex(), syntaxHighlighting(sourceHighlightStyle)]
+  if (/\.(qmd|md|markdown|rmd)$/i.test(name)) return [markdown(), syntaxHighlighting(sourceHighlightStyle)]
+  return []
+}
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
-import { htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
+import { htmlIframeElements } from '../htmlIframeRegistry'
+import { htmlDocumentHasSourceFile, htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
 import { getPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
@@ -470,12 +498,35 @@ type HtmlCenteringEditor = {
   setCamera?: (camera: { x: number; y: number; z: number }, options?: { animation?: { duration: number } }) => void
 }
 
-function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number) {
+// Most source lines carry no marker in the rendered page (blank lines, code,
+// tables, display math). Asking for exactly the wanted line stalled editor
+// scrolling on the first unmarked one, so step from it in the scroll direction
+// to the nearest marked line.
+const HTML_LINE_SEARCH = 60
+
+function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1) {
   if (!mainEditor) return null
-  const shape = htmlShapeForSourceFile(mainEditor.getCurrentPageShapes?.() || [], file)
+  const shapes = mainEditor.getCurrentPageShapes?.() || []
+  // A file the page includes has no shape of its own: it is shown by the page
+  // whose render carries its blocks.
+  const shape = htmlShapeForSourceFile(shapes, file)
+    || shapes.find((s) => {
+      if (s?.type !== 'html-page') return false
+      const doc = htmlIframeElements.get(String(s.id))?.contentDocument
+      return !!doc && htmlDocumentHasSourceFile(doc, file)
+    })
+    || null
   if (!shape) return null
   const bounds = mainEditor.getShapePageBounds?.((shape as { id: string }).id)
-  const positioned = htmlSourceLineCanvasPosition(shape, bounds, line)
+  const step = direction < 0 ? -1 : 1
+  let positioned: ReturnType<typeof htmlSourceLineCanvasPosition> = null
+  for (let i = 0; i <= HTML_LINE_SEARCH; i++) {
+    const candidate = line + i * step
+    if (candidate < 1) break
+    const hit = htmlSourceLineCanvasPosition(shape, bounds, candidate, file)
+    if (!hit) break
+    if (hit.anchored) { positioned = hit; break }
+  }
   if (!positioned || !positioned.anchored) return null
   const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
   const viewport = mainEditor.getViewportScreenBounds?.()
@@ -1218,8 +1269,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
               doc: text,
               extensions: [
                 lineNumbers(),
-                latex(),
-                sourceHighlightFor(file),
+                ...sourceLanguageFor(file),
                 EditorState.readOnly.of(true),
                 EditorView.editable.of(false),
                 EditorView.lineWrapping,
@@ -1356,8 +1406,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
-            latex(),
-            sourceHighlightFor(file),
+            ...sourceLanguageFor(file),
             yCollab(ytext, null),
             ...(mergeDocs
               ? [unifiedMergeView({
@@ -1455,7 +1504,11 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         }
 	        setStatus('ready')
 	        setStatusText(trackedAnchorStatusText(sourceWindow))
-	        if (!canShowSourceCursorLaser(trackedAnchor)) {
+	        // Same gate as the follow effect: a Quarto (html-page) anchor scrolls
+	        // the editor on load too. This was the one place still LaTeX-only, so
+	        // opening a .qmd left the editor at the top instead of at the reader's
+	        // place.
+	        if (!shouldScrollEditorForAnchor(trackedAnchor)) {
 	          clearCursorLaser()
 	          return
 	        }
@@ -1558,7 +1611,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setTrackedAnchor({ file: entry.file, line: entry.line, page: entry.page, source: 'synctex', anchored: true })
       return
     }
-    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta)
+    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta, lineDelta)
     if (!htmlEntry) return
     setTrackedAnchor({ file: htmlEntry.file, line: htmlEntry.line, page: htmlEntry.page, source: 'html-page', anchored: true })
   }
@@ -1614,8 +1667,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
-            latex(),
-            sourceHighlightFor(activeSecondaryFile),
+            ...sourceLanguageFor(activeSecondaryFile),
             EditorView.lineWrapping,
             sourceEditorTheme,
             EditorView.updateListener.of((update) => {
@@ -1786,7 +1838,18 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     >
       <FleetPanelButtonGroup editor={editor} shape={shape} />
       {showVersionPicker && (
-        <label className="fleet-source-editor-version-picker" onPointerDown={stopEventPropagation}>
+        <label
+          className="fleet-source-editor-version-picker"
+          onPointerDown={stopEventPropagation}
+          title={activeDocumentVersion ? documentVersionLabel(activeDocumentVersion) : 'Current document'}
+        >
+          {/* A small branch icon; the native select sits invisibly over it so a click opens the list. */}
+          <svg className="fleet-source-editor-branch-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <circle cx="4" cy="3" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <circle cx="4" cy="13" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <circle cx="12" cy="5" r="1.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M4 4.6v6.8M12 6.6c0 3-8 2.4-8 4.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
           <select
             aria-label="Document version"
             value={activeDocumentVersion ? documentVersionKey(activeDocumentVersion) : ''}

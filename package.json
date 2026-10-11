@@ -27,6 +27,7 @@
   "dependencies": {
     "@algolia/autocomplete-core": "^1.19.9",
     "@codemirror/commands": "^6.10.1",
+    "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.12.4",
     "@codemirror/merge": "^6.12.2",
     "@codemirror/search": "^6.6.0",

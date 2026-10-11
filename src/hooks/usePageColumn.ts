@@ -40,6 +40,12 @@ export interface PageColumnOptions {
   prefetch?: number
   opacity?: number
   yOffset?: number
+  /**
+   * An HTML document's pages, current shapes first: the column then holds each
+   * page's old render (an html-page shape) level with its current self instead
+   * of PDF rows. Absent for paged documents.
+   */
+  htmlPages?: Array<{ root: string; shapeId: string }>
 }
 
 export interface PageColumnHandle {
@@ -199,6 +205,8 @@ class PageColumn {
     this.columnId = `${columnSession}-${options.source.type}-${(options.source.ref || 'live').slice(0, 7)}`
     this.columnX = options.columnX
     this.yOffset = options.yOffset ?? 0
+    // An HTML page has no PDF margin to measure; the handle sits at its edge.
+    if (options.htmlPages) this.textLeftMarginPx = 0
     // Expose compare ref for chat metadata
     if (options.source.ref) {
       ;(window as any).__tlda_compare_ref__ = options.source.ref.slice(0, 7)
@@ -394,8 +402,61 @@ class PageColumn {
     }
   }
 
+  /**
+   * One old HTML page: ask the server for that version's render of the root
+   * (it renders it on first use), then put it beside its current self. A
+   * version that does not render shows its failure in the column, as a PDF
+   * row that cannot be mapped does.
+   */
+  private async createHtmlPage(pageNum: number) {
+    const page = this.options.htmlPages?.[pageNum - 1]
+    const hash7 = (this.options.source.ref || '').slice(0, 7)
+    if (!page || !hash7) return
+    const current = this.editor.getShape(page.shapeId as TLShapeId) as any
+    const first = this.editor.getShape((this.options.htmlPages?.[0]?.shapeId || page.shapeId) as TLShapeId) as any
+    if (!current || !first) return
+    let url: string
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(this.options.projectName)}/history/shadow/${hash7}/quarto?root=${encodeURIComponent(page.root)}`)
+      const body = await resp.json().catch(() => ({}))
+      if (!resp.ok || !body?.url) throw new Error(body?.error || `the server answered ${resp.status}`)
+      url = body.url
+    } catch (e) {
+      const message = String(e instanceof Error ? e.message : e).replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;'))
+      url = `data:text/html,${encodeURIComponent(`<body style="font:14px system-ui;color:#991b1b;background:#fff5f5;padding:24px"><b>Version ${hash7} of ${page.root} is unavailable</b><p>${message}</p></body>`)}`
+    }
+    if (this.destroyed) return
+    const shapeId = makeShapeId(this.columnId, pageNum)
+    if (!this.editor.getShape(shapeId)) {
+      const x = this.columnX + (current.x - first.x)
+      const y = current.y + this.yOffset
+      const bounds = { x, y, w: current.props.w, h: current.props.h }
+      this.editor.createShape({
+        id: shapeId, type: 'html-page' as any,
+        x, y,
+        isLocked: true, opacity: this.options.opacity ?? 0.9,
+        // No `source`: the old page is not where the document's source lives,
+        // so the editor, annotations and the highlighter never anchor to it.
+        props: { w: current.props.w, h: current.props.h, url, source: '' },
+        meta: this.pageMeta(pageNum, bounds),
+      })
+    }
+    this.loaded.add(pageNum)
+  }
+
   private async createPage(pageNum: number) {
     if (this.destroyed || this.loaded.has(pageNum) || this.fetching.has(pageNum)) return
+    if (this.options.htmlPages) {
+      this.fetching.add(pageNum)
+      try {
+        await this.createHtmlPage(pageNum)
+      } catch (e) {
+        console.warn(`[page-column] old html page ${pageNum} failed:`, e)
+      } finally {
+        this.fetching.delete(pageNum)
+      }
+      return
+    }
     this.fetching.add(pageNum)
     try {
       let svgText: string
@@ -473,6 +534,14 @@ class PageColumn {
     // is genuinely gone — drop it so it re-creates below.
     for (const p of this.loaded) {
       if (!this.editor.getShape(makeShapeId(this.columnId, p))) this.loaded.delete(p)
+    }
+    // An HTML document has a page per root, not hundreds of PDF rows: the
+    // column holds all of them.
+    if (this.options.htmlPages) {
+      for (let p = 1; p <= this.options.htmlPages.length; p++) {
+        if (!this.loaded.has(p) && !this.fetching.has(p)) void this.createPage(p)
+      }
+      return
     }
     const range = visiblePageRange(
       this.editor, this.columnX, this.options.totalPages,
@@ -592,7 +661,7 @@ export function usePageColumn(
   // live key is byte-identical to before.
   const optionsKey = options
     ? options.source.type === 'shadow'
-      ? `shadow:${options.source.ref || 'live'}:${options.projectName}:${options.totalPages}:${layoutSignature(options.source.shadowTargets)}`
+      ? `shadow:${options.source.ref || 'live'}:${options.projectName}:${options.totalPages}:${layoutSignature(options.source.shadowTargets)}:${(options.htmlPages || []).map(p => p.root).join(',')}`
       : `${options.source.type}:${options.source.ref || 'live'}:${options.projectName}`
     : null
 

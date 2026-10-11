@@ -709,6 +709,8 @@ export async function reloadPages(
               width: p.width,
               height: p.height,
             })),
+            deckLayout: document.deckLayout,
+            slideInfo: document.slideInfo,
           })
           console.log(`[Reload] Page count changed (→ ${newCount}); rebuilt layout and reconciled page shapes`)
         }

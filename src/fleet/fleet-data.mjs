@@ -1038,7 +1038,13 @@ function _clearConnectTimeout() {
 let _lastViewingSent = 0
 let _viewingEnrichFn = null
 export function setViewingEnrichFn(fn) { _viewingEnrichFn = fn }
+// The latest viewing context, unthrottled: what he is looking at right now
+// (a highlight he makes in chat lands on the slide in view).
+let _lastViewingContext = null
+export function getLastViewingContext() { return _lastViewingContext }
+
 export function sendViewingContext(context) {
+  _lastViewingContext = context
   const now = Date.now()
   if (now - _lastViewingSent < 5000) return
   _lastViewingSent = now
@@ -1341,6 +1347,11 @@ export function connect() {
 
       if (eventType === 'event-update') {
         applyFleetEventUpdate(data, updateEventById)
+        // Highlighter marks changed on a message: views drawn from them
+        // outside the chat (the deck's mid zoom) re-read.
+        if (data?.metadata_patch && Object.hasOwn(data.metadata_patch, 'chat_marks') && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('tlda-chat-marks-changed', { detail: { id: data.id } }))
+        }
         return
       }
 

@@ -33,6 +33,7 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { HARNESS } from '../shared/harness.ts'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
+import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
 import './lib/observability/otel-node.mjs'
 import express from 'express'
@@ -5828,8 +5829,26 @@ app.use('/docs', (req, res, next) => {
       return res.status(404).json({ error: 'Not found' })
     }
 
+    // An old Quarto render: history/shadow-{hash7}/quarto/<page>. The page is
+    // the same document as its current self, so the classroom's solution gate
+    // applies to it under its current path, and a missing render is made on
+    // demand the way an old TeX page is.
+    const quartoMatch = filePath.match(/^history\/shadow-([a-f0-9]{7,40})\/quarto\/(.+)$/)
+    if (quartoMatch) {
+      const innerGated = await runSolutionPageAccessCheck(req, res, name, quartoMatch[2])
+      if (innerGated) return undefined
+    }
+
     const histPath = join(PROJECTS_DIR, name, filePath)
+    // An old Quarto page is served the way its current self is: with the
+    // bridge, so it sizes its frame and carries the same instrumentation.
+    const sendQuartoPage = async (pagePath) => {
+      const html = await fs.promises.readFile(pagePath, 'utf8')
+      res.set('Cache-Control', 'public, max-age=86400')
+      return res.type('html').send(injectBridge(html, `/docs/${name}/`))
+    }
     if (await docPathExists(histPath)) {
+      if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendQuartoPage(histPath)
       res.set('Cache-Control', 'public, max-age=86400') // snapshots are immutable
       return res.sendFile(resolve(histPath), { dotfiles: 'allow' })
     }
@@ -5849,6 +5868,21 @@ app.use('/docs', (req, res, next) => {
       } catch (e) {
         console.error(`[shadow] on-demand page failed: ${name}@${hash7} p${pageNum}: ${e.message}`)
         return res.status(404).json({ error: 'Shadow page unavailable', detail: e.message })
+      }
+    }
+
+    if (quartoMatch && /\.html$/i.test(quartoMatch[2])) {
+      const [, hash7, page] = quartoMatch
+      let root = page
+      try {
+        const { ensureHistoricalQuartoPage, historicalQuartoRootForPage } = await import('./lib/historical-quarto.mjs')
+        root = await historicalQuartoRootForPage(name, hash7, page)
+        if (!root) return res.status(404).json({ error: 'Old version unavailable', detail: `no document for ${page} in version ${hash7}` })
+        const rendered = await ensureHistoricalQuartoPage(name, hash7, root)
+        return sendQuartoPage(join(rendered.dir, rendered.page))
+      } catch (e) {
+        console.error(`[shadow] on-demand quarto page failed: ${name}@${hash7} ${root}: ${e.message}`)
+        return res.status(404).json({ error: 'Old version unavailable', detail: e.message })
       }
     }
 
@@ -9218,6 +9252,67 @@ async function dispatchFleetWsMessage(ws, msg) {
     for (const wake of amendWakes) {
       await requestWake(wake.to, wake.text, from, amendTraceId, { sourceEventId: amendId, priority: 'normal' })
     }
+    return
+  }
+
+  if (type === 'chat-mark') {
+    // A highlighter mark on a chat message (shared/chat-marks.mjs): live, cut
+    // or question, over a quoted span. Stored in the message's metadata; the
+    // text is never changed. A person's mark wins over an agent's.
+    const { from: rawFrom, event_id, quote, occurrence, status, remove, mark_id, slide: rawSlide } = msg
+    const isOwner = rawFrom === SERVER_OWNER_NAME || rawFrom === SERVER_OWNER_ID
+    const fromAgent = rawFrom && !isOwner ? await fleetStore?.findAgent(rawFrom) : null
+    const from = isOwner ? SERVER_OWNER_ID : fromAgent?.id
+    if (!from) { reply({ ok: false, error: rawFrom ? `no agent or person named ${JSON.stringify(rawFrom)}` : 'missing from' }); return }
+    const byHuman = isOwner || !!fromAgent?.human
+    const target = event_id != null ? await fleetStore.getEventById(Number(event_id)) : null
+    if (!target) { reply({ ok: false, error: `no message with id ${event_id}` }); return }
+    if (target.type !== 'chat') { reply({ ok: false, error: `event ${event_id} is a ${target.type}, not a chat message` }); return }
+    const current = target.metadata?.chat_marks || []
+    // Which slide a mark is about. Named by the marker ({ n, title? } or
+    // { after } for a slide that does not exist yet, or null for none);
+    // otherwise, for a new mark, the slide he was looking at when he sent the
+    // message (metadata.context.slide). The deck and build come from that
+    // context unless the marker names a deck.
+    const ctx = target.metadata?.context || {}
+    const placeSlide = (named) => {
+      if (named === null) return null
+      const base = named || ctx.slide
+      if (!base) return null
+      const deck = named?.deck || ctx.doc || null
+      return {
+        ...(deck ? { deck } : {}),
+        ...(ctx.version && (!named?.deck || named.deck === ctx.doc) ? { version: ctx.version } : {}),
+        // A slide is its section id; the number is kept only to order a plan.
+        ...(base.afterId ? { afterId: String(base.afterId).replace(/^#/, '') } : {}),
+        ...(base.id ? { id: String(base.id).replace(/^#/, '') } : {}),
+        ...(base.n != null ? { n: Number(base.n) } : {}),
+        ...(base.title ? { title: String(base.title) } : {}),
+        ...(!named && base.near ? { near: true } : {}),
+      }
+    }
+    const result = remove != null
+      ? removeChatMark(current, { id: String(remove), byHuman })
+      : mark_id != null
+      ? restatusChatMark(current, { id: String(mark_id), status, by: from, byHuman, ...(rawSlide !== undefined ? { slide: placeSlide(rawSlide) } : {}) })
+      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), status, by: from, byHuman, slide: placeSlide(rawSlide) })
+    if (result.error) { reply({ ok: false, error: result.error }); return }
+    await patchEventMetadata(target.id, metadata => ({ ...metadata, chat_marks: result.marks }))
+    reply({ ok: true, event_id: target.id, marks: result.marks, ...(result.mark ? { mark: result.mark } : {}), ...(result.replaced?.length ? { replaced: result.replaced } : {}) })
+    return
+  }
+
+  if (type === 'chat-plan') {
+    // Every chat message carrying highlighter marks since a time, for the
+    // plan view (shared/chat-marks.mjs formatChatPlan groups them by slide).
+    const since = typeof msg.since === 'string' ? msg.since : null
+    const rows = await fleetStore.getChatMarkedEvents({ since, limit: 2000 })
+    const events = rows.map(e => ({
+      id: e.id,
+      timestamp: e.timestamp,
+      metadata: { chat_marks: e.metadata?.chat_marks || [], context: { doc: e.metadata?.context?.doc || null } },
+    }))
+    reply({ ok: true, events })
     return
   }
 

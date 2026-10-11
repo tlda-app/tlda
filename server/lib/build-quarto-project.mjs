@@ -56,9 +56,66 @@ export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
     return null
   }
   const { text, markers } = injectQuartoSourceLines(original)
-  if (markers.length === 0) return null
-  writeFileSync(join(projectDir, root), text)
-  return { original, count: markers.length }
+  // The files the root includes are marked too, each under its own index, so
+  // the editor can follow the reader into them. A chapter that is mostly
+  // `{{< include >}}` lines otherwise has no markers in most of its page.
+  const files = []
+  const included = []
+  let count = markers.length
+  for (const file of includedQuartoFiles(projectDir, root)) {
+    let bytes
+    try {
+      bytes = readFileSync(join(projectDir, file), 'utf8')
+    } catch (error) {
+      log(`[qmd] ${root}: included ${file} unreadable, left unmarked (${error.message})`)
+      continue
+    }
+    const marked = injectQuartoSourceLines(bytes, { fileIndex: files.length })
+    if (marked.markers.length === 0) continue
+    files.push(file)
+    included.push({ file, original: bytes })
+    writeFileSync(join(projectDir, file), marked.text)
+    count += marked.markers.length
+  }
+  if (count === 0) return null
+  if (markers.length > 0) writeFileSync(join(projectDir, root), text)
+  return { original, count, files, included }
+}
+
+const INCLUDE_RE = /^\s*\{\{<\s*include\s+["']?([^"'\s>]+)["']?\s*>\}\}\s*$/
+
+/**
+ * The markdown files a root includes, transitively, as project-relative
+ * paths. Quarto resolves an include against the including file's directory,
+ * or against the project root when the path starts with `/`. A path that
+ * leaves the project, or a file already seen, is skipped.
+ */
+export function includedQuartoFiles(projectDir, root) {
+  const base = resolve(projectDir)
+  const seen = new Set([relative(base, resolve(base, root))])
+  const out = []
+  const visit = (file) => {
+    let text
+    try {
+      text = readFileSync(join(base, file), 'utf8')
+    } catch {
+      return
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const target = INCLUDE_RE.exec(line)?.[1]
+      if (!target || !MARKABLE_QUARTO_ROOT_RE.test(target)) continue
+      const absolute = target.startsWith('/') ? resolve(base, `.${target}`) : resolve(base, dirname(file), target)
+      const rel = relative(base, absolute)
+      if (!rel || rel === '..' || rel.startsWith(`..${sep}`)) continue
+      const normalized = rel.split(sep).join('/')
+      if (seen.has(normalized)) continue
+      seen.add(normalized)
+      out.push(normalized)
+      visit(normalized)
+    }
+  }
+  visit(relative(base, resolve(base, root)).split(sep).join('/'))
+  return out
 }
 
 /**
@@ -69,7 +126,8 @@ export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
 export function restoreMarkedQuartoRoot(projectDir, root, marked, log = () => {}) {
   if (!marked) return
   writeFileSync(join(projectDir, root), marked.original)
-  log(`[qmd] ${root}: restored unmarked source after render`)
+  for (const { file, original } of marked.included || []) writeFileSync(join(projectDir, file), original)
+  log(`[qmd] ${root}: restored unmarked source after render${marked.included?.length ? ` (and ${marked.included.length} included file(s))` : ''}`)
 }
 
 /**
@@ -166,8 +224,8 @@ export function restoreErrorTolerantQuartoRoot(tolerant) {
  * Warns loudly (but never fails the build) when quarto dropped the
  * sentinels, since silent marker loss would silently decouple the editor.
  */
-export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => {}) {
-  const { html, stamped, unstamped } = stampQuartoSourceLines(readFileSync(outputPath, 'utf8'))
+export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => {}, files = []) {
+  const { html, stamped, unstamped } = stampQuartoSourceLines(readFileSync(outputPath, 'utf8'), { files })
   if (stamped > 0 || unstamped > 0) writeFileSync(outputPath, html)
   if (injected > 0 && stamped === 0) {
     log(`[qmd] ${root}: WARNING: injected ${injected} source-line markers but the render carried none; editor coupling stays decoupled for this page`)
@@ -267,7 +325,7 @@ export async function buildQuartoProject(name, log = console.log, {
         restoreErrorTolerantQuartoRoot(tolerant)
       }
     }
-    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log)
+    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log, marked.files)
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's
     // whole premise is that a retained result survives things that happen
@@ -452,7 +510,7 @@ export function linkedDeck({ outputDir, pages, declaredRoots }) {
   }
 }
 
-async function generateSharedCode(projectDir, name, log) {
+export async function generateSharedCode(projectDir, name, log) {
   const script = join(projectDir, 'bin/generate-shared-code.py')
   if (!existsSync(script)) return
 

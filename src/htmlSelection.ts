@@ -1,6 +1,7 @@
 import { createShapeId } from 'tldraw'
 import type { Editor, TLShapeId } from 'tldraw'
 import { htmlIframeElements } from './htmlIframeRegistry'
+import { htmlSourceLineElement } from './htmlSourceAnchors'
 import { anchoredSourceLocation, normalizeSourceFile, unanchoredSourceLocation } from './sourceLocation'
 import { locateSpanInLine, spanFromCharHits } from './htmlHighlightSpan.mjs'
 
@@ -20,7 +21,9 @@ type HtmlTextSelection = {
   shapeId: string
   text: string
   line?: number
-  sourceLines?: Array<{ line: number; text: string; hlStart?: number; hlEnd?: number; ambiguous?: boolean }>
+  // `file` is set for a line from a file the page includes; absent, the line
+  // is the page's own source.
+  sourceLines?: Array<{ line: number; file?: string; text: string; hlStart?: number; hlEnd?: number; ambiguous?: boolean }>
   rect?: HtmlSelectionRect
   docSize?: HtmlSelectionDocSize
   createdAt: number
@@ -131,6 +134,10 @@ function lineFromElement(el: Element): number | undefined {
   return Number.isFinite(line) && line > 0 ? Math.floor(line) : undefined
 }
 
+function fileFromElement(el: Element): string | undefined {
+  return el.getAttribute('data-source-file') || undefined
+}
+
 function sourceLineElement(el: Element): Element | null {
   return el.closest('[data-source-line], [data-line], [id^="line-"]')
 }
@@ -157,6 +164,7 @@ type ElementSpan = { hlStart: number; hlEnd: number; span: string } | null
 type FallbackSource = {
   el: Element
   line?: number
+  file?: string
   text: string
   /** True for synthesized KaTeX texts (`$$tex$$`), which have no char mapping. */
   mathOnly?: boolean
@@ -259,14 +267,14 @@ function htmlPageFallbackSelection(
     const scale = shape.props.w / docSize.width
     const scrollX = doc.defaultView?.scrollX || 0
     const scrollY = doc.defaultView?.scrollY || 0
-    const hits: Array<{ line?: number; text: string; span: ElementSpan; rect: HtmlSelectionRect; distance: number }> = []
+    const hits: Array<{ line?: number; file?: string; text: string; span: ElementSpan; rect: HtmlSelectionRect; distance: number }> = []
 
     const sources: FallbackSource[] = []
     for (const el of renderedTextLineElements(doc)) {
       const text = textFromElement(el)
       if (!text) continue
       const lineEl = sourceLineElement(el) || el
-      sources.push({ el, line: lineFromElement(lineEl), text })
+      sources.push({ el, line: lineFromElement(lineEl), file: fileFromElement(lineEl), text })
     }
     // Fix 3b: KaTeX carries the source TeX in an annotation node — read it
     // rather than inferring. (Quarto/MathJax output has no equivalent node,
@@ -276,7 +284,7 @@ function htmlPageFallbackSelection(
       if (!tex) continue
       const lineEl = sourceLineElement(math)
       const display = !!math.closest('.katex-display')
-      sources.push({ el: math, line: lineEl ? lineFromElement(lineEl) : undefined, text: display ? `$$${tex}$$` : `$${tex}$`, mathOnly: true })
+      sources.push({ el: math, line: lineEl ? lineFromElement(lineEl) : undefined, file: lineEl ? fileFromElement(lineEl) : undefined, text: display ? `$$${tex}$$` : `$${tex}$`, mathOnly: true })
     }
 
     // The stroke in iframe-document coords, for character-level span resolution.
@@ -305,6 +313,7 @@ function htmlPageFallbackSelection(
         const cy = (candidate.minY + candidate.maxY) / 2
         hits.push({
           line: source.line,
+          file: source.file,
           text: source.text,
           span: source.span ?? null,
           rect: {
@@ -327,16 +336,19 @@ function htmlPageFallbackSelection(
     // One entry per line; a line's distinct texts (e.g. prose plus a formula
     // read from its annotation) join rather than first-wins. Identical texts
     // from wrapped rects still collapse to one, as before.
-    const textsByLine = new Map<number, Array<{ text: string; span: ElementSpan }>>()
+    // Keyed by file and line: an included file's line 40 is not the page's.
+    const textsByLine = new Map<string, { line: number; file?: string; segments: Array<{ text: string; span: ElementSpan }> }>()
     for (const hit of hits) {
       if (hit.line == null) continue
-      if (!textsByLine.has(hit.line)) textsByLine.set(hit.line, [])
-      const segments = textsByLine.get(hit.line)!
+      const key = `${hit.file ?? ''}\u0000${hit.line}`
+      if (!textsByLine.has(key)) textsByLine.set(key, { line: hit.line, file: hit.file, segments: [] })
+      const segments = textsByLine.get(key)!.segments
       if (!segments.some(seg => seg.text === hit.text)) segments.push({ text: hit.text, span: hit.span })
     }
-    const sourceLines = [...textsByLine.entries()].map(([line, segments]) => {
-      const entry: { line: number; text: string; hlStart?: number; hlEnd?: number } = {
+    const sourceLines = [...textsByLine.values()].map(({ line, file, segments }) => {
+      const entry: { line: number; file?: string; text: string; hlStart?: number; hlEnd?: number } = {
         line,
+        ...(file ? { file } : {}),
         text: segments.map(seg => seg.text).join('\n'),
       }
       // Span columns only when every segment of the line resolved one, so the
@@ -434,11 +446,12 @@ function expandSelectionToLineContext(
   sourceAnchor: { anchored: true; file: string; line: number },
   selection: HtmlTextSelection,
   doc: Document | null,
+  pageFile: string,
 ) {
   const base = { ...sourceAnchor, content: selection.text, highlighted: true }
   const line = selection.line
   if (!doc || line == null || !selection.text) return base
-  const lineEl = doc.getElementById(`line-${line}`) || doc.querySelector(`[data-source-line="${line}"]`)
+  const lineEl = htmlSourceLineElement(doc, pageFile, sourceAnchor.file, line)
   if (!lineEl) return base
   const fullText = textFromElement(lineEl)
   if (!fullText) return base
@@ -459,7 +472,7 @@ function buildHtmlHighlightMeta(htmlShape: HtmlPageShapeLike, selection: HtmlTex
   const anchoredSelectionLines = selection.sourceLines && sourceFile
     ? selection.sourceLines
       .map(line => {
-        const location = anchoredSourceLocation(sourceFile, line.line)
+        const location = anchoredSourceLocation(line.file || sourceFile, line.line, sourceFile)
         if (!location) return null
         const entry: Record<string, unknown> = { ...location, content: line.text, highlighted: true }
         if (line.hlStart != null && line.hlEnd != null && line.hlEnd > line.hlStart) {
@@ -471,13 +484,14 @@ function buildHtmlHighlightMeta(htmlShape: HtmlPageShapeLike, selection: HtmlTex
       })
       .filter((line): line is NonNullable<typeof line> => line != null)
     : []
+  const firstFile = selection.sourceLines?.[0]?.file
   const sourceAnchor = selection.line && sourceFile
-    ? anchoredSourceLocation(sourceFile, selection.line) || unanchoredSourceLocation('unresolved')
+    ? anchoredSourceLocation(firstFile || sourceFile, selection.line, sourceFile) || unanchoredSourceLocation('unresolved')
     : unanchoredSourceLocation(selection.line ? 'unresolved' : 'missing-line-anchor')
   const sourceLines = anchoredSelectionLines.length > 0
     ? anchoredSelectionLines
     : sourceAnchor.anchored
-    ? [expandSelectionToLineContext(sourceAnchor, selection, doc ?? null)]
+    ? [expandSelectionToLineContext(sourceAnchor, selection, doc ?? null, sourceFile)]
     : [sourceAnchor]
   const lines = selection.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   return { sourceFile, sourceLines, sourceAnchor, lines }

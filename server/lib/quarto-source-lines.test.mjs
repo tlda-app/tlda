@@ -123,3 +123,46 @@ function signatureOf(html) {
   const texts = [...main.replace(/<[^>]+>/g, '\n').split('\n')].map(t => t.replace(/\s+/g, ' ')).filter(t => t.trim())
   return JSON.stringify({ tags, texts })
 }
+
+test('no sentinel lands inside an author comment left open across lines', () => {
+  // A comment that starts mid-line and spans a blank line: markdown-it splits it
+  // into paragraphs, and a sentinel inside would close it early, so the rest of
+  // the comment would render as visible text.
+  const src = 'Intro.\n\nText <!-- note\n\nstill note -->\n\nAfter.\n'
+  const { text } = injectQuartoSourceLines(src)
+  let open = false
+  for (const m of text.matchAll(/<!--tlda:\d+-->|<!--|-->/g)) {
+    if (m[0].startsWith('<!--tlda')) assert.equal(open, false, `sentinel inside a comment: ${JSON.stringify(text)}`)
+    else open = m[0] === '<!--'
+  }
+  assert.match(text, /Intro\. <!--tlda:1-->/)
+  assert.match(text, /After\. <!--tlda:7-->/)
+})
+
+test('display-math paragraphs get an own-line marker and labels stay last on their line', () => {
+  const src = 'Intro.\n\nThe estimator is\n$$\nx\n$$\nso it is small.\n\n$$\ny = 1\n$$ {#eq-y}\n\nLast.\n'
+  const { text } = injectQuartoSourceLines(src)
+  assert.match(text, /<!--tlda:3-->\nThe estimator is/)
+  assert.match(text, /<!--tlda:9-->\n\$\$\ny = 1\n\$\$ \{#eq-y\}\n/)
+  assert.doesNotMatch(text, /\{#eq-y\} <!--/)
+})
+
+test('an included file marks under its index and stamps its own path', () => {
+  const { text } = injectQuartoSourceLines('Included prose.\n', { fileIndex: 0 })
+  assert.match(text, /^Included prose\. <!--tlda:1@0-->$/m)
+  // A rerun strips its own marks first, so a killed render cannot double-mark.
+  assert.equal(injectQuartoSourceLines(text, { fileIndex: 0 }).text, text)
+
+  const html = '<body><p>Root prose. <!--tlda:1--></p><p>Included prose. <!--tlda:1@0--></p></body>'
+  const { html: out, stamped } = stampQuartoSourceLines(html, { files: ['chapters/part.qmd'] })
+  assert.equal(stamped, 2)
+  assert.match(out, /<p data-source-line="1">Root prose\.<\/p>/)
+  assert.match(out, /<p data-source-line="1" data-source-file="chapters\/part\.qmd">Included prose\.<\/p>/)
+})
+
+test('a marker for a file the stamp was not told about is not stamped', () => {
+  const { html: out, stamped, unstamped } = stampQuartoSourceLines('<body><p>X <!--tlda:4@3--></p></body>')
+  assert.equal(stamped, 0)
+  assert.equal(unstamped, 1)
+  assert.doesNotMatch(out, /data-source-line/)
+})

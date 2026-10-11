@@ -6,6 +6,7 @@
  */
 import {
   BaseBoxShapeUtil,
+  DefaultColorStyle,
   EditorContext,
   HTMLContainer,
   createShapeId,
@@ -43,7 +44,7 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getHumanId, getHumanName, getDeviceId, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
+import { getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
@@ -138,6 +139,8 @@ import { FleetSearchResultsView } from './FleetSearchResultsView'
 import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
+import { deckSlideInView } from '../loaders/bookDeckInView'
+import { applyChatMarks, cycleChatMark, markChatSelection } from '../fleet/chat-marks-dom'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -1384,6 +1387,19 @@ function gatherViewerContext(editor: any, doc: any, chatShapeId?: string, versio
     chatShapeId: chatShapeId || undefined,
     browser: /Chrome/.test(navigator.userAgent) ? 'chrome' : /Safari/.test(navigator.userAgent) ? 'safari' : /Firefox/.test(navigator.userAgent) ? 'firefox' : 'unknown',
     _viewportEdges: viewportEdges,
+  }
+  // A deck is one page, so the page number cannot tell slides apart: name
+  // the slide in view from the deck's layout.
+  const deckPage = doc.deckLayout && doc.pages?.length === 1 ? doc.pages[0] : null
+  if (deckPage?.bounds && viewport) {
+    const b = deckPage.bounds
+    const slide = deckSlideInView(
+      { x: b.x, y: b.y, w: b.w ?? b.width ?? 0, h: b.h ?? b.height ?? 0 },
+      doc.deckLayout,
+      doc.slideInfo?.[0]?.slides ?? [],
+      viewport,
+    )
+    if (slide) ctx.slide = { n: slide.index + 1, h: slide.indexh, v: slide.indexv, title: slide.title, id: slide.id, ...(slide.near ? { near: true } : {}) }
   }
   const stale = computeStaleness(mainEd, doc, version, visiblePages, viewport)
   if (stale) ctx.stale = stale
@@ -3393,6 +3409,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       })
     }
     restorePrettyExpansions(el)
+    applyChatMarks(el)
     // No `:semantic:` expansion state to restore: the only control that wrote
     // those keys was the search card's expand button, and it is gone along with
     // the clipped preview it toggled. (`semantic-chat-operation-open`, the other
@@ -4174,7 +4191,11 @@ function FleetChatInner({ shape }: { shape: any }) {
           : runtimeError
           ? `${runtimeErrorKind === 'capability' ? 'Document capability failed' : 'Runtime error'} — <strong>${esc(projectName)}</strong>`
           : `Build <code>${esc(hash)}</code> — <strong>${esc(projectName)}</strong>`
-        const html = `<div class="build-result-card ${statusCls}">` +
+        // A failure opens with its reason showing. Collapsed, a failed card was
+        // only "Build failed — <project>" over a hidden body, which is the empty
+        // card Skip kept reporting; nothing marked the header as clickable.
+        const openCls = statusCls === 'build-result-failed' && hasDetails ? ' build-result-expanded' : ''
+        const html = `<div class="build-result-card ${statusCls}${openCls}">` +
           `<div class="build-result-header">` +
           `<span class="build-result-icon">🔨</span>` +
           `<span class="build-result-title">${title}</span>` +
@@ -5595,6 +5616,14 @@ function FleetChatInner({ shape }: { shape: any }) {
 	      sendWithFailedRetry(to, text, tempId)
 	    }
 	    function onClick(e: Event) {
+      // A highlighter mark on a message: a tap moves it live → cut → question
+      // → erased (src/fleet/chat-marks-dom.ts).
+      const markEl = (e.target as HTMLElement).closest('mark.chat-mark') as HTMLElement | null
+      if (markEl) {
+        e.stopPropagation()
+        cycleChatMark(markEl, fleetDurable, getHumanId())
+        return
+      }
       // Amend version stepper ◀▶ — step through a message's versions in place.
       const amendArrow = (e.target as HTMLElement).closest('.amend-arrow') as HTMLElement | null
       if (amendArrow) {
@@ -5947,6 +5976,20 @@ function FleetChatInner({ shape }: { shape: any }) {
       e.preventDefault()
     }
     const onTapUp = (e: PointerEvent) => {
+      // Words selected in a message with the highlighter become a mark in its
+      // color: green live, black cut, orange question.
+      const mainEd = (window as any).__tldraw_editor__
+      if (mainEd?.getCurrentToolId?.() === 'highlight') {
+        const color = mainEd.getStyleForNextShape?.(DefaultColorStyle)
+        // The mark lands on the slide he is looking at now; re-highlighting a
+        // passage moves it there. Not viewing a deck: the server falls back to
+        // the slide he was on when he sent the message.
+        const viewing = getLastViewingContext()
+        const here = viewing?.slide && viewing.doc
+          ? { n: viewing.slide.n, ...(viewing.slide.id ? { id: viewing.slide.id } : {}), ...(viewing.slide.title ? { title: viewing.slide.title } : {}), deck: viewing.doc }
+          : null
+        if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId(), here)) return
+      }
       if (Math.abs(e.clientX - tapDownX) > 16 || Math.abs(e.clientY - tapDownY) > 16) return
       const t = e.target as HTMLElement
       const resend = t.closest('.chat-resend-btn') as HTMLButtonElement | null
@@ -5960,7 +6003,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return
       if (t.closest('button')) return
       const hit = t.closest(
-        '.code-block-toggle, .build-result-header, .pretty-expand-btn, .lc-message, .lc-terminal-card, .bullet-card-go, .plan-badge-click',
+        'mark.chat-mark, .code-block-toggle, .build-result-header, .pretty-expand-btn, .lc-message, .lc-terminal-card, .bullet-card-go, .plan-badge-click',
       ) as HTMLElement | null
       if (hit) {
         redispatchedTapUntil = Date.now() + 700

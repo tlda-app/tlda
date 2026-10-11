@@ -38,6 +38,36 @@ function sourceLineOfElement(el: HTMLElement): number | null {
 }
 
 /**
+ * The source file a marked block came from. A Quarto build stamps
+ * `data-source-file` on blocks from an included file; every other block is
+ * the page's own source.
+ */
+function sourceFileOfElement(el: Element, pageFile: string): string {
+  return normalizeSourceFile(el.getAttribute('data-source-file') || '') || pageFile
+}
+
+/** The rendered block for a file's source line, or null. */
+export function htmlSourceLineElement(doc: Document, pageFile: string, file: string, line: number): HTMLElement | null {
+  const wanted = normalizeSourceFile(file) || pageFile
+  if (wanted === pageFile) {
+    const byId = doc.getElementById(`line-${line}`)
+    if (byId) return byId
+  }
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>(`[data-source-line="${line}"]`))) {
+    if (sourceFileOfElement(el, pageFile) === wanted) return el
+  }
+  return null
+}
+
+/** Whether the page holds any block from `file`. */
+export function htmlDocumentHasSourceFile(doc: Document, file: string): boolean {
+  const wanted = normalizeSourceFile(file)
+  if (!wanted) return false
+  return Array.from(doc.querySelectorAll('[data-source-file]'))
+    .some((el) => normalizeSourceFile(el.getAttribute('data-source-file') || '') === wanted)
+}
+
+/**
  * Whether the element occupies space on the page right now.
  *
  * A Quarto callout can render collapsed, and a collapsed block reports
@@ -167,9 +197,9 @@ export function htmlSourceLineAnchorAtCanvasY(
     .map((el) => {
       const line = sourceLineOfElement(el)
       if (line == null || !isRendered(el)) return null
-      return { line, top: el.offsetTop }
+      return { line, file: sourceFileOfElement(el, context.file), top: el.offsetTop }
     })
-    .filter((entry): entry is { line: number; top: number } => !!entry)
+    .filter((entry): entry is { line: number; file: string; top: number } => !!entry)
     .sort((a, b) => a.top - b.top)
 
   if (!anchors.length) {
@@ -181,13 +211,14 @@ export function htmlSourceLineAnchorAtCanvasY(
     if (anchor.top > targetY) break
     best = anchor
   }
-  return { anchored: true, file: context.file, line: best.line, page: 0, shapeId: context.shapeId }
+  return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
 }
 
 export function htmlSourceLineCanvasPosition(
   shape: { id: string; props?: { h?: number; source?: string } },
   bounds: any,
   line: number,
+  file?: string,
 ): (Extract<HtmlSourceLineAnchor, { anchored: true }> & { canvasY: number }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
   const context = htmlAnchorContext(shape, bounds)
   if (!context) return null
@@ -207,13 +238,13 @@ export function htmlSourceLineCanvasPosition(
     return unanchoredHtmlAnchor('unresolved', context.file, context.shapeId)
   }
 
-  const el = (context.doc.getElementById(`line-${sourceLine}`)
-    || context.doc.querySelector(`[data-source-line="${sourceLine}"]`)) as HTMLElement | null
+  const sourceFile = normalizeSourceFile(file || '') || context.file
+  const el = htmlSourceLineElement(context.doc, context.file, sourceFile, sourceLine)
 
   // The line is genuinely gone from the render — the source moved on. That is a
   // real answer about the source and it is kept.
   if (!el) {
-    return unanchoredHtmlAnchor('missing-line-anchor', context.file, context.shapeId)
+    return unanchoredHtmlAnchor('missing-line-anchor', sourceFile, context.shapeId)
   }
 
   // The block exists but has no layout box: collapsed inside a callout, or the
@@ -225,7 +256,7 @@ export function htmlSourceLineCanvasPosition(
   const localY = (el.offsetTop - context.scrollY) * (context.pageH / (context.iframeH || context.pageH || 1))
   return {
     anchored: true,
-    file: context.file,
+    file: sourceFile,
     line: sourceLine,
     page: 0,
     shapeId: context.shapeId,

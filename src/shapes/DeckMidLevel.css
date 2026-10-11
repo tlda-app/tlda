@@ -1,29 +1,27 @@
 .deck-mid-level {
   position: relative;
-  background: color-mix(in srgb, var(--tlda-canvas-background, #f8fafb) 35%, white);
 }
 
 .deck-mid-cell {
   position: absolute;
   display: block;
   padding: 0;
-  text-align: left;
-  background: color-mix(in srgb, white 88%, var(--tlda-canvas-background, #f8fafb));
+  background: transparent;
   border: 0;
   cursor: pointer;
-  overflow: hidden;
 }
 
-.deck-mid-cell:hover {
-  background: white;
-}
-
-.deck-mid-cell-title {
+/* His marked chat about each slide, in the gap beside it (src/shapes/DeckMidLevel.tsx).
+   Floating text, no box; the marks use the chat's own colors (fleet-chat.css). */
+.deck-plan-gap {
   position: absolute;
-  display: block;
-  line-height: 1.3;
-  color: color-mix(in srgb, currentColor 72%, transparent);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  color: color-mix(in srgb, currentColor 85%, transparent);
 }
+.deck-plan-chunk { margin-bottom: 0.5em; }
+.deck-plan-gap mark.chat-mark { cursor: pointer; }
+.deck-plan-new { opacity: 0.6; font-style: italic; }
+.deck-plan-chunk { touch-action: none; }
+.deck-plan-dragging { position: relative; z-index: 2; opacity: 0.85; cursor: grabbing; }
+.deck-plan-gap:has(.deck-plan-dragging) { overflow: visible; z-index: 3; }

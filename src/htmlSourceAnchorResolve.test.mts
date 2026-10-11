@@ -22,9 +22,10 @@ function equal(actual: unknown, expected: unknown, label: string) {
 const SHAPE = { id: 'shape:page-0', props: { h: 1000, source: 'chapter.qmd', url: '/docs/p/chapter.html' } }
 const BOUNDS = { x: 0, y: 0, w: 800, h: 1000 }
 
-function element(opts: { rendered: boolean; offsetTop?: number }) {
+function element(opts: { rendered: boolean; offsetTop?: number; file?: string }) {
   return {
     offsetTop: opts.offsetTop ?? 400,
+    getAttribute: (name: string) => (name === 'data-source-file' ? opts.file ?? null : null),
     getClientRects: () => (opts.rendered ? [{ width: 600, height: 20 }] : []),
   }
 }
@@ -42,6 +43,7 @@ function docWith(el: unknown | null) {
   return {
     getElementById: () => null,
     querySelector: () => el,
+    querySelectorAll: () => (el ? [el] : []),
     documentElement: { scrollTop: 0 },
     body: { scrollTop: 0 },
   }
@@ -162,5 +164,27 @@ equal(
   htmlIframeElements.delete(deck.id)
 }
 
+// 12. AN INCLUDED FILE'S LINE IS NOT THE PAGE'S. A chapter built from
+//     `{{< include >}}` files carries the same line number from several files;
+//     each block says which with `data-source-file`. Asking for the page's line
+//     29 must not land on the included file's line 29, and the reverse.
+{
+  const own = element({ rendered: true, offsetTop: 100 })
+  const included = element({ rendered: true, offsetTop: 700, file: 'part.qmd' })
+  registerIframe({
+    getElementById: () => null,
+    querySelector: () => included,
+    querySelectorAll: () => [included, own],
+    documentElement: { scrollTop: 0 },
+    body: { scrollTop: 0 },
+  })
+  const page = htmlSourceLineCanvasPosition(SHAPE, BOUNDS, 29)
+  equal(page && (page as { canvasY: number }).canvasY, 100, 'the page line resolves to the page block')
+  equal(page && (page as { file: string }).file, 'chapter.qmd', 'and names the page file')
+  const part = htmlSourceLineCanvasPosition(SHAPE, BOUNDS, 29, 'part.qmd')
+  equal(part && (part as { canvasY: number }).canvasY, 700, 'the included line resolves to the included block')
+  equal(part && (part as { file: string }).file, 'part.qmd', 'and names the included file')
+}
+
 htmlIframeElements.delete(SHAPE.id)
-console.log('htmlSourceAnchorResolve: 11 cases pass')
+console.log('htmlSourceAnchorResolve: 12 cases pass')

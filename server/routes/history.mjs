@@ -240,6 +240,13 @@ router.get('/shadow/diff', requireRead, async (req, res) => {
   const { ref1, ref2 = 'HEAD' } = req.query
 
   if (!ref1) return res.status(400).json({ error: 'ref1 is required' })
+  // The refs went into a shell string, so a crafted ref ran commands. Accept
+  // only commit hashes (as /shadow/source does) and HEAD, and call git
+  // without a shell.
+  const refPattern = /^(?:[0-9a-f]{7,40}|HEAD)$/i
+  if (![ref1, ref2].every(r => typeof r === 'string' && refPattern.test(r))) {
+    return res.status(400).json({ error: `ref1/ref2 must be commit hashes or HEAD; got ref1=${JSON.stringify(ref1)} ref2=${JSON.stringify(ref2)}` })
+  }
 
   const project = await readProject(name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
@@ -250,8 +257,8 @@ router.get('/shadow/diff', requireRead, async (req, res) => {
   }
 
   try {
-    const { stdout } = await execAsync(
-      `git diff "${ref1}" "${ref2}"`,
+    const { stdout } = await execFileAsync(
+      'git', ['diff', ref1, ref2],
       { cwd: repoDir, timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
     )
     res.json({ diff: stdout, ref1, ref2 })
@@ -462,6 +469,33 @@ router.get('/shadow/source', requireRead, async (req, res) => {
     res.json({ project: name, version, file, content: stdout })
   } catch (e) {
     res.status(404).json({ error: `Could not read ${file} at ${version}: ${e.message}` })
+  }
+})
+
+/**
+ * GET /shadow/:hash7/quarto?root=<root> — render a Quarto root as it was at a
+ * shadow version (once; cached), and say where the page is served. The compare
+ * view calls this before pointing a frame at the page, so the wait is a
+ * request it can show as loading rather than a blank frame.
+ */
+router.get('/shadow/:hash7/quarto', requireRead, async (req, res) => {
+  const { name, hash7 } = req.params
+  const root = String(req.query.root || '')
+  if (!/^[0-9a-f]{7,40}$/i.test(hash7)) return res.status(400).json({ error: 'version must be a commit hash' })
+  if (!root) return res.status(400).json({ error: 'root is required' })
+  const project = await readProject(name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  try {
+    validateSourceFilePath(name, root)
+  } catch (e) {
+    return res.status(400).json({ error: e.message })
+  }
+  try {
+    const { ensureHistoricalQuartoPage } = await import('../lib/historical-quarto.mjs')
+    const { page } = await ensureHistoricalQuartoPage(name, hash7, root)
+    res.json({ hash7, root, page, url: `/docs/${encodeURIComponent(name)}/history/shadow-${hash7}/quarto/${page}` })
+  } catch (e) {
+    res.status(422).json({ error: `Version ${hash7} of ${root} did not render: ${e.message}` })
   }
 })
 

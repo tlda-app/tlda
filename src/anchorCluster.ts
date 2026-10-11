@@ -12,6 +12,7 @@
 import type { Editor, JsonObject, TLShape } from 'tldraw'
 import { currentDocumentInfo } from './svgDocumentLoader'
 import { annotationSourceAnchorAtCanvasPoint, type AnnotationSourceAnchor } from './annotationSourceAnchor'
+import { deckSlideInView } from './loaders/bookDeckInView'
 
 const CLUSTER_GAP = 5000 // ms — shapes within this window share an anchor
 
@@ -78,6 +79,30 @@ export async function anchorShape(
   const doc = currentDocumentInfo
   if (!doc) return
 
+  // A deck is one page, so the page says nothing; record the slide the mark
+  // is on (or just beside, marked near) for agents reading annotations.
+  let deckSlide: JsonObject | null = null
+  const deckPage = doc.deckLayout && doc.pages.length === 1 ? doc.pages[0] : null
+  const markBounds = deckPage ? editor.getShapePageBounds(shape.id) : null
+  if (deckPage && doc.deckLayout && markBounds) {
+    const b = deckPage.bounds
+    const slide = deckSlideInView(
+      { x: b.x, y: b.y, w: b.width, h: b.height },
+      doc.deckLayout,
+      doc.slideInfo?.[0]?.slides ?? [],
+      { minX: markBounds.minX, minY: markBounds.minY, maxX: markBounds.maxX, maxY: markBounds.maxY },
+    )
+    if (slide) {
+      deckSlide = {
+        n: slide.index + 1, h: slide.indexh, v: slide.indexv,
+        ...(slide.title ? { title: slide.title } : {}),
+        ...(slide.id ? { id: slide.id } : {}),
+        ...(slide.near ? { near: true } : {}),
+      }
+      editor.updateShape({ id: shape.id, type: shape.type, meta: { ...shape.meta, deckSlide } })
+    }
+  }
+
   const now = Date.now()
   const shapePage = getShapePage(shape.y, doc.pages)
   if (!shapePage) return
@@ -93,6 +118,7 @@ export async function anchorShape(
       type: shape.type,
       meta: {
         ...shape.meta,
+        ...(deckSlide ? { deckSlide } : {}),
         sourceAnchor: activeCluster.anchor as unknown as JsonObject,
         clusterId: activeCluster.clusterId,
         anchorCanvasX: activeCluster.anchorCanvasX,
@@ -125,6 +151,7 @@ export async function anchorShape(
     type: shape.type,
     meta: {
       ...shape.meta,
+      ...(deckSlide ? { deckSlide } : {}),
       sourceAnchor: anchor as unknown as JsonObject,
       clusterId,
       anchorCanvasX: shape.x,

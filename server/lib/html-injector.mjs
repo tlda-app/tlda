@@ -651,18 +651,23 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
           setTimeout(function() { el.style.outline = ''; el.style.outlineOffset = ''; }, 2000);
         }
       }
-      if (e.data?.type === 'tlda-figure-transform') {
-        var wrapper = document.querySelector('[data-figure-idx="' + e.data.figureIdx + '"]');
-        if (!wrapper) return;
-        var svg = wrapper.querySelector('svg');
-        if (!svg) return;
-        svg.style.transformOrigin = '0 0';
-        svg.style.transform = 'scale(' + e.data.zoom + ') translate(' + e.data.panX + 'px, ' + e.data.panY + 'px)';
-      }
     });
     // Prevent iframe from capturing wheel/touch scroll events (Safari ignores
     // pointer-events:none on iframes for scroll gestures).
     // Forward to parent so TLDraw still scrolls when text-select tool is active.
+    // Mouse side buttons (3/4) toggle tlda's pan mode, but a press inside this
+    // frame never reaches tlda's window listener. Report it to the parent, and
+    // keep the press from navigating this frame back or forward.
+    function tldaSideButton(e) { return e.button === 3 || e.button === 4; }
+    document.addEventListener('mousedown', function(e) {
+      if (!tldaSideButton(e)) return;
+      e.preventDefault();
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'tlda-pan-toggle', clientX: e.clientX, clientY: e.clientY }, '*');
+      }
+    }, true);
+    document.addEventListener('mouseup', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
+    document.addEventListener('auxclick', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
     function tldaAllowsInternalScroll(target) {
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
@@ -974,14 +979,101 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (!pane || !pane.id) return false;
       return openTabPaneById(pane.id, true);
     }
+    // Folds (callouts, code folds, <details>) and tabs are mirrored the same
+    // way, so every frame showing this document shows it the same: the
+    // canvas and a doc-view panel are two cameras on one page, not two pages
+    // that drift apart. A change made here is sent; a change applied from
+    // another frame is not sent again (remoteExpect), so nothing echoes.
+    var remoteExpect = {};
+    function foldKeyOf(el) {
+      if (!el) return null;
+      if (el.tagName === 'DETAILS') {
+        if (el.id) return '#' + el.id;
+        return 'details:' + Array.prototype.indexOf.call(document.querySelectorAll('details'), el);
+      }
+      return el.id ? '#' + el.id : null;
+    }
+    function foldElement(key) {
+      if (!key) return null;
+      if (key.indexOf('details:') === 0) return document.querySelectorAll('details')[Number(key.slice(8))] || null;
+      return document.getElementById(key.slice(1));
+    }
+    function foldIsOpen(el) {
+      return el.tagName === 'DETAILS' ? !!el.open : el.classList.contains('show');
+    }
+    function sendFold(el, open) {
+      var key = foldKeyOf(el);
+      if (!key || !tabSyncChannel) return;
+      if (remoteExpect[key] === open) { delete remoteExpect[key]; return; }
+      try { tabSyncChannel.postMessage({ t: 'tlda-fold', doc: tabSyncDocKey(), key: key, open: !!open }); } catch (e) { /* mirroring is advisory */ }
+    }
+    function applyFold(key, open) {
+      var el = foldElement(key);
+      if (!el || foldIsOpen(el) === open) return;
+      remoteExpect[key] = open;
+      if (el.tagName === 'DETAILS') { el.open = open; return; }
+      var B = window.bootstrap;
+      if (B && B.Collapse) {
+        var c = B.Collapse.getOrCreateInstance(el, { toggle: false });
+        if (open) c.show(); else c.hide();
+      } else {
+        el.classList.toggle('show', open);
+        delete remoteExpect[key];
+      }
+      var sel = '[data-bs-target="#' + el.id + '"], [href="#' + el.id + '"], [data-bs-target=".' + el.id + '-contents"]';
+      document.querySelectorAll(sel).forEach(function(h) {
+        h.setAttribute('aria-expanded', open ? 'true' : 'false');
+        h.classList.toggle('collapsed', !open);
+      });
+    }
+    // Bootstrap fires show/hide as the change starts, before its animation.
+    document.addEventListener('show.bs.collapse', function(e) { sendFold(e.target, true); });
+    document.addEventListener('hide.bs.collapse', function(e) { sendFold(e.target, false); });
+    document.addEventListener('toggle', function(e) {
+      if (e.target && e.target.tagName === 'DETAILS') sendFold(e.target, e.target.open);
+    }, true);
+    // A tab the reader clicks, not only one a link opened.
+    document.addEventListener('shown.bs.tab', function(e) {
+      var target = e.target && (e.target.getAttribute('data-bs-target') || e.target.getAttribute('href') || '');
+      if (target && target.charAt(0) === '#') broadcastOpenPane(target.slice(1));
+    });
+    function foldState() {
+      var folds = {};
+      document.querySelectorAll('.collapse[id], details').forEach(function(el) {
+        var key = foldKeyOf(el);
+        if (key) folds[key] = foldIsOpen(el);
+      });
+      var panes = [];
+      document.querySelectorAll('.tab-pane.active[id]').forEach(function(p) { panes.push(p.id); });
+      return { folds: folds, panes: panes };
+    }
     if (tabSyncChannel) {
       tabSyncChannel.onmessage = function(ev) {
         var msg = ev && ev.data;
         if (!msg || msg.doc !== tabSyncDocKey()) return;
         if (msg.t === 'tlda-tab-open') {
           openTabPaneById(msg.pane, false);
+        } else if (msg.t === 'tlda-fold') {
+          applyFold(msg.key, !!msg.open);
+        } else if (msg.t === 'tlda-fold-query') {
+          try { tabSyncChannel.postMessage({ t: 'tlda-fold-state', doc: tabSyncDocKey(), to: msg.from, state: foldState() }); } catch (e) { /* advisory */ }
+        } else if (msg.t === 'tlda-fold-state' && msg.to === foldSyncId && !foldStateApplied) {
+          // The first answer wins; every frame showing the page holds the same state.
+          foldStateApplied = true;
+          var folds = (msg.state && msg.state.folds) || {};
+          Object.keys(folds).forEach(function(key) { applyFold(key, !!folds[key]); });
+          ((msg.state && msg.state.panes) || []).forEach(function(pane) { openTabPaneById(pane, false); });
         }
       };
+      // A frame that loads after the others (a panel opened later, a page
+      // reloaded by a rebuild) takes the state the others are showing.
+      var foldSyncId = Math.random().toString(36).slice(2);
+      var foldStateApplied = false;
+      var askFoldState = function() {
+        try { tabSyncChannel.postMessage({ t: 'tlda-fold-query', doc: tabSyncDocKey(), from: foldSyncId }); } catch (e) { /* advisory */ }
+      };
+      if (document.readyState === 'complete') askFoldState();
+      else window.addEventListener('load', askFoldState);
     }
     // Late joiners (a docview iframe mounting after the click missed the
     // broadcast) converge through the parent instead: on a peek the parent
@@ -1269,66 +1361,19 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return x;
   }
 
+  // Figures stay in the page. They used to be lifted onto the canvas: an
+  // image figure was hidden here and redrawn over the page on a plate, and an
+  // inline SVG got a transparent pane over it that turned the wheel into a
+  // zoom of that figure. The plates trailed the text after every reflow and the
+  // panes took the wheel away from the canvas (Skip: "some images take scroll",
+  // "misplaced white plate scrolling svgs"; "ZOOM WORKS ON THE FULL CANVAS").
+  //
+  // What remains: inline SVGs are made to scale with their container, and the
+  // page still says it has no figures to lift. That empty report, under a key,
+  // is what retires the figure records earlier loads left in the room.
   function reportFigures() {
-    var result = [];
-    var globalIdx = 0;
-    // Membership fingerprint, in index order: every candidate that takes an
-    // index contributes, INCLUDING ones skipped below for an inactive pane.
-    // The index is not stable across document versions — a rebuild can move,
-    // add or remove figures above — so the parent drops all of this page's
-    // figure records when the key changes. Skipped indices are never
-    // re-reported, which is what used to leave stale shapes painting old
-    // figures at old positions indefinitely (measured: records for figures
-    // absent from the current document, with no pane to hide them).
-    var keyParts = [];
-
-    // 1. Old-style: <figure> with <img src="...svg">
-    var figures = document.querySelectorAll('figure.figure, figure.quarto-float');
-    figures.forEach(function(fig) {
-      var img = fig.querySelector('img[src$=".svg"]');
-      if (!img) return;
-      if (fig.closest('.image-toggle')) return;
-      // The index is the figure's position among ALL candidates in document
-      // order — figures skipped for an inactive tab pane still take their
-      // number, so a later report cannot re-address a figure that an earlier
-      // one already shaped under the same index.
-      var figIndex = globalIdx++;
-      keyParts.push('u' + img.src);
-      var tabPane = fig.closest('.tab-pane');
-      if (tabPane && !tabPane.classList.contains('active')) return;
-      // Measure the img, not the figure: the overlay paints the plot into
-      // the reported box, and the SVG centers itself there, so a
-      // figure-sized box drops the plot over the caption text.
-      var rect = img.getBoundingClientRect();
-      if (rect.height < 10) return;
-      img.style.visibility = 'hidden';
-      var tabset = fig.closest('.panel-tabset');
-      result.push({
-        svgUrl: img.src,
-        offsetX: getOffsetX(img),
-        offsetY: getOffsetY(img),
-        w: rect.width,
-        h: rect.height,
-        id: img.id || fig.id || null,
-        caption: (fig.querySelector('figcaption') || {}).textContent || null,
-        index: figIndex,
-        group: tabset ? (tabset.id || 'tabset-' + tabset.dataset.group || null) : null,
-        pane: tabPane ? (tabPane.id || null) : null,
-      });
-    });
-
-    // 2. Inline SVGs from the inline-svg Lua filter
-    // The overlay is a transparent glass pane — content stays in the iframe for styling.
-    // Each wrapper gets a data-figure-idx for targeted transform messages.
     var inlineSvgs = document.querySelectorAll('div.inlined-svg > svg');
     inlineSvgs.forEach(function(svg) {
-      var wrapper = svg.parentElement;
-      if (wrapper.closest('.image-toggle')) return;
-      var figIndex = globalIdx++;
-      var inlineFigEl = wrapper.closest('figure');
-      keyParts.push('i' + ((inlineFigEl && inlineFigEl.id) || wrapper.id || ''));
-      var tabPane = wrapper.closest('.tab-pane');
-      if (tabPane && !tabPane.classList.contains('active')) return;
       // Fix case-sensitive viewBox attribute (svglite outputs lowercase "viewbox")
       // and make SVG scale responsively within its container
       if (!svg.getAttribute('viewBox') && svg.getAttribute('viewbox')) {
@@ -1342,33 +1387,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       svg.style.height = 'auto';
       svg.removeAttribute('width');
       svg.removeAttribute('height');
-      var wrapperRect = wrapper.getBoundingClientRect();
-      if (wrapperRect.height < 10) return;
-      // Tag wrapper for transform messages and set up clipping
-      wrapper.dataset.figureIdx = String(figIndex);
-      wrapper.style.overflow = 'hidden';
-      var tabset = wrapper.closest('.panel-tabset');
-      var figEl = wrapper.closest('figure');
-      result.push({
-        svgUrl: '',
-        inline: true,
-        offsetX: getOffsetX(wrapper),
-        offsetY: getOffsetY(wrapper),
-        w: wrapperRect.width,
-        h: wrapperRect.height,
-        id: (figEl && figEl.id) || wrapper.id || null,
-        caption: figEl ? (figEl.querySelector('figcaption') || {}).textContent || null : null,
-        index: figIndex,
-        group: tabset ? (tabset.id || 'tabset-' + (tabset.dataset.group || figIndex)) : null,
-        pane: tabPane ? (tabPane.id || null) : null,
-      });
     });
-
-    // The key posts even when nothing is reportable: an empty result is
-    // still authoritative — no figure shapes should exist for it — so the
-    // parent clears on a changed key rather than keeping stale records.
     if (window.parent !== window) {
-      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figuresKey: JSON.stringify(keyParts), figures: result }, '*');
+      window.parent.postMessage({ type: 'tlda-figures', shapeId: shapeId, figuresKey: 'in-page', figures: [] }, '*');
     }
   }
 
@@ -1620,8 +1641,37 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }, 300);
   });
 
+  // Follow <main>'s size as it changes, one report per frame, so the page on
+  // the canvas grows and shrinks with a callout's own animation instead of
+  // 300 ms after it. <main>, not body: body includes the height the parent
+  // gives the frame, so observing it would feed back (measured on a chapter
+  // and an exam: <main> is the same height in an 800 px and a 20000 px frame).
+  var mainSizeFrame = 0;
+  var mainSizeFollowed = false;
+  function followMainSize() {
+    var main = document.querySelector('main');
+    if (mainSizeFollowed || !main || typeof ResizeObserver !== 'function') return;
+    mainSizeFollowed = true;
+    new ResizeObserver(function() {
+      if (mainSizeFrame) return;
+      mainSizeFrame = requestAnimationFrame(function() {
+        mainSizeFrame = 0;
+        var h = contentHeight();
+        if (Math.abs(h - lastHeight) <= 10) return;
+        lastHeight = h;
+        reportHeight();
+        reportHeadings();
+        reportScrollyRegions();
+        reportMermaidDiagrams();
+      });
+    }).observe(main);
+  }
+
   // Start observing once DOM is ready
   function startObserver() {
+    // <main> may not be parsed yet when body first exists.
+    followMainSize();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', followMainSize);
     observer.observe(document.body, {
       childList: true,
       subtree: true,
@@ -2166,6 +2216,60 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (e.data && e.data.type === 'tlda-nav-active' && deckMode) setTldaNavActive(!!e.data.active);
   });
 
+  // Mid-zoom sketch of a deck (the parent asks for it below a zoom level):
+  // text drawn as gray bars, headings darker, figures kept and stilled, every
+  // fragment in its final state. A slide the parent marks revealed shows in
+  // full. CSS only; the layout is the deck's own.
+  var GESTALT_SLIDE = 'html.tlda-gestalt .reveal .slides section:not(.tlda-gestalt-reveal)';
+  var GESTALT_TEXT = ':is(p, li, dt, dd, td, th, figcaption, blockquote)';
+  var GESTALT_HEAD = ':is(h1, h2, h3, h4, h5, h6)';
+  var GESTALT_ALL = ':is(p, li, dt, dd, td, th, figcaption, blockquote, pre, h1, h2, h3, h4, h5, h6)';
+  function gestaltBars(color) {
+    return 'repeating-linear-gradient(to bottom, transparent 0 0.3lh, ' + color + ' 0.3lh 0.75lh, transparent 0.75lh 1lh) !important';
+  }
+  function ensureGestaltStyle() {
+    if (document.getElementById('tlda-gestalt-style')) return;
+    var style = document.createElement('style');
+    style.id = 'tlda-gestalt-style';
+    style.textContent = [
+      GESTALT_SLIDE + ' ' + GESTALT_ALL + ', ' + GESTALT_SLIDE + ' ' + GESTALT_ALL + ' :not(svg):not(svg *) { color: transparent !important; text-shadow: none !important; }',
+      GESTALT_SLIDE + ' ' + GESTALT_TEXT + ' { background-image: ' + gestaltBars('#cfd4d9') + '; }',
+      GESTALT_SLIDE + ' ' + GESTALT_HEAD + ' { background-image: ' + gestaltBars('#8e959c') + '; }',
+      GESTALT_SLIDE + ' :is(pre, mjx-container[display="true"], .math.display, .katex-display) { background: #e2e6e9 !important; border-radius: 4px; }',
+      GESTALT_SLIDE + ' .fragment:not(.fade-out):not(.current-visible) { opacity: 1 !important; visibility: inherit !important; }',
+      GESTALT_SLIDE + ' .fragment.fade-out { visibility: hidden !important; }',
+      GESTALT_SLIDE + ' svg * { animation-play-state: paused !important; }',
+    ].join(' ');
+    (document.head || document.documentElement).appendChild(style);
+  }
+  function setGestalt(on) {
+    if (on) ensureGestaltStyle();
+    document.documentElement.classList.toggle('tlda-gestalt', !!on);
+    var svgs = document.querySelectorAll('svg');
+    for (var i = 0; i < svgs.length; i++) {
+      var svg = svgs[i];
+      if (on && svg.pauseAnimations) svg.pauseAnimations();
+      else if (!on && svg.unpauseAnimations) svg.unpauseAnimations();
+    }
+    if (!on) revealGestaltSlide(null);
+  }
+  function revealGestaltSlide(at) {
+    var shown = document.querySelectorAll('section.tlda-gestalt-reveal');
+    for (var i = 0; i < shown.length; i++) shown[i].classList.remove('tlda-gestalt-reveal');
+    if (!at || typeof Reveal === 'undefined' || !Reveal.getSlide) return;
+    var node = Reveal.getSlide(at.h, at.v);
+    // A vertical stack nests slides in an outer section; reveal both.
+    while (node && node.nodeName && node.nodeName.toLowerCase() === 'section') {
+      node.classList.add('tlda-gestalt-reveal');
+      node = node.parentElement;
+    }
+  }
+  window.addEventListener('message', function(e) {
+    if (!e.data || !deckMode) return;
+    if (e.data.type === 'tlda-gestalt') setGestalt(!!e.data.on);
+    else if (e.data.type === 'tlda-gestalt-reveal') revealGestaltSlide(e.data.slide);
+  });
+
   // Registered outside init for the same reason: images whose bytes arrive
   // before Reveal is ready are already complete at the first pass, and every
   // later arrival fires this natively. Reveal swaps data-src to src in its
@@ -2585,6 +2689,19 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
 
     // Forward wheel events to parent (TLDraw handles scrolling)
+    // Mouse side buttons (3/4) toggle tlda's pan mode, but a press inside this
+    // frame never reaches tlda's window listener. Report it to the parent, and
+    // keep the press from navigating this frame back or forward.
+    function tldaSideButton(e) { return e.button === 3 || e.button === 4; }
+    document.addEventListener('mousedown', function(e) {
+      if (!tldaSideButton(e)) return;
+      e.preventDefault();
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'tlda-pan-toggle', clientX: e.clientX, clientY: e.clientY }, '*');
+      }
+    }, true);
+    document.addEventListener('mouseup', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
+    document.addEventListener('auxclick', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
     function tldaSlideAllowsInternalScroll(target) {
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
