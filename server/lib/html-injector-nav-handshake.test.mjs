@@ -17,7 +17,13 @@ test('deck bridge hides native controls only on the navigator handshake', () => 
   assert.match(out, /setTldaNavActive\(tldaNavWanted\)/, 'init applies the stored handshake state')
   // init's unconditional style block carries layout rules only — the hiding
   // rules join it solely on the legacy per-slide path.
-  const rulesBlock = out.slice(out.indexOf('var styleRules = ['), out.indexOf('var style = document.createElement'))
+  // The end marker is searched from the start of the rules block, not from the
+  // top of the bridge: other features build their own <style> earlier in the
+  // script (ensureGestaltStyle, for the mid-zoom deck sketch), and an unanchored
+  // search finds one of those and slices backwards to an empty string, which
+  // passes every content assertion below for the wrong reason.
+  const rulesStart = out.indexOf('var styleRules = [')
+  const rulesBlock = out.slice(rulesStart, out.indexOf('var style = document.createElement', rulesStart))
   assert.match(rulesBlock, /overflow: visible/, 'layout rules still unconditional')
   assert.doesNotMatch(rulesBlock, /\.reveal \.controls/, 'no unconditional controls hide')
   assert.match(out, /if \(!deckMode\) styleRules = styleRules\.concat\(tldaNavHideRules\)/, 'legacy path keeps its hide')

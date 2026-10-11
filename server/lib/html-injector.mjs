@@ -655,19 +655,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // Prevent iframe from capturing wheel/touch scroll events (Safari ignores
     // pointer-events:none on iframes for scroll gestures).
     // Forward to parent so TLDraw still scrolls when text-select tool is active.
-    // Mouse side buttons (3/4) toggle tlda's pan mode, but a press inside this
-    // frame never reaches tlda's window listener. Report it to the parent, and
-    // keep the press from navigating this frame back or forward.
-    function tldaSideButton(e) { return e.button === 3 || e.button === 4; }
-    document.addEventListener('mousedown', function(e) {
-      if (!tldaSideButton(e)) return;
-      e.preventDefault();
-      if (window.parent !== window) {
-        window.parent.postMessage({ type: 'tlda-pan-toggle', clientX: e.clientX, clientY: e.clientY }, '*');
-      }
-    }, true);
-    document.addEventListener('mouseup', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
-    document.addEventListener('auxclick', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
     function tldaAllowsInternalScroll(target) {
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
@@ -2689,19 +2676,6 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
 
     // Forward wheel events to parent (TLDraw handles scrolling)
-    // Mouse side buttons (3/4) toggle tlda's pan mode, but a press inside this
-    // frame never reaches tlda's window listener. Report it to the parent, and
-    // keep the press from navigating this frame back or forward.
-    function tldaSideButton(e) { return e.button === 3 || e.button === 4; }
-    document.addEventListener('mousedown', function(e) {
-      if (!tldaSideButton(e)) return;
-      e.preventDefault();
-      if (window.parent !== window) {
-        window.parent.postMessage({ type: 'tlda-pan-toggle', clientX: e.clientX, clientY: e.clientY }, '*');
-      }
-    }, true);
-    document.addEventListener('mouseup', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
-    document.addEventListener('auxclick', function(e) { if (tldaSideButton(e)) e.preventDefault(); }, true);
     function tldaSlideAllowsInternalScroll(target) {
       return !!(target && target.closest && target.closest('.tlda-scroll'));
     }
