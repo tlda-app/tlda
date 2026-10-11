@@ -7,7 +7,7 @@ import {
   useValue,
 } from 'tldraw'
 import type { Editor, TLShapeId } from 'tldraw'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { appendToken } from '../authToken'
 import { CanvasClipPanel } from '../CanvasClipPanel'
 import { htmlSourceLineCanvasPosition } from '../htmlSourceAnchors'
@@ -184,6 +184,37 @@ function DocCard({ shape }: { shape: any }) {
   usePlaceOnAnchor(editor, shape)
   const innerW = Math.max(1, w - RIM * 2)
   const innerH = Math.max(1, h - RIM * 2)
+  const viewportId = useMemo(() => `doc-card-${Math.random().toString(36).slice(2, 9)}`, [])
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [viewCamera, setViewCamera] = useState<{ x: number; y: number; z: number } | null>(null)
+  // The card's view is a viewport inside the canvas, so it moves with the
+  // canvas and is drawn at the canvas's zoom. The viewport learns where it is
+  // only on resize and knows nothing of that zoom, so a stroke drawn through
+  // the card landed below and short of the pointer (measured: a circle drawn
+  // round "Tip." sat ~30px low). Tell it where it really is on screen, and at
+  // what scale, whenever the canvas or the card moves.
+  const mainCamera = useValue('doc-card-main-camera', () => editor.getCamera(), [editor])
+  // The viewport also re-registers itself, from its own resize observer, with
+  // the stale values; watching the registration puts them back.
+  const registered = useValue('doc-card-viewport', () => {
+    try { return editor.getViewport(viewportId as any) } catch { return null }
+  }, [editor, viewportId])
+  useLayoutEffect(() => {
+    const canvas = contentRef.current?.querySelector<HTMLElement>('.tl-canvas')
+    if (!canvas || !viewCamera || !registered) return
+    const rect = canvas.getBoundingClientRect()
+    const scale = rect.width / innerW
+    if (!(rect.width > 0) || !Number.isFinite(scale)) return
+    const z = viewCamera.z * scale
+    const sb = registered.screenBounds
+    const close = (a: number, b: number) => Math.abs(a - b) < 0.01
+    if (close(sb.x, rect.left) && close(sb.y, rect.top) && close(sb.w, rect.width) && close(sb.h, rect.height)
+      && close(registered.camera.x, viewCamera.x) && close(registered.camera.y, viewCamera.y) && Math.abs(registered.camera.z - z) < 1e-6) return
+    editor.updateViewport(viewportId as any, {
+      screenBounds: { x: rect.left, y: rect.top, w: rect.width, h: rect.height },
+      camera: { x: viewCamera.x, y: viewCamera.y, z },
+    })
+  }, [editor, viewportId, registered, viewCamera, mainCamera, shape.x, shape.y, innerW, innerH])
   // Open at the line, and keep it there while the page is still laying out:
   // its figures load after its text, and each one moves the line down. Once the
   // reader scrolls or pans the card, the view is theirs.
@@ -217,6 +248,7 @@ function DocCard({ shape }: { shape: any }) {
     <HTMLContainer style={{ pointerEvents: 'all' }}>
       <div className="doc-card" title={title} style={{ width: w, height: h, padding: RIM, boxSizing: 'border-box' }}>
         <div
+          ref={contentRef}
           className="doc-card-content"
           style={{ width: innerW, height: innerH, overflow: 'hidden', touchAction: 'none' }}
           onPointerDownCapture={() => setReaderMoved(true)}
@@ -239,6 +271,8 @@ function DocCard({ shape }: { shape: any }) {
             requestedShapeIds={[pageId]}
             cameraOverride={opened}
             shapePredicate={notACard}
+            viewportId={viewportId}
+            onCamera={setViewCamera}
           />
         </div>
       </div>
