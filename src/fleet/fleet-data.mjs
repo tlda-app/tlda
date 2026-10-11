@@ -1038,7 +1038,13 @@ function _clearConnectTimeout() {
 let _lastViewingSent = 0
 let _viewingEnrichFn = null
 export function setViewingEnrichFn(fn) { _viewingEnrichFn = fn }
+// The latest viewing context, unthrottled: what he is looking at right now
+// (a highlight he makes in chat lands on the slide in view).
+let _lastViewingContext = null
+export function getLastViewingContext() { return _lastViewingContext }
+
 export function sendViewingContext(context) {
+  _lastViewingContext = context
   const now = Date.now()
   if (now - _lastViewingSent < 5000) return
   _lastViewingSent = now

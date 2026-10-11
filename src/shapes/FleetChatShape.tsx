@@ -44,7 +44,7 @@ import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil
 // @ts-ignore — vanilla JS module
 import { initVoice, setVoiceTarget, resetTranscript, restartRecording, toggleRecording, sendCurrentText, isRecording, onRecordingChange, dumpVoiceTarget } from '../voice.mjs'
 // @ts-ignore — vanilla JS module
-import { getHumanId, getHumanName, getDeviceId, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
+import { getHumanId, getHumanName, getDeviceId, getLastViewingContext, isDeviceReady, updateEventById, sendViewingContext, setViewingEnrichFn, setFleetEventsLiveTailPinned, clearFleetEventsLiveTailPinned, oldestBufferedEventTimestamp, recordBrowserActivityRendered, fleetDurable, fleetEphemeral, sendKey, getLastEventId, convertChatEvent, noteRenameFilterRewrite } from '../fleet/fleet-data.mjs'
 // Deliberately NOT calling forgetPanel() on unmount: a panel's tail state
 // surviving a remount is informative — the viewport-driven unmount at the bottom
 // of this file tears down every subscription, and a remount whose tail goes
@@ -5981,7 +5981,14 @@ function FleetChatInner({ shape }: { shape: any }) {
       const mainEd = (window as any).__tldraw_editor__
       if (mainEd?.getCurrentToolId?.() === 'highlight') {
         const color = mainEd.getStyleForNextShape?.(DefaultColorStyle)
-        if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId())) return
+        // The mark lands on the slide he is looking at now; re-highlighting a
+        // passage moves it there. Not viewing a deck: the server falls back to
+        // the slide he was on when he sent the message.
+        const viewing = getLastViewingContext()
+        const here = viewing?.slide && viewing.doc
+          ? { n: viewing.slide.n, ...(viewing.slide.title ? { title: viewing.slide.title } : {}), deck: viewing.doc }
+          : null
+        if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId(), here)) return
       }
       if (Math.abs(e.clientX - tapDownX) > 16 || Math.abs(e.clientY - tapDownY) > 16) return
       const t = e.target as HTMLElement

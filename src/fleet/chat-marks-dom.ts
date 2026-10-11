@@ -101,7 +101,7 @@ export function cycleChatMark(markEl: HTMLElement, send: Send, from: string) {
  * A text selection made with the highlighter inside one message body becomes
  * a mark. Returns true when it handled the selection.
  */
-export function markChatSelection(color: string, send: Send, from: string): boolean {
+export function markChatSelection(color: string, send: Send, from: string, slide?: Record<string, unknown> | null): boolean {
   const status = HIGHLIGHTER_STATUS[color]
   if (!status) return false
   const selection = window.getSelection()
@@ -113,7 +113,7 @@ export function markChatSelection(color: string, send: Send, from: string): bool
   const eventId = body?.closest('[data-msg-id]')?.getAttribute('data-msg-id')
   if (!body || !eventId) return false
   selection.removeAllRanges()
-  send('chat-mark', { from, event_id: Number(eventId), quote: quote.trim(), status })
+  send('chat-mark', { from, event_id: Number(eventId), quote: quote.trim(), status, ...(slide ? { slide } : {}) })
     .then(r => { if (!r?.ok) console.warn('[chat-marks] mark refused:', r?.error) })
     .catch(e => console.warn('[chat-marks] mark failed:', e?.message || e))
   return true
