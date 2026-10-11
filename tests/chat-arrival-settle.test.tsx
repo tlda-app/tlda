@@ -22,10 +22,9 @@
  * 9/30 — demanding a 5px landing stranded every glide that stopped 6px
  * short). A downward glide stopping short OUTSIDE the region still stays
  * off: reaching the region is what makes a glide bottom-bound. And the
- * follow pin is one-sided (Skip, 9/30 night — "new rows appear then bounce
- * down and back up"): a tail shrink while following (thinking line
- * clearing, row settling shorter) holds position instead of snapping back
- * up, and the gap closes on the next arrival.
+ * follow pin holds the bottom (Skip, 10/11: compute bottom to bottom): a
+ * tail shrink while following moves the list down with it, so no gap opens
+ * below the newest message.
  *
  * Run explicitly: `node --import tsx --test tests/chat-arrival-settle.test.tsx`.
  * Like tests/chat-anchored-flow-layout.test.tsx this file is .tsx, which the
@@ -334,24 +333,25 @@ test('a downward glide that reaches the bottom region re-engages follow', async 
   }
 })
 
-test('a tail shrink while following holds instead of snapping back up', async () => {
-  // Skip, 2026-09-30 night: "new rows appear then bounce down and back up."
-  // Caught live: a thinking line clearing shrank the tail 25px and the
-  // follow pin snapped modelTop up with it, right after arrivals carried it
-  // down. The pin is one-sided now — the tail may pull the reader down,
-  // never push him up — so the shrink leaves a transient gap that the next
-  // arrival closes. Gap-over-jump is his standing rule.
+test('a tail shrink while following keeps the bottom on the bottom', async () => {
+  // Following holds the newest message's bottom on the panel's bottom, both
+  // ways (Skip, 2026-10-11: compute bottom to bottom). A shrink at the tail
+  // moves the list down with it, so no gap opens below the newest message.
+  // The one-sided pin this replaces left that gap, and it was the blank strip
+  // and the whiteouts (Skip, 10/3: "big blank at the bottom"). The bounce it
+  // guarded against came from the thinking row changing height, which it no
+  // longer does.
   const list = await mountList()
   try {
     assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
     await list.appendRow('m50-arrival')
     const afterArrival = list.readModelTop()
     // The last row settles shorter with no items change — the row observer
-    // reports it, as the browser does when a thinking line clears.
+    // reports it, as the browser does when content settles.
     await list.resizeRowAndFlush('m50-arrival', 40)
-    assert.equal(list.readModelTop(), afterArrival, 'follow holds on a tail shrink; no up-snap')
+    assert.ok(list.readModelTop() < afterArrival, 'the list moves down with the shrink')
+    assert.equal(list.listRef.current.isAtTail(), true, 'the bottom stays on the bottom: no gap')
     assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
-    // The gap closes on the next arrival — following resumes at the true tail.
     await list.appendRow('m51-next')
     assert.ok(list.readModelTop() > afterArrival, 'the next arrival advances down the true tail')
     assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
@@ -360,12 +360,10 @@ test('a tail shrink while following holds instead of snapping back up', async ()
   }
 })
 
-test('a shrink-commit while following holds instead of snapping back up', async () => {
-  // The commit path's own one-sided pin (10/1): the message landing and the
-  // thinking line clearing in ONE commit shrink the tail net, and the old
-  // hard pin snapped modelTop up with it (+40/-16 in the status-churn
-  // probe). The arrival still engages follow and still moves down-list on
-  // growth; only the up-move is refused. Same rule, same gap, same closers.
+test('a shrink-commit while following keeps the bottom on the bottom', async () => {
+  // A message landing and a taller row clearing in ONE commit shrink the
+  // tail net. Following holds the bottom, so the list lands on the new tail:
+  // no gap below the newest message.
   const list = await mountList()
   try {
     assert.equal(list.listRef.current.isAtTail(), true, 'starts following the tail')
@@ -374,9 +372,9 @@ test('a shrink-commit while following holds instead of snapping back up', async 
     const afterStatus = list.readModelTop()
     // Message lands (+24) and status clears (-40) in one commit: net -16.
     await list.setItems([...keys50, 'm51-msg'], { 'm51-msg': 24 })
-    assert.equal(list.readModelTop(), afterStatus, 'follow holds on a shrink-commit; no up-snap')
+    assert.ok(list.readModelTop() < afterStatus, 'the list lands on the new, lower tail')
+    assert.equal(list.listRef.current.isAtTail(), true, 'the bottom stays on the bottom: no gap')
     assert.deepEqual(list.transitions.map(t => t.following), [], 'still following: no transition fires')
-    // The gap closes on the next arrival — following resumes at the true tail.
     await list.appendRow('m52-next')
     assert.ok(list.readModelTop() > afterStatus, 'the next arrival advances down the true tail')
     assert.equal(list.listRef.current.isAtTail(), true, 're-pinned at the tail')
