@@ -393,17 +393,13 @@ test('status is asymmetric rather than instructor-only, and only an instructor r
   const f = await serverFixture()
   try {
     // Status is the one page both sides read; the server narrows it by who is
-    // asking. Returning feedback stays instructor-only.
+    // asking.
     const student = await f.request('/courses/qtm285/status', 'ada')
     assert.equal(student.status, 200)
     assert.deepEqual((await student.json()).rows.map(row => row.id), ['ada'])
     assert.equal((await f.request('/courses/qtm285/status', 'instructor')).status, 200)
     // A student of another course reaches nothing here.
     assert.equal((await f.request('/courses/other/status', 'ada')).status, 403)
-    assert.equal((await f.request('/assignments/hw1/submissions/ada/return', 'ada', { method: 'POST' })).status, 403)
-    const returned = await f.request('/assignments/hw1/submissions/ada/return', 'instructor', { method: 'POST' })
-    assert.equal(returned.status, 200)
-    assert.equal((await returned.json()).gradingStatus, 'returned')
   } finally { f.close() }
 })
 

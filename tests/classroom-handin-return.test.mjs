@@ -19,12 +19,11 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
   store.registerInstructor({ courseId: 'qtm285', displayName: 'Instructor', universityLogin: 'instructor', token: 'instructor-secret' })
   store.upsertStudent({ id: 'ada', courseId: 'qtm285', displayName: 'Ada', enrollmentToken: 'ada-secret', layerScope: 'common' })
   store.upsertStudent({ id: 'grace', courseId: 'qtm285', displayName: 'Grace', enrollmentToken: 'grace-secret' })
-  store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-01T20:00:00Z' })
+  store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-01T20:00:00Z', solutionsDocKey: 'hw1-solutions' })
 
   const builds = []
-  const roomCopies = []
+  const roomPuts = []
   let buildError = null
-  let roomShapeCount = 3
   const app = express()
   app.use(express.json())
   app.use('/api/classroom', createClassroomRouter({
@@ -54,15 +53,12 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
       if (buildError) setImmediate(() => updateProject(contentRef, { buildStatus: 'error' }))
       return { status: 200, body: { ok: true } }
     },
-    // TAKES THE EXPECTED IDENTITY AND RETURNS A COUNT, because the real
-    // `copyRoomStore` in `unified-server.mjs` now does: it projects the source
-    // snapshot to that answer's marking closure before replacing, and reports
-    // how many marking records it carried so the caller's success message can
-    // name a measured number instead of a local guess. A stub that ignored the
-    // identity would let the route pass an unsettled one and still pass.
-    copyRoomStore: async (source, destination, identity) => {
-      roomCopies.push({ source, destination, identity })
-      return roomShapeCount
+    // ANSWERS WITH WHAT IT READS BACK, as the real `putRoomRecords` in
+    // `unified-server.mjs` does, so the route's read-back check is exercised
+    // against a store that kept what it was given.
+    putRoomRecords: async (roomId, records) => {
+      roomPuts.push({ roomId, records })
+      return records.map(record => record.id)
     },
   }))
   const server = await new Promise(resolve => {
@@ -184,60 +180,31 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
     })
     assert.equal(feedback.status, 201)
     assert.equal((await request('/assignments/hw1/submissions/ada/grade', 'instructor', { method: 'POST' })).status, 200)
-    const returned = await request('/assignments/hw1/submissions/ada/return', 'instructor', {
+    // Return is a marking sticky, sent to the student whose answer it marks:
+    // its recording is filed under the solutions chapter, and its copy lands in
+    // the student's own layer there.
+    const stickyRecordings = path.join(projectDir('hw1-solutions'), 'recordings')
+    fs.mkdirSync(stickyRecordings, { recursive: true })
+    fs.writeFileSync(path.join(stickyRecordings, 'rec-mark.json'), JSON.stringify({ id: 'rec-mark', doc: 'hw1-solutions', duration_ms: 1000, events: [] }))
+    fs.writeFileSync(path.join(stickyRecordings, 'rec-mark.audio'), 'audio')
+    const returned = await request('/assignments/hw1/submissions/ada/return-sticky', 'instructor', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ problemId: 'ans-exr-one' }),
+      body: JSON.stringify({
+        problemId: 'ans-exr-one',
+        bookRoomId: 'doc-hw1-solutions',
+        sticky: {
+          id: 'shape:mark', typeName: 'shape', type: 'av-sticky', x: 0, y: 0, rotation: 0, isLocked: false, opacity: 1,
+          parentId: 'page:page', index: 'a1', meta: {},
+          props: { w: 100, h: 100, doc: 'hw1-solutions', recordingId: 'rec-mark', originX: 0, originY: 0 },
+        },
+      }),
     })
     assert.equal(returned.status, 200)
     const returnedBody = await returned.json()
     assert.equal(returnedBody.gradingStatus, 'returned')
-    assert.deepEqual(roomCopies, [{
-      source: 'doc-submission-hw1-ada::problem::ans-exr-one::grading-draft::',
-      destination: 'doc-submission-hw1-ada::problem::ans-exr-one::grading-returned::',
-      identity: {
-        assignmentId: 'hw1',
-        studentId: 'ada',
-        problemId: 'ans-exr-one',
-        submissionRoomId: 'doc-submission-hw1-ada',
-      },
-    }])
-    // What the student can now read, as measured by the copy rather than guessed
-    // by the caller. The marking button's whole report is this number.
-    assert.equal(returnedBody.returnedMarks, 3)
-
-    // A RETURN THAT NAMES NO PROBLEM COPIES NOTHING, and says so.
-    //
-    // This is the shape the marking surface was actually sending: the Return
-    // button under a paired answer called the route with no `problemId`, so the
-    // copy below was skipped entirely. The submission was still marked returned
-    // and the response was still 200, which is why it looked like it worked. The
-    // student received no marks. `returnedMarks: null` is the response admitting
-    // it, and `roomCopies` staying put is the proof that nothing moved.
-    const copiesBefore = roomCopies.length
-    const returnedWithoutProblem = await request('/assignments/hw1/submissions/ada/return', 'instructor', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
-    })
-    assert.equal(returnedWithoutProblem.status, 200)
-    const withoutProblemBody = await returnedWithoutProblem.json()
-    assert.equal(withoutProblemBody.gradingStatus, 'returned')
-    assert.equal(withoutProblemBody.returnedMarks, null)
-    assert.equal(roomCopies.length, copiesBefore)
-
-    // An empty draft reports 0, not null: the problem was named and the copy ran,
-    // and it carried nothing. The marking surface shows that as a failure, so the
-    // two cases must not collapse into one value.
-    roomShapeCount = 0
-    const returnedEmpty = await request('/assignments/hw1/submissions/ada/return', 'instructor', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ problemId: 'ans-exr-one' }),
-    })
-    assert.equal(returnedEmpty.status, 200)
-    assert.equal((await returnedEmpty.json()).returnedMarks, 0)
-    roomShapeCount = 3
+    assert.deepEqual(roomPuts.map(put => put.roomId), ['doc-hw1-solutions::student::ada'])
+    assert.equal(returnedBody.returnedSticky.shapeId, roomPuts[0].records[0].id)
 
     const mine = await request('/assignments/hw1/mine', 'ada')
     assert.equal(mine.status, 200)

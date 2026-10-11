@@ -106,18 +106,6 @@ export const ANSWER_DOCUMENT_CSS = `
     height: auto;
     margin-inline: 0.5rem;
   }
-  .tlda-marking-return { margin-inline-start: auto; }
-  .tlda-marking-return button {
-    cursor: pointer;
-    border: 1px solid currentColor;
-    background: transparent;
-    color: inherit;
-    border-radius: 0.25rem;
-    padding: 0.1rem 0.45rem;
-  }
-  .tlda-marking-return button[disabled] { opacity: 0.4; cursor: default; }
-  .tlda-marking-return-status { font-size: 0.85em; font-weight: 400; }
-  .tlda-marking-return-error { color: #9a3c32; }
 `
 
 /**
@@ -315,18 +303,15 @@ function chromeHost(solution: HTMLElement): HTMLElement {
  * reachable rather than theoretical: `returnFeedback` sets the status on the
  * SUBMISSION (`classroom-store.mjs:513`, `setStatus(assignmentId, studentId,
  * 'returned')`), so returning a single marked exercise makes every exercise in
- * that submission returned. The Return button only appears while the draft
- * holds shapes, so he can only return what he marked -- but that one return
- * carries the others with it.
+ * that submission returned. Return is on a marking sticky, so he can only
+ * return what he marked -- but that one return carries the others with it.
  *
  * Saying *feedback* here would be the `"no answer"` defect in the other
  * direction: a signal shipped under a description it does not meet.
  *
  * The truthful version costs nothing extra because `answers` is already
  * fetched. The version that could say *feedback* needs per-exercise ink, which
- * exists nowhere: `returnedMarks` is computed at return time and handed to the
- * response without being persisted (`classroom.mjs:788`), and `feedback_marks`
- * carries no exercise id at all. Reading it live would mean thirteen returned
+ * exists nowhere: `feedback_marks` carries no exercise id at all. Reading it live would mean thirteen returned
  * sync rooms on arrival, which is the cost this whole night removed.
  */
 export function hasReturnedWork(answers: MarkableAnswer[] | null): boolean {

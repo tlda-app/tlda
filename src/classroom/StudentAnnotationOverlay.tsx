@@ -106,8 +106,8 @@ interface StudentAnnotationOverlayProps {
   /**
    * Which room this layer syncs, when it is not a student's own overlay.
    *
-   * The marking surface composites an instructor's private `grading-draft`
-   * layer, which hangs off a submission rather than off a student. Same canvas,
+   * A handed-in submission's own room hangs off the submission rather than off
+   * a student. Same canvas,
    * same capture and camera behavior, different room — so this overrides the
    * name rather than duplicating the component. Absent, the room is
    * `studentOverlayRoomId(bookRoomId, studentId)` exactly as before.

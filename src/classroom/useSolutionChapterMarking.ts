@@ -17,10 +17,26 @@ import { useEffect, useState } from 'react'
 import { classroomApi, type Assignment, type ProblemAnswer } from './api'
 import { installSolutionMarking, type MarkableAnswer } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
-import type { ActiveMarkingPair } from './MarkingInkOverlay'
 import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
+
+/** One student's answer to one exercise, open on the solutions chapter. */
+export interface ActiveMarkingPair {
+  exerciseId: string
+  studentId: string
+  /** Whose work, as the callout list already says it. A picker row naming a
+   *  person by their login is a debug list; this is the name he uses for them. */
+  displayName: string
+  contentRef: string
+  assignmentId: string
+  viewerRole: 'instructor' | 'student'
+  wrapper: HTMLElement
+  /** The answer, marked up to be rendered as a document of its own. */
+  answerMarkup: string
+  /** A person chose this answer from the list, rather than it being opened for them. */
+  picked?: boolean
+}
 
 /** The rendered page of one student's handed-in work. */
 async function submissionPageUrl(contentRef: string, pagePath?: string | null): Promise<string | null> {

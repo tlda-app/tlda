@@ -12,23 +12,7 @@ import { deriveClassroomHandout, frozenClassroomTemplate } from '../lib/classroo
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { gradingDraftRoomId, gradingReturnedRoomId, studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'
-
-/**
- * The stored recording for one layer id, or null. Read off disk here rather
- * than through the projects router so the return verifies the join itself:
- * send's layer id must name a recording belonging to this answer.
- */
-function readAnswerRecording(contentRef, layerId) {
-  if (!contentRef || !layerId || String(layerId).includes('/') || String(layerId).includes('..')) return null
-  try {
-    const metaPath = join(projectDir(String(contentRef)), 'recordings', `${layerId}.json`)
-    if (!existsSync(metaPath)) return null
-    return JSON.parse(readFileSync(metaPath, 'utf8'))
-  } catch {
-    return null
-  }
-}
+import { studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'
 
 /** A recording id that names a file in a recordings directory and nothing else. */
 const RECORDING_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -384,7 +368,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, copyRoomStore = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   // The manifest and icon name a course and a project — neither is student
   // information — so they are open. The bearer check that used to sit here
@@ -1096,77 +1080,6 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   router.post('/assignments/:assignmentId/submissions/:studentId/grade', instructorForAssignment, (req, res) => {
     try {
       res.json(store.setStatus(req.params.assignmentId, req.params.studentId, 'graded'))
-    } catch (error) {
-      if (!missingSubmission(error)) throw error
-      res.status(404).json({ error: 'Submission not found' })
-    }
-  })
-
-  router.post('/assignments/:assignmentId/submissions/:studentId/return', instructorForAssignment, async (req, res) => {
-    try {
-      const problemId = String(req.body?.problemId || '')
-      const layerId = req.body?.layerId == null ? null : String(req.body.layerId)
-      const submission = store.getSubmission(req.params.assignmentId, req.params.studentId, { includeDrafts: true })
-      if (!submission) return res.status(404).json({ error: 'Submission not found' })
-      // How many marks the student can now read. `null` means no problem was
-      // named, so no marking layer was copied at all — which is a different
-      // answer from 0, and the distinction is the whole point of reporting it.
-      // A return that named no problem still marks the submission returned and
-      // still answers 200, so for marking ink this response was indistinguishable
-      // from one that carried the strokes across. It carried none.
-      let returnedMarks = null
-      // The recording layer sent with the return, verified rather than trusted:
-      // the id must name a stored recording belonging to this answer, or the
-      // return is rejected rather than landing with its track silently dropped.
-      let returnedLayerId = null
-      if (problemId) {
-        if (typeof copyRoomStore !== 'function') throw new Error('local-layer store copy is not configured')
-        const submissionRoomId = `doc-${submission.contentRef}`
-        if (layerId) {
-          // A marking layer lives in the BOOK, and only there.
-          //
-          // Skip, settling where this material belongs: "everything is in the
-          // book", and on what we had been filing layers under: "there isn't
-          // even really a homework project; it's just a file". `contentRef`
-          // names that file's build, so a layer filed there could not be
-          // reached from the chapter the student reads -- measured as
-          // `recording-draft/<id>` answering 200 under the submission ref and
-          // 404 under the chapter, which is why nothing on the chapter could
-          // play a mark back.
-          //
-          // The old location is NOT read as a fallback. Skip: "no compat with
-          // misdesigned garbage". A layer recorded under the old filing is not
-          // returnable, and that is the intended answer rather than an
-          // oversight -- reading both would keep the wrong model alive in the
-          // one place that decides where marks come from.
-          const recording = readAnswerRecording(store.getAssignment(req.params.assignmentId)?.solutionsDocKey, layerId)
-          if (!recording) return res.status(404).json({ error: 'Recording layer not found' })
-          const answer = recording.answer ?? null
-          if (answer?.submissionRoomId !== submissionRoomId || answer?.problemId !== problemId) {
-            return res.status(409).json({ error: 'Recording layer does not belong to this answer' })
-          }
-          returnedLayerId = layerId
-        }
-        // The expected identity travels INTO the store callback rather than
-        // being recomputed there: the route names the answer from the
-        // submission record, and the projection matches only that answer's
-        // exact tag. Projection/replace failure throws before `returnFeedback`,
-        // so a failed Return leaves the submission unmarked — not recorded
-        // with no marks moved.
-        returnedMarks = await copyRoomStore(
-          gradingDraftRoomId(submissionRoomId, problemId),
-          gradingReturnedRoomId(submissionRoomId, problemId),
-          {
-            assignmentId: req.params.assignmentId,
-            studentId: req.params.studentId,
-            problemId,
-            submissionRoomId,
-          },
-        )
-      } else if (layerId) {
-        return res.status(400).json({ error: 'A recording layer needs a problem to belong to' })
-      }
-      res.json({ ...store.returnFeedback(req.params.assignmentId, req.params.studentId), returnedMarks, returnedLayerId })
     } catch (error) {
       if (!missingSubmission(error)) throw error
       res.status(404).json({ error: 'Submission not found' })

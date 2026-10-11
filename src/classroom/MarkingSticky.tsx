@@ -16,7 +16,7 @@
 
 import { useEffect, useRef } from 'react'
 import { createShapeId, type Editor, type TLShapePartial } from 'tldraw'
-import type { ActiveMarkingPair } from './MarkingInkOverlay'
+import type { ActiveMarkingPair } from './useSolutionChapterMarking'
 import { ANSWER_DOCUMENT_CSS } from './solutionMarking'
 import { buildHtmlSnapshot } from '../sticky/htmlSnapshot'
 import { setStickySession, startSticky } from '../sticky/stickySession'

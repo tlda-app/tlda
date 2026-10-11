@@ -61,16 +61,11 @@ teacher side without multiple students.
   [Annotation threads](annotation-threads.md). A reply sticky is a thread layer
   in this form.
 - **Recording and playback surfaces.** `src/classroom/ReplyPlus.tsx` records a
-  reply, and `src/classroom/ThreadPlayer.tsx` plays one. Both are mounted inside
-  `src/classroom/MarkingInkOverlay.tsx`.
+  reply, and `src/classroom/ThreadPlayer.tsx` plays one. Their host, the old
+  marking overlay, is gone, so neither is mounted now.
 - **A frame with a scrubber.** `src/shapes/PlaybackFrameShape.tsx` is a
   container shape whose children replay against a scrubber. It replays fleet
   event streams, not ink recordings, but it has the shape this object needs.
-- **Copy into another room.** Return already copies selected records into a
-  room only the recipient may enter (`copyRoomStore`, projected by
-  `server/lib/classroom-marking-layer.mjs`). That projection already selects
-  roots and every descendant by `parentId`, so selecting a single frame is a
-  narrower case of what it does.
 
 ## What is new
 
@@ -81,17 +76,15 @@ teacher side without multiple students.
 - **Send:** copying one frame, its descendants and its recording into the
   recipient's room.
 
-## What it would retire
+## What it retired
 
-These pieces exist to make ink drawn in a dedicated marking environment land in
-the right place in the student's dedicated environment:
-
-- per student × problem grading-draft rooms, and swapping the store for each pair
-  (`shared/classroom-rooms.mjs`)
-- the camera computed from measured DOM positions (`src/classroom/markingInkFrame.ts`)
-- `MarkingInkOverlay` as the host of marking ink
-
-Each of these is retired only when the sticky covers what it does today.
+The old marking overlay made ink drawn in a dedicated marking environment land
+in the right place in the student's dedicated environment: per student ×
+problem grading-draft and returned rooms, a camera computed from measured DOM
+positions, and a server-side copy of a projected room snapshot on Return. All
+of it is deleted. The marks returned through it were dropped rather than carried
+over, and the rooms that held them are refused to everyone
+(`isDroppedMarkingRoom` in `shared/classroom-rooms.mjs`).
 
 ## Step 1 (built)
 
@@ -161,8 +154,7 @@ back; and only then marks the submission returned. The marker's sticky stays
 in their Mine and shows that it was returned. The student can move or delete
 their copy like anything else of theirs.
 
-This replaces the marking overlay as what the pick opens. `MarkingInkOverlay` and its grading-draft rooms are no
-longer mounted, and go when send lands. Marking during a recorded class
+Marking during a recorded class
 records the sticky alongside the lecture, so the marks stay in the marker's
 Mine and out of the lecture.
 

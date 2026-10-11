@@ -21,7 +21,7 @@
 // see the book can write its layer.
 
 /** `common` is the book's own room — the layer everyone in the class shares. */
-export type BookLayerId = 'common' | 'mine' | `student:${string}` | `marking:${string}`
+export type BookLayerId = 'common' | 'mine' | `student:${string}`
 
 export interface BookLayer {
   id: BookLayerId
@@ -50,22 +50,6 @@ export interface BookLayer {
    * reading changing is not the same event as what is open changing.
    */
   registered?: boolean
-  /** Whose work this layer hangs off. Null for the book's own layers. */
-  owner?: string | null
-  /** The group that may also reach it, e.g. `instructors:<courseId>`. */
-  group?: string | null
-  /** Whether a person is ever offered this row, as against plumbing. */
-  offerable?: boolean
-  /**
-   * `draft` denies everyone but an instructor member, the owner included;
-   * `returned` admits the owner read-only; `open` is the ordinary check.
-   *
-   * As registered this is per-reader — a marking layer is `draft` in the
-   * instructor's view and `returned` in the student's, because each is bound to
-   * the room they actually read. A server-side registry would carry one row per
-   * object and evaluate membership at query time instead.
-   */
-  draftState?: 'open' | 'draft' | 'returned'
 }
 
 export interface BookLayerState {

@@ -193,8 +193,8 @@ export function StudentWork() {
 
         `docs/classroom.md`: "Handback returns the marked exercise to the student
         in the book." The book is the solution chapter, where the student has the
-        same `.tlda-marking-pair` wrapper the instructor marked against, and
-        `MarkingInkOverlay` now opens the returned room for them there.
+        same `.tlda-marking-pair` wrapper the instructor marked against, and a
+        returned marking sticky lands in their own layer there.
 
         This surface laid their submission out as a document of its own, so it
         had no wrapper — and these overlays carried neither `camera` nor

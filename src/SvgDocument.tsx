@@ -1469,18 +1469,14 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     <>
       <div className="bottom-panels">
         {/* Picking a student opens a marking sticky with the solution and the
-            answer on it (classroom/MarkingSticky.tsx). It replaced the answer
-            pane and ink glass; until a sticky can be sent, marks do not reach
-            the student. */}
+            answer on it (classroom/MarkingSticky.tsx); the sticky is returned
+            to the student from its own transport. */}
         {activeMarkingPairs.length > 0 && editorRef.current && (
           <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
         )}
-        {/* Beside the overlay it follows, not in App above it: the bar binds
-            Return to the write target resolved through these pairs, and neither
-            is visible from where it used to mount. `position: fixed`, so the
-            move changes nothing on screen. It self-nulls without marking
-            params, so non-marking surfaces mounting this document see nothing. */}
-        <MarkingLifecycle pairs={activeMarkingPairs} />
+        {/* `position: fixed`. It self-nulls without marking params, so
+            non-marking surfaces mounting this document see nothing. */}
+        <MarkingLifecycle />
         {classroomMarking && editorRef.current && document.pages[0]?.shapeId && document.pages[1]?.shapeId && (
         <ClassroomConnectorOverlay
           editor={editorRef.current}

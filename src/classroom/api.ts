@@ -14,10 +14,7 @@ export interface CourseStatus { course: { id: string; title: string }; assignmen
 export interface FeedbackMark { id: string; title: string; text: string; attached: boolean; visibility: 'instructor-draft' | 'returned' }
 export interface ProblemAnswer { studentId: string; displayName: string; layerScope: StudentLayerScope; contentRef: string; gradingStatus: GradingStatus; anchor: string | null; pagePath: string | null }
 export interface ProblemsView { assignment: Assignment; problems: { problemId: string; answers: ProblemAnswer[] }[] }
-// `returnedMarks` is how many marking shapes the return copied into the room the
-// student may read. `null` when the return named no problem, so no marking layer
-// was copied; absent on every response that is not a return.
-export interface Submission { assignmentId: string; studentId: string; contentRef: string; submittedAt: string; gradingStatus: GradingStatus; feedback: FeedbackMark[]; answerIds?: string[]; returnedMarks?: number | null; pagePath: string | null }
+export interface Submission { assignmentId: string; studentId: string; contentRef: string; submittedAt: string; gradingStatus: GradingStatus; feedback: FeedbackMark[]; answerIds?: string[]; pagePath: string | null }
 export interface RegisteredStudent { student: { id: string; courseId: string; displayName: string; preferredName?: string; pronouns?: string | null; layerScope: StudentLayerScope }; enrollmentToken: string }
 export interface DeviceTransfer { transferUrl: string; qrSvg: string; expiresAt: string }
 export interface RepairLink { student: { id: string; displayName: string }; repairUrl: string; qrSvg: string; expiresAt: string }
@@ -98,33 +95,6 @@ export const classroomApi = {
   submission: (assignmentId: string, studentId: string) => request<Submission>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}`),
   feedback: (assignmentId: string, studentId: string, body: { title: string; text: string; attached?: boolean }) => request<{ id: string }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/feedback`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   grade: (assignmentId: string, studentId: string) => request<Submission>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/grade`, { method: 'POST' }),
-  // TWO OPERATIONS, ONE ROUTE, AND THEY ARE NOT THE SAME REQUEST.
-  //
-  // This was a single call with an optional `problemId`, which made the marking
-  // surface's bug expressible in one line: it omitted the problem, so the route
-  // copied no marking layer, still marked the submission returned, still
-  // answered 200, and the button reported a count of the local draft. The
-  // student got nothing and the submission said returned.
-  //
-  // Splitting them is what stops that rather than a test would: returning a
-  // marked problem has nowhere to put a missing problem id, and returning
-  // feedback has nowhere to put one at all. Neither can be called as the other.
-
-  /**
-   * Return an instructor's marks on ONE problem, copying that marking layer into
-   * the room the student may read. `returnedMarks` counts what was copied.
-   * `layerId` is the recording sent with the return; the server verifies it
-   * names a recording belonging to this answer and echoes it back verified.
-   * Omitted for the paused case — ink with no recording still returns.
-   */
-  returnMarkedProblem: (assignmentId: string, studentId: string, problemId: string, layerId?: string | null) => request<Submission & { returnedLayerId?: string | null }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(layerId ? { problemId, layerId } : { problemId }),
-  }),
-  /**
-   * Make the instructor's written feedback on a submission visible to its
-   * student. It names no problem because it carries no marks, so `returnedMarks`
-   * comes back null — that is this operation's correct answer, not a failure.
-   */
   /**
    * Return a marking sticky: the server copies it and its recording into the
    * student's own layer on the chapter, and marks the submission returned.
@@ -132,8 +102,5 @@ export const classroomApi = {
    */
   returnSticky: (assignmentId: string, studentId: string, body: { problemId: string; bookRoomId: string; sticky: unknown }) => request<Submission & { returnedSticky: { roomId: string; shapeId: string; recordingId: string } }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return-sticky`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }),
-  returnFeedback: (assignmentId: string, studentId: string) => request<Submission>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),
 }

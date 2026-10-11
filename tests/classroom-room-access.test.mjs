@@ -3,9 +3,6 @@ import assert from 'node:assert/strict'
 import {
   answerThreadAccess,
   classroomRoomAccess,
-  gradingDraftRoomId,
-  gradingLayerRoomTarget,
-  gradingReturnedRoomId,
   studentOverlayRoomId,
   studentOverlayRoomOwner,
 } from '../shared/classroom-rooms.mjs'
@@ -105,131 +102,48 @@ test('nothing changes for a room that is not a submission', () => {
   assert.equal(classroomRoomAccess({ roomId: ADA, principal: { role: 'student', studentId: 'ada' }, submissionOwnerId: null }), 'write')
 })
 
-// --- the instructor's marking layer ---
+// --- the old marking overlay's rooms ---
 //
-// A layer is a sync room, so "withheld until returned" is decided here: the
-// grading draft is a room the student cannot enter. Nothing else in the marking
-// path can withhold a mark, because the panes write to one shared store.
+// Marking is a sticky in the marker's own layer now, and a returned sticky
+// lands in the student's. The overlay's per-answer rooms — the instructor's
+// draft and the student's returned copy — hold marks that were dropped rather
+// than carried over. Their names would otherwise read as an open book layer, so
+// they are refused to everyone, on every server.
 
-const GRADING_DRAFT = gradingDraftRoomId(SUBMISSION_ROOM, 'ans-exr-die-histogram')
-const GRADING_RETURNED = gradingReturnedRoomId(SUBMISSION_ROOM, 'ans-exr-die-histogram')
+const OLD_DRAFT = `${SUBMISSION_ROOM}::problem::ans-exr-die-histogram::grading-draft::`
+const OLD_RETURNED = `${SUBMISSION_ROOM}::problem::ans-exr-die-histogram::grading-returned::`
 
-test('the student local layer is fixed to self and read-only after return', () => {
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_RETURNED,
-    principal: { role: 'student', studentId: 'qtm285:ada' },
-    submissionOwnerId: 'qtm285:ada',
-    submissionReturned: true,
-  }), 'read')
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_RETURNED,
-    principal: { role: 'student', studentId: 'qtm285:bo' },
-    submissionOwnerId: 'qtm285:ada',
-    submissionReturned: true,
-  }), 'deny')
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_RETURNED,
-    principal: { role: 'student', studentId: 'qtm285:ada' },
-    submissionOwnerId: 'qtm285:ada',
-    submissionReturned: false,
-  }), 'deny')
+test('the old marking rooms are refused to everyone', () => {
+  for (const roomId of [OLD_DRAFT, OLD_RETURNED]) {
+    assert.equal(classroomRoomAccess({ roomId, principal: null }), 'deny', `${roomId}: the class read link`)
+    assert.equal(classroomRoomAccess({ roomId, principal: { role: 'student', studentId: 'qtm285:ada' }, submissionOwnerId: 'qtm285:ada' }), 'deny', `${roomId}: the student whose work it marked`)
+    assert.equal(classroomRoomAccess({ roomId, principal: { role: 'student', studentId: 'qtm285:bo' } }), 'deny', `${roomId}: a classmate`)
+    assert.equal(classroomRoomAccess({ roomId, principal: { role: 'instructor', instructorId: 'qtm285:prof' }, isInstructorMember: true }), 'deny', `${roomId}: an instructor`)
+    assert.equal(classroomRoomAccess({ roomId, principal: null, everybodyGrant: true }), 'deny', `${roomId}: a box with no class`)
+  }
 })
 
-test('the marking layer is refused to the student whose submission it hangs off', () => {
-  // The one that matters. The draft room is named after Ada's submission room,
-  // and Ada may write that submission room — so if the draft check sat below the
-  // submission-owner branch she would be handed the marks being withheld.
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_DRAFT, principal: { role: 'student', studentId: 'qtm285:ada' }, submissionOwnerId: 'qtm285:ada',
-  }), 'deny')
-})
-
-test('returning does not open the draft room itself', () => {
-  // The draft is the instructor's, before and after a return: returning copies
-  // it into the returned room, and that copy is what Ada reads (above). Were the
-  // draft to open instead, it would never close, so marking she is not meant to
-  // see yet would reach her as it is drawn — with no second return to gate it.
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_DRAFT,
-    principal: { role: 'student', studentId: 'qtm285:ada' },
-    submissionOwnerId: 'qtm285:ada',
-    submissionReturned: true,
-  }), 'deny')
-})
-
-test('a returned marking layer still refuses classmates and anonymous readers', () => {
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_DRAFT,
-    principal: { role: 'student', studentId: 'qtm285:bo' },
-    submissionOwnerId: 'qtm285:ada',
-    submissionReturned: true,
-  }), 'deny')
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_DRAFT,
-        submissionOwnerId: 'qtm285:ada',
-    submissionReturned: true,
-  }), 'deny')
-})
-
-test('the grading room names its submission and problem without rebasing either', () => {
-  assert.deepEqual(gradingLayerRoomTarget(GRADING_DRAFT), {
-    submissionRoomId: SUBMISSION_ROOM,
-    problemId: 'ans-exr-die-histogram',
-    returned: false,
-  })
-  assert.deepEqual(gradingLayerRoomTarget(GRADING_RETURNED), {
-    submissionRoomId: SUBMISSION_ROOM,
-    problemId: 'ans-exr-die-histogram',
-    returned: true,
-  })
-})
-
-test('the marking layer is refused to a classmate and to the class read link', () => {
-  assert.equal(classroomRoomAccess({
-    roomId: GRADING_DRAFT, principal: { role: 'student', studentId: 'qtm285:bo' }, submissionOwnerId: 'qtm285:ada',
-  }), 'deny')
-  assert.equal(classroomRoomAccess({ roomId: GRADING_DRAFT, principal: null }), 'deny')
-})
-
-test('the instructor may write their own marking layer', () => {
-  // Without this the refusals above would pass on a rule that locked everyone
-  // out, which withholds marks by making them impossible to make.
-  assert.equal(classroomRoomAccess({ roomId: GRADING_DRAFT, principal: { role: 'instructor', instructorId: 'qtm285:prof' }, isInstructorMember: true }), 'write')
-})
-
-test('naming a draft layer does not narrow the submission room it hangs off', () => {
-  // The control for the marker itself: the stem must keep behaving exactly as it
-  // did, or this change withholds the returned work too.
+test('refusing them does not narrow the submission room or the book', () => {
+  // The control: a rule that matched too much would take the handed-in work
+  // and the open book with it.
   assert.equal(classroomRoomAccess({
     roomId: SUBMISSION_ROOM, principal: { role: 'student', studentId: 'qtm285:ada' }, submissionOwnerId: 'qtm285:ada',
   }), 'write')
   assert.equal(classroomRoomAccess({ roomId: BOOK, principal: null }), 'read')
 })
 
-test("a student is refused their own submission's per-problem marking layer", () => {
-  // The one that has to fail if the problem id ever moves after the marker.
-  //
-  // `isGradingDraftRoom` asks `endsWith`, and the refusal it drives is ordered
-  // ABOVE the branch that grants a submission's owner write. Put the problem on
-  // the end and the refusal stops matching, the request falls through, and the
-  // student whose work is being marked is handed the instructor's marks. So
-  // this asserts the ACCESS DECISION for the owner, not the shape of the id:
-  // a formatting assertion would still pass with the door open.
-  const perProblem = gradingDraftRoomId(SUBMISSION_ROOM, 'ans-exr-die-histogram')
-  assert.equal(classroomRoomAccess({
-    roomId: perProblem, principal: { role: 'student', studentId: 'qtm285:ada' }, submissionOwnerId: 'qtm285:ada',
-  }), 'deny')
+// --- an instructor's own layer ---
+//
+// Everyone with an identity has a Mine, keyed on their id; an instructor's is
+// the same per-person room a student's is. Under today's rules the course's
+// instructors may enter it, and students may not.
 
-  // Two problems on one submission are two rooms, so marks cannot bleed between
-  // them, and both are refused the same way.
-  const other = gradingDraftRoomId(SUBMISSION_ROOM, 'ans-exr-count-n1')
-  assert.notEqual(other, perProblem)
-  assert.equal(classroomRoomAccess({
-    roomId: other, principal: { role: 'student', studentId: 'qtm285:ada' }, submissionOwnerId: 'qtm285:ada',
-  }), 'deny')
+const PROF_MINE = studentOverlayRoomId(BOOK, 'qtm285:prof')
 
-  // And the instructor can still write them, or the refusal above is just a lock.
-  assert.equal(classroomRoomAccess({ roomId: perProblem, principal: { role: 'instructor', instructorId: 'qtm285:prof' }, isInstructorMember: true }), 'write')
+test("an instructor writes their own layer, and a student is refused it", () => {
+  assert.equal(classroomRoomAccess({ roomId: PROF_MINE, principal: { role: 'instructor', instructorId: 'qtm285:prof' }, isInstructorMember: true }), 'write')
+  assert.equal(classroomRoomAccess({ roomId: PROF_MINE, principal: { role: 'student', studentId: 'qtm285:ada' } }), 'deny')
+  assert.equal(classroomRoomAccess({ roomId: PROF_MINE, principal: null }), 'deny')
 })
 
 // --- the annotation thread on an answer ---
@@ -281,16 +195,6 @@ test('the rule reads the identity, never the token', () => {
   )
 })
 
-test('the thread rule leaves the instructor\'s private draft exactly as it was', () => {
-  // The one refusal that must not move. A thread layer is a different object,
-  // so answering it must not become a way into the draft room.
-  const draft = gradingDraftRoomId('doc-sub-ada', 'ans-ex3')
-  assert.equal(
-    classroomRoomAccess({ roomId: draft, principal: { role: 'student', studentId: OWNER }, submissionOwnerId: OWNER }),
-    'deny',
-  )
-})
-
 // A DEV SERVER HAS NO CLASSROOM.
 //
 // Skip, 2026-09-20: "testing is a dev server", "no auth, no nothing",
@@ -332,8 +236,8 @@ test('the grant is off by default, so a real classroom still refuses', () => {
   // dropped at a call site and read as truthy, every assertion in this file
   // above would still pass while the published frontend opened up. This is
   // the test that fails for that.
-  const draft = gradingDraftRoomId('doc-sub-ada', 'ans-ex3')
-  assert.equal(classroomRoomAccess({ roomId: draft, principal: { role: 'student', studentId: OWNER }, submissionOwnerId: OWNER }), 'deny')
+  const overlay = studentOverlayRoomId('doc-book', OTHER)
+  assert.equal(classroomRoomAccess({ roomId: overlay, principal: { role: 'student', studentId: OWNER } }), 'deny')
   assert.equal(classroomRoomAccess({ roomId: 'doc-book', principal: null }), 'read')
 })
 
