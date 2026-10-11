@@ -11,7 +11,7 @@ equal(returningDevice, freshDevice, 'the same student authority resolves identic
 equal(freshDevice.prettyName, 'Katherine Johnson', 'student preferred name')
 if (/big-bird|cookie|grover|oscar|snuffy|abby|bert|ernie|count/.test(freshDevice.name)) throw new Error('temporary identity leaked')
 
-const instructor = classroomFleetIdentity({ role: 'instructor', courseId: 'qtm285', preferredName: 'Skip' })
+const instructor = classroomFleetIdentity({ role: 'instructor', instructorId: 'qtm285:skip', courseId: 'qtm285', preferredName: 'Skip' })
 equal(instructor.prettyName, 'Skip', 'instructor preferred name')
 if (instructor.agentId === freshDevice.agentId) throw new Error('instructor and student identities collided')
 

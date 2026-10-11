@@ -15,6 +15,7 @@ export type AvStickyShape = {
   id: string
   type: 'av-sticky'
   props: { w: number; h: number; doc: string; recordingId: string; originX: number; originY: number }
+  meta: Record<string, unknown>
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -18,6 +18,14 @@
   pointer-events: all;
 }
 
+/* Only in the layer that takes the pointer. A sticky in a layer you can see
+ * but are not writing — a student's, to their instructor — would otherwise
+ * take the press meant for the layer underneath, and nothing could be written
+ * where it sits. */
+.studentAnnotationOverlay:not([data-capturing='true']) .tlda-av-sticky {
+  pointer-events: none;
+}
+
 .tlda-av-sticky-ink {
   position: relative;
 }

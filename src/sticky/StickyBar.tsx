@@ -79,7 +79,7 @@ function intoLayer(shape: TLShapePartial, documentEditor: Editor, editor: Editor
     ...(props && typeof props.w === 'number' && typeof props.h === 'number'
       ? { props: { ...props, w: props.w * scale, h: props.h * scale } }
       : {}),
-  }
+  } as TLShapePartial
 }
 
 function OpenSticky({
