@@ -892,14 +892,101 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (!pane || !pane.id) return false;
       return openTabPaneById(pane.id, true);
     }
+    // Folds (callouts, code folds, <details>) and tabs are mirrored the same
+    // way, so every frame showing this document shows it the same: the
+    // canvas and a doc-view panel are two cameras on one page, not two pages
+    // that drift apart. A change made here is sent; a change applied from
+    // another frame is not sent again (remoteExpect), so nothing echoes.
+    var remoteExpect = {};
+    function foldKeyOf(el) {
+      if (!el) return null;
+      if (el.tagName === 'DETAILS') {
+        if (el.id) return '#' + el.id;
+        return 'details:' + Array.prototype.indexOf.call(document.querySelectorAll('details'), el);
+      }
+      return el.id ? '#' + el.id : null;
+    }
+    function foldElement(key) {
+      if (!key) return null;
+      if (key.indexOf('details:') === 0) return document.querySelectorAll('details')[Number(key.slice(8))] || null;
+      return document.getElementById(key.slice(1));
+    }
+    function foldIsOpen(el) {
+      return el.tagName === 'DETAILS' ? !!el.open : el.classList.contains('show');
+    }
+    function sendFold(el, open) {
+      var key = foldKeyOf(el);
+      if (!key || !tabSyncChannel) return;
+      if (remoteExpect[key] === open) { delete remoteExpect[key]; return; }
+      try { tabSyncChannel.postMessage({ t: 'tlda-fold', doc: tabSyncDocKey(), key: key, open: !!open }); } catch (e) { /* mirroring is advisory */ }
+    }
+    function applyFold(key, open) {
+      var el = foldElement(key);
+      if (!el || foldIsOpen(el) === open) return;
+      remoteExpect[key] = open;
+      if (el.tagName === 'DETAILS') { el.open = open; return; }
+      var B = window.bootstrap;
+      if (B && B.Collapse) {
+        var c = B.Collapse.getOrCreateInstance(el, { toggle: false });
+        if (open) c.show(); else c.hide();
+      } else {
+        el.classList.toggle('show', open);
+        delete remoteExpect[key];
+      }
+      var sel = '[data-bs-target="#' + el.id + '"], [href="#' + el.id + '"], [data-bs-target=".' + el.id + '-contents"]';
+      document.querySelectorAll(sel).forEach(function(h) {
+        h.setAttribute('aria-expanded', open ? 'true' : 'false');
+        h.classList.toggle('collapsed', !open);
+      });
+    }
+    // Bootstrap fires show/hide as the change starts, before its animation.
+    document.addEventListener('show.bs.collapse', function(e) { sendFold(e.target, true); });
+    document.addEventListener('hide.bs.collapse', function(e) { sendFold(e.target, false); });
+    document.addEventListener('toggle', function(e) {
+      if (e.target && e.target.tagName === 'DETAILS') sendFold(e.target, e.target.open);
+    }, true);
+    // A tab the reader clicks, not only one a link opened.
+    document.addEventListener('shown.bs.tab', function(e) {
+      var target = e.target && (e.target.getAttribute('data-bs-target') || e.target.getAttribute('href') || '');
+      if (target && target.charAt(0) === '#') broadcastOpenPane(target.slice(1));
+    });
+    function foldState() {
+      var folds = {};
+      document.querySelectorAll('.collapse[id], details').forEach(function(el) {
+        var key = foldKeyOf(el);
+        if (key) folds[key] = foldIsOpen(el);
+      });
+      var panes = [];
+      document.querySelectorAll('.tab-pane.active[id]').forEach(function(p) { panes.push(p.id); });
+      return { folds: folds, panes: panes };
+    }
     if (tabSyncChannel) {
       tabSyncChannel.onmessage = function(ev) {
         var msg = ev && ev.data;
         if (!msg || msg.doc !== tabSyncDocKey()) return;
         if (msg.t === 'tlda-tab-open') {
           openTabPaneById(msg.pane, false);
+        } else if (msg.t === 'tlda-fold') {
+          applyFold(msg.key, !!msg.open);
+        } else if (msg.t === 'tlda-fold-query') {
+          try { tabSyncChannel.postMessage({ t: 'tlda-fold-state', doc: tabSyncDocKey(), to: msg.from, state: foldState() }); } catch (e) { /* advisory */ }
+        } else if (msg.t === 'tlda-fold-state' && msg.to === foldSyncId && !foldStateApplied) {
+          // The first answer wins; every frame showing the page holds the same state.
+          foldStateApplied = true;
+          var folds = (msg.state && msg.state.folds) || {};
+          Object.keys(folds).forEach(function(key) { applyFold(key, !!folds[key]); });
+          ((msg.state && msg.state.panes) || []).forEach(function(pane) { openTabPaneById(pane, false); });
         }
       };
+      // A frame that loads after the others (a panel opened later, a page
+      // reloaded by a rebuild) takes the state the others are showing.
+      var foldSyncId = Math.random().toString(36).slice(2);
+      var foldStateApplied = false;
+      var askFoldState = function() {
+        try { tabSyncChannel.postMessage({ t: 'tlda-fold-query', doc: tabSyncDocKey(), from: foldSyncId }); } catch (e) { /* advisory */ }
+      };
+      if (document.readyState === 'complete') askFoldState();
+      else window.addEventListener('load', askFoldState);
     }
     // Late joiners (a docview iframe mounting after the click missed the
     // broadcast) converge through the parent instead: on a peek the parent
@@ -1467,8 +1554,37 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }, 300);
   });
 
+  // Follow <main>'s size as it changes, one report per frame, so the page on
+  // the canvas grows and shrinks with a callout's own animation instead of
+  // 300 ms after it. <main>, not body: body includes the height the parent
+  // gives the frame, so observing it would feed back (measured on a chapter
+  // and an exam: <main> is the same height in an 800 px and a 20000 px frame).
+  var mainSizeFrame = 0;
+  var mainSizeFollowed = false;
+  function followMainSize() {
+    var main = document.querySelector('main');
+    if (mainSizeFollowed || !main || typeof ResizeObserver !== 'function') return;
+    mainSizeFollowed = true;
+    new ResizeObserver(function() {
+      if (mainSizeFrame) return;
+      mainSizeFrame = requestAnimationFrame(function() {
+        mainSizeFrame = 0;
+        var h = contentHeight();
+        if (Math.abs(h - lastHeight) <= 10) return;
+        lastHeight = h;
+        reportHeight();
+        reportHeadings();
+        reportScrollyRegions();
+        reportMermaidDiagrams();
+      });
+    }).observe(main);
+  }
+
   // Start observing once DOM is ready
   function startObserver() {
+    // <main> may not be parsed yet when body first exists.
+    followMainSize();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', followMainSize);
     observer.observe(document.body, {
       childList: true,
       subtree: true,

@@ -1,5 +1,12 @@
 # Page content jumps after reflow
 
+**Status (2026-10-11):** implemented. Measured on a copy of the HW4 solutions with 8 callouts expanded:
+
+- the page follows `<main>` frame by frame and settles in about 0.47 s, where it used to settle at about 0.6 s, after the animation;
+- `<main>` was the same height in an 800 px frame and a 20000 px frame, so there is no feedback loop.
+
+Since this was written, figure plates are gone (figures stay in the page), and doc-view panels mirror folds and tabs.
+
 ## Problem
 
 On a rendered document page, things move on their own: with nothing rebuilding, content shifts some time after an
