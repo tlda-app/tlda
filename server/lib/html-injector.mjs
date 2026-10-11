@@ -618,6 +618,31 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }, '*');
       }
     }, { passive: false });
+    // The mouse side buttons (3 and 4) toggle pan mode in the parent window. A press
+    // over a page that takes pointer events lands HERE, in this document, where the
+    // parent's listener cannot see it, so it is forwarded like the wheel above. The
+    // matching mouseup and auxclick are claimed so the browser does not navigate
+    // history on them.
+    function tldaIsSideButton(e) { return e.button === 3 || e.button === 4; }
+    document.addEventListener('mousedown', function(e) {
+      if (!tldaIsSideButton(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (window.parent !== window) {
+        window.parent.postMessage({
+          type: 'tlda-pan-toggle',
+          shapeId: shapeId,
+          clientX: e.clientX, clientY: e.clientY,
+        }, '*');
+      }
+    }, true);
+    ['mouseup', 'auxclick'].forEach(function(name) {
+      document.addEventListener(name, function(e) {
+        if (!tldaIsSideButton(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, true);
+    });
     var tldaLastTouch = null;
     function tldaTouchCenter(touches) {
       var x = 0, y = 0;
@@ -2515,6 +2540,28 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }, '*');
       }
     }, { passive: false });
+    // Mouse side buttons (3 and 4) toggle pan mode in the parent window; see the
+    // same forwarder in injectBridge. A page gets one bridge or the other, never both.
+    function tldaSlideIsSideButton(e) { return e.button === 3 || e.button === 4; }
+    document.addEventListener('mousedown', function(e) {
+      if (!tldaSlideIsSideButton(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (window.parent !== window) {
+        window.parent.postMessage({
+          type: 'tlda-pan-toggle',
+          shapeId: shapeId,
+          clientX: e.clientX, clientY: e.clientY,
+        }, '*');
+      }
+    }, true);
+    ['mouseup', 'auxclick'].forEach(function(name) {
+      document.addEventListener(name, function(e) {
+        if (!tldaSlideIsSideButton(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, true);
+    });
     var tldaSlideLastTouch = null;
     function tldaSlideTouchCenter(touches) {
       var x = 0, y = 0;

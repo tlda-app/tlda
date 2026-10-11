@@ -16,6 +16,10 @@
  * The Logitech Lift side button can send either button 3 or 4 depending on
  * OS configuration, so both are handled.
  *
+ * Over a rendered page the press happens inside that page's iframe, so the page
+ * bridge forwards it (see handlePanMessage), and body.tlda-pan-mode makes pages
+ * pointer-events:none so the movement that pans keeps reaching this window.
+ *
  * Pan mode is an overlay on the current tool — it intercepts mousemove but
  * doesn't switch tools. When inactive, zero impact on existing behavior.
  */
@@ -181,19 +185,37 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
       if (edgeRafId != null) { cancelAnimationFrame(edgeRafId); edgeRafId = null }
     }
 
-    const handleMouseDown = (e: MouseEvent) => {
-      if (e.button !== 3 && e.button !== 4) return
-      e.preventDefault()
-      e.stopPropagation()
+    const togglePanMode = (x: number, y: number) => {
       const newActive = !panModeActive
       setPanMode(newActive)
       if (newActive) {
-        lastPosRef.current = { x: e.clientX, y: e.clientY }
+        lastPosRef.current = { x, y }
         startEdgeRaf()
       } else {
         lastPosRef.current = null
         stopEdgeRaf()
       }
+    }
+
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return
+      e.preventDefault()
+      e.stopPropagation()
+      togglePanMode(e.clientX, e.clientY)
+    }
+
+    // A press over a page that takes pointer events happens inside that page's
+    // iframe, which this window never sees. The page bridge forwards it as
+    // 'tlda-pan-toggle', with coordinates in the iframe's own viewport; the frame is
+    // found by the message's source window, not by anything the message claims.
+    const handlePanMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'tlda-pan-toggle') return
+      const frame = Array.from(document.querySelectorAll('iframe')).find(f => f.contentWindow === e.source)
+      if (!frame) return
+      const r = frame.getBoundingClientRect()
+      const sx = frame.clientWidth ? r.width / frame.clientWidth : 1
+      const sy = frame.clientHeight ? r.height / frame.clientHeight : 1
+      togglePanMode(r.left + (Number(e.data.clientX) || 0) * sx, r.top + (Number(e.data.clientY) || 0) * sy)
     }
 
     // Prevent browser back/forward navigation from aux buttons. Browsers perform
@@ -240,8 +262,10 @@ export function usePanMode(editorRef: RefObject<Editor | null>) {
     window.addEventListener('mouseup', preventNav, { capture: true })
     window.addEventListener('auxclick', preventNav, { capture: true })
     window.addEventListener('mousemove', handleMouseMove, { passive: true })
+    window.addEventListener('message', handlePanMessage)
 
     return () => {
+      window.removeEventListener('message', handlePanMessage)
       window.removeEventListener('mousedown', handleMouseDown, { capture: true })
       window.removeEventListener('mouseup', preventNav, { capture: true })
       window.removeEventListener('auxclick', preventNav, { capture: true })
