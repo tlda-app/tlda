@@ -39,11 +39,11 @@ export class AvStickyShapeUtil extends BaseBoxShapeUtil<any> {
 
   getIndicatorPath(shape: AvStickyShape) {
     const path = new Path2D()
-    path.roundRect(0, 0, shape.props.w, shape.props.h, 6)
+    path.rect(0, 0, shape.props.w, shape.props.h)
     return path
   }
 
   indicator(shape: AvStickyShape) {
-    return <rect width={shape.props.w} height={shape.props.h} rx={6} ry={6} />
+    return <rect width={shape.props.w} height={shape.props.h} />
   }
 }

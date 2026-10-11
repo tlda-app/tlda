@@ -112,5 +112,29 @@ check('a removed', !shapes.has('shape:a'))
 check('b removed', !shapes.has('shape:b'))
 check('add1 removed', !shapes.has('shape:add1'))
 
+// A player holding its own camera keeps it when a base snapshot loads. A
+// snapshot carries the camera it was taken under, and loading one used to put
+// that camera back, so a sticky whose first base came after t=0 drew its ink at
+// the recorded camera — outside its own frame.
+{
+  let camera = { x: -240, y: -310, z: 1 }
+  const held = makeFakeEditor()
+  held.getCamera = () => camera
+  held.setCamera = (next: typeof camera) => { camera = { ...next } }
+  held.loadSnapshot = () => { camera = { x: 0, y: 0, z: 1 } }
+  held.store.allRecords = () => []
+  const late: RecordingEvent[] = [
+    { t: 4, kind: 'base', snapshot: firstSnapshot },
+    { t: 100, kind: 'stroke', put: [geo('shape:late')], remove: [] },
+  ]
+  const fixed = new PlaybackEngine(held, late)
+  fixed.followCamera = false
+  fixed.enter()
+  fixed.seek(200)
+  console.log('held camera across a base loaded after t=0')
+  check('camera is still the held one', camera.x === -240 && camera.y === -310 && camera.z === 1)
+  check('the stroke is drawn', held._shapes.get('shape:late')?.opacity === 1)
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`)
 if (failures > 0) throw new Error(`${failures} failure(s)`)

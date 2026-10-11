@@ -10,10 +10,11 @@
 .tlda-av-sticky {
   display: flex;
   flex-direction: column;
-  border: 1px dashed rgba(217, 52, 43, 0.55);
-  border-radius: 6px;
+  /* The HUD shapes' border: present, not loud. */
+  border: 1px solid rgba(128, 128, 128, 0.1);
   box-sizing: border-box;
   overflow: hidden;
+  color: var(--text);
   pointer-events: all;
 }
 
@@ -40,42 +41,40 @@
   opacity: 0.5;
 }
 
+/* The transport stays out of the way until it is wanted. */
 .tlda-av-sticky-transport {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 6px;
-  background: rgba(255, 255, 255, 0.92);
-  border-top: 1px solid rgba(0, 0, 0, 0.08);
-  font-size: 11px;
+  font-size: 10px;
+  opacity: 0.3;
+  transition: opacity 120ms ease;
   pointer-events: all;
+}
+
+.tlda-av-sticky:hover .tlda-av-sticky-transport,
+.tlda-av-sticky-transport:focus-within {
+  opacity: 0.85;
 }
 
 .tlda-av-sticky-transport button {
   border: none;
   background: transparent;
+  color: inherit;
   cursor: pointer;
-  font-size: 12px;
-  padding: 2px 4px;
+  font-size: 10px;
+  padding: 0 2px;
 }
 
 .tlda-av-sticky-transport input[type='range'] {
   flex: 1;
   min-width: 40px;
+  height: 2px;
+  accent-color: currentColor;
 }
 
 .tlda-av-sticky-time {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-
-html[data-theme="dark"] .tlda-av-sticky-transport {
-  background: rgba(30, 30, 30, 0.92);
-  border-top-color: rgba(255, 255, 255, 0.1);
-  color: #ddd;
-}
-
-html[data-theme="dark"] .tlda-av-sticky-transport button {
-  color: #ddd;
 }

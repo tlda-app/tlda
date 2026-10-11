@@ -145,7 +145,11 @@ export class PlaybackEngine {
     const segmentEvents = segment.events
     if (base && base !== this.loadedBase) {
       this.lives = lifetimesOf(segmentEvents)
+      // A snapshot carries the camera it was taken under. A player that does
+      // not follow the recorded camera holds its own, and keeps it.
+      const heldCamera = this.followCamera ? null : this.editor.getCamera()
       this.editor.loadSnapshot(base.snapshot)
+      if (heldCamera) this.editor.setCamera(heldCamera, { immediate: true })
       const replayedIds = new Set(this.lives.keys())
       const remove: TLShapeId[] = []
       for (const record of this.editor.store.allRecords()) {

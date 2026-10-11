@@ -16,7 +16,7 @@ export interface Box {
 /** Room around the ink, so a stroke at the edge is not drawn against it. */
 export const STICKY_PADDING = 16
 /** The transport strip under the ink: play, scrub, time. */
-export const STICKY_TRANSPORT_H = 32
+export const STICKY_TRANSPORT_H = 22
 /** Narrow enough for a tick mark, wide enough that the transport fits. */
 export const STICKY_MIN_W = 180
 /** The ink area of a sticky with no ink at all, which is voice alone. */
