@@ -4307,6 +4307,8 @@ function FleetChatInner({ shape }: { shape: any }) {
           previousChatLineTimestamp || '',
           JSON.stringify(renderM.metadata?.source || null),
           renderM.metadata?.via || '',
+          // A mark made or changed on this message redraws it.
+          JSON.stringify(renderM.metadata?.chat_marks || null),
           chatLineAttachmentRenderSignature(renderM),
         ].join('::')
         let html = msgLineCache.current.get(cacheKey)

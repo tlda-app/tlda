@@ -143,6 +143,12 @@ export function convertChatEvent(e) {
   if (e.metadata?.preambleRef) {
     msg.metadata = { ...(msg.metadata || {}), preambleRef: e.metadata.preambleRef }
   }
+  // Highlighter marks (shared/chat-marks.mjs). chat-render draws them from
+  // `metadata.chat_marks`, and this allowlist had no entry for them, so a panel
+  // drew no mark -- planning or yank -- while the server held them.
+  if (Array.isArray(e.metadata?.chat_marks) && e.metadata.chat_marks.length > 0) {
+    msg.metadata = { ...(msg.metadata || {}), chat_marks: e.metadata.chat_marks }
+  }
   // A build card draws entirely from this payload — FleetChatShape's
   // `metadata.type === 'build_result'` branch reads name, hash, summary,
   // lintFindings, mirrorFailed, buildFailed and errors off it. This converter is
