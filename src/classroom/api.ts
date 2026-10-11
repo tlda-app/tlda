@@ -1,3 +1,4 @@
+import { DATABASE_HTTP } from '../activeConfig'
 import { readClassroomToken } from './classroomToken'
 
 export type GradingStatus = 'ungraded' | 'graded' | 'returned'
@@ -21,7 +22,7 @@ export interface RepairLink { student: { id: string; displayName: string }; repa
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const classroomToken = readClassroomToken()
-  const response = await fetch(`/api/classroom${path}`, {
+  const response = await fetch(`${DATABASE_HTTP}/api/classroom${path}`, {
     // The classroom identity may ride as the HttpOnly cookie — the
     // instructor's after the handoff redeem — and a bare fetch sends neither
     // the header nor the cookie. Same-origin keeps both carriers attached.
