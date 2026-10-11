@@ -5,7 +5,7 @@
     { "edit": "*.md",  "requires": ["editing-tex"], "condition": "latex-project" },
 
     { "tool": "playwright/*", "requires": ["app-testing"] },
-    { "tool": "tlda/delegate", "requires": ["point-dont-paraphrase", "manager-team-stewardship"] },
+    { "tool": "tlda/delegate", "requires": ["staffing"] },
     { "tool": "Agent", "requires": ["subagents"] },
     { "tool": "tlda/chat", "requires": ["explain-math-concretely"], "condition": "math-heavy" }
   ]
