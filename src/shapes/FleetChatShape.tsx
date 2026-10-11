@@ -123,7 +123,7 @@ import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
 import { openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
 import { openDocPlaceChip } from './InlineDocShape'
-import { goMiniChatHome, MINI_CHAT_TYPE } from './miniChatHome'
+import { MINI_CHAT_TYPE } from './miniChatType'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
 import { getPref, subscribePref } from '../preferences'
@@ -349,6 +349,8 @@ type AnchoredChatItem = {
 type AnchoredChatListHandle = {
   scrollToTail: () => void
   isAtTail: () => boolean
+  // Put a row at the top of the view; false when that row is not loaded.
+  scrollToKey: (key: string) => boolean
 }
 
 type ChatRenderProbeKind =
@@ -2478,6 +2480,8 @@ type AnchoredChatListProps<T extends AnchoredChatItem> = {
   onTailModeChange?: (followingTail: boolean, detail: Record<string, unknown>) => void
   onAtBottomChange?: (atBottom: boolean) => void
   setScroller?: (el: HTMLDivElement | null) => void
+  // Open at this row instead of the tail: a mini chat's peeled message.
+  homeKey?: string | null
 }
 
 function browserLocalStorage(): Storage | null {
@@ -2500,6 +2504,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   onTailModeChange,
   onAtBottomChange,
   setScroller,
+  homeKey = null,
 }, ref) {
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const sliceRef = useRef<HTMLDivElement | null>(null)
@@ -2751,7 +2756,17 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     return Math.abs(modelTopRef.current - tailTop()) <= tailEpsRef.current
   }, [tailTop])
 
-  useImperativeHandle(ref, () => ({ scrollToTail, isAtTail }), [isAtTail, scrollToTail])
+  const scrollToKey = useCallback((key: string) => {
+    const heightOf = (k: string) => heightByKeyRef.current.get(k) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+    const start = chatScrollStartOf(itemKeys, heightOf, key)
+    if (start === null || !Number.isFinite(start) || start < 0) return false
+    const top: number = start
+    setModelTop(top)
+    setTailMode(false, () => scrollSnapshot(top, modelTopRef.current))
+    return true
+  }, [itemKeys, scrollSnapshot, setModelTop, setTailMode])
+
+  useImperativeHandle(ref, () => ({ scrollToTail, isAtTail, scrollToKey }), [isAtTail, scrollToTail, scrollToKey])
 
   useEffect(() => () => {
     if (followOffSettleTimerRef.current) window.clearTimeout(followOffSettleTimerRef.current)
@@ -2850,9 +2865,14 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       if (previousKeys.length === 0) {
         const adopted = readChatScrollState(browserLocalStorage(), chatScrollStoreKey(persistKey))
         if (adopted && adopted.tail !== true) pendingScrollRestoreRef.current = adopted
+        else if (homeKey) pendingScrollRestoreRef.current = { v: CHAT_SCROLL_STORE_VERSION, home: true, anchorKey: homeKey, anchorOffset: 0, tail: false }
       }
     }
     const pendingRestore = persistKey ? pendingScrollRestoreRef.current : null
+    if (pendingRestore?.home && !resetKey) {
+      scrollToTail()
+      return
+    }
     if (pendingRestore) {
       const heightOf = (key: string) => heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       // Still-at-tail is read from follow state, not geometry: calling
@@ -2862,7 +2882,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // exactly "the reader sits where the mount put them".
       const atTail = tailModeRef.current && !pendingDepartureRef.current
       const decision = decideScrollRestore({
-        saved: pendingRestore,
+        // A home anchor is for whatever filter the mini chat has; the first
+        // population often precedes the synced filter, so it takes the current one.
+        saved: pendingRestore.home ? { ...pendingRestore, filterKey: resetKey } : pendingRestore,
         resetKey,
         atTail,
         startOf: (key: string) => chatScrollStartOf(itemKeys, heightOf, key),
@@ -5532,7 +5554,12 @@ function FleetChatInner({ shape }: { shape: any }) {
   // A committed filter change is a new conversation view and starts following —
   // unless it is the rename effect's own rewrite coming through, in which
   // case the conversation is unchanged and the view must not move.
+  const firstFilterRunRef = useRef(true)
   useEffect(() => {
+    // A mini chat opens at the message it was peeled from, not the tail.
+    const first = firstFilterRunRef.current
+    firstFilterRunRef.current = false
+    if (first && shape.type === MINI_CHAT_TYPE && shape.meta?.homeMessage) return
     if (renameRewriteKeyRef.current !== null && renameRewriteKeyRef.current === filterKey) {
       renameRewriteKeyRef.current = null
       return
@@ -6976,6 +7003,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     content?: string
     sourceAgent?: string
     sourceFilter?: string
+    sourceMessage?: string
     filePath?: string
     fileUrl?: string
     markdownChip?: boolean
@@ -7153,6 +7181,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               // chat: the sender's, or this chat's own when the sender is you.
               sourceAgent: from || undefined,
               sourceFilter: JSON.stringify(filterRef.current),
+              sourceMessage: dbId || undefined,
               startX: e.clientX, startY: e.clientY,
               started: false, captureEl: logEl, pointerId: e.pointerId,
             }
@@ -7453,6 +7482,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       return {
         ...(drag.sourceAgent ? { sourceAgent: drag.sourceAgent } : {}),
         ...(drag.sourceFilter ? { sourceFilter: drag.sourceFilter } : {}),
+        ...(drag.sourceMessage ? { sourceMessage: drag.sourceMessage } : {}),
         ...(drag.filePath ? { filePath: drag.filePath } : {}),
         ...(drag.fileUrl ? { fileUrl: drag.fileUrl } : {}),
         ...(drag.markdownChip ? { markdownChip: true } : {}),
@@ -7825,9 +7855,9 @@ function FleetChatInner({ shape }: { shape: any }) {
               onPointerDown={stopEventPropagation}
               onPointerUp={(e) => {
                 stopEventPropagation(e)
-                goMiniChatHome(editor, shape)
+                if (shape.meta?.homeMessage) anchoredListRef.current?.scrollToKey(String(shape.meta.homeMessage))
               }}
-              title="Go to the line this chat is about"
+              title="Back to the message this was peeled from"
             >⌂</button>
           )}
           <button
@@ -7869,6 +7899,7 @@ function FleetChatInner({ shape }: { shape: any }) {
                 items={allItems}
                 resetKey={filterKey}
                 persistKey={shape.id}
+                homeKey={shape.type === MINI_CHAT_TYPE && shape.meta?.homeMessage ? String(shape.meta.homeMessage) : null}
                 style={{ flex: 1, minHeight: 0 }}
                 setScroller={setAnchoredChatScroller}
                 initialHistoryWindow={CHAT_FIRST_PAGE}

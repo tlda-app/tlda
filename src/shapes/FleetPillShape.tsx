@@ -653,7 +653,7 @@ export async function dropPillOnTarget(
       // message still inside the chat's projection); the mini chat lives on the
       // document, so go through the screen point.
       const screen = pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)
-      await createMiniChat(createEditor, createEditor.screenToPage(screen), filter)
+      await createMiniChat(createEditor, createEditor.screenToPage(screen), filter, meta.sourceMessage ? String(meta.sourceMessage) : undefined)
       return
     }
     if (isFleetPillRecord(pill) && (pillType === 'file' || pillType === 'doc') &&

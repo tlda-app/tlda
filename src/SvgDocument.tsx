@@ -53,8 +53,7 @@ import { OutlineShapeUtil } from './shapes/OutlineShape'
 import { GraphNodeShapeUtil } from './shapes/GraphNodeShape'
 import { GraphExplainShapeUtil } from './shapes/GraphExplainShape'
 import { InlineDocShapeUtil } from './shapes/InlineDocShape'
-import { MiniChatShapeUtil, isMyMiniChat } from './shapes/MiniChatShape'
-import { MINI_CHAT_TYPE } from './shapes/miniChatHome'
+import { MiniChatShapeUtil } from './shapes/MiniChatShape'
 import { DocVersionShapeUtil } from './shapes/DocVersionShape'
 import { DocViewerStateShapeUtil } from './shapes/DocViewerStateShape'
 import { PlaybackFrameShapeUtil } from './shapes/PlaybackFrameShape'
@@ -1172,8 +1171,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
       if (shape.type === 'fleet-video') return undefined
       if (!isMyFleetShape(shape)) return 'hidden' as const
     }
-    // A mini chat is a chat on the document: its owner's on every device, nobody else's.
-    if (shape.type === MINI_CHAT_TYPE && !isMyMiniChat(shape)) return 'hidden' as const
     // Hiding this room's annotation layer. The document itself is not part of
     // that layer and stays: hiding the class's marks must not hide the book
     // they are written on.

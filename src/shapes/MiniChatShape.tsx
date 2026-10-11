@@ -1,24 +1,22 @@
 /**
- * A mini chat: a conversation peeled out of a chat onto the canvas, beside the
- * line it is about (Skip, 2026-10-11: "peel off like minimal chat that has
- * sort of like a home button, which is the location of the thing").
+ * A mini chat: a conversation peeled out of a chat onto the canvas, in the
+ * margin by the line it is about (Skip, 2026-10-11: "peel off like minimal chat
+ * that has sort of like a home button, which is the location of the thing").
  *
- * It is the chat itself -- the same component, filter and composer -- placed
- * in the document instead of on the screen, so it scrolls with the page and
- * stays by its line. Its home is that line: the panel button takes the canvas
- * there, the way the doc view's location button does.
- *
- * It belongs to the person who peeled it, on every device they use; nobody
- * else in the room sees it (`isMyMiniChat`).
+ * It is the chat's history -- the same component and filter, no composer --
+ * placed in the document, so it scrolls with the page and everyone in the room
+ * sees it. It opens at the message it was peeled from, and home (the panel
+ * button) scrolls its history back there.
  */
 import { BaseBoxShapeUtil, createShapeId } from 'tldraw'
+import { useEffect, useRef } from 'react'
 import type { Editor, JsonObject } from 'tldraw'
 import { fleetChatProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 // @ts-ignore — vanilla JS module
 import { getHumanId } from '../fleet/fleet-data.mjs'
 import { FleetChatComponent } from './FleetChatShape'
 import { noteSourceAnchorMeta } from '../noteSourceAnchor'
-import { MINI_CHAT_TYPE } from './miniChatHome'
+import { MINI_CHAT_TYPE } from './miniChatType'
 
 const MINI_CHAT_W = 360
 const MINI_CHAT_H = 320
@@ -36,7 +34,7 @@ export class MiniChatShapeUtil extends BaseBoxShapeUtil<any> {
   override hideRotateHandle = () => true
 
   component(shape: any) {
-    return <FleetChatComponent shape={shape} />
+    return <MiniChat shape={shape} />
   }
 
   getIndicatorPath() {
@@ -48,12 +46,24 @@ export class MiniChatShapeUtil extends BaseBoxShapeUtil<any> {
   }
 }
 
-export function isMyMiniChat(shape: any): boolean {
-  return !!shape?.props?.userId && shape.props.userId === getHumanId()
+/** Peel a conversation onto the canvas at `pagePoint`, anchored to the line there, open at `homeMessage`. */
+// The wheel scrolls its history, not the canvas. A chat panel gets this from
+// the HUD's clip panel; on the canvas nothing stands between the wheel and the
+// canvas camera, so the chat catches it on the way down and lets the browser
+// scroll the list.
+function MiniChat({ shape }: { shape: any }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const stop = (e: WheelEvent) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation() }
+    el.addEventListener('wheel', stop, { capture: true })
+    return () => el.removeEventListener('wheel', stop, { capture: true })
+  }, [])
+  return <div ref={ref} style={{ display: 'contents' }}><FleetChatComponent shape={shape} /></div>
 }
 
-/** Peel a conversation onto the canvas at `pagePoint`, anchored to the line there. */
-export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: number }, filter: [string, string][][]) {
+export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: number }, filter: [string, string][][], homeMessage?: string) {
   const anchorMeta = await noteSourceAnchorMeta(editor, pagePoint.x, pagePoint.y)
   const id = createShapeId()
   editor.createShape({
@@ -65,7 +75,7 @@ export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: 
     // shape, and the page showed through the chat at 0.7.
     opacity: 1,
     props: { w: MINI_CHAT_W, h: MINI_CHAT_H, filter, trafficMode: 'normal', userId: getHumanId(), deviceId: '' },
-    meta: { ...anchorMeta, createdAt: Date.now() } as unknown as Partial<JsonObject>,
+    meta: { ...anchorMeta, ...(homeMessage ? { homeMessage } : {}), createdAt: Date.now() } as unknown as Partial<JsonObject>,
   } as unknown as Parameters<Editor['createShape']>[0])
   return id
 }

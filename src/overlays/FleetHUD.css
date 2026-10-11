@@ -289,9 +289,9 @@ body.fleet-hud-open .tl-canvas .fleet-shape.mini-chat-shape {
   visibility: visible;
   pointer-events: all;
 }
-/* On the document it sits over the page, so it takes the canvas's own background. */
-.tl-canvas .fleet-shape.mini-chat-shape {
-  background: var(--tlda-canvas-background, var(--color-background, var(--tl-color-background, #f8fafb)));
+/* History only: a mini chat has no composer. */
+.fleet-shape.mini-chat-shape .fleet-chat-input-area {
+  display: none;
 }
 
 /* TLDraw draws selection boxes and resize handles on viewport overlay canvases.
