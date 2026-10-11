@@ -38,25 +38,6 @@ function sourceLineOfElement(el: HTMLElement): number | null {
 }
 
 /**
- * Where a rendered block from an INCLUDED file says it came from:
- * `data-source-inc="chapters/part2.qmd:34"`. The build stamps these under their
- * own attribute (not `data-source-line`) so a reader that does not know about
- * them keeps seeing included blocks as unstamped, which is what they were.
- */
-const INCLUDE_STAMP_SELECTOR = '[data-source-inc]'
-
-function includeStampOfElement(el: HTMLElement): { file: string; line: number } | null {
-  const raw = el.getAttribute('data-source-inc')
-  if (!raw) return null
-  const cut = raw.lastIndexOf(':')
-  if (cut <= 0) return null
-  const file = normalizeSourceFile(raw.slice(0, cut))
-  const line = Number(raw.slice(cut + 1))
-  if (!file || !Number.isFinite(line) || line < 1) return null
-  return { file, line: Math.floor(line) }
-}
-
-/**
  * Whether the element occupies space on the page right now.
  *
  * A Quarto callout can render collapsed, and a collapsed block reports
@@ -203,86 +184,10 @@ export function htmlSourceLineAnchorAtCanvasY(
   return { anchored: true, file: context.file, line: best.line, page: 0, shapeId: context.shapeId }
 }
 
-/**
- * The source line the viewport is over, counting blocks from included files.
- *
- * Used only to FOLLOW the page with the editor. It reads the root stamps exactly
- * as `htmlSourceLineAnchorAtCanvasY` does and also the include stamps, so it can
- * name a line of `part2.qmd` while the page is inside content that file
- * contributed. Annotations keep using `htmlSourceLineAnchorAtCanvasY`: an anchor
- * an annotation stores is persisted and re-resolved by every client, and one
- * naming an included file would be misread by a client that does not know the
- * include stamp.
- */
-export function htmlViewportSourceAnchorAtCanvasY(
-  shape: { id: string; props?: { h?: number; source?: string } },
-  bounds: any,
-  canvasY: number,
-): HtmlSourceLineAnchor | null {
-  const context = htmlAnchorContext(shape, bounds)
-  if (!context) return null
-  if (!context.ok) return context.anchor
-
-  const localY = Math.max(0, Math.min(canvasY - context.pageY, context.pageH))
-  const iframeY = context.iframeH && context.pageH ? localY * (context.iframeH / context.pageH) : localY
-  const targetY = iframeY + context.scrollY
-
-  const anchors: Array<{ file: string; line: number; top: number }> = []
-  for (const el of Array.from(context.doc.querySelectorAll<HTMLElement>(`${SOURCE_LINE_SELECTOR}, ${INCLUDE_STAMP_SELECTOR}`))) {
-    if (!isRendered(el)) continue
-    const included = includeStampOfElement(el)
-    if (included) {
-      anchors.push({ file: included.file, line: included.line, top: el.offsetTop })
-      continue
-    }
-    const line = sourceLineOfElement(el)
-    if (line != null) anchors.push({ file: context.file, line, top: el.offsetTop })
-  }
-  anchors.sort((a, b) => a.top - b.top)
-  if (!anchors.length) {
-    return unanchoredHtmlAnchor('missing-line-anchor', context.file, context.shapeId)
-  }
-  let best = anchors[0]
-  for (const anchor of anchors) {
-    if (anchor.top > targetY) break
-    best = anchor
-  }
-  return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
-}
-
-/**
- * The html-page shape that shows a file's content: the page whose root file it
- * is, else a page whose rendered document carries include stamps from it. A file
- * can be included by several pages; the first one found answers, as for any
- * single-target jump.
- */
-export function htmlShapeShowingFile<T extends { id: string; type?: unknown; props?: { source?: unknown } }>(
-  shapes: readonly T[] | null | undefined,
-  file: string,
-): T | null {
-  const wanted = normalizeSourceFile(file)
-  if (!wanted) return null
-  const pages = (shapes || []).filter(shape => shape?.type === 'html-page' && typeof shape?.props?.source === 'string' && shape.props.source)
-  for (const shape of pages) {
-    if (normalizeSourceFile(String(shape.props?.source)) === wanted) return shape
-  }
-  for (const shape of pages) {
-    const doc = htmlIframeElements.get(String(shape.id))?.contentDocument
-    if (!doc) continue
-    for (const el of Array.from(doc.querySelectorAll<HTMLElement>(INCLUDE_STAMP_SELECTOR))) {
-      if (includeStampOfElement(el)?.file === wanted) return shape
-    }
-  }
-  return null
-}
-
 export function htmlSourceLineCanvasPosition(
   shape: { id: string; props?: { h?: number; source?: string } },
   bounds: any,
   line: number,
-  // The file the line belongs to, when it is not the page's own root file. Left
-  // out, the line is a line of the root, which is every caller before this one.
-  includedFile?: string,
 ): (Extract<HtmlSourceLineAnchor, { anchored: true }> & { canvasY: number }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
   const context = htmlAnchorContext(shape, bounds)
   if (!context) return null
@@ -302,21 +207,13 @@ export function htmlSourceLineCanvasPosition(
     return unanchoredHtmlAnchor('unresolved', context.file, context.shapeId)
   }
 
-  const wantedInclude = includedFile ? normalizeSourceFile(includedFile) : ''
-  const isInclude = !!wantedInclude && wantedInclude !== context.file
-  const el = (isInclude
-    ? Array.from(context.doc.querySelectorAll<HTMLElement>(INCLUDE_STAMP_SELECTOR)).find((candidate) => {
-      const stamp = includeStampOfElement(candidate)
-      return stamp?.file === wantedInclude && stamp.line === sourceLine
-    })
-    : (context.doc.getElementById(`line-${sourceLine}`)
-      || context.doc.querySelector(`[data-source-line="${sourceLine}"]`))) as HTMLElement | null
-  const resultFile = isInclude ? wantedInclude : context.file
+  const el = (context.doc.getElementById(`line-${sourceLine}`)
+    || context.doc.querySelector(`[data-source-line="${sourceLine}"]`)) as HTMLElement | null
 
   // The line is genuinely gone from the render — the source moved on. That is a
   // real answer about the source and it is kept.
   if (!el) {
-    return unanchoredHtmlAnchor('missing-line-anchor', resultFile, context.shapeId)
+    return unanchoredHtmlAnchor('missing-line-anchor', context.file, context.shapeId)
   }
 
   // The block exists but has no layout box: collapsed inside a callout, or the
@@ -328,7 +225,7 @@ export function htmlSourceLineCanvasPosition(
   const localY = (el.offsetTop - context.scrollY) * (context.pageH / (context.iframeH || context.pageH || 1))
   return {
     anchored: true,
-    file: resultFile,
+    file: context.file,
     line: sourceLine,
     page: 0,
     shapeId: context.shapeId,

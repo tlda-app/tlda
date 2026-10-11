@@ -27,7 +27,7 @@ import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
-import { htmlShapeShowingFile, htmlSourceLineCanvasPosition, htmlViewportSourceAnchorAtCanvasY, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
+import { htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
 import { getPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
@@ -438,9 +438,7 @@ function htmlSourceAnchorForViewport(mainEditor: any): (HtmlSourceLineAnchor & {
     if (!bestPage || score < bestPage.score) bestPage = { shape, bounds, score }
   }
   if (!bestPage) return null
-  // The viewport follow reads include stamps too, so it can name a line of an
-  // included file; annotations keep the root-only function.
-  const anchor = htmlViewportSourceAnchorAtCanvasY(bestPage.shape, bestPage.bounds, centerY)
+  const anchor = htmlSourceLineAnchorAtCanvasY(bestPage.shape, bestPage.bounds, centerY)
   return anchor ? { ...anchor, source: 'html-page' as const } : null
 }
 
@@ -474,13 +472,10 @@ type HtmlCenteringEditor = {
 
 function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number) {
   if (!mainEditor) return null
-  const shapes = mainEditor.getCurrentPageShapes?.() || []
-  // The page whose root file this is; failing that, a page that carries blocks
-  // from it through an include.
-  const shape = htmlShapeForSourceFile(shapes, file) || htmlShapeShowingFile(shapes, file)
+  const shape = htmlShapeForSourceFile(mainEditor.getCurrentPageShapes?.() || [], file)
   if (!shape) return null
   const bounds = mainEditor.getShapePageBounds?.((shape as { id: string }).id)
-  const positioned = htmlSourceLineCanvasPosition(shape, bounds, line, file)
+  const positioned = htmlSourceLineCanvasPosition(shape, bounds, line)
   if (!positioned || !positioned.anchored) return null
   const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
   const viewport = mainEditor.getViewportScreenBounds?.()

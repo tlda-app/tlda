@@ -10,9 +10,7 @@ import { createDocumentManifest } from './document-manifest.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
-import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
-import { readClosureConfig } from '../../shared/closure-config.mjs'
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { promisify } from 'node:util'
 
@@ -59,14 +57,7 @@ export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
   }
   const { text, markers } = injectQuartoSourceLines(original)
   if (markers.length === 0) return null
-  try {
-    writeFileSync(join(projectDir, root), text)
-  } catch (error) {
-    // A write that fails part-way can leave the root half marked, and nothing
-    // after this has the original to put back. Put it back here.
-    try { writeFileSync(join(projectDir, root), original) } catch { /* the original error is the one to report */ }
-    throw error
-  }
+  writeFileSync(join(projectDir, root), text)
   return { original, count: markers.length }
 }
 
@@ -79,152 +70,6 @@ export function restoreMarkedQuartoRoot(projectDir, root, marked, log = () => {}
   if (!marked) return
   writeFileSync(join(projectDir, root), marked.original)
   log(`[qmd] ${root}: restored unmarked source after render`)
-}
-
-/**
- * Mark the markdown files a root INCLUDES, so a block that comes from one of
- * them says which file and line it came from.
- *
- * The root's own markers only cover the root: `{{< include >}}` expands the
- * other files into the page before pandoc runs, and nothing marked them, so
- * everything an include contributed had no stamp. A reader following the page
- * then had nothing to follow once it was inside included content, and a chapter
- * assembled from includes is mostly that. Each included file is marked in the
- * disposable build tree with file-qualified markers (see
- * `injectQuartoSourceLines`) and restored after the render, like the root.
- *
- * WHICH FILES. The root's include closure, from the one walker the rest of tlda
- * uses (`scanMarkdownDependencyClosure`, navigation links off, so only includes
- * and what includes reference), minus whatever the project's own `.closure`
- * excludes (`_extensions`). Nothing about any course's layout is written here.
- *
- * NEVER THROUGH A LINK. A tracked symlink is materialised as a link (a course
- * include of `ga-turnout.qmd` is one), and writing a marked copy through it
- * would mark its target, which another include may share and which restore
- * would then have to chase. A link, or anything that resolves outside the
- * build tree, is skipped and counted, not marked.
- */
-export function prepareMarkedQuartoIncludes(projectDir, root, log = () => {}) {
-  if (!MARKABLE_QUARTO_ROOT_RE.test(root)) return null
-  let closure
-  try {
-    // `.closure` is the project's own statement of what is not authored content.
-    // A `~path` line declares the library (present for the render, not content),
-    // and the shared parser still carries it with its `~`; for marking, library
-    // is left alone exactly as an exclude is, since a block from it is not
-    // something the author scrolls through.
-    const declared = readClosureConfig(projectDir).excludes.map(entry => entry.replace(/^~/, ''))
-    closure = scanMarkdownDependencyClosure(root, projectDir, {
-      includeNavigationLinks: false,
-      exclude: declared,
-    })
-  } catch (error) {
-    log(`[qmd] ${root}: include files not marked (${error.message})`)
-    return null
-  }
-  const normalizedRoot = String(root).replace(/\\/g, '/').replace(/^\/+/, '')
-  const realProject = realpathSync(projectDir)
-  const files = []
-  let skippedLinks = 0
-  try {
-    for (const rel of closure.markdown) {
-      if (rel === normalizedRoot || !MARKABLE_QUARTO_ROOT_RE.test(rel)) continue
-      const abs = join(projectDir, rel)
-      // ONLY A FILE REACHED BY ITS OWN PATH. The real path must be exactly the
-      // project root plus this relative path, which is false for a link at the
-      // leaf, a link anywhere in a parent directory, and anything outside the
-      // tree. Marking through a link would write the file its target names,
-      // and a file reachable under two names would be marked twice, the second
-      // time over the first's markers, so its restore would put marked bytes
-      // back. A link's target is a member of the closure under its own name and
-      // is marked there.
-      let own = false
-      try {
-        own = !lstatSync(abs).isSymbolicLink() && realpathSync(abs) === join(realProject, rel)
-      } catch {
-        continue
-      }
-      if (!own) { skippedLinks++; continue }
-      let original
-      try {
-        original = readFileSync(abs, 'utf8')
-      } catch (error) {
-        log(`[qmd] ${root}: ${rel} unreadable, left unmarked (${error.message})`)
-        continue
-      }
-      const { text, markers } = injectQuartoSourceLines(original, { file: rel })
-      if (markers.length === 0) continue
-      // Recorded BEFORE the write: a write that fails part-way is restored too.
-      files.push({ rel, original, count: markers.length })
-      writeFileSync(abs, text)
-    }
-  } catch (error) {
-    // The caller never receives `files` when this throws, so they are put back
-    // here; otherwise every include marked so far stays marked in the build tree.
-    try {
-      restoreMarkedQuartoIncludes(projectDir, { files }, log)
-    } catch (restoreError) {
-      error.message = `${error.message}; and ${restoreError.message}`
-    }
-    throw error
-  }
-  if (skippedLinks > 0) log(`[qmd] ${root}: ${skippedLinks} included file(s) reached through a link left unmarked`)
-  if (files.length === 0) return null
-  return { files, count: files.reduce((total, file) => total + file.count, 0) }
-}
-
-/**
- * Put every marked include back to its original bytes. Every file is attempted
- * before anything throws, because one failed restore must not leave the others
- * marked for the next build; a failure is then raised, as for the root.
- */
-export function restoreMarkedQuartoIncludes(projectDir, marked, log = () => {}) {
-  if (!marked) return
-  const failures = []
-  for (const file of marked.files) {
-    try {
-      writeFileSync(join(projectDir, file.rel), file.original)
-    } catch (error) {
-      failures.push(`${file.rel}: ${error.message}`)
-    }
-  }
-  if (failures.length > 0) {
-    throw new Error(`[qmd] could not restore ${failures.length} marked include file(s): ${failures.join('; ')}`)
-  }
-  log(`[qmd] restored ${marked.files.length} marked include file(s) after render`)
-}
-
-/**
- * Run `compile` over marked sources and put every one back, whatever happens.
- *
- * The tolerant metadata, the marked root and the marked includes are each
- * written into the build tree and each must be undone. Preparing them is INSIDE
- * the guarded region, because preparing the includes can fail after the root is
- * already marked: then the root and the tolerant metadata must still be
- * restored, and the build must fail with the preparation's own error rather
- * than render over half-marked sources. Restoration order is the reverse of
- * preparation, and each step is attempted even if an earlier one threw.
- */
-export async function renderWithMarkedSources({ projectDir, root, errorTolerant = false, log = () => {}, compile }) {
-  const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
-  let marked = null
-  let markedIncludes = null
-  try {
-    marked = prepareMarkedQuartoRoot(projectDir, root, log)
-    markedIncludes = prepareMarkedQuartoIncludes(projectDir, root, log)
-    const result = await compile()
-    return { result, marked, markedIncludes }
-  } finally {
-    try {
-      restoreMarkedQuartoIncludes(projectDir, markedIncludes, log)
-    } finally {
-      try {
-        restoreMarkedQuartoRoot(projectDir, root, marked, log)
-      } finally {
-        restoreErrorTolerantQuartoRoot(tolerant)
-      }
-    }
-  }
 }
 
 /**
@@ -408,19 +253,21 @@ export async function buildQuartoProject(name, log = console.log, {
     // restore the original bytes before staging, so nothing downstream ever
     // sees the sentinels. Roots with no markable blocks (or non-markdown
     // roots like notebooks) render exactly as before.
-    // Preparation and restoration live in `renderWithMarkedSources`, which keeps
-    // preparing the root, its includes and the tolerant metadata inside the
-    // guarded region, so a failure at any step still restores the others.
-    const { result, marked, markedIncludes } = await renderWithMarkedSources({
-      projectDir,
-      root,
-      errorTolerant,
-      log,
-      compile: () => compileQuartoRoot({ projectDir, root, name, log }),
-    })
-    if (marked || markedIncludes) {
-      stampRenderedQuartoRoot(result.outputPath, root, (marked?.count || 0) + (markedIncludes?.count || 0), log)
+    // The tolerant metadata and the marked root are separate files, so their
+    // order does not matter; both restores run even if the first throws.
+    const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
+    const marked = prepareMarkedQuartoRoot(projectDir, root, log)
+    let result
+    try {
+      result = await compileQuartoRoot({ projectDir, root, name, log })
+    } finally {
+      try {
+        restoreMarkedQuartoRoot(projectDir, root, marked, log)
+      } finally {
+        restoreErrorTolerantQuartoRoot(tolerant)
+      }
     }
+    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log)
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's
     // whole premise is that a retained result survives things that happen
