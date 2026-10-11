@@ -2992,17 +2992,32 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const previousHeight = heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
       if (Math.abs(nextHeight - previousHeight) <= 0.5) continue
       const rowTop = geometry.starts.get(key) ?? 0
-      const acted = rowActedRef.current
-      const pressed = !!acted && acted.key === key && Date.now() - acted.at < ROW_ACTED_WINDOW_MS
-      if (pressed && nextHeight > previousHeight) actedGrowth = true
-      // A row that starts above the reader grows upward, one that starts on
-      // screen or below grows downward. Skip: "Things that are above you grow
-      // upward, things that are below you grow downward." That includes a row
-      // straddling the top edge, which used to grow down and shove what he was
-      // reading. The row he just pressed is the exception: it grows down so
-      // what he pressed stays under his hand.
-      if (!tailModeRef.current && rowTop < modelTop - 0.5 && !pressed) {
+      if (!tailModeRef.current && rowTop + previousHeight <= modelTop + 0.5) {
         topAdjustment += nextHeight - previousHeight
+      }
+      const acted = rowActedRef.current
+      if (acted && acted.key === key && nextHeight > previousHeight && Date.now() - acted.at < ROW_ACTED_WINDOW_MS) {
+        actedGrowth = true
+      }
+      // Telemetry for the jump-while-reading report (Skip, 9/30: "jumpy
+      // sometimes" while scrolled up). A row entirely above the viewport is
+      // absorbed above; a row on screen may move what is under it. The hole
+      // is the row STRADDLING the viewport's top edge: it is neither, so its
+      // growth shifts the whole screen by the delta with no absorption. This
+      // line sizes that hole on his surface — frequency, deltas, and how much
+      // of the row sat above the viewport — so the fix (absorb fully,
+      // fractionally, or by sliver majority) is picked from data, not from a
+      // guess about where his eyes are. Behavior-neutral: record-only, never
+      // read for control flow.
+      if (!tailModeRef.current && rowTop < modelTop - 0.5 && modelTop < rowTop + previousHeight - 0.5) {
+        log.metric('chat-scroll', 'straddling-row growth', {
+          panelId: persistKey ?? 'unknown',
+          deltaPx: Math.round((nextHeight - previousHeight) * 10) / 10,
+          abovePx: Math.round((modelTop - rowTop) * 10) / 10,
+          rowPx: Math.round(previousHeight * 10) / 10,
+          modelTop: Math.round(modelTop * 10) / 10,
+          tailGapPx: Math.round((tailTop() - modelTop) * 10) / 10,
+        })
       }
       heightByKeyRef.current.set(key, nextHeight)
       changed = true
@@ -3053,7 +3068,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     //
     // Skip states the exception himself, and it is the one to implement: a
     // resize "resizes without moving what is in my screen, unless it is on my
-    // screen". Rows starting above him are absorbed by topAdjustment above, so
+    // screen". Rows entirely above him are absorbed by topAdjustment above, so
     // the screen holds. Rows below him do not change any start before them, so
     // the screen holds. A row he is looking at may move what is under it,
     // because that is the thing he is watching happen.
@@ -3091,7 +3106,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     setGeometryVersion(version => version + 1)
     // clampTop is deliberately no longer a dependency: this path no longer
     // clamps. It is still the right thing on scroll and on viewport resize.
-  }, [geometry.starts, tailTop, viewportHeight, setTailMode, scrollSnapshot, itemKeys])
+    // persistKey labels the straddle-growth telemetry line above; it is the
+    // panel's id and never changes mid-mount, so this adds no real churn.
+  }, [geometry.starts, tailTop, persistKey, viewportHeight, setTailMode, scrollSnapshot, itemKeys])
 
   // What the panel is actually SHOWING, measured off the DOM and handed to the
   // freeze probe's seam 8.
