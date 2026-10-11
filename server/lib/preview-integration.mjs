@@ -311,8 +311,27 @@ function previewEnv() {
 export async function refreshPreviewFromIntegration(name, { distDir, getProjectsDir, log = console.log } = {}) {
   const env = previewEnv()
   if (!env.enabled) return { triggered: false, reason: 'TLDA_PREVIEW_INTEGRATION is not set' }
+  // Name the missing variable rather than letting it surface as a node internal.
+  // Switching the flag on with an incomplete environment used to fail with
+  // `The "path" argument must be of type string. Received null` from the join
+  // below — a message that tells the reader nothing about which of the seven
+  // values is absent, on the one code path nobody has exercised in production.
+  const projectsDirValue = getProjectsDir ? getProjectsDir() : env.projectsDir
+  const required = {
+    PROJECTS_DIR: projectsDirValue,
+    TLDA_PREVIEW_ARTIFACT_STORE: env.storeRoot,
+    TLDA_STATIC_DIR: env.staticDir,
+    TLDA_PREVIEW_DESTINATION: env.destination,
+  }
+  const absent = Object.entries(required).filter(([, value]) => !value).map(([key]) => key)
+  if (absent.length) {
+    return {
+      triggered: false,
+      reason: `TLDA_PREVIEW_INTEGRATION=1 but ${absent.join(', ')} ${absent.length === 1 ? 'is' : 'are'} not set`,
+    }
+  }
   try {
-    const projectsDir = getProjectsDir ? getProjectsDir() : env.projectsDir
+    const projectsDir = projectsDirValue
     const courseDir = join(projectsDir, env.courseProject, 'source')
     const spec = await deriveCourseBookSpec(courseDir, () => {})
     const memberNames = new Set([...(spec.documents || []), ...(spec.decks || [])].map(bookItemProjectName))

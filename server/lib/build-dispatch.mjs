@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { reasonWithStack } from './child-output.mjs'
+import { refreshPreviewFromIntegration } from './preview-integration.mjs'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
@@ -1264,7 +1265,43 @@ export function createDispatcherWithOptions(transport, options = {}) {
           // delivery's warning layer silently unscoped and therefore off.
           await notifyPublishedHead(options.notifyHeadChanged, name, job.sourceRevision, job.acceptSeq)
         }
-        await refreshPreviewCopy(name)
+        // Two triggers, and which one fires is decided by TLDA_PREVIEW_INTEGRATION.
+        //
+        // `refreshPreviewCopy` is keyed on a whole-book build: it returns early
+        // unless the project being built IS `TLDA_PREVIEW_PROJECT` (qtm285-book on
+        // the iMac role). Under the per-item model — every chapter in its own
+        // worktree and project — a whole-book build is not what happens, so that
+        // trigger never fires and nothing assembles the course. That is why the
+        // only thing that has ever put a page on the site is someone doing it by
+        // hand.
+        //
+        // `refreshPreviewFromIntegration` is keyed on MEMBERSHIP instead: any
+        // build of any member of the book spec re-stitches the whole course and
+        // delivers it. It is this module's own documented replacement for
+        // `refreshPreviewCopy` (see server/lib/preview-integration.mjs's header).
+        //
+        // Inert until the flag is set: `previewEnv()` returns `enabled: false`
+        // without `TLDA_PREVIEW_INTEGRATION=1`, so landing this changes no
+        // behaviour anywhere until a deployment opts in. Non-fatal for the same
+        // reason the old trigger was: a failed refresh must not turn a build that
+        // published into one that failed.
+        if (process.env.TLDA_PREVIEW_INTEGRATION === '1') {
+          try {
+            const outcome = await refreshPreviewFromIntegration(name, {
+              distDir: fileURLToPath(new URL('../../dist', import.meta.url)),
+            })
+            if (!outcome?.triggered) console.log(`[preview-integration] ${name}: ${outcome?.reason || 'no refresh'}`)
+          } catch (error) {
+            // Swallowed deliberately, for the reason refreshPreviewCopy states at
+            // the top of this file: this runs AFTER the build has published, so a
+            // failed preview refresh must not turn a build that succeeded into one
+            // that failed. The previous copy keeps serving and the error is named.
+            // Rethrowing here would fail published builds on a preview problem.
+            console.error(`[preview-integration] ${name}: refresh failed, build stands: ${error?.message || error}`)
+          }
+        } else {
+          await refreshPreviewCopy(name)
+        }
         return result
       }
       const sink = sinks[message.m]
