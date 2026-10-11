@@ -135,6 +135,102 @@ export async function stageNote(doc, line, text, {
   return { ok: true, shapeId, page: linePos.page, x, y };
 }
 
+// ---- cards: another document beside a line ----
+
+/**
+ * Put a card beside `line` of `doc`: a live view of another project's rendered
+ * page, opened at `fromLine`, optionally at a past version. The card is the
+ * canvas shape `inline-doc` with a `/docs/...` URL; the viewer draws it as a
+ * scrollable, drawable view of that page (src/shapes/InlineDocShape.tsx).
+ */
+export async function stageCard(doc, line, {
+  fromProject, fromLine, fromFile, version, width = 520, height = 420, side = 'right', server,
+} = {}) {
+  await ensureProject(doc);
+  const linePos = lookupLine(doc, line);
+  // A rendered page (Quarto, Markdown, HTML) has no lookup.json: where a line
+  // lands is known only to the browser that drew it. So the card goes beside
+  // the page and carries the line as its source anchor, and the viewer moves it
+  // onto the line (InlineDocShape's DocCard, and the remap after each rebuild).
+  let htmlTarget = null;
+  if (!linePos) {
+    const docPages = await readJson(doc, 'page-info.json');
+    const docPage = Array.isArray(docPages) ? docPages[0] : null;
+    const all = docPage?.file ? await getShapes(doc, server) : [];
+    const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
+      && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
+    if (!target) {
+      return { ok: false, error: `Line ${line} of "${doc}": no lookup.json, and no rendered page of ${docPage?.file || 'it'} on its canvas to place the card beside.` };
+    }
+    htmlTarget = { shape: target, file: docPage.source?.file || target.props?.source || '' };
+  }
+
+  const pages = await readJson(fromProject, 'page-info.json');
+  const pageList = Array.isArray(pages) ? pages : [];
+  const page = (fromFile
+    ? pageList.find(p => p?.source?.file === fromFile || p?.file === fromFile)
+    : null) || pageList[0];
+  if (!page?.file) {
+    return { ok: false, error: `"${fromProject}" has no rendered HTML page (page-info.json lists ${pageList.length} page(s)). Cards show rendered Quarto/Markdown/HTML pages.` };
+  }
+  if (version && !/^[0-9a-f]{7,40}$/i.test(String(version))) {
+    return { ok: false, error: `version must be a commit hash of a past build; got ${JSON.stringify(version)}` };
+  }
+  const url = version
+    ? `/docs/${fromProject}/history/shadow-${String(version).slice(0, 7)}/quarto/${page.file}`
+    : `/docs/${fromProject}/${page.file}`;
+  const sourceFile = page.source?.file || '';
+
+  let x;
+  let y;
+  if (htmlTarget) {
+    const t = htmlTarget.shape;
+    x = side === 'left' ? t.x - width - 20 : t.x + (t.props?.w || 800) + 10;
+    y = t.y;
+  } else {
+    const canvasPos = docToCanvas(doc, linePos.page, linePos.x, linePos.y);
+    if (isHtmlDoc(doc)) {
+      const layout = loadHtmlLayout(doc);
+      const p = layout?.pages?.[linePos.page - 1];
+      const pageRight = p ? p.x + p.width : canvasPos.x + 800;
+      const pageLeft = p ? p.x : 0;
+      x = side === 'left' ? pageLeft - width - 20 : pageRight + 10;
+    } else {
+      x = side === 'left' ? -width - 20 : 690;
+    }
+    y = canvasPos.y - 100;
+  }
+
+  const title = `${page.title || fromProject}${fromLine ? `, line ${fromLine}` : ''}${version ? `, version ${String(version).slice(0, 7)}` : ''}`;
+  const shape = {
+    id: generateShapeId(),
+    type: 'inline-doc',
+    typeName: 'shape',
+    x, y,
+    rotation: 0,
+    isLocked: false,
+    opacity: 1,
+    props: {
+      w: width, h: height, url, title,
+      ...(fromLine ? { line: fromLine } : {}),
+      ...(sourceFile ? { file: sourceFile } : {}),
+    },
+    meta: {
+      createdAt: Date.now(),
+      ...(htmlTarget ? {
+        sourceAnchor: { anchored: true, file: htmlTarget.file, line, page: 0, shapeId: htmlTarget.shape.id },
+        placeOnAnchor: true,
+      } : {
+        sourceAnchor: { file: `./${linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
+      }),
+    },
+    parentId: 'page:page',
+    index: await getNextShapeIndex(doc, server),
+  };
+  await postShape(doc, shape, server);
+  return { ok: true, shapeId: shape.id, url, title, x, y };
+}
+
 // ---- highlight staging (full-line line-range; the drill cue primitive) ----
 
 export async function lookupLineAsync(projectName, lineNum, file) {

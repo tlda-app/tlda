@@ -324,6 +324,8 @@ const customShapeSchemas = {
       h: T.number,
       url: T.string,
       title: T.string,
+      line: T.optional(T.number),
+      file: T.optional(T.string),
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.inline-doc',

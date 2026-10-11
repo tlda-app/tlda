@@ -35,7 +35,7 @@ import { initDataSource, readJsonSync, readJson, readManifestSync, readManifest,
 import { resolveToken } from './resolve-token.mjs';
 import { annotationWhere, formatHighlight, formatNote } from './format-annotation.mjs';
 import { formatDisplayTimestamp } from '../shared/display-time.mjs';
-import { stageNote, stageHighlight } from './lib/annotate.mjs';
+import { stageNote, stageHighlight, stageCard } from './lib/annotate.mjs';
 import { resolveMarkdownSelectorBody } from './lib/markdown-selector-body.mjs';
 import {
   isHtmlDoc, docToCanvas, canvasToDoc, getPageWidth,
@@ -2059,6 +2059,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
+      name: 'card',
+      description: 'Put another document next to a line of this one: a live view of another project\'s rendered page (or a past version of it), opened at a line. The reader can scroll it, zoom it and draw on it. Use it to set an old solution, a related passage or an earlier version beside the place it is needed. It never edits either document.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          project: { type: 'string', description: 'Project the card goes into (the document being worked on).' },
+          line: { type: 'number', description: 'Source line in `project` to put the card beside.' },
+          from_project: { type: 'string', description: 'Project whose page the card shows. May be the same project (for a past version).' },
+          from_line: { type: 'number', description: 'Source line in `from_project` to open the card at.' },
+          from_file: { type: 'string', description: 'Source file in `from_project`, when it renders more than one page.' },
+          version: { type: 'string', description: 'Commit hash of a past build of from_project, to show that version.' },
+          width: { type: 'number', description: 'Card width in canvas px (default 520).' },
+          height: { type: 'number', description: 'Card height in canvas px (default 420).' },
+          side: { type: 'string', description: '"left" or "right" of the page (default right).' },
+        },
+        required: ['project', 'line', 'from_project'],
+      },
+    },
+    {
       name: 'ref',
       description: 'Read a tlda project\'s source (read-only) — project- and version-aware. Resolves the project name to a source file and reads a paginated line window (default 400 lines). Pass `version` (a git hash) to read a past version from the project\'s history, or `ref` (a label/theorem number like "thm:main" or "2.1") to jump straight to that location. Header reports the window + total lines, with a hint to page. For annotations use annotations.',
       inputSchema: {
@@ -2880,6 +2899,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     })();
 
     return operationMailboxStartedResult(mailbox, { extra: `doc: ${projectName}` });
+  }
+
+  if (name === 'card') {
+    const { project: doc, line, from_project: fromProject, from_line: fromLine, from_file: fromFile, version, width, height, side } = args;
+    if (!doc || !line || !fromProject) {
+      return { content: [{ type: 'text', text: 'Missing required parameters: project, line, from_project' }], isError: true };
+    }
+    try {
+      const result = await stageCard(doc, line, { fromProject, fromLine, fromFile, version, width, height, side, server: TLDA_SYNC_SERVER });
+      if (!result.ok) return { content: [{ type: 'text', text: result.error }], isError: true };
+      return { content: [{ type: 'text', text: `Created ${result.shapeId} beside ${doc} line ${line}\n  shows ${result.title}\n  ${result.url}` }] };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
+    }
   }
 
   if (name === 'note' && !args.id) {
