@@ -424,7 +424,7 @@ export function createGitProjectSync({
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
-  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null } = {}) {
+  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null } = {}) {
     // Selective population is eligible exactly when every configured root takes
     // the qmd or html closure branch: the qmd branch runs only the markdown
     // walker over fixed config files, the html branch reads no bytes at all, and
@@ -856,8 +856,12 @@ export function createGitProjectSync({
       // deliver. Measured 2026-10-10 on `index`: a committed fix to its `bin/generate-index.py`
       // pre-render hook stayed invisible to every build, and `tlda build` kept reporting the
       // identical pre-fix failure because it reassembled the same pinned tree.
-      const namedBuildTree = namesBuildTree && /^[0-9a-f]{40}$/i.test(workingCommit)
-        ? workingCommit.toLowerCase()
+      // The tree a build assembles from: the branch commit, unless the caller
+      // supplies a fuller one (a room submission, whose branch holds only the
+      // closure -- see overlayOnBuildTree).
+      const buildTreeSource = buildTreeCommit || workingCommit
+      const namedBuildTree = namesBuildTree && /^[0-9a-f]{40}$/i.test(buildTreeSource)
+        ? buildTreeSource.toLowerCase()
         : null
       const parentBuildTree = parent
         ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', parent])).stdout)
@@ -881,7 +885,7 @@ export function createGitProjectSync({
       // assembling something. That is the designed consequence: a projection is the one-branch
       // pretence this replaces, its retained artifacts stay served, and the way to build one again
       // is to re-link it as an item project on its own worktree.
-      const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(workingCommit) : null
+      const buildTreeTrailer = namesBuildTree ? buildTreeMessageBody(buildTreeSource) : null
       const args = ['commit-tree', tree, '-m', REVISION_COMMIT_SUBJECT, '-m', actorMessageBody([...members])]
       if (buildTreeTrailer) args.push('-m', buildTreeTrailer)
       // CARRIED THROUGH THE FILTER. A revision derived from a commit that carried a guarded
@@ -891,7 +895,9 @@ export function createGitProjectSync({
       if (extraTrailers) args.push('-m', extraTrailers)
       const remoteParent = await rev('refs/tlda/remote/observed')
       const parents = []
-      for (const candidate of [parent, workingCommit, remoteParent, acceptedParent]) {
+      // A supplied build tree is a parent too: the proposal push carries the build tree only as
+      // an ancestor of the revision (pushRevision).
+      for (const candidate of [parent, workingCommit, buildTreeCommit, remoteParent, acceptedParent]) {
         if (!candidate || parents.includes(candidate)) continue
         let redundant = false
         for (let index = parents.length - 1; index >= 0; index--) {
@@ -1344,6 +1350,43 @@ export function createGitProjectSync({
    * exact and refuse WrongHead; unguarded candidates keep the existing
    * combine path.
    */
+  // THE BUILD TREE OF A ROOM SUBMISSION. The room checkout stands on a revision, and a
+  // revision is its document closure, which deliberately leaves out what the render needs and no
+  // document names -- `_extensions/`, a theme, filters. Naming the room's own commit as the build
+  // tree therefore built every browser edit and every opened markdown chip without them. Measured
+  // 2026-10-11 on the practice final: the accepted revision's build tree held 541 files including
+  // `_extensions/tlda`; a chip's submission named a 7-file tree, and Quarto refused it with
+  // "Unsupported project type tlda". So a submission builds from the revision it stands on: that
+  // revision's build tree with the request laid over it. Null when the base names no build tree,
+  // and the caller keeps its own commit, as before.
+  async function overlayOnBuildTree(baseRevision, files, deletedFiles) {
+    if (!baseRevision) return null
+    const base = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', baseRevision])).stdout)
+    if (!base) return null
+    const tmpIndex = path.join(os.tmpdir(), `tlda-room-build-tree-${projectPart}-${process.pid}-${Date.now()}.index`)
+    const env = { ...process.env, GIT_INDEX_FILE: tmpIndex }
+    try {
+      await git(['read-tree', base], { env })
+      for (const file of files) {
+        const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
+        const blobPath = path.join(os.tmpdir(), `tlda-room-blob-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+        await fs.promises.writeFile(blobPath, content)
+        try {
+          const sha = (await git(['hash-object', '-w', blobPath])).stdout.trim()
+          await git(['update-index', '--add', '--cacheinfo', `${file.mode === '100755' ? '100755' : '100644'},${sha},${file.path}`], { env })
+        } finally {
+          await fs.promises.rm(blobPath, { force: true })
+        }
+      }
+      for (const filePath of deletedFiles) await git(['update-index', '--force-remove', '--', filePath], { env })
+      const tree = (await git(['write-tree'], { env })).stdout.trim()
+      if (tree === (await git(['rev-parse', `${base}^{tree}`])).stdout.trim()) return base
+      return (await git(['commit-tree', tree, '-p', base, '-m', 'tlda build tree for a room submission'])).stdout.trim()
+    } finally {
+      await fs.promises.rm(tmpIndex, { force: true })
+    }
+  }
+
   async function submitRoomFiles({ files = [], deletedFiles = [], expectedRevision = undefined, hasExpectedRevision = false, canMaterialize = null, onMaterialized = null } = {}) {
     if (canMaterialize !== null && typeof canMaterialize !== 'function') throw new Error('canMaterialize must be a synchronous function')
     if (onMaterialized !== null && typeof onMaterialized !== 'function') throw new Error('onMaterialized must be a synchronous function')
@@ -1651,9 +1694,15 @@ export function createGitProjectSync({
       //
       // The baseline stays reachable through the branch commit, as before, never through a ref of
       // its own.
+      const buildTreeCommit = await overlayOnBuildTree(
+        hasExpectedRevision && pin !== null ? pin : await rev(fetchedRef),
+        files,
+        deletedFiles,
+      )
       const roomRevision = await filteredProjectCommit(candidate, {
         namesBuildTree: true,
         extraTrailers: hasExpectedRevision ? formatGuardedSourcePinTrailer(pin) : null,
+        buildTreeCommit,
       })
       await git(['update-ref', workBranchRef, candidate])
       await git(['update-ref', localRef, roomRevision.commit])
@@ -1796,7 +1845,7 @@ export function createGitProjectSync({
         // would name a commit the caller never submitted.
         return { ok: true, status: 'already-submitted', revision: roomRevision.commit, dropped: [] }
       }
-      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: candidate })
+      const submitted = await pushRevision(roomRevision.commit, { members: [...files.map(file => file.path), ...deletedFiles], exact: hasExpectedRevision, buildTree: buildTreeCommit || candidate })
       if (submitted?.ok) lastSubmittedRevision = roomRevision.commit
       return { ...submitted, dropped: [] }
     } finally {
