@@ -1,0 +1,16 @@
+# Destination for the class site's app half (qtm285.github.io/app/): a copy
+# whose pages are files on a plain file host, syncing marks to pic.
+#
+# Nothing reads this as a running daemon's config. It is the destination
+# `bin/write-course-app-shell.mjs` bakes into the shell it writes. The store and
+# licenseKey are the same values as config/deployments/pic/daemon.yaml.
+machineId: fly
+
+environments:
+  default: class-site
+  values:
+    class-site:
+      database: https://pic.cormorant-matrix.ts.net
+      store: https://pic.cormorant-matrix.ts.net
+      licenseKey: tldraw-david-hirshberg-2031-06-29/WyJpTW00VFpraCIsWyIqLmNvcm1vcmFudC1tYXRyaXgudHMubmV0Il0sOSwiMjAzMS0wNi0yOSJd.76nwqwOXRChl0rxuqrgwvwOqZ+Aztw8sC+qFOFixTWyVpH96riTXLDVOY83AFmW0GRcHodjkGpjUvdh/GouzzA
+      pages: files
