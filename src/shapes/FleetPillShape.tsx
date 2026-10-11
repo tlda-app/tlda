@@ -636,7 +636,9 @@ export async function dropPillOnTarget(
       ? docPlaceCard(String(pill.props.value).slice(5), String(pill.props.displayName || 'document'))
       : null
     if (placeCard) {
-      createDocCard(createEditor, createPagePoint, placeCard)
+      // Through the screen point: a drag from a HUD panel (search) arrives in
+      // the HUD's frame, and the card lives on the document.
+      createDocCard(createEditor, createEditor.screenToPage(pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)), placeCard)
       return
     }
     // A message dropped on the document peels its conversation into a mini chat

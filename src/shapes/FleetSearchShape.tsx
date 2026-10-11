@@ -109,7 +109,7 @@ let nickIdx = 0
 
 
 const DRAG_THRESHOLD = 4
-type SearchPillType = 'agent' | 'msg'
+type SearchPillType = 'agent' | 'msg' | 'doc'
 interface DragState {
   pillId: string | null; pillType: SearchPillType
   value: string; displayName: string; color: string

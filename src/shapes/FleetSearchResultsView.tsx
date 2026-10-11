@@ -1,5 +1,7 @@
 import type React from 'react'
 import { stopEventPropagation } from 'tldraw'
+import type { Editor } from 'tldraw'
+import { createDocCardBeside, docPlaceCard } from './InlineDocShape'
 import { appendToken } from '../authToken'
 import { convertChatEvent } from '../fleet/fleet-data.mjs'
 import { renderChatLine, esc, timeShort } from '../fleet/chat-render.mjs'
@@ -98,6 +100,24 @@ function renderDocumentContentSearchLine(result: any, ctx: any) {
   </div>`
 }
 
+/** A document hit as a place: the card's page, its line, and its file when the page is not built from it. */
+function docResultPlace(r: any) {
+  const file = String(r.file || '')
+  const own = file && String(r.cardUrl).endsWith(file.replace(/\.(qmd|rmd|md|markdown)$/i, '.html'))
+  const line = Number(r.line) || 0
+  const title = `${file.split('/').pop() || r.project}${line ? `:${line}` : ''} · ${r.project}`
+  const ref = `${r.cardUrl}${line ? `#L${line}${!own && file ? `@${file}` : ''}` : ''}`
+  return { ref: `tlda:${ref}`, title }
+}
+
+function placeCardBeside(row: HTMLElement, place: { ref: string; title: string }) {
+  const editor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__
+  const card = editor ? docPlaceCard(place.ref.slice(5), place.title) : null
+  if (!editor || !card) return
+  const panel = (row.closest('.fleet-shape') as HTMLElement | null)?.getBoundingClientRect() ?? row.getBoundingClientRect()
+  createDocCardBeside(editor, panel, row.getBoundingClientRect(), card)
+}
+
 export function FleetSearchResultsView({
   results,
   loading,
@@ -123,7 +143,7 @@ export function FleetSearchResultsView({
   agents: any[]
   onOpenChatForResult: (result: any) => void
   onStartAgentDrag?: (e: React.PointerEvent, value: string, displayName: string, color: string) => void
-  onStartDrag?: (e: React.PointerEvent, type: 'agent' | 'msg', value: string, displayName: string, color: string, content?: string) => void
+  onStartDrag?: (e: React.PointerEvent, type: 'agent' | 'msg' | 'doc', value: string, displayName: string, color: string, content?: string, onTap?: (e: PointerEvent) => void) => void
   /** The server has another page. Only the chat card pages; the search panel
    *  passes neither of these and keeps its per-group controls untouched. */
   hasMore?: boolean
@@ -157,17 +177,27 @@ export function FleetSearchResultsView({
         ? renderDocumentContentSearchLine(r, ctx)
         : renderChatLine(convertChatEvent(rawEvent), ctx)
     if (!lineHtml) return null
-    const openDocument = r.type === 'document_content'
+    // A document hit is a place: tap puts a card of it beside the panel, drag
+    // puts one where it is dropped. A hit nothing renders as HTML (LaTeX) has
+    // no card and opens its project, as before.
+    const place = r.type === 'document_content' && r.cardUrl ? docResultPlace(r) : null
+    const openDocument = r.type === 'document_content' && !place
       ? () => window.open(appendToken(`${window.location.origin}/?project=${encodeURIComponent(r.project || r.doc)}`), '_blank')
       : null
     return (
       <div
         key={`${groupId}-${r.source || 'result'}-${r.type || r.role || 'row'}-${r.id || i}`}
         className={`fleet-search-result fleet-search-result-${groupId}`}
-        title={r.type === 'document_content' ? 'Open document' : undefined}
+        title={place ? 'Tap: card beside this panel. Drag: card where you drop it.' : r.type === 'document_content' ? 'Open document' : undefined}
         onPointerDown={(e) => {
           stopEventPropagation(e)
           noteSearchPressStart(e)
+          if (place) {
+            const row = e.currentTarget as HTMLElement
+            const beside = () => placeCardBeside(row, place)
+            if (onStartDrag) onStartDrag(e, 'doc', place.ref, place.title, '#9370db', undefined, beside)
+            return
+          }
           if (openDocument) return
           const nick = (e.target as HTMLElement).closest('[data-agent-id]') as HTMLElement | null
           if (nick && (onStartAgentDrag || onStartDrag)) {
@@ -188,6 +218,11 @@ export function FleetSearchResultsView({
           }
         }}
         onPointerUp={(e) => {
+          if (place && !onStartDrag) {
+            stopEventPropagation(e)
+            if (searchPressVerified(e)) placeCardBeside(e.currentTarget as HTMLElement, place)
+            return
+          }
           if (!openDocument) return
           stopEventPropagation(e)
           if (!searchPressVerified(e)) return

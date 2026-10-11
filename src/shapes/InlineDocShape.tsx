@@ -91,12 +91,22 @@ export function createDocCard(
   return id
 }
 
-/** A place reference, `/docs/<project>/<file>.html#L420`, as the card it opens. */
+/**
+ * A place reference, `/docs/<project>/<file>.html#L420`, as the card it opens.
+ * A search hit in an included file adds the file: `#L12@shared/code.qmd`.
+ */
 export function docPlaceCard(ref: string, title: string) {
   const [url, fragment = ''] = ref.split('#')
   if (!isRenderedPageUrl(url)) return null
-  const line = Number(fragment.match(/^L(\d+)$/)?.[1]) || undefined
-  return { url, title, ...(line ? { line } : {}) }
+  const m = fragment.match(/^L(\d+)(?:@(.+))?$/)
+  const line = Number(m?.[1]) || undefined
+  const file = m?.[2] || undefined
+  return { url, title, ...(line ? { line } : {}), ...(file ? { file } : {}) }
+}
+
+/** A card just right of `beside` (a chat row, a search panel), level with `at`. */
+export function createDocCardBeside(editor: Editor, beside: DOMRect, at: DOMRect, card: { url: string; title: string; line?: number; file?: string }) {
+  return createDocCard(editor, clientPointToPage(editor, { x: beside.right + 16, y: at.top }), card)
 }
 
 /**
@@ -111,7 +121,7 @@ export function openDocPlaceChip(target: HTMLElement): boolean {
   const card = editor ? docPlaceCard(ref, chip.textContent?.replace('📄', '').trim() || 'document') : null
   if (!editor || !card) return true
   const row = (chip.closest('.chat-line') as HTMLElement | null)?.getBoundingClientRect() ?? chip.getBoundingClientRect()
-  createDocCard(editor, clientPointToPage(editor, { x: row.right + 16, y: chip.getBoundingClientRect().top }), card)
+  createDocCardBeside(editor, row, chip.getBoundingClientRect(), card)
   return true
 }
 

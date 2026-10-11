@@ -138,6 +138,7 @@ test('document content search obeys since/before on the timestamp its rows carry
   const root = join(tempRoot, 'projects')
   const write = (name, lastBuild) => {
     mkdirSync(join(root, name, 'source'), { recursive: true })
+    mkdirSync(join(root, name, '.source-lifecycle'), { recursive: true })
     writeFileSync(join(root, name, 'project.json'), JSON.stringify({ name, title: name, lastBuild }))
     writeFileSync(join(root, name, 'source', 'main.tex'), 'quartolinkgroups appears in both projects')
   }
@@ -146,8 +147,6 @@ test('document content search obeys since/before on the timestamp its rows carry
   const client = new ProjectFilesStoreClient(root)
   try {
     await client.ready()
-    await client.replace('recent', ['main.tex'])
-    await client.replace('ancient', ['main.tex'])
     const names = (rows) => rows.map(row => row.project).sort()
     // Unbounded first: the control. Without it a bounded empty result proves nothing.
     assert.deepEqual(names(await client.searchContent('quartolinkgroups')), ['ancient', 'recent'])
@@ -163,27 +162,30 @@ test('document content search obeys since/before on the timestamp its rows carry
   }
 })
 
-test('document content search loops over manifest projects, not volume dirs', async () => {
-  // The searchable set is the file manifest's projects. A cruft dir with a
-  // readable project.json and matching source but no manifest rows must
-  // contribute nothing — and cost no directory scan.
+test('document content search covers linked projects, not every volume dir', async () => {
+  // The searchable set is the linked projects: a revision store and published
+  // source. A cruft dir with a readable project.json and matching source but
+  // no revision store contributes nothing. Its source is read from disk, not
+  // from a manifest: the manifest has no writer, and a project linked after it
+  // stopped being written searched as empty.
   const tempRoot = mkdtempSync(join(tmpdir(), 'tlda-document-search-manifest-'))
   const root = join(tempRoot, 'projects')
-  const write = (name) => {
+  const write = (name, linked) => {
     mkdirSync(join(root, name, 'source'), { recursive: true })
+    if (linked) mkdirSync(join(root, name, '.source-lifecycle'), { recursive: true })
     writeFileSync(join(root, name, 'project.json'), JSON.stringify({ name, title: name }))
     writeFileSync(join(root, name, 'source', 'main.tex'), 'manifestloopneedle appears in tracked and cruft alike')
   }
-  write('tracked')
-  write('cruft-unmanifested')
+  write('tracked', true)
+  write('cruft-unmanifested', false)
   const client = new ProjectFilesStoreClient(root)
   try {
     await client.ready()
-    await client.replace('tracked', ['main.tex'])
     const listed = (await client.listProjects()).map(p => p.name).sort()
     assert.deepEqual(listed, ['cruft-unmanifested', 'tracked'], 'the cruft dir exists on the volume')
-    const names = (await client.searchContent('manifestloopneedle')).map(row => row.project).sort()
-    assert.deepEqual(names, ['tracked'], 'only the manifest-tracked project contributes rows')
+    const rows = await client.searchContent('manifestloopneedle')
+    assert.deepEqual(rows.map(row => row.project).sort(), ['tracked'], 'only the linked project contributes rows')
+    assert.equal(rows[0].line, 1, 'a hit is a place: the line its passage starts on')
   } finally {
     await client.close()
     rmSync(tempRoot, { recursive: true, force: true })

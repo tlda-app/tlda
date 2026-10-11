@@ -10,6 +10,8 @@ import winkIts from 'wink-nlp/src/its.js'
 
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
+import { documentPassages } from '../../shared/document-passages.mjs'
+import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
 
 const projectsDir = workerData.projectsDir
@@ -34,7 +36,6 @@ db.exec(`
 `)
 
 const count = db.prepare('SELECT COUNT(*) AS count FROM project_files WHERE project = ?')
-const distinctProjects = db.prepare('SELECT DISTINCT project AS name FROM project_files')
 const read = db.prepare('SELECT path FROM project_files WHERE project = ? ORDER BY path')
 const remove = db.prepare('DELETE FROM project_files WHERE project = ?')
 const insert = db.prepare('INSERT INTO project_files (project, path) VALUES (?, ?)')
@@ -83,23 +84,117 @@ const documentSearchScore = ({ project, title, label, text }, query, terms, curr
   return score
 }
 
+/**
+ * The rendered page a card should show for a hit in `file`: the page built from
+ * it; for a markdown part, the page it is served as; for a Quarto file that is
+ * no page of its own (an include), the project's page, which marks the
+ * included lines with their own file. Null when nothing renders it as HTML
+ * (LaTeX, PDF), so the result opens the project instead.
+ */
+function cardPageFor(name, file, pages) {
+  const html = pages.filter(page => /\.html$/i.test(String(page?.file || '')))
+  const own = html.find(page => page?.source?.file === file)
+  if (own) return own.file
+  if (/\.(md|markdown)$/i.test(file)) return file.replace(/\.(md|markdown)$/i, '.html')
+  // An include: the page whose source closure has it. A file no page reads
+  // has no card -- the project's first page would be a different document.
+  const sourceRoot = resolve(projectsDir, name, 'source')
+  for (const page of html) {
+    const root = page?.source?.file
+    if (!root) continue
+    const key = `${name}\u0000${root}`
+    let closure = _closureCache.get(key)
+    if (!closure) {
+      try { closure = new Set(scanMarkdownDependencyClosure(root, sourceRoot, { includeNavigationLinks: false }).files) } catch { closure = new Set() }
+      _closureCache.set(key, closure)
+    }
+    if (closure.has(file)) return page.file
+  }
+  return null
+}
+// Per search: a page's closure is read once for all the hits in its project.
+let _closureCache = new Map()
+
+// Linked projects -- those with a revision store and published source -- listed
+// once a minute: the projects volume also holds directories by the thousand
+// that are not projects, and checking each on every search is what the
+// manifest loop avoided. A directory with a project.json and a source folder
+// but no revision store is not a linked project and is not searched.
+let _sourceProjects = { at: 0, names: [] }
+function projectsWithSource() {
+  if (Date.now() - _sourceProjects.at < 60_000) return _sourceProjects.names
+  let names = []
+  try {
+    names = readdirSync(projectsDir).filter(name => !name.startsWith('.')
+      && existsSync(join(projectsDir, name, '.source-lifecycle'))
+      && existsSync(join(projectsDir, name, 'source')))
+  } catch {
+    names = []
+  }
+  _sourceProjects = { at: Date.now(), names }
+  return names
+}
+
+function readProjectPages(name) {
+  try {
+    const pages = JSON.parse(readFileSync(join(projectsDir, name, 'output', 'page-info.json'), 'utf8'))
+    return Array.isArray(pages) ? pages : []
+  } catch {
+    return []
+  }
+}
+
+// What a project's documents are: its published source, the tree of its head
+// revision. The client-sent manifest this used to read (`project_files`) has no
+// writer in the tree, so every project linked since searched as empty.
+// Build output and caches beside the documents are not documents.
+const SOURCE_SKIP_DIR = /^(?:\.|_freeze$|site_libs$|node_modules$)|_(?:files|cache)$/
+const MAX_SEARCH_FILE_BYTES = 2_000_000
+function sourceSearchFilesOf(sourceRoot) {
+  const out = []
+  const walk = (dir, rel) => {
+    let entries
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const path = rel ? `${rel}/${entry.name}` : entry.name
+      if (entry.isDirectory()) {
+        if (!SOURCE_SKIP_DIR.test(entry.name)) walk(join(dir, entry.name), path)
+      } else if (entry.isFile() && sourceSearchFiles.has(sourceSearchExt(entry.name))) {
+        out.push(path)
+      }
+    }
+  }
+  walk(sourceRoot, '')
+  return out.sort()
+}
+
+// File text by path, kept while the file is unchanged: with no cap on files a
+// search reads every document, and most of them are the same as last time.
+const _sourceTextCache = new Map()
+function readSourceText(path) {
+  let stat
+  try { stat = statSync(path) } catch { return '' }
+  if (stat.size > MAX_SEARCH_FILE_BYTES) return ''
+  const cached = _sourceTextCache.get(path)
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text
+  let text = ''
+  try { text = readFileSync(path, 'utf8') } catch { text = '' }
+  _sourceTextCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, text })
+  return text
+}
+
 function readProjectSourceSearchEntries(project) {
   const name = project?.name
   if (!name) return []
   const sourceRoot = resolve(projectsDir, name, 'source')
-  const files = read.all(name)
-    .map(row => row.path)
-    .filter(file => sourceSearchFiles.has(sourceSearchExt(file)))
-    .slice(0, 80)
+  const files = sourceSearchFilesOf(sourceRoot)
   return files.map((file, index) => {
     let text = ''
     try {
-      const sourcePath = resolveContainedPath(sourceRoot, file)
-      if (existsSync(sourcePath)) text = readFileSync(sourcePath, 'utf8')
+      text = readSourceText(resolveContainedPath(sourceRoot, file))
     } catch {
       text = ''
     }
-    if (text.length > 80_000) text = text.slice(0, 80_000)
     return {
       sourceKind: 'source',
       index,
@@ -255,20 +350,21 @@ function searchContent(query, options = {}) {
   const since = String(options.since || '').trim() || null
   const before = String(options.before || '').trim() || null
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean)
-  // The project loop runs off the file manifest, not the filesystem: the
-  // volume holds tens of thousands of dirs (30,862 on the serving box — 418ms
-  // of readdir + project.json parses per search) while the searchable set is
-  // the manifest's projects (21 there). A project with no manifest rows has
-  // no source entries to read, so it contributed no rows under the directory
-  // loop either; the loop below is the only caller this changes.
-  const projects = distinctProjects.all()
-    .map(row => readProject(row.name))
+  // The project loop runs off the projects that have published source
+  // (`projectsWithSource`, listed once a minute): the volume holds tens of
+  // thousands of dirs (30,862 on the serving box — 418ms of readdir +
+  // project.json parses per search), and only these have documents.
+  const projects = projectsWithSource()
+    .map(name => readProject(name))
     .filter(p => p?.name && !p.archived)
     // The bound is project-granular, so it is applied before the file reads
     // rather than after: an out-of-window project costs no disk at all.
     .filter(p => withinSearchBound(projectSearchTimestamp(p), since, before))
     .slice(0, 200)
   const rows = []
+  let pages = null
+  let pagesFor = null
+  _closureCache = new Map()
   for (const project of projects) {
     const entries = readProjectSourceSearchEntries(project)
     for (const entry of entries) {
@@ -276,25 +372,36 @@ function searchContent(query, options = {}) {
       if (!terms.every(term => hay.includes(term))) continue
       const score = documentSearchScore(entry, q, terms, currentProject)
       if (score <= 0) continue
-      const snippet = documentSearchExcerpt(entry.text || entry.label || entry.title, q, terms)
       const timestamp = projectSearchTimestamp(project)
-      rows.push({
-        source: 'project',
-        type: 'document_content',
-        id: `document:${entry.project}:${entry.sourceKind}:${entry.page || entry.file || entry.index}:${entry.anchor || ''}`,
-        timestamp,
-        project: entry.project,
-        doc: entry.project,
-        title: entry.title || entry.project,
-        text: snippet,
-        snippet,
-        page: entry.page,
-        file: entry.file || null,
-        label: entry.label,
-        anchor: entry.anchor,
-        sourceKind: entry.sourceKind,
-        score,
-      })
+      // The places in the file, not the file: up to three passages each, at
+      // their line, with the page a card of that place shows.
+      const passages = documentPassages(entry.text, terms, q.toLowerCase()).slice(0, 3)
+      if (passages.length === 0) continue
+      if (pages === null || pagesFor !== entry.project) { pages = readProjectPages(entry.project); pagesFor = entry.project }
+      const cardPage = entry.file ? cardPageFor(entry.project, entry.file, pages) : null
+      for (const passage of passages) {
+        const snippet = documentSearchExcerpt(passage.text, q, terms)
+        rows.push({
+          source: 'project',
+          type: 'document_content',
+          id: `document:${entry.project}:${entry.sourceKind}:${entry.page || entry.file || entry.index}:${passage.line}`,
+          timestamp,
+          project: entry.project,
+          doc: entry.project,
+          title: entry.title || entry.project,
+          text: snippet,
+          snippet,
+          page: entry.page,
+          file: entry.file || null,
+          line: passage.line,
+          endLine: passage.endLine,
+          cardUrl: cardPage ? `/docs/${entry.project}/${cardPage}` : null,
+          label: `${entry.label}:${passage.line}`,
+          anchor: entry.anchor,
+          sourceKind: entry.sourceKind,
+          score: score + passage.score,
+        })
+      }
     }
   }
   return rows

@@ -1,0 +1,59 @@
+/**
+ * Where in a document a search hit is: the passage, not the file.
+ *
+ * A passage is one to three consecutive paragraphs (runs of non-blank lines)
+ * that together hold every search term, reported at the line it starts on.
+ * Three because a solution names "bias" in one paragraph and "variance" in the
+ * next; more than that and the terms are not about one thing.
+ *
+ * Search used to answer with the whole file and no line, so a hit could not
+ * be opened at its place (find-and-cards spec, §2).
+ */
+const MAX_SPAN = 3
+
+export function documentBlocks(text) {
+  const lines = String(text || '').split('\n')
+  const blocks = []
+  let start = -1
+  for (let i = 0; i <= lines.length; i++) {
+    const blank = i === lines.length || !lines[i].trim()
+    if (!blank && start < 0) start = i
+    if (blank && start >= 0) {
+      blocks.push({ start: start + 1, end: i, text: lines.slice(start, i).join('\n') })
+      start = -1
+    }
+  }
+  return blocks
+}
+
+/**
+ * Passages of `text` holding every one of `terms` (lowercase), best first:
+ * the phrase itself beats scattered words, and fewer paragraphs beat more.
+ * Passages never overlap.
+ */
+export function documentPassages(text, terms, phrase = '') {
+  const want = terms.filter(Boolean)
+  if (want.length === 0) return []
+  const blocks = documentBlocks(text)
+  const lower = blocks.map(block => block.text.toLowerCase())
+  const found = []
+  for (let i = 0; i < blocks.length; i++) {
+    if (!want.some(term => lower[i].includes(term))) continue
+    let j = i
+    let joined = lower[i]
+    while (!want.every(term => joined.includes(term)) && j + 1 < blocks.length && j + 1 - i < MAX_SPAN) {
+      j += 1
+      joined += `\n${lower[j]}`
+    }
+    if (!want.every(term => joined.includes(term))) continue
+    const span = j - i + 1
+    found.push({
+      line: blocks[i].start,
+      endLine: blocks[j].end,
+      text: blocks.slice(i, j + 1).map(block => block.text).join('\n\n'),
+      score: (phrase && joined.replace(/\s+/g, ' ').includes(phrase) ? 80 : 0) + (MAX_SPAN - span) * 15,
+    })
+    i = j
+  }
+  return found.sort((a, b) => (b.score - a.score) || (a.line - b.line))
+}
