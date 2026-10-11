@@ -10,7 +10,7 @@ import winkIts from 'wink-nlp/src/its.js'
 
 import { normalizeSourceManifest, sourceManifestContext } from '../../shared/source-manifest.mjs'
 import { resolveContainedPath } from './path-containment.mjs'
-import { documentPassages } from '../../shared/document-passages.mjs'
+import { documentBlocks, documentPassages } from '../../shared/document-passages.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { checkpointProjectPartWriteback } from './project-part-writeback.mjs'
 
@@ -133,6 +133,33 @@ function projectsWithSource() {
   }
   _sourceProjects = { at: Date.now(), names }
   return names
+}
+
+// A project's notes anchored to a source line, from its room snapshot: the
+// tags on a passage. Parsed again only when the snapshot changes.
+const _notesCache = new Map()
+function readProjectNotes(name) {
+  const path = join(projectsDir, name, 'sync-snapshot.json')
+  let stat
+  try { stat = statSync(path) } catch { return [] }
+  const cached = _notesCache.get(name)
+  if (cached && cached.mtimeMs === stat.mtimeMs) return cached.notes
+  let notes = []
+  try {
+    const snapshot = JSON.parse(readFileSync(path, 'utf8'))
+    for (const record of snapshot?.documents || []) {
+      const shape = record?.state
+      if (shape?.typeName !== 'shape' || shape.type !== 'math-note') continue
+      const anchor = shape.meta?.sourceAnchor
+      const text = String(shape.props?.text || '').trim()
+      if (!text || !anchor || anchor.anchored === false || !Number.isFinite(Number(anchor.line)) || !anchor.file) continue
+      notes.push({ id: shape.id, text, file: String(anchor.file).replace(/^\.\//, ''), line: Number(anchor.line) })
+    }
+  } catch {
+    notes = []
+  }
+  _notesCache.set(name, { mtimeMs: stat.mtimeMs, notes })
+  return notes
 }
 
 function readProjectPages(name) {
@@ -366,6 +393,42 @@ function searchContent(query, options = {}) {
   let pagesFor = null
   _closureCache = new Map()
   for (const project of projects) {
+    // Tags: a note anchored to a line finds that place by its own words, read
+    // with the paragraph it is on, so "the mean and the prior guess" finds a
+    // passage that is all mathematics.
+    const sourceRoot = resolve(projectsDir, project.name, 'source')
+    for (const note of readProjectNotes(project.name)) {
+      let paragraph = ''
+      try {
+        const block = documentBlocks(readSourceText(resolveContainedPath(sourceRoot, note.file)))
+          .find(b => b.start <= note.line && note.line <= b.end + 1)
+        paragraph = block?.text || ''
+      } catch { paragraph = '' }
+      const hay = `${note.text}\n${paragraph}`.toLowerCase()
+      if (!terms.every(term => hay.includes(term))) continue
+      if (pages === null || pagesFor !== project.name) { pages = readProjectPages(project.name); pagesFor = project.name }
+      const cardPage = cardPageFor(project.name, note.file, pages)
+      const snippet = documentSearchExcerpt(note.text, q, terms)
+      rows.push({
+        source: 'project',
+        type: 'document_content',
+        id: `document:${project.name}:note:${note.id}`,
+        timestamp: projectSearchTimestamp(project),
+        project: project.name,
+        doc: project.name,
+        title: project.title || project.name,
+        text: snippet,
+        snippet,
+        page: null,
+        file: note.file,
+        line: note.line,
+        cardUrl: cardPage ? `/docs/${project.name}/${cardPage}` : null,
+        label: `${note.file}:${note.line} · tag`,
+        anchor: null,
+        sourceKind: 'note',
+        score: 150 + (note.text.toLowerCase().includes(q.toLowerCase()) ? 80 : 0),
+      })
+    }
     const entries = readProjectSourceSearchEntries(project)
     for (const entry of entries) {
       const hay = `${entry.title || ''} ${entry.label || ''} ${entry.text || ''}`.toLowerCase()

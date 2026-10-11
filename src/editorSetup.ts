@@ -1,3 +1,4 @@
+import { nearestMarkedLine } from './htmlSourceAnchors'
 import {
   getIndicesBetween,
   react,
@@ -64,6 +65,45 @@ type AnnotationMeta = {
   clusterId?: string
   anchorCanvasX?: number
   anchorCanvasY?: number
+}
+
+/**
+ * Move a note that arrived beside its page onto its anchored line, once the
+ * page has drawn that line: y = line - 100, as the remap places notes. Then it
+ * is an ordinary anchored note, which the remap keeps there after rebuilds.
+ */
+async function placeNoteOnAnchor(editor: Editor, shapeId: TLShape['id']) {
+  const started = Date.now()
+  let foundAt = 0
+  // Kept on the line while the page settles -- figures load after the text and
+  // each one moves the line down -- then left to the reader.
+  while (!editor.isDisposed && Date.now() - started < 30_000 && (!foundAt || Date.now() - foundAt < 15_000)) {
+    const shape = editor.getShape(shapeId)
+    const anchor = (shape?.meta as any)?.sourceAnchor
+    if (!shape || !anchor || !(shape.meta as any)?.placeOnAnchor) return
+    // The rendered page's own source-line markers, as a card is placed: the
+    // nearest line the page marks, since a marker sits on a paragraph's first line.
+    const page = anchor.shapeId ? editor.getShape(anchor.shapeId) as any : null
+    const bounds = page ? editor.getShapePageBounds(page.id) : null
+    const at = page && bounds ? nearestMarkedLine(page, bounds, Number(anchor.line), anchor.file) : null
+    if (at) {
+      if (!foundAt) foundAt = Date.now()
+      // An open note sits 100 above its line, as the remap places notes; a dot
+      // (a tag) sits on the line itself.
+      const y = (shape.props as any)?.collapsed ? at.canvasY + 6 : at.canvasY - 100
+      if (Math.abs(shape.y - y) > 1) editor.updateShape({ id: shape.id, type: shape.type, y })
+    }
+    await new Promise(r => setTimeout(r, 500))
+  }
+  const shape = editor.getShape(shapeId)
+  if (foundAt && shape) editor.updateShape({ id: shape.id, type: shape.type, meta: { ...shape.meta, placeOnAnchor: false } })
+}
+
+/** Notes still waiting to be placed when the document opens: they arrived while it was closed. */
+function placePendingNotes(editor: Editor) {
+  for (const shape of editor.getCurrentPageShapes()) {
+    if ((shape.type as string) === 'math-note' && (shape.meta as any)?.placeOnAnchor) void placeNoteOnAnchor(editor, shape.id)
+  }
 }
 
 /**
@@ -1026,12 +1066,18 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
   }
 
   makeSureShapesAreAtBottom()
+  placePendingNotes(editor)
   // Only re-sort when a NEW shape is created (and only if it's not one of our page shapes).
   // Skip the change handler entirely — page shapes are locked and can't move, so z-order
   // only needs fixing when new user shapes (notes, drawings) appear.
   editor.sideEffects.registerAfterCreateHandler('shape', (shape, source) => {
     if (!shapeIdSet.has(shape.id)) {
       makeSureShapesAreAtBottom()
+      // An agent's note on a rendered page arrives beside it carrying its line;
+      // only this browser knows where the line is drawn.
+      if ((shape.type as string) === 'math-note' && (shape.meta as any)?.placeOnAnchor) {
+        void placeNoteOnAnchor(editor, shape.id)
+      }
       // Stamp creation time + authorId (if not already set by server/MCP).
       // In viewer mode, also stamp draft:true — shapes sync normally but are
       // hidden from presenter until published. (The old remove+mergeRemoteChanges

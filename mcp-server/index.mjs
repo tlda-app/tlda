@@ -2064,6 +2064,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           width: { type: 'number', description: 'Explicit width in pixels (overrides size preset).' },
           height: { type: 'number', description: 'Explicit height in pixels (overrides size preset).' },
           side: { type: 'string', description: 'Place note to "left" or "right" of page (default: right)' },
+          collapsed: { type: 'boolean', description: 'Place the note folded to a dot (a tag): it shows its text on hover and opens on a tap. Use it to tag a passage with the words the reader would search for it by — search finds the place by a note\'s words as well as the source\'s.' },
           file: { type: 'string', description: 'Path to a file whose content becomes the note text. With `selector`, selects Markdown from this file as the note text and records source provenance. Also used as source file path for multi-file projects (e.g. "appendix.tex").' },
           selector: { type: 'string', description: 'CSS selector within `file` selecting Markdown structure. Bare heading ids are accepted as shorthand, e.g. `the-plan` means `#the-plan`.' },
           choices: { type: 'array', items: { type: 'string' }, description: 'Multiple-choice options rendered as tappable buttons. User selection is readable via annotations. Mutually exclusive with `options_file`.' },
@@ -2931,7 +2932,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   if (name === 'note' && !args.id) {
-    const { project: doc, line, page: pageNum, color, size, width, height, side, text_anchor, options_file: optionsFile } = args;
+    const { project: doc, line, page: pageNum, color, size, width, height, side, text_anchor, options_file: optionsFile, collapsed } = args;
     let { text, choices, file } = args;
     let effectiveSize = size;
     let markdownSelectorSource = null;
@@ -2978,12 +2979,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return { content: [{ type: 'text', text: 'Missing required parameter: text (or options_file or file)' }], isError: true };
     }
     try {
-      const result = await addAnnotation(doc, line, text, { color, size: effectiveSize, width, height, side, file, choices, page: pageNum, markdownSelectorSource });
+      const result = await addAnnotation(doc, line, text, { color, size: effectiveSize, width, height, side, file, choices, page: pageNum, markdownSelectorSource, collapsed: collapsed === true });
       if (!result.ok) return { content: [{ type: 'text', text: result.error }], isError: true };
       const choicesNote = choices?.length ? `\n  choices: ${choices.join(' | ')}` : '';
       const refValidation = validateRefs(text, doc);
       const refWarning = formatRefWarnings(refValidation);
-      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${choicesNote}${refWarning}` }] };
+      return { content: [{ type: 'text', text: `Created ${result.shapeId}\n  ${line ? `line ${line}` : `page ${pageNum}`} → ${result.placedBesidePage ? 'beside the rendered page; the viewer moves it onto the line' : `page ${result.page}, canvas (${result.x.toFixed(0)}, ${result.y.toFixed(0)})`}\n  "${text.slice(0, 60)}${text.length > 60 ? '...' : ''}"${choicesNote}${refWarning}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
     }

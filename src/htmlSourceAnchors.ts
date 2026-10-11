@@ -308,3 +308,21 @@ export function htmlSourceLineCanvasPosition(
     canvasY: context.pageY + localY,
   }
 }
+
+/**
+ * Where `line` lands on a rendered page, or the nearest line near it that the
+ * render marks: a fence like `::: {#exr-…}` carries no marker of its own, and
+ * the block it opens is where the reader means. Null while the page has not
+ * drawn the place yet.
+ */
+export function nearestMarkedLine(page: any, bounds: any, line: number, file?: string) {
+  for (let d = 0; d <= 30; d++) {
+    for (const candidate of d === 0 ? [line] : [line + d, line - d]) {
+      if (candidate < 1) continue
+      const at = htmlSourceLineCanvasPosition(page, bounds, candidate, file)
+      if (at === null) return null
+      if ('canvasY' in at) return { line: candidate, canvasY: at.canvasY }
+    }
+  }
+  return null
+}

@@ -73,6 +73,7 @@ async function getShapes(projectName, server, typeFilter) {
 export async function stageNote(doc, line, text, {
   color = 'orange', size, width, height, side = 'right', file, choices, page: pageNum,
   server, fleetId = process.env.FLEET_ID, fleetName = process.env.FLEET_NAME, markdownSelectorSource,
+  collapsed = false,
 } = {}) {
   const dims = resolveSize({ size, width, height });
   width = dims.width;
@@ -82,7 +83,15 @@ export async function stageNote(doc, line, text, {
   let linePos;
   if (line) {
     linePos = lookupLine(doc, line, file);
-    if (!linePos) return { ok: false, error: `Line ${line}${file ? ' in ' + path.basename(file) : ''} not found in lookup.json for doc "${doc}"` };
+    // A rendered page (Quarto, Markdown) has no lookup.json: where a line
+    // lands is known only to the browser that drew it. The note goes beside
+    // the page carrying the line, and the viewer moves it onto the line, as a
+    // card does. This used to refuse every note on a Quarto document.
+    if (!linePos) {
+      const htmlNote = await stageHtmlNote(doc, line, text, { color, width, height, side, file, choices, server, fleetId, fleetName, markdownSelectorSource, collapsed });
+      if (htmlNote) return htmlNote;
+      return { ok: false, error: `Line ${line}${file ? ' in ' + path.basename(file) : ''} not found in lookup.json for doc "${doc}", and it has no rendered page on its canvas to place the note beside` };
+    }
   } else if (pageNum) {
     linePos = { page: pageNum, x: 0, y: 150, texFile: null, content: '' };
   } else {
@@ -120,7 +129,7 @@ export async function stageNote(doc, line, text, {
     rotation: 0,
     isLocked: false,
     opacity: 1,
-    props: { w: width, h: height, text, color, autoSize: true, ...(choices?.length ? { choices, selectedChoice: -1 } : {}) },
+    props: { w: width, h: height, text, color, autoSize: true, ...(collapsed ? { collapsed: true } : {}), ...(choices?.length ? { choices, selectedChoice: -1 } : {}) },
     meta: {
       sourceAnchor: { file: `./${linePos.texFile || doc + '.tex'}`, line, column: -1, content: linePos.content },
       ...(fleetId ? { fleet_id: fleetId } : {}),
@@ -133,6 +142,44 @@ export async function stageNote(doc, line, text, {
 
   await postShape(doc, shape, server);
   return { ok: true, shapeId, page: linePos.page, x, y };
+}
+
+async function stageHtmlNote(doc, line, text, {
+  color, width, height, side, file, choices, server, fleetId, fleetName, markdownSelectorSource, collapsed,
+}) {
+  const docPages = await readJson(doc, 'page-info.json');
+  const pages = Array.isArray(docPages) ? docPages : [];
+  const docPage = (file ? pages.find(p => p?.source?.file === file || p?.file === file) : null) || pages[0];
+  if (!docPage?.file) return null;
+  const all = await getShapes(doc, server);
+  const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
+    && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
+  if (!target) return null;
+  let maxIndex = 'a1';
+  for (const s of all) if (s.typeName === 'shape' && s.index && s.index > maxIndex) maxIndex = s.index;
+  const x = side === 'left' ? target.x - width - 20 : target.x + (target.props?.w || 800) + 10;
+  const y = target.y;
+  const shapeId = generateShapeId();
+  await postShape(doc, {
+    id: shapeId,
+    type: 'math-note',
+    typeName: 'shape',
+    x, y,
+    rotation: 0,
+    isLocked: false,
+    opacity: 1,
+    props: { w: width, h: height, text, color, autoSize: true, ...(collapsed ? { collapsed: true } : {}), ...(choices?.length ? { choices, selectedChoice: -1 } : {}) },
+    meta: {
+      sourceAnchor: { anchored: true, file: file || docPage.source?.file || target.props?.source || '', line, page: 0, shapeId: target.id },
+      placeOnAnchor: true,
+      ...(fleetId ? { fleet_id: fleetId } : {}),
+      ...(fleetName ? { friendly_name: fleetName } : {}),
+      ...(markdownSelectorSource ? { markdownSelectorSource } : {}),
+    },
+    parentId: 'page:page',
+    index: getIndexAbove(maxIndex),
+  }, server);
+  return { ok: true, shapeId, page: 1, x, y, placedBesidePage: true };
 }
 
 // ---- cards: another document beside a line ----
