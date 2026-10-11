@@ -25,7 +25,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${DATABASE_HTTP}/api/classroom${path}`, {
     // The classroom identity may ride as the HttpOnly cookie — the
     // instructor's after the handoff redeem — and a bare fetch sends neither
-    // the header nor the cookie. Same-origin keeps both carriers attached.
+    // the header nor the cookie. The URL names DATABASE_HTTP, so the cookie
+    // travels only while the page is served from that origin. From a static
+    // host the request is cross-origin and carries the student token header
+    // only; the instructor cookie needs credentialed CORS (a named origin and
+    // Allow-Credentials on the server), which is not built.
     credentials: 'same-origin',
     ...init,
     headers: {
