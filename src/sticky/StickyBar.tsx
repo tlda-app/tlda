@@ -37,6 +37,8 @@ import {
 import './StickyBar.css'
 
 interface StickyBarProps {
+  /** The document's room, which a returned sticky's copy is placed over. */
+  roomId: string
   documentEditor: Editor | null
   /** The write target's canvas. */
   targetEditor: Editor | null
@@ -81,6 +83,7 @@ function intoLayer(shape: TLShapePartial, documentEditor: Editor, editor: Editor
 }
 
 function OpenSticky({
+  roomId,
   doc,
   documentEditor,
   targetEditor,
@@ -88,7 +91,7 @@ function OpenSticky({
   targetMine,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const { token, status, seed, inMine } = session
+  const { token, status, seed, inMine, marks } = session
   // The sticky's own recording, beside any other that is running.
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
   const [elapsed, setElapsed] = useState(0)
@@ -237,11 +240,13 @@ function OpenSticky({
           x: frame.x,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
+          // A marking sticky remembers whose answer it marks, so it can be returned.
+          meta: marks ? { marks: { ...marks, bookRoomId: roomId } } : {},
         })
       }, { ignoreShapeLock: true })
       endStickySession()
     })()
-  }, [status, token, editor, doc])
+  }, [status, token, editor, doc, marks, roomId])
 
   return (
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">

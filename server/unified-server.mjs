@@ -6310,6 +6310,23 @@ app.use('/api/classroom', createClassroomRouter({
     replaceRoomSnapshot(destinationRoomId, projected)
     return markCount
   },
+  // Puts shapes into a room as its other writers would, through the live room,
+  // so whoever has it open sees them arrive. A shape whose page the room does
+  // not have yet (a layer nobody has opened) gets that page with it. Answers
+  // with the ids it read back afterwards, not the ids it was asked to write.
+  putRoomRecords: async (roomId, records) => {
+    const room = await getOrCreateRoom(roomId)
+    await room.updateStore(store => {
+      for (const record of records) {
+        const pageId = record.parentId
+        if (typeof pageId === 'string' && pageId.startsWith('page:') && !store.get(pageId)) {
+          store.put({ id: pageId, typeName: 'page', name: 'Page 1', index: 'a1', meta: {} })
+        }
+        store.put(record)
+      }
+    })
+    return records.map(record => record.id).filter(id => room.getRecord(id))
+  },
 }))
 
 // Handwriting recognition (MyScript proxy)

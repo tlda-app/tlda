@@ -4,8 +4,10 @@
  * component.
  */
 
-import { useMemo } from 'react'
-import { HTMLContainer, Tldraw, stopEventPropagation, type TLAnyShapeUtilConstructor } from 'tldraw'
+import { useMemo, useState } from 'react'
+import { HTMLContainer, Tldraw, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
+import { classroomApi } from '../classroom/api'
+import type { StickyMarks } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
 import { useDocViewPlayback } from '../recording/useDocViewPlayback'
 import { documentShapeUtils } from '../recording/docViewPlayback'
@@ -33,6 +35,53 @@ function uncullable(utils: TLAnyShapeUtilConstructor[]): TLAnyShapeUtilConstruct
 }
 
 const PLAYER_COMPONENTS = { Background: null, Grid: null }
+
+interface StickyMarksMeta extends StickyMarks {
+  bookRoomId: string
+  returned?: { recordingId: string; at: string }
+}
+
+/**
+ * Return, on a marking sticky: the server copies the sticky and its recording
+ * into the student's own layer and marks their submission returned. The
+ * sticky here stays the marker's and remembers that it went.
+ */
+function ReturnSticky({ shape, marks }: { shape: AvStickyShape; marks: StickyMarksMeta }) {
+  const editor = useEditor()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (marks.returned) {
+    return <span className="tlda-av-sticky-returned" title={`Returned ${new Date(marks.returned.at).toLocaleString()}`}>returned to {marks.studentName}</span>
+  }
+  const send = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const sticky = editor.getShape(shape.id as TLShapeId)
+      const { returnedSticky } = await classroomApi.returnSticky(marks.assignmentId, marks.studentId, {
+        problemId: marks.problemId,
+        bookRoomId: marks.bookRoomId,
+        sticky,
+      })
+      // Through the store: the layer may not be the write target by now, and a
+      // read-only editor ignores updates.
+      editor.store.update(shape.id as TLShapeId, record => ({
+        ...record,
+        meta: { ...record.meta, marks: { ...marks, returned: { recordingId: returnedSticky.recordingId, at: new Date().toISOString() } } },
+      }))
+    } catch (failure) {
+      setError(`Not returned: ${(failure as Error).message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button type="button" onClick={send} disabled={busy}>{busy ? 'Returning…' : `Return to ${marks.studentName}`}</button>
+      {error && <span className="tlda-av-sticky-error" role="alert">{error}</span>}
+    </>
+  )
+}
 
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const { w, h, doc, recordingId, originX, originY } = shape.props
@@ -92,6 +141,9 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
+        {(shape.meta as { marks?: StickyMarksMeta }).marks && (
+          <ReturnSticky shape={shape} marks={(shape.meta as { marks: StickyMarksMeta }).marks} />
+        )}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
     </HTMLContainer>

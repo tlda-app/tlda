@@ -11,8 +11,8 @@ import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
 import { deriveClassroomHandout, frozenClassroomTemplate } from '../lib/classroom-handout.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
-import { existsSync, readFileSync } from 'node:fs'
-import { gradingDraftRoomId, gradingReturnedRoomId } from '../../shared/classroom-rooms.mjs'
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { gradingDraftRoomId, gradingReturnedRoomId, studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'
 
 /**
  * The stored recording for one layer id, or null. Read off disk here rather
@@ -28,6 +28,33 @@ function readAnswerRecording(contentRef, layerId) {
   } catch {
     return null
   }
+}
+
+/** A recording id that names a file in a recordings directory and nothing else. */
+const RECORDING_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * Copy a sticky's recording for the student it is returned to.
+ *
+ * A copy rather than access to the original: the copy carries the answer it
+ * marks, which is what lets its student play it (the answer-thread rule in
+ * `requireRecordingAccess`), and the original stays the marker's. Written
+ * beside the original, under the chapter the sticky was written on.
+ */
+function copyStickyRecording(doc, recordingId, answer) {
+  const dir = join(projectDir(String(doc)), 'recordings')
+  const source = join(dir, `${recordingId}.json`)
+  const sourceAudio = join(dir, `${recordingId}.audio`)
+  if (!existsSync(source)) return { error: `No recording ${recordingId} is stored under ${doc}` }
+  if (!existsSync(sourceAudio)) return { error: `Recording ${recordingId} under ${doc} has no audio yet; it may still be uploading` }
+  const meta = JSON.parse(readFileSync(source, 'utf8'))
+  const id = `${recordingId}-r${crypto.randomBytes(4).toString('hex')}`
+  copyFileSync(sourceAudio, join(dir, `${id}.audio`))
+  // The metadata last, and atomically: a reader that finds it finds the audio.
+  const path = join(dir, `${id}.json`)
+  writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, answer }))
+  renameSync(`${path}.tmp`, path)
+  return { id }
 }
 
 const require = createRequire(import.meta.url)
@@ -357,7 +384,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, copyRoomStore = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, copyRoomStore = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   // The manifest and icon name a course and a project — neither is student
   // information — so they are open. The bearer check that used to sit here
@@ -1140,6 +1167,51 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
         return res.status(400).json({ error: 'A recording layer needs a problem to belong to' })
       }
       res.json({ ...store.returnFeedback(req.params.assignmentId, req.params.studentId), returnedMarks, returnedLayerId })
+    } catch (error) {
+      if (!missingSubmission(error)) throw error
+      res.status(404).json({ error: 'Submission not found' })
+    }
+  })
+
+  // Return a marking sticky: a copy of it, and of its recording, to the student
+  // whose answer it marks, in their own layer on the chapter it was written on.
+  // The marker keeps theirs. See docs/layer-to-frame.md.
+  router.post('/assignments/:assignmentId/submissions/:studentId/return-sticky', instructorForAssignment, async (req, res) => {
+    try {
+      if (typeof putRoomRecords !== 'function') throw new Error('room writes are not configured')
+      const problemId = String(req.body?.problemId || '')
+      const bookRoomId = String(req.body?.bookRoomId || '')
+      const sticky = req.body?.sticky
+      if (!problemId || !bookRoomId) return res.status(400).json({ error: 'A returned sticky needs the problem it marks and the chapter room it was written on' })
+      if (sticky?.typeName !== 'shape' || sticky?.type !== 'av-sticky') {
+        return res.status(400).json({ error: `Only a sticky can be returned; got ${sticky?.typeName ?? 'nothing'} ${sticky?.type ?? ''}`.trim() })
+      }
+      const recordingId = String(sticky.props?.recordingId || '')
+      if (!RECORDING_ID.test(recordingId)) return res.status(400).json({ error: `The sticky's recording id ${JSON.stringify(recordingId)} is not one` })
+      const submission = store.getSubmission(req.params.assignmentId, req.params.studentId, { includeDrafts: true })
+      if (!submission) return res.status(404).json({ error: 'Submission not found' })
+      // Marking material lives in the book: the sticky's recording is filed
+      // under the solutions chapter, like every marking layer.
+      const solutionsDocKey = store.getAssignment(req.params.assignmentId)?.solutionsDocKey
+      if (sticky.props.doc !== solutionsDocKey) {
+        return res.status(409).json({ error: `The sticky was recorded under ${sticky.props.doc}, not this assignment's solutions chapter ${solutionsDocKey}` })
+      }
+      const answer = { submissionRoomId: `doc-${submission.contentRef}`, problemId }
+      const copied = copyStickyRecording(solutionsDocKey, recordingId, answer)
+      if (copied.error) return res.status(404).json({ error: copied.error })
+      const roomId = studentOverlayRoomId(bookRoomId, req.params.studentId)
+      const shapeId = `shape:returned-${crypto.randomBytes(8).toString('hex')}`
+      const placed = await putRoomRecords(roomId, [{
+        ...sticky,
+        id: shapeId,
+        isLocked: false,
+        props: { ...sticky.props, recordingId: copied.id },
+        meta: { returnedFrom: { recordingId, problemId } },
+      }])
+      if (!placed.includes(shapeId)) {
+        return res.status(500).json({ error: `The sticky's copy ${shapeId} was written to ${roomId} but is not there on reading it back; the submission was not marked returned` })
+      }
+      res.json({ ...store.returnFeedback(req.params.assignmentId, req.params.studentId), returnedSticky: { roomId, shapeId, recordingId: copied.id } })
     } catch (error) {
       if (!missingSubmission(error)) throw error
       res.status(404).json({ error: 'Submission not found' })

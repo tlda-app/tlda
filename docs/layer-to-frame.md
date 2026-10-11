@@ -151,8 +151,17 @@ here is the two copies and the ink together. The copies pass through the
 layer's room while the sticky is written, and after wrap live only in its
 recording.
 
-This replaces the marking overlay as what the pick opens. There is no Return
-yet; it is sticky send. `MarkingInkOverlay` and its grading-draft rooms are no
+**Return** is send for a marking sticky. The sticky remembers the answer it
+marks (`meta.marks`), and its transport offers Return to that student. The
+server (`POST /api/classroom/assignments/:a/submissions/:s/return-sticky`)
+copies the sticky's recording to a new one tagged with the answer, which is
+what lets that student, and only them, play it; puts a copy of the sticky in
+the student's own Mine on the same chapter, at the same place; reads the copy
+back; and only then marks the submission returned. The marker's sticky stays
+in their Mine and shows that it was returned. The student can move or delete
+their copy like anything else of theirs.
+
+This replaces the marking overlay as what the pick opens. `MarkingInkOverlay` and its grading-draft rooms are no
 longer mounted, and go when send lands. Marking during a recorded class
 records the sticky alongside the lecture, so the marks stay in the marker's
 Mine and out of the lecture.

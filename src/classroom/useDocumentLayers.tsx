@@ -254,6 +254,7 @@ export function useDocumentLayers({
       {/* Any reader may write a sticky, in a layer they already have. */}
       <StickyBar
         key={`${resetKey}:sticky`}
+        roomId={roomId}
         documentEditor={documentEditor}
         targetEditor={targetEditor}
         mineEditor={overlayEditors.get('mine') ?? null}

@@ -87,7 +87,11 @@ async function openMarkingSticky(pair: ActiveMarkingPair, editor: Editor, projec
       props: { w, h: answerCopy.cssH * pagePerCss, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
     },
   ]
-  await startSticky(projectName, { seed, inMine: true })
+  await startSticky(projectName, {
+    seed,
+    inMine: true,
+    marks: { assignmentId: pair.assignmentId, studentId: pair.studentId, problemId: `ans-${pair.exerciseId}`, studentName: pair.displayName },
+  })
   const linked = [...solutionCopy.linked, ...answerCopy.linked]
   if (linked.length) {
     setStickySession({ error: `Copied with ${linked.length} part(s) still linked to where they came from, because they could not be fetched: ${linked.slice(0, 3).join('; ')}${linked.length > 3 ? '; …' : ''}` })

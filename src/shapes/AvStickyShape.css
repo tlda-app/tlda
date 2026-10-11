@@ -78,3 +78,14 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+.tlda-av-sticky-returned {
+  white-space: nowrap;
+}
+
+.tlda-av-sticky-error {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #d9342b;
+}

@@ -125,6 +125,14 @@ export const classroomApi = {
    * student. It names no problem because it carries no marks, so `returnedMarks`
    * comes back null — that is this operation's correct answer, not a failure.
    */
+  /**
+   * Return a marking sticky: the server copies it and its recording into the
+   * student's own layer on the chapter, and marks the submission returned.
+   * `sticky` is the shape record as it stands in the marker's layer.
+   */
+  returnSticky: (assignmentId: string, studentId: string, body: { problemId: string; bookRoomId: string; sticky: unknown }) => request<Submission & { returnedSticky: { roomId: string; shapeId: string; recordingId: string } }>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return-sticky`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }),
   returnFeedback: (assignmentId: string, studentId: string) => request<Submission>(`/assignments/${encodeURIComponent(assignmentId)}/submissions/${encodeURIComponent(studentId)}/return`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
   }),
