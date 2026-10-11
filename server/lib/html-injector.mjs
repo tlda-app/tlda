@@ -316,6 +316,22 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     return out;
   }
 
+  // The title of the callout that holds a closed (collapsed) block, without the screen-reader
+  // word Quarto puts in front of it ("Note", "Warning"). Empty when the callout has no title.
+  function tldaCalloutTitle(host) {
+    var callout = host.closest ? host.closest('.callout') : null;
+    var titleEl = callout && callout.querySelector ? callout.querySelector('.callout-title-container') : null;
+    if (!titleEl) return '';
+    var title = '';
+    var kids = titleEl.childNodes || [];
+    for (var kidIndex = 0; kidIndex < kids.length; kidIndex++) {
+      var kid = kids[kidIndex];
+      if (kid.nodeType === 1 && kid.classList && kid.classList.contains('screen-reader-only')) continue;
+      title += kid.nodeType === 1 ? tldaReadableBlockText({ childNodes: [kid] }) : (kid.nodeType === 3 ? kid.textContent : '');
+    }
+    return title.replace(/\\s+/g, ' ').trim();
+  }
+
   function tldaMeasureRenderedLines(candidatesSelector) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
@@ -384,7 +400,15 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         }
         line.words.push(word.word);
       });
-      if (lines.length) {
+      // A block inside a closed (collapsed) callout has no layout box, so it has no rendered lines
+      // and used to be dropped, though a reader can open the callout. A widened request keeps it,
+      // marked with the callout it is closed in.
+      var closedCallout = null;
+      if (widenedRequest && !lines.length && block.closest) {
+        var closedHost = block.closest('.callout-collapse');
+        if (closedHost && getComputedStyle(closedHost).display === 'none') closedCallout = closedHost;
+      }
+      if (lines.length || closedCallout) {
         // A widened request (the chapter view passes a candidate selector;
         // the deck walk never does) gets two additions on the block shape:
         //   - tables join cells with " | " and rows with " / ", because a
@@ -424,7 +448,10 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
           var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
           entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
-          entry.rect = blockRect ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
+          entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
+          if (closedCallout) {
+            entry.closedCallout = { id: closedCallout.id || null, title: tldaCalloutTitle(closedCallout) };
+          }
         }
         blocks.push(entry);
       }

@@ -169,6 +169,11 @@ export function blockLine(block) {
   return text
 }
 
+function sameClosedCallout(a, b) {
+  if (a.id || b.id) return a.id === b.id
+  return String(a.title || '') === String(b.title || '')
+}
+
 /**
  * Assemble the MCP content array for a chapter view: one text block (header
  * + selected blocks) and the capture image. The image URL line that makes the
@@ -181,7 +186,26 @@ export function assembleChapterViewText({ project, pageFile, sourceFile, sourceR
     `${blocks.length} blocks · captured ${capturedAt} · artifact ${String(artifactId).slice(0, 12)}`,
     '(Figures and layout are in the capture image; captions, tables and display math also appear below as text.)',
   ].join('\n')
-  const body = blocks.map(blockLine).filter(line => line !== '')
+  const body = []
+  for (let i = 0; i < blocks.length; i++) {
+    const closed = blocks[i].closedCallout
+    if (!closed) {
+      const line = blockLine(blocks[i])
+      if (line !== '') body.push(line)
+      continue
+    }
+    // Consecutive blocks closed in the same callout are one marked group: an agent must see what a
+    // reader could open, and must not take it for text that is on the page.
+    const group = []
+    while (i < blocks.length && blocks[i].closedCallout && sameClosedCallout(blocks[i].closedCallout, closed)) {
+      const line = blockLine(blocks[i])
+      if (line !== '') group.push(line)
+      i++
+    }
+    i--
+    const title = String(closed.title || '').trim()
+    body.push([`[closed callout${title ? `: ${title}` : ''}]`, ...group, '[end closed callout]'].join('\n'))
+  }
   return `${header}\n\n${body.join('\n\n')}`
 }
 
