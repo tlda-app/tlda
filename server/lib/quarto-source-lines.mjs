@@ -29,6 +29,14 @@ import { JSDOM } from 'jsdom'
 
 const SENTINEL = (line) => `<!--tlda:${line}-->`
 const SENTINEL_RE = /^\s*tlda:(\d+)\s*$/
+// A block that comes from an INCLUDED file carries its file with it. The root
+// file's stamp (`data-source-line`) keeps meaning "a line of the root", so a
+// reader that predates this attribute sees an included block exactly as it
+// always did -- as an unstamped one -- instead of mistaking `part2.qmd` line 34
+// for root line 34. The path is percent-encoded so nothing in a file name can
+// end the HTML comment it travels in.
+const INCLUDE_SENTINEL = (file, line) => `<!--tlda-inc:${encodeURIComponent(file)}:${line}-->`
+const INCLUDE_SENTINEL_RE = /^\s*tlda-inc:([^:\s]+):(\d+)\s*$/
 
 const BLOCK_TAGS = new Set([
   'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'PRE',
@@ -87,7 +95,10 @@ function isAtxHeadingLine(line) {
  * Place sentinel comments into a copy of qmd source. Returns the marked
  * text plus the marker list (ascending, 1-based source lines).
  */
-export function injectQuartoSourceLines(sourceText) {
+export function injectQuartoSourceLines(sourceText, { file = null } = {}) {
+  // `file` names an INCLUDED file: its markers then carry that file, and the
+  // rendered blocks are stamped `data-source-inc` instead of `data-source-line`.
+  const sentinel = file ? (line) => INCLUDE_SENTINEL(file, line) : SENTINEL
   // Normalize line endings in the marked copy only (the original bytes are
   // restored before staging): a trailing `\r` would turn an inline sentinel
   // into a standalone line and misattribute it to the following block.
@@ -96,9 +107,9 @@ export function injectQuartoSourceLines(sourceText) {
   const clean = String(sourceText ?? '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .filter((line) => !/^\s*<!--tlda:\d+-->\s*$/.test(line))
+    .filter((line) => !/^\s*<!--tlda(?:-inc:[^:\s]+)?:\d+-->\s*$/.test(line))
     .join('\n')
-    .replace(/ <!--tlda:\d+-->/g, '')
+    .replace(/ <!--tlda(?:-inc:[^:\s]+)?:\d+-->/g, '')
   const lines = clean.split('\n')
   const fmEnd = frontMatterEnd(lines)
   const md = new MarkdownIt({ html: true })
@@ -127,9 +138,9 @@ export function injectQuartoSourceLines(sourceText) {
       // same as the clean line and stamps the same h2.
       const trailingGroup = TRAILING_BRACE_GROUP_RE.exec(line)
       if (trailingGroup) {
-        mark(index, SENTINEL(start + 1), 'before-attr', start + 1, { suffix: trailingGroup[0] })
+        mark(index, sentinel(start + 1), 'before-attr', start + 1, { suffix: trailingGroup[0] })
       } else {
-        mark(index, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+        mark(index, ` ${sentinel(start + 1)}`, 'trailing', start + 1)
       }
     } else if (token.type === 'paragraph_open') {
       if (token.hidden) continue
@@ -138,7 +149,7 @@ export function injectQuartoSourceLines(sourceText) {
       // Display-math opener: a lone `$$` paragraph at top level marks
       // own-line so the math block itself never carries inline content.
       if (token.level === 0 && end - start === 1 && DISPLAY_MATH_RE.test(first)) {
-        mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+        mark(start, sentinel(start + 1), 'own-line', start + 1)
         continue
       }
       if (structurallySignificant(first) || structurallySignificant(last)) continue
@@ -149,10 +160,10 @@ export function injectQuartoSourceLines(sourceText) {
         if (DISPLAY_MATH_RE.test(lines[i] ?? '')) { touchesMath = true; break }
       }
       if (touchesMath) continue
-      mark(end - 1, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+      mark(end - 1, ` ${sentinel(start + 1)}`, 'trailing', start + 1)
     } else if (token.type === 'fence' || token.type === 'code') {
       if (token.level !== 0) continue
-      mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+      mark(start, sentinel(start + 1), 'own-line', start + 1)
     }
     // Every other token (containers, closers, hrs, html blocks, inline):
     // no marker of its own. Containers mark through their children.
@@ -179,7 +190,8 @@ export function injectQuartoSourceLines(sourceText) {
 
 /**
  * Transfer sentinels in rendered quarto HTML onto blocks as
- * `data-source-line` and strip them. Inline (trailing) sentinels resolve to
+ * `data-source-line` (root file) or `data-source-inc="file:line"` (an included
+ * file) and strip them. Inline (trailing) sentinels resolve to
  * the nearest block ancestor; standalone (own-line) sentinels resolve to the
  * nearest following block. First marker wins; unknown comments are ignored.
  */
@@ -194,8 +206,19 @@ export function stampQuartoSourceLines(html) {
   let stamped = 0
   let unstamped = 0
   for (const comment of comments) {
-    const match = SENTINEL_RE.exec(String(comment.data ?? ''))
-    if (!match) continue
+    const data = String(comment.data ?? '')
+    const root = SENTINEL_RE.exec(data)
+    const included = root ? null : INCLUDE_SENTINEL_RE.exec(data)
+    if (!root && !included) continue
+    // What the block is stamped with: a root line, or `file:line` of an include.
+    const attribute = root ? 'data-source-line' : 'data-source-inc'
+    let value
+    if (root) value = root[1]
+    else {
+      let decoded
+      try { decoded = decodeURIComponent(included[1]) } catch { decoded = included[1] }
+      value = `${decoded}:${included[2]}`
+    }
     const prev = comment.previousSibling
     const inline = !!prev && prev.nodeType === 3 && /\S/.test(prev.textContent || '')
     let target = null
@@ -206,8 +229,21 @@ export function stampQuartoSourceLines(html) {
     } else {
       target = nextBlockElement(doc, comment)
     }
-    if (target && !target.hasAttribute('data-source-line')) {
-      target.setAttribute('data-source-line', match[1])
+    // An include's own-line marker (ahead of a code cell) can resolve past a cell
+    // that rendered nothing onto the NEXT visible block, which has a marker of
+    // its own. Left alone it would claim that block under the wrong line, and
+    // the block's true marker would lose first-wins. A block that carries
+    // another marker is that marker's to stamp, so this one steps aside. Root
+    // markers keep their existing behaviour: existing annotations are anchored
+    // to the lines they stamp today.
+    if (included && !inline && target && containsOtherSentinel(target, comment, dom.window.NodeFilter)) {
+      unstamped++
+      comment.remove()
+      continue
+    }
+    // First marker wins, across both kinds: a block belongs to one file.
+    if (target && !target.hasAttribute('data-source-line') && !target.hasAttribute('data-source-inc')) {
+      target.setAttribute(attribute, value)
       stamped++
     } else {
       unstamped++
@@ -218,6 +254,17 @@ export function stampQuartoSourceLines(html) {
     comment.remove()
   }
   return { html: dom.serialize(), stamped, unstamped }
+}
+
+function containsOtherSentinel(block, own, NF) {
+  const walker = block.ownerDocument.createTreeWalker(block, NF.SHOW_COMMENT)
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    if (node === own) continue
+    const data = String(node.data ?? '')
+    if (SENTINEL_RE.test(data) || INCLUDE_SENTINEL_RE.test(data)) return true
+  }
+  return false
 }
 
 function nextBlockElement(doc, comment) {
