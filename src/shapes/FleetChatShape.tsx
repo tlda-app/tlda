@@ -3092,12 +3092,23 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // runs through anchoredFollowPin, which holds the gap this comment wants
     // and refuses the one it did not foresee.
     else modelTopRef.current = Math.max(0, modelTopRef.current + topAdjustment)
+    // The frame that grew the row is the frame that must show the correction.
+    // The render below writes the same transform, but React paints it a frame
+    // or two later, and in between the content sits off by the growth: a card
+    // loading at the bottom dropped the newest message 247px below the panel
+    // for a frame, measured on the real surface. So place the slice now.
+    const slice = sliceRef.current
+    if (slice) {
+      let total = 0
+      for (const key of itemKeys) total += heightByKeyRef.current.get(key) ?? ANCHORED_ESTIMATED_ROW_HEIGHT
+      slice.style.transform = `translateY(${sensorTopRef.current - modelTopRef.current + Math.max(0, viewportHeight - total)}px)`
+    }
     setGeometryVersion(version => version + 1)
     // clampTop is deliberately no longer a dependency: this path no longer
     // clamps. It is still the right thing on scroll and on viewport resize.
     // persistKey labels the straddle-growth telemetry line above; it is the
     // panel's id and never changes mid-mount, so this adds no real churn.
-  }, [geometry.starts, tailTop, persistKey, viewportHeight, setTailMode, scrollSnapshot])
+  }, [geometry.starts, tailTop, persistKey, viewportHeight, setTailMode, scrollSnapshot, itemKeys])
 
   // What the panel is actually SHOWING, measured off the DOM and handed to the
   // freeze probe's seam 8.
@@ -3185,10 +3196,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // recorded height, so a first render is a row it has no height for yet and a
   // growth is a row whose height moved.
   //
-  // Coalesced onto one frame because a single card settling fires the observer
-  // for several rows at once, and each reconcile pass reads every row's
-  // getBoundingClientRect.
-  const reconcileFrameRef = useRef(0)
+  // Reconciled inside the callback, not deferred to the next frame: the
+  // observer delivers every row that changed in one callback, after layout and
+  // before paint, so this is the one moment a correction lands in the same
+  // frame as the growth. Deferred, the grown row painted first, unanchored.
   // The observer is built once and outlives every reconcileRowHeights identity,
   // so it reads the current one through a ref rather than capturing the first.
   const reconcileRowHeightsRef = useRef(reconcileRowHeights)
@@ -3196,16 +3207,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const rowSizeObserverRef = useRef<ResizeObserver | null>(null)
   if (!rowSizeObserverRef.current && typeof ResizeObserver !== 'undefined') {
     rowSizeObserverRef.current = new ResizeObserver(() => {
-      if (reconcileFrameRef.current) return
-      reconcileFrameRef.current = requestAnimationFrame(() => {
-        reconcileFrameRef.current = 0
-        reconcileRowHeightsRef.current()
-      })
+      reconcileRowHeightsRef.current()
     })
   }
 
   useEffect(() => () => {
-    if (reconcileFrameRef.current) cancelAnimationFrame(reconcileFrameRef.current)
     rowSizeObserverRef.current?.disconnect()
   }, [])
 
