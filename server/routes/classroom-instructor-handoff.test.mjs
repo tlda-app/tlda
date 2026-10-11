@@ -110,8 +110,11 @@ test('mint with the instructor token returns a code URL with no token in it, and
     assert.equal(minted.status, 201)
     assert.ok(minted.body.handoffUrl)
     assert.ok(minted.body.expiresAt)
-    assert.match(minted.body.handoffUrl, /workspace=classroom-problems/)
-    assert.match(minted.body.handoffUrl, new RegExp(`assignment=${ASSIGNMENT}`))
+    const destination = new URL(minted.body.handoffUrl)
+    assert.equal(destination.pathname, '/docs/hw-solutions/app/homework/hw.html')
+    assert.equal(destination.searchParams.get('course'), COURSE)
+    assert.equal(destination.searchParams.has('workspace'), false)
+    assert.equal(destination.searchParams.has('assignment'), false)
     // The URL carries the opaque code, never the per-person token.
     assert.doesNotMatch(minted.body.handoffUrl, new RegExp(token.slice(0, 8)))
     assert.equal(minted.body.token, undefined)
@@ -156,6 +159,54 @@ test('minting for another course, or an assignment outside the course, is refuse
       body: { assignment: 'elsewhere' }, classroomToken: token,
     })
     assert.equal(crossAssignment.status, 400)
+  })
+})
+
+test('assignment entry normalizes the book prefix and encodes each route segment', async () => {
+  await withSetup(async (store, token) => {
+    store.upsertAssignment({
+      ...store.getAssignment(ASSIGNMENT),
+      solutionsDocKey: 'solutions #1', bookPageFile: '_book/homework/week 1.html',
+    })
+    const minted = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+      body: { assignment: ASSIGNMENT }, classroomToken: token,
+    })
+    assert.equal(minted.status, 201)
+    assert.equal(new URL(minted.body.handoffUrl).pathname, '/docs/solutions%20%231/app/homework/week%201.html')
+  })
+})
+
+test('missing assignment book coordinates fail before minting any handoff', async () => {
+  await withSetup(async (store, token) => {
+    const original = store.getAssignment(ASSIGNMENT)
+    for (const missing of [['solutionsDocKey'], ['bookPageFile'], ['solutionsDocKey', 'bookPageFile']]) {
+      const id = `${ASSIGNMENT}-${missing.join('-')}`
+      store.upsertAssignment({ ...original, id, ...Object.fromEntries(missing.map(field => [field, null])) })
+      const denied = await routerCall(store, {
+        method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+        body: { assignment: id }, classroomToken: token,
+      })
+      assert.equal(denied.status, 409)
+      assert.equal(denied.body.error, `Assignment "${id}" in course "${COURSE}" has no solution book destination: missing ${missing.join(', ')}`)
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM instructor_browser_handoffs').get().n, 0)
+    }
+  })
+})
+
+test('a handoff without an assignment retains its existing destination', async () => {
+  await withSetup(async (store, token) => {
+    const minted = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+      body: {}, classroomToken: token,
+    })
+    assert.equal(minted.status, 201)
+    const destination = new URL(minted.body.handoffUrl)
+    assert.equal(destination.pathname, '/')
+    assert.equal(destination.searchParams.get('workspace'), 'classroom-problems')
+    assert.equal(destination.searchParams.has('assignment'), false)
+    assert.equal(destination.searchParams.get('course'), COURSE)
+    assert.ok(destination.searchParams.get('handoff'))
   })
 })
 

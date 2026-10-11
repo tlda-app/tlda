@@ -541,7 +541,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // a race he kept losing. Still single-use, still bound to one browser session,
   // still never returns a token value; only the window to spend it is longer.
   const INSTRUCTOR_HANDOFF_TTL_MS = 60 * 60 * 1000
-  function instructorHandoffUrl(req, courseId, transferCode, { assignment = '' } = {}) {
+  function instructorHandoffUrl(req, courseId, transferCode, assignment = null) {
     const protocol = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
     const origin = `${protocol}://${req.get('host')}`
     const url = new URL('/', origin)
@@ -549,8 +549,13 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     url.searchParams.delete('name')
     url.searchParams.delete('pwtab')
     url.searchParams.delete('pw')
-    url.searchParams.set('workspace', 'classroom-problems')
-    if (assignment) url.searchParams.set('assignment', assignment)
+    if (assignment) {
+      const page = assignment.bookPageFile.replace(/^_book\//, '')
+      url.pathname = ['docs', assignment.solutionsDocKey, 'app', ...page.split('/').filter(Boolean)]
+        .map(encodeURIComponent).join('/')
+    } else {
+      url.searchParams.set('workspace', 'classroom-problems')
+    }
     url.searchParams.set('course', courseId)
     url.searchParams.set('handoff', transferCode)
     return url.toString()
@@ -560,9 +565,14 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const instructor = store.instructorForToken ? store.instructorForToken(instructorToken) : null
     if (!instructor || instructor.courseId !== req.params.courseId) return res.status(401).json({ error: 'Unauthorized' })
     const assignment = String(req.body?.assignment || '').trim()
+    let row = null
     if (assignment) {
-      const row = store.getAssignment(assignment)
+      row = store.getAssignment(assignment)
       if (!row || row.courseId !== req.params.courseId) return res.status(400).json({ error: 'assignment is not in this course' })
+      const missing = ['solutionsDocKey', 'bookPageFile'].filter(field => !row[field])
+      if (missing.length) return res.status(409).json({
+        error: `Assignment "${assignment}" in course "${req.params.courseId}" has no solution book destination: missing ${missing.join(', ')}`,
+      })
     }
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.parse(createdAt) + INSTRUCTOR_HANDOFF_TTL_MS).toISOString()
@@ -577,7 +587,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     })
     // The handoff code IS the credential in this URL, and it is single-use
     // with a ten-minute expiry — the raw instructor token never appears here.
-    res.status(201).json({ handoffUrl: instructorHandoffUrl(req, req.params.courseId, transferCode, { assignment }), expiresAt })
+    res.status(201).json({ handoffUrl: instructorHandoffUrl(req, req.params.courseId, transferCode, row), expiresAt })
   })
   router.post('/courses/:courseId/device-transfer', (req, res) => {
     const principal = req.classroomPrincipal

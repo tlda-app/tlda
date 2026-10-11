@@ -76,7 +76,7 @@ function classroomServer({ withInstructorToken = true } = {}) {
         // The browser login: the CLI spends the minted token (same run, in
         // memory) and the server answers with the opaque code URL only.
         res.statusCode = 201
-        res.end(JSON.stringify({ handoffUrl: 'https://class.example/?workspace=classroom-problems&assignment=hw1&course=qtm285&handoff=opaque-code', expiresAt: new Date(Date.now() + 600000).toISOString() }))
+        res.end(JSON.stringify({ handoffUrl: 'https://class.example/docs/hw1-solutions/app/hw1-solution.html?course=qtm285&handoff=opaque-code', expiresAt: new Date(Date.now() + 600000).toISOString() }))
       } else {
         res.statusCode = 404
         res.end(JSON.stringify({ error: `unexpected ${req.method} ${req.url}` }))
@@ -257,6 +257,8 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     assert.equal(fixture.requests[9].classroomToken, 'minted-instructor-token')
     assert.deepEqual(fixture.requests[9].body, { assignment: 'hw1' })
     assert.match(result.stdout, /Instructor login: .*handoff=opaque-code/m)
+    assert.match(result.stdout, /^  Marking: +https:\/\/class\.example\/docs\/hw1-solutions\/app\/hw1-solution\.html\?course=qtm285$/m)
+    assert.doesNotMatch(result.stdout, /workspace=classroom-problems/)
     assert.deepEqual(fixture.requests[7].body, {
       id: 'hw1',
       title: 'Homework 1',
@@ -267,7 +269,7 @@ test('classroom setup posts course, assignment, and frozen handout through exist
       // gradebook's repair link reads it to send a student to the handout
       // instead of the master.
       handoutDocKey: 'hw1-handout',
-      bookPageFile: 'homework/hw1.html',
+      bookPageFile: 'hw1-solution.html',
       handoutFilter: 'bin/make-handout.py',
       solutionFilter: 'homework/solution-callout.lua',
       solutionsDocKey: 'hw1-solutions',

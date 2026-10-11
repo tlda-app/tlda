@@ -4038,7 +4038,7 @@ async function publishClassroomAssignment({
     ...(solutionsVersion ? { solutionsVersion } : {}),
     sourceDocKey,
     handoutDocKey,
-    bookPageFile: rendered.homeworkPath.replace(/\.qmd$/i, '.html'),
+    bookPageFile: rendered.solutionOutput,
     handoutFilter,
     solutionFilter,
   }, { headers: classroomHeaders })
@@ -4096,7 +4096,6 @@ async function publishClassroomAssignment({
   // student's uploaded QMD, so it stays the source. The student never opens it.
   console.log(`  Registration: ?workspace=classroom-register&course=${encodeURIComponent(courseId)}&project=${encodeURIComponent(handoutDocKey)}`)
   console.log(`  Gradebook:    ?workspace=classroom-gradebook&course=${encodeURIComponent(courseId)}`)
-  console.log(`  Marking:      ?workspace=classroom-problems&assignment=${encodeURIComponent(assignmentId)}`)
   console.log(`  Student work: ?workspace=classroom-work&assignment=${encodeURIComponent(assignmentId)}`)
   // The instructor's own way into the browser. The marking path above is gated
   // on a classroom instructor identity, which no browser holds after setup —
@@ -4107,6 +4106,9 @@ async function publishClassroomAssignment({
   const handoff = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-handoff`, {
     assignment: assignmentId,
   }, { headers: classroomHeaders })
+  const markingUrl = new URL(handoff.handoffUrl)
+  markingUrl.searchParams.delete('handoff')
+  console.log(`  Marking:      ${markingUrl}`)
   console.log(`  Instructor login: ${handoff.handoffUrl}`)
 }
 
