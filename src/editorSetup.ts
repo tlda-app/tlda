@@ -6,6 +6,7 @@ import {
 } from 'tldraw'
 import type { TLShapePartial, Editor, TLShape, TLShapeId } from 'tldraw'
 import { initialCameraBounds } from './loaders/pageLayout'
+import { PAGES_FROM } from './activeConfig'
 import { fetchDocumentManifest } from './loaders/documentFormatLoader'
 import { pagesForView, documentViewKind } from './loaders/documentFormatRouting'
 import { getSvgText, setSvgText, svgViewBoxStore, anchorIndex, setChangeHighlights, dismissAllChanges, getPageUrl, setPageRenderHash, setBuiltPageCount } from './stores'
@@ -1234,17 +1235,32 @@ export function setupSvgEditor(editor: Editor, document: SvgDocument): {
         }
       }
     } else {
-      editor.setCameraOptions({
+      const constraintsFor = (bounds: Box) => ({
         constraints: {
-          bounds: targetBounds,
+          bounds,
           padding: { x: 100, y: 50 },
           origin: { x: 0.5, y: 0 },
-          initialZoom: 'fit-x-100',
-          baseZoom: 'default',
-          behavior: 'free',
+          initialZoom: 'fit-x-100' as const,
+          baseZoom: 'default' as const,
+          behavior: 'free' as const,
         },
       })
+      // A document whose chapters sit on separate TLDraw pages spreads them side
+      // by side, so fitting the width of all of them frames the first chapter at
+      // a hundredth of its size. On a copy whose pages are files, nothing else
+      // positions the first view (no book collection, no saved camera), so it
+      // fits the first page's own width; the constraints then widen to the whole
+      // document without moving the camera. Other modes are unchanged.
+      const firstPage = document.pages[0]
+      const spreadAcrossPages = PAGES_FROM === 'files'
+        && new Set(document.pages.map(page => page.tldrawPageId)).size > 1
+      editor.setCameraOptions(constraintsFor(spreadAcrossPages && firstPage ? firstPage.bounds : targetBounds))
       editor.setCamera(editor.getCamera(), { reset: true })
+      if (spreadAcrossPages) {
+        const camera = editor.getCamera()
+        editor.setCameraOptions(constraintsFor(targetBounds))
+        editor.setCamera({ x: camera.x, y: camera.y, z: camera.z })
+      }
     }
   }
 

@@ -12,6 +12,7 @@ import {
   defaultBindingUtils,
   defaultTldrawOptions,
   HighlightShapeUtil,
+  createTLStore,
 } from 'tldraw'
 import type { TLComponents, Editor, TLShapeId } from 'tldraw'
 import 'tldraw/tldraw.css'
@@ -91,6 +92,7 @@ import { fetchDocConfig } from './pageSource'
 import { describeBuildCurrency, shortRevision } from './pills/build-currency.mjs'
 import { useRuntimeErrorProbe } from './runtimeErrorProbe'
 import { useSync } from '@tldraw/sync'
+import { SYNC_BLOCK_WAIT_MS } from './syncBlockState'
 import { appendToken } from './authToken'
 import { DocumentPanel, PhoneOverlay, HighlighterButton, SemanticHighlightPill, VoiceNoteButton, MicToggleButton, VoiceTargetFollower } from './DocumentPanel'
 import { AgentAttentionOverlay } from './overlays/AgentAttentionOverlay'
@@ -1210,6 +1212,23 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   const syncStatusRef = useRef(storeWithStatus)
   syncStatusRef.current = storeWithStatus
 
+  // A copy whose pages are files can show its book without the sync server: the
+  // pages come from the file host, and the room carries only what people drew on
+  // them. If the room has not delivered within the grace window, or has refused,
+  // mount the canvas on a local store so the reader still gets the book. Once
+  // given up it stays local; reloading is what retries the room.
+  const [syncGaveUp, setSyncGaveUp] = useState(false)
+  useEffect(() => {
+    if (PAGES_FROM !== 'files' || syncGaveUp || storeWithStatus.status === 'synced-remote') return
+    const timer = window.setTimeout(() => setSyncGaveUp(true), SYNC_BLOCK_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [storeWithStatus.status, syncGaveUp])
+  const localStore = useMemo(
+    () => (PAGES_FROM === 'files' ? createTLStore({ shapeUtils, bindingUtils, assets: INLINE_ASSETS }) : null),
+    [shapeUtils, bindingUtils],
+  )
+  const readLocally = localStore !== null && (syncGaveUp || storeWithStatus.status === 'error')
+
   // Reconcile page shapes once the room snapshot has landed. The mount-time
   // sweep in setupSvgEditor runs against a pre-hydration store, so shapes the
   // document no longer owns (deleted loader paths, renamed pages) hydrate
@@ -1373,7 +1392,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   // So the one screen that means sync has failed permanently is the one screen the
   // hatch was missing from, while the unsynced shapes are still in the store in memory
   // and "Clear broken shapes" is on offer. Second call site, same function.
-  if (storeWithStatus.status === 'error') {
+  if (storeWithStatus.status === 'error' && !readLocally) {
     const err = storeWithStatus.error
     const errMsg = err?.message || String(err) || 'Unknown sync error'
     const isValidation = errMsg.includes('Validation') || errMsg.includes('validation') || errMsg.includes('INVALID_RECORD')
@@ -1608,10 +1627,11 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
     <SlideNavContext.Provider value={slideNavContent}>
     <SyncBlockedOverlay
       key={storeWithStatus.status === 'synced-remote' ? 'synced' : 'unsynced'}
-      status={storeWithStatus.status}
+      status={readLocally ? 'synced-remote' : storeWithStatus.status}
     />
     <Tldraw
-        store={storeWithStatus}
+        key={readLocally ? 'local' : 'room'}
+        store={readLocally ? localStore : storeWithStatus}
         licenseKey={LICENSE_KEY}
         shapeUtils={shapeUtils}
         tools={tools}
