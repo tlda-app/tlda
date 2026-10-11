@@ -24,6 +24,7 @@ import { promisify } from 'util'
 import { configuredReadToken, requireRead, requireOperatorWrite } from '../lib/auth.mjs'
 import { RESOLVED_UPLOAD_DIR } from './fleet.mjs'
 import { answerThreadAccess } from '../../shared/classroom-rooms.mjs'
+import { roomAccessFor } from '../lib/room-access.mjs'
 import { threadAuthorBelongsToAnswer, threadLayerAuthor } from '../../shared/thread-layer-author.mjs'
 import {
   createProject, readProject, updateProject, listProjects,
@@ -531,7 +532,23 @@ router.post('/:name/promote', requireOperatorWrite, async (req, res) => {
   }
 })
 
-router.use('/:name', requireRead, requireClassroomDocumentAccess)
+/**
+ * The recording routes that decide for themselves, by the recording's room
+ * (`requireRecordingCreate`, `requireRecordingAccess`): filing one, adding its
+ * audio, and playing a draft. A person with only their classroom sign-in has
+ * no bearer token, and a sticky they wrote in their own layer, or one returned
+ * to them, is still theirs to play — so these are not put behind the bearer
+ * gate below. A recording with no room still answers to the operator there.
+ */
+function decidesByRoom(req) {
+  if (req.method === 'POST') return /^\/recording(\/[^/]+\/audio)?$/.test(req.path)
+  if (req.method === 'GET' || req.method === 'HEAD') return /^\/recording-draft\/[^/]+(\/audio)?$/.test(req.path)
+  return false
+}
+
+router.use('/:name', (req, res, next) => (decidesByRoom(req)
+  ? next()
+  : requireRead(req, res, () => requireClassroomDocumentAccess(req, res, next))))
 
 // Get project
 router.get('/:name', requireRead, async (req, res) => {
@@ -1988,15 +2005,44 @@ function sameLayerAuthor(left, right) {
 const notAParticipant = (res) =>
   res.status(403).json({ error: 'This answer\'s thread is open to the student whose answer it is and to the instructor' })
 
-/** A stored recording: its answer's participants if it is a layer, else rw. */
+/**
+ * A recording made in a layer is in that layer's room, and is as visible as the
+ * room: whoever may read the room plays it, whoever may write the room records
+ * there. Skip: "recordings are in the layer they're in ... if you record in
+ * your private layer, then it's in your private layer. If you do a recording
+ * in the class layer, then it's there." So a sticky in someone's Mine is
+ * theirs, one in the Class layer is the class's, and a returned sticky's copy
+ * is in its student's Mine. No second rule: the room's (`roomAccessFor`), the
+ * same answer live sync gives.
+ */
+function recordingRoomAccess(req, room) {
+  const store = req.app?.locals?.classroomStore
+  return roomAccessFor({ roomId: String(room), principal: store ? classroomPrincipalFor(req, store) : null, classroomStore: store })
+}
+
+const notInRoom = (res, room, wanted) =>
+  res.status(403).json({ error: `This recording is in ${room}, which you may not ${wanted}` })
+
+/**
+ * A stored recording: its room's readers to play it and its writers to add to
+ * it; for one with no room, its answer's participants if it is a thread layer,
+ * else the operator.
+ */
 function requireRecordingAccess(req, res, next) {
   const meta = readRecordingMeta(recordingsDir(req.params.name), req.params.id)
+  if (meta?.room) {
+    const access = recordingRoomAccess(req, meta.room)
+    const wanted = req.method === 'GET' || req.method === 'HEAD' ? 'read' : 'write'
+    return access === 'write' || (wanted === 'read' && access === 'read') ? next() : notInRoom(res, meta.room, wanted)
+  }
   if (!meta?.answer) return requireOperatorWrite(req, res, next)
   return answerThreadWriteAccess(req, meta.answer) === 'write' ? next() : notAParticipant(res)
 }
 
-/** Creating one. The answer is in the body, since nothing is stored yet. */
+/** Creating one. The room or answer is in the body, since nothing is stored yet. */
 function requireRecordingCreate(req, res, next) {
+  const room = req.body?.room
+  if (room) return recordingRoomAccess(req, room) === 'write' ? next() : notInRoom(res, room, 'write')
   const answer = req.body?.answer
   if (!answer) return requireOperatorWrite(req, res, next)
   return allowRwOrAnswerThread(req, answer) ? next() : notAParticipant(res)
@@ -2043,7 +2089,7 @@ router.post('/:name/recording', requireRecordingCreate, (req, res) => {
       // same id from the other participant would relabel the existing audio.
       // Legacy thread rows have no author and therefore fail closed here: a
       // retry cannot establish who made audio that is already stored.
-      if (!sameAnswerRef(existing.answer, meta.answer) || !sameLayerAuthor(existing.author, meta.author)) {
+      if ((existing.room ?? null) !== (meta.room ?? null) || !sameAnswerRef(existing.answer, meta.answer) || !sameLayerAuthor(existing.author, meta.author)) {
         return res.status(409).json({
           error: 'This recording id already belongs to another thread layer',
           code: 'RECORDING_IDENTITY_MISMATCH',

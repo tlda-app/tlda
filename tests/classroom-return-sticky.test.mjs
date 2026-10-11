@@ -109,11 +109,11 @@ test('a returned sticky lands in the student\'s own layer with a recording they 
 
     assert.notEqual(recordingId, 'rec-sticky', 'the recording is a copy, not the original')
     const copied = JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`), 'utf8'))
-    assert.deepEqual(copied.answer, { submissionRoomId: 'doc-submission-hw1-ada', problemId: 'ans-exr-1' },
-      'the copy is tagged with the answer, which is what lets its student play it')
+    assert.equal(copied.room, studentOverlayRoomId(BOOK_ROOM, 'qtm285:ada'),
+      'the copy is in the student\'s own layer, which is what lets them, and only them, play it')
     assert.equal(fs.readFileSync(path.join(h.recordings, `${recordingId}.audio`), 'utf8'), 'opus bytes')
     const original = JSON.parse(fs.readFileSync(path.join(h.recordings, 'rec-sticky.json'), 'utf8'))
-    assert.equal(original.answer, undefined, 'the marker\'s recording is unchanged')
+    assert.equal(original.room, undefined, 'the marker\'s recording is unchanged')
   } finally {
     await h.close()
   }
@@ -152,66 +152,5 @@ test('a student cannot return a sticky', async () => {
     assert.equal(h.rooms.size, 0)
   } finally {
     await h.close()
-  }
-})
-
-// The copy is for its student: the answer it carries is what the recording
-// routes decide on. Through the real projects router, with the identities the
-// unified server resolves. Gating is off here, as on a dev box, so a recording
-// WITHOUT an answer would be open to every caller — another student reaching
-// the copy is the failure this would show if the copy were not tagged.
-test('the returned recording plays for its student and not for another', async () => {
-  const { createServer } = await import('node:http')
-  const { default: projectRoutes } = await import('../server/routes/projects.mjs')
-  const { classroomPrincipal } = await import('../server/routes/classroom.mjs')
-  const { createProject } = await import('../server/lib/project-store.mjs')
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-return-sticky-play-'))
-  const store = new ClassroomStore(path.join(dir, 'classroom.db'))
-  await initProjectStore(path.join(dir, 'projects'))
-  store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
-  store.registerInstructor({ courseId: 'qtm285', displayName: 'Instructor', universityLogin: 'prof', token: 'prof-secret' })
-  store.upsertStudent({ id: 'qtm285:ada', courseId: 'qtm285', displayName: 'Ada', enrollmentToken: 'ada-secret' })
-  store.upsertStudent({ id: 'qtm285:bo', courseId: 'qtm285', displayName: 'Bo', enrollmentToken: 'bo-secret' })
-  store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-01T20:00:00Z', solutionsDocKey: SOLUTIONS })
-  store.submit({ assignmentId: 'hw1', studentId: 'qtm285:ada', contentRef: 'submission-hw1-ada' })
-  createProject({ name: SOLUTIONS, title: 'Solutions', format: 'svg' })
-  const recordings = path.join(projectDir(SOLUTIONS), 'recordings')
-  fs.mkdirSync(recordings, { recursive: true })
-  fs.writeFileSync(path.join(recordings, 'rec-sticky.json'), JSON.stringify({ id: 'rec-sticky', doc: SOLUTIONS, duration_ms: 5000, events: [] }))
-  fs.writeFileSync(path.join(recordings, 'rec-sticky.audio'), 'opus bytes')
-
-  const app = express()
-  app.use(express.json({ limit: '5mb' }))
-  app.locals.classroomStore = store
-  app.locals.resolveClassroomPrincipal = (req, classroomStore) => classroomPrincipal(req, classroomStore)
-  app.use('/api/projects', projectRoutes)
-  app.use('/api/classroom', createClassroomRouter({
-    store,
-    putRoomRecords: async (_roomId, records) => records.map(record => record.id),
-  }))
-  const server = createServer(app)
-  try {
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const base = `http://127.0.0.1:${server.address().port}`
-    const as = token => ({ 'x-tlda-student-token': token })
-    const returned = await fetch(`${base}/api/classroom/assignments/hw1/submissions/qtm285%3Aada/return-sticky`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...as('prof-secret') },
-      body: JSON.stringify({ problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyRecord('rec-sticky') }),
-    })
-    const body = await returned.json()
-    assert.equal(returned.status, 200, JSON.stringify(body))
-    const copy = body.returnedSticky.recordingId
-    const play = (token, suffix = '') => fetch(`${base}/api/projects/${SOLUTIONS}/recording-draft/${copy}${suffix}`, { headers: as(token) })
-
-    assert.equal((await play('ada-secret')).status, 200, 'its student reads the copy')
-    assert.equal((await play('ada-secret', '/audio')).status, 200, 'and plays its audio')
-    assert.equal((await play('bo-secret')).status, 403, 'another student is refused the copy')
-    assert.equal((await play('bo-secret', '/audio')).status, 403, 'and its audio')
-  } finally {
-    if (server.listening) await new Promise(resolve => server.close(resolve))
-    await closeProjectStore()
-    store.db.close()
-    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

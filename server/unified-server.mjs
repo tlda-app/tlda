@@ -108,6 +108,7 @@ import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot } from './lib/sync-rooms.mjs'
 import { classroomRoomAccess } from '../shared/classroom-rooms.mjs'
+import { roomAccessFor } from './lib/room-access.mjs'
 import * as tldaFeedback from './lib/tlda-feedback.mjs'
 import { injectBridge, injectSlidesBridge, injectChapterTitle } from './lib/html-injector.mjs'
 import { injectPresentationSwitch } from './lib/presentation-switch.mjs'
@@ -6707,51 +6708,18 @@ server.on('upgrade', async (req, socket, head) => {
     // refused 403 and the encoded one was accepted, on the same room. This is
     // the same trap `docsProjectName` was written for, one path over.
     const decodedRoom = docsProjectName(docName)
-    const submission = classroomStore
-      ? (classroomStore.submissionDocumentOwner(decodedRoom)
-        || classroomStore.submissionDocumentOwner(decodedRoom.replace(/^doc-/, '')))
-      : null
-    const submissionOwnerId = submission?.studentId ?? null
-    const access = classroomRoomAccess({
-      // THE DECODED NAME, for the same reason the submission lookup above uses
-      // it. A private layer's room is `<book>::student::<course>:<login>`, and
-      // `url.pathname` is not url-decoded -- so a client that percent-encodes
-      // the room arrives here as `…%3A%3Astudent%3A%3A…`, the marker does not
-      // match, the room reads as the book, and the answer is `read` on somebody
-      // else's private layer instead of `deny`.
-      //
-      // Measured on two servers 2026-09-21: literal colons refused 403, the
-      // same room percent-encoded admitted 101, nobody authenticated either
-      // time. The comment above already describes this trap one variable over;
-      // this is the same trap on the line that decides access.
-      roomId: decodedRoom,
-      principal,
-      submissionOwnerId,
-      isInstructorMember: principal && submission
-        ? classroomStore.isInstructorOf(principal, submission.courseId)
-        : principal?.role === 'instructor' && principal.courseId
-          ? classroomStore.isInstructorOf(principal, principal.courseId)
-          : false,
-      // WHAT "NOBODY CAN BE TOLD APART HERE" MEANS, and it is the gate rather
-      // than the class -- tried the other way on 2026-09-21 and reverted the
-      // same hour.
-      //
-      // Skip's sentence is "on servers without classroom grant a group
-      // containing literally everybody rw on everything", so `!hasAnyCourse()`
-      // reads like the faithful predicate. It is not, because two boxes give
-      // the same answer to both facts and want opposite grants: a dev box is
-      // (gate off, courses present) and MUST grant -- gate-off there means
-      // nobody can be identified and whoever reaches it owns it, and deriving
-      // this from the class made every ordinary room read-only for its owner,
-      // writes dropped in silence. A funnelled preview store is also (gate off,
-      // courses present) and must NOT.
-      //
-      // Neither `&&` nor `||` separates them. The real answer is a deployment
-      // saying what its gate-off means, which is config rather than a
-      // derivation; `classroomStore.hasAnyCourse()` exists for that and has no
-      // caller until it lands.
-      everybodyGrant: !isTokenGatingEnabled(),
-    })
+    // THE DECODED NAME, which is also what the room's submission is looked
+    // up by (server/lib/room-access.mjs). A private layer's room is `<book>::student::<course>:<login>`, and
+    // `url.pathname` is not url-decoded -- so a client that percent-encodes
+    // the room arrives here as `…%3A%3Astudent%3A%3A…`, the marker does not
+    // match, the room reads as the book, and the answer is `read` on somebody
+    // else's private layer instead of `deny`.
+    //
+    // Measured on two servers 2026-09-21: literal colons refused 403, the
+    // same room percent-encoded admitted 101, nobody authenticated either
+    // time. The comment above already describes this trap one variable over;
+    // this is the same trap on the line that decides access.
+    const access = roomAccessFor({ roomId: decodedRoom, principal, classroomStore })
     if (access === 'deny') {
       const who = principal?.role === 'student' ? `student:${principal.studentId}`
         : principal?.role === 'instructor' ? `instructor:${principal.instructorId}`

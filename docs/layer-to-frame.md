@@ -114,8 +114,12 @@ Limits of step 1, as built:
   room has it; in Mine, only its owner (and, for an instructor's Mine, the
   course's other instructors, until rooms carry an owner and a group). Sending
   to one person is step 2.
-- Its recording is stored as a non-classroom recording, which the server lets
-  only rw (operator) readers create and play.
+- Its recording is filed in the room of the layer it was written in
+  (`room` on the recording), and is as visible as that room: whoever may read
+  the layer plays it, whoever may write the layer records there — the same
+  answer live sync gives (`server/lib/room-access.mjs`). A sticky in someone's
+  Mine is theirs; one in the Class layer is the class's. Those recording routes
+  take a person's classroom sign-in without the server's bearer token.
 - A sticky records alongside any other recording (`startRecording`'s
   `alongside`): its own microphone tap, clock and upload. A lecture goes on
   while a sticky is written, and neither recording holds the other's ink.
@@ -147,9 +151,9 @@ recording.
 **Return** is send for a marking sticky. The sticky remembers the answer it
 marks (`meta.marks`), and its transport offers Return to that student. The
 server (`POST /api/classroom/assignments/:a/submissions/:s/return-sticky`)
-copies the sticky's recording to a new one tagged with the answer, which is
-what lets that student, and only them, play it; puts a copy of the sticky in
-the student's own Mine on the same chapter, at the same place; reads the copy
+copies the sticky's recording to a new one filed in the student's Mine room,
+which is what lets that student play it; puts a copy of the sticky in that
+Mine on the same chapter, at the same place; reads the copy
 back; and only then marks the submission returned. The marker's sticky stays
 in their Mine and shows that it was returned. The student can move or delete
 their copy like anything else of theirs.

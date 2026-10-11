@@ -18,14 +18,14 @@ import { studentOverlayRoomId } from '../../shared/classroom-rooms.mjs'
 const RECORDING_ID = /^[A-Za-z0-9_-]{1,128}$/
 
 /**
- * Copy a sticky's recording for the student it is returned to.
+ * Copy a sticky's recording into the room its copy is placed in.
  *
- * A copy rather than access to the original: the copy carries the answer it
- * marks, which is what lets its student play it (the answer-thread rule in
- * `requireRecordingAccess`), and the original stays the marker's. Written
- * beside the original, under the chapter the sticky was written on.
+ * A recording is as visible as the room it is in (`requireRecordingAccess`),
+ * so the copy is the student's because it is in their layer, and the original
+ * stays wherever the marker wrote it. Written beside the original, under the
+ * chapter the sticky was written on.
  */
-function copyStickyRecording(doc, recordingId, answer) {
+function copyStickyRecording(doc, recordingId, room) {
   const dir = join(projectDir(String(doc)), 'recordings')
   const source = join(dir, `${recordingId}.json`)
   const sourceAudio = join(dir, `${recordingId}.audio`)
@@ -36,7 +36,7 @@ function copyStickyRecording(doc, recordingId, answer) {
   copyFileSync(sourceAudio, join(dir, `${id}.audio`))
   // The metadata last, and atomically: a reader that finds it finds the audio.
   const path = join(dir, `${id}.json`)
-  writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, answer }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, room }))
   renameSync(`${path}.tmp`, path)
   return { id }
 }
@@ -1109,10 +1109,9 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       if (sticky.props.doc !== solutionsDocKey) {
         return res.status(409).json({ error: `The sticky was recorded under ${sticky.props.doc}, not this assignment's solutions chapter ${solutionsDocKey}` })
       }
-      const answer = { submissionRoomId: `doc-${submission.contentRef}`, problemId }
-      const copied = copyStickyRecording(solutionsDocKey, recordingId, answer)
-      if (copied.error) return res.status(404).json({ error: copied.error })
       const roomId = studentOverlayRoomId(bookRoomId, req.params.studentId)
+      const copied = copyStickyRecording(solutionsDocKey, recordingId, roomId)
+      if (copied.error) return res.status(404).json({ error: copied.error })
       const shapeId = `shape:returned-${crypto.randomBytes(8).toString('hex')}`
       const placed = await putRoomRecords(roomId, [{
         ...sticky,

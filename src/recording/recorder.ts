@@ -87,6 +87,11 @@ export interface RecordingMeta {
   answer?: AnswerRef
   /** Set when it replies to an earlier layer. A thread root has none. */
   parent?: ParentRef
+  /**
+   * The sync room of the layer it was made in, when it was made in one: a
+   * sticky's. The recording is as visible as that room.
+   */
+  room?: string
 }
 
 /**
@@ -219,6 +224,8 @@ interface Capture {
   paused: boolean
   pauseStart: number
   pausedAccum: number
+  /** The room of the layer this records, once it is attached to one. */
+  room: string | null
   // The thread layer being recorded, when this is a reply rather than a lecture.
   answer: AnswerRef | null
   parentLayerId: string | null
@@ -423,6 +430,7 @@ export async function startRecording(
     paused: false,
     pauseStart: 0,
     pausedAccum: 0,
+    room: null,
     answer: layer?.answer ?? null,
     parentLayerId: layer?.parentLayerId ?? null,
     warpRecorder: null,
@@ -570,6 +578,7 @@ function recordingMeta(capture: Capture, audioMime: string, duration: number): R
     baseSnapshot: capture.events.find((event): event is BaseEvent => event.kind === 'base')?.snapshot ?? null,
     // A lecture has neither, and stays the shape it has always been on disk.
     ...(capture.answer ? { answer: capture.answer } : {}),
+    ...(capture.room ? { room: capture.room } : {}),
     ...(capture.parentLayerId && capture.warpRecorder
       ? { parent: { layerId: capture.parentLayerId, warp: capture.warpRecorder.warp } }
       : {}),
@@ -881,11 +890,16 @@ function withShapes(snapshot: ReturnType<typeof getSnapshot>, keep: (shape: TLRe
  * Point the recording at `editor`. `baseShapes` limits which of its shapes the
  * recording starts from, for a recording of what is written from now on
  * rather than of the whole canvas: a sticky written on a layer that already
- * holds ink.
+ * holds ink. `room` is that layer's sync room, which the recording is filed in.
  */
-export function switchRecordingEditor(token: string, editor: Editor | null, { baseShapes }: { baseShapes?: (shape: TLRecord) => boolean } = {}): boolean {
+export function switchRecordingEditor(
+  token: string,
+  editor: Editor | null,
+  { baseShapes, room }: { baseShapes?: (shape: TLRecord) => boolean; room?: string } = {},
+): boolean {
   const capture = captures.get(token)
   if (!capture || stateOf(capture).status !== 'recording') return false
+  if (room) capture.room = room
   if (!editor) {
     detachListeners(capture)
     capture.editor = null

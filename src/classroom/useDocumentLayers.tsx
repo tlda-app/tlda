@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createShapeId, react } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { StudentAnnotationOverlay } from './StudentAnnotationOverlay'
+import { studentOverlayRoomId } from './studentOverlayRoom'
 import { StickyBar } from '../sticky/StickyBar'
 import { classroomApi, type ClassroomIdentity, type StatusRow } from './api'
 import {
@@ -233,6 +234,14 @@ export function useDocumentLayers({
     : identity?.role === 'instructor' ? identity.instructorId
     : null
 
+  // Which sync room holds a layer: the book's own for `common`, a person's
+  // overlay room otherwise. A sticky's recording is filed in its layer's room.
+  const roomForLayer = (id: BookLayerId): string | null => {
+    if (id === 'common') return roomId
+    if (id === 'mine') return mineOwnerId ? studentOverlayRoomId(roomId, mineOwnerId) : null
+    return studentOverlayRoomId(roomId, id.slice('student:'.length))
+  }
+
   // The overlay rooms. Each reader has their own; an instructor composites the
   // readable student layers over the document, with visibility from the one
   // layer menu rather than a serial tab to flick through. A reader with neither
@@ -257,7 +266,9 @@ export function useDocumentLayers({
         roomId={roomId}
         documentEditor={documentEditor}
         targetEditor={targetEditor}
+        targetRoomId={roomForLayer(layers.target)}
         mineEditor={overlayEditors.get('mine') ?? null}
+        mineRoomId={roomForLayer('mine')}
         targetMine={targetMine}
       />
       {identity?.role === 'instructor' && courseId && classroomRoster.map(student => {

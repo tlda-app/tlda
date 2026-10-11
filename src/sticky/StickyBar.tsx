@@ -40,10 +40,12 @@ interface StickyBarProps {
   /** The document's room, which a returned sticky's copy is placed over. */
   roomId: string
   documentEditor: Editor | null
-  /** The write target's canvas. */
+  /** The write target's canvas, and the sync room it holds. */
   targetEditor: Editor | null
-  /** The reader's own layer's canvas, if they have one. */
+  targetRoomId: string | null
+  /** The reader's own layer's canvas and room, if they have one. */
   mineEditor: Editor | null
+  mineRoomId: string | null
   /** Make the reader's own layer the write target. */
   targetMine: () => void
 }
@@ -87,7 +89,9 @@ function OpenSticky({
   doc,
   documentEditor,
   targetEditor,
+  targetRoomId,
   mineEditor,
+  mineRoomId,
   targetMine,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
@@ -98,10 +102,13 @@ function OpenSticky({
 
   // The layer this sticky is written in, chosen once its recording exists and
   // kept: changing the write target afterwards does not move the sticky.
-  // Taken during render, as soon as there is one to take.
-  const [editor, setEditor] = useState<Editor | null>(null)
+  // Taken during render, as soon as there is one to take, with the room it
+  // holds: the recording is filed in that room and is as visible as it.
+  const [placement, setPlacement] = useState<{ editor: Editor; room: string | null } | null>(null)
   const candidate = token ? (inMine ? mineEditor : targetEditor) : null
-  if (!editor && candidate) setEditor(candidate)
+  if (!placement && candidate) setPlacement({ editor: candidate, room: inMine ? mineRoomId : targetRoomId })
+  const editor = placement?.editor ?? null
+  const room = placement?.room ?? null
   // Written in, it is written on: the reader's own layer becomes the target.
   useEffect(() => {
     if (editor && inMine) targetMine()
@@ -130,7 +137,7 @@ function OpenSticky({
     stopListening.current = unlisten
     // Starts from what this sticky has written — nothing, the first time — so
     // the layer's earlier ink is not in it.
-    switchRecordingEditor(token, editor, { baseShapes: shape => writtenIds.current.has(shape.id) })
+    switchRecordingEditor(token, editor, { baseShapes: shape => writtenIds.current.has(shape.id), room: room ?? undefined })
     // What it opens holding goes on now, recorded as written at its start.
     // Locked: it is what is being marked, not ink to erase. By id, so a second
     // attach does not place it twice.
@@ -143,7 +150,7 @@ function OpenSticky({
       if (stopListening.current === unlisten) stopListening.current = null
       detachRecordingEditor(token, editor)
     }
-  }, [token, editor, seed, documentEditor])
+  }, [token, editor, room, seed, documentEditor])
 
   // A document that closes while its sticky is still being written takes the
   // sticky with it, rather than leaving a recording running with nothing on
