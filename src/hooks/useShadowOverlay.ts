@@ -25,6 +25,7 @@ import { readIdentityEpoch } from '../fleet/identity-epoch.mjs'
 // @ts-ignore — vanilla JS module
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { usePageColumn } from './usePageColumn'
+import { htmlAlignmentOffset } from '../htmlCompare'
 import type { PageColumnOptions } from './usePageColumn'
 import { PAGE_GAP, PDF_HEIGHT, PDF_WIDTH, TARGET_WIDTH } from '../layoutConstants'
 
@@ -143,6 +144,22 @@ export function useShadowOverlay(
   const documentRef = useRef(document)
   documentRef.current = document
 
+  // An HTML document compares page against page: each root's old render
+  // beside its current self. Decks are not in this (their page is a strip of
+  // slides, not a page). Null for paged documents.
+  const htmlPages = useMemo(() => {
+    const pages = document.pages
+    if (!pages.length) return null
+    const html = pages.every(p => /\.html?(?:[?#]|$)/i.test(String((p as any).src || '')) && !String((p as any).src || '').includes('_tldaDeck=1'))
+    if (!html) return null
+    const roots = pages
+      .map(p => ({ root: String((p as any).source?.file || ''), shapeId: String(p.shapeId) }))
+      .filter(p => p.root)
+    return roots.length ? roots : null
+  }, [document.pages])
+  const htmlPagesRef = useRef(htmlPages)
+  htmlPagesRef.current = htmlPages
+
   // Fetch time bounds on mount and after new builds
   const fetchBounds = useCallback(async () => {
     const bounds = await fetchShadowTimeBounds(projectName)
@@ -158,10 +175,18 @@ export function useShadowOverlay(
     const timer = setTimeout(() => {
       const editor = editorRef.current
       if (!editor) return
-      const toDelete = editor.getCurrentPageShapes().filter(s => {
+      const shapes = editor.getCurrentPageShapes()
+      const present = new Set(shapes.map(s => s.id as string))
+      const toDelete = shapes.filter(s => {
         const id = s.id as string
         if (id.startsWith('shape:shadow-col-handle-')) return true
-        return /^shape:col-\d+-shadow-/.test(id)
+        if (/^shape:col-\d+-shadow-/.test(id)) return true
+        // Diff results left by an earlier session: a whole-document diff is
+        // never left on (it is redrawn on demand), and a divider diff's results
+        // go when their trigger stroke has gone.
+        const trigger = String((s.meta as { diffTrigger?: unknown })?.diffTrigger || '')
+        if (trigger.startsWith('whole-doc:')) return true
+        return !!trigger && !present.has(trigger)
       })
       if (toDelete.length === 0) return
       for (const s of toDelete) {
@@ -182,6 +207,11 @@ export function useShadowOverlay(
   // withholds stale measurements, so no reset is needed here.
   useEffect(() => {
     if (!committedVersion) return
+    // An HTML document's column is its pages, not measured PDF rows.
+    if (htmlPagesRef.current) {
+      setShadowLayout({ projectName, hash: committedVersion.hash, totalPages: htmlPagesRef.current.length, targets: null, error: null })
+      return
+    }
     const projectNameAtFetch = projectName
     const hashAtFetch = committedVersion.hash
     let cancelled = false
@@ -213,6 +243,48 @@ export function useShadowOverlay(
     return () => { cancelled = true }
   }, [committedVersion?.hash, projectName, document.pages.length])
 
+  const shadowYOffsetRef = useRef(0)
+  shadowYOffsetRef.current = shadowYOffset
+
+  // HTML alignment: the matched word nearest the middle of the screen, on the
+  // current page and on the old one, set level. Waits for both frames to load,
+  // bounded like the SyncTeX retry.
+  useEffect(() => {
+    const pages = htmlPagesRef.current
+    if (!committedVersion || !editorRef.current || !pages) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let attemptsLeft = ALIGN_ATTEMPTS * 5
+    const editor = editorRef.current
+    const hash7 = committedVersion.hash.slice(0, 7)
+    const tryAlign = () => {
+      if (cancelled) return
+      const vp = editor.getViewportPageBounds()
+      const centerY = vp.y + vp.h / 2
+      // The page under the middle of the screen, or the first.
+      let index = 0
+      pages.forEach((p, i) => {
+        const b = editor.getShapePageBounds(p.shapeId as TLShapeId)
+        if (b && centerY >= b.y && centerY <= b.y + b.h) index = i
+      })
+      const oldShape = editor.getCurrentPageShapes().find(s => new RegExp(`^shape:col-\\d+-shadow-${hash7}-p${index + 1}$`).test(s.id as string))
+      const offset = oldShape
+        ? htmlAlignmentOffset(editor, pages[index].shapeId, oldShape.id as string, centerY, shadowYOffsetRef.current)
+        : null
+      if (offset !== null) {
+        setShadowYOffset(prev => (Math.abs(prev - offset) < 0.5 ? prev : offset))
+        return
+      }
+      if (attemptsLeft-- <= 0) return
+      timer = setTimeout(tryAlign, 1000)
+    }
+    tryAlign()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [committedVersion?.hash, projectName, alignCounter])
+
   // Align shadow column Y to viewport center using SyncTeX label matching.
   // 1. Find the source line nearest to the viewport center in the current doc's lookup.
   // 2. Find that same line in the shadow version's lookup.
@@ -231,6 +303,7 @@ export function useShadowOverlay(
   // about which documents have one.
   useEffect(() => {
     if (!committedVersion || !editorRef.current) { setShadowYOffset(0); return }
+    if (htmlPagesRef.current) return
     if (!hasSourceMapping({
       format: document.format,
       sourceFormat: document.source?.format,
@@ -346,8 +419,9 @@ export function useShadowOverlay(
       prefetch: 1,
       opacity: 0.9,
       yOffset: shadowYOffset,
+      ...(htmlPages ? { htmlPages } : {}),
     }
-  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch])
+  }, [committedVersion?.hash, visible, projectName, columnX, shadowTotalPages, shadowTargets, shadowYOffset, identityEpoch, htmlPages])
 
   usePageColumn(editorRef.current, columnOptions)
 

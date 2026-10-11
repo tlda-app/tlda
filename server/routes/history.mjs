@@ -473,6 +473,33 @@ router.get('/shadow/source', requireRead, async (req, res) => {
 })
 
 /**
+ * GET /shadow/:hash7/quarto?root=<root> — render a Quarto root as it was at a
+ * shadow version (once; cached), and say where the page is served. The compare
+ * view calls this before pointing a frame at the page, so the wait is a
+ * request it can show as loading rather than a blank frame.
+ */
+router.get('/shadow/:hash7/quarto', requireRead, async (req, res) => {
+  const { name, hash7 } = req.params
+  const root = String(req.query.root || '')
+  if (!/^[0-9a-f]{7,40}$/i.test(hash7)) return res.status(400).json({ error: 'version must be a commit hash' })
+  if (!root) return res.status(400).json({ error: 'root is required' })
+  const project = await readProject(name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  try {
+    validateSourceFilePath(name, root)
+  } catch (e) {
+    return res.status(400).json({ error: e.message })
+  }
+  try {
+    const { ensureHistoricalQuartoPage } = await import('../lib/historical-quarto.mjs')
+    const { page } = await ensureHistoricalQuartoPage(name, hash7, root)
+    res.json({ hash7, root, page, url: `/docs/${encodeURIComponent(name)}/history/shadow-${hash7}/quarto/${page}` })
+  } catch (e) {
+    res.status(422).json({ error: `Version ${hash7} of ${root} did not render: ${e.message}` })
+  }
+})
+
+/**
  * GET /shadow/:hash7/lookup — SyncTeX lookup table for a shadow version.
  * Returns the lookup.json if compiled with synctex, 404 if not available.
  */

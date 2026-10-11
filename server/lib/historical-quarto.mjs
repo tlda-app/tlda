@@ -1,0 +1,140 @@
+/**
+ * An old version of a Quarto document, rendered on demand.
+ *
+ * The Quarto counterpart of `ensureShadowDvi`: the compare view asks for a
+ * version from the shadow history, and this renders it the way the build
+ * renders the current one, then keeps the result under
+ * `history/shadow-<hash7>/quarto/` so the next request is a file read.
+ *
+ * WHAT IS OLD AND WHAT IS CURRENT. A shadow version holds the files the
+ * revision versioned: the roots, what they include, the project config. The
+ * shared library is not versioned with them (it is a dead link by design), so
+ * the render takes it from the current tree: the live source is copied, that
+ * version's files are laid over it, and the root is rendered. This is the same
+ * tree a build of that revision would have used, with today's library.
+ *
+ * THE PAGE IS STAMPED like a live build's: source-line markers, included files
+ * too, so the compare view can align the two columns by source line and the
+ * diff can find the changed blocks.
+ */
+import { execFile } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { compileQuartoRoot } from './build-quarto-root.mjs'
+import {
+  generateSharedCode,
+  prepareMarkedQuartoRoot,
+  restoreMarkedQuartoRoot,
+  stageRootOutput,
+  stampRenderedQuartoRoot,
+} from './build-quarto-project.mjs'
+import { projectDir, sourceDir } from './project-store.mjs'
+import { shadowRepoDir } from './shadow-repo.mjs'
+
+const execFileAsync = promisify(execFile)
+const inFlight = new Map()
+
+/** Where a version's renders live; one tree per version, every root in it. */
+export function historicalQuartoDir(name, hash7) {
+  return join(projectDir(name), 'history', `shadow-${hash7}`, 'quarto')
+}
+
+/** The served page path for a root: what the build stages it as. */
+export function historicalQuartoPagePath(root) {
+  return String(root).replace(/\.(qmd|md|ipynb)$/i, '.html')
+}
+
+/**
+ * The root a served page came from at that version: the page path with its
+ * source extension, whichever the version holds. Null when none does.
+ */
+export async function historicalQuartoRootForPage(name, hash7, page) {
+  const stem = String(page).replace(/\.html$/i, '')
+  for (const ext of ['.qmd', '.md', '.ipynb']) {
+    try {
+      await execFileAsync('git', ['cat-file', '-e', `${hash7}:${stem}${ext}`], { cwd: shadowRepoDir(name) })
+      return `${stem}${ext}`
+    } catch {
+      // not this extension
+    }
+  }
+  return null
+}
+
+function donePath(name, hash7, root) {
+  return join(historicalQuartoDir(name, hash7), '.done', `${String(root).replace(/[^A-Za-z0-9._-]/g, '_')}.json`)
+}
+
+/**
+ * Render `root` as it was at shadow version `hash7`, once. Returns the cache
+ * directory and the page path inside it. Throws with the render's own failure
+ * when the version does not render; a version that does not contain the root
+ * says so rather than rendering something else.
+ */
+export async function ensureHistoricalQuartoPage(name, hash7, root, log = console.log) {
+  if (!/^[0-9a-f]{7,40}$/i.test(String(hash7))) throw new Error(`version must be a commit hash; got ${JSON.stringify(hash7)}`)
+  const done = donePath(name, hash7, root)
+  const dir = historicalQuartoDir(name, hash7)
+  if (existsSync(done)) return { dir, page: JSON.parse(readFileSync(done, 'utf8')).page }
+  const key = `${name}:${hash7}:${root}`
+  if (!inFlight.has(key)) {
+    inFlight.set(key, render(name, hash7, root, log).finally(() => inFlight.delete(key)))
+  }
+  return inFlight.get(key)
+}
+
+async function render(name, hash7, root, log) {
+  const repo = shadowRepoDir(name)
+  if (!existsSync(join(repo, '.git'))) throw new Error(`${name} has no version history to render from`)
+  try {
+    await execFileAsync('git', ['cat-file', '-e', `${hash7}:${root}`], { cwd: repo })
+  } catch {
+    throw new Error(`${root} is not in version ${hash7} of ${name}`)
+  }
+  const live = sourceDir(name)
+  if (!existsSync(live)) throw new Error(`${name} has no source tree at ${live} to render version ${hash7} against`)
+
+  const instance = mkdtempSync(join(tmpdir(), `tlda-shadow-quarto-${hash7}-`))
+  const tree = join(instance, 'source')
+  try {
+    // The live tree, links kept as links (Quarto's config is one), then that
+    // version's files over it.
+    cpSync(live, tree, { recursive: true, verbatimSymlinks: true })
+    rmSync(join(tree, '_book'), { recursive: true, force: true })
+    const archive = join(instance, 'version.tar')
+    await execFileAsync('git', ['archive', '--format=tar', '-o', archive, hash7], { cwd: repo, maxBuffer: 64 * 1024 * 1024 })
+    await execFileAsync('tar', ['xf', archive, '-C', tree])
+
+    await generateSharedCode(tree, name, log)
+    const marked = prepareMarkedQuartoRoot(tree, root, log)
+    let result
+    try {
+      result = await compileQuartoRoot({ projectDir: tree, root, name: `${name}@${hash7}`, log })
+    } finally {
+      restoreMarkedQuartoRoot(tree, root, marked, log)
+    }
+    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log, marked.files)
+    const staged = stageRootOutput(tree, root, result.outputPath, log, `shadow-${hash7}`)
+    try {
+      const dir = historicalQuartoDir(name, hash7)
+      mkdirSync(dir, { recursive: true })
+      cpSync(staged, dir, { recursive: true })
+      const page = historicalQuartoPagePath(root)
+      if (!existsSync(join(dir, page))) {
+        throw new Error(`rendering ${root} at ${hash7} produced no page at ${page}`)
+      }
+      const done = donePath(name, hash7, root)
+      mkdirSync(join(dir, '.done'), { recursive: true })
+      writeFileSync(`${done}.partial`, `${JSON.stringify({ root, page, renderedAt: new Date().toISOString() })}\n`)
+      renameSync(`${done}.partial`, done)
+      log(`[shadow] ${name}@${hash7}: rendered ${root} in ${result.ms}ms`)
+      return { dir, page }
+    } finally {
+      rmSync(staged, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(instance, { recursive: true, force: true })
+  }
+}

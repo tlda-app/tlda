@@ -15,8 +15,44 @@
 import { useEffect, useRef } from 'react'
 import type { Editor } from 'tldraw'
 import { SCALE_FACTOR, TARGET_WIDTH, PDF_HEIGHT } from '../layoutConstants'
+import { diffHtmlPages } from '../htmlCompare'
 
 const OLD_PAGE_GAP = 48   // canvas units gap between main and shadow column
+
+/**
+ * Erasing a divider stroke removes the diff it produced, whether or not a
+ * comparison is open and whether or not this session drew it: the results
+ * carry their trigger's id.
+ */
+function useDiffCascade(editorRef: React.MutableRefObject<Editor | null>) {
+  useEffect(() => {
+    let unsub: (() => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const attach = () => {
+      const editor = editorRef.current
+      if (!editor) { timer = setTimeout(attach, 500); return }
+      unsub = editor.store.listen(({ changes }) => {
+        const removed = Object.keys(changes.removed)
+        if (removed.length === 0) return
+        const gone = new Set(removed)
+        const toDelete = editor.getCurrentPageShapes()
+          .filter((s: any) => s.meta?.diffTrigger && gone.has(String(s.meta.diffTrigger)))
+          .map(s => s.id)
+        if (toDelete.length === 0) return
+        // Can't write inside a store listener.
+        setTimeout(() => {
+          const live = toDelete.filter(id => editor.getShape(id))
+          if (live.length) editor.deleteShapes(live)
+        }, 0)
+      })
+    }
+    attach()
+    return () => {
+      if (timer) clearTimeout(timer)
+      unsub?.()
+    }
+  }, [editorRef])
+}
 
 export function useDividerDiff(
   editorRef: React.MutableRefObject<Editor | null>,
@@ -27,6 +63,7 @@ export function useDividerDiff(
 ) {
   // Map: trigger shape id → result shape ids (for cascade delete)
   const resultMapRef = useRef<Map<string, string[]>>(new Map())
+  useDiffCascade(editorRef)
 
   useEffect(() => {
     if (!activeHash || !projectName || !columnX) return
@@ -36,7 +73,7 @@ export function useDividerDiff(
     const hash7 = activeHash.slice(0, 7)
     // Compute actual gap: find right edge of main document pages
     const mainPages = editor.getCurrentPageShapes()
-      .filter((s: any) => s.type === 'svg-page' && !((s.id as string).includes('col-')))
+      .filter((s: any) => (s.type === 'svg-page' || s.type === 'html-page') && !((s.id as string).includes('col-')))
     let mainRightEdge = 0
     for (const p of mainPages) {
       const b = editor.getShapePageBounds(p.id)
@@ -51,6 +88,8 @@ export function useDividerDiff(
       for (const record of Object.values(changes.added)) {
         const shape = record as any
         if (shape.type !== 'highlight') continue
+        // A diff's own results are highlights too; never treat one as a trigger.
+        if (shape.meta?.diffTrigger) continue
 
         const bounds = editor.getShapePageBounds(shape.id as any)
         if (!bounds || bounds.w < 5) continue   // skip pen-down (zero-size) events
@@ -63,19 +102,6 @@ export function useDividerDiff(
         triggerDiff(editor, shape, bounds, projectName, hash7, columnX, shadowYOffset, resultMap)
       }
 
-      // Cascade delete: when a trigger highlight is erased, remove its result shapes.
-      // Defer mutations — can't write inside a store listener (per PageColumn.handleUnsub).
-      for (const id of Object.keys(changes.removed)) {
-        const resultIds = resultMap.get(id)
-        if (!resultIds) continue
-        resultMap.delete(id)
-        const toDelete = [...resultIds]
-        setTimeout(() => {
-          for (const rid of toDelete) {
-            if (editor.getShape(rid as any)) editor.deleteShapes([rid as any])
-          }
-        }, 0)
-      }
     })
 
     return unsub
@@ -92,6 +118,36 @@ async function triggerDiff(
   shadowYOffset: number,
   resultMap: Map<string, string[]>,
 ) {
+  const hlTop = bounds.y
+  const hlBottom = bounds.y + Math.max(bounds.h, 4) // at least 4px tall
+  const overlaps = (s: any) => {
+    const b = editor.getShapePageBounds(s.id)
+    return !!b && b.y <= hlBottom && b.y + b.h >= hlTop
+  }
+  // An HTML page and its old render beside it: diff the words in the band.
+  const htmlCurrent = (editor.getCurrentPageShapes() as any[])
+    .find((s: any) => s.type === 'html-page' && !(s.id as string).includes('col-') && s.props?.source && overlaps(s))
+  if (htmlCurrent) {
+    const oldPattern = new RegExp(`^shape:col-\\d+-shadow-${hash7}-p\\d+$`)
+    const htmlOld = (editor.getCurrentPageShapes() as any[])
+      .find((s: any) => s.type === 'html-page' && oldPattern.test(s.id as string) && overlaps(s))
+    if (!htmlOld) return
+    const triggerShapeId = shape.id as any
+    setTimeout(() => {
+      if (!editor.getShape(triggerShapeId)) return
+      editor.updateShape({ id: triggerShapeId, type: 'highlight', props: { color: 'light-blue' } })
+      try {
+        const records = diffHtmlPages(editor, htmlCurrent.id, htmlOld.id, String(shape.id), { minY: hlTop, maxY: hlBottom })
+        if (records.length) editor.createShapes(records as any)
+        resultMap.set(shape.id as string, records.map(r => r.id as string))
+      } catch (e) {
+        console.error('[diff-region] html', e)
+        editor.updateShape({ id: triggerShapeId, type: 'highlight', props: { color: 'violet' } })
+      }
+    }, 0)
+    return
+  }
+
   // Find main column page shapes to determine which page the highlight covers
   const mainShapes = (editor.getCurrentPageShapes() as any[])
     .filter((s: any) => s.type === 'svg-page' && s.x < columnX - TARGET_WIDTH / 2)
@@ -100,8 +156,6 @@ async function triggerDiff(
   if (mainShapes.length === 0) return
 
   // Find which main page the highlight's y-range overlaps
-  const hlTop = bounds.y
-  const hlBottom = bounds.y + Math.max(bounds.h, 4) // at least 4px tall
   let targetPage: any = null
   for (const ps of mainShapes) {
     const psBottom = ps.y + ps.props.h

@@ -510,7 +510,7 @@ export function linkedDeck({ outputDir, pages, declaredRoots }) {
   }
 }
 
-async function generateSharedCode(projectDir, name, log) {
+export async function generateSharedCode(projectDir, name, log) {
   const script = join(projectDir, 'bin/generate-shared-code.py')
   if (!existsSync(script)) return
 

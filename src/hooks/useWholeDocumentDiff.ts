@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import { PDF_HEIGHT } from '../layoutConstants'
+import { diffHtmlPages } from '../htmlCompare'
 
 export function useWholeDocumentDiff(
   editorRef: React.MutableRefObject<Editor | null>,
@@ -17,7 +18,14 @@ export function useWholeDocumentDiff(
 
   const clear = useCallback(() => {
     const editor = editorRef.current
-    const ids = [...shapeIdsRef.current].filter(id => editor?.getShape(id))
+    // Whole-document results from any earlier run, including one a closed tab
+    // left behind: they sit on text that has since moved.
+    const stale = editor
+      ? editor.getCurrentPageShapes()
+        .filter(s => String((s.meta as { diffTrigger?: unknown })?.diffTrigger || '').startsWith('whole-doc:'))
+        .map(s => s.id)
+      : []
+    const ids = [...new Set([...shapeIdsRef.current, ...stale])].filter(id => editor?.getShape(id))
     shapeIdsRef.current.clear()
     if (editor && ids.length > 0) editor.deleteShapes(ids)
   }, [editorRef])
@@ -39,7 +47,32 @@ export function useWholeDocumentDiff(
     void (async () => {
       const collected: any[] = []
       try {
-        for (let page = 1; page <= pageCount; page += 1) {
+        // An HTML document: each current page against its old render beside
+        // it, every word. The pages are already loaded; nothing goes to the
+        // server. Waits (bounded) for the old renders to finish loading.
+        const editorNow = editorRef.current
+        const htmlCurrent = editorNow
+          ? (editorNow.getCurrentPageShapes() as any[]).filter(s => s.type === 'html-page' && !String(s.id).includes('col-') && s.props?.source)
+          : []
+        if (editorNow && htmlCurrent.length > 0) {
+          const hash7 = activeHash.slice(0, 7)
+          const oldPattern = new RegExp(`^shape:col-\\d+-shadow-${hash7}-p(\\d+)$`)
+          for (let attempt = 0; ; attempt += 1) {
+            const olds = (editorNow.getCurrentPageShapes() as any[]).filter(s => s.type === 'html-page' && oldPattern.test(String(s.id)))
+            const sorted = [...htmlCurrent].sort((a, b) => a.y - b.y || a.x - b.x)
+            const pairs = sorted.map((current, i) => [current, olds.find(o => Number(oldPattern.exec(String(o.id))?.[1]) === i + 1)])
+            try {
+              if (pairs.some(([, old]) => !old)) throw new Error('the old version has not been placed yet')
+              for (const [current, old] of pairs) collected.push(...diffHtmlPages(editorNow, current.id, old.id, triggerId, null))
+              break
+            } catch (e) {
+              collected.length = 0
+              if (cancelled) return
+              if (attempt >= 30) throw new Error(`whole-document diff failed: ${e instanceof Error ? e.message : String(e)}`)
+              await new Promise(resolve => setTimeout(resolve, 1000))
+            }
+          }
+        } else for (let page = 1; page <= pageCount; page += 1) {
           const response = await fetch(`/api/projects/${projectName}/history/diff-region`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
