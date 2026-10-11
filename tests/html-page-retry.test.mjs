@@ -42,8 +42,8 @@ test('control: the previous unlock-then-updateShape leaves a locked page untouch
 
 test('retry writes the reload URL through the store on a locked page and leaves it locked', () => {
   const editor = lockedPageEditor()
-  const wrote = retryHtmlPageLoad(editor, 'shape:page-0', '', 1760000000000)
-  assert.equal(wrote, true)
+  const result = retryHtmlPageLoad(editor, 'shape:page-0', '', 1760000000000)
+  assert.deepEqual(result, { wrote: true })
   const after = editor.records.get('shape:page-0')
   assert.equal(after.props.url, 'https://app.test/docs/p/ch.html?x=1&_tldaReload=1760000000000')
   assert.equal(after.isLocked, true, 'the lock is left as it was')
@@ -52,7 +52,7 @@ test('retry writes the reload URL through the store on a locked page and leaves 
 
 test('retry on an unlocked page behaves the same', () => {
   const editor = lockedPageEditor({ isLocked: false })
-  assert.equal(retryHtmlPageLoad(editor, 'shape:page-0', '', 5), true)
+  assert.deepEqual(retryHtmlPageLoad(editor, 'shape:page-0', '', 5), { wrote: true })
   assert.match(editor.records.get('shape:page-0').props.url, /_tldaReload=5$/)
 })
 
@@ -65,13 +65,24 @@ test('a second retry replaces the token instead of stacking it', () => {
   assert.match(url, /_tldaReload=2$/)
 })
 
-test('a missing shape, a shape of another type, or no URL writes nothing and says so', () => {
+test('a click that cannot write says why: missing shape, another type, no URL', () => {
   const editor = lockedPageEditor()
-  assert.equal(retryHtmlPageLoad(editor, 'shape:gone', 'https://app.test/x.html', 1), false)
+  const missing = retryHtmlPageLoad(editor, 'shape:gone', 'https://app.test/x.html', 1)
+  assert.equal(missing.wrote, false)
+  assert.match(missing.reason, /store holds no shape shape:gone/)
   editor.records.set('shape:note', { id: 'shape:note', typeName: 'shape', type: 'geo', props: { url: 'https://app.test/n.html' } })
-  assert.equal(retryHtmlPageLoad(editor, 'shape:note', '', 1), false)
+  const wrongType = retryHtmlPageLoad(editor, 'shape:note', '', 1)
+  assert.equal(wrongType.wrote, false)
+  assert.match(wrongType.reason, /shape:note is a geo in the store, not an html-page/)
   const empty = lockedPageEditor({ props: { url: '' } })
-  assert.equal(retryHtmlPageLoad(empty, 'shape:page-0', '', 1), false)
-  assert.equal(retryHtmlPageLoad(empty, 'shape:page-0', 'https://app.test/fallback.html', 1), true)
+  const noUrl = retryHtmlPageLoad(empty, 'shape:page-0', '', 1)
+  assert.equal(noUrl.wrote, false)
+  assert.match(noUrl.reason, /shape:page-0 has no URL/)
+  assert.equal(empty.records.get('shape:page-0').props.url, '', 'nothing was written')
+})
+
+test('the fallback URL is used when the stored shape has none', () => {
+  const empty = lockedPageEditor({ props: { url: '' } })
+  assert.deepEqual(retryHtmlPageLoad(empty, 'shape:page-0', 'https://app.test/fallback.html', 1), { wrote: true })
   assert.match(empty.records.get('shape:page-0').props.url, /fallback\.html\?_tldaReload=1$/)
 })

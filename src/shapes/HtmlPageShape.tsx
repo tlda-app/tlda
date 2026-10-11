@@ -1902,14 +1902,21 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   // reloader makes, so the frame re-fetches rather than replaying the error
   // document it holds; the swap itself clears the placeholder, since the
   // failure is derived against the current URL.
+  // Why the last Retry did nothing, shown under the button. A Retry that runs and produces nothing
+  // is indistinguishable from a button that does not work, so the reason is displayed.
+  const [retryNote, setRetryNote] = useState<string | null>(null)
   const retryFailedLoad = useCallback(() => {
+    // Written through the store like the reloader, because the page shape is locked and
+    // `updateShape` would silently drop the write; see retryHtmlPageLoad.
+    const current = editor.store.get(shape.id) as unknown as { props?: { url?: string } } | undefined
+    const url = current?.props?.url || shape.props.url
     try {
-      // Written through the store like the reloader, because the page shape is locked and
-      // `updateShape` would silently drop the write; see retryHtmlPageLoad.
-      if (!retryHtmlPageLoad(editor, shape.id, shape.props.url || '', Date.now())) return
-    } catch {
-      // The shape is gone; the placeholder stands, which is still true: the document did not load.
-      setFailedForUrl(shape.props.url || null)
+      const result = retryHtmlPageLoad(editor, shape.id, url || '', Date.now())
+      setRetryNote(result.wrote ? null : `Retry did not run: ${result.reason}.`)
+    } catch (error) {
+      // The write itself threw; the placeholder stands, which is still true: the document did not load.
+      setFailedForUrl(url || null)
+      setRetryNote(`Retry did not run: ${error instanceof Error ? error.message : String(error)}.`)
     }
   }, [editor, shape.id, shape.props.url])
 
@@ -2028,6 +2035,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                 >
                   Retry
                 </button>
+                {retryNote ? <div role="status" style={{ marginTop: 8, fontSize: 12 }}>{retryNote}</div> : null}
               </div>
             </div>
           ) : (

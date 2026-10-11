@@ -83,15 +83,19 @@ export type RetryEditorLike = {
  * handler and nothing happened). The store write has no shape lock to refuse it, and leaves the
  * lock as it was.
  *
- * Returns whether a record was written. The caller keeps the placeholder standing when it was not.
+ * Returns `{ wrote: true }`, or `{ wrote: false, reason }` where the reason is what this function saw:
+ * a click that does nothing must say so, so the caller shows it.
  */
-export function retryHtmlPageLoad(editor: RetryEditorLike, shapeId: string, fallbackUrl: string, now: number): boolean {
+export function retryHtmlPageLoad(editor: RetryEditorLike, shapeId: string, fallbackUrl: string, now: number): { wrote: true } | { wrote: false; reason: string } {
   const current = editor.store.get(shapeId as never) as { typeName?: string; type?: string; props?: { url?: string } } | undefined
-  if (!current || current.typeName !== 'shape' || current.type !== 'html-page' || !current.props) return false
+  if (!current) return { wrote: false, reason: `the store holds no shape ${shapeId}` }
+  if (current.typeName !== 'shape' || current.type !== 'html-page' || !current.props) {
+    return { wrote: false, reason: `${shapeId} is a ${current.type || current.typeName || 'record'} in the store, not an html-page` }
+  }
   const url = current.props.url || fallbackUrl
-  if (!url) return false
+  if (!url) return { wrote: false, reason: `the page ${shapeId} has no URL to request again` }
   editor.store.put([{ ...current, props: { ...current.props, url: htmlPageReloadUrl(url, now) } } as never])
-  return true
+  return { wrote: true }
 }
 
 /**
