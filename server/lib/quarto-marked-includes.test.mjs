@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { prepareMarkedQuartoIncludes, restoreMarkedQuartoIncludes } from './build-quarto-project.mjs'
+import { prepareMarkedQuartoIncludes, renderWithMarkedSources, restoreMarkedQuartoIncludes } from './build-quarto-project.mjs'
 
 // The root's include closure is marked in the disposable build tree and put
 // back afterwards. What must hold: every plain included file is marked and
@@ -52,7 +52,7 @@ test('a link is never written through, and an excluded file is left alone', t =>
   assert.equal(readlinkSync(join(dir, 'chapters/link.qmd')), '../shared/target.qmd')
   assert.match(readFileSync(join(dir, 'chapters/link.qmd'), 'utf8'), /tlda-inc:shared%2Ftarget\.qmd:1/)
   assert.equal(readFileSync(join(dir, '_extensions/ext.qmd'), 'utf8'), files['_extensions/ext.qmd'], 'a .closure exclude is untouched')
-  assert.ok(logs.some(m => /included link\(s\) left unmarked/.test(m)))
+  assert.ok(logs.some(m => /reached through a link left unmarked/.test(m)))
   restoreMarkedQuartoIncludes(dir, marked)
   assert.equal(readFileSync(join(dir, 'shared/target.qmd'), 'utf8'), files['shared/target.qmd'])
 })
@@ -99,4 +99,101 @@ test('a `~` library line in .closure is left unmarked, like an exclude', t => {
   assert.deepEqual(marked.files.map(f => f.rel), ['chapters/part2.qmd'])
   assert.equal(readFileSync(join(dir, 'shared/lib.qmd'), 'utf8'), library, 'library file untouched')
   restoreMarkedQuartoIncludes(dir, marked)
+})
+
+// PREPARATION THAT FAILS PART-WAY. Marking the includes writes several files in
+// turn, and a later write can fail after the root and earlier includes are
+// already marked. The build must then fail with that error, and every file it
+// had touched must be back to its original bytes: no half-marked tree, no
+// leftover tolerant metadata, and the compile must never have run.
+
+function failingTree(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-marked-failing-'))
+  t.after(() => {
+    try { chmodSync(join(dir, 'chapters/part3.qmd'), 0o644) } catch { /* already gone */ }
+    rmSync(dir, { recursive: true, force: true })
+  })
+  mkdirSync(join(dir, 'chapters'), { recursive: true })
+  const files = {
+    'chapters/root.qmd': '# Root\n\n{{< include part2.qmd >}}\n\n{{< include part3.qmd >}}\n',
+    'chapters/part2.qmd': '# Part two\n\nBody two.\n',
+    'chapters/part3.qmd': '# Part three\n\nBody three.\n',
+  }
+  for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text)
+  return { dir, files }
+}
+
+const canMakeUnwritable = process.getuid?.() !== 0
+
+test('a failing include write restores the root and earlier includes, fails the build, and never compiles', { skip: !canMakeUnwritable && 'running as root: a read-only file is still writable' }, async t => {
+  const { dir, files } = failingTree(t)
+  chmodSync(join(dir, 'chapters/part3.qmd'), 0o444)
+  let compiled = false
+  await assert.rejects(
+    renderWithMarkedSources({
+      projectDir: dir, root: 'chapters/root.qmd', errorTolerant: true, log: () => {},
+      compile: async () => { compiled = true; return { outputPath: 'x' } },
+    }),
+    error => error.code === 'EACCES',
+  )
+  assert.equal(compiled, false, 'the compile must not run over half-marked sources')
+  for (const rel of Object.keys(files)) {
+    assert.equal(readFileSync(join(dir, rel), 'utf8'), files[rel], `${rel} is back to its original bytes`)
+  }
+  assert.equal(existsSync(join(dir, 'chapters/_metadata.yml')), false, 'the tolerant metadata is removed too')
+})
+
+test('the same failure inside the include preparation alone leaves nothing marked', { skip: !canMakeUnwritable && 'running as root' }, t => {
+  const { dir, files } = failingTree(t)
+  chmodSync(join(dir, 'chapters/part3.qmd'), 0o444)
+  assert.throws(() => prepareMarkedQuartoIncludes(dir, 'chapters/root.qmd'), error => error.code === 'EACCES')
+  assert.equal(readFileSync(join(dir, 'chapters/part2.qmd'), 'utf8'), files['chapters/part2.qmd'], 'the include marked before the failure is restored')
+})
+
+test('a failing compile still restores root, includes and tolerant metadata, and its own error is the one raised', async t => {
+  const { dir, files } = failingTree(t)
+  await assert.rejects(
+    renderWithMarkedSources({
+      projectDir: dir, root: 'chapters/root.qmd', errorTolerant: true, log: () => {},
+      compile: async () => {
+        assert.match(readFileSync(join(dir, 'chapters/part2.qmd'), 'utf8'), /tlda-inc:/, 'sources are marked while compiling')
+        throw new Error('quarto exited with status 1')
+      },
+    }),
+    /quarto exited with status 1/,
+  )
+  for (const rel of Object.keys(files)) assert.equal(readFileSync(join(dir, rel), 'utf8'), files[rel])
+  assert.equal(existsSync(join(dir, 'chapters/_metadata.yml')), false)
+})
+
+test('a successful render returns the compile result and the marker counts, with everything restored', async t => {
+  const { dir, files } = failingTree(t)
+  const { result, marked, markedIncludes } = await renderWithMarkedSources({
+    projectDir: dir, root: 'chapters/root.qmd', log: () => {}, compile: async () => ({ outputPath: 'out.html' }),
+  })
+  assert.deepEqual(result, { outputPath: 'out.html' })
+  assert.ok(marked.count > 0 && markedIncludes.count > 0)
+  for (const rel of Object.keys(files)) assert.equal(readFileSync(join(dir, rel), 'utf8'), files[rel])
+})
+
+// WHAT "NOT THROUGH A LINK" MEANS. A file is marked only when it is reached by
+// its own path: not a link at the leaf, not a link anywhere in a parent
+// directory, not outside the tree. A file reachable under two names is marked
+// once, under its real name, and restores exactly.
+test('a link in a parent directory is not written through, and a file reachable under two names is marked once', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-marked-parentlink-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  mkdirSync(join(dir, 'chapters'), { recursive: true })
+  mkdirSync(join(dir, 'real'), { recursive: true })
+  const body = '# Shared body\n\nText.\n'
+  writeFileSync(join(dir, 'real/x.qmd'), body)
+  symlinkSync('../real', join(dir, 'chapters/via'))
+  writeFileSync(join(dir, 'chapters/root.qmd'), '{{< include via/x.qmd >}}\n\n{{< include ../real/x.qmd >}}\n')
+  const logs = []
+  const marked = prepareMarkedQuartoIncludes(dir, 'chapters/root.qmd', m => logs.push(m))
+  assert.deepEqual(marked.files.map(f => f.rel), ['real/x.qmd'], 'marked once, under its real name')
+  assert.ok(logs.some(m => /reached through a link left unmarked/.test(m)))
+  assert.equal(marked.files[0].original, body, 'the original recorded is the unmarked bytes')
+  restoreMarkedQuartoIncludes(dir, marked)
+  assert.equal(readFileSync(join(dir, 'real/x.qmd'), 'utf8'), body, 'restore returns the unmarked bytes, not marked ones')
 })
