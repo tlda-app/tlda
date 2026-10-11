@@ -22,13 +22,33 @@ import * as Y from 'yjs'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
+import { markdown } from '@codemirror/lang-markdown'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags } from '@lezer/highlight'
+
+// The languages only tag tokens; this is what colors them. Without it the
+// editor showed every file as plain text (Skip, chat#9257369).
+const sourceHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading, fontWeight: 'bold', color: '#6aa0e0' },
+  { tag: [tags.emphasis], fontStyle: 'italic' },
+  { tag: [tags.strong], fontWeight: 'bold' },
+  { tag: [tags.link, tags.url], color: '#5fa8a0' },
+  { tag: [tags.monospace, tags.string], color: '#c08a3e' },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: '#8a8f98', fontStyle: 'italic' },
+  { tag: [tags.keyword, tags.tagName, tags.macroName], color: '#c0607a' },
+  { tag: [tags.meta, tags.processingInstruction, tags.contentSeparator], color: '#9a7fd1' },
+  { tag: [tags.bracket, tags.punctuation], color: '#8a8f98' },
+])
 
 // The LaTeX language (and its checker) only for LaTeX files. It was loaded for
 // every file, so a .qmd was parsed as broken LaTeX and every line carried an
-// orange squiggle (Skip's screenshot, 2026-10-10). Other files get plain text
-// until a markdown/Quarto mode is added.
+// orange squiggle (Skip's screenshot, 2026-10-10). Quarto and Markdown files
+// get the Markdown language; anything else stays plain text.
 function sourceLanguageFor(file: string | null | undefined) {
-  return /\.(tex|sty|cls|bib|ltx)$/i.test(String(file || '')) ? [latex()] : []
+  const name = String(file || '')
+  if (/\.(tex|sty|cls|bib|ltx)$/i.test(name)) return [latex(), syntaxHighlighting(sourceHighlightStyle)]
+  if (/\.(qmd|md|markdown|rmd)$/i.test(name)) return [markdown(), syntaxHighlighting(sourceHighlightStyle)]
+  return []
 }
 import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
