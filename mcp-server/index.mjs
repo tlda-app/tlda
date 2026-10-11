@@ -2074,7 +2074,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'card',
-      description: 'Put another document next to a line of this one: a live view of another project\'s rendered page (or a past version of it), opened at a line. The reader can scroll it, zoom it and draw on it. Use it to set an old solution, a related passage or an earlier version beside the place it is needed. It never edits either document.',
+      description: 'Put another document next to a line of this one: a live view of another project\'s rendered page (or a past version of it), opened at a line. The reader can scroll it, zoom it and draw on it. Use it to set an old solution, a related passage or an earlier version beside the place it is needed. It never edits either document. To let the reader place the card themselves, link the place in chat instead: `/docs/<project>/<file>.html#L<line>` (see chat).',
       inputSchema: {
         type: 'object',
         properties: {
