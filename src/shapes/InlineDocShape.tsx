@@ -19,6 +19,7 @@ import {
   spatialDocumentShapeId,
 } from '../spatialDocumentWorld'
 import { sendCanvasPageShapesToBack } from './document-pages'
+import { clientPointToPage } from '../wm/viewport-coordinates'
 
 export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
   static override type = 'inline-doc' as const
@@ -88,6 +89,30 @@ export function createDocCard(
     meta: { createdAt: Date.now() },
   } as unknown as Parameters<Editor['createShape']>[0])
   return id
+}
+
+/** A place reference, `/docs/<project>/<file>.html#L420`, as the card it opens. */
+export function docPlaceCard(ref: string, title: string) {
+  const [url, fragment = ''] = ref.split('#')
+  if (!isRenderedPageUrl(url)) return null
+  const line = Number(fragment.match(/^L(\d+)$/)?.[1]) || undefined
+  return { url, title, ...(line ? { line } : {}) }
+}
+
+/**
+ * Clicking a place chip in chat: the card goes on the canvas just right of the
+ * chat, level with the chip. Dragging the chip puts it where it is dropped.
+ */
+export function openDocPlaceChip(target: HTMLElement): boolean {
+  const chip = target.closest('.ref-chip-place') as HTMLElement | null
+  if (!chip) return false
+  const editor = (window as Window & { __tldraw_editor__?: Editor }).__tldraw_editor__
+  const ref = `${chip.dataset.docUrl || ''}${chip.dataset.line ? `#L${chip.dataset.line}` : ''}`
+  const card = editor ? docPlaceCard(ref, chip.textContent?.replace('📄', '').trim() || 'document') : null
+  if (!editor || !card) return true
+  const row = (chip.closest('.chat-line') as HTMLElement | null)?.getBoundingClientRect() ?? chip.getBoundingClientRect()
+  createDocCard(editor, clientPointToPage(editor, { x: row.right + 16, y: chip.getBoundingClientRect().top }), card)
+  return true
 }
 
 function InlineDocComponent({ shape }: { shape: any }) {

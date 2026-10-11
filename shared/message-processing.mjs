@@ -12,6 +12,15 @@ const pathRe = new RegExp(
   'g'
 )
 
+// A page of a tlda document, `/docs/<project>/<file>.html#L420`, is an app
+// route, not a file on this machine: it names a place for the reader's chat to
+// render as a chip. Only when nothing exists at that path.
+const DOC_ROUTE_RE = /(?<![\w/.])\/docs\/[^\s)<>"']+\.html(?:#L\d+)?/g
+function isDocRoute(target) {
+  const bare = String(target || '').split('#')[0]
+  return /^\/docs\/[^\s]+\.html$/.test(bare) && !fs.existsSync(bare)
+}
+
 function markdownHrefToLocalPath(href, agentCwd) {
   let target = String(href || '').trim()
   if (!target) return null
@@ -28,6 +37,7 @@ function markdownHrefToLocalPath(href, agentCwd) {
   } catch (err) {
     if (!(err instanceof TypeError)) throw err
   }
+  if (isDocRoute(target)) return null
   if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(target) || target.startsWith('//') || target.startsWith('#')) {
     return null
   }
@@ -127,6 +137,8 @@ export function detectAttachments(message, agentCwd, serverBaseUrl = null, optio
   // link into `https:{{att:N}}.net/...`. (api-file markdown images were already
   // consumed in 3a above; this only masks plain URLs.)
   working = working.replace(/\bhttps?:\/\/[^\s)]+/g, (m) => maskToken('U', m))
+  // 3a-quater. Bare tlda document routes stay as written (see DOC_ROUTE_RE).
+  working = working.replace(DOC_ROUTE_RE, (m) => (isDocRoute(m) ? maskToken('U', m) : m))
   // 3b. Bare file paths — any match enters the pipeline; missing files are marked broken.
   working = working.replace(pathRe, (match, filePath) => {
     const resolved = resolveFilePath(filePath, agentCwd)

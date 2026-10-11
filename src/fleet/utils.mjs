@@ -452,7 +452,48 @@ export function renderMarkdown(html, extraMacros) {
     })
   })
 
-  return result
+  return docPlaceChips(result)
+}
+
+// A place in a document, written as the page's own route plus a line:
+// `/docs/<project>/<file>.html#L420`, or a past build's
+// `/docs/<project>/history/shadow-<hash>/quarto/<file>.html#L420`. No new
+// syntax (Skip, 2026-10-11: "we have URL type syntax ... it would just be
+// slash blah, slash blah"). It renders as a chip; dragging or clicking it
+// puts a card of that place on the canvas.
+const DOC_PLACE_RE = /^(?:https?:\/\/[^/\s"]+)?(\/docs\/([^/"#?\s]+)\/(?:history\/shadow-([0-9a-f]{7,40})\/quarto\/)?([^"#?\s]+?\.html))(?:#L(\d+))?$/i
+
+function docPlaceChip(href, label) {
+  const m = String(href).match(DOC_PLACE_RE)
+  if (!m) return null
+  const [, url, project, version, file, line] = m
+  const name = `${file.split('/').pop().replace(/\.html$/i, '')}${line ? `:${line}` : ''}`
+  const where = `${decodeURIComponent(project)}${version ? ` @${version.slice(0, 7)}` : ''}`
+  const text = label || `${name} · ${where}`
+  return `<span class="ref-chip ref-chip-doc ref-chip-place" data-doc-url="${url}"${line ? ` data-line="${line}"` : ''} title="${esc(`${where}: ${file}${line ? `, line ${line}` : ''}`)}"><span class="ref-chip-doc-icon">📄</span>${text}</span>`
+}
+
+function docPlaceChips(html) {
+  // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
+  html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
+    const bare = inner === href
+    return docPlaceChip(href, bare ? '' : inner) || whole
+  })
+  // A bare relative route in text, outside code and links.
+  let inCode = 0
+  let inAnchor = 0
+  return html.replace(/((?:<[^>]*>)|(?:[^<]+))/g, (segment) => {
+    if (segment.startsWith('<')) {
+      if (/^<(code|pre)\b/i.test(segment)) inCode++
+      else if (/^<\/(code|pre)>/i.test(segment)) inCode = Math.max(0, inCode - 1)
+      if (/^<a\b/i.test(segment)) inAnchor++
+      else if (/^<\/a>/i.test(segment)) inAnchor = Math.max(0, inAnchor - 1)
+      return segment
+    }
+    if (inCode > 0 || inAnchor > 0) return segment
+    return segment.replace(/(^|[\s(])(\/docs\/[^\s<>"')]+?\.html(?:#L\d+)?)(?=$|[\s).,;!?])/g,
+      (whole, before, href) => `${before}${docPlaceChip(href, '') || href}`)
+  })
 }
 
 // --- Panel state persistence ---

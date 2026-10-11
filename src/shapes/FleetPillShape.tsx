@@ -40,7 +40,7 @@ import {
   type FleetInteractionFrame,
 } from '../wm/fleet-interaction-frame'
 import { CHIP_OPEN_FAILED, resolveLiveMarkdown } from './fleet-chat-markdown-open'
-import { createDocCard } from './InlineDocShape'
+import { createDocCard, docPlaceCard } from './InlineDocShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
   applyFilterPreviewWithIntent,
@@ -630,6 +630,14 @@ export async function dropPillOnTarget(
   } else {
     const pill: unknown = editor.getShape(pillId)
     const pillType = isFleetPillRecord(pill) ? pill.props.pillType : undefined
+    // A place in a document → a card of it, opened at its line.
+    const placeCard = isFleetPillRecord(pill) && pillType === 'doc' && String(pill.props.value).startsWith('tlda:')
+      ? docPlaceCard(String(pill.props.value).slice(5), String(pill.props.displayName || 'document'))
+      : null
+    if (placeCard) {
+      createDocCard(createEditor, createPagePoint, placeCard)
+      return
+    }
     if (isFleetPillRecord(pill) && (pillType === 'file' || pillType === 'doc') &&
         await createMarkdownDocviewShapeFromPill(createEditor, createPagePoint, pill, content, showError)) {
       return
