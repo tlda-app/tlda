@@ -2,6 +2,7 @@ import {
   BaseBoxShapeUtil,
   HTMLContainer,
   T,
+  createShapeId,
   stopEventPropagation,
   useEditor,
   useValue,
@@ -55,6 +56,40 @@ export class InlineDocShapeUtil extends BaseBoxShapeUtil<any> {
   }
 }
 
+const CARD_W = 520
+const CARD_H = 420
+
+/**
+ * Put a card on the canvas at `pagePoint`: what a chip's hover viewer shows,
+ * set down where it was dropped. Every drop of a reference that has a viewer
+ * comes here (Skip, 2026-10-11: "anything that has a hover that is a viewer, I
+ * should be able to drag onto the canvas").
+ */
+export function createDocCard(
+  editor: Editor,
+  pagePoint: { x: number; y: number },
+  card: { url: string; title: string; line?: number; file?: string },
+) {
+  const id = createShapeId()
+  editor.createShape({
+    id,
+    type: 'inline-doc',
+    x: pagePoint.x,
+    y: pagePoint.y,
+    opacity: 1,
+    props: {
+      w: CARD_W,
+      h: CARD_H,
+      url: card.url,
+      title: card.title,
+      ...(card.line ? { line: card.line } : {}),
+      ...(card.file ? { file: card.file } : {}),
+    },
+    meta: { createdAt: Date.now() },
+  } as unknown as Parameters<Editor['createShape']>[0])
+  return id
+}
+
 function InlineDocComponent({ shape }: { shape: any }) {
   if (isRenderedPageUrl(shape.props.url)) return <DocCard shape={shape} />
   return <InlineDocFrame shape={shape} />
@@ -62,7 +97,15 @@ function InlineDocComponent({ shape }: { shape: any }) {
 
 /** A rendered page the server serves, of any project, at any version. */
 function isRenderedPageUrl(url: unknown) {
-  return typeof url === 'string' && url.startsWith('/docs/')
+  if (typeof url !== 'string' || !url) return false
+  // A page's own URL is often absolute (the document's html-page carries the
+  // server origin); same-site is what matters, not how it is spelled.
+  try {
+    const parsed = new URL(url, window.location.origin)
+    return parsed.origin === window.location.origin && parsed.pathname.startsWith('/docs/')
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -97,11 +140,27 @@ const RIM = 6
  * The page the card looks at, placed on this canvas out of the way, the way a
  * markdown chip's document is. One page per URL, however many cards show it.
  */
+const documentPath = (url: string) => {
+  try { return new URL(url, window.location.origin).pathname } catch { return String(url || '').split(/[?#]/)[0] }
+}
+
+/** A page of this document already on the canvas (the one being read). */
+function pageAlreadyHere(editor: Editor, url: string): TLShapeId | null {
+  const wanted = documentPath(url)
+  const found = editor.getCurrentPageShapes().find(s =>
+    (s.type as string) === 'html-page' && documentPath(String((s.props as any)?.url || '')) === wanted)
+  return found ? found.id : null
+}
+
 function useParkedPage(editor: Editor, url: string, title: string, file: string): TLShapeId {
   const identity = spatialDocumentIdentity('', url, {})
-  const id = spatialDocumentShapeId(identity)
+  const parkedId = spatialDocumentShapeId(identity)
+  // A card onto the document already open (a dragged annotation chip) looks at
+  // that page, not a second copy of it.
+  const here = useValue('doc-card-page-here', () => pageAlreadyHere(editor, url), [editor, url])
+  const id = here ?? parkedId
   useEffect(() => {
-    if (editor.getShape(id)) return
+    if (here || editor.getShape(id)) return
     const point = placeSpatialDocument(editor, identity, findSpatialSourceShape(editor), { w: PAGE_W, h: PAGE_H })
     editor.run(() => {
       editor.createShape({
@@ -124,7 +183,7 @@ function useParkedPage(editor: Editor, url: string, title: string, file: string)
       } as unknown as Parameters<Editor['createShape']>[0])
       sendCanvasPageShapesToBack(editor)
     })
-  }, [editor, id, identity, url, title, file])
+  }, [editor, here, id, identity, url, title, file])
   return id
 }
 

@@ -103,6 +103,39 @@ type LiveMarkdownViewerOptions = {
 }
 
 /**
+ * Resolve a chip's file as a live document of the open project: the rendered
+ * page it is served as. Click, drop and card all start here.
+ */
+export function resolveLiveMarkdown(
+  projectName: string | null,
+  sourcePath: string | undefined,
+  title: string,
+  sourceUrl: string | undefined,
+): Promise<{ ok: true; outputFile: string } | { ok: false; error: string }> {
+  if (!projectName || !sourcePath) {
+    return Promise.resolve({ ok: false, error: projectName ? 'no source path' : 'no open document' })
+  }
+  return fetch(`/api/projects/${projectName}/parts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    // The server cannot read the sender's absolute path -- it names a file
+    // on another machine -- so the chip's uploaded copy travels with the
+    // request. It is the only route to the bytes when the clicked document
+    // has to be added to this project's branch.
+    body: JSON.stringify({ sourcePath, title, sourceUrl }),
+  }).then(async (res) => {
+    const result = await res.json().catch(() => null)
+    if (!res.ok || !result?.ok || !result?.outputFile) {
+      return { ok: false as const, error: result?.error || `HTTP ${res.status}` }
+    }
+    return { ok: true as const, outputFile: result.outputFile as string }
+  }).catch((err) => ({
+    ok: false as const,
+    error: err instanceof Error ? err.message : String(err),
+  }))
+}
+
+/**
  * Resolve a chip's file as a live document of the open project and open it in
  * the managed viewer. Clicking a chip and dropping one on the canvas both open
  * through here. The drop used to resolve on its own -- without the chip's
@@ -120,29 +153,7 @@ export function openLiveMarkdownViewer(options: LiveMarkdownViewerOptions): Prom
 
   // Returned, not voided: the caller's re-entrancy guard clears when this
   // settles, so the chip stays marked for exactly as long as the work runs.
-  const resolveLive = (!projectName || !sourcePath)
-    ? Promise.resolve<{ ok: false; error: string }>({
-        ok: false,
-        error: projectName ? 'no source path' : 'no open document',
-      })
-    : fetch(`/api/projects/${projectName}/parts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // The server cannot read the sender's absolute path -- it names a file
-        // on another machine -- so the chip's uploaded copy travels with the
-        // request. It is the only route to the bytes when the clicked document
-        // has to be added to this project's branch.
-        body: JSON.stringify({ sourcePath, title, sourceUrl }),
-      }).then(async (res) => {
-        const result = await res.json().catch(() => null)
-        if (!res.ok || !result?.ok || !result?.outputFile) {
-          return { ok: false as const, error: result?.error || `HTTP ${res.status}` }
-        }
-        return { ok: true as const, outputFile: result.outputFile as string }
-      }).catch((err) => ({
-        ok: false as const,
-        error: err instanceof Error ? err.message : String(err),
-      }))
+  const resolveLive = resolveLiveMarkdown(projectName, sourcePath, title, sourceUrl)
   return resolveLive.then((resolved) => {
     if (!resolved.ok || !projectName) {
       log.error(logPrefix, 'markdown live resolve failed; opening no document', {

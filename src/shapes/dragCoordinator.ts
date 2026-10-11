@@ -21,6 +21,16 @@ interface DragHandlers {
 let active: DragHandlers | null = null
 let installed = false
 
+// While a drag is live, rendered pages (iframes) must not take the pointer: a
+// move or release over a page goes to the page's own document, so the drag
+// froze where it entered the page and never dropped. Measured: an annotation
+// chip dragged onto HW4's page left its pill stuck at the page's edge and
+// created nothing.
+function setActive(next: DragHandlers | null) {
+  active = next
+  if (typeof document !== 'undefined') document.body.classList.toggle('tlda-fleet-drag', !!next)
+}
+
 function installListeners() {
   if (installed) return
   installed = true
@@ -36,14 +46,14 @@ function installListeners() {
     if (!active) return
     e.stopImmediatePropagation()
     const handlers = active
-    active = null
+    setActive(null)
     handlers.onUp(e)
   }, { capture: true })
 
   const cancelActive = () => {
     if (!active) return
     const handlers = active
-    active = null
+    setActive(null)
     handlers.onCancel?.()
   }
   document.addEventListener('pointercancel', cancelActive, { capture: true })
@@ -80,17 +90,17 @@ export const dragCoordinator = {
     installListeners()
     active?.onCancel?.()
     const handlers = { onMove, onUp, onCancel }
-    active = handlers
+    setActive(handlers)
     return () => {
       if (active !== handlers) return
-      active = null
+      setActive(null)
       handlers.onCancel?.()
     }
   },
 
   /** Release the active drag (idempotent). */
   release() {
-    active = null
+    setActive(null)
   },
 
   /** Check if a drag is currently active. */

@@ -69,6 +69,11 @@ body.tlda-pan-mode * {
 
 /* While panning, rendered pages (iframes) must not swallow mousemove, or a pan
    stalls the moment the cursor crosses a page. */
+/* A fleet drag in flight: pages must not swallow its moves and release
+   (src/shapes/dragCoordinator.ts). */
+body.tlda-fleet-drag iframe {
+  pointer-events: none !important;
+}
 body.tlda-pan-mode iframe {
   pointer-events: none !important;
 }

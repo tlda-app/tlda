@@ -39,7 +39,8 @@ import {
   frameFromHudPresence,
   type FleetInteractionFrame,
 } from '../wm/fleet-interaction-frame'
-import { CHIP_OPEN_FAILED, openLiveMarkdownViewer } from './fleet-chat-markdown-open'
+import { CHIP_OPEN_FAILED, resolveLiveMarkdown } from './fleet-chat-markdown-open'
+import { createDocCard } from './InlineDocShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
   applyFilterPreviewWithIntent,
@@ -291,23 +292,19 @@ async function createMarkdownDocviewShapeFromPill(
       showError?.(CHIP_OPEN_FAILED)
       return true
     }
-    // Open exactly as a click on the same chip does, placed at the drop point.
-    // This used to resolve without the chip's uploaded copy and build its own
-    // fleet-docview panel; the click's path embedded the document and this one
-    // did not.
-    await openLiveMarkdownViewer({
-      mainEditor: editor,
-      anchor: pagePoint,
-      placementRect: () => {
-        const c = pagePointToClient(editor, pagePoint)
-        return { left: c.x, top: c.y, right: c.x, bottom: c.y, width: 0, height: 0 }
-      },
+    // Resolve exactly as a click on the same chip does, then set the document
+    // down where it was dropped, as a card on the canvas: the click opens the
+    // viewer, the drop puts what the viewer shows next to the work.
+    const resolved = await resolveLiveMarkdown(projectName, filePath, title, fileUrl)
+    if (!resolved.ok) {
+      console.error('[fleet-pill] markdown chip drop: live resolve failed; no card', { title, filePath, project: projectName, error: resolved.error })
+      showError?.(CHIP_OPEN_FAILED)
+      return true
+    }
+    createDocCard(editor, pagePoint, {
+      url: `/docs/${projectName}/${resolved.outputFile}`,
       title,
-      sourcePath: filePath,
-      sourceUrl: fileUrl,
-      logPrefix: 'fleet-pill',
-      showError,
-      projectName,
+      file: resolved.outputFile.replace(/\.html$/i, '.md'),
     })
     return true
   } catch (e) {
@@ -743,8 +740,16 @@ export async function dropPillOnTarget(
     }
   } else if ((editor.getShape(pillId) as any)?.type === 'fleet-pill' &&
              (editor.getShape(pillId) as any)?.props?.pillType === 'annotation') {
-    // Annotation pill dropped on canvas → create collapsed math-note
     const pill = editor.getShape(pillId) as any
+    // What the chip's hover viewer shows -- the page around the annotation --
+    // set down as a card where it was dropped. A mark on a page with no
+    // rendered HTML under it (LaTeX) keeps the note copy below.
+    const card = annotationCardTarget(createEditor, String(pill?.props?.value || ''), String(pill?.props?.displayName || ''))
+    if (card) {
+      createDocCard(createEditor, createPagePoint, card)
+      return
+    }
+    // Annotation pill dropped on canvas → create collapsed math-note
     const noteContent = content || pill?.props?.displayName || ''
     // Map pill color hex to a math-note color name
     const colorHex = (pill?.props?.color || '').toLowerCase()
@@ -778,6 +783,33 @@ export async function dropPillOnTarget(
       h: CHAT_H,
       filter: fleetFilterForPillDrop(draggedPillType, value),
     })
+  }
+}
+
+/**
+ * The card an annotation chip stands for: the rendered page the annotation sits
+ * on, opened at its source line. Null when the annotation is not on a rendered
+ * HTML page of this canvas.
+ */
+function annotationCardTarget(editor: Editor, token: string, label: string) {
+  const shapeId = token.match(/#(shape:[^»]+)»/)?.[1]
+  const mark = shapeId ? editor.getShape(shapeId as TLShapeId) as any : null
+  const markBounds = mark ? editor.getShapePageBounds(mark.id) : null
+  if (!mark || !markBounds) return null
+  const page = editor.getCurrentPageShapes().find((s) => {
+    if ((s.type as string) !== 'html-page' || !(s.props as any)?.url) return false
+    const b = editor.getShapePageBounds(s.id)
+    return !!b && markBounds.center.x >= b.minX && markBounds.center.x <= b.maxX && markBounds.center.y >= b.minY && markBounds.center.y <= b.maxY
+  }) as any
+  if (!page) return null
+  const meta = mark.meta || {}
+  const line = Number(meta.sourceLines?.[0]?.line ?? meta.sourceAnchor?.line ?? meta.onEmbedded?.line) || undefined
+  const file = String(meta.sourceLines?.[0]?.file ?? meta.sourceAnchor?.file ?? page.props.source ?? '') || undefined
+  return {
+    url: String(page.props.url),
+    title: label || String(page.meta?.title || 'annotation'),
+    ...(line ? { line } : {}),
+    ...(file ? { file } : {}),
   }
 }
 
