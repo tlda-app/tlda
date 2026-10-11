@@ -1,13 +1,13 @@
 /**
- * Marking mode: picking a student's answer opens a sticky layer that already
- * holds the solution and the answer.
+ * Marking mode: picking a student's answer opens a sticky in the marker's own
+ * layer, already holding the solution and the answer.
  *
  * Both are copied out of their documents whole (src/sticky/htmlSnapshot.ts),
- * unfolded, with their figures inlined, and placed on the layer: the solution
+ * unfolded, with their figures inlined, and placed in the sticky: the solution
  * exactly over the solution in the chapter, the answer beside it on the right.
- * The marker writes over them; wrapping makes one sticky of everything on the layer, so
- * the frame is the bounding box of the two callouts and the ink together. See
- * docs/layer-to-frame.md.
+ * The marker writes over them; wrapping makes one sticky of what was written,
+ * so the frame is the bounding box of the two callouts and the ink together.
+ * See docs/layer-to-frame.md.
  *
  * Only an instructor's pick from the list opens one. The pairs the gradebook
  * link opens on arrival open nothing: one sticky is written at a time,
@@ -87,7 +87,7 @@ async function openMarkingSticky(pair: ActiveMarkingPair, editor: Editor, projec
       props: { w, h: answerCopy.cssH * pagePerCss, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
     },
   ]
-  await startSticky(projectName, { seed })
+  await startSticky(projectName, { seed, inMine: true })
   const linked = [...solutionCopy.linked, ...answerCopy.linked]
   if (linked.length) {
     setStickySession({ error: `Copied with ${linked.length} part(s) still linked to where they came from, because they could not be fetched: ${linked.slice(0, 3).join('; ')}${linked.length > 3 ? '; …' : ''}` })

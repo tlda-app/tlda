@@ -66,10 +66,15 @@ test("a teacher sees every student layer together and cannot write them", () => 
   ])
   assert.equal(state.target, 'common')
 
-  assert.deepEqual(state.layers.map(layer => layer.id), ['common', 'student:ada', 'student:grace'])
+  assert.deepEqual(state.layers.map(layer => layer.id), ['common', 'mine', 'student:ada', 'student:grace'])
   assert.ok(state.layers.every(layer => layer.visible), 'a readable layer was not composed')
-  assert.ok(state.layers.slice(1).every(layer => !layer.targetable), 'a student layer became writable')
+  assert.ok(state.layers.slice(2).every(layer => !layer.targetable), 'a student layer became writable')
 
   state = setWriteTarget(state, 'student:ada')
   assert.equal(state.target, 'common', "a teacher took a student's layer as their write target")
+})
+
+test('a teacher can write on a layer of their own', () => {
+  const state = setWriteTarget(teacherLayers([{ id: 'ada', displayName: 'Ada' }]), 'mine')
+  assert.equal(state.target, 'mine')
 })

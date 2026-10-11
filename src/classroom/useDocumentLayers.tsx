@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createShapeId, react } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { StudentAnnotationOverlay } from './StudentAnnotationOverlay'
-import { StickyLayer, STICKY_LAYER_ID } from '../sticky/StickyLayer'
+import { StickyBar } from '../sticky/StickyBar'
 import { classroomApi, type ClassroomIdentity, type StatusRow } from './api'
 import {
   registerLayer,
@@ -206,6 +206,10 @@ export function useDocumentLayers({
     setLayers(current => setWriteTarget(registerLayer(current, layer), layer.id))
   }, [])
 
+  const targetMine = useCallback(() => {
+    setLayers(current => setWriteTarget(current, 'mine'))
+  }, [])
+
   const unregister = useCallback((id: BookLayerId) => {
     setLayers(current => unregisterLayer(current, id))
   }, [])
@@ -222,17 +226,24 @@ export function useDocumentLayers({
     unregister,
   }), [layers, selectionCount, moveSelectionToLayer, copySelectionToLayer, moveError, register, unregister])
 
-  // The overlay rooms. A student has their own; an instructor composites the
+  // Whose Mine this reader has: everyone with an identity has one. Student and
+  // instructor ids are both `<course>:<login>`, so one person is one room
+  // whichever way they signed in.
+  const mineOwnerId = identity?.role === 'student' ? identity.studentId
+    : identity?.role === 'instructor' ? identity.instructorId
+    : null
+
+  // The overlay rooms. Each reader has their own; an instructor composites the
   // readable student layers over the document, with visibility from the one
   // layer menu rather than a serial tab to flick through. A reader with neither
   // credential gets no overlay and no control, and the document is unchanged.
   const overlays = (
     <>
-      {identity?.role === 'student' && (
+      {mineOwnerId && (
         <StudentAnnotationOverlay
-          key={`${resetKey}:${identity.studentId}`}
+          key={`${resetKey}:${mineOwnerId}`}
           bookRoomId={roomId}
-          studentId={identity.studentId}
+          studentId={mineOwnerId}
           bookEditor={documentEditor}
           visible={mineLayer?.visible ?? false}
           isWriteTarget={layers.target === 'mine'}
@@ -240,16 +251,13 @@ export function useDocumentLayers({
           onEditorRelease={editor => releaseOverlayEditor('mine', editor)}
         />
       )}
-      {/* Any reader may write a sticky; the layer exists only while one is being written. */}
-      <StickyLayer
+      {/* Any reader may write a sticky, in a layer they already have. */}
+      <StickyBar
         key={`${resetKey}:sticky`}
         documentEditor={documentEditor}
-        isWriteTarget={layers.target === STICKY_LAYER_ID}
-        visible={layers.layers.find(layer => layer.id === STICKY_LAYER_ID)?.visible ?? true}
-        register={register}
-        unregister={unregister}
-        onEditorMount={editor => rememberOverlayEditor(STICKY_LAYER_ID, editor)}
-        onEditorRelease={editor => releaseOverlayEditor(STICKY_LAYER_ID, editor)}
+        targetEditor={targetEditor}
+        mineEditor={overlayEditors.get('mine') ?? null}
+        targetMine={targetMine}
       />
       {identity?.role === 'instructor' && courseId && classroomRoster.map(student => {
         const layerId = `student:${student.id}` as const

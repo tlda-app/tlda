@@ -21,7 +21,7 @@
 // see the book can write its layer.
 
 /** `common` is the book's own room — the layer everyone in the class shares. */
-export type BookLayerId = 'common' | 'mine' | 'sticky' | `student:${string}` | `marking:${string}`
+export type BookLayerId = 'common' | 'mine' | `student:${string}` | `marking:${string}`
 
 export interface BookLayer {
   id: BookLayerId
@@ -144,9 +144,12 @@ export function studentLayers(): BookLayerState {
 }
 
 /**
- * The layers a teacher has while reading one student: the book's, and theirs.
+ * The layers a teacher has while reading one student: the book's, their own,
+ * and the student's.
  *
- * The student's layer is visible and not targetable. Marking is returned to a
+ * Everyone who has an identity has a Mine; an instructor's is where their
+ * stickies are written, marking among them. The student's layer is visible and
+ * not targetable. Marking is returned to a
  * student deliberately and is written where marking already writes it; a teacher
  * who landed in a student's layer drawing live would be a different feature.
  */
@@ -154,6 +157,7 @@ export function teacherLayers(students: readonly { id: string; displayName: stri
   return {
     layers: [
       { id: 'common', label: 'Class', visible: true, targetable: true },
+      { id: 'mine', label: 'Mine', visible: true, targetable: true },
       ...students.map(student => ({
         id: `student:${student.id}` as const,
         label: student.displayName,

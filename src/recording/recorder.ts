@@ -774,7 +774,20 @@ function attachEditor(editor: Editor): void {
   watchPageChanges(editor)
 }
 
-export function switchRecordingEditor(token: string, editor: Editor | null): boolean {
+/** A store snapshot holding only the shapes `keep` accepts. */
+function withShapes(snapshot: ReturnType<typeof getSnapshot>, keep: (shape: TLRecord) => boolean): ReturnType<typeof getSnapshot> {
+  const store = Object.fromEntries(Object.entries(snapshot.document.store)
+    .filter(([, record]) => (record as TLRecord).typeName !== 'shape' || keep(record as TLRecord)))
+  return { ...snapshot, document: { ...snapshot.document, store } } as ReturnType<typeof getSnapshot>
+}
+
+/**
+ * Point the recording at `editor`. `baseShapes` limits which of its shapes the
+ * recording starts from, for a recording of what is written from now on
+ * rather than of the whole canvas: a sticky written on a layer that already
+ * holds ink.
+ */
+export function switchRecordingEditor(token: string, editor: Editor | null, { baseShapes }: { baseShapes?: (shape: TLRecord) => boolean } = {}): boolean {
   if (activeToken !== token || state.status !== 'recording') return false
   if (!editor) {
     if (unlistenStore) { unlistenStore(); unlistenStore = null }
@@ -786,7 +799,8 @@ export function switchRecordingEditor(token: string, editor: Editor | null): boo
   // The document switch's own base. attachEditor then re-arms the page watch
   // against the incoming editor, so the next page turn inside it is captured
   // and this base is not duplicated by one.
-  events.push({ t: now(), kind: 'base', snapshot: getSnapshot(editor.store) })
+  const snapshot = getSnapshot(editor.store)
+  events.push({ t: now(), kind: 'base', snapshot: baseShapes ? withShapes(snapshot, baseShapes) : snapshot })
   attachEditor(editor)
   return true
 }

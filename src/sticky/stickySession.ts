@@ -3,13 +3,16 @@
  *
  * The audio button starts a sticky and the document's layers hold it, and those
  * live in different parts of the tree. One at a time, because the recorder is.
+ * A sticky is written in a layer that already exists — the write target, or
+ * the reader's own when it asks for that — and wrapped there.
  *
  *   idle → starting → recording → wrapping → idle
  *
  * The recording starts here, inside the press that asked for it: the
  * microphone is granted to a gesture, and a recording started later from an
- * effect would be outside one. The layer attaches its canvas to the recording
- * once it exists, and answers `wrapping` by turning what is on it into a sticky.
+ * effect would be outside one. The sticky bar attaches the layer's canvas to
+ * the recording once it exists, and answers `wrapping` by turning what was
+ * written into a sticky.
  */
 
 import type { TLShapePartial } from 'tldraw'
@@ -26,14 +29,16 @@ export interface StickySession {
   /** Why the last sticky did not happen, in the words of what refused it. */
   error: string | null
   /**
-   * What the layer opens holding, if anything: a marking sticky opens with the
-   * solution and the answer on it. Whatever is on the layer is the sticky's,
-   * so these are wrapped with the ink.
+   * What the sticky opens holding, if anything, in the document's page
+   * coordinates: a marking sticky opens with the solution and the answer.
+   * These are wrapped with the ink.
    */
   seed: TLShapePartial[]
+  /** Written in the reader's own layer rather than the current write target. */
+  inMine: boolean
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [] }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -58,17 +63,17 @@ export function endStickySession(error: string | null = null): void {
 }
 
 /**
- * Start a sticky on `doc`: open the layer and start its recording.
+ * Start a sticky on `doc`: start its recording, for the bar to attach to a layer.
  *
  * Ignored while one is already being written. A refusal ends the session with
  * the recorder's own reason, or with what was running when there is no reason.
  */
-export async function startSticky(doc: string, { seed = [] }: { seed?: TLShapePartial[] } = {}): Promise<void> {
+export async function startSticky(doc: string, { seed = [], inMine = false }: { seed?: TLShapePartial[]; inMine?: boolean } = {}): Promise<void> {
   if (session.status !== 'idle') {
     setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
     return
   }
-  setStickySession({ ...IDLE, status: 'starting', doc, seed })
+  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine })
   const before = getRecorderState()
   let token: string | null = null
   try {
@@ -100,7 +105,7 @@ export function requestStickyWrap(): void {
   setStickySession({ status: 'wrapping' })
 }
 
-/** Drop the sticky being written: its recording and its layer. */
+/** Drop the sticky being written: its recording. */
 export function discardSticky(): void {
   if (session.status === 'idle') return
   if (session.token) discardRecording(session.token)

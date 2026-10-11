@@ -28,7 +28,7 @@ function stickyRecord(props: Record<string, unknown>) {
   }
 }
 
-// The record `StickyLayer` creates on wrap. A prop the server does not know is
+// The record `StickyBar` creates on wrap. A prop the server does not know is
 // a TLSyncError that drops the room for everyone in it.
 test('the sync server accepts the sticky a wrap creates', () => {
   assert.doesNotThrow(() => syncSchema.types.shape.validate(stickyRecord({

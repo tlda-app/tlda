@@ -1,0 +1,274 @@
+/**
+ * The sticky being written: its controls, and what wrapping does.
+ *
+ * A sticky is written in a layer the reader already has — the write target, or
+ * their own layer when it asks for that, as marking does — in that layer's
+ * coordinates. Nothing is mounted for it. The recording attaches to that
+ * layer's canvas starting from none of its shapes, so it holds only what is
+ * written while it runs; the ink already on the layer is not the sticky's.
+ *
+ * Wrapping stops the recording and replaces what was written with one
+ * `av-sticky` shape in the same layer, at the bounding box of it all, erased
+ * strokes included. It is as private as the layer it is in.
+ */
+
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { Editor, TLRecord, TLShapeId, TLShapePartial } from 'tldraw'
+import {
+  detachRecordingEditor,
+  getRecorderState,
+  pauseRecording,
+  recordingElapsedMs,
+  resumeRecording,
+  stopRecording,
+  subscribeRecorder,
+  switchRecordingEditor,
+} from '../recording/recorder'
+import { formatTimecode } from '../recording/timeControls'
+import { stickyFrame, unionBox, type Box } from './stickyGeometry'
+import {
+  discardSticky,
+  endStickySession,
+  getStickySession,
+  requestStickyWrap,
+  setStickySession,
+  subscribeStickySession,
+} from './stickySession'
+import './StickyBar.css'
+
+interface StickyBarProps {
+  documentEditor: Editor | null
+  /** The write target's canvas. */
+  targetEditor: Editor | null
+  /** The reader's own layer's canvas, if they have one. */
+  mineEditor: Editor | null
+  /** Make the reader's own layer the write target. */
+  targetMine: () => void
+}
+
+export function StickyBar({ documentEditor, ...props }: StickyBarProps) {
+  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
+  if (session.status === 'idle' || !session.doc || !documentEditor) {
+    if (!session.error) return null
+    return (
+      <div className="tlda-sticky-bar" role="alert" data-error="true">
+        <span className="tlda-sticky-label">{session.error}</span>
+        <button type="button" onClick={() => setStickySession({ error: null })} aria-label="Dismiss">✕</button>
+      </div>
+    )
+  }
+  return <OpenSticky doc={session.doc} documentEditor={documentEditor} {...props} />
+}
+
+/**
+ * A shape placed in the document's page coordinates, moved into `editor`'s.
+ * Layers can sit offset from the document, so the move goes through the screen
+ * both are drawn on.
+ */
+function intoLayer(shape: TLShapePartial, documentEditor: Editor, editor: Editor): TLShapePartial {
+  if (editor === documentEditor) return shape
+  const at = editor.screenToPage(documentEditor.pageToScreen({ x: shape.x ?? 0, y: shape.y ?? 0 }))
+  const scale = documentEditor.getZoomLevel() / editor.getZoomLevel()
+  const props = shape.props as { w?: number; h?: number } | undefined
+  return {
+    ...shape,
+    x: at.x,
+    y: at.y,
+    ...(props && typeof props.w === 'number' && typeof props.h === 'number'
+      ? { props: { ...props, w: props.w * scale, h: props.h * scale } }
+      : {}),
+  }
+}
+
+function OpenSticky({
+  doc,
+  documentEditor,
+  targetEditor,
+  mineEditor,
+  targetMine,
+}: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
+  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
+  const recorder = useSyncExternalStore(subscribeRecorder, getRecorderState)
+  const [elapsed, setElapsed] = useState(0)
+  const { token, status, seed, inMine } = session
+
+  // The layer this sticky is written in, chosen once its recording exists and
+  // kept: changing the write target afterwards does not move the sticky.
+  // Taken during render, as soon as there is one to take.
+  const [editor, setEditor] = useState<Editor | null>(null)
+  const candidate = token ? (inMine ? mineEditor : targetEditor) : null
+  if (!editor && candidate) setEditor(candidate)
+  // Written in, it is written on: the reader's own layer becomes the target.
+  useEffect(() => {
+    if (editor && inMine) targetMine()
+  }, [editor, inMine, targetMine])
+
+  // What this sticky wrote, by id, and everywhere any of it ever was: erased
+  // strokes still play, so they count toward the frame.
+  const writtenIds = useRef(new Set<string>())
+  const writtenRef = useRef<Box | null>(null)
+  const stopListening = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    if (!token || !editor) return
+    const note = (record: TLRecord) => {
+      if (record.typeName !== 'shape' || !writtenIds.current.has(record.id)) return
+      const bounds = editor.getShapePageBounds(record.id as TLShapeId)
+      if (bounds) writtenRef.current = unionBox(writtenRef.current, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })
+    }
+    const unlisten = editor.store.listen(({ changes }) => {
+      for (const record of Object.values(changes.added)) {
+        if (record.typeName === 'shape') writtenIds.current.add(record.id)
+        note(record)
+      }
+      for (const [, next] of Object.values(changes.updated)) note(next)
+    }, { source: 'user', scope: 'document' })
+    stopListening.current = unlisten
+    // Starts from what this sticky has written — nothing, the first time — so
+    // the layer's earlier ink is not in it.
+    switchRecordingEditor(token, editor, { baseShapes: shape => writtenIds.current.has(shape.id) })
+    // What it opens holding goes on now, recorded as written at its start.
+    // Locked: it is what is being marked, not ink to erase. By id, so a second
+    // attach does not place it twice.
+    const missing = seed.filter(shape => !editor.getShape(shape.id))
+    if (missing.length) {
+      editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, documentEditor, editor), isLocked: true })))
+    }
+    return () => {
+      unlisten()
+      if (stopListening.current === unlisten) stopListening.current = null
+      detachRecordingEditor(token, editor)
+    }
+  }, [token, editor, seed, documentEditor])
+
+  // A document that closes while its sticky is still being written takes the
+  // sticky with it, rather than leaving a recording running with nothing on
+  // screen to stop it. Deferred, because a development build unmounts and
+  // remounts every component once on purpose, and that is not the document
+  // closing.
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      setTimeout(() => { if (!aliveRef.current) discardSticky() }, 0)
+    }
+  }, [])
+
+  // Undo is the layer's while you write on it. The document's editor holds the
+  // keyboard otherwise, and Ctrl+Z on a sticky was measured undoing the
+  // document's last change — in a room other people share — while the stroke
+  // it was meant for stayed. Routed here, an undo is recorded like any other
+  // erase, which is what playback shows.
+  useEffect(() => {
+    if (!editor || editor === documentEditor || editor !== targetEditor) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      if (key !== 'z' && key !== 'y') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (key === 'y' || event.shiftKey) editor.redo()
+      else editor.undo()
+    }
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
+  }, [editor, documentEditor, targetEditor])
+
+  useEffect(() => {
+    if (status !== 'recording') return
+    const id = setInterval(() => setElapsed(recordingElapsedMs() ?? 0), 250)
+    return () => clearInterval(id)
+  }, [status])
+
+  /** What this sticky wrote that is still on the layer. */
+  const stillWritten = (on: Editor) => [...writtenIds.current]
+    .filter(id => on.getShape(id as TLShapeId)) as TLShapeId[]
+
+  const discard = () => {
+    if (editor && !editor.isDisposed) {
+      stopListening.current?.()
+      editor.run(() => editor.deleteShapes(stillWritten(editor)), { ignoreShapeLock: true })
+    }
+    discardSticky()
+  }
+
+  // Wrap: stop the clock, then replace what was written with the sticky.
+  // Once: stopping a recording twice reports the second stop as a failure.
+  const wrapStartedRef = useRef(false)
+  useEffect(() => {
+    if (status !== 'wrapping' || !token || wrapStartedRef.current) return
+    wrapStartedRef.current = true
+    void (async () => {
+      let recordingId: string | null = null
+      let failure: string | null = null
+      try {
+        recordingId = await stopRecording(token)
+      } catch (error) {
+        failure = `The sticky's recording could not be saved: ${(error as Error).message}`
+      }
+      if (!recordingId) {
+        endStickySession(failure ?? getRecorderState().error ?? 'The recorder returned no recording id for this sticky, so nothing was placed.')
+        return
+      }
+      if (!editor || editor.isDisposed) {
+        endStickySession(`The sticky's recording ${recordingId} was saved, but the layer it was written in had closed, so no sticky was placed.`)
+        return
+      }
+      stopListening.current?.()
+      const written = stillWritten(editor)
+      let box = writtenRef.current
+      for (const id of written) {
+        const bounds = editor.getShapePageBounds(id)
+        if (bounds) box = unionBox(box, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })
+      }
+      const viewport = editor.getViewportPageBounds()
+      const frame = stickyFrame(box, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
+      editor.run(() => {
+        editor.deleteShapes(written)
+        editor.createShape({
+          // Custom shape types are not in tldraw's shape union; every custom
+          // shape this app creates is named the same way.
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          type: 'av-sticky' as any,
+          x: frame.x,
+          y: frame.y,
+          props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
+        })
+      }, { ignoreShapeLock: true })
+      endStickySession()
+    })()
+  }, [status, token, editor, doc])
+
+  return (
+    <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">
+      <span className="tlda-sticky-dot" data-paused={recorder.paused ? 'true' : 'false'} />
+      <span className="tlda-sticky-label">
+        {status === 'starting' || !editor ? 'Starting sticky…'
+          : status === 'wrapping' ? 'Wrapping…'
+          : `Sticky ${formatTimecode(elapsed)}`}
+      </span>
+      <button
+        type="button"
+        disabled={status !== 'recording' || !editor}
+        onClick={() => (recorder.paused ? resumeRecording() : pauseRecording())}
+      >
+        {recorder.paused ? 'Resume' : 'Pause'}
+      </button>
+      <button type="button" disabled={status !== 'recording' || !editor} onClick={requestStickyWrap}>
+        Wrap
+      </button>
+      <button type="button" disabled={status === 'wrapping'} onClick={discard} aria-label="Discard sticky">
+        ✕
+      </button>
+      {session.error && (
+        <span className="tlda-sticky-label" data-error="true" role="alert">
+          {session.error}
+          <button type="button" onClick={() => setStickySession({ error: null })} aria-label="Dismiss">✕</button>
+        </span>
+      )}
+    </div>
+  )
+}

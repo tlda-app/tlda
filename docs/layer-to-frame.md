@@ -96,16 +96,18 @@ Each of these is retired only when the sticky covers what it does today.
 ## Step 1 (built)
 
 - **Start.** The `AV sticky` slot on the audio button starts the recording in
-  the press itself (`src/sticky/stickySession.ts`), and the document's layers
-  mount a `sticky` layer and make it the write target
-  (`src/sticky/StickyLayer.tsx`). The layer's store is local to the browser; the
-  recording, which checkpoints to IndexedDB as it goes, is what persists it.
-- **Write.** The layer is the same canvas a student's overlay is
-  (`AnnotationLayerCanvas`), on that local store. Undo and redo go to the layer
-  while it is the write target, and are recorded like any other erase.
-- **Wrap.** Stops the recording and creates one `av-sticky` shape in the
-  document at the bounding box of everything ever drawn on the layer, erased
-  strokes included (`src/sticky/stickyGeometry.ts`). The layer goes.
+  the press itself (`src/sticky/stickySession.ts`). There is no layer of its
+  own: the sticky is written in a layer the reader already has, the current
+  write target or, when it asks, the reader's own (`src/sticky/StickyBar.tsx`).
+  The recording attaches to that layer's canvas starting from none of its
+  shapes, so it holds only what is written while it runs.
+- **Write.** Ordinary writing on that layer, in its coordinates and as
+  private as it is. While the layer is an overlay, undo and redo go to it, and
+  are recorded like any other erase.
+- **Wrap.** Stops the recording and replaces what was written with one
+  `av-sticky` shape in the same layer, at the bounding box of everything
+  written, erased strokes included (`src/sticky/stickyGeometry.ts`). Ink that
+  was on the layer before the sticky started is left alone.
 - **The sticky** (`src/shapes/AvStickyShape.tsx`, props shared with the server
   in `shared/shapes/av-sticky-schema.mjs`) holds a recording id and the page
   point it was cut from. It plays in a read-only player that holds that region
@@ -115,8 +117,10 @@ Each of these is retired only when the sticky covers what it does today.
 
 Limits of step 1, as built:
 
-- The sticky lands on the document's own layer, so everyone in the room has it.
-  Sending to one person is step 2.
+- The sticky lands in the layer it was written in: in Class, everyone in the
+  room has it; in Mine, only its owner (and, for an instructor's Mine, the
+  course's other instructors, until rooms carry an owner and a group). Sending
+  to one person is step 2.
 - Its recording is stored as a non-classroom recording, which the server lets
   only rw (operator) readers create and play.
 - The recorder is one session for the app, so a sticky cannot start while a
@@ -125,12 +129,13 @@ Limits of step 1, as built:
 
 ## Marking (built)
 
-Picking a student's answer from a solution's marking list opens a sticky
-layer that already holds two locked `html-snapshot` shapes
+Picking a student's answer from a solution's marking list opens a sticky in
+the marker's own layer, Mine, holding two locked `html-snapshot` shapes
 (`src/classroom/MarkingSticky.tsx`): a copy of the solution laid exactly over
 the solution in the chapter, and a copy of the answer beside it on the right,
-at the same scale. The shapes are on the layer before the recording attaches,
-so they are part of its base state and the sticky replays over them.
+at the same scale. They are placed as the recording starts, so the sticky
+replays over them. Everyone with an identity has a Mine; an instructor's is
+the same per-person room a student's is, keyed on their id.
 
 A copy (`src/sticky/htmlSnapshot.ts`, shape in `src/shapes/HtmlSnapshotShape.tsx`)
 is real HTML: the callout unfolded, its stylesheets carried as text, its SVG
@@ -139,8 +144,10 @@ renders in a sandboxed iframe at a fixed CSS width, so it has one shape
 whatever the chapter does later. What cannot be fetched stays linked and is
 reported in the sticky bar.
 
-Wrap is unchanged: the sticky is the bounding box of everything on the layer,
-which here is the two copies and the ink together.
+Wrap is unchanged: the sticky is the bounding box of what was written, which
+here is the two copies and the ink together. The copies pass through the
+layer's room while the sticky is written, and after wrap live only in its
+recording.
 
 This replaces the marking overlay as what the pick opens. There is no Return
 yet; it is sticky send. `MarkingInkOverlay` and its grading-draft rooms are no
