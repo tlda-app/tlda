@@ -1584,10 +1584,6 @@ function HtmlPageComponent({ shape }: { shape: any }) {
         requestAnimationFrame(() => {
           const current = editor.store.get(shape.id) as any
           if (!current) return
-          // Fold state lives in this viewer's iframe. Its derived figures must
-          // not publish positions into another viewer's differently folded page.
-          // Local reflow keeps room geometry intact; explicitly unlocked figures
-          // below retain the user's placement.
           // Retire records from an older document before rebuilding: the
           // report's membership key changes exactly when the figure set does,
           // and anything the new report skips (inactive panes are never
@@ -1613,7 +1609,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
             group?: string | null;
             pane?: string | null;
           }>
-          // Collect missing figures; writable creation stays outside this boundary.
+          // Batch: collect all new shapes, create in one call
           const toCreate: any[] = []
           for (const fig of figures) {
             const figShapeId = createShapeId(`fig-${shape.id}-${fig.index}`)
@@ -1643,7 +1639,6 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                 },
               })
             } else {
-              if ('isLocked' in existing && existing.isLocked === false) continue
               const existingPane = (existing as any).props.paneId || null
               const incomingPane = fig.pane || null
               const newX = current.x + (fig.offsetX || 0)
@@ -1673,7 +1668,7 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                   existingPane !== incomingPane ||
                   identityDiffers ||
                   opacityDefaulted) {
-                editor.store.mergeRemoteChanges(() => editor.store.update(figShapeId, (s: any) => {
+                editor.store.update(figShapeId, (s: any) => {
                   const nextProps: any = { ...s.props, w: fig.w, h: fig.h, svgUrl: fig.svgUrl, offsetY: fig.offsetY }
                   if (fig.caption) nextProps.caption = fig.caption
                   else if ('caption' in (s.props || {})) delete nextProps.caption
@@ -1686,29 +1681,12 @@ function HtmlPageComponent({ shape }: { shape: any }) {
                   const next: any = { ...s, x: newX, y: newY, props: nextProps }
                   if (s.isLocked !== false && s.opacity !== 1) next.opacity = 1
                   return next
-                }))
+                })
               }
             }
           }
           if (toCreate.length > 0) {
-            // Publish writable creation before later user unlock/move patches.
             editor.createShapes(toCreate)
-            // As in the page loader, only a declined creation needs the
-            // validated local fallback used by read-only viewers.
-            const parentId = current.parentId ?? editor.getCurrentPageId()
-            const util = editor.getShapeUtil('svg-figure' as never) as unknown as { getDefaultProps: () => object }
-            editor.store.mergeRemoteChanges(() => {
-              for (const partial of toCreate) {
-                if (editor.store.get(partial.id)) continue
-                const record = editor.store.schema.types.shape.create({
-                  ...partial,
-                  parentId,
-                  index: editor.getHighestIndexForParent(parentId),
-                  props: { ...util.getDefaultProps(), ...partial.props },
-                })
-                editor.store.put([record])
-              }
-            })
           }
         })
         return

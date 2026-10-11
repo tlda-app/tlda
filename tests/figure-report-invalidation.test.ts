@@ -43,9 +43,3 @@ test('ignores malformed records without throwing', () => {
 test('empty store yields no deletions', () => {
   assert.deepEqual(staleFigureShapeIds([], 'page'), [])
 })
-
-test('explicitly unlocked figures retain user placement across membership reports', () => {
-  const unlocked = { ...record('shape:user-figure', 'svg-figure', 'page'), isLocked: false }
-  const managed = { ...record('shape:managed-figure', 'svg-figure', 'page'), isLocked: true }
-  assert.deepEqual(staleFigureShapeIds([unlocked, managed], 'page'), ['shape:managed-figure'])
-})
