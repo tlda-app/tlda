@@ -867,6 +867,20 @@ async function collectDrawnShapes(projectName) {
     const deckSlide = record.meta?.deckSlide || null;
     const pushShape = (entry) => shapes.push(deckSlide ? { ...entry, deckSlide } : entry);
 
+    // A mark made on an embedded copy of another document (a card) is about
+    // that document: it carries which copy, file and line (src/anchorCluster.ts
+    // stamps it). This document's lines say nothing about it.
+    const embedded = record.meta?.onEmbedded;
+    if (embedded && ['draw', 'highlight', 'arrow', 'geo', 'text', 'line'].includes(shapeType)) {
+      shapes.push({
+        id, shapeType: shapeType === 'highlight' ? 'highlighter' : shapeType === 'draw' ? 'pen' : shapeType,
+        color, createdAt, embedded,
+        highlightText: record.meta?.highlightText || null,
+        text: record.props?.text || null,
+      });
+      continue;
+    }
+
     if (shapeType === 'draw' || shapeType === 'highlight') {
       const bbox = getDrawShapeBBox(record);
       if (!bbox) continue;
@@ -2069,7 +2083,8 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           from_project: { type: 'string', description: 'Project whose page the card shows. May be the same project (for a past version).' },
           from_line: { type: 'number', description: 'Source line in `from_project` to open the card at.' },
           from_file: { type: 'string', description: 'Source file in `from_project`, when it renders more than one page.' },
-          version: { type: 'string', description: 'Commit hash of a past build of from_project, to show that version.' },
+          version: { type: 'string', description: 'Commit hash of a past build of from_project to pin the card to. Default: the current build. A card is a pinned copy, so marks on it stay on the text they were made on.' },
+          live: { type: 'boolean', description: 'Follow from_project\'s latest build instead of pinning (default false).' },
           width: { type: 'number', description: 'Card width in canvas px (default 520).' },
           height: { type: 'number', description: 'Card height in canvas px (default 420).' },
           side: { type: 'string', description: '"left" or "right" of the page (default right).' },
@@ -2902,14 +2917,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   if (name === 'card') {
-    const { project: doc, line, from_project: fromProject, from_line: fromLine, from_file: fromFile, version, width, height, side } = args;
+    const { project: doc, line, from_project: fromProject, from_line: fromLine, from_file: fromFile, version, live, width, height, side } = args;
     if (!doc || !line || !fromProject) {
       return { content: [{ type: 'text', text: 'Missing required parameters: project, line, from_project' }], isError: true };
     }
     try {
-      const result = await stageCard(doc, line, { fromProject, fromLine, fromFile, version, width, height, side, server: TLDA_SYNC_SERVER });
+      const result = await stageCard(doc, line, { fromProject, fromLine, fromFile, version, live, width, height, side, server: TLDA_SYNC_SERVER });
       if (!result.ok) return { content: [{ type: 'text', text: result.error }], isError: true };
-      return { content: [{ type: 'text', text: `Created ${result.shapeId} beside ${doc} line ${line}\n  shows ${result.title}\n  ${result.url}` }] };
+      return { content: [{ type: 'text', text: `Created ${result.shapeId} beside ${doc} line ${line}\n  shows ${result.title}${result.version ? ` (pinned to build ${result.version})` : ' (live)'}\n  ${result.url}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
     }
@@ -3013,6 +3028,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           if (typeFilter && !typeFilter.includes(aType)) continue;
           if (unaddressedOnly && s.meta?.addressed) continue;
           if (sinceTs && s.createdAt && s.createdAt < sinceTs) continue;
+          if (s.embedded) {
+            // Lines of this document do not apply to a mark on another one.
+            if (startLine || endLine) continue;
+            items.push({ id: s.id, annotationType: aType, color: s.color, embedded: s.embedded,
+              highlightText: s.highlightText, text: s.text, sortLine: Number.MAX_SAFE_INTEGER, sortTime: s.createdAt || 0 });
+            continue;
+          }
           const shapeLine = s.sourceLine || s.lines?.[0]?.line || 0;
           if ((startLine || endLine) && !shapeLine) continue;
           if (startLine && shapeLine < startLine) continue;
@@ -3046,6 +3068,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       // Format output
       let out = `${doc} — ${items.length} annotation(s)\n\n`;
       for (const a of items) {
+        if (a.embedded) {
+          const e = a.embedded;
+          const where = `${e.file || '?'}${e.line ? `:${e.line}` : ''}`;
+          out += `[${a.annotationType}] ${a.color} on the embedded copy of ${e.project} (${where}, ${e.version ? `build ${String(e.version).slice(0, 7)}` : 'live'})\n`;
+          if (a.highlightText) out += `  ⟦${String(a.highlightText).slice(0, 200)}⟧\n`;
+          if (a.text) out += `  "${a.text}"\n`;
+          out += `  id: ${a.id}\n\n`;
+          continue;
+        }
         if (a.annotationType === 'highlight' || a.annotationType === 'highlighter') {
           out += formatHighlight(a) + `\n  id: ${a.id}\n`;
         } else if (a.annotationType === 'note') {

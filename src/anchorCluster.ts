@@ -9,6 +9,7 @@
  * The cluster anchor comes from the first shape's position — where you started writing.
  */
 
+import { embeddedCopyAt } from './renderedPageRef'
 import type { Editor, JsonObject, TLShape } from 'tldraw'
 import { currentDocumentInfo } from './svgDocumentLoader'
 import { annotationSourceAnchorAtCanvasPoint, type AnnotationSourceAnchor } from './annotationSourceAnchor'
@@ -78,6 +79,33 @@ export async function anchorShape(
 
   const doc = currentDocumentInfo
   if (!doc) return
+
+  // A mark on an embedded copy of another document (a card) is about that
+  // document, not this one: record which copy, file and line, so agents read
+  // it as a mark on the practice final, not on a line of the homework. Not a
+  // source anchor -- the rebuild remap moves anchored shapes, and the copy is
+  // pinned, so the mark stays where it was made.
+  const embedded = embeddedCopyAt(editor, shape.x, shape.y)
+  if (embedded) {
+    editor.updateShape({ id: shape.id, type: shape.type, meta: { ...shape.meta, onEmbedded: embedded as unknown as JsonObject } })
+    // A mark made while the copy is still laying out gets its line once the
+    // page can say (measured: a stroke right after load had none; 3s later, 420).
+    if (!('line' in embedded)) {
+      let tries = 0
+      const fill = () => {
+        const current = editor.getShape(shape.id)
+        if (!current) return
+        const again = embeddedCopyAt(editor, shape.x, shape.y)
+        if (again && 'line' in again) {
+          editor.updateShape({ id: shape.id, type: shape.type, meta: { ...current.meta, onEmbedded: again as unknown as JsonObject } })
+        } else if (++tries < 20) {
+          window.setTimeout(fill, 500)
+        }
+      }
+      window.setTimeout(fill, 500)
+    }
+    return
+  }
 
   // A deck is one page, so the page says nothing; record the slide the mark
   // is on (or just beside, marked near) for agents reading annotations.

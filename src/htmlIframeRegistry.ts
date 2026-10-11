@@ -81,8 +81,10 @@ function loadedUrl(iframe: HTMLIFrameElement): string {
  * Record that this shape's iframe finished loading, and release anyone waiting
  * for that particular document. Called from the iframe's own `load` handler.
  */
-export function noteHtmlIframeLoaded(shapeId: string, iframe: HTMLIFrameElement) {
-  htmlIframeElements.set(shapeId, iframe)
+export function noteHtmlIframeLoaded(shapeId: string, iframe: HTMLIFrameElement, register = true) {
+  // A page drawn in two places has two frames; only the one laid out answers
+  // where a line is. The caller says whether this is that one.
+  if (register) htmlIframeElements.set(shapeId, iframe)
   const url = loadedUrl(iframe)
   lastLoadedUrl.set(shapeId, url)
 

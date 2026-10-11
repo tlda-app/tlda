@@ -742,6 +742,18 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   const viewportId = useVisibilityViewportId()
   const culledOnCanvas = useValue(`html-page-culled-${shape.id}`, () => editor.getCulledShapes().has(shape.id), [editor, shape.id])
   const ownsPageLayout = viewportId ? culledOnCanvas : !culledOnCanvas
+  const ownsPageLayoutRef = useRef(ownsPageLayout)
+  ownsPageLayoutRef.current = ownsPageLayout
+  // The frame that answers "where is line N" (htmlIframeElements) is the one
+  // laid out: the copy that owns the page's layout. Whichever frame loaded last
+  // used to win, and a culled canvas copy has no layout, so a card opened at a
+  // line stayed at the top and a mark on it recorded no line.
+  useEffect(() => {
+    const iframe = iframeRef.current
+    if (ownsPageLayout && iframe?.contentDocument?.readyState && iframe.contentDocument.readyState !== 'loading') {
+      htmlIframeElements.set(shape.id, iframe)
+    }
+  }, [ownsPageLayout, shape.id])
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const measuredGeometryWriterRef = useRef(createMeasuredGeometryWriter())
   const markingDocumentWidthRef = useRef<number | null>(null)
@@ -770,8 +782,10 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
 
   // Register iframe ref for SvgFigureShape to send transform messages
   useEffect(() => {
+    const iframe = iframeRef.current
     return () => {
-      htmlIframeElements.delete(shape.id)
+      // Only this copy's own frame: another copy may still be showing the page.
+      if (htmlIframeElements.get(shape.id) === (iframeRef.current ?? iframe)) htmlIframeElements.delete(shape.id)
       detachRglSyncRef.current?.()
       detachRglSyncRef.current = null
       detachCanvasMarksRef.current?.()
@@ -1065,7 +1079,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to
     // the bound would stall every remap behind a document that already answered.
-    noteHtmlIframeLoaded(shape.id, iframe)
+    noteHtmlIframeLoaded(shape.id, iframe, ownsPageLayoutRef.current)
     readPageInert(iframe)
     applyIframeDarkMode(iframe, isDark)
     applyIframeGestalt(iframe, gestaltRef.current)

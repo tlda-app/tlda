@@ -144,7 +144,7 @@ export async function stageNote(doc, line, text, {
  * scrollable, drawable view of that page (src/shapes/InlineDocShape.tsx).
  */
 export async function stageCard(doc, line, {
-  fromProject, fromLine, fromFile, version, width = 520, height = 420, side = 'right', server,
+  fromProject, fromLine, fromFile, version, live = false, width = 520, height = 420, side = 'right', server,
 } = {}) {
   await ensureProject(doc);
   const linePos = lookupLine(doc, line);
@@ -175,6 +175,20 @@ export async function stageCard(doc, line, {
   }
   if (version && !/^[0-9a-f]{7,40}$/i.test(String(version))) {
     return { ok: false, error: `version must be a commit hash of a past build; got ${JSON.stringify(version)}` };
+  }
+  if (version && live) {
+    return { ok: false, error: 'A card is either pinned to `version` or `live`; both were given.' };
+  }
+  // A card is a copy of the document as it was when it was placed (Skip,
+  // 2026-10-11: "pinned is probably the more important one"), so marks made
+  // on it stay on the text they were made on when the document changes.
+  // `live` follows the latest build instead.
+  if (!version && !live) {
+    const bounds = await tldaFetch(`/api/projects/${encodeURIComponent(fromProject)}/history/shadow/bounds`, { server: server || DEFAULT_SERVER });
+    version = bounds?.newest?.hash || null;
+    if (!version) {
+      return { ok: false, error: `"${fromProject}" has no recorded build to pin the card to (history/shadow/bounds: ${JSON.stringify(bounds)}). Pass live: true for a card that follows the latest build.` };
+    }
   }
   const url = version
     ? `/docs/${fromProject}/history/shadow-${String(version).slice(0, 7)}/quarto/${page.file}`
@@ -228,7 +242,13 @@ export async function stageCard(doc, line, {
     index: await getNextShapeIndex(doc, server),
   };
   await postShape(doc, shape, server);
-  return { ok: true, shapeId: shape.id, url, title, x, y };
+  // A pinned page is rendered from that build on first request -- 69s for the
+  // practice final -- so ask for it now, while the reader is still arriving.
+  if (version) {
+    tldaFetch(url, { server: server || DEFAULT_SERVER, timeoutMs: 15 * 60_000, raw: true })
+      .catch((e) => process.stderr.write(`[card] warming ${url} failed: ${e.message}\n`));
+  }
+  return { ok: true, shapeId: shape.id, url, title, x, y, version: version ? String(version).slice(0, 7) : null };
 }
 
 // ---- highlight staging (full-line line-range; the drill cue primitive) ----

@@ -17,16 +17,11 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { Vim } from '@replit/codemirror-vim'
 import { htmlSourceLineRangeInCanvasY } from './htmlSourceAnchors'
 import { blockEnd } from './sourceBlocks'
+import { renderedPageRef } from './renderedPageRef'
 import { log } from './logger'
 
 export const YANK_HIGHLIGHT_COLOR = 'black'
 
-/** Which project, and which past build if any, a rendered page's URL serves. */
-export function renderedPageRef(url: string): { project: string; version: string | null } | null {
-  const match = String(url || '').match(/\/docs\/([^/?#]+)\/(?:history\/shadow-([0-9a-f]{7,40})\/quarto\/)?/i)
-  if (!match) return null
-  return { project: decodeURIComponent(match[1]), version: match[2] || null }
-}
 
 async function readSource(project: string, version: string | null, file: string): Promise<string> {
   const res = version
