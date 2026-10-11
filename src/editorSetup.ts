@@ -4,7 +4,7 @@ import {
   react,
   sortByIndex,
 } from 'tldraw'
-import type { TLShapePartial, Editor, TLShape, TLShapeId } from 'tldraw'
+import type { TLShapePartial, Editor, TLShape, TLShapeId, Box } from 'tldraw'
 import { initialCameraBounds } from './loaders/pageLayout'
 import { PAGES_FROM } from './activeConfig'
 import { fetchDocumentManifest } from './loaders/documentFormatLoader'
