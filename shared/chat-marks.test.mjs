@@ -87,3 +87,17 @@ test('the plan groups marks by slide in deck order, then unplaced, for one deck'
   ].join('\n'))
   assert.equal(formatChatPlan([other], { deck: 'rv' }), null)
 })
+
+test('marks on the same slide id group together even if its number changed', () => {
+  const before = addChatMark([], { text, quote: 'the spread slide', status: 'cut', by: 'a', slide: { deck: 'rv', n: 6, id: 'spread', title: 'Spread' } }).mark
+  const after = addChatMark([], { text, quote: 'same center different widths', status: 'live', by: 'a', slide: { deck: 'rv', n: 7, id: 'spread', title: 'Spread' } }).mark
+  const matrix = addChatMark([], { text, quote: 'the matrix slide', status: 'live', by: 'a', slide: { deck: 'rv', n: 4, id: 'matrix' } }).mark
+  const msgs = [
+    { id: 1, timestamp: '2026-10-10T01:00:00Z', text, metadata: { chat_marks: [before] } },
+    { id: 2, timestamp: '2026-10-10T02:00:00Z', text, metadata: { chat_marks: [after, matrix] } },
+  ]
+  assert.equal(formatChatPlan(msgs, { deck: 'rv' }), [
+    'slide 4 #matrix', '  live  chat#2  "the matrix slide"',
+    'slide 7 "Spread" #spread', '  cut  chat#1  "the spread slide"', '  live  chat#2  "same center different widths"',
+  ].join('\n'))
+})

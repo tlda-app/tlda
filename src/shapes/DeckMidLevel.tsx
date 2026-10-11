@@ -8,16 +8,15 @@ import { fleetDurable, fleetEphemeral, getHumanId } from '../fleet/fleet-data.mj
 import { cycleChatMark } from '../fleet/chat-marks-dom'
 import './DeckMidLevel.css'
 
-type PlanMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean; slide?: { deck?: string; n?: number; after?: number } }
+type PlanMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean; slide?: { deck?: string; n?: number; id?: string; after?: number; afterId?: string } }
 type PlanChunk = { eventId: number; mark: PlanMark }
 
 /**
- * His marked chat about each slide (shared/chat-marks.mjs), keyed by the slide
- * it sits beside: slide n's chunks go in the gap after slide n, and a "new
- * slide after k" chunk in the gap after slide k, where that slide would go.
+ * His marked chat about this deck (shared/chat-marks.mjs). Where each chunk
+ * sits is decided against the current layout (slideIndexOf below).
  */
-function useDeckPlan(deck: string | null): Map<number, PlanChunk[]> {
-  const [plan, setPlan] = useState<Map<number, PlanChunk[]>>(new Map())
+function useDeckPlan(deck: string | null): PlanChunk[] {
+  const [plan, setPlan] = useState<PlanChunk[]>([])
   useEffect(() => {
     if (!deck) return
     let live = true
@@ -25,14 +24,10 @@ function useDeckPlan(deck: string | null): Map<number, PlanChunk[]> {
       fleetEphemeral('chat-plan', {})
         .then((r: any) => {
           if (!live || !r?.ok) return
-          const next = new Map<number, PlanChunk[]>()
+          const next: PlanChunk[] = []
           for (const e of r.events || []) {
             for (const mark of (e.metadata?.chat_marks || []) as PlanMark[]) {
-              if (!mark.slide || mark.slide.deck !== deck) continue
-              const beside = mark.slide.after != null ? mark.slide.after : mark.slide.n
-              if (beside == null) continue
-              if (!next.has(beside)) next.set(beside, [])
-              next.get(beside)!.push({ eventId: e.id, mark })
+              if (mark.slide && mark.slide.deck === deck) next.push({ eventId: e.id, mark })
             }
           }
           setPlan(next)
@@ -71,7 +66,7 @@ type DeckPageInfo = {
  */
 export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const editor = useEditor()
-  const [cells, setCells] = useState<Array<{ rect: DeckSlideRect; title: string }>>([])
+  const [cells, setCells] = useState<Array<{ rect: DeckSlideRect; title: string; id?: string }>>([])
   const doc = useContext(ProjectContext) as any
   const deckName: string | null = doc?.projectName || doc?.name || null
   const plan = useDeckPlan(deckName)
@@ -96,13 +91,16 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
         if (!deck || typeof deck.width !== 'number' || typeof deck.height !== 'number') return
         const layout = deckLayout(deck.slides ?? [], { width: deck.width, height: deck.height })
         const titles = new Map<number, string>()
+        const ids = new Map<number, string>()
         for (const slide of deck.slides ?? []) {
           if (slide && typeof slide.title === 'string' && slide.title) titles.set(slide.index, slide.title)
+          if (slide && typeof slide.id === 'string' && slide.id) ids.set(slide.index, slide.id)
         }
         if (!live) return
         setCells(layout.rects.map(rect => ({
           rect,
           title: titles.get(rect.index) ?? `Slide ${rect.index + 1}`,
+          ...(ids.has(rect.index) ? { id: ids.get(rect.index) } : {}),
         })))
       } catch {
         // A deck with no address space keeps the blank wash below — the same
@@ -117,6 +115,25 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const z = Math.max(zoom, SPATIAL_MAP_ZOOM)
   const hairPx = 1.2 / z
   const chunkPx = 12 / z
+  // Which slide a chunk sits beside: by the slide's section id (#spread), which
+  // survives inserts and moves; by number only when it has no id or the id is
+  // gone. A "new slide after k" chunk sits beside k, where that slide would go.
+  const slideIndexOf = (slide: NonNullable<PlanMark['slide']>): number => {
+    const byId = (id?: string) => (id ? cells.findIndex(c => c.id === id) : -1)
+    if (slide.after != null || slide.afterId) {
+      const k = byId(slide.afterId)
+      return k >= 0 ? k : Number(slide.after) - 1
+    }
+    const k = byId(slide.id)
+    return k >= 0 ? k : Number(slide.n) - 1
+  }
+  const chunksBeside = new Map<number, PlanChunk[]>()
+  for (const chunk of plan) {
+    const k = slideIndexOf(chunk.mark.slide!)
+    if (!(k >= 0 && k < cells.length)) continue
+    if (!chunksBeside.has(k)) chunksBeside.set(k, [])
+    chunksBeside.get(k)!.push(chunk)
+  }
   // The gap beside each slide: to its right in a horizontal deck (up to the
   // next slide), below it in a vertical one. The last slide takes the same
   // width as the others' gaps.
@@ -169,7 +186,7 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
           />
         ))}
         {cells.map((cell, i) => {
-          const chunks = plan.get(i + 1)
+          const chunks = chunksBeside.get(i)
           if (!chunks?.length) return null
           const g = gapBeside(i)
           const pad = 16 / z
@@ -219,7 +236,7 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
                   from: getHumanId(),
                   event_id: d.eventId,
                   mark_id: d.markId,
-                  slide: { n: target + 1, ...(t.title ? { title: t.title } : {}), ...(deckName ? { deck: deckName } : {}) },
+                  slide: { n: target + 1, ...(t.id ? { id: t.id } : {}), ...(t.title ? { title: t.title } : {}), ...(deckName ? { deck: deckName } : {}) },
                 })
                   .then((r: any) => { if (!r?.ok) console.warn('[deck-plan] move refused:', r?.error) })
                   .catch((e: any) => console.warn('[deck-plan] move failed:', e?.message || e))

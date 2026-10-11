@@ -5986,7 +5986,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         // the slide he was on when he sent the message.
         const viewing = getLastViewingContext()
         const here = viewing?.slide && viewing.doc
-          ? { n: viewing.slide.n, ...(viewing.slide.title ? { title: viewing.slide.title } : {}), deck: viewing.doc }
+          ? { n: viewing.slide.n, ...(viewing.slide.id ? { id: viewing.slide.id } : {}), ...(viewing.slide.title ? { title: viewing.slide.title } : {}), deck: viewing.doc }
           : null
         if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId(), here)) return
       }

@@ -117,7 +117,7 @@ export function formatChatMarks(text, marks) {
 export function slideLabel(slide) {
   if (!slide) return 'unplaced'
   if (slide.after != null) return `new slide after ${slide.after}`
-  return `${slide.near ? 'near slide' : 'slide'} ${slide.n}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}`
+  return `${slide.near ? 'near slide' : 'slide'} ${slide.n}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}${slide.id ? ` #${slide.id}` : ''}`
 }
 
 /**
@@ -137,15 +137,20 @@ export function formatChatPlan(messages, { deck = null } = {}) {
       const line = `  ${m.status}${m.human ? '✎' : ''}  chat#${msg.id}  ${JSON.stringify(m.quote)}`
       count++
       if (!m.slide) { unplaced.push(line); continue }
-      const key = m.slide.after != null ? m.slide.after + 0.5 : m.slide.n
-      if (!bySlide.has(key)) bySlide.set(key, { label: slideLabel(m.slide), lines: [] })
-      bySlide.get(key).lines.push(line)
+      // One group per slide: by its section id when it has one (the number
+      // can differ between marks made before and after an insert).
+      const key = m.slide.after != null ? `after:${m.slide.afterId || m.slide.after}` : (m.slide.id ? `#${m.slide.id}` : `n:${m.slide.n}`)
+      const order = m.slide.after != null ? m.slide.after + 0.5 : m.slide.n
+      if (!bySlide.has(key)) bySlide.set(key, { label: slideLabel(m.slide), order, lines: [] })
+      const group = bySlide.get(key)
+      group.order = order
+      group.label = slideLabel(m.slide)
+      group.lines.push(line)
     }
   }
   if (count === 0) return null
   const out = []
-  for (const key of [...bySlide.keys()].sort((a, b) => a - b)) {
-    const { label, lines } = bySlide.get(key)
+  for (const { label, lines } of [...bySlide.values()].sort((a, b) => a.order - b.order)) {
     out.push(label, ...lines)
   }
   if (unplaced.length) out.push('unplaced', ...unplaced)
