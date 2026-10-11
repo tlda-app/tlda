@@ -40,6 +40,17 @@ export function esc(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
 }
 
+/**
+ * Record on a rendered atom — math, a code block, a chip — the source it was
+ * rendered from, so a selection in it can be traced back to the message text
+ * (src/fleet/chat-source-map.mjs). `core` is the part that survives the
+ * renderer's own rewriting: for math, the TeX without its delimiters.
+ */
+function withMdSource(html, src, core) {
+  const attrs = ` data-md-src="${esc(src)}"` + (core != null ? ` data-md-core="${esc(core)}"` : '')
+  return html.replace(/^(\s*<[A-Za-z][\w-]*)/, opening => opening + attrs)
+}
+
 export function copySourceTemplate(text) {
   return `<template class="code-block-copy-source">${esc(text)}</template>`
 }
@@ -281,7 +292,7 @@ export function renderMarkdown(html, extraMacros) {
   // --- Pre-pass: extract before marked ---
 
   // Code blocks with syntax highlighting + folding (our custom rendering)
-  text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (_, langHint, code) => {
+  text = text.replace(/```(\w*)\n?([\s\S]*?)```/g, (fence, langHint, code) => {
     code = code.replace(/^\n|\n$/g, '')
     const lang = detectLang(langHint, code)
     const lineCount = code.split('\n').length
@@ -296,7 +307,7 @@ export function renderMarkdown(html, extraMacros) {
       + `</div>`
 
     const dataAttrs = shouldFold && lang ? ` data-lang="${esc(lang)}"` : ''
-    return ph(`<div class="code-block-wrap">${header}${copySourceTemplate(code)}<pre${shouldFold ? ' class="code-collapsed"' : ''}><code${dataAttrs}>${highlighted}</code></pre></div>`, true)
+    return ph(withMdSource(`<div class="code-block-wrap">${header}${copySourceTemplate(code)}<pre${shouldFold ? ' class="code-collapsed"' : ''}><code${dataAttrs}>${highlighted}</code></pre></div>`, fence), true)
   })
 
   // KaTeX macros. When extraMacros is provided it is AUTHORITATIVE — the message
@@ -313,53 +324,53 @@ export function renderMarkdown(html, extraMacros) {
   text = normalizeChatDisplayMathDelimiters(text)
 
   // Display math: $$...$$
-  text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex) => {
+  text = text.replace(/\$\$([\s\S]*?)\$\$/g, (math, tex) => {
     let rendered
     try {
       rendered = katex.renderToString(tex.trim(), katexOpts(true))
     } catch {}
-    return ph(rendered || `<div class="math-display">${esc(tex)}</div>`, true)
+    return ph(withMdSource(rendered || `<div class="math-display">${esc(tex)}</div>`, math, tex), true)
   })
 
   // Inline math: $...$
-  text = text.replace(/(?<![\\$\w])\$([^$\n]+?)\$(?![\\$\w\d])/g, (_, tex) => {
+  text = text.replace(/(?<![\\$\w])\$([^$\n]+?)\$(?![\\$\w\d])/g, (math, tex) => {
     let rendered
     try {
       rendered = katex.renderToString(tex.trim(), katexOpts(false))
     } catch {}
-    return ph(rendered || `<span class="math-inline">${esc(tex)}</span>`)
+    return ph(withMdSource(rendered || `<span class="math-inline">${esc(tex)}</span>`, math, tex))
   })
 
   // Fleet-specific syntax: extract before marked mangles brackets
   // [file:/path/to/doc.md]
-  text = text.replace(/\[file:(\/[\w/._-]+\.md)\]/g, (_, filePath) => {
+  text = text.replace(/\[file:(\/[\w/._-]+\.md)\]/g, (fileRef, filePath) => {
     const name = filePath.split('/').pop()
     const isScratch = /\/scratch\//.test(filePath)
     const cls = isScratch ? 'md-file-card scratch-card' : 'md-file-card'
     const drag = isScratch ? ' draggable="true"' : ''
-    return ph(`<span class="${cls}" data-path="${esc(filePath)}"${drag}><span class="md-file-chip">${esc(name)}</span><span class="md-file-body"></span></span>`)
+    return ph(withMdSource(`<span class="${cls}" data-path="${esc(filePath)}"${drag}><span class="md-file-chip">${esc(name)}</span><span class="md-file-body"></span></span>`, fileRef))
   })
   // [tlda] snippet (from source)
-  text = text.replace(/\[tlda\]\s*(.*?)\s*\(from ([^)]+)\)/g, (_, snippet, source) => {
+  text = text.replace(/\[tlda\]\s*(.*?)\s*\(from ([^)]+)\)/g, (embed, snippet, source) => {
     const m = source.match(/^tlda:([^/]+)\/?(.*)/);
     const project = m ? m[1] : '';
     const shapeId = m ? m[2] : '';
     const openUrl = project
       ? `${myTldaUrl()}/?project=${encodeURIComponent(project)}${shapeId ? '&focus=' + encodeURIComponent(shapeId) : ''}`
       : '';
-    return ph(`<div class="tlda-embed">
+    return ph(withMdSource(`<div class="tlda-embed">
       <div class="tlda-embed-source">${esc(source)}</div>
       <div class="tlda-embed-body">
         <div class="tlda-embed-text">${esc(snippet)}</div>
         ${openUrl ? `<a href="${openUrl}" target="_blank" class="tlda-embed-link" title="Open in tlda">open &rarr;</a>` : ''}
       </div>
-    </div>`, true)
+    </div>`, embed), true)
   })
   // Bare image file paths → <img> tags (before marked mangles them).
   // Backtick-wrapped paths are literal code/path mentions and must stay text.
   text = text.replace(/(^|\n|\s)((?:\/|~\/)[^\s<>"'`]+\.(?:png|jpg|jpeg|gif|svg|webp))(?=\s|$|[)\].,;!?])/gim, (_, before, imgPath) => {
     const src = `/api/file?path=${encodeURIComponent(imgPath)}`
-    return before + ph(`<img class="chat-image" src="${src}" alt="${esc(imgPath.split('/').pop())}" loading="lazy">`, true)
+    return before + ph(withMdSource(`<img class="chat-image" src="${src}" alt="${esc(imgPath.split('/').pop())}" loading="lazy">`, imgPath), true)
   })
 
   // --- Run marked ---
