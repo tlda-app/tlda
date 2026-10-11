@@ -1,9 +1,50 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 import { deckLayout, type DeckSlide, type DeckSlideRect } from '../loaders/deckLayout'
 import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
+import { ProjectContext } from '../PanelContext'
+import { fleetDurable, fleetEphemeral, getHumanId } from '../fleet/fleet-data.mjs'
+import { cycleChatMark } from '../fleet/chat-marks-dom'
 import './DeckMidLevel.css'
+
+type PlanMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean; slide?: { deck?: string; n?: number; after?: number } }
+type PlanChunk = { eventId: number; mark: PlanMark }
+
+/**
+ * His marked chat about each slide (shared/chat-marks.mjs), keyed by the slide
+ * it sits beside: slide n's chunks go in the gap after slide n, and a "new
+ * slide after k" chunk in the gap after slide k, where that slide would go.
+ */
+function useDeckPlan(deck: string | null): Map<number, PlanChunk[]> {
+  const [plan, setPlan] = useState<Map<number, PlanChunk[]>>(new Map())
+  useEffect(() => {
+    if (!deck) return
+    let live = true
+    const load = () => {
+      fleetEphemeral('chat-plan', {})
+        .then((r: any) => {
+          if (!live || !r?.ok) return
+          const next = new Map<number, PlanChunk[]>()
+          for (const e of r.events || []) {
+            for (const mark of (e.metadata?.chat_marks || []) as PlanMark[]) {
+              if (!mark.slide || mark.slide.deck !== deck) continue
+              const beside = mark.slide.after != null ? mark.slide.after : mark.slide.n
+              if (beside == null) continue
+              if (!next.has(beside)) next.set(beside, [])
+              next.get(beside)!.push({ eventId: e.id, mark })
+            }
+          }
+          setPlan(next)
+        })
+        .catch((e: any) => console.warn('[deck-plan] read failed:', e?.message || e))
+    }
+    load()
+    window.addEventListener('tlda-chat-marks-changed', load)
+    return () => { live = false; window.removeEventListener('tlda-chat-marks-changed', load) }
+  }, [deck])
+  return plan
+}
 
 type DeckMidLevelShape = {
   id: string
@@ -31,6 +72,8 @@ type DeckPageInfo = {
 export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const editor = useEditor()
   const [cells, setCells] = useState<Array<{ rect: DeckSlideRect; title: string }>>([])
+  const doc = useContext(ProjectContext) as any
+  const plan = useDeckPlan(doc?.projectName || doc?.name || null)
   const zoom = useValue(`deck-mid-zoom-${shape.id}`, () => editor.getZoomLevel(), [editor, shape.id])
   useEffect(() => {
     const controller = new AbortController()
@@ -68,6 +111,17 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   // cell hairline constant in screen px.
   const z = Math.max(zoom, SPATIAL_MAP_ZOOM)
   const hairPx = 1.2 / z
+  const chunkPx = 12 / z
+  // The gap beside each slide: to its right in a horizontal deck (up to the
+  // next slide), below it in a vertical one. The last slide takes the same
+  // width as the others' gaps.
+  const gapBeside = (i: number) => {
+    const r = cells[i].rect
+    const next = cells[i + 1]?.rect
+    if (next && next.y > r.y + r.height) return { x: r.x, y: r.y + r.height, w: r.width, h: next.y - (r.y + r.height) }
+    const w = next ? next.x - (r.x + r.width) : r.width * 0.5
+    return { x: r.x + r.width, y: r.y, w, h: r.height }
+  }
   // Pen and highlighter marks go to the canvas; the cells only take the
   // pointer under select and hand.
   const cellsTakePointer = useValue(`deck-mid-tool-${shape.id}`, () => {
@@ -109,6 +163,37 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
             aria-label={cell.title}
           />
         ))}
+        {cells.map((cell, i) => {
+          const chunks = plan.get(i + 1)
+          if (!chunks?.length) return null
+          const g = gapBeside(i)
+          const pad = 16 / z
+          return (
+            <div
+              key={`plan-${cell.rect.index}`}
+              className="deck-plan-gap"
+              style={{ left: g.x + pad, top: g.y, width: Math.max(g.w - 2 * pad, 0), maxHeight: g.h, fontSize: chunkPx }}
+              onPointerDown={(event) => stopEventPropagation(event)}
+              onClick={(event) => {
+                const markEl = (event.target as HTMLElement).closest('mark.chat-mark') as HTMLElement | null
+                if (markEl) cycleChatMark(markEl, fleetDurable, getHumanId())
+              }}
+            >
+              {chunks.map(({ eventId, mark }) => (
+                <div key={mark.id} className="deck-plan-chunk" data-msg-id={eventId}>
+                  <span className="message-body" data-chat-marks={JSON.stringify([mark])}>
+                    <mark
+                      className={`chat-mark chat-mark-${mark.status}${mark.human ? ' chat-mark-human' : ''}`}
+                      data-mark-id={mark.id}
+                      data-mark-status={mark.status}
+                    >{mark.quote}</mark>
+                  </span>
+                  {mark.slide?.after != null ? <span className="deck-plan-new"> (new slide)</span> : null}
+                </div>
+              ))}
+            </div>
+          )
+        })}
       </div>
     </HTMLContainer>
   )

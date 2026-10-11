@@ -1341,6 +1341,11 @@ export function connect() {
 
       if (eventType === 'event-update') {
         applyFleetEventUpdate(data, updateEventById)
+        // Highlighter marks changed on a message: views drawn from them
+        // outside the chat (the deck's mid zoom) re-read.
+        if (data?.metadata_patch && Object.hasOwn(data.metadata_patch, 'chat_marks') && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('tlda-chat-marks-changed', { detail: { id: data.id } }))
+        }
         return
       }
 

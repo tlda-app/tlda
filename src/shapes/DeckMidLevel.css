@@ -10,3 +10,15 @@
   border: 0;
   cursor: pointer;
 }
+
+/* His marked chat about each slide, in the gap beside it (src/shapes/DeckMidLevel.tsx).
+   Floating text, no box; the marks use the chat's own colors (fleet-chat.css). */
+.deck-plan-gap {
+  position: absolute;
+  overflow: hidden;
+  line-height: 1.35;
+  color: color-mix(in srgb, currentColor 85%, transparent);
+}
+.deck-plan-chunk { margin-bottom: 0.5em; }
+.deck-plan-gap mark.chat-mark { cursor: pointer; }
+.deck-plan-new { opacity: 0.6; font-style: italic; }
