@@ -88,9 +88,10 @@ function OpenSticky({
   targetMine,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const recorder = useSyncExternalStore(subscribeRecorder, getRecorderState)
-  const [elapsed, setElapsed] = useState(0)
   const { token, status, seed, inMine } = session
+  // The sticky's own recording, beside any other that is running.
+  const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
+  const [elapsed, setElapsed] = useState(0)
 
   // The layer this sticky is written in, chosen once its recording exists and
   // kept: changing the write target afterwards does not move the sticky.
@@ -179,9 +180,9 @@ function OpenSticky({
 
   useEffect(() => {
     if (status !== 'recording') return
-    const id = setInterval(() => setElapsed(recordingElapsedMs() ?? 0), 250)
+    const id = setInterval(() => setElapsed(recordingElapsedMs(token) ?? 0), 250)
     return () => clearInterval(id)
-  }, [status])
+  }, [status, token])
 
   /** What this sticky wrote that is still on the layer. */
   const stillWritten = (on: Editor) => [...writtenIds.current]
@@ -210,7 +211,7 @@ function OpenSticky({
         failure = `The sticky's recording could not be saved: ${(error as Error).message}`
       }
       if (!recordingId) {
-        endStickySession(failure ?? getRecorderState().error ?? 'The recorder returned no recording id for this sticky, so nothing was placed.')
+        endStickySession(failure ?? getRecorderState(token).error ?? 'The recorder returned no recording id for this sticky, so nothing was placed.')
         return
       }
       if (!editor || editor.isDisposed) {
@@ -253,7 +254,7 @@ function OpenSticky({
       <button
         type="button"
         disabled={status !== 'recording' || !editor}
-        onClick={() => (recorder.paused ? resumeRecording() : pauseRecording())}
+        onClick={() => (recorder.paused ? resumeRecording(token) : pauseRecording(token))}
       >
         {recorder.paused ? 'Resume' : 'Pause'}
       </button>

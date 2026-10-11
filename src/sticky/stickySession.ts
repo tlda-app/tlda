@@ -2,7 +2,7 @@
  * The one sticky being written, shared by what starts it and what holds it.
  *
  * The audio button starts a sticky and the document's layers hold it, and those
- * live in different parts of the tree. One at a time, because the recorder is.
+ * live in different parts of the tree. One sticky at a time.
  * A sticky is written in a layer that already exists — the write target, or
  * the reader's own when it asks for that — and wrapped there.
  *
@@ -16,7 +16,7 @@
  */
 
 import type { TLShapePartial } from 'tldraw'
-import { discardRecording, getRecorderState, startRecording } from '../recording/recorder'
+import { discardRecording, startRecording } from '../recording/recorder'
 
 export type StickyStatus = 'idle' | 'starting' | 'recording' | 'wrapping'
 
@@ -65,8 +65,9 @@ export function endStickySession(error: string | null = null): void {
 /**
  * Start a sticky on `doc`: start its recording, for the bar to attach to a layer.
  *
- * Ignored while one is already being written. A refusal ends the session with
- * the recorder's own reason, or with what was running when there is no reason.
+ * Ignored while one is already being written. The recording runs alongside
+ * whatever else is recording — a lecture goes on, and neither hears the
+ * other's ink. A refusal ends the session with the recorder's own reason.
  */
 export async function startSticky(doc: string, { seed = [], inMine = false }: { seed?: TLShapePartial[]; inMine?: boolean } = {}): Promise<void> {
   if (session.status !== 'idle') {
@@ -74,10 +75,9 @@ export async function startSticky(doc: string, { seed = [], inMine = false }: { 
     return
   }
   setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine })
-  const before = getRecorderState()
   let token: string | null = null
   try {
-    token = await startRecording(null, doc, { userInitiated: true })
+    token = await startRecording(null, doc, { userInitiated: true, alongside: true })
   } catch (error) {
     endStickySession((error as Error).message)
     return
@@ -89,11 +89,7 @@ export async function startSticky(doc: string, { seed = [], inMine = false }: { 
     return
   }
   if (!token) {
-    const state = getRecorderState()
-    endStickySession(state.error
-      ?? (before.status !== 'idle'
-        ? `The recorder was already ${before.status} on ${before.doc ?? 'another document'} when the sticky asked for it; a sticky records on its own clock and can start once that stops.`
-        : 'The microphone was not granted to this press; press again to start the sticky.'))
+    endStickySession('The microphone was not granted to this press; press again to start the sticky.')
     return
   }
   setStickySession({ status: 'recording', token })

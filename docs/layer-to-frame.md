@@ -123,8 +123,10 @@ Limits of step 1, as built:
   to one person is step 2.
 - Its recording is stored as a non-classroom recording, which the server lets
   only rw (operator) readers create and play.
-- The recorder is one session for the app, so a sticky cannot start while a
-  lecture recording runs, and the reverse.
+- A sticky records alongside any other recording (`startRecording`'s
+  `alongside`): its own microphone tap, clock and upload. A lecture goes on
+  while a sticky is written, and neither recording holds the other's ink.
+  The audio is the same voice in both while they overlap.
 - No unwrap: a wrapped sticky cannot be reopened and continued.
 
 ## Marking (built)
@@ -151,9 +153,9 @@ recording.
 
 This replaces the marking overlay as what the pick opens. There is no Return
 yet; it is sticky send. `MarkingInkOverlay` and its grading-draft rooms are no
-longer mounted, and go when send lands. Only one recording runs at a time, so
-in a live class the lecture recording blocks a marking sticky, and the bar
-says so; marking from the gradebook link is not recorded as a lecture.
+longer mounted, and go when send lands. Marking during a recorded class
+records the sticky alongside the lecture, so the marks stay in the marker's
+Mine and out of the lecture.
 
 ## Open
 

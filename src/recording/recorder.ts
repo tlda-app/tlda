@@ -127,16 +127,34 @@ export interface RecorderState {
   requested: boolean
 }
 
-let state: RecorderState = { status: 'idle', startedAt: null, paused: false, doc: null, error: null, requested: false }
+const IDLE_STATE: RecorderState = { status: 'idle', startedAt: null, paused: false, doc: null, error: null, requested: false }
+
+let state: RecorderState = IDLE_STATE
 const listeners = new Set<StateListener>()
 
-function setState(patch: Partial<RecorderState>) {
-  state = { ...state, ...patch }
+function notify() {
   for (const cb of listeners) cb(state)
 }
 
-export function getRecorderState(): RecorderState {
-  return state
+function setState(patch: Partial<RecorderState>) {
+  state = { ...state, ...patch }
+  notify()
+}
+
+/**
+ * The state of one recording.
+ *
+ * With no token, the main recording's: the lecture, or a reply layer — the one
+ * the app's indicator shows. With a token, that recording's, main or alongside;
+ * a finished alongside recording reads as idle, with the reason it ended badly
+ * if it did.
+ */
+export function getRecorderState(token?: string | null): RecorderState {
+  if (!token) return state
+  const capture = captures.get(token)
+  if (capture) return stateOf(capture)
+  const error = endedAlongside.get(token)
+  return error ? { ...IDLE_STATE, error } : IDLE_STATE
 }
 
 export interface ActiveLayerRecording {
@@ -154,8 +172,9 @@ export interface ActiveLayerRecording {
  * session it already owns instead of treating a remount as a new recording.
  */
 export function getActiveLayerRecording(): ActiveLayerRecording | null {
-  if (state.status !== 'recording' || !activeToken || !activeDoc || !activeAnswer) return null
-  return { token: activeToken, doc: activeDoc, answer: { ...activeAnswer } }
+  const capture = mainCapture()
+  if (state.status !== 'recording' || !capture || !capture.answer) return null
+  return { token: capture.token, doc: capture.doc, answer: { ...capture.answer } }
 }
 
 export function subscribeRecorder(cb: StateListener): () => void {
@@ -163,37 +182,76 @@ export function subscribeRecorder(cb: StateListener): () => void {
   return () => listeners.delete(cb)
 }
 
-// --- Active session internals ---
+// --- Recordings in progress ---
 
-let mediaRecorder: MediaRecorder | null = null
-let mediaStream: MediaStream | null = null
-let audioChunks: Blob[] = []
-let events: RecordingEvent[] = []
-/** Ids of shapes BORN during this recording — lifted off the live doc on stop. */
-let t0 = 0
-let unlistenStore: (() => void) | null = null
-let unlistenPage: (() => void) | null = null
-let lastPageId: string | null = null
-let cameraInterval: ReturnType<typeof setInterval> | null = null
-let activeEditor: Editor | null = null
-let activeDoc: string | null = null
-let activeToken: string | null = null
-let activeRecordingId: string | null = null
-let checkpointQueue: Promise<void> = Promise.resolve()
-/** Set once the lecture is being delivered: queued checkpoints stop writing. */
-let checkpointsClosed = false
-let lastCamera: { x: number; y: number; z: number } | null = null
-// Off-the-record bookkeeping: paused stretches are subtracted from the clock so
-// the recorded timeline (and the paused audio) contain only on-record time.
-let paused = false
-let pauseStart = 0
-let pausedAccum = 0
+/**
+ * One recording: its own microphone tap, clock, events and upload.
+ *
+ * Several can run at once. The main one is the lecture or a reply layer, and
+ * its state is the module's `state` that the app's indicator shows. Any other
+ * runs alongside it — a sticky written while the class is being recorded —
+ * with state of its own, and nothing it captures reaches the main recording:
+ * a sticky in someone's own layer is theirs, and a lecture is everyone's.
+ */
+interface Capture {
+  main: boolean
+  token: string
+  recordingId: string
+  doc: string
+  /** An alongside recording's state; the main one's is the module's `state`. */
+  own: RecorderState
+  mediaRecorder: MediaRecorder | null
+  mediaStream: MediaStream | null
+  audioChunks: Blob[]
+  events: RecordingEvent[]
+  t0: number
+  unlistenStore: (() => void) | null
+  unlistenPage: (() => void) | null
+  lastPageId: string | null
+  cameraInterval: ReturnType<typeof setInterval> | null
+  editor: Editor | null
+  checkpointQueue: Promise<void>
+  /** Set once the lecture is being delivered: queued checkpoints stop writing. */
+  checkpointsClosed: boolean
+  lastCamera: { x: number; y: number; z: number } | null
+  // Off-the-record bookkeeping: paused stretches are subtracted from the clock so
+  // the recorded timeline (and the paused audio) contain only on-record time.
+  paused: boolean
+  pauseStart: number
+  pausedAccum: number
+  // The thread layer being recorded, when this is a reply rather than a lecture.
+  answer: AnswerRef | null
+  parentLayerId: string | null
+  warpRecorder: WarpRecorder | null
+  warpInterval: ReturnType<typeof setInterval> | null
+}
 
-// The thread layer being recorded, when this is a reply rather than a lecture.
-let activeAnswer: AnswerRef | null = null
-let activeParentLayerId: string | null = null
-let warpRecorder: WarpRecorder | null = null
-let warpInterval: ReturnType<typeof setInterval> | null = null
+const captures = new Map<string, Capture>()
+let mainToken: string | null = null
+/** Why an alongside recording ended badly, for whoever holds its token. */
+const endedAlongside = new Map<string, string>()
+
+function mainCapture(): Capture | null {
+  return mainToken ? captures.get(mainToken) ?? null : null
+}
+
+function stateOf(capture: Capture): RecorderState {
+  return capture.main ? state : capture.own
+}
+
+function setCaptureState(capture: Capture, patch: Partial<RecorderState>) {
+  if (capture.main) {
+    setState(patch)
+    return
+  }
+  capture.own = { ...capture.own, ...patch }
+  notify()
+}
+
+/** The recording a token names, or the main one when there is no token. */
+function captureFor(token?: string | null): Capture | null {
+  return token ? captures.get(token) ?? null : mainCapture()
+}
 
 let appSessionGeneration = 0
 let appSessionDoc: string | null = null
@@ -215,13 +273,13 @@ const STROKE_SAMPLE_MS = 100
 const CHECKPOINT_SETTLE_MS = 2000
 
 /** Elapsed on-record ms — excludes any time spent off the record. */
-function now(): number {
-  return performance.now() - t0 - pausedAccum
+function now(capture: Capture): number {
+  return performance.now() - capture.t0 - capture.pausedAccum
 }
 
 /**
  * Where something made right now sits in the recording, in on-record ms, or
- * `null` when nothing is being recorded.
+ * `null` when nothing is being recorded. With no token, the main recording.
  *
  * Exported so a mark can carry its position in the marking session without
  * computing a clock of its own. The recording is the timeline — Skip: the audio
@@ -240,9 +298,10 @@ function now(): number {
  * for the mark to have a position in, and inventing one would put two meanings
  * in one field.
  */
-export function recordingElapsedMs(): number | null {
-  if (state.status !== 'recording') return null
-  return paused ? pauseStart - t0 - pausedAccum : now()
+export function recordingElapsedMs(token?: string | null): number | null {
+  const capture = captureFor(token)
+  if (!capture || stateOf(capture).status !== 'recording') return null
+  return capture.paused ? capture.pauseStart - capture.t0 - capture.pausedAccum : now(capture)
 }
 
 /**
@@ -252,17 +311,17 @@ export function recordingElapsedMs(): number | null {
  * a sample then would land on a `t` already spoken for and claim the reader was
  * somewhere they were not.
  */
-function startWarpSampling(parentTime: () => number): void {
-  warpRecorder = new WarpRecorder({ layerTime: now, parentTime })
-  warpRecorder.tick()
-  warpInterval = setInterval(() => {
-    if (!paused) warpRecorder?.tick()
+function startWarpSampling(capture: Capture, parentTime: () => number): void {
+  capture.warpRecorder = new WarpRecorder({ layerTime: () => now(capture), parentTime })
+  capture.warpRecorder.tick()
+  capture.warpInterval = setInterval(() => {
+    if (!capture.paused) capture.warpRecorder?.tick()
   }, WARP_SAMPLE_MS)
 }
 
-function stopWarpSampling(): void {
-  if (warpInterval) clearInterval(warpInterval)
-  warpInterval = null
+function stopWarpSampling(capture: Capture): void {
+  if (capture.warpInterval) clearInterval(capture.warpInterval)
+  capture.warpInterval = null
 }
 
 /**
@@ -274,8 +333,9 @@ function stopWarpSampling(): void {
  * screen; this is what makes it a step instead.
  */
 export function noteParentJump(): void {
-  if (state.status !== 'recording' || paused) return
-  warpRecorder?.jump()
+  const capture = mainCapture()
+  if (!capture || state.status !== 'recording' || capture.paused) return
+  capture.warpRecorder?.jump()
 }
 
 /**
@@ -317,9 +377,19 @@ async function refusedForWantOfGesture(err: unknown, userInitiated = false): Pro
   return true
 }
 
+/** Forget a recording that has ended, however it ended. */
+function release(capture: Capture): void {
+  captures.delete(capture.token)
+  if (mainToken === capture.token) mainToken = null
+}
+
 /**
  * Begin recording. Requests mic permission (throws if denied), starts the
  * MediaRecorder, and attaches the store + camera listeners.
+ *
+ * `alongside` starts a recording of its own beside whatever else is recording,
+ * rather than being refused while the main recording runs: its own microphone
+ * tap, clock, state and upload. A sticky records this way.
  *
  * Returns null without recording an error when the platform refused a request
  * we made outside a user gesture — see `refusedForWantOfGesture`.
@@ -327,20 +397,40 @@ async function refusedForWantOfGesture(err: unknown, userInitiated = false): Pro
 export async function startRecording(
   editor: Editor | null,
   doc: string,
-  { userInitiated = false, layer }: { userInitiated?: boolean; layer?: LayerOptions } = {},
+  { userInitiated = false, layer, alongside = false }: { userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean } = {},
 ): Promise<string | null> {
-  if (state.status !== 'idle') return null
+  if (!alongside && state.status !== 'idle') return null
   const token = crypto.randomUUID()
-  activeToken = token
-  activeRecordingId = `rec-${Date.now().toString(36)}`
-  checkpointQueue = Promise.resolve()
-  checkpointsClosed = false
-  activeDoc = doc
-  activeEditor = editor
-  activeAnswer = layer?.answer ?? null
-  activeParentLayerId = layer?.parentLayerId ?? null
-  warpRecorder = null
-  setState({ status: 'starting', startedAt: null, paused: false, doc, error: null })
+  const capture: Capture = {
+    main: !alongside,
+    token,
+    recordingId: `rec-${Date.now().toString(36)}-${token.slice(0, 4)}`,
+    doc,
+    own: { ...IDLE_STATE },
+    mediaRecorder: null,
+    mediaStream: null,
+    audioChunks: [],
+    events: [],
+    t0: 0,
+    unlistenStore: null,
+    unlistenPage: null,
+    lastPageId: null,
+    cameraInterval: null,
+    editor,
+    checkpointQueue: Promise.resolve(),
+    checkpointsClosed: false,
+    lastCamera: null,
+    paused: false,
+    pauseStart: 0,
+    pausedAccum: 0,
+    answer: layer?.answer ?? null,
+    parentLayerId: layer?.parentLayerId ?? null,
+    warpRecorder: null,
+    warpInterval: null,
+  }
+  captures.set(token, capture)
+  if (capture.main) mainToken = token
+  setCaptureState(capture, { status: 'starting', startedAt: null, paused: false, doc, error: null })
 
   // 1. Mic — a dedicated capture for the file recorder. We deliberately do NOT
   // clone the Deepgram transcription track: a clone of a track that's already
@@ -349,63 +439,56 @@ export async function startRecording(
   // getUserMedia is the same physical device with permission already granted —
   // no new prompt — but a clean, independent tap that records reliably and has
   // its own stop lifecycle (stopping the lecture never touches the live voice mic).
+  // A recording alongside the lecture opens its own tap for the same reasons.
   let stream: MediaStream
   try {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     })
-    micNeedsGesture = false
+    if (capture.main) micNeedsGesture = false
   } catch (err: any) {
     const msg = `Microphone unavailable — ${err?.message ?? 'grant mic access'}`
     const speculative = await refusedForWantOfGesture(err, userInitiated)
-    if (activeToken === token) {
-      activeToken = null
-      activeRecordingId = null
-      activeDoc = null
-      activeEditor = null
+    if (captures.get(token) === capture) {
+      release(capture)
       if (speculative) {
-        micNeedsGesture = true
-        log.info('recording', 'mic-awaiting-gesture', { doc, error: err?.name ?? 'NotAllowedError' })
-        setState({ status: 'idle', doc: null, error: null })
+        if (capture.main) {
+          micNeedsGesture = true
+          log.info('recording', 'mic-awaiting-gesture', { doc, error: err?.name ?? 'NotAllowedError' })
+          setState({ status: 'idle', doc: null, error: null })
+        }
         return null
       }
-      setState({ status: 'idle', doc: null, error: msg })
+      if (capture.main) setState({ status: 'idle', doc: null, error: msg })
+      else endedAlongside.set(token, msg)
     }
     if (speculative) return null
     throw new Error(msg)
   }
 
-  if (activeToken !== token) {
-    activeRecordingId = null
+  if (captures.get(token) !== capture) {
     stream.getTracks().forEach((track) => track.stop())
     return null
   }
 
-  mediaStream = stream
-  audioChunks = []
-  events = []
-  paused = false
-  pausedAccum = 0
-  lastCamera = null
-  lastPageId = null
+  capture.mediaStream = stream
 
   const mime = pickAudioMime()
-  mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+  const mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+  capture.mediaRecorder = mediaRecorder
   mediaRecorder.ondataavailable = (e) => {
     if (!e.data || e.data.size <= 0) return
-    audioChunks.push(e.data)
-    const doc = activeDoc
-    const id = activeRecordingId
-    if (!doc || !id) return
-    const checkpointMeta = recordingMeta(doc, id, mediaRecorder?.mimeType || 'audio/webm', Math.max(1, now()))
-    const checkpointAudio = new Blob([...audioChunks], { type: checkpointMeta.audioMime })
-    checkpointQueue = checkpointQueue
+    capture.audioChunks.push(e.data)
+    if (captures.get(token) !== capture) return
+    const checkpointMeta = recordingMeta(capture, mediaRecorder.mimeType || 'audio/webm', Math.max(1, now(capture)))
+    const checkpointAudio = new Blob([...capture.audioChunks], { type: checkpointMeta.audioMime })
+    capture.checkpointQueue = capture.checkpointQueue
       // Once the lecture is being delivered, a checkpoint still sitting in this
       // queue must not run: it would write a SHORTER draft back under the same
       // key after delivery removed it, and the retry path would then re-POST it
       // over the finished recording — the server stores by id, so a stale
       // checkpoint overwrites a complete lecture with a partial one.
-      .then(() => (checkpointsClosed ? undefined : persistDraftCheckpoint(doc, id, checkpointMeta, checkpointAudio)))
+      .then(() => (capture.checkpointsClosed ? undefined : persistDraftCheckpoint(capture.doc, capture.recordingId, checkpointMeta, checkpointAudio)))
       .catch((error) => log.error('recording', 'checkpoint-failed', { error: String(error) }))
   }
 
@@ -429,25 +512,25 @@ export async function startRecording(
 
   // Clock zero is set the instant audio capture begins, so events and audio
   // share an origin.
-  t0 = performance.now()
+  capture.t0 = performance.now()
   mediaRecorder.start(1000) // gather a chunk per second so a crash loses <=1s
 
   // The warp shares that origin too: it is this layer's time on one axis, so a
   // reading taken before `t0` would be at a negative moment of a layer that had
   // not started.
-  if (layer?.parentLayerId && layer.parentTime) startWarpSampling(layer.parentTime)
+  if (layer?.parentLayerId && layer.parentTime) startWarpSampling(capture, layer.parentTime)
 
   // 2. Frozen document base + store events. Book member switches append another
   // base event on this same clock; playback therefore changes member without
   // consulting whichever live document happens to be open later.
   if (editor) {
     const baseSnapshot = getSnapshot(editor.store)
-    events.push({ t: 0, kind: 'base', snapshot: baseSnapshot })
-    attachEditor(editor)
+    capture.events.push({ t: 0, kind: 'base', snapshot: baseSnapshot })
+    attachEditor(capture, editor)
   }
 
-  setState({ status: 'recording', startedAt: Date.now(), paused: false, doc, error: null })
-  log.info('recording', 'started', { doc })
+  setCaptureState(capture, { status: 'recording', startedAt: Date.now(), paused: false, doc, error: null })
+  log.info('recording', 'started', { doc, alongside })
   return token
 }
 
@@ -461,27 +544,34 @@ export async function startRecording(
  * on its way to idle, so the reason is set after it settles rather than before.
  */
 function captureLost(token: string, reason: string): void {
-  if (activeToken !== token || state.status !== 'recording') return
-  log.error('recording', 'capture-lost', { reason, doc: activeDoc })
+  const capture = captures.get(token)
+  if (!capture || stateOf(capture).status !== 'recording') return
+  log.error('recording', 'capture-lost', { reason, doc: capture.doc })
   void stopRecording(token)
     .catch((error) => log.error('recording', 'capture-lost-save-failed', { error: String(error) }))
-    .then(() => setState({ error: reason }))
+    .then(() => {
+      if (capture.main) setState({ error: reason })
+      else {
+        endedAlongside.set(token, reason)
+        notify()
+      }
+    })
 }
 
-function recordingMeta(doc: string, id: string, audioMime: string, duration: number): RecordingMeta {
+function recordingMeta(capture: Capture, audioMime: string, duration: number): RecordingMeta {
   return {
-    id,
+    id: capture.recordingId,
     title: new Date().toLocaleString(),
-    doc,
+    doc: capture.doc,
     created: new Date().toISOString(),
     duration_ms: Math.round(duration),
     audioMime,
-    events: [...events],
-    baseSnapshot: events.find((event): event is BaseEvent => event.kind === 'base')?.snapshot ?? null,
+    events: [...capture.events],
+    baseSnapshot: capture.events.find((event): event is BaseEvent => event.kind === 'base')?.snapshot ?? null,
     // A lecture has neither, and stays the shape it has always been on disk.
-    ...(activeAnswer ? { answer: activeAnswer } : {}),
-    ...(activeParentLayerId && warpRecorder
-      ? { parent: { layerId: activeParentLayerId, warp: warpRecorder.warp } }
+    ...(capture.answer ? { answer: capture.answer } : {}),
+    ...(capture.parentLayerId && capture.warpRecorder
+      ? { parent: { layerId: capture.parentLayerId, warp: capture.warpRecorder.warp } }
       : {}),
   }
 }
@@ -540,7 +630,7 @@ async function startConfiguredAppSession(generation: number, { userInitiated = f
     return
   }
   appSessionToken = token
-  if (activeEditor !== appSessionEditor) switchRecordingEditor(token, appSessionEditor)
+  if (captures.get(token)?.editor !== appSessionEditor) switchRecordingEditor(token, appSessionEditor)
 }
 
 function requestConfiguredAppSession(generation: number, { userInitiated = false } = {}) {
@@ -564,7 +654,6 @@ function requestConfiguredAppSession(generation: number, { userInitiated = false
  * after the control says off, or a control that cannot stop what it started.
  */
 let appSessionClose: (() => void) | null = null
-
 /**
  * The toggle's initial value, and the only thing context decides.
  *
@@ -629,8 +718,9 @@ export function openAppRecordingSession(doc: string, { userInitiated = false } =
     appSessionGeneration += 1
     appSessionDoc = null
     appSessionEditor = null
-    if (mediaRecorder?.state === 'recording') mediaRecorder.requestData()
     const token = appSessionToken
+    const recorder = token ? captures.get(token)?.mediaRecorder : null
+    if (recorder?.state === 'recording') recorder.requestData()
     appSessionToken = null
     if (token) void stopRecording(token)
   }
@@ -676,7 +766,8 @@ export function attachAppRecordingEditor(editor: Editor | null): void {
  * `recordingMeta` copies the events array shallowly, so a checkpoint already
  * taken goes on holding the event as it stood when it was taken.
  */
-function appendStroke(t: number, put: TLRecord[], remove: string[]): void {
+function appendStroke(capture: Capture, t: number, put: TLRecord[], remove: string[]): void {
+  const events = capture.events
   const last = events[events.length - 1]
   const canFold = !remove.length && last?.kind === 'stroke' && !last.remove.length
     && t - last.t < STROKE_SAMPLE_MS
@@ -710,29 +801,33 @@ function appendStroke(t: number, put: TLRecord[], remove: string[]): void {
  * (`loadSessionStateSnapshotIntoStore` takes the page from the snapshot), so
  * replay turns the page by the same route it changes document.
  */
-function watchPageChanges(editor: Editor): void {
-  lastPageId = editor.getCurrentPageId()
-  unlistenPage = editor.store.listen(() => {
-    if (paused) return // off the record — the page we return on is picked up by the next change
-    if (activeEditor !== editor) return
+function watchPageChanges(capture: Capture, editor: Editor): void {
+  capture.lastPageId = editor.getCurrentPageId()
+  capture.unlistenPage = editor.store.listen(() => {
+    if (capture.paused) return // off the record — the page we return on is picked up by the next change
+    if (capture.editor !== editor) return
     const pageId = editor.getCurrentPageId()
-    if (pageId === lastPageId) return
-    lastPageId = pageId
-    events.push({ t: now(), kind: 'base', snapshot: getSnapshot(editor.store) })
+    if (pageId === capture.lastPageId) return
+    capture.lastPageId = pageId
+    capture.events.push({ t: now(capture), kind: 'base', snapshot: getSnapshot(editor.store) })
   }, { source: 'user', scope: 'session' })
 }
 
-function attachEditor(editor: Editor): void {
-  if (unlistenStore) { unlistenStore(); unlistenStore = null }
-  if (unlistenPage) { unlistenPage(); unlistenPage = null }
-  if (cameraInterval) { clearInterval(cameraInterval); cameraInterval = null }
-  activeEditor = editor
+function detachListeners(capture: Capture): void {
+  if (capture.unlistenStore) { capture.unlistenStore(); capture.unlistenStore = null }
+  if (capture.unlistenPage) { capture.unlistenPage(); capture.unlistenPage = null }
+  if (capture.cameraInterval) { clearInterval(capture.cameraInterval); capture.cameraInterval = null }
+}
+
+function attachEditor(capture: Capture, editor: Editor): void {
+  detachListeners(capture)
+  capture.editor = editor
 
   // Every local user change to a non-fleet document shape.
   // System/build reloads are excluded by source; fleet HUD shapes are excluded
   // because they are participant chrome rather than lecture content.
-  unlistenStore = editor.store.listen((entry) => {
-    if (paused) return // off the record — capture nothing
+  capture.unlistenStore = editor.store.listen((entry) => {
+    if (capture.paused) return // off the record — capture nothing
     const { added, updated, removed } = entry.changes
     const put: TLRecord[] = []
     const remove: string[] = []
@@ -751,27 +846,28 @@ function attachEditor(editor: Editor): void {
     }
 
     if (put.length || remove.length) {
-      appendStroke(now(), put, remove)
+      appendStroke(capture, now(capture), put, remove)
     }
   }, { source: 'user', scope: 'document' })
 
   // 3. Camera — sampled. Only emit when it actually moved.
-  cameraInterval = setInterval(() => {
-    if (!activeEditor || paused) return
-    const c = activeEditor.getCamera()
-    if (!lastCamera || c.x !== lastCamera.x || c.y !== lastCamera.y || c.z !== lastCamera.z) {
-      events.push({ t: now(), kind: 'camera', x: c.x, y: c.y, z: c.z })
-      lastCamera = { x: c.x, y: c.y, z: c.z }
+  capture.cameraInterval = setInterval(() => {
+    if (!capture.editor || capture.paused) return
+    const c = capture.editor.getCamera()
+    const last = capture.lastCamera
+    if (!last || c.x !== last.x || c.y !== last.y || c.z !== last.z) {
+      capture.events.push({ t: now(capture), kind: 'camera', x: c.x, y: c.y, z: c.z })
+      capture.lastCamera = { x: c.x, y: c.y, z: c.z }
     }
   }, CAMERA_SAMPLE_MS)
 
   // Seed the initial camera so playback opens where the lecture began.
   const c0 = editor.getCamera()
-  events.push({ t: now(), kind: 'camera', x: c0.x, y: c0.y, z: c0.z })
-  lastCamera = { x: c0.x, y: c0.y, z: c0.z }
+  capture.events.push({ t: now(capture), kind: 'camera', x: c0.x, y: c0.y, z: c0.z })
+  capture.lastCamera = { x: c0.x, y: c0.y, z: c0.z }
 
   // 4. Page — turning to another chapter of a multipage document.
-  watchPageChanges(editor)
+  watchPageChanges(capture, editor)
 }
 
 /** A store snapshot holding only the shapes `keep` accepts. */
@@ -788,55 +884,61 @@ function withShapes(snapshot: ReturnType<typeof getSnapshot>, keep: (shape: TLRe
  * holds ink.
  */
 export function switchRecordingEditor(token: string, editor: Editor | null, { baseShapes }: { baseShapes?: (shape: TLRecord) => boolean } = {}): boolean {
-  if (activeToken !== token || state.status !== 'recording') return false
+  const capture = captures.get(token)
+  if (!capture || stateOf(capture).status !== 'recording') return false
   if (!editor) {
-    if (unlistenStore) { unlistenStore(); unlistenStore = null }
-    if (unlistenPage) { unlistenPage(); unlistenPage = null }
-    if (cameraInterval) { clearInterval(cameraInterval); cameraInterval = null }
-    activeEditor = null
+    detachListeners(capture)
+    capture.editor = null
     return true
   }
   // The document switch's own base. attachEditor then re-arms the page watch
   // against the incoming editor, so the next page turn inside it is captured
   // and this base is not duplicated by one.
   const snapshot = getSnapshot(editor.store)
-  events.push({ t: now(), kind: 'base', snapshot: baseShapes ? withShapes(snapshot, baseShapes) : snapshot })
-  attachEditor(editor)
+  capture.events.push({ t: now(capture), kind: 'base', snapshot: baseShapes ? withShapes(snapshot, baseShapes) : snapshot })
+  attachEditor(capture, editor)
   return true
 }
 
 /** Detach only the editor this caller attached; a stale portal cleanup must not
  * disconnect a newer mount that has already reclaimed the same session. */
 export function detachRecordingEditor(token: string, editor: Editor): boolean {
-  if (activeToken !== token || state.status !== 'recording' || activeEditor !== editor) return false
+  const capture = captures.get(token)
+  if (!capture || stateOf(capture).status !== 'recording' || capture.editor !== editor) return false
   return switchRecordingEditor(token, null)
 }
 
-/** Go off the record: pause audio + event capture, and stop the clock advancing. */
-export function pauseRecording(): void {
-  if (state.status !== 'recording' || paused || !mediaRecorder) return
-  paused = true
-  pauseStart = performance.now()
-  if (mediaRecorder.state === 'recording') mediaRecorder.pause()
-  setState({ paused: true })
+/**
+ * Go off the record: pause audio + event capture, and stop the clock advancing.
+ * With no token, the main recording.
+ */
+export function pauseRecording(token?: string | null): void {
+  const capture = captureFor(token)
+  if (!capture || stateOf(capture).status !== 'recording' || capture.paused || !capture.mediaRecorder) return
+  capture.paused = true
+  capture.pauseStart = performance.now()
+  if (capture.mediaRecorder.state === 'recording') capture.mediaRecorder.pause()
+  setCaptureState(capture, { paused: true })
   log.info('recording', 'paused')
 }
 
 /** Back on the record: resume audio + capture; the off-record stretch is excluded. */
-export function resumeRecording(): void {
-  if (state.status !== 'recording' || !paused || !mediaRecorder) return
-  pausedAccum += performance.now() - pauseStart
-  paused = false
-  if (mediaRecorder.state === 'paused') mediaRecorder.resume()
+export function resumeRecording(token?: string | null): void {
+  const capture = captureFor(token)
+  if (!capture || stateOf(capture).status !== 'recording' || !capture.paused || !capture.mediaRecorder) return
+  capture.pausedAccum += performance.now() - capture.pauseStart
+  capture.paused = false
+  if (capture.mediaRecorder.state === 'paused') capture.mediaRecorder.resume()
   // Pages can be turned while off the record, and the watch stays quiet through
   // it, so come back on the record by stating which page we are on. Without
   // this the first stroke after resuming lands in the outgoing page's segment
   // and replays on the wrong homework.
-  if (activeEditor && activeEditor.getCurrentPageId() !== lastPageId) {
-    lastPageId = activeEditor.getCurrentPageId()
-    events.push({ t: now(), kind: 'base', snapshot: getSnapshot(activeEditor.store) })
+  const editor = capture.editor
+  if (editor && editor.getCurrentPageId() !== capture.lastPageId) {
+    capture.lastPageId = editor.getCurrentPageId()
+    capture.events.push({ t: now(capture), kind: 'base', snapshot: getSnapshot(editor.store) })
   }
-  setState({ paused: false })
+  setCaptureState(capture, { paused: false })
   log.info('recording', 'resumed')
 }
 
@@ -845,54 +947,48 @@ export function resumeRecording(): void {
  * Returns the stored recording id, or null on failure.
  */
 export async function stopRecording(token: string): Promise<string | null> {
-  if (activeToken !== token) return null
-  if (state.status === 'starting') {
-    activeToken = null
-    activeDoc = null
-    activeEditor = null
-    stopWarpSampling()
-    activeAnswer = null
-    activeParentLayerId = null
-    warpRecorder = null
-    setState({ status: 'idle', startedAt: null, paused: false, doc: null })
+  const capture = captures.get(token)
+  if (!capture) return null
+  if (stateOf(capture).status === 'starting') {
+    stopWarpSampling(capture)
+    release(capture)
+    setCaptureState(capture, { status: 'idle', startedAt: null, paused: false, doc: null })
     return null
   }
-  if (state.status !== 'recording' || !mediaRecorder) return null
-  setState({ status: 'saving' })
+  const mediaRecorder = capture.mediaRecorder
+  if (stateOf(capture).status !== 'recording' || !mediaRecorder) return null
+  setCaptureState(capture, { status: 'saving' })
   // From here the draft belongs to delivery: no queued checkpoint may write it
   // back underneath us.
-  checkpointsClosed = true
+  capture.checkpointsClosed = true
 
   // If stopped while off the record, settle the final paused stretch first so the
   // duration reflects only on-record time.
-  if (paused) { pausedAccum += performance.now() - pauseStart; paused = false }
+  if (capture.paused) { capture.pausedAccum += performance.now() - capture.pauseStart; capture.paused = false }
 
-  const duration = now()
+  const duration = now(capture)
 
   // One last reading before the clock closes, so the warp reaches the end of the
   // layer rather than stopping up to a sample short of it.
-  warpRecorder?.tick()
-  stopWarpSampling()
+  capture.warpRecorder?.tick()
+  stopWarpSampling(capture)
 
   // Detach listeners first so nothing lands after the clock is closed.
-  if (unlistenStore) { unlistenStore(); unlistenStore = null }
-  if (unlistenPage) { unlistenPage(); unlistenPage = null }
-  if (cameraInterval) { clearInterval(cameraInterval); cameraInterval = null }
+  detachListeners(capture)
 
   const audioMime = mediaRecorder.mimeType || 'audio/webm'
   const blob: Blob = await new Promise((resolve) => {
-    mediaRecorder!.onstop = () => resolve(new Blob(audioChunks, { type: audioMime }))
-    mediaRecorder!.stop()
+    mediaRecorder.onstop = () => resolve(new Blob(capture.audioChunks, { type: audioMime }))
+    mediaRecorder.stop()
   })
 
   // Release the mic.
-  mediaStream?.getTracks().forEach((tr) => tr.stop())
-  mediaStream = null
-  mediaRecorder = null
+  capture.mediaStream?.getTracks().forEach((tr) => tr.stop())
+  capture.mediaStream = null
+  capture.mediaRecorder = null
 
-  const doc = activeDoc!
-  const id = activeRecordingId!
-  const meta = recordingMeta(doc, id, audioMime, duration)
+  const { doc, recordingId: id } = capture
+  const meta = recordingMeta(capture, audioMime, duration)
 
   try {
     // Bounded, because a checkpoint can HANG rather than fail. `.catch()` on the
@@ -907,7 +1003,7 @@ export async function stopRecording(token: string): Promise<string | null> {
     // deliberate — a possible duplicate delivery is recoverable, a lost lecture
     // is not.
     await Promise.race([
-      checkpointQueue,
+      capture.checkpointQueue,
       new Promise<void>((resolve) => setTimeout(resolve, CHECKPOINT_SETTLE_MS)),
     ])
     await uploadRecording(doc, id, meta, blob)
@@ -916,30 +1012,26 @@ export async function stopRecording(token: string): Promise<string | null> {
     // retry path would re-POST it over the lecture we just delivered. So once it
     // has settled — however long that takes, and never if it never does — clear
     // the draft again.
-    void checkpointQueue
+    void capture.checkpointQueue
       .then(() => discardDraft(doc, id))
       .catch((error) => log.error('recording', 'draft-discard-failed', { error: String(error) }))
-    log.info('recording', 'saved', { doc, id, events: events.length, duration_ms: meta.duration_ms })
+    log.info('recording', 'saved', { doc, id, events: capture.events.length, duration_ms: meta.duration_ms })
 
   } catch (e: any) {
-    setState({ status: 'idle', error: `Save failed: ${e?.message ?? e}` })
+    const error = `Save failed: ${e?.message ?? e}`
+    if (!capture.main) endedAlongside.set(token, error)
+    setCaptureState(capture, { status: 'idle', error })
     log.error('recording', 'save-failed', { error: String(e) })
     return null
   } finally {
-    activeEditor = null
-    activeDoc = null
-    activeToken = null
-    activeRecordingId = null
-    events = []
-    audioChunks = []
-    paused = false
-    pausedAccum = 0
-    activeAnswer = null
-    activeParentLayerId = null
-    warpRecorder = null
+    release(capture)
+    capture.editor = null
+    capture.events = []
+    capture.audioChunks = []
+    capture.warpRecorder = null
   }
 
-  setState({ status: 'idle', startedAt: null, paused: false, doc: null, error: null })
+  setCaptureState(capture, { status: 'idle', startedAt: null, paused: false, doc: null, error: null })
   return id
 }
 
@@ -952,35 +1044,27 @@ export async function stopRecording(token: string): Promise<string | null> {
  * return is about to copy. Returns true when a recording was dropped.
  */
 export function discardRecording(token: string): boolean {
-  if (activeToken !== token) return false
-  if (state.status !== 'recording' && state.status !== 'starting') return false
-  stopWarpSampling()
-  if (unlistenStore) { unlistenStore(); unlistenStore = null }
-  if (unlistenPage) { unlistenPage(); unlistenPage = null }
-  if (cameraInterval) { clearInterval(cameraInterval); cameraInterval = null }
+  const capture = captures.get(token)
+  if (!capture) return false
+  const status = stateOf(capture).status
+  if (status !== 'recording' && status !== 'starting') return false
+  stopWarpSampling(capture)
+  detachListeners(capture)
   try {
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop()
+    if (capture.mediaRecorder && capture.mediaRecorder.state !== 'inactive') capture.mediaRecorder.stop()
   } catch { /* already stopped — teardown below is what matters */ }
-  mediaStream?.getTracks().forEach((track) => track.stop())
-  mediaStream = null
-  mediaRecorder = null
+  capture.mediaStream?.getTracks().forEach((track) => track.stop())
+  capture.mediaStream = null
+  capture.mediaRecorder = null
   // A checkpoint taken mid-take must not outlive the discard: the retry path
   // would re-POST it over nothing, resurrecting a take that was thrown away.
-  const doc = activeDoc
-  const id = activeRecordingId
-  if (doc && id) void discardDraft(doc, id).catch(() => {})
-  activeEditor = null
-  activeDoc = null
-  activeToken = null
-  activeRecordingId = null
-  events = []
-  audioChunks = []
-  paused = false
-  pausedAccum = 0
-  activeAnswer = null
-  activeParentLayerId = null
-  warpRecorder = null
-  setState({ status: 'idle', startedAt: null, paused: false, doc: null, error: null })
+  void discardDraft(capture.doc, capture.recordingId).catch(() => {})
+  release(capture)
+  capture.editor = null
+  capture.events = []
+  capture.audioChunks = []
+  capture.warpRecorder = null
+  setCaptureState(capture, { status: 'idle', startedAt: null, paused: false, doc: null, error: null })
   return true
 }
 
