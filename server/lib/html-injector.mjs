@@ -290,6 +290,32 @@ const FAULT_BEACON_SCRIPT = `
 `
 
 const RENDERED_LINE_MEASUREMENT_BRIDGE = `
+  // The text an agent reads for a block, for a widened (chapter view) request only. KaTeX puts
+  // every formula in the DOM three times -- MathML text, the TeX source in an annotation, and a
+  // hidden visual copy -- so textContent runs them together ("E[X]=..x..." beside the TeX beside
+  // "E[X]=x...", and an inline t reads "ttt"). A formula is read once, as its TeX source: $...$
+  // inline, $$...$$ when it is display math. Everything else is its text, as before.
+  function tldaReadableBlockText(el) {
+    var out = '';
+    var kids = el.childNodes || [];
+    for (var kidIndex = 0; kidIndex < kids.length; kidIndex++) {
+      var kid = kids[kidIndex];
+      if (kid.nodeType === 3) { out += kid.textContent; continue; }
+      if (kid.nodeType !== 1) continue;
+      if (kid.classList && kid.classList.contains('katex') && kid.querySelector) {
+        var annotation = kid.querySelector('annotation[encoding="application/x-tex"]');
+        var tex = annotation ? (annotation.textContent || '').trim() : '';
+        if (tex) {
+          var isDisplay = !!(kid.closest && kid.closest('.katex-display, .math.display'));
+          out += isDisplay ? '$$' + tex + '$$' : '$' + tex + '$';
+          continue;
+        }
+      }
+      out += tldaReadableBlockText(kid);
+    }
+    return out;
+  }
+
   function tldaMeasureRenderedLines(candidatesSelector) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
@@ -315,9 +341,13 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     // one block shape below. The parameter is request-local; no caller reads
     // or writes any state outside its own call.
     var candidates = root.querySelectorAll(candidatesSelector || 'h1, h2, h3, h4, li, p');
+    var widenedRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
     for (var blockIndex = 0; blockIndex < candidates.length; blockIndex++) {
       var block = candidates[blockIndex];
       if (block.closest('svg') || block.querySelector('svg')) continue;
+      // Display math written inside a paragraph or list item is part of that block's text now;
+      // measuring it again as its own block would read the same equation twice.
+      if (widenedRequest && block.matches && block.matches('.math.display') && block.parentElement && block.parentElement.closest(candidatesSelector)) continue;
       var style = getComputedStyle(block);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
       var words = [];
@@ -369,7 +399,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         // keys, so deck measurement output is byte-identical field for
         // field, not merely compatible.
         var viewRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
-        var blockText = (block.textContent || '').replace(/\\s+/g, ' ').trim();
+        var blockText = (viewRequest ? tldaReadableBlockText(block) : (block.textContent || '')).replace(/\\s+/g, ' ').trim();
         if (viewRequest && block.tagName === 'TABLE' && typeof block.querySelectorAll === 'function') {
           var rows = [];
           var trs = block.querySelectorAll('tr');
@@ -377,7 +407,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
             var cells = [];
             var tds = trs[rowIndex].querySelectorAll('th, td');
             for (var cellIndex = 0; cellIndex < tds.length; cellIndex++) {
-              cells.push((tds[cellIndex].textContent || '').replace(/\\s+/g, ' ').trim());
+              cells.push(tldaReadableBlockText(tds[cellIndex]).replace(/\\s+/g, ' ').trim());
             }
             rows.push(cells.join(' | '));
           }
