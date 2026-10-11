@@ -1,0 +1,69 @@
+/* The controls for the sticky being written. One strip, top centre of the
+ * document, above the layers it controls. */
+
+.tlda-sticky-bar {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 520;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+  pointer-events: auto;
+}
+
+.tlda-sticky-bar[data-error='true'] {
+  max-width: min(560px, calc(100% - 32px));
+  border-radius: 10px;
+  color: #9a3c32;
+}
+
+.tlda-sticky-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d9342b;
+}
+
+.tlda-sticky-dot[data-paused='true'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #d9342b;
+}
+
+.tlda-sticky-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.tlda-sticky-bar button {
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 6px;
+  background: transparent;
+  padding: 2px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tlda-sticky-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+html[data-theme="dark"] .tlda-sticky-bar {
+  background: rgba(30, 30, 30, 0.95);
+  color: #ddd;
+}
+
+html[data-theme="dark"] .tlda-sticky-bar button {
+  color: #ddd;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+html[data-theme="dark"] .tlda-sticky-bar[data-error='true'] {
+  color: #ff6b61;
+}

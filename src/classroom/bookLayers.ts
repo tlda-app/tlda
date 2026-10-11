@@ -21,7 +21,7 @@
 // see the book can write its layer.
 
 /** `common` is the book's own room — the layer everyone in the class shares. */
-export type BookLayerId = 'common' | 'mine' | `student:${string}` | `marking:${string}`
+export type BookLayerId = 'common' | 'mine' | 'sticky' | `student:${string}` | `marking:${string}`
 
 export interface BookLayer {
   id: BookLayerId

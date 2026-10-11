@@ -1,7 +1,7 @@
 # Layer to frame
 
-**A design note, not a description of shipped behavior.** Nothing below is
-implemented yet. It records a model and what in the tree it would build on.
+**A design note.** Step 1 — write, wrap, scrub, move — is built; see
+[Step 1](#step-1-built). Sending, replies, and retiring the marking path are not.
 
 You write on an ordinary layer. Preview wraps what is on that layer in a frame.
 The frame is an object: it can be moved, it has a scrubber, and send delivers it.
@@ -92,6 +92,36 @@ the right place in the student's dedicated environment:
 - `MarkingInkOverlay` as the host of marking ink
 
 Each of these is retired only when the sticky covers what it does today.
+
+## Step 1 (built)
+
+- **Start.** The `AV sticky` slot on the audio button starts the recording in
+  the press itself (`src/sticky/stickySession.ts`), and the document's layers
+  mount a `sticky` layer and make it the write target
+  (`src/sticky/StickyLayer.tsx`). The layer's store is local to the browser; the
+  recording, which checkpoints to IndexedDB as it goes, is what persists it.
+- **Write.** The layer is the same canvas a student's overlay is
+  (`AnnotationLayerCanvas`), on that local store. Undo and redo go to the layer
+  while it is the write target, and are recorded like any other erase.
+- **Wrap.** Stops the recording and creates one `av-sticky` shape in the
+  document at the bounding box of everything ever drawn on the layer, erased
+  strokes included (`src/sticky/stickyGeometry.ts`). The layer goes.
+- **The sticky** (`src/shapes/AvStickyShape.tsx`, props shared with the server
+  in `shared/shapes/av-sticky-schema.mjs`) holds a recording id and the page
+  point it was cut from. It plays in a read-only player that holds that region
+  of the recording's coordinates, rests on the final state, and scrubs; it can
+  be moved, not resized or edited. Dragging it changes where it sits, not what
+  it shows.
+
+Limits of step 1, as built:
+
+- The sticky lands on the document's own layer, so everyone in the room has it.
+  Sending to one person is step 2.
+- Its recording is stored as a non-classroom recording, which the server lets
+  only rw (operator) readers create and play.
+- The recorder is one session for the app, so a sticky cannot start while a
+  lecture recording runs, and the reverse.
+- No unwrap: a wrapped sticky cannot be reopened and continued.
 
 ## Open
 

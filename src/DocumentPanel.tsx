@@ -7,6 +7,7 @@ import { toolNameHud } from './overlays/ToolNameHud'
 import type { Editor, TLShapeId } from 'tldraw'
 import { ProjectContext } from './PanelContext'
 import { getRecorderState, isAppRecordingOn, setAppRecording, subscribeRecorder } from './recording/recorder'
+import { endStickySession, getStickySession, requestStickyWrap, startSticky, subscribeStickySession } from './sticky/stickySession'
 import { isSignalConnected, writeSignal, onAgentHeartbeat } from './useYjsSync'
 import type { AgentHeartbeatSignal } from './useYjsSync'
 import { MemberBookToc } from './panels/MemberBookToc'
@@ -1040,14 +1041,14 @@ function useVoiceNoteController() {
   return { recording, isPlacing, triggerFromElement }
 }
 
-type VoiceButtonMode = 'dictate-selection' | 'voice-note' | 'toggle-recording'
+type VoiceButtonMode = 'dictate-selection' | 'voice-note' | 'toggle-recording' | 'av-sticky'
 
 const VOICE_BUTTON_MODE_KEY = 'tlda-phone-voice-button-mode'
 
 function readVoiceButtonMode(): VoiceButtonMode {
   try {
     const stored = localStorage.getItem(VOICE_BUTTON_MODE_KEY)
-    return stored === 'dictate-selection' || stored === 'toggle-recording' ? stored : 'voice-note'
+    return stored === 'dictate-selection' || stored === 'toggle-recording' || stored === 'av-sticky' ? stored : 'voice-note'
   } catch {
     return 'voice-note'
   }
@@ -1057,6 +1058,7 @@ function VoiceNoteButtonInner() {
   const { recording, isPlacing, triggerFromElement } = useVoiceNoteController()
   const doc = useContext(ProjectContext)
   const lectureRecording = useSyncExternalStore(subscribeRecorder, () => getRecorderState().requested)
+  const stickyOpen = useSyncExternalStore(subscribeStickySession, () => getStickySession().status !== 'idle')
   const voiceConditionSeverity = useChromeConditionSeverity('voice')
   const btnRef = useRef<HTMLButtonElement>(null)
   const suppressClickRef = useRef(false)
@@ -1117,7 +1119,29 @@ function VoiceNoteButtonInner() {
         </svg>
       ),
     },
-  ], [triggerFromElement, doc?.projectName, lectureRecording])
+    {
+      // Write on a layer of your own, with your voice, then wrap it into one
+      // object. See docs/layer-to-frame.md. The same press wraps it.
+      id: 'av-sticky',
+      label: stickyOpen ? 'wrap sticky' : 'AV sticky',
+      color: '#c46a1f',
+      action: () => {
+        if (getStickySession().status === 'idle') {
+          const projectName = doc?.projectName
+          if (projectName) void startSticky(projectName)
+          else endStickySession('This view has no project, and a sticky\'s recording is stored under one; open a project to write a sticky.')
+        } else {
+          requestStickyWrap()
+        }
+      },
+      render: () => (
+        <svg width="20" height="20" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="2.5" width="13" height="13" rx="2" strokeDasharray={stickyOpen ? undefined : '2 1.6'} />
+          <path d="M5 11.5c1.5-3 3-3 4 0s2.5 3 4 0" />
+        </svg>
+      ),
+    },
+  ], [triggerFromElement, doc?.projectName, lectureRecording, stickyOpen])
 
   // A second instance of the highlighter's slider behaviour, with voice slots.
   // Skip: "make the voice notes slider a second instance of that same
@@ -1195,7 +1219,9 @@ function VoiceNoteButtonInner() {
         ? (isRecording() ? 'Toggle transcription off' : 'Toggle transcription on')
         : slot.id === 'toggle-recording'
           ? (isAppRecordingOn() ? 'Stop recording' : 'Start recording')
-          : slot.label
+          : slot.id === 'av-sticky'
+            ? (getStickySession().status === 'idle' ? 'AV sticky' : 'Wrap sticky')
+            : slot.label
       toolNameHud.show(label, slot.color)
     }
   }, [dragging, voiceSlots])

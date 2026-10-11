@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createShapeId, react } from 'tldraw'
 import type { Editor } from 'tldraw'
 import { StudentAnnotationOverlay } from './StudentAnnotationOverlay'
+import { StickyLayer, STICKY_LAYER_ID } from '../sticky/StickyLayer'
 import { classroomApi, type ClassroomIdentity, type StatusRow } from './api'
 import {
   registerLayer,
@@ -239,6 +240,17 @@ export function useDocumentLayers({
           onEditorRelease={editor => releaseOverlayEditor('mine', editor)}
         />
       )}
+      {/* Any reader may write a sticky; the layer exists only while one is being written. */}
+      <StickyLayer
+        key={`${resetKey}:sticky`}
+        documentEditor={documentEditor}
+        isWriteTarget={layers.target === STICKY_LAYER_ID}
+        visible={layers.layers.find(layer => layer.id === STICKY_LAYER_ID)?.visible ?? true}
+        register={register}
+        unregister={unregister}
+        onEditorMount={editor => rememberOverlayEditor(STICKY_LAYER_ID, editor)}
+        onEditorRelease={editor => releaseOverlayEditor(STICKY_LAYER_ID, editor)}
+      />
       {identity?.role === 'instructor' && courseId && classroomRoster.map(student => {
         const layerId = `student:${student.id}` as const
         const layer = layers.layers.find(candidate => candidate.id === layerId)

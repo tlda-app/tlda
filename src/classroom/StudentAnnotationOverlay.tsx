@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { CollaboratorCursorOverlayUtil, Tldraw, Vec, react, useValue, type Editor } from 'tldraw'
+import { CollaboratorCursorOverlayUtil, Tldraw, Vec, react, useValue, type Editor, type TLStore, type TLStoreWithStatus } from 'tldraw'
 import { useSync } from '@tldraw/sync'
 import { STORE_WS, LICENSE_KEY } from '../activeConfig'
 import { appendToken } from '../authToken'
@@ -129,19 +129,45 @@ interface StudentAnnotationOverlayProps {
   markingIdentity?: MarkingIdentity
 }
 
+/**
+ * A student's overlay: the layer canvas, on the room that holds their layer.
+ *
+ * The room is the only thing here. Everything a layer does over the document
+ * — following its camera and tool, capturing the pen only while it is the write
+ * target, carrying gestures back — is the canvas's, and is the same whichever
+ * store it writes.
+ */
 export function StudentAnnotationOverlay({
   bookRoomId,
   studentId,
+  roomId: explicitRoomId,
+  ...canvas
+}: StudentAnnotationOverlayProps) {
+  const roomId = explicitRoomId ?? studentOverlayRoomId(bookRoomId, studentId)
+  const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
+  const syncUri = useMemo(() => () => appendToken(`${STORE_WS}/sync/${roomId}`), [roomId])
+  const store = useSync({ uri: syncUri, shapeUtils, assets: INLINE_ASSETS })
+  return <AnnotationLayerCanvas {...canvas} store={store} />
+}
+
+export type AnnotationLayerCanvasProps =
+  Omit<StudentAnnotationOverlayProps, 'bookRoomId' | 'studentId' | 'roomId'> & {
+    /** What this layer writes. A synced room, or a store local to this browser. */
+    store: TLStore | TLStoreWithStatus
+  }
+
+/** One layer over the document: a transparent canvas writing into `store`. */
+export function AnnotationLayerCanvas({
+  store,
   bookEditor,
   visible,
   isWriteTarget,
   onEditorMount,
   onEditorRelease,
-  roomId: explicitRoomId,
   camera: explicitCamera,
   bounds,
   markingIdentity,
-}: StudentAnnotationOverlayProps) {
+}: AnnotationLayerCanvasProps) {
   const overlayRootRef = useRef<HTMLDivElement>(null)
   // Whether the camera is owned outside this component. A boolean, not the
   // camera itself, so the effects below do not resubscribe on every pan.
@@ -163,14 +189,10 @@ export function StudentAnnotationOverlay({
     // Over the book, unchanged: the write target captures, and the effect that
     // carries gestures back to the book is what keeps the book usable.
     : isWriteTarget
-  const roomId = explicitRoomId ?? studentOverlayRoomId(bookRoomId, studentId)
   const [overlayEditor, setOverlayEditor] = useState<Editor | null>(null)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
   const tools = useMemo(() => DOCUMENT_TOOLS, [])
   const overlayUtils = useMemo(() => [LayerWithoutCollaboratorCursor], [])
-
-  const syncUri = useMemo(() => () => appendToken(`${STORE_WS}/sync/${roomId}`), [roomId])
-  const store = useSync({ uri: syncUri, shapeUtils, assets: INLINE_ASSETS })
 
   // Follow the book's camera, so the layers stay registered with each other. The
   // book owns it: panning is a view operation and belongs to the document, not

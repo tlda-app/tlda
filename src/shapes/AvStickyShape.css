@@ -1,0 +1,81 @@
+/* An AV sticky: the ink it was cut from, over whatever it sits on, with a
+ * transport underneath. The ink area is transparent so the work it was written
+ * on shows through.
+ *
+ * The sticky itself takes the pointer, so a press on it reaches the canvas and
+ * drags it. With `none` the press fell through to the page underneath, which
+ * is an iframe and keeps it. The player inside takes nothing: it is read-only,
+ * and a press it swallowed would never reach the canvas either. */
+
+.tlda-av-sticky {
+  display: flex;
+  flex-direction: column;
+  border: 1px dashed rgba(217, 52, 43, 0.55);
+  border-radius: 6px;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: all;
+}
+
+.tlda-av-sticky-ink {
+  position: relative;
+}
+
+.tlda-av-sticky-ink * {
+  pointer-events: none !important;
+}
+
+.tlda-av-sticky-ink .tl-container,
+.tlda-av-sticky-ink .tl-background,
+.tlda-av-sticky-ink .tl-canvas {
+  background: transparent !important;
+}
+
+.tlda-av-sticky-status {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  opacity: 0.5;
+}
+
+.tlda-av-sticky-transport {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  background: rgba(255, 255, 255, 0.92);
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+  font-size: 11px;
+  pointer-events: all;
+}
+
+.tlda-av-sticky-transport button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.tlda-av-sticky-transport input[type='range'] {
+  flex: 1;
+  min-width: 40px;
+}
+
+.tlda-av-sticky-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+
+html[data-theme="dark"] .tlda-av-sticky-transport {
+  background: rgba(30, 30, 30, 0.92);
+  border-top-color: rgba(255, 255, 255, 0.1);
+  color: #ddd;
+}
+
+html[data-theme="dark"] .tlda-av-sticky-transport button {
+  color: #ddd;
+}

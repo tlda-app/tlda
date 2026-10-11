@@ -47,6 +47,20 @@ export interface DocViewPlayback {
 }
 
 /**
+ * How a player that is not a doc-view shows its recording.
+ *
+ * A doc-view follows the recorded camera and rests at the start, with the whole
+ * lecture ghosted ahead. A sticky is a fixed region of its own recording and
+ * rests on what was finally written, so it holds a camera and rests at the end.
+ */
+export interface PlaybackView {
+  /** Hold this camera instead of following the recorded one. */
+  camera?: { x: number; y: number; z: number }
+  /** Rest on the recording's final state rather than its start. */
+  restAtEnd?: boolean
+}
+
+/**
  * Fetch a recording, freeze a store for it, and run a clock over it.
  *
  * The clock is `performance.now()` rather than the audio element's
@@ -56,7 +70,7 @@ export interface DocViewPlayback {
  * is now a sound source that gets seeked alongside, and playback survives it
  * being absent, muted, or refused by autoplay.
  */
-export function useDocViewPlayback(projectName: string, ref: string | undefined): DocViewPlayback {
+export function useDocViewPlayback(projectName: string, ref: string | undefined, view: PlaybackView = {}): DocViewPlayback {
   const selection = parseRecordingRef(ref)
   const recordingId = selection?.id ?? null
   const privateDraft = !!selection?.privateDraft
@@ -188,13 +202,26 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined)
     if (el) el.muted = muted
   }, [muted])
 
+  const viewCamera = view.camera
+  const restAtEnd = !!view.restAtEnd
   const onEditorMount = useCallback((editor: Editor) => {
     if (!meta) return
     editor.updateInstanceState({ isReadonly: true })
     const engine = new PlaybackEngine(editor, meta.events, FLEET_SHAPE_TYPES)
+    if (viewCamera) engine.followCamera = false
     engine.enter()
+    // After `enter`, which loads the recording's base snapshot and with it the
+    // camera the recording started under.
+    if (viewCamera) editor.setCamera(viewCamera, { immediate: true })
+    if (restAtEnd) {
+      engine.seek(meta.duration_ms)
+      setCurrentMs(meta.duration_ms)
+    }
     engineRef.current = engine
-  }, [meta])
+    // The camera's parts, not the object: a caller rebuilding it each render
+    // must not remount the engine.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta, viewCamera?.x, viewCamera?.y, viewCamera?.z, restAtEnd])
 
   return {
     meta,

@@ -15,6 +15,7 @@ import { join, dirname } from 'node:path'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { emitShapeChangedDebounced } from './webhooks.mjs'
 import { mathNoteProps } from '../../shared/shapes/math-note-schema.mjs'
+import { avStickyProps } from '../../shared/shapes/av-sticky-schema.mjs'
 import { outlineProps } from '../../shared/shapes/outline-schema.mjs'
 import { graphNodeProps, graphExplainProps } from '../../shared/shapes/graph-node-schema.mjs'
 import {
@@ -386,6 +387,13 @@ const customShapeSchemas = {
     },
     migrations: createMigrationSequence({
       sequenceId: 'com.tldraw.shape.playback-frame',
+      sequence: [],
+    }),
+  },
+  'av-sticky': {
+    props: avStickyProps,
+    migrations: createMigrationSequence({
+      sequenceId: 'com.tldraw.shape.av-sticky',
       sequence: [],
     }),
   },
