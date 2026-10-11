@@ -237,9 +237,14 @@ export async function runPreviewIntegration({
         declaredEntries, into: linkedBookDir, storeRoot, log,
       })
       // The app compiler reads page-info.json at the built root, beside _book.
-      for (const name of ['page-info.json', 'toc.json']) {
-        if (existsSync(join(linkedBookDir, name))) cpSync(join(linkedBookDir, name), join(linkedDir, name))
+      const linkedPageInfoPath = join(linkedBookDir, 'page-info.json')
+      const hasLinkedPageInfo = existsSync(linkedPageInfoPath)
+      const linkedPageCount = Array.isArray(report?.pages) ? report.pages.length : null
+      if (!hasLinkedPageInfo || !(linkedPageCount > 0)) {
+        throw new Error(`[preview-integration] course-publication on ${branch}: linked page-info.json ${hasLinkedPageInfo ? 'exists' : 'is absent'}; report page count ${linkedPageCount ?? 'unavailable'}; refusing to assemble the publication`)
       }
+      writeFileSync(join(linkedDir, 'page-info.json'), `${JSON.stringify(report.pages.map(page => ({ ...page, file: `_book/${page.file}` })), null, 2)}\n`)
+      if (existsSync(join(linkedBookDir, 'toc.json'))) cpSync(join(linkedBookDir, 'toc.json'), join(linkedDir, 'toc.json'))
       // Deterministic link stamp (see integrationManifestEntry): the linker
       // stamps wall-clock; the integration restamps content time. Guarded —
       // if the report shape ever changes this degrades to wall-clock.

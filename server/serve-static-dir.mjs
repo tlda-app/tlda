@@ -1,6 +1,7 @@
 import express from 'express'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, relative, resolve } from 'node:path'
+import { createCourseDocumentManifest } from './lib/course-document-manifest.mjs'
 
 // serve-static-dir.mjs — the pic-static box is a file server, not a tlda server.
 // Serves one directory of prebuilt static files (an rsynced copy of the built
@@ -18,6 +19,27 @@ const host = process.env.HOST || '0.0.0.0'
 
 const app = express()
 app.disable('x-powered-by')
+
+app.get('/document-manifest.json', (req, res, next) => {
+  const pageInfoPath = join(dir, 'app', 'page-info.json')
+  // Flat project copies still serve their own build-written manifest.
+  if (!existsSync(pageInfoPath)) return next()
+  try {
+    const pages = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
+    const manifest = createCourseDocumentManifest(pages, 'app/')
+    for (const page of manifest.pages) {
+      if (!statSync(join(dir, page.file)).isFile()) {
+        throw new Error(`Publication page is not a file: ${page.file}`)
+      }
+    }
+    res.set('Cache-Control', 'no-cache')
+    return res.json(manifest)
+  } catch (error) {
+    return res.status(error.code === 'ENOENT' ? 404 : 500).json({
+      error: `Could not generate the course document manifest from ${pageInfoPath}: ${error.message}`,
+    })
+  }
+})
 
 // `app/` contains the rendered pages the canvas loads, but a person entering
 // that address needs the reader shell packaged beside them as `app.html`.
