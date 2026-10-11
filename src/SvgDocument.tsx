@@ -155,7 +155,6 @@ import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking
 import { MarkingInkOverlay } from './classroom/MarkingInkOverlay'
 import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { ClassroomConnectorOverlay } from './classroom/ClassroomConnectorOverlay'
-import { ClassroomGradingSurface, type ClassroomGradingSurfaceProps } from './classroom/ClassroomGradingSurface'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
 // config's licenseKey. Both come from the server-injected config (activeConfig).
@@ -358,7 +357,6 @@ interface SvgDocumentEditorProps {
   roomId: string
   initialCamera?: { x: number; y: number; z: number; page?: string; sourcePath?: string; hasPosition?: boolean }
   classroomMarking?: boolean
-  classroomGrading?: Omit<ClassroomGradingSurfaceProps, 'editor' | 'submissionShapeId' | 'solutionShapeId'>
   /** Hide this room's annotations, leaving the document. The book's layer, switched off. */
   annotationsHidden?: boolean
   onEditorMount?: (editor: Editor | null) => void
@@ -706,7 +704,7 @@ function EmergencyDumpRescue({ editor, documentName }: { editor: Editor; documen
   )
 }
 
-export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMarking = false, classroomGrading, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
+export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMarking = false, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
   // Initialize signal connection (signals via HTTP POST + @tldraw/sync custom messages)
   useSignalInit(document.name)
   useRuntimeErrorProbe(document)
@@ -1484,14 +1482,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
           solutionShapeId={document.pages[1].shapeId}
         />
       )}
-      {classroomGrading && editorRef.current && document.pages[0]?.shapeId && document.pages[1]?.shapeId && (
-        <ClassroomGradingSurface
-          editor={editorRef.current}
-          {...classroomGrading}
-          submissionShapeId={document.pages[0].shapeId}
-          solutionShapeId={document.pages[1].shapeId}
-        />
-      )}
       {screenshotCapture && editorRef.current && (
         <ScreenshotCapture
           mainEditor={editorRef.current}
@@ -1618,7 +1608,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
       status={storeWithStatus.status}
     />
     <Tldraw
-        className={classroomGrading ? 'classroom-grading-editor' : undefined}
         store={storeWithStatus}
         licenseKey={LICENSE_KEY}
         shapeUtils={shapeUtils}
