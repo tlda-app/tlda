@@ -46,7 +46,6 @@ export class MiniChatShapeUtil extends BaseBoxShapeUtil<any> {
   }
 }
 
-/** Peel a conversation onto the canvas at `pagePoint`, anchored to the line there, open at `homeMessage`. */
 // The wheel scrolls its history, not the canvas. A chat panel gets this from
 // the HUD's clip panel; on the canvas nothing stands between the wheel and the
 // canvas camera, so the chat catches it on the way down and lets the browser
@@ -63,6 +62,7 @@ function MiniChat({ shape }: { shape: any }) {
   return <div ref={ref} style={{ display: 'contents' }}><FleetChatComponent shape={shape} /></div>
 }
 
+/** Peel a conversation onto the canvas at `pagePoint`, anchored to the line there, open at `homeMessage`. */
 export async function createMiniChat(editor: Editor, pagePoint: { x: number; y: number }, filter: [string, string][][], homeMessage?: string) {
   const anchorMeta = await noteSourceAnchorMeta(editor, pagePoint.x, pagePoint.y)
   const id = createShapeId()
