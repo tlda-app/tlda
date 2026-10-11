@@ -5588,3 +5588,12 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .message-body mark.chat-mark-live { background: rgba(64, 192, 87, 0.35); }
 .message-body mark.chat-mark-cut { background: rgba(29, 29, 29, 0.28); }
 .message-body mark.chat-mark-question { background: rgba(247, 103, 7, 0.35); }
+/* A yank: the markdown behind it went to the clipboard. Blue, the yank
+   highlighter's color. Math and code blocks are marked whole, as atoms. */
+.message-body mark.chat-mark-yank { background: rgba(68, 101, 233, 0.28); }
+.message-body .chat-mark-yank-atom {
+  background: rgba(68, 101, 233, 0.16);
+  box-shadow: 0 0 0 1px rgba(68, 101, 233, 0.35);
+  border-radius: 3px;
+  cursor: pointer;
+}

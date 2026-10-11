@@ -9259,7 +9259,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // A highlighter mark on a chat message (shared/chat-marks.mjs): live, cut
     // or question, over a quoted span. Stored in the message's metadata; the
     // text is never changed. A person's mark wins over an agent's.
-    const { from: rawFrom, event_id, quote, occurrence, status, remove, mark_id, slide: rawSlide } = msg
+    const { from: rawFrom, event_id, quote, occurrence, start, status, remove, mark_id, slide: rawSlide } = msg
     const isOwner = rawFrom === SERVER_OWNER_NAME || rawFrom === SERVER_OWNER_ID
     const fromAgent = rawFrom && !isOwner ? await fleetStore?.findAgent(rawFrom) : null
     const from = isOwner ? SERVER_OWNER_ID : fromAgent?.id
@@ -9295,7 +9295,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       ? removeChatMark(current, { id: String(remove), byHuman })
       : mark_id != null
       ? restatusChatMark(current, { id: String(mark_id), status, by: from, byHuman, ...(rawSlide !== undefined ? { slide: placeSlide(rawSlide) } : {}) })
-      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), status, by: from, byHuman, slide: placeSlide(rawSlide) })
+      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), ...(start != null ? { start: Number(start) } : {}), status, by: from, byHuman, slide: placeSlide(rawSlide) })
     if (result.error) { reply({ ok: false, error: result.error }); return }
     await patchEventMetadata(target.id, metadata => ({ ...metadata, chat_marks: result.marks }))
     reply({ ok: true, event_id: target.id, marks: result.marks, ...(result.mark ? { mark: result.mark } : {}), ...(result.replaced?.length ? { replaced: result.replaced } : {}) })

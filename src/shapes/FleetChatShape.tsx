@@ -140,7 +140,7 @@ import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
 import { deckSlideInView } from '../loaders/bookDeckInView'
-import { applyChatMarks, cycleChatMark, markChatSelection } from '../fleet/chat-marks-dom'
+import { applyChatMarks, cycleChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -3511,8 +3511,32 @@ const ChatMessageRow = memo(function ChatMessageRow({
   )
 }, (prev, next) => prev.html === next.html && prev.postProcess === next.postProcess && prev.itemKey === next.itemKey && prev.expandedRowsRef === next.expandedRowsRef && prev.currentProject === next.currentProject && prev.semanticRenderCtx === next.semanticRenderCtx && prev.hostShapeId === next.hostShapeId && prev.semanticOperationPageSize === next.semanticOperationPageSize && prev.editor === next.editor)
 
+/**
+ * A yank's outcome, as a toast: the markdown that went to the clipboard, or why
+ * nothing did. A new yank -- or hovering a yank mark -- replaces the last yank
+ * toast rather than stacking: the previous one is removed and a new one added.
+ */
+let lastYankToastId: string | null = null
+function showYankToast(toasts: Pick<ReturnType<typeof useToasts>, 'addToast' | 'removeToast'>, report: YankReport) {
+  if (lastYankToastId) toasts.removeToast(lastYankToastId)
+  if ('error' in report) {
+    lastYankToastId = toasts.addToast({ title: report.error, severity: 'error' })
+    return
+  }
+  const shown = report.text.length > 600 ? `${report.text.slice(0, 600)}…` : report.text
+  lastYankToastId = toasts.addToast({
+    title: report.exact ? 'Copied markdown' : 'Copied markdown, widened over what could not be traced to the source',
+    description: shown,
+    severity: 'success',
+  })
+}
+
 function FleetChatInner({ shape }: { shape: any }) {
-  const { addToast } = useToasts()
+  const toasts = useToasts()
+  const { addToast } = toasts
+  // The chat log's listeners are registered once; they read the current one.
+  const toastsRef = useRef(toasts)
+  useEffect(() => { toastsRef.current = toasts }, [toasts])
   recordFleetChatRender(shape)
   const editor = useEditor()
   const interactionFrame = useFleetInteractionFrame()
@@ -5616,6 +5640,12 @@ function FleetChatInner({ shape }: { shape: any }) {
 	    function onClick(e: Event) {
       // A highlighter mark on a message: a tap moves it live → cut → question
       // → erased (src/fleet/chat-marks-dom.ts).
+      // A yank mark copies again; it has no status to move through.
+      if (yankMarkFor(e.target as Element)) {
+        e.stopPropagation()
+        reyankChatMark(e.target as Element, report => showYankToast(toastsRef.current, report))
+        return
+      }
       const markEl = (e.target as HTMLElement).closest('mark.chat-mark') as HTMLElement | null
       if (markEl) {
         e.stopPropagation()
@@ -5986,6 +6016,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         const here = viewing?.slide && viewing.doc
           ? { n: viewing.slide.n, ...(viewing.slide.id ? { id: viewing.slide.id } : {}), ...(viewing.slide.title ? { title: viewing.slide.title } : {}), deck: viewing.doc }
           : null
+        if (typeof color === 'string' && yankChatSelection(color, fleetDurable, getHumanId(), report => showYankToast(toastsRef.current, report))) return
         if (typeof color === 'string' && markChatSelection(color, fleetDurable, getHumanId(), here)) return
       }
       if (Math.abs(e.clientX - tapDownX) > 16 || Math.abs(e.clientY - tapDownY) > 16) return
@@ -6009,15 +6040,26 @@ function FleetChatInner({ shape }: { shape: any }) {
         hit.click()
       }
     }
+    // Hovering a yank mark brings its toast back: what it holds, in full.
+    let hoveredYank: string | null = null
+    const onYankOver = (e: Event) => {
+      const found = yankMarkFor(e.target as Element)
+      const id = found?.mark.id ?? null
+      if (id === hoveredYank) return
+      hoveredYank = id
+      if (found) showYankToast(toastsRef.current, { text: found.mark.quote, exact: true })
+    }
     logEl.addEventListener('pointerdown', onTapDown)
     logEl.addEventListener('pointerup', onTapUp)
     logEl.addEventListener('click', onClickCapture, true)
     logEl.addEventListener('click', onClick)
+    logEl.addEventListener('mouseover', onYankOver)
     return () => {
       logEl.removeEventListener('pointerdown', onTapDown)
       logEl.removeEventListener('pointerup', onTapUp)
       logEl.removeEventListener('click', onClickCapture, true)
       logEl.removeEventListener('click', onClick)
+      logEl.removeEventListener('mouseover', onYankOver)
     }
 	  }, [chatLogEl, chatEventBufferKey, sendWithFailedRetry])
 

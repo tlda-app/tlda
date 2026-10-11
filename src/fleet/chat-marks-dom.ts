@@ -9,19 +9,33 @@
  * markdown formatting) is left undrawn; the mark still exists and agents
  * still read it.
  *
+ * Yank — the highlighter's yank color: the markdown behind the selection goes
+ * to the clipboard and a yank mark stays where it was taken from. Tapping a
+ * yank mark copies it again. The source is the message text, mapped from the
+ * selection by src/fleet/chat-source-map.mjs, so formatting and math come back
+ * as written.
+ *
  * Corrections, with no added controls:
  * - tap a mark: live → cut → question → erased;
  * - with the highlighter tool, select words in a message: green marks them
  *   live, black cut, orange question.
  */
 
-type ChatMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean }
+import { messageSource, renderedPiecesForSpan, sourceSpanForRange } from './chat-source-map.mjs'
 
-const NEXT_STATUS: Record<ChatMark['status'], ChatMark['status'] | null> = {
+type ChatMark = { id: string; quote: string; status: 'live' | 'cut' | 'question' | 'yank'; human?: boolean; start?: number; end?: number }
+
+const NEXT_STATUS: Record<'live' | 'cut' | 'question', 'live' | 'cut' | 'question' | null> = {
   live: 'cut',
   cut: 'question',
   question: null,
 }
+
+/** The highlighter color that yanks. */
+export const YANK_COLOR = 'blue'
+
+/** What a yank reports back: the copied markdown, or why there is none. */
+export type YankReport = { text: string; exact: boolean } | { error: string }
 
 /** Highlighter color → status. Other colors do not mark chat. */
 export const HIGHLIGHTER_STATUS: Record<string, ChatMark['status']> = {
@@ -65,11 +79,39 @@ function wrapRange(body: HTMLElement, start: number, end: number, mark: ChatMark
   }
 }
 
+/** Draw a yank by where its source shows: text pieces wrapped, atoms outlined. */
+function drawYank(body: HTMLElement, mark: ChatMark) {
+  const source = messageSource(body)
+  if (source == null || mark.start == null) return
+  const end = mark.end ?? mark.start + mark.quote.length
+  const { text, atoms } = renderedPiecesForSpan(body, source, mark.start, end)
+  for (const { node, from, to } of text) {
+    const range = body.ownerDocument.createRange()
+    range.setStart(node, from)
+    range.setEnd(node, to)
+    const el = body.ownerDocument.createElement('mark')
+    el.className = 'chat-mark chat-mark-yank chat-mark-human'
+    el.dataset.markId = mark.id
+    el.dataset.markStatus = 'yank'
+    range.surroundContents(el)
+  }
+  for (const atom of atoms as HTMLElement[]) {
+    atom.classList.add('chat-mark-yank-atom')
+    atom.dataset.yankMarkId = mark.id
+  }
+}
+
 /** Draw every message's marks inside root. Safe to call on each render. */
 export function applyChatMarks(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>('.message-body[data-chat-marks]').forEach(body => {
-    if (body.querySelector('mark.chat-mark')) return
-    for (const mark of readMarks(body)) {
+    if (body.querySelector('mark.chat-mark, .chat-mark-yank-atom')) return
+    const marks = readMarks(body)
+    // Yanks first: they are placed by source offset, which the planning marks'
+    // wrapping does not change, and drawn into text nodes the planning marks
+    // then find by their words.
+    for (const mark of marks) if (mark.status === 'yank') drawYank(body, mark)
+    for (const mark of marks) {
+      if (mark.status === 'yank') continue
       const text = body.textContent || ''
       const start = text.indexOf(mark.quote)
       if (start < 0 || !mark.quote) continue
@@ -87,7 +129,7 @@ export function cycleChatMark(markEl: HTMLElement, send: Send, from: string) {
   const id = markEl.dataset.markId
   if (!eventId || !body || !id) return
   const mark = readMarks(body).find(m => m.id === id)
-  if (!mark) return
+  if (!mark || mark.status === 'yank') return
   const next = NEXT_STATUS[mark.status]
   const request = next
     ? send('chat-mark', { from, event_id: Number(eventId), mark_id: id, status: next })
@@ -116,5 +158,80 @@ export function markChatSelection(color: string, send: Send, from: string, slide
   send('chat-mark', { from, event_id: Number(eventId), quote: quote.trim(), status, ...(slide ? { slide } : {}) })
     .then(r => { if (!r?.ok) console.warn('[chat-marks] mark refused:', r?.error) })
     .catch(e => console.warn('[chat-marks] mark failed:', e?.message || e))
+  return true
+}
+
+/** Put text on the clipboard. Resolves false when the browser refused. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // No async clipboard (an insecure origin, an old browser): the selection
+    // route, which a gesture still allows.
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    let ok = false
+    try { ok = document.execCommand('copy') } catch { ok = false }
+    area.remove()
+    return ok
+  }
+}
+
+/** The yank mark an element shows, if it is one: a wrapped run or an atom. */
+export function yankMarkFor(el: Element | null): { body: HTMLElement; mark: ChatMark } | null {
+  const host = el?.closest('mark.chat-mark-yank, .chat-mark-yank-atom') as HTMLElement | null
+  const body = host?.closest<HTMLElement>('.message-body')
+  if (!host || !body) return null
+  const id = host.dataset.markId || host.dataset.yankMarkId
+  const mark = readMarks(body).find(m => m.id === id && m.status === 'yank')
+  return mark ? { body, mark } : null
+}
+
+/** Tap on a yank mark: copy what it holds again. */
+export function reyankChatMark(el: Element, report: (r: YankReport) => void) {
+  const found = yankMarkFor(el)
+  if (!found) return
+  void copyText(found.mark.quote).then(ok => report(ok
+    ? { text: found.mark.quote, exact: true }
+    : { error: 'The browser refused the clipboard; nothing was copied.' }))
+}
+
+/**
+ * A selection made with the yank color inside one message body: copy the
+ * markdown behind it and leave a yank mark there. Returns true when it handled
+ * the selection.
+ */
+export function yankChatSelection(color: string, send: Send, from: string, report: (r: YankReport) => void): boolean {
+  if (color !== YANK_COLOR) return false
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0 || !selection.toString().trim()) return false
+  const range = selection.getRangeAt(0)
+  const anchor = range.commonAncestorContainer
+  const anchorEl = anchor.nodeType === Node.ELEMENT_NODE ? anchor as Element : anchor.parentElement
+  const body = anchorEl?.closest<HTMLElement>('.message-body')
+  const eventId = body?.closest('[data-msg-id]')?.getAttribute('data-msg-id')
+  if (!body || !eventId) return false
+  const source = messageSource(body)
+  if (source == null) {
+    // A row rendered without its markdown (an optimistic echo before the
+    // server's copy arrives): there is no source to map to.
+    report({ error: 'This message has no markdown to copy yet; yank it again once it has been sent.' })
+    return true
+  }
+  const span = sourceSpanForRange(body, source, range)
+  selection.removeAllRanges()
+  void copyText(span.text).then(ok => {
+    if (!ok) { report({ error: 'The browser refused the clipboard; nothing was copied.' }); return }
+    report({ text: span.text, exact: span.exact })
+    send('chat-mark', { from, event_id: Number(eventId), quote: span.text, start: span.start, status: 'yank' })
+      .then(r => { if (!r?.ok) report({ error: `Copied, but the mark was not kept: ${r?.error ?? 'the server gave no reason'}` }) })
+      .catch(e => report({ error: `Copied, but the mark was not kept: ${e?.message || e}` }))
+  })
   return true
 }

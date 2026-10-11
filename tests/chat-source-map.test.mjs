@@ -32,6 +32,8 @@ dom.window.__TLDA_CONFIG__ = {
 globalThis.window = dom.window
 globalThis.document = dom.window.document
 globalThis.localStorage = dom.window.localStorage
+globalThis.NodeFilter = dom.window.NodeFilter
+globalThis.Node = dom.window.Node
 globalThis.fetch = async () => ({ ok: false, json: async () => ({}) })
 
 // The chat's store graph starts polling intervals at import that would keep
@@ -40,7 +42,8 @@ globalThis.fetch = async () => ({ ok: false, json: async () => ({}) })
 const realSetInterval = globalThis.setInterval
 globalThis.setInterval = () => ({})
 const { renderMarkdown, esc } = await import('../src/fleet/utils.mjs')
-const { sourceSpanForRange } = await import('../src/fleet/chat-source-map.mjs')
+const { sourceSpanForRange, messageSource } = await import('../src/fleet/chat-source-map.mjs')
+const { applyChatMarks } = await import('../src/fleet/chat-marks-dom.ts')
 globalThis.setInterval = realSetInterval
 
 function rendered(source) {
@@ -165,4 +168,66 @@ test('content the source does not contain widens the span rather than dropping i
   const span = sourceSpanForRange(body, source, range)
   assert.equal(span.exact, false)
   assert.ok(span.text.includes('middle'), `widened span ${JSON.stringify(span.text)} covers the unplaced content`)
+})
+
+/** A chat row as chat-render builds it: the markdown rides on the body. */
+function chatRow(source, marks = []) {
+  const row = document.createElement('div')
+  row.dataset.msgId = '7'
+  const body = document.createElement('span')
+  body.className = 'message-body'
+  if (marks.length) body.dataset.chatMarks = JSON.stringify(marks)
+  body.innerHTML = `<template class="message-md-source">${esc(source)}</template>${renderMarkdown(esc(source))}`
+  row.appendChild(body)
+  document.body.replaceChildren(row)
+  return { row, body }
+}
+
+test('the body carries its markdown, outside what is shown', () => {
+  const source = 'keep **this part** and $x^2$'
+  const { body } = chatRow(source)
+  assert.equal(messageSource(body), source)
+  assert.ok(!body.textContent.includes('**'), 'the source is not part of the rendered text')
+})
+
+test('a stored yank is drawn over the rendering it was taken from', () => {
+  const source = 'keep **this part** and $x^2$ too'
+  const first = chatRow(source)
+  const range = document.createRange()
+  range.setStart(textNodeWith(first.body, 'this part'), 0)
+  range.setEndAfter(first.body.querySelector('.katex'))
+  const span = sourceSpanForRange(first.body, source, range)
+  assert.equal(span.text, '**this part** and $x^2$')
+
+  const mark = { id: 'm1', quote: span.text, start: span.start, end: span.end, status: 'yank', human: true }
+  const { row, body } = chatRow(source, [mark])
+  applyChatMarks(row)
+  const wrapped = [...body.querySelectorAll('mark.chat-mark-yank')].map(m => m.textContent).join('')
+  assert.equal(wrapped, 'this part and ')
+  assert.ok(body.querySelector('.katex').closest('.chat-mark-yank-atom'), 'the math is marked whole')
+  assert.ok(![...body.querySelectorAll('mark.chat-mark-yank')].some(m => m.textContent.includes('keep')), 'text before the yank is not marked')
+})
+
+test('a yank and a planning mark over the same words both draw', () => {
+  const source = 'the matrix slide goes'
+  const marks = [
+    { id: 'y', quote: 'matrix slide', start: 4, end: 16, status: 'yank', human: true },
+    { id: 'l', quote: 'the matrix', start: 0, end: 10, status: 'live', human: true },
+  ]
+  const { row, body } = chatRow(source, marks)
+  applyChatMarks(row)
+  assert.equal([...body.querySelectorAll('mark.chat-mark-yank')].map(m => m.textContent).join(''), 'matrix slide')
+  assert.equal([...body.querySelectorAll('mark.chat-mark-live')].map(m => m.textContent).join(''), 'the matrix')
+})
+
+test('a selection starting inside an existing mark still takes the formatting it starts', () => {
+  const source = 'keep **this part** and $x^2$ too'
+  const mark = { id: 'm1', quote: '**this part**', start: 5, end: 18, status: 'yank', human: true }
+  const { row, body } = chatRow(source, [mark])
+  applyChatMarks(row)
+  const inMark = body.querySelector('mark.chat-mark-yank').firstChild
+  const range = document.createRange()
+  range.setStart(inMark, 0)
+  range.setEndAfter(body.querySelector('.katex'))
+  assert.equal(sourceSpanForRange(body, source, range).text, '**this part** and $x^2$')
 })

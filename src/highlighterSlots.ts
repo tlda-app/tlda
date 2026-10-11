@@ -33,6 +33,8 @@ export const HL_SLOTS: HlSlot[] = [
   { id: 'light-blue', color: '#4ea2e2', label: 'notation' },
   { id: 'light-green', color: '#65c365', label: 'approve' },
   { id: 'violet', color: '#c77cff', label: 'personal' },
+  // In chat: copies the markdown behind a selection (src/fleet/chat-marks-dom.ts).
+  { id: 'blue', color: '#4465e9', label: 'yank' },
   { id: 'draw', color: '#666', label: 'pen', svgIcon: `${TLDRAW_ICON_BASE}#tool-pencil` },
   { id: 'select', color: '#888', label: 'browse', svgIcon: BROWSE_ICON_URL },
 ]

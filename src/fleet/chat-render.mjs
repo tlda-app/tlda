@@ -889,7 +889,11 @@ export function renderChatLine(m, ctx) {
   const marksAttr = Array.isArray(m.metadata?.chat_marks) && m.metadata.chat_marks.length > 0
     ? ` data-chat-marks="${esc(JSON.stringify(m.metadata.chat_marks))}"`
     : ''
-  let bodyText = `<span class="message-body${isLongMsg ? ' message-long' : ''}"${marksAttr}>${displayText}</span>`
+  // The message's markdown rides on the body, so a selection in the rendering
+  // can be traced back to the text it came from (src/fleet/chat-source-map.mjs).
+  // A <template> holds it as inert content: not shown, not in textContent.
+  const sourceTemplate = m.text ? `<template class="message-md-source">${esc(m.text)}</template>` : ''
+  let bodyText = `<span class="message-body${isLongMsg ? ' message-long' : ''}"${marksAttr}>${sourceTemplate}${displayText}</span>`
   // Provenance chip: a message body baked from a file section (chat/amend with
   // file+section) carries metadata.source = { file, section }. Show a subtle
   // "from <file> §<section>" chip so the reader can see/open the source. Reuses

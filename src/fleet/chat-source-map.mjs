@@ -164,7 +164,13 @@ function formattingEdge(node, offset, side, body) {
     const walker = el.ownerDocument.createTreeWalker(el, 4)
     let first = null
     let last = null
-    for (let t = walker.nextNode(); t; t = walker.nextNode()) { if (!first) first = t; last = t }
+    // Empty text nodes are not content: wrapping a mark in a run leaves them
+    // either side of it, and one would otherwise pass for the run's edge.
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (!t.data.length) continue
+      if (!first) first = t
+      last = t
+    }
     if ((side === 'start' ? first : last) !== node) break
     outermost = el
   }
@@ -222,4 +228,28 @@ export function sourceSpanForRange(body, source, range) {
   })
   const exact = touched.every(s => s.start != null)
   return { start, end, text: source.slice(start, end), exact }
+}
+
+/** The message's markdown, as the renderer carries it on the body. */
+export function messageSource(body) {
+  const template = body.querySelector('template.message-md-source')
+  return template ? template.content.textContent : null
+}
+
+/**
+ * Where a span of the source shows in the rendering: the pieces of text runs
+ * it covers, and the atoms it touches (an atom is drawn whole). Content the
+ * source map could not place is not drawn.
+ */
+export function renderedPiecesForSpan(body, source, start, end) {
+  const text = []
+  const atoms = []
+  for (const seg of sourceSegments(body, source)) {
+    if (seg.start == null || seg.end <= start || seg.start >= end) continue
+    if (seg.kind === 'atom') { atoms.push(seg.node); continue }
+    const from = Math.max(0, start - seg.start)
+    const to = Math.min(seg.node.data.length, end - seg.start)
+    if (from < to) text.push({ node: seg.node, from, to })
+  }
+  return { text, atoms }
 }

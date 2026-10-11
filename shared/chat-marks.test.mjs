@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { addChatMark, removeChatMark, restatusChatMark, formatChatMarks, formatChatPlan } from './chat-marks.mjs'
+import { addChatMark, removeChatMark, restatusChatMark, formatChatMarks, formatChatPlan, YANK } from './chat-marks.mjs'
 
 const text = 'the matrix slide goes. ok the spread slide: same center different widths. the spread slide again'
 
@@ -100,4 +100,25 @@ test('marks on the same slide id group together even if its number changed', () 
     'slide #matrix', '  live  chat#2  "the matrix slide"',
     'slide #spread "Spread"', '  cut  chat#1  "the spread slide"', '  live  chat#2  "same center different widths"',
   ].join('\n'))
+})
+
+test('a yank is placed at the offset it was copied from', () => {
+  const second = text.lastIndexOf('the spread slide')
+  const r = addChatMark([], { text, quote: 'the spread slide', start: second, status: YANK, by: 'skip', byHuman: true })
+  assert.equal(r.error, undefined)
+  assert.equal(r.mark.start, second)
+  assert.match(addChatMark([], { text, quote: 'the spread slide', start: 3, status: YANK, by: 'skip', byHuman: true }).error, /not at offset 3/)
+})
+
+test('a yank and a planning mark over the same words both stay', () => {
+  const live = addChatMark([], { text, quote: 'the matrix slide', status: 'live', by: 'skip', byHuman: true })
+  const yanked = addChatMark(live.marks, { text, quote: 'matrix slide goes', start: 4, status: YANK, by: 'skip', byHuman: true })
+  assert.deepEqual(yanked.marks.map(m => m.status).sort(), ['live', 'yank'])
+  const recut = addChatMark(yanked.marks, { text, quote: 'the matrix slide', status: 'cut', by: 'skip', byHuman: true })
+  assert.deepEqual(recut.marks.map(m => m.status).sort(), ['cut', 'yank'])
+})
+
+test('a yank is not part of the plan', () => {
+  const r = addChatMark([], { text, quote: 'the matrix slide', start: 0, status: YANK, by: 'skip', byHuman: true })
+  assert.equal(formatChatPlan([{ id: 1, timestamp: '2026-10-11', text, metadata: { chat_marks: r.marks } }]), null)
 })

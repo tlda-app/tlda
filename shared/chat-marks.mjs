@@ -19,6 +19,14 @@ export const CHAT_MARK_STATUSES = ['live', 'cut', 'question']
 
 export const CHAT_MARK_COLORS = { live: 'green', cut: 'black', question: 'orange' }
 
+/**
+ * A yank: a person copied the markdown behind part of a message, and the mark
+ * shows where. It says nothing about the plan, so it neither replaces nor is
+ * replaced by a planning mark and is left out of the plan. Its quote is the
+ * source exactly as copied, found at the offset the copy was taken from.
+ */
+export const YANK = 'yank'
+
 /** Start offset of the nth (1-based) occurrence of quote in text, or -1. */
 function occurrenceStart(text, quote, occurrence) {
   let at = -1
@@ -39,9 +47,9 @@ function countOccurrences(text, quote) {
  * Add a mark. Returns { marks } on success or { error } with what was found.
  * `by` is the marker's id; `byHuman` says whether it is a person.
  */
-export function addChatMark(marks, { text, quote, occurrence = 1, status, by, byHuman = false, at = new Date().toISOString(), id, slide = null }) {
+export function addChatMark(marks, { text, quote, occurrence = 1, start: pinnedStart, status, by, byHuman = false, at = new Date().toISOString(), id, slide = null }) {
   const current = Array.isArray(marks) ? marks : []
-  if (!CHAT_MARK_STATUSES.includes(status)) {
+  if (status !== YANK && !CHAT_MARK_STATUSES.includes(status)) {
     return { error: `status must be one of ${CHAT_MARK_STATUSES.join(', ')}; got ${JSON.stringify(status)}` }
   }
   if (typeof quote !== 'string' || !quote.trim()) return { error: 'quote is empty' }
@@ -50,11 +58,21 @@ export function addChatMark(marks, { text, quote, occurrence = 1, status, by, by
   if (n === 0) {
     return { error: `the quote does not occur in the message. Quote: ${JSON.stringify(quote)}. Message text (${text.length} chars): ${JSON.stringify(text.length > 600 ? text.slice(0, 600) + '…' : text)}` }
   }
-  const occ = Number.isInteger(occurrence) && occurrence >= 1 ? occurrence : 1
-  if (occ > n) return { error: `the quote occurs ${n} time(s) in the message; occurrence ${occ} does not exist` }
-  const start = occurrenceStart(text, quote, occ)
+  let start
+  if (pinnedStart != null) {
+    // Placed by offset, as a yank is: the quote must be what is there.
+    if (!Number.isInteger(pinnedStart) || text.slice(pinnedStart, pinnedStart + quote.length) !== quote) {
+      return { error: `the quote is not at offset ${JSON.stringify(pinnedStart)} of the message; found ${JSON.stringify(text.slice(pinnedStart, pinnedStart + quote.length))} there` }
+    }
+    start = pinnedStart
+  } else {
+    const occ = Number.isInteger(occurrence) && occurrence >= 1 ? occurrence : 1
+    if (occ > n) return { error: `the quote occurs ${n} time(s) in the message; occurrence ${occ} does not exist` }
+    start = occurrenceStart(text, quote, occ)
+  }
   const end = start + quote.length
-  const overlapping = current.filter(m => m.start < end && start < m.end)
+  // Yanks and planning marks are different statements and overlap freely.
+  const overlapping = current.filter(m => m.start < end && start < m.end && (m.status === YANK) === (status === YANK))
   if (!byHuman) {
     const human = overlapping.find(m => m.human)
     if (human) {
@@ -131,6 +149,7 @@ export function formatChatPlan(messages, { deck = null } = {}) {
   let count = 0
   for (const msg of [...messages].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))) {
     for (const m of msg.metadata?.chat_marks || []) {
+      if (m.status === YANK) continue
       // A mark belongs to the deck its slide names; a mark with no slide, to
       // the deck the message was sent while viewing.
       if (deck && (m.slide ? m.slide.deck : msg.metadata?.context?.doc) !== deck) continue
