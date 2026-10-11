@@ -123,6 +123,7 @@ import { useFleetInteractionFrame } from '../wm/useFleetInteractionFrame'
 import { cancelWMDrop, finishWMDrop, registerWMDropTarget, updateWMDrop, type WMDropPayload } from '../wm/drop-targets'
 import { openChatMarkdownColumn, openMarkdownChipFromTarget as openMarkdownChipFromTargetElement } from './fleet-chat-markdown-open'
 import { openDocPlaceChip } from './InlineDocShape'
+import { goMiniChatHome, MINI_CHAT_TYPE } from './miniChatHome'
 import { consumeBulletContexts, subscribeBulletContext, getBulletContexts } from '../stores/bulletContextStore'
 import { clearComposerDraft, peekClearedComposerDraft, stashClearedComposerDraft, takeClearedComposerDraft, dropClearedComposerDraft } from '../stores/composerDraftStore'
 import { getPref, subscribePref } from '../preferences'
@@ -3645,7 +3646,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       const toKey = JSON.stringify(newFilter)
       renameRewriteKeyRef.current = toKey
       noteRenameFilterRewrite(`chat:${shape.id}`, fromKey, toKey)
-      editor.updateShape({ id: shape.id, type: 'fleet-chat' as any, props: { filter: newFilter } })
+      editor.updateShape({ id: shape.id, type: shape.type, props: { filter: newFilter } })
     }
   }, [agents])
 
@@ -6974,6 +6975,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     color: string
     content?: string
     sourceAgent?: string
+    sourceFilter?: string
     filePath?: string
     fileUrl?: string
     markdownChip?: boolean
@@ -7147,6 +7149,10 @@ function FleetChatInner({ shape }: { shape: any }) {
               pillId: null, pillType: 'msg', value: eventReference(dbId, 'chat') || `msg:${from}:${ts}`,
               displayName: `${nick} ${tsEl.textContent || ''} chat`.trim(),
               color: '#8888a0', content: text,
+              // Dropped on the canvas, this peels the conversation into a mini
+              // chat: the sender's, or this chat's own when the sender is you.
+              sourceAgent: from || undefined,
+              sourceFilter: JSON.stringify(filterRef.current),
               startX: e.clientX, startY: e.clientY,
               started: false, captureEl: logEl, pointerId: e.pointerId,
             }
@@ -7446,6 +7452,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     function dragPreviewMeta(drag: NonNullable<typeof dragRef.current>) {
       return {
         ...(drag.sourceAgent ? { sourceAgent: drag.sourceAgent } : {}),
+        ...(drag.sourceFilter ? { sourceFilter: drag.sourceFilter } : {}),
         ...(drag.filePath ? { filePath: drag.filePath } : {}),
         ...(drag.fileUrl ? { fileUrl: drag.fileUrl } : {}),
         ...(drag.markdownChip ? { markdownChip: true } : {}),
@@ -7795,7 +7802,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     >
       <div
         ref={setShapeContainer}
-        className={`fleet-shape fleet-chat-shape${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}`}
+        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}`}
         style={{
           ...fleetStyleVars,
           width: '100%',
@@ -7812,6 +7819,17 @@ function FleetChatInner({ shape }: { shape: any }) {
         }}
       >
         <FleetPanelButtonGroup editor={editor} shape={shape}>
+          {shape.type === MINI_CHAT_TYPE && (
+            <button
+              className="fleet-home-btn"
+              onPointerDown={stopEventPropagation}
+              onPointerUp={(e) => {
+                stopEventPropagation(e)
+                goMiniChatHome(editor, shape)
+              }}
+              title="Go to the line this chat is about"
+            >⌂</button>
+          )}
           <button
             className="fleet-filter-btn"
             onPointerDown={stopEventPropagation}
@@ -8369,7 +8387,7 @@ export function FleetChatMounted({ shape }: { shape: any }) {
   return <FleetChatInner shape={shape} />
 }
 
-const FleetChatComponent = memo(function FleetChatComponent({ shape }: { shape: any }) {
+export const FleetChatComponent = memo(function FleetChatComponent({ shape }: { shape: any }) {
   return <FleetChatMounted shape={shape} />
 }, (prev, next) => prev.shape.props === next.shape.props)
 
@@ -8608,13 +8626,15 @@ export function FleetChatFilterMode({
   const updateChatProps = useCallback((props: Record<string, unknown>) => {
     const shape = editor.getShape(shapeId)
     const wasLocked = !!shape?.isLocked
-    if (wasLocked) editor.updateShape({ id: shapeId, type: 'fleet-chat', isLocked: false })
+    // The shape's own type: a mini chat on the canvas is this chat too.
+    const type = shape?.type ?? 'fleet-chat'
+    if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: false })
     editor.updateShape({
       id: shapeId,
-      type: 'fleet-chat',
+      type,
       props,
     })
-    if (wasLocked) editor.updateShape({ id: shapeId, type: 'fleet-chat', isLocked: true })
+    if (wasLocked) editor.updateShape({ id: shapeId, type, isLocked: true })
   }, [editor, shapeId])
   const choiceAgents = useFleetAgents()
   const filterRows = useMemo(() => sortFleetAgentDirectoryRowsByRecency(getFleetAgentDirectoryRows(choiceAgents)), [choiceAgents])

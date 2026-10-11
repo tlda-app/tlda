@@ -284,6 +284,15 @@ body.fleet-hud-open .fleet-hud-wrap .tl-canvas .fleet-shape {
   visibility: visible;
   pointer-events: all;
 }
+/* A mini chat is a chat on the document, not a HUD panel: it has no HUD copy. */
+body.fleet-hud-open .tl-canvas .fleet-shape.mini-chat-shape {
+  visibility: visible;
+  pointer-events: all;
+}
+/* On the document it sits over the page, so it takes the canvas's own background. */
+.tl-canvas .fleet-shape.mini-chat-shape {
+  background: var(--tlda-canvas-background, var(--color-background, var(--tl-color-background, #f8fafb)));
+}
 
 /* TLDraw draws selection boxes and resize handles on viewport overlay canvases.
    When a fleet shape is selected in the HUD, the main-canvas copy is inert; its

@@ -15,7 +15,7 @@ import {
 import type { Editor, JsonObject, TLShape, TLShapeId, TLViewportId } from 'tldraw'
 import { useMemo } from 'react'
 // @ts-ignore — vanilla JS module
-import { renderMarkdownLine } from '../fleet/utils.mjs'
+import { isHumanId, renderMarkdownLine } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
 import { myTldaUrl } from '../fleet/tldaUrl.mjs'
 // @ts-ignore — vanilla JS module
@@ -41,6 +41,7 @@ import {
 } from '../wm/fleet-interaction-frame'
 import { CHIP_OPEN_FAILED, resolveLiveMarkdown } from './fleet-chat-markdown-open'
 import { createDocCard, docPlaceCard } from './InlineDocShape'
+import { createMiniChat } from './MiniChatShape'
 import { type UiIntentTransaction } from '../uiIntentTelemetry'
 import {
   applyFilterPreviewWithIntent,
@@ -636,6 +637,23 @@ export async function dropPillOnTarget(
       : null
     if (placeCard) {
       createDocCard(createEditor, createPagePoint, placeCard)
+      return
+    }
+    // A message dropped on the document peels its conversation into a mini chat
+    // there: the sender's, or the chat's own when the sender is the reader.
+    if (isFleetPillRecord(pill) && pillType === 'msg' && !overFleet) {
+      const meta = (pill as any).meta || {}
+      const sender = String(meta.sourceAgent || '')
+      let filter: [string, string][][] = []
+      if (sender && !isHumanId(sender)) filter = fleetFilterForPillDrop('agent', sender)
+      else {
+        try { filter = JSON.parse(String(meta.sourceFilter || '[]')) } catch { filter = [] }
+      }
+      // The drop point is in the frame the drag was in (the screen layer, for a
+      // message still inside the chat's projection); the mini chat lives on the
+      // document, so go through the screen point.
+      const screen = pagePointToClient(hitEditor, targetPagePoint, frame.viewportId)
+      await createMiniChat(createEditor, createEditor.screenToPage(screen), filter)
       return
     }
     if (isFleetPillRecord(pill) && (pillType === 'file' || pillType === 'doc') &&

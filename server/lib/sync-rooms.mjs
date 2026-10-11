@@ -221,6 +221,13 @@ const customShapeSchemas = {
       sequence: [],
     }),
   },
+  'mini-chat': {
+    props: fleetChatProps,
+    migrations: createMigrationSequence({
+      sequenceId: 'com.tldraw.shape.mini-chat',
+      sequence: [],
+    }),
+  },
   'fleet-agents': {
     props: fleetAgentsProps,
     migrations: createMigrationSequence({
