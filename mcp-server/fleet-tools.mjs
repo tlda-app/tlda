@@ -2261,9 +2261,9 @@ export function getFleetTools() {
           occurrence: { type: 'number', description: 'Which occurrence of the quote, when it occurs more than once (1-based; default 1).' },
           remove: { type: 'string', description: 'Instead of marking, remove the mark with this id (as returned when it was made).' },
           mark_id: { type: 'string', description: 'Change an existing mark (its status, its slide, or both) instead of making a new one.' },
-          slide: { type: 'number', description: 'The slide this part is about (1-based, as the deck numbers it). Omit and a new mark takes the slide Skip was looking at when he sent the message. Go by what he said ("the matrix slide", "next slide") over where he was looking.' },
-          slide_title: { type: 'string', description: 'The slide\'s title, with slide.' },
-          new_slide_after: { type: 'number', description: 'Instead of slide: this part asks for a slide that does not exist yet, after this slide number (0 for the start).' },
+          slide_id: { type: 'string', description: 'The slide this part is about, by its section id ("spread", as deck_overview lists ids; Skip may set one with {#id}). Omit and a new mark takes the slide Skip was looking at when he sent the message. Go by what he said ("the matrix slide", "next slide") over where he was looking.' },
+          slide_title: { type: 'string', description: 'The slide\'s title, with slide_id.' },
+          new_slide_after_id: { type: 'string', description: 'Instead of slide_id: this part asks for a slide that does not exist yet, after the slide with this id.' },
           unplaced: { type: 'boolean', description: 'This part is about no slide.' },
           deck: { type: 'string', description: 'The deck project, when it is not the one he was viewing.' },
         },
@@ -3907,8 +3907,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     const eventId = Number(String(args.message_id ?? '').replace(/^[a-z_]+#/i, ''));
     if (!Number.isInteger(eventId) || eventId <= 0) return { content: [{ type: 'text', text: `message_id ${JSON.stringify(args.message_id)} is not a message id; thread() prints them as chat#<number>` }], isError: true };
     const slide = args.unplaced ? null
-      : args.new_slide_after != null ? { after: Number(args.new_slide_after), ...(args.deck ? { deck: args.deck } : {}) }
-      : args.slide != null ? { n: Number(args.slide), ...(args.slide_title ? { title: args.slide_title } : {}), ...(args.deck ? { deck: args.deck } : {}) }
+      : args.new_slide_after_id ? { afterId: String(args.new_slide_after_id), ...(args.deck ? { deck: args.deck } : {}) }
+      : args.slide_id ? { id: String(args.slide_id), ...(args.slide_title ? { title: args.slide_title } : {}), ...(args.deck ? { deck: args.deck } : {}) }
       : undefined;
     const body = args.remove != null
       ? { from: activeAgentId(), event_id: eventId, remove: String(args.remove) }

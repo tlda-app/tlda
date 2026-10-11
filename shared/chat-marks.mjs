@@ -113,11 +113,11 @@ export function formatChatMarks(text, marks) {
   return out + text.slice(at)
 }
 
-/** "slide 7 \"Spread\"", "near slide 3", or "new slide after 4". */
+/** "slide #spread \"Spread\"", "near slide #matrix", or "new slide after #matrix". */
 export function slideLabel(slide) {
   if (!slide) return 'unplaced'
-  if (slide.after != null) return `new slide after ${slide.after}`
-  return `${slide.near ? 'near slide' : 'slide'} ${slide.n}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}${slide.id ? ` #${slide.id}` : ''}`
+  if (slide.afterId) return `new slide after #${slide.afterId}`
+  return `${slide.near ? 'near slide' : 'slide'} ${slide.id ? `#${slide.id}` : '(no id)'}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}`
 }
 
 /**
@@ -139,8 +139,10 @@ export function formatChatPlan(messages, { deck = null } = {}) {
       if (!m.slide) { unplaced.push(line); continue }
       // One group per slide: by its section id when it has one (the number
       // can differ between marks made before and after an insert).
-      const key = m.slide.after != null ? `after:${m.slide.afterId || m.slide.after}` : (m.slide.id ? `#${m.slide.id}` : `n:${m.slide.n}`)
-      const order = m.slide.after != null ? m.slide.after + 0.5 : m.slide.n
+      // One group per slide id. The number recorded with the latest mark only
+      // orders the groups; it never decides which slide a mark is on.
+      const key = m.slide.afterId ? `after:${m.slide.afterId}` : `#${m.slide.id}`
+      const order = (Number.isFinite(m.slide.n) ? m.slide.n : Infinity) + (m.slide.afterId ? 0.5 : 0)
       if (!bySlide.has(key)) bySlide.set(key, { label: slideLabel(m.slide), order, lines: [] })
       const group = bySlide.get(key)
       group.order = order

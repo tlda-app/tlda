@@ -8,7 +8,7 @@ import { fleetDurable, fleetEphemeral, getHumanId } from '../fleet/fleet-data.mj
 import { cycleChatMark } from '../fleet/chat-marks-dom'
 import './DeckMidLevel.css'
 
-type PlanMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean; slide?: { deck?: string; n?: number; id?: string; after?: number; afterId?: string } }
+type PlanMark = { id: string; quote: string; status: 'live' | 'cut' | 'question'; human?: boolean; slide?: { deck?: string; n?: number; id?: string; afterId?: string } }
 type PlanChunk = { eventId: number; mark: PlanMark }
 
 /**
@@ -115,17 +115,13 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const z = Math.max(zoom, SPATIAL_MAP_ZOOM)
   const hairPx = 1.2 / z
   const chunkPx = 12 / z
-  // Which slide a chunk sits beside: by the slide's section id (#spread), which
-  // survives inserts and moves; by number only when it has no id or the id is
-  // gone. A "new slide after k" chunk sits beside k, where that slide would go.
+  // Which slide a chunk sits beside: by the slide's section id (#spread, or
+  // the one he sets with {#id}), never by number. A chunk whose slide id is no
+  // longer in the deck is not drawn beside anything; chat_plan lists it. A
+  // "new slide after #k" chunk sits beside #k, where that slide would go.
   const slideIndexOf = (slide: NonNullable<PlanMark['slide']>): number => {
-    const byId = (id?: string) => (id ? cells.findIndex(c => c.id === id) : -1)
-    if (slide.after != null || slide.afterId) {
-      const k = byId(slide.afterId)
-      return k >= 0 ? k : Number(slide.after) - 1
-    }
-    const k = byId(slide.id)
-    return k >= 0 ? k : Number(slide.n) - 1
+    const id = slide.afterId || slide.id
+    return id ? cells.findIndex(c => c.id === id) : -1
   }
   const chunksBeside = new Map<number, PlanChunk[]>()
   for (const chunk of plan) {
@@ -232,11 +228,12 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
                 })
                 if (target < 0 || target === i) return
                 const t = cells[target]
+                if (!t.id) { console.warn('[deck-plan] slide has no id; not moved'); return }
                 fleetDurable('chat-mark', {
                   from: getHumanId(),
                   event_id: d.eventId,
                   mark_id: d.markId,
-                  slide: { n: target + 1, ...(t.id ? { id: t.id } : {}), ...(t.title ? { title: t.title } : {}), ...(deckName ? { deck: deckName } : {}) },
+                  slide: { id: t.id, n: target + 1, ...(t.title ? { title: t.title } : {}), ...(deckName ? { deck: deckName } : {}) },
                 })
                   .then((r: any) => { if (!r?.ok) console.warn('[deck-plan] move refused:', r?.error) })
                   .catch((e: any) => console.warn('[deck-plan] move failed:', e?.message || e))
@@ -261,7 +258,7 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
                       data-mark-status={mark.status}
                     >{mark.quote}</mark>
                   </span>
-                  {mark.slide?.after != null ? <span className="deck-plan-new"> (new slide)</span> : null}
+                  {mark.slide?.afterId ? <span className="deck-plan-new"> (new slide)</span> : null}
                 </div>
               ))}
             </div>

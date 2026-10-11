@@ -9250,9 +9250,11 @@ async function dispatchFleetWsMessage(ws, msg) {
       return {
         ...(deck ? { deck } : {}),
         ...(ctx.version && (!named?.deck || named.deck === ctx.doc) ? { version: ctx.version } : {}),
-        ...(base.after != null ? { after: Number(base.after) } : { n: Number(base.n) }),
+        // A slide is its section id; the number is kept only to order a plan.
+        ...(base.afterId ? { afterId: String(base.afterId).replace(/^#/, '') } : {}),
+        ...(base.id ? { id: String(base.id).replace(/^#/, '') } : {}),
+        ...(base.n != null ? { n: Number(base.n) } : {}),
         ...(base.title ? { title: String(base.title) } : {}),
-        ...(base.id ? { id: String(base.id) } : {}),
         ...(!named && base.near ? { near: true } : {}),
       }
     }
