@@ -65,6 +65,35 @@ export function htmlPageReloadUrl(url: string, timestamp: number) {
   return hash ? `${next}#${hash}` : next
 }
 
+/** What the Retry write needs of an editor: the store, which is the same door the reloader writes through. */
+export type RetryEditorLike = {
+  store: {
+    get(id: never): unknown
+    put(records: never[]): void
+  }
+}
+
+/**
+ * Re-request a failed page's document: the same URL swap the reloader makes, written the way the
+ * reloader writes it, through the store.
+ *
+ * NOT through `editor.updateShape`. A page shape is locked, and `updateShape` silently drops a
+ * write to a locked shape; the earlier unlock-then-write did not unlock it either (measured on a
+ * served page: `updateShape({ isLocked: false })` left `isLocked` true, so the Retry button ran its
+ * handler and nothing happened). The store write has no shape lock to refuse it, and leaves the
+ * lock as it was.
+ *
+ * Returns whether a record was written. The caller keeps the placeholder standing when it was not.
+ */
+export function retryHtmlPageLoad(editor: RetryEditorLike, shapeId: string, fallbackUrl: string, now: number): boolean {
+  const current = editor.store.get(shapeId as never) as { typeName?: string; type?: string; props?: { url?: string } } | undefined
+  if (!current || current.typeName !== 'shape' || current.type !== 'html-page' || !current.props) return false
+  const url = current.props.url || fallbackUrl
+  if (!url) return false
+  editor.store.put([{ ...current, props: { ...current.props, url: htmlPageReloadUrl(url, now) } } as never])
+  return true
+}
+
 /**
  * The URL with the reload token removed, for comparing a shape's served URL
  * against the loader's canonical page src. The token is a cache-busting

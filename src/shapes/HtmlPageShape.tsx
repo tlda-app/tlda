@@ -14,7 +14,7 @@ import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, htmlPageReloadUrl, iframeServesShapeId, isFailedDocumentLoad, withoutReloadToken } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -1903,26 +1903,15 @@ function HtmlPageComponent({ shape }: { shape: any }) {
   // document it holds; the swap itself clears the placeholder, since the
   // failure is derived against the current URL.
   const retryFailedLoad = useCallback(() => {
-    const current = editor.store.get(shape.id) as unknown as { props?: { url?: string }; isLocked?: boolean } | undefined
-    const url = current?.props?.url || shape.props.url
-    if (!url) return
     try {
-      // Same unlock-then-write the shape's other controls use: a locked shape
-      // silently refuses the update, which would replay the error document.
-      if (current?.isLocked) {
-        editor.updateShape({ id: shape.id, type: 'html-page', isLocked: false } as unknown as Parameters<Editor['updateShape']>[0])
-      }
-      editor.updateShape({
-        id: shape.id,
-        type: 'html-page',
-        props: { ...shape.props, url: htmlPageReloadUrl(url, Date.now()) },
-      } as unknown as Parameters<Editor['updateShape']>[0])
+      // Written through the store like the reloader, because the page shape is locked and
+      // `updateShape` would silently drop the write; see retryHtmlPageLoad.
+      if (!retryHtmlPageLoad(editor, shape.id, shape.props.url || '', Date.now())) return
     } catch {
-      // The shape is gone or locked against us; the placeholder stands, which
-      // is still true — the document did not load.
-      setFailedForUrl(url)
+      // The shape is gone; the placeholder stands, which is still true: the document did not load.
+      setFailedForUrl(shape.props.url || null)
     }
-  }, [editor, shape.id, shape.props])
+  }, [editor, shape.id, shape.props.url])
 
   const failedLoadName = (() => {
     const source = String(shape.props.source || '').trim()
