@@ -12,9 +12,13 @@ Wanted: in a Quarto document, the source editor scrolls with the canvas the way 
 
 ## What is already established (cloud session, 2026-10-11)
 
-- **Build side works.** A real render of `chapter-random-variables-and-moments` stamped 109 blocks with `data-source-line`, and none were left as `<!--tlda:` comments. Exam `practice-midterm-2.qmd` gets 50 markers over 506 lines.
-- **Included files get no markers on main.** Branch `claude/five-tool-fixes`, commit `ca2db37`, marks `{{< include >}}` files too and adds `data-source-file`. That fix is correct but it is not the cause: in RV&M the includes are mostly R code.
-- **Not established:** why the editor doesn't move. The failure is on the client. I could not run the app in the cloud: `@tldraw/editor` installs only from the private fork.
+These were measured in the real viewer and server, built from `main` and from this branch, on a copy of `exams/practice-midterm-2.qmd`. The browser was headless.
+
+- **Moving the camera:** the editor follows. On `main` and on this branch, editor `scrollTop` rose with the canvas position (y=1500→5500 gave 1898→8437). The editor showed the same text as the canvas (Problem 3, lines 243–265).
+- **Following resumes after typing.** The `dirty`/`syncing` gate is not the cause.
+- **On open, `main` does not jump to the reader's place.** This branch does (`557394b`).
+- **Syntax highlighting was missing for every format.** Fixed in `94600d1`.
+- **Not reproduced:** "doesn't even try". What's still untested: scrolling by wheel, trackpad or pan mode instead of a camera move; Skip's own layout; a book with several pages.
 
 ## The path to check
 
