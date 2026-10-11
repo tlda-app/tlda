@@ -34,7 +34,8 @@ import { ProjectContext } from '../PanelContext'
 import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
-import { htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
+import { htmlIframeElements } from '../htmlIframeRegistry'
+import { htmlDocumentHasSourceFile, htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
 import { getPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
@@ -485,7 +486,16 @@ const HTML_LINE_SEARCH = 60
 
 function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1) {
   if (!mainEditor) return null
-  const shape = htmlShapeForSourceFile(mainEditor.getCurrentPageShapes?.() || [], file)
+  const shapes = mainEditor.getCurrentPageShapes?.() || []
+  // A file the page includes has no shape of its own: it is shown by the page
+  // whose render carries its blocks.
+  const shape = htmlShapeForSourceFile(shapes, file)
+    || shapes.find((s) => {
+      if (s?.type !== 'html-page') return false
+      const doc = htmlIframeElements.get(String(s.id))?.contentDocument
+      return !!doc && htmlDocumentHasSourceFile(doc, file)
+    })
+    || null
   if (!shape) return null
   const bounds = mainEditor.getShapePageBounds?.((shape as { id: string }).id)
   const step = direction < 0 ? -1 : 1
@@ -493,7 +503,7 @@ function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null |
   for (let i = 0; i <= HTML_LINE_SEARCH; i++) {
     const candidate = line + i * step
     if (candidate < 1) break
-    const hit = htmlSourceLineCanvasPosition(shape, bounds, candidate)
+    const hit = htmlSourceLineCanvasPosition(shape, bounds, candidate, file)
     if (!hit) break
     if (hit.anchored) { positioned = hit; break }
   }

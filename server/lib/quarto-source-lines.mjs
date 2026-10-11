@@ -27,8 +27,11 @@
 import MarkdownIt from 'markdown-it'
 import { JSDOM } from 'jsdom'
 
-const SENTINEL = (line) => `<!--tlda:${line}-->`
-const SENTINEL_RE = /^\s*tlda:(\d+)\s*$/
+// A root's own lines carry `tlda:N`. An included file's lines carry
+// `tlda:N@K`, K indexing the file list the stamp is given, so a block from
+// `moments-visuals.qmd` line 40 is not mistaken for the root's line 40.
+const SENTINEL = (line, fileIndex = null) => `<!--tlda:${line}${fileIndex == null ? '' : `@${fileIndex}`}-->`
+const SENTINEL_RE = /^\s*tlda:(\d+)(?:@(\d+))?\s*$/
 
 const BLOCK_TAGS = new Set([
   'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'PRE',
@@ -89,7 +92,7 @@ function isAtxHeadingLine(line) {
  * Place sentinel comments into a copy of qmd source. Returns the marked
  * text plus the marker list (ascending, 1-based source lines).
  */
-export function injectQuartoSourceLines(sourceText) {
+export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
   // Normalize line endings in the marked copy only (the original bytes are
   // restored before staging): a trailing `\r` would turn an inline sentinel
   // into a standalone line and misattribute it to the following block.
@@ -98,9 +101,9 @@ export function injectQuartoSourceLines(sourceText) {
   const clean = String(sourceText ?? '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .filter((line) => !/^\s*<!--tlda:\d+-->\s*$/.test(line))
+    .filter((line) => !/^\s*<!--tlda:\d+(?:@\d+)?-->\s*$/.test(line))
     .join('\n')
-    .replace(/ <!--tlda:\d+-->/g, '')
+    .replace(/ <!--tlda:\d+(?:@\d+)?-->/g, '')
   const lines = clean.split('\n')
   const fmEnd = frontMatterEnd(lines)
   const md = new MarkdownIt({ html: true })
@@ -168,9 +171,9 @@ export function injectQuartoSourceLines(sourceText) {
       // same as the clean line and stamps the same h2.
       const trailingGroup = TRAILING_BRACE_GROUP_RE.exec(line)
       if (trailingGroup) {
-        mark(index, SENTINEL(start + 1), 'before-attr', start + 1, { suffix: trailingGroup[0] })
+        mark(index, SENTINEL(start + 1, fileIndex), 'before-attr', start + 1, { suffix: trailingGroup[0] })
       } else {
-        mark(index, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+        mark(index, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1)
       }
     } else if (token.type === 'paragraph_open') {
       if (token.hidden) continue
@@ -179,7 +182,7 @@ export function injectQuartoSourceLines(sourceText) {
       // Display-math opener: a lone `$$` paragraph at top level marks
       // own-line so the math block itself never carries inline content.
       if (token.level === 0 && end - start === 1 && DISPLAY_MATH_RE.test(first)) {
-        mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
         continue
       }
       // A paragraph that contains display math (`$$` on its own line, with or
@@ -194,7 +197,7 @@ export function injectQuartoSourceLines(sourceText) {
       if (mathLines > 0) {
         if (token.level !== 0 || mathLines % 2 !== 0) continue
         if (DIV_FENCE_RE.test(first) || TABLE_ROW_RE.test(first) || SHORTCODE_RE.test(first)) continue
-        mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
         continue
       }
       if (structurallySignificant(first) || structurallySignificant(last)) continue
@@ -205,10 +208,10 @@ export function injectQuartoSourceLines(sourceText) {
         if (DISPLAY_MATH_RE.test(lines[i] ?? '')) { touchesMath = true; break }
       }
       if (touchesMath) continue
-      mark(end - 1, ` ${SENTINEL(start + 1)}`, 'trailing', start + 1)
+      mark(end - 1, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1)
     } else if (token.type === 'fence' || token.type === 'code') {
       if (token.level !== 0) continue
-      mark(start, SENTINEL(start + 1), 'own-line', start + 1)
+      mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
     }
     // Every other token (containers, closers, hrs, html blocks, inline):
     // no marker of its own. Containers mark through their children.
@@ -235,11 +238,13 @@ export function injectQuartoSourceLines(sourceText) {
 
 /**
  * Transfer sentinels in rendered quarto HTML onto blocks as
- * `data-source-line` and strip them. Inline (trailing) sentinels resolve to
+ * `data-source-line` and strip them. A block from an included file also gets
+ * `data-source-file`, its project-relative path from `files`; a root block
+ * gets none, and readers take the page's own source for it. Inline (trailing) sentinels resolve to
  * the nearest block ancestor; standalone (own-line) sentinels resolve to the
  * nearest following block. First marker wins; unknown comments are ignored.
  */
-export function stampQuartoSourceLines(html) {
+export function stampQuartoSourceLines(html, { files = [] } = {}) {
   const dom = new JSDOM(String(html ?? ''))
   const doc = dom.window.document
   const NF = dom.window.NodeFilter
@@ -262,8 +267,10 @@ export function stampQuartoSourceLines(html) {
     } else {
       target = nextBlockElement(doc, comment)
     }
-    if (target && !target.hasAttribute('data-source-line')) {
+    const file = match[2] == null ? null : files[Number(match[2])]
+    if (target && !target.hasAttribute('data-source-line') && (match[2] == null || file)) {
       target.setAttribute('data-source-line', match[1])
+      if (file) target.setAttribute('data-source-file', file)
       stamped++
     } else {
       unstamped++

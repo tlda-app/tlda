@@ -146,3 +146,23 @@ test('display-math paragraphs get an own-line marker and labels stay last on the
   assert.match(text, /<!--tlda:9-->\n\$\$\ny = 1\n\$\$ \{#eq-y\}\n/)
   assert.doesNotMatch(text, /\{#eq-y\} <!--/)
 })
+
+test('an included file marks under its index and stamps its own path', () => {
+  const { text } = injectQuartoSourceLines('Included prose.\n', { fileIndex: 0 })
+  assert.match(text, /^Included prose\. <!--tlda:1@0-->$/m)
+  // A rerun strips its own marks first, so a killed render cannot double-mark.
+  assert.equal(injectQuartoSourceLines(text, { fileIndex: 0 }).text, text)
+
+  const html = '<body><p>Root prose. <!--tlda:1--></p><p>Included prose. <!--tlda:1@0--></p></body>'
+  const { html: out, stamped } = stampQuartoSourceLines(html, { files: ['chapters/part.qmd'] })
+  assert.equal(stamped, 2)
+  assert.match(out, /<p data-source-line="1">Root prose\.<\/p>/)
+  assert.match(out, /<p data-source-line="1" data-source-file="chapters\/part\.qmd">Included prose\.<\/p>/)
+})
+
+test('a marker for a file the stamp was not told about is not stamped', () => {
+  const { html: out, stamped, unstamped } = stampQuartoSourceLines('<body><p>X <!--tlda:4@3--></p></body>')
+  assert.equal(stamped, 0)
+  assert.equal(unstamped, 1)
+  assert.doesNotMatch(out, /data-source-line/)
+})
