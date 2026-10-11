@@ -6350,6 +6350,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   // coming back, because "the registration must follow the node" never required
   // a render in the first place.
   const dropRegistrationRef = useRef<(() => void) | null>(null)
+  const isMiniChat = shape.type === MINI_CHAT_TYPE
   const setShapeContainer = useCallback((element: HTMLDivElement | null) => {
     shapeContainerRef.current = element
     // Detach the old registration first. Do not call the target's leave()
@@ -6358,6 +6359,8 @@ function FleetChatInner({ shape }: { shape: any }) {
     dropRegistrationRef.current?.()
     dropRegistrationRef.current = null
     if (!element) return
+    // A mini chat is history with a fixed conversation: no filter to drop on.
+    if (isMiniChat) return
     dropRegistrationRef.current = registerWMDropTarget<FleetPillDropData>(element, {
       accepts: (payload: WMDropPayload): payload is WMDropPayload<FleetPillDropData> => {
         if (payload.kind !== 'fleet-pill') return false
@@ -6386,7 +6389,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         interactionFrameRef.current,
       ),
     }, { notifyLeaveOnUnregister: false })
-  }, [])
+  }, [isMiniChat])
 
   // Auto-open filter mode when pill hovers over this chat
   useEffect(() => {
@@ -7860,7 +7863,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               title="Back to the message this was peeled from"
             >⌂</button>
           )}
-          <button
+          {!isMiniChat && <button
             className="fleet-filter-btn"
             onPointerDown={stopEventPropagation}
             onPointerUp={(e) => {
@@ -7873,7 +7876,7 @@ function FleetChatInner({ shape }: { shape: any }) {
               ? <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M2 2h12v9H6l-4 3v-3z"/></svg>
               : <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M1 2h14M3 7h10M6 12h4"/></svg>
             }
-          </button>
+          </button>}
         </FleetPanelButtonGroup>
 
         <div
