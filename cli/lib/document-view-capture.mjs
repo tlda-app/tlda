@@ -222,7 +222,9 @@ async function main() {
         return {
           tag: h.tagName.toLowerCase(),
           sourceLine: Number.isInteger(n) ? n : null,
-          text: (h.textContent || '').replace(/\s+/g, ' ').trim(),
+          // The bridge's own reader, so a heading that holds a formula reads the way the measurement
+          // read it; a page without the bridge's reader falls back to the raw text, as before.
+          text: (typeof window.__tldaReadableBlockText === 'function' ? window.__tldaReadableBlockText(h) : (h.textContent || '')).replace(/\s+/g, ' ').trim(),
         }
       })
     })

@@ -316,6 +316,11 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     return out;
   }
 
+  // Read once from the page by the capture driver, which checks the headings measured here against
+  // the page's own headings by text: both sides must read a heading with the same reader, or a heading
+  // that holds a formula ("Why Must X Be Nonnegative?") makes the two lists differ and the view refuse.
+  window.__tldaReadableBlockText = tldaReadableBlockText;
+
   // The title of the callout that holds a closed (collapsed) block, without the screen-reader
   // word Quarto puts in front of it ("Note", "Warning"). Empty when the callout has no title.
   function tldaCalloutTitle(host) {
