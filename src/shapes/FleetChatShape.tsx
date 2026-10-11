@@ -153,44 +153,24 @@ const ANCHORED_SENSOR_MID = ANCHORED_SENSOR_HEIGHT / 2
 const ANCHORED_SENSOR_EDGE = 1_000_000
 const ANCHORED_ESTIMATED_ROW_HEIGHT = 80
 const ANCHORED_OVERSCAN_PX = 800
-// The ceiling on the one-sided follow pin, as a share of the panel.
-//
-// While following the tail, three paths raise `modelTop` to `tailTop()` and
-// refuse to lower it, so that a shrink at the tail leaves a gap below the
-// content instead of snapping the list up under the reader (6b37c52a2,
-// d53d9ec25; Skip, 9/30: "new rows appear then bounce down and back up").
-//
-// Without a ceiling the gap is whatever `tailTop()` dropped by, and `tailTop()`
-// is `contentBottom - viewportHeight`: it falls when the panel grows taller,
-// when the 500-event buffer trims, and when a row measures shorter. Nothing
-// lowers `modelTop` again except a scroll gesture, so the gap is the whole drop
-// since its high-water mark, and past a panel height the content paints above
-// the panel and the panel is white. Measured 2026-10-03 on
-// tlda.cormorant-matrix.ts.net serving a22ef2c0c: growing the composer to 30
-// lines and clearing it left 179px of a 379px panel blank with the content
-// above it, unchanged slice transform, and a 30px wheel restored it exactly.
-// Skip: "i am so fucking sick of my chats whiting out all the time forcing me
-// to scroll slightly to bring them back".
-//
-// A share of the panel rather than a pixel count, because the thing being
-// protected is that the reader can still see his chat: at a quarter, three
-// quarters of the panel always holds content, whatever size the panel is. A
-// fixed count cannot say that — 64px was tried first and cleared the repo's own
-// canonical shrink (a row settling from 100px to 40px, chat-arrival-settle) by
-// four pixels, which is a number that happened to work rather than a bound that
-// means anything.
-const ANCHORED_FOLLOW_GAP_MAX_FRACTION = 0.25
-
 // How often the paint probe may measure. It reads the DOM, so it is throttled
 // rather than run per render: a burst of arrivals must not turn the detector
 // into its own performance complaint.
 const ANCHORED_PAINT_PROBE_MS = 2_000
 
-// The one-sided follow pin with that ceiling. The tail may pull the reader
-// down freely; it may push him up only as far as the ceiling allows.
-function anchoredFollowPin(currentTop: number, nextTailTop: number, viewportHeight: number): number {
-  const maxGap = Math.max(0, viewportHeight) * ANCHORED_FOLLOW_GAP_MAX_FRACTION
-  return Math.min(Math.max(currentTop, nextTailTop), nextTailTop + maxGap)
+// How long after a press a row's growth counts as the reader's doing: long
+// enough for a click to expand a card and its contents to lay out.
+const ROW_ACTED_WINDOW_MS = 1_500
+
+function anchoredFollowPin(_currentTop: number, nextTailTop: number, _viewportHeight: number): number {
+  // The chat is held from the bottom (Skip, 2026-10-04: "chats usually grow
+  // from the bottom"; 2026-10-11: compute bottom to bottom). While following,
+  // the newest message's bottom stays on the panel's bottom exactly, both
+  // ways, so no gap can open below it: no blank strip, no whiteout. The
+  // one-sided pin this replaces left a gap to avoid a bounce when the
+  // thinking row shrank; that row now keeps one height (ThinkingStatus),
+  // and growth the reader causes keeps its top instead (reconcileRowHeights).
+  return nextTailTop
 }
 // Follow intent is direction-driven, with two radii from
 // ./anchoredBottomEps.mjs. The TIGHT radius arms and commits departures: any
@@ -1726,6 +1706,10 @@ function ThinkingStatus({ thinkingAgents, compactingAgents, contextPercent, hibe
       fontSize: 'var(--fleet-base-font, 11px)',
       flexShrink: 0,
       // One row of reserved height, always — the anti-bounce floor.
+      // One thinking line is exactly this tall (line-height 1.5 plus its 2px
+      // padding), so thinking starting or stopping does not change the row's
+      // height, and the bottom of the chat does not move with it (Skip: "why
+      // is the thinking/status row varying height?").
       minHeight: 'calc(var(--fleet-base-font, 11px) * 1.5 + 4px)',
     }}>
       {rowAgentIds.map((agentId) => {
@@ -1747,7 +1731,7 @@ function ThinkingStatus({ thinkingAgents, compactingAgents, contextPercent, hibe
           : status === 'thinking' ? 'thinking…'
           : null
         return [
-          <div key={agentId} className="chat-line chat-thinking" style={{ padding: '2px 0', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'baseline', gap: 6 }}>
+          <div key={agentId} className="chat-line chat-thinking" style={{ padding: '2px 0', lineHeight: 1.5, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'baseline', gap: 6 }}>
             {/* left: agent + status */}
             <span style={{ justifySelf: 'start', minWidth: 0 }}>
               <span className="thinking-text">
@@ -2533,6 +2517,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   // position the timer needs to see and silently cancel every debounced
   // follow-off before it can fire.
   const pendingDepartureRef = useRef(false)
+  // The row the reader last pressed in, and when. Growth the reader causes
+  // (expanding a card, opening a thread) grows down from the row's top, the
+  // way it does on a page; everything else that changes size while following
+  // keeps the newest message on the panel's bottom.
+  const rowActedRef = useRef<{ key: string, at: number } | null>(null)
   // The two scroll-failure detectors (Skip, 10/1: the tab must name the bug
   // itself). useState initializers hold the pure step machines from
   // chatScrollDetectors.mjs — stable per mount, never set, never rendered;
@@ -2637,12 +2626,8 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
 
   const setModelTop = useCallback((nextTop: number, opts?: { forceTail?: boolean, fromGesture?: boolean, gestureDown?: boolean, gestureUp?: boolean, pinDown?: boolean }) => {
     const prevTop = modelTopRef.current
-    // pinDown is the commit-effect's one-sided arrival pin (see there): the
-    // position may move down-list toward the tail, never up-list away from
-    // it. The clamp still floors at 0 and still ceilings a down-move at the
-    // tail; the max refuses the up-move a shrink-commit would pin, up to
-    // ANCHORED_FOLLOW_GAP_MAX_FRACTION of the panel — past that the shrink is
-    // large enough to carry the content off the panel, so the tail wins.
+    // pinDown is the commit-effect's arrival pin: following holds the
+    // newest message's bottom on the panel's bottom (anchoredFollowPin).
     const top = opts?.pinDown ? anchoredFollowPin(prevTop, clampTop(nextTop), viewportHeight) : clampTop(nextTop)
     modelTopRef.current = top
     // One tail read for the whole decision, so the direction below compares
@@ -2824,9 +2809,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // that whole amount as blank at the bottom: measured at 179px of a 379px
       // panel by growing and clearing the composer.
       //
-      // A re-measure stays one-sided, so row measurement still cannot move
-      // what the reader is looking at — but bounded, so it cannot walk the
-      // content off the panel either.
+      // A re-measure while following holds the bottom too (anchoredFollowPin).
       if (tailModeRef.current && !pendingDepartureRef.current) {
         modelTopRef.current = viewportResized ? nextTailTop : anchoredFollowPin(modelTopRef.current, nextTailTop, nextHeight)
       }
@@ -2911,15 +2894,9 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       scrollToTail()
       return
     }
-    // One-sided on arrival commits too — the third follow pin. scrollToTail
-    // hard-pins to the new tail, which is right when the commit grew it and
-    // an up-snap when the commit shrank it (a thinking line clearing
-    // outweighs the message landing: +40/-16 in the jsdom status-churn
-    // probe). pinDown keeps the follow-engage and the down-move and refuses
-    // only the up-move, same rule and same transient gap as the other two
-    // pins. Mount/reset above keep the hard pin: a fresh view starts at the
-    // tail. The jump button and go-to-tail loop keep scrollToTail: an
-    // explicit gesture means the tail, not a hold.
+    // Arrival while following: the newest message's bottom goes to the
+    // panel's bottom (anchoredFollowPin). Mount/reset above and the jump
+    // button and go-to-tail loop use scrollToTail, which lands the same place.
     if (tailModeRef.current && !pendingDepartureRef.current) {
       reversalDetector.noteCommit('arrival', tailTop() - modelTopRef.current)
       setModelTop(tailTop(), { forceTail: true, pinDown: true })
@@ -3000,6 +2977,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
   const reconcileRowHeights = useCallback(() => {
     let topAdjustment = 0
     let changed = false
+    let actedGrowth = false
     const modelTop = modelTopRef.current
     for (const [key, row] of rowElsRef.current) {
       // getBoundingClientRect, as it was at f34e43f77 — the state Skip asked
@@ -3016,6 +2994,10 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       const rowTop = geometry.starts.get(key) ?? 0
       if (!tailModeRef.current && rowTop + previousHeight <= modelTop + 0.5) {
         topAdjustment += nextHeight - previousHeight
+      }
+      const acted = rowActedRef.current
+      if (acted && acted.key === key && nextHeight > previousHeight && Date.now() - acted.at < ROW_ACTED_WINDOW_MS) {
+        actedGrowth = true
       }
       // Telemetry for the jump-while-reading report (Skip, 9/30: "jumpy
       // sometimes" while scrolled up). A row entirely above the viewport is
@@ -3051,17 +3033,20 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // Nothing here writes `scrollTop`. It moves the MODEL, which the slice
     // transform follows on the next render, so it cannot fight a momentum
     // glide and is not a claimant in the re-entrancy map.
-    // One-sided follow pin: the tail may pull the reader down, never push
-    // him up. tailTop() shrinks whenever auxiliary content clears — a
-    // thinking line stopping, a settling row measuring shorter — and
-    // pinning to it then snaps the list back UP right after an arrival
-    // carried it down: "new rows appear then bounce down and back up"
-    // (Skip, 9/30; caught live as a 25px up-snap on a thinking-clear, and
-    // +40/-16 in the jsdom status-churn probe). Holding leaves a transient
-    // gap below the tail instead, which the next arrival's scrollToTail —
-    // or his next scroll or resize — closes. Gap-over-jump is his standing
-    // rule (see the no-clamp note below); this extends it to following.
-    if (tailModeRef.current && !pendingDepartureRef.current) modelTopRef.current = anchoredFollowPin(modelTopRef.current, tailTop(), viewportHeight)
+    // Following holds the newest message's bottom on the panel's bottom
+    // (anchoredFollowPin), except for growth the reader just caused, which
+    // keeps the row's top so it grows down (rowActedRef).
+    if (tailModeRef.current && !pendingDepartureRef.current) {
+      if (actedGrowth) {
+        // Grown down from where it was: the view holds, and if the row now
+        // runs past the panel the reader is no longer at the bottom.
+        if (tailTop() - modelTopRef.current > departEpsRef.current) {
+          setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
+        }
+      } else {
+        modelTopRef.current = anchoredFollowPin(modelTopRef.current, tailTop(), viewportHeight)
+      }
+    }
     // A bounded tail ceiling on this path, and that is the whole fix.
     //
     // clampTop bounds the result by tailTop(), which is `geometry.total -
@@ -3112,7 +3097,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
     // clamps. It is still the right thing on scroll and on viewport resize.
     // persistKey labels the straddle-growth telemetry line above; it is the
     // panel's id and never changes mid-mount, so this adds no real churn.
-  }, [geometry.starts, tailTop, persistKey, viewportHeight])
+  }, [geometry.starts, tailTop, persistKey, viewportHeight, setTailMode, scrollSnapshot])
 
   // What the panel is actually SHOWING, measured off the DOM and handed to the
   // freeze probe's seam 8.
@@ -3284,6 +3269,12 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       + (heightByKeyRef.current.get(lastVisibleKey) ?? ANCHORED_ESTIMATED_ROW_HEIGHT)
     : topSpacerHeight
   const bottomSpacerHeight = Math.max(0, geometry.total - lastVisibleBottom)
+  // A chat shorter than the panel sits at its bottom and grows upward, as a
+  // chat does, instead of filling from the top with new rows dropping down.
+  // Every row of a short chat is rendered and so measured, which makes
+  // geometry.total its true height. At the panel's height this is zero, so
+  // crossing into a scrolling chat moves nothing.
+  const leadSpace = Math.max(0, viewportHeight - geometry.total)
 
   return (
     <div
@@ -3293,13 +3284,18 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       onWheel={(event) => {
         lastWheelRef.current = { at: Date.now(), deltaY: event.deltaY, deltaMode: event.deltaMode }
       }}
+      onPointerDownCapture={(event) => {
+        const row = (event.target as Element | null)?.closest?.('[data-chat-item-key]')
+        const key = row?.getAttribute('data-chat-item-key')
+        rowActedRef.current = key ? { key, at: Date.now() } : null
+      }}
       onScroll={onScroll}
     >
       <div className="fleet-chat-scroll-sensor" style={{ height: ANCHORED_SENSOR_HEIGHT }}>
         <div
           ref={sliceRef}
           className="fleet-chat-anchored-slice"
-          style={{ transform: `translateY(${sensorTopRef.current - modelTopRef.current}px)` }}
+          style={{ transform: `translateY(${sensorTopRef.current - modelTopRef.current + leadSpace}px)` }}
         >
           <div className="fleet-chat-anchored-spacer" data-anchor-spacer="top" style={{ height: `${topSpacerHeight}px` }} />
           {visibleItems.map(item => {
