@@ -3,7 +3,7 @@
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
 import { execSync, execFileSync, exec, execFile } from 'child_process';
-import { CHAT_MARK_COLORS, formatChatMarks } from '../shared/chat-marks.mjs';
+import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
 import fs from 'fs';
 import http from 'http';
@@ -2260,8 +2260,26 @@ export function getFleetTools() {
           status: { type: 'string', enum: ['live', 'cut', 'question'], description: 'live (green), cut (black) or question (orange).' },
           occurrence: { type: 'number', description: 'Which occurrence of the quote, when it occurs more than once (1-based; default 1).' },
           remove: { type: 'string', description: 'Instead of marking, remove the mark with this id (as returned when it was made).' },
+          mark_id: { type: 'string', description: 'Change an existing mark (its status, its slide, or both) instead of making a new one.' },
+          slide: { type: 'number', description: 'The slide this part is about (1-based, as the deck numbers it). Omit and a new mark takes the slide Skip was looking at when he sent the message. Go by what he said ("the matrix slide", "next slide") over where he was looking.' },
+          slide_title: { type: 'string', description: 'The slide\'s title, with slide.' },
+          new_slide_after: { type: 'number', description: 'Instead of slide: this part asks for a slide that does not exist yet, after this slide number (0 for the start).' },
+          unplaced: { type: 'boolean', description: 'This part is about no slide.' },
+          deck: { type: 'string', description: 'The deck project, when it is not the one he was viewing.' },
         },
         required: ['message_id'],
+      },
+    },
+    {
+      name: 'chat_plan',
+      description: 'Skip\'s plan for a deck, read off the chat marks: each slide in deck order with the marked parts of his messages about it (live green, cut black, question orange; ✎ = he marked it), then parts not yet placed on a slide. Read this, not the thread, to build or check a deck. Mark the thread with chat_mark first.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          deck: { type: 'string', description: 'The deck project name.' },
+          since: { type: 'string', description: 'Only marks on messages from this time on (ISO timestamp).' },
+        },
+        required: ['deck'],
       },
     },
     {
@@ -3888,18 +3906,39 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     if (!activeAgentId()) return { content: [{ type: 'text', text: 'Cannot mark: not logged in. Call login() first.' }], isError: true };
     const eventId = Number(String(args.message_id ?? '').replace(/^[a-z_]+#/i, ''));
     if (!Number.isInteger(eventId) || eventId <= 0) return { content: [{ type: 'text', text: `message_id ${JSON.stringify(args.message_id)} is not a message id; thread() prints them as chat#<number>` }], isError: true };
+    const slide = args.unplaced ? null
+      : args.new_slide_after != null ? { after: Number(args.new_slide_after), ...(args.deck ? { deck: args.deck } : {}) }
+      : args.slide != null ? { n: Number(args.slide), ...(args.slide_title ? { title: args.slide_title } : {}), ...(args.deck ? { deck: args.deck } : {}) }
+      : undefined;
     const body = args.remove != null
       ? { from: activeAgentId(), event_id: eventId, remove: String(args.remove) }
-      : { from: activeAgentId(), event_id: eventId, quote: args.quote, status: args.status, ...(args.occurrence != null ? { occurrence: args.occurrence } : {}) };
+      : args.mark_id != null
+      ? { from: activeAgentId(), event_id: eventId, mark_id: String(args.mark_id), ...(args.status ? { status: args.status } : {}), ...(slide !== undefined ? { slide } : {}) }
+      : { from: activeAgentId(), event_id: eventId, quote: args.quote, status: args.status, ...(args.occurrence != null ? { occurrence: args.occurrence } : {}), ...(slide !== undefined ? { slide } : {}) };
     try {
       const data = await mcpFleetTransport.durable('chat-mark', body);
       if (!data?.ok) return { content: [{ type: 'text', text: `Mark refused on chat#${eventId}: ${data?.error || 'no reason given'}` }], isError: true };
       const marks = data.marks || [];
-      const summary = marks.map(m => `${m.id} ${m.status} (${CHAT_MARK_COLORS[m.status]})${m.human ? ' by Skip' : ''}: "${m.quote}"`).join('\n') || 'none';
+      const summary = marks.map(m => `${m.id} ${m.status} (${CHAT_MARK_COLORS[m.status]})${m.human ? ' by Skip' : ''} → ${slideLabel(m.slide)}: "${m.quote}"`).join('\n') || 'none';
       const replaced = data.replaced?.length ? `\nReplaced: ${data.replaced.map(m => `${m.status} "${m.quote}"`).join('; ')}` : '';
-      return { content: [{ type: 'text', text: `${args.remove != null ? `Removed mark ${args.remove}` : `Marked ${args.status}`} on chat#${eventId}.${replaced}\nMarks on chat#${eventId} now:\n${summary}` }] };
+      const did = args.remove != null ? `Removed mark ${args.remove}` : args.mark_id != null ? `Changed mark ${args.mark_id}` : `Marked ${args.status}`;
+      return { content: [{ type: 'text', text: `${did} on chat#${eventId}.${replaced}\nMarks on chat#${eventId} now:\n${summary}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `Mark on chat#${eventId} failed: ${e.message}` }], isError: true };
+    }
+  }
+
+  if (name === 'chat_plan') {
+    if (!args.deck) return { content: [{ type: 'text', text: 'chat_plan needs deck: the deck project name.' }], isError: true };
+    try {
+      const data = await mcpFleetTransport.ephemeral('chat-plan', { ...(args.since ? { since: args.since } : {}) });
+      if (!data?.ok) return { content: [{ type: 'text', text: `chat_plan failed: ${data?.error || 'no reason given'}` }], isError: true };
+      const plan = formatChatPlan(data.events || [], { deck: args.deck });
+      const scanned = (data.events || []).length;
+      if (!plan) return { content: [{ type: 'text', text: `No marks for deck ${args.deck}${args.since ? ` since ${args.since}` : ''} (${scanned} marked message(s) in total, none about this deck). Mark his planning messages with chat_mark first.` }] };
+      return { content: [{ type: 'text', text: `Plan for ${args.deck}, from his marked messages (live green, cut black, question orange; ✎ = his mark):\n\n${plan}` }] };
+    } catch (e) {
+      return { content: [{ type: 'text', text: `chat_plan failed: ${e.message}` }], isError: true };
     }
   }
 

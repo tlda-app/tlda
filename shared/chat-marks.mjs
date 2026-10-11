@@ -39,7 +39,7 @@ function countOccurrences(text, quote) {
  * Add a mark. Returns { marks } on success or { error } with what was found.
  * `by` is the marker's id; `byHuman` says whether it is a person.
  */
-export function addChatMark(marks, { text, quote, occurrence = 1, status, by, byHuman = false, at = new Date().toISOString(), id }) {
+export function addChatMark(marks, { text, quote, occurrence = 1, status, by, byHuman = false, at = new Date().toISOString(), id, slide = null }) {
   const current = Array.isArray(marks) ? marks : []
   if (!CHAT_MARK_STATUSES.includes(status)) {
     return { error: `status must be one of ${CHAT_MARK_STATUSES.join(', ')}; got ${JSON.stringify(status)}` }
@@ -64,6 +64,7 @@ export function addChatMark(marks, { text, quote, occurrence = 1, status, by, by
   const mark = {
     id: id || `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
     start, end, quote, status, by, at,
+    ...(slide ? { slide } : {}),
     ...(byHuman ? { human: true } : {}),
   }
   const kept = current.filter(m => !overlapping.includes(m))
@@ -80,8 +81,9 @@ export function removeChatMark(marks, { id, byHuman = false }) {
 }
 
 /** Change a mark's status in place. An agent cannot change a human's mark. */
-export function restatusChatMark(marks, { id, status, by, byHuman = false, at = new Date().toISOString() }) {
+export function restatusChatMark(marks, { id, status, by, byHuman = false, at = new Date().toISOString(), slide }) {
   const current = Array.isArray(marks) ? marks : []
+  if (status == null) status = current.find(m => m.id === id)?.status
   if (!CHAT_MARK_STATUSES.includes(status)) {
     return { error: `status must be one of ${CHAT_MARK_STATUSES.join(', ')}; got ${JSON.stringify(status)}` }
   }
@@ -89,7 +91,8 @@ export function restatusChatMark(marks, { id, status, by, byHuman = false, at = 
   if (!mark) return { error: `no mark ${JSON.stringify(id)} on this message; its marks: ${current.map(m => `${m.id} (${m.status})`).join(', ') || 'none'}` }
   if (mark.human && !byHuman) return { error: `${mark.by} made mark ${id}; a person's mark is not changed by an agent` }
   const { human: _human, ...rest } = mark
-  const next = { ...rest, status, by, at, ...(byHuman ? { human: true } : {}) }
+  const next = { ...rest, status, by, at, ...(slide !== undefined ? { slide } : {}), ...(byHuman ? { human: true } : {}) }
+  if (next.slide == null) delete next.slide
   return { marks: current.map(m => (m.id === id ? next : m)), mark: next }
 }
 
@@ -104,8 +107,47 @@ export function formatChatMarks(text, marks) {
   let at = 0
   for (const m of [...marks].sort((a, b) => a.start - b.start)) {
     if (m.start < at || m.end > text.length || text.slice(m.start, m.end) !== m.quote) continue
-    out += text.slice(at, m.start) + `⟦${m.status}${m.human ? '✎' : ''}: ${m.quote}⟧`
+    out += text.slice(at, m.start) + `⟦${m.status}${m.human ? '✎' : ''}${m.slide ? ` → ${slideLabel(m.slide)}` : ''}: ${m.quote}⟧`
     at = m.end
   }
   return out + text.slice(at)
+}
+
+/** "slide 7 \"Spread\"", "near slide 3", or "new slide after 4". */
+export function slideLabel(slide) {
+  if (!slide) return 'unplaced'
+  if (slide.after != null) return `new slide after ${slide.after}`
+  return `${slide.near ? 'near slide' : 'slide'} ${slide.n}${slide.title ? ' ' + JSON.stringify(slide.title) : ''}`
+}
+
+/**
+ * The plan for a deck, read off the marks: each slide in order with its marks,
+ * oldest first, then marks with no slide. `messages` are chat events
+ * ({ id, timestamp, text, metadata.chat_marks }).
+ */
+export function formatChatPlan(messages, { deck = null } = {}) {
+  const bySlide = new Map()
+  const unplaced = []
+  let count = 0
+  for (const msg of [...messages].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))) {
+    for (const m of msg.metadata?.chat_marks || []) {
+      // A mark belongs to the deck its slide names; a mark with no slide, to
+      // the deck the message was sent while viewing.
+      if (deck && (m.slide ? m.slide.deck : msg.metadata?.context?.doc) !== deck) continue
+      const line = `  ${m.status}${m.human ? '✎' : ''}  chat#${msg.id}  ${JSON.stringify(m.quote)}`
+      count++
+      if (!m.slide) { unplaced.push(line); continue }
+      const key = m.slide.after != null ? m.slide.after + 0.5 : m.slide.n
+      if (!bySlide.has(key)) bySlide.set(key, { label: slideLabel(m.slide), lines: [] })
+      bySlide.get(key).lines.push(line)
+    }
+  }
+  if (count === 0) return null
+  const out = []
+  for (const key of [...bySlide.keys()].sort((a, b) => a - b)) {
+    const { label, lines } = bySlide.get(key)
+    out.push(label, ...lines)
+  }
+  if (unplaced.length) out.push('unplaced', ...unplaced)
+  return out.join('\n')
 }

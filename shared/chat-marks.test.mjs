@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { addChatMark, removeChatMark, restatusChatMark, formatChatMarks } from './chat-marks.mjs'
+import { addChatMark, removeChatMark, restatusChatMark, formatChatMarks, formatChatPlan } from './chat-marks.mjs'
 
 const text = 'the matrix slide goes. ok the spread slide: same center different widths. the spread slide again'
 
@@ -58,4 +58,32 @@ test('restatus changes that mark in place and makes it a person\'s', () => {
   assert.equal(r.mark.status, 'cut')
   assert.equal(r.mark.human, true)
   assert.match(restatusChatMark(r.marks, { id: a.mark.id, status: 'live', by: 'agent-a' }).error, /not changed by an agent/)
+})
+
+test('a mark carries its slide, shown inline', () => {
+  const r = addChatMark([], { text, quote: 'the matrix slide', status: 'cut', by: 'a', slide: { deck: 'rv', n: 4, title: 'Matrix' } })
+  assert.equal(formatChatMarks(text, r.marks).includes('⟦cut → slide 4 "Matrix": the matrix slide⟧'), true)
+  const moved = restatusChatMark(r.marks, { id: r.mark.id, by: 'skip', byHuman: true, slide: { deck: 'rv', n: 5 } })
+  assert.equal(moved.mark.status, 'cut')
+  assert.equal(moved.mark.slide.n, 5)
+})
+
+test('the plan groups marks by slide in deck order, then unplaced, for one deck', () => {
+  const m1 = { id: 1, timestamp: '2026-10-10T01:00:00Z', text, metadata: { context: { doc: 'rv' }, chat_marks: [
+    addChatMark([], { text, quote: 'the spread slide', status: 'live', by: 'a', slide: { deck: 'rv', n: 7, title: 'Spread' } }).mark,
+    addChatMark([], { text, quote: 'the matrix slide', status: 'cut', by: 'a', slide: { deck: 'rv', n: 4 } }).mark,
+  ] } }
+  const m2 = { id: 2, timestamp: '2026-10-10T02:00:00Z', text, metadata: { context: { doc: 'rv' }, chat_marks: [
+    addChatMark([], { text, quote: 'same center different widths', status: 'question', by: 'a' }).mark,
+  ] } }
+  const other = { id: 3, timestamp: '2026-10-10T03:00:00Z', text, metadata: { context: { doc: 'hw4' }, chat_marks: [
+    addChatMark([], { text, quote: 'goes', status: 'live', by: 'a' }).mark,
+  ] } }
+  const plan = formatChatPlan([m2, other, m1], { deck: 'rv' })
+  assert.equal(plan, [
+    'slide 4', '  cut  chat#1  "the matrix slide"',
+    'slide 7 "Spread"', '  live  chat#1  "the spread slide"',
+    'unplaced', '  question  chat#2  "same center different widths"',
+  ].join('\n'))
+  assert.equal(formatChatPlan([other], { deck: 'rv' }), null)
 })

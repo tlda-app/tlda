@@ -9226,7 +9226,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // A highlighter mark on a chat message (shared/chat-marks.mjs): live, cut
     // or question, over a quoted span. Stored in the message's metadata; the
     // text is never changed. A person's mark wins over an agent's.
-    const { from: rawFrom, event_id, quote, occurrence, status, remove, mark_id } = msg
+    const { from: rawFrom, event_id, quote, occurrence, status, remove, mark_id, slide: rawSlide } = msg
     const isOwner = rawFrom === SERVER_OWNER_NAME || rawFrom === SERVER_OWNER_ID
     const fromAgent = rawFrom && !isOwner ? await fleetStore?.findAgent(rawFrom) : null
     const from = isOwner ? SERVER_OWNER_ID : fromAgent?.id
@@ -9236,14 +9236,48 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!target) { reply({ ok: false, error: `no message with id ${event_id}` }); return }
     if (target.type !== 'chat') { reply({ ok: false, error: `event ${event_id} is a ${target.type}, not a chat message` }); return }
     const current = target.metadata?.chat_marks || []
+    // Which slide a mark is about. Named by the marker ({ n, title? } or
+    // { after } for a slide that does not exist yet, or null for none);
+    // otherwise, for a new mark, the slide he was looking at when he sent the
+    // message (metadata.context.slide). The deck and build come from that
+    // context unless the marker names a deck.
+    const ctx = target.metadata?.context || {}
+    const placeSlide = (named) => {
+      if (named === null) return null
+      const base = named || ctx.slide
+      if (!base) return null
+      const deck = named?.deck || ctx.doc || null
+      return {
+        ...(deck ? { deck } : {}),
+        ...(ctx.version && (!named?.deck || named.deck === ctx.doc) ? { version: ctx.version } : {}),
+        ...(base.after != null ? { after: Number(base.after) } : { n: Number(base.n) }),
+        ...(base.title ? { title: String(base.title) } : {}),
+        ...(base.id ? { id: String(base.id) } : {}),
+        ...(!named && base.near ? { near: true } : {}),
+      }
+    }
     const result = remove != null
       ? removeChatMark(current, { id: String(remove), byHuman })
       : mark_id != null
-      ? restatusChatMark(current, { id: String(mark_id), status, by: from, byHuman })
-      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), status, by: from, byHuman })
+      ? restatusChatMark(current, { id: String(mark_id), status, by: from, byHuman, ...(rawSlide !== undefined ? { slide: placeSlide(rawSlide) } : {}) })
+      : addChatMark(current, { text: target.text, quote, occurrence: occurrence == null ? 1 : Number(occurrence), status, by: from, byHuman, slide: placeSlide(rawSlide) })
     if (result.error) { reply({ ok: false, error: result.error }); return }
     await patchEventMetadata(target.id, metadata => ({ ...metadata, chat_marks: result.marks }))
     reply({ ok: true, event_id: target.id, marks: result.marks, ...(result.mark ? { mark: result.mark } : {}), ...(result.replaced?.length ? { replaced: result.replaced } : {}) })
+    return
+  }
+
+  if (type === 'chat-plan') {
+    // Every chat message carrying highlighter marks since a time, for the
+    // plan view (shared/chat-marks.mjs formatChatPlan groups them by slide).
+    const since = typeof msg.since === 'string' ? msg.since : null
+    const rows = await fleetStore.getChatMarkedEvents({ since, limit: 2000 })
+    const events = rows.map(e => ({
+      id: e.id,
+      timestamp: e.timestamp,
+      metadata: { chat_marks: e.metadata?.chat_marks || [], context: { doc: e.metadata?.context?.doc || null } },
+    }))
+    reply({ ok: true, events })
     return
   }
 
