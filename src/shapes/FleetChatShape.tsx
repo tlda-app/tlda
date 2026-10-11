@@ -6005,7 +6005,8 @@ function FleetChatInner({ shape }: { shape: any }) {
     }
     const onTapUp = (e: PointerEvent) => {
       // Words selected in a message with the highlighter become a mark in its
-      // color: green live, black cut, orange question.
+      // color: green live, orange question. Black yanks: it copies the markdown
+      // behind the words and marks where it came from.
       const mainEd = (window as any).__tldraw_editor__
       if (mainEd?.getCurrentToolId?.() === 'highlight') {
         const color = mainEd.getStyleForNextShape?.(DefaultColorStyle)

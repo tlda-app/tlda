@@ -9,7 +9,7 @@
  * markdown formatting) is left undrawn; the mark still exists and agents
  * still read it.
  *
- * Yank — the highlighter's yank color: the markdown behind the selection goes
+ * Yank — the black highlighter, cut: the markdown behind the selection goes
  * to the clipboard and a yank mark stays where it was taken from. Tapping a
  * yank mark copies it again. The source is the message text, mapped from the
  * selection by src/fleet/chat-source-map.mjs, so formatting and math come back
@@ -18,7 +18,7 @@
  * Corrections, with no added controls:
  * - tap a mark: live → cut → question → erased;
  * - with the highlighter tool, select words in a message: green marks them
- *   live, black cut, orange question.
+ *   live, orange question. (Black yanks; a cut is reached by tapping.)
  */
 
 import { messageSource, renderedPiecesForSpan, sourceSpanForRange } from './chat-source-map.mjs'
@@ -31,8 +31,8 @@ const NEXT_STATUS: Record<'live' | 'cut' | 'question', 'live' | 'cut' | 'questio
   question: null,
 }
 
-/** The highlighter color that yanks. */
-export const YANK_COLOR = 'blue'
+/** The highlighter color that yanks: black, the cut highlighter. */
+export const YANK_COLOR = 'black'
 
 /** What a yank reports back: the copied markdown, or why there is none. */
 export type YankReport = { text: string; exact: boolean } | { error: string }
@@ -41,7 +41,6 @@ export type YankReport = { text: string; exact: boolean } | { error: string }
 export const HIGHLIGHTER_STATUS: Record<string, ChatMark['status']> = {
   green: 'live',
   'light-green': 'live',
-  black: 'cut',
   orange: 'question',
 }
 
