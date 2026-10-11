@@ -1,14 +1,14 @@
 /**
  * HighlighterSlider — ghost cross tool/color picker in InFrontOfTheCanvas.
  *
- * A cross, not a grid: a vertical color axis crossed by a horizontal tool
- * axis, ghosted under the cursor with the current tool x color at the
- * intersection. Only pen and highlighter have color — eraser and browse are
- * tools on the tool axis. The tool axis intersects the color axis wherever
- * the cursor is (the current color). Pen-down ghosts the cross without
- * moving the cursor; both axes track the drag live (color from vertical,
- * tool from horizontal, diagonals included), the cross follows the live pick
- * with the pick cell at the intersection, and release commits it.
+ * A cross under the cursor. The vertical axis is the rows, top to bottom:
+ * eraser, the nine colors, browse. The horizontal axis is two columns, pencil
+ * on the left and highlighter on the right. The cross is ghosted with the
+ * current tool x color at the intersection. Pen-down ghosts the cross without
+ * moving the cursor; both axes track the drag live (row from vertical, column
+ * from horizontal, diagonals included), the cross follows the live pick with
+ * the pick cell at the intersection, and release commits it. The eraser and
+ * browse rows ignore the column.
  *
  * The parent tl-canvas__in-front div calls editor.markEventAsHandled on
  * pointerDown/pointerUp, so events on elements with pointerEvents:'all'
@@ -30,16 +30,15 @@ import { getZoneWidth } from '../panels/TocTab'
 
 
 import {
-  ZONE_ROWS,
-  CROSS_COLORS,
+  CROSS_ROWS,
   CROSS_TOOL_ORDER,
   ZONE_PENCIL_MASK_URL,
   ZONE_HIGHLIGHT_MASK_URL,
-  crossOriginColorIdx,
+  crossOriginRowIdx,
   crossOriginTool,
-  crossColorIdxForY,
+  crossRowIdxForY,
   crossToolIdxForX,
-  crossToolCell,
+  crossCell,
   zoneCellLabel,
   applyZoneCell,
   zoneTopForMode,
@@ -55,8 +54,8 @@ const ROW_STEP = DOT_SIZE + DOT_GAP
 // never touches its neighbor on the tool axis.
 const COL_STEP = 30
 
-/** One ghost dot. Color dots are filled circles; tool dots without color
- *  (eraser, browse) are rings. Icons are white overlay-blended on fills,
+/** One ghost dot. Color dots are filled circles; the eraser and browse rows,
+ *  which have no color, are rings. Icons are white overlay-blended on fills,
  *  colored on rings. */
 function CrossDot({
   size,
@@ -141,9 +140,9 @@ export function HighlighterSlider() {
     (editor.getInstanceState().stylesForNextShape?.['tldraw:color'] as string) || 'yellow',
     [editor]
   )
-  const originColorIdx = useMemo(
-    () => crossOriginColorIdx(activeColorName),
-    [activeColorName]
+  const originRowIdx = useMemo(
+    () => crossOriginRowIdx(activeToolId, activeColorName),
+    [activeToolId, activeColorName]
   )
   const originTool: CrossTool = useMemo(
     () => crossOriginTool(activeToolId),
@@ -151,10 +150,10 @@ export function HighlighterSlider() {
   )
   const originToolIdx = CROSS_TOOL_ORDER.indexOf(originTool)
   const currentIsDraw = activeToolId === 'draw'
-  // Hex fill for the pen/highlighter tool dots. The color style always names
+  // Hex fill for the pencil and highlighter dots. The color style always names
   // a real color, but fall back to yellow rather than rendering nothing.
   const activeColorHex = useMemo(
-    () => ZONE_ROWS.find(s => s.id === activeColorName)?.color ?? '#ffc940',
+    () => CROSS_ROWS.find(s => s.id === activeColorName)?.color ?? '#ffc940',
     [activeColorName]
   )
   // Color-axis dots preview the current tool in each color (pencil stays
@@ -164,7 +163,7 @@ export function HighlighterSlider() {
   const [cursorY, setCursorY] = useState<number | null>(null)
   const [cursorX, setCursorX] = useState<number | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [dragColorIdx, setDragColorIdx] = useState<number | null>(null)
+  const [dragRowIdx, setDragRowIdx] = useState<number | null>(null)
   const [dragToolIdx, setDragToolIdx] = useState<number | null>(null)
   const [dragStartY, setDragStartY] = useState(0)
   const [dragStartX, setDragStartX] = useState(0)
@@ -194,7 +193,7 @@ export function HighlighterSlider() {
       if (hudFadeRef.current) { clearTimeout(hudFadeRef.current); hudFadeRef.current = null }
       setShowHud(false)
       setDragging(false)
-      setDragColorIdx(null)
+      setDragRowIdx(null)
       setDragToolIdx(null)
       setDragStartY(0)
       setDragStartX(0)
@@ -206,21 +205,18 @@ export function HighlighterSlider() {
     return () => window.removeEventListener('blur', onBlur)
   }, [])
 
-  // The live pick: both axes track the drag (color from vertical, tool from
-  // horizontal), else the origin. A color pick whose tool never left a
-  // colorless origin lands on highlighter — only pen and highlighter have
-  // color (a vertical drag from eraser/browse keeps switching to
-  // highlighter in the new color). An explicit horizontal colorless-tool
-  // choice stands as that tool.
-  const liveColorIdx = dragging && dragColorIdx !== null ? dragColorIdx : originColorIdx
+  // The live pick: both axes track the drag (row from vertical, column from
+  // horizontal), else the origin. The cell is the column's tool on that row;
+  // the eraser and browse rows ignore the column.
+  const liveRowIdx = dragging && dragRowIdx !== null ? dragRowIdx : originRowIdx
   const liveToolIdx = dragging && dragToolIdx !== null ? dragToolIdx : originToolIdx
   const liveTool = CROSS_TOOL_ORDER[liveToolIdx]
-  const toolAtColorlessOrigin =
-    liveToolIdx === originToolIdx && (liveTool === 'eraser' || liveTool === 'select')
-  const resolvedTool: CrossTool =
-    toolAtColorlessOrigin && liveColorIdx !== originColorIdx ? 'highlight' : liveTool
-  const displayCell: { col: ZoneToolCol; row: number } =
-    crossToolCell(resolvedTool, CROSS_COLORS[liveColorIdx].id)
+  const liveRow = CROSS_ROWS[liveRowIdx]
+  // What the intersection shows: the eraser or browse on their rows, else the
+  // column's tool.
+  const resolvedTool: 'eraser' | 'select' | CrossTool =
+    liveRow.id === 'eraser' || liveRow.id === 'select' ? liveRow.id : liveTool
+  const displayCell: { col: ZoneToolCol; row: number } = crossCell(liveTool, liveRowIdx)
 
   // Drive shared ToolNameHud while dragging — replaces the inline pill that
   // used to render here. PhoneHighlighterButton uses the same bus. Must
@@ -229,7 +225,7 @@ export function HighlighterSlider() {
   const _displayCellCol = displayCell.col
   useEffect(() => {
     if (!showHud) { toolNameHud.hide(); return }
-    const slot = ZONE_ROWS[_displayCellRow]
+    const slot = CROSS_ROWS[_displayCellRow]
     if (!slot) { toolNameHud.hide(); return }
     if (dragging) {
       toolNameHud.show(zoneCellLabel(_displayCellCol, _displayCellRow), slot.color || '#888')
@@ -283,7 +279,7 @@ export function HighlighterSlider() {
     setCursorY(e.clientY)
     setCursorX(e.clientX)
     setDragging(false)
-    setDragColorIdx(null)
+    setDragRowIdx(null)
     setDragToolIdx(null)
     ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
   }
@@ -303,8 +299,8 @@ export function HighlighterSlider() {
       // Both axes track the same gesture from the pen-down anchor; the move
       // that starts the drag already picks (state updates are async, so the
       // stale `dragging` value alone would skip it).
-      const top = sliderTop(dragStartY, originColorIdx)
-      setDragColorIdx(crossColorIdxForY(e.clientY, top, ROW_STEP))
+      const top = sliderTop(dragStartY, originRowIdx)
+      setDragRowIdx(crossRowIdxForY(e.clientY, top, ROW_STEP))
       setDragToolIdx(crossToolIdxForX(e.clientX, dragStartX, originToolIdx, COL_STEP))
     }
   }
@@ -315,10 +311,10 @@ export function HighlighterSlider() {
     if (dragging) {
       activateCell(displayCell)
     } else if (!dragging && dragStartY) {
-      activateCell(crossToolCell(originTool, activeColorName))
+      activateCell(crossCell(originTool, originRowIdx))
     }
     setDragging(false)
-    setDragColorIdx(null)
+    setDragRowIdx(null)
     setDragToolIdx(null)
     setDragStartY(0)
     setDragStartX(0)
@@ -332,7 +328,7 @@ export function HighlighterSlider() {
     if (hudFadeRef.current) { clearTimeout(hudFadeRef.current); hudFadeRef.current = null }
     setShowHud(false)
     setDragging(false)
-    setDragColorIdx(null)
+    setDragRowIdx(null)
     setDragToolIdx(null)
     setDragStartY(0)
     setDragStartX(0)
@@ -358,14 +354,12 @@ export function HighlighterSlider() {
   // live pick, so the intersection is the pick cell and both axes track the
   // gesture. (Centering the live pick at the shifted cursor keeps the same
   // dot grid: the shift and the center index cancel out.)
-  const displayY = dragging ? dragStartY + (liveColorIdx - originColorIdx) * ROW_STEP : cursorY
+  const displayY = dragging ? dragStartY + (liveRowIdx - originRowIdx) * ROW_STEP : cursorY
   const displayX = dragging ? dragStartX + (liveToolIdx - originToolIdx) * COL_STEP : cursorX
   const showSlider = displayY !== null && displayX !== null
-  const top = displayY ? sliderTop(displayY, liveColorIdx) : 0
+  const top = displayY ? sliderTop(displayY, liveRowIdx) : 0
   const left = displayX ? sliderLeft(displayX, liveToolIdx) : 0
   const isPointing = dragStartY > 0
-  const eraserSlot = ZONE_ROWS.find(s => s.id === 'eraser')
-  const selectSlot = ZONE_ROWS.find(s => s.id === 'select')
 
   const dotOpacity = (highlighted: boolean) =>
     isPointing ? (highlighted ? 0.9 : 0.25) : 0.12
@@ -385,9 +379,10 @@ export function HighlighterSlider() {
         pointerEvents: 'all',
       }}
     >
-      {/* Cross at the cursor: color axis vertical, tool axis horizontal,
-          intersecting at the current tool x color. The intersection dot is
-          rendered once, on the color axis. */}
+      {/* Cross at the cursor: rows vertical (eraser, the nine colors, browse),
+          pencil and highlighter columns horizontal, intersecting at the
+          current tool x color. The intersection dot is rendered once, on the
+          vertical axis. */}
       {showSlider && (
         <>
           <div style={{
@@ -397,25 +392,27 @@ export function HighlighterSlider() {
             display: 'flex', flexDirection: 'column', gap: DOT_GAP,
             alignItems: 'center', pointerEvents: 'none',
           }}>
-            {CROSS_COLORS.map((slot, i) => {
-              const highlighted = i === liveColorIdx
+            {CROSS_ROWS.map((slot, i) => {
+              const highlighted = i === liveRowIdx
               const dotW = isPointing && highlighted ? DOT_SIZE + 6 : DOT_SIZE
-              // The intersection shows the pick: a ring for a colorless tool,
-              // else the live color with the picked tool's icon.
-              if (highlighted && (resolvedTool === 'eraser' || resolvedTool === 'select')) {
-                const pickSlot = resolvedTool === 'eraser' ? eraserSlot : selectSlot
-                const dotColor = pickSlot?.color || '#888'
+              // The eraser and browse rows have no color: a ring with their
+              // icon, here and at the intersection when one is the pick.
+              if (slot.svgIcon) {
+                const dotColor = slot.color || '#888'
                 return <CrossDot
                   key={slot.id}
                   size={dotW}
                   opacity={dotOpacity(highlighted)}
                   fill="none"
                   ring={dotColor}
-                  maskUrl={pickSlot?.svgIcon || ''}
+                  maskUrl={slot.svgIcon}
                   iconColor={dotColor}
                   blend="normal"
                 />
               }
+              // The intersection shows the pick: the live color with the
+              // picked column's tool icon; the other rows preview the current
+              // tool in their color.
               const maskUrl = highlighted
                 ? (resolvedTool === 'pencil' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL)
                 : colorAxisMaskUrl
@@ -439,29 +436,16 @@ export function HighlighterSlider() {
             alignItems: 'center', pointerEvents: 'none',
           }}>
             {CROSS_TOOL_ORDER.map((tool, i) => {
-              // The pick cell renders once, on the color axis at the
-              // intersection; the tool row keeps an empty slot so the four
+              // The pick cell renders once, on the vertical axis at the
+              // intersection; the column row keeps an empty slot so the two
               // columns never shift.
               if (i === liveToolIdx) return <div key={tool} style={{ width: DOT_SIZE, height: DOT_SIZE }} />
-              // Tool-row dots never enlarge: the pick always shows at the
-              // intersection on the color axis.
-              const dotW = DOT_SIZE
-              const opacity = dotOpacity(false)
-              if (tool === 'pencil') {
-                return <CrossDot key={tool} size={dotW} opacity={opacity}
-                  fill={activeColorHex} ring={null}
-                  maskUrl={ZONE_PENCIL_MASK_URL} iconColor="white" blend="overlay" />
-              }
-              if (tool === 'highlight') {
-                return <CrossDot key={tool} size={dotW} opacity={opacity}
-                  fill={activeColorHex} ring={null}
-                  maskUrl={ZONE_HIGHLIGHT_MASK_URL} iconColor="white" blend="overlay" />
-              }
-              const slot = tool === 'eraser' ? eraserSlot : selectSlot
-              const dotColor = slot?.color || '#888'
-              return <CrossDot key={tool} size={dotW} opacity={opacity}
-                fill="none" ring={dotColor}
-                maskUrl={slot?.svgIcon || ''} iconColor={dotColor} blend="normal" />
+              // Column dots never enlarge: the pick always shows at the
+              // intersection on the vertical axis.
+              return <CrossDot key={tool} size={DOT_SIZE} opacity={dotOpacity(false)}
+                fill={activeColorHex} ring={null}
+                maskUrl={tool === 'pencil' ? ZONE_PENCIL_MASK_URL : ZONE_HIGHLIGHT_MASK_URL}
+                iconColor="white" blend="overlay" />
             })}
           </div>
         </>
