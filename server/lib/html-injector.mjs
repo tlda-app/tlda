@@ -1581,6 +1581,28 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     setTimeout(reportMermaidDiagrams, 2000);
   }
 
+  // A Bootstrap callout reflows during its transition. Waiting for the generic
+  // 300ms mutation debounce leaves the separate canvas figures over the text
+  // that already moved. Report on animation frames until that fold settles,
+  // including when the document's total height stays unchanged.
+  var foldFigureFrame = null;
+  function reportFoldingFigures() {
+    foldFigureFrame = null;
+    reportFigures();
+    if (document.querySelector('.callout .collapsing')) {
+      foldFigureFrame = requestAnimationFrame(reportFoldingFigures);
+    }
+  }
+  function scheduleFoldFigures(event) {
+    if (!event.target || !event.target.closest || !event.target.closest('.callout')) return;
+    if (foldFigureFrame === null) {
+      foldFigureFrame = requestAnimationFrame(reportFoldingFigures);
+    }
+  }
+  ['show.bs.collapse', 'hide.bs.collapse', 'shown.bs.collapse', 'hidden.bs.collapse'].forEach(function(type) {
+    document.addEventListener(type, scheduleFoldFigures);
+  });
+
   // Observe DOM mutations (webR output, KaTeX rendering, etc.)
   var lastHeight = 0;
   var debounceTimer = null;
