@@ -8,8 +8,10 @@
 // server process where the live rooms actually are. See setBuildReporter.
 
 import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../server/lib/build-runner.mjs'
-import { initProjectStore, readProject, projectDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
+import { initProjectStore, readProject, projectDir, sourceDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
+import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
+import { readArtifact } from '../server/lib/build-artifacts.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
@@ -259,9 +261,20 @@ async function renderRelevance(msg, lifecycle) {
     // would silently adopt any suppression the function grows later, and two of
     // the verdicts it already returns must not suppress a render.
     const outsideTree = decision.build === false && decision.reason === 'outside-tree'
+    // A change to a document no root reads -- the markdown file a chat chip
+    // just added -- has nothing to render: it is served from source, and every
+    // root links its retained build unchanged. Skip: "This is a different
+    // document in the same project, and it should not rebuild." Judged on the
+    // published source, which is enough: a root's closure can only differ in
+    // this revision if a file in it changed, and that file is in the change.
+    const ordinaryRoots = declaredRootOf(project)
+    const otherDocument = project?.format === 'qmd' && !forceRebuild && !Array.isArray(msg.liveRoots)
+      && ordinaryRoots.length > 0 && scopeChangedFiles.length > 0
+      && ordinaryRootsToCompile(ordinaryRoots, sourceDir(msg.name), scopeChangedFiles,
+        root => !!readArtifact(msg.name, root, msg.branch || 'main')).length === 0
     return {
-      skip: outsideTree && !forceRebuild,
-      reason: forceRebuild ? 'forced-rebuild' : decision.reason,
+      skip: (outsideTree || otherDocument) && !forceRebuild,
+      reason: forceRebuild ? 'forced-rebuild' : otherDocument ? `read by no root (${scopeChangedFiles.join(', ')})` : decision.reason,
       changedFiles,
       scopeChangedFiles,
       // The roots this build may compile: the revision's own live-root
@@ -328,7 +341,7 @@ async function renderRelevance(msg, lifecycle) {
       // The project's ordinary roots, used only when the revision's config
       // declares no book. It is what makes a standalone worksheet build the file
       // it actually declares.
-      ordinaryRoots: declaredRootOf(project),
+      ordinaryRoots,
     }
   } catch (e) {
     throw new Error(`[build-worker] ${msg.name}: could not identify the changed source; refusing a whole-project fallback: ${e.message}`)
@@ -453,7 +466,8 @@ process.on('message', async (msg) => {
       buildTree: msg.buildTree || null,
       lifecycle,
       seedProject: liveProject,
-      seedOutput: isQmd,
+      // A skipped render publishes source alone, so there is no output to seed.
+      seedOutput: isQmd && !relevance?.skip,
       materializeLinks: isQmd,
       // WHAT THE CARRIED CACHES WERE BUILT FROM. The instance seeds the
       // previous build's knitr chunk caches, which encode the last BUILT
