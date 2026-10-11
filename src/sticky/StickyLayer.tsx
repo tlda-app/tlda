@@ -97,7 +97,16 @@ function OpenStickyLayer({
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
   const recorder = useSyncExternalStore(subscribeRecorder, getRecorderState)
   const [elapsed, setElapsed] = useState(0)
-  const { token, status } = session
+  const { token, status, seed } = session
+
+  // What the layer opens holding goes on before the recording attaches, so it
+  // is in the recording's starting snapshot rather than drawn partway in.
+  // Locked: it is what is being marked, not ink to erase. Created by id, so a
+  // second mount of the same store does not create it twice.
+  const placeSeed = (editor: Editor) => {
+    const missing = seed.filter(shape => !editor.getShape(shape.id))
+    if (missing.length) editor.createShapes(missing.map(shape => ({ ...shape, isLocked: true })))
+  }
 
   useEffect(() => {
     register(STICKY_LAYER)
@@ -187,8 +196,17 @@ function OpenStickyLayer({
         endStickySession(failure ?? getRecorderState().error ?? 'The recorder returned no recording id for this sticky, so nothing was placed.')
         return
       }
+      // Everything on the layer, and everything that ever was: the seed, the
+      // ink left at the end, and strokes since erased, which still play.
+      let written = writtenRef.current
+      if (layerEditor) {
+        for (const shape of layerEditor.getCurrentPageShapes()) {
+          const bounds = layerEditor.getShapePageBounds(shape.id)
+          if (bounds) written = unionBox(written, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })
+        }
+      }
       const viewport = documentEditor.getViewportPageBounds()
-      const frame = stickyFrame(writtenRef.current, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
+      const frame = stickyFrame(written, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
       documentEditor.createShape({
         // Custom shape types are not in tldraw's shape union; every custom
         // shape this app creates is named the same way.
@@ -200,7 +218,7 @@ function OpenStickyLayer({
       })
       endStickySession()
     })()
-  }, [status, token, documentEditor, doc])
+  }, [status, token, documentEditor, doc, layerEditor])
 
   return (
     <>
@@ -209,7 +227,7 @@ function OpenStickyLayer({
         bookEditor={documentEditor}
         visible={visible}
         isWriteTarget={isWriteTarget}
-        onEditorMount={editor => { setLayerEditor(editor); onEditorMount?.(editor) }}
+        onEditorMount={editor => { placeSeed(editor); setLayerEditor(editor); onEditorMount?.(editor) }}
         onEditorRelease={released => {
           setLayerEditor(current => current === released ? null : current)
           onEditorRelease?.(released)
@@ -235,6 +253,12 @@ function OpenStickyLayer({
         <button type="button" disabled={status === 'wrapping'} onClick={discardSticky} aria-label="Discard sticky">
           ✕
         </button>
+        {session.error && (
+          <span className="tlda-sticky-label" data-error="true" role="alert">
+            {session.error}
+            <button type="button" onClick={() => setStickySession({ error: null })} aria-label="Dismiss">✕</button>
+          </span>
+        )}
       </div>
     </>
   )

@@ -255,7 +255,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
                 return roster
               }
               : undefined,
-            onShow: (exerciseId, answer, wrapper, markup) => {
+            onShow: (exerciseId, answer, wrapper, markup, picked) => {
               setActivePairs(current => {
                 // This exercise's own entry, in this frame, is the only one this
                 // call speaks for. Dropped first so picking a student changes
@@ -273,6 +273,7 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
                   viewerRole: identity.role,
                   wrapper,
                   answerMarkup: markup,
+                  picked,
                 }]
               })
             },

@@ -57,6 +57,7 @@ import { DocVersionShapeUtil } from './shapes/DocVersionShape'
 import { DocViewerStateShapeUtil } from './shapes/DocViewerStateShape'
 import { PlaybackFrameShapeUtil } from './shapes/PlaybackFrameShape'
 import { AvStickyShapeUtil } from './shapes/AvStickyShape'
+import { HtmlSnapshotShapeUtil } from './shapes/HtmlSnapshotShape'
 import { HighlighterSlider } from './shapes/HighlighterSliderShape'
 import { ToolNameHud } from './overlays/ToolNameHud'
 import { getSvgViewBox, setNavigateToAnchor, setOnSourceClick, anchorIndex, dismissAllChanges, changedPages } from './stores'
@@ -153,7 +154,7 @@ import { SlidesNavigator } from './SlidesNavigator'
 import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
-import { MarkingInkOverlay } from './classroom/MarkingInkOverlay'
+import { MarkingSticky } from './classroom/MarkingSticky'
 import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { ClassroomConnectorOverlay } from './classroom/ClassroomConnectorOverlay'
 
@@ -310,7 +311,7 @@ export function createDocumentShapeUtils() {
   )
   // Wrap every custom shape util with an error boundary so a single broken shape
   // renders an error placeholder instead of crashing the entire app.
-  const customUtils = [MathNoteShapeUtil, HtmlPageShapeUtil, SvgPageShapeUtil, SvgFigureShapeUtil, TocDropTargetShapeUtil, ReadingAssistBarShapeUtil, UnderstandingLineShapeUtil, TimelineOverlayShapeUtil, ZoomableImageShapeUtil, FleetChatShapeUtil, FleetAgentsShapeUtil, FleetPillShapeUtil, FleetSearchShapeUtil, FleetInboxShapeUtil, FleetNotificationsShapeUtil, FleetReportArtifactShapeUtil, FleetSourceEditorShapeUtil, FleetDocViewShapeUtil, FleetVideoShapeUtil, DocClipShapeUtil, InlineDocShapeUtil, DocVersionShapeUtil, DocViewerStateShapeUtil, ClusterShapeUtil, EditCardShapeUtil, TerminalShapeUtil, PlaybackFrameShapeUtil, AvStickyShapeUtil, OutlineShapeUtil, GraphNodeShapeUtil, GraphExplainShapeUtil]
+  const customUtils = [MathNoteShapeUtil, HtmlPageShapeUtil, SvgPageShapeUtil, SvgFigureShapeUtil, TocDropTargetShapeUtil, ReadingAssistBarShapeUtil, UnderstandingLineShapeUtil, TimelineOverlayShapeUtil, ZoomableImageShapeUtil, FleetChatShapeUtil, FleetAgentsShapeUtil, FleetPillShapeUtil, FleetSearchShapeUtil, FleetInboxShapeUtil, FleetNotificationsShapeUtil, FleetReportArtifactShapeUtil, FleetSourceEditorShapeUtil, FleetDocViewShapeUtil, FleetVideoShapeUtil, DocClipShapeUtil, InlineDocShapeUtil, DocVersionShapeUtil, DocViewerStateShapeUtil, ClusterShapeUtil, EditCardShapeUtil, TerminalShapeUtil, PlaybackFrameShapeUtil, AvStickyShapeUtil, HtmlSnapshotShapeUtil, OutlineShapeUtil, GraphNodeShapeUtil, GraphExplainShapeUtil]
   return [...utils, ...customUtils.map(u => withShapeErrorBoundary(u))]
 }
 
@@ -1467,8 +1468,12 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
   const bottomPanelsContent = (
     <>
       <div className="bottom-panels">
+        {/* Picking a student opens a marking sticky with the solution and the
+            answer on it (classroom/MarkingSticky.tsx). It replaced the answer
+            pane and ink glass; until a sticky can be sent, marks do not reach
+            the student. */}
         {activeMarkingPairs.length > 0 && editorRef.current && (
-          <MarkingInkOverlay pairs={activeMarkingPairs} editor={editorRef.current} bookRoomId={roomId} bookProject={projectName} />
+          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
         )}
         {/* Beside the overlay it follows, not in App above it: the bar binds
             Return to the write target resolved through these pairs, and neither

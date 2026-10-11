@@ -27,6 +27,8 @@ export interface ActiveMarkingPair {
   wrapper: HTMLElement
   /** The answer, marked up for the pane to render as a document of its own. */
   answerMarkup: string
+  /** A person chose this answer from the list, rather than it being opened for them. */
+  picked?: boolean
 }
 
 /**

@@ -12,6 +12,7 @@
  * once it exists, and answers `wrapping` by turning what is on it into a sticky.
  */
 
+import type { TLShapePartial } from 'tldraw'
 import { discardRecording, getRecorderState, startRecording } from '../recording/recorder'
 
 export type StickyStatus = 'idle' | 'starting' | 'recording' | 'wrapping'
@@ -24,9 +25,15 @@ export interface StickySession {
   token: string | null
   /** Why the last sticky did not happen, in the words of what refused it. */
   error: string | null
+  /**
+   * What the layer opens holding, if anything: a marking sticky opens with the
+   * solution and the answer on it. Whatever is on the layer is the sticky's,
+   * so these are wrapped with the ink.
+   */
+  seed: TLShapePartial[]
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [] }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -56,9 +63,12 @@ export function endStickySession(error: string | null = null): void {
  * Ignored while one is already being written. A refusal ends the session with
  * the recorder's own reason, or with what was running when there is no reason.
  */
-export async function startSticky(doc: string): Promise<void> {
-  if (session.status !== 'idle') return
-  setStickySession({ ...IDLE, status: 'starting', doc })
+export async function startSticky(doc: string, { seed = [] }: { seed?: TLShapePartial[] } = {}): Promise<void> {
+  if (session.status !== 'idle') {
+    setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
+    return
+  }
+  setStickySession({ ...IDLE, status: 'starting', doc, seed })
   const before = getRecorderState()
   let token: string | null = null
   try {

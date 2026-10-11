@@ -163,7 +163,7 @@ export interface SolutionMarkingOptions {
    * renders it, because this document's iframe would clip it. It is null
    * exactly when there is nobody to show.
    */
-  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
+  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null, picked: boolean) => void
   /**
    * What the label says with nobody picked when there IS an answer to show.
    *
@@ -428,6 +428,19 @@ function pair(solution: HTMLElement, doc: Document) {
 }
 
 /**
+ * Open every collapsed callout under `root`: a copy rendered on its own has no
+ * Bootstrap to open one, so a collapsed body would stay hidden by CSS. See the
+ * note in `answerMarkup`, where this was found.
+ */
+export function expandCallouts(root: Element) {
+  for (const body of root.querySelectorAll('.callout-collapse')) body.classList.add('show')
+  for (const collapsed of root.querySelectorAll('.callout-header.collapsed')) {
+    collapsed.classList.remove('collapsed')
+    collapsed.setAttribute('aria-expanded', 'true')
+  }
+}
+
+/**
  * One student's answer, as the markup the parent will render as a document.
  *
  * Whose work this is is said on the answer itself rather than only in the
@@ -483,11 +496,7 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
   // here, rather than with a stylesheet rule. A CSS override would be a second
   // place this rule lives, and the two would drift; the import is the one
   // moment the markup is ours to correct.
-  for (const body of copy.querySelectorAll('.callout-collapse')) body.classList.add('show')
-  for (const collapsed of copy.querySelectorAll('.callout-header.collapsed')) {
-    collapsed.classList.remove('collapsed')
-    collapsed.setAttribute('aria-expanded', 'true')
-  }
+  expandCallouts(copy)
   // MATH ARRIVES RAW AND NOTHING IN THE PANE TYPESETS IT.
   //
   // The submission is Quarto/MathJax-rendered, so the answer's math arrives as
@@ -584,7 +593,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.hidden = true
     chrome.append(button, label, list)
 
-    const renderSelection = async () => {
+    // `picked`: a person chose this answer from the list, as against it being
+    // opened for them (`openAt`, the gradebook's student).
+    const renderSelection = async (picked = false) => {
       const current = answers?.find(answer => answer.studentId === selectedId) ?? null
       // NOBODY PICKED, "no answer" AND "not showing one" ARE DIFFERENT THINGS,
       // and saying the first when the second is true is a lie to whoever is
@@ -615,7 +626,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       }
       if (!current) {
         unpair(solution)
-        options.onShow?.(exerciseId, null, null, null)
+        options.onShow?.(exerciseId, null, null, null, picked)
         return
       }
       // Showing a student opens the solution they are shown against, before
@@ -636,6 +647,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         current,
         solution.closest<HTMLElement>(`.${PAIR_CLASS}`),
         element ? answerMarkup(element, current.displayName, doc) : null,
+        picked,
       )
     }
 
@@ -705,7 +717,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             // nobody is the same row, not a second control.
             selectedId = row.studentId === selectedId ? null : row.studentId
             closeList()
-            void renderSelection()
+            void renderSelection(true)
           })
         }
         list.append(item)

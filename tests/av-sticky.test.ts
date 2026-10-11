@@ -42,6 +42,23 @@ test('the sync server refuses a sticky without its recording', () => {
   })))
 })
 
+// The copies of the solution and the answer a marking sticky is opened with.
+test('the sync server accepts a copied callout', () => {
+  assert.doesNotThrow(() => syncSchema.types.shape.validate({
+    ...stickyRecord({}),
+    type: 'html-snapshot',
+    props: { w: 400, h: 300, cssW: 800, cssH: 600, html: '<!doctype html><p>copy</p>', label: 'Solution exr-1' },
+  }))
+})
+
+test('the sync server refuses a copied callout without its document', () => {
+  assert.throws(() => syncSchema.types.shape.validate({
+    ...stickyRecord({}),
+    type: 'html-snapshot',
+    props: { w: 400, h: 300, cssW: 800, cssH: 600, label: 'Solution exr-1' },
+  }))
+})
+
 test('ink bounds grow to include every stroke, erased ones included', () => {
   let written = unionBox(null, { x: 0, y: 0, w: 10, h: 10 })
   written = unionBox(written, { x: 50, y: -5, w: 10, h: 10 })

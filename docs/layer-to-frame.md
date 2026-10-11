@@ -123,6 +123,31 @@ Limits of step 1, as built:
   lecture recording runs, and the reverse.
 - No unwrap: a wrapped sticky cannot be reopened and continued.
 
+## Marking (built)
+
+Picking a student's answer from a solution's marking list opens a sticky
+layer that already holds two locked `html-snapshot` shapes
+(`src/classroom/MarkingSticky.tsx`): a copy of the solution laid exactly over
+the solution in the chapter, and a copy of the answer beside it on the right,
+at the same scale. The shapes are on the layer before the recording attaches,
+so they are part of its base state and the sticky replays over them.
+
+A copy (`src/sticky/htmlSnapshot.ts`, shape in `src/shapes/HtmlSnapshotShape.tsx`)
+is real HTML: the callout unfolded, its stylesheets carried as text, its SVG
+figures inlined as `<svg>` with prefixed ids, other images as data URIs. It
+renders in a sandboxed iframe at a fixed CSS width, so it has one shape
+whatever the chapter does later. What cannot be fetched stays linked and is
+reported in the sticky bar.
+
+Wrap is unchanged: the sticky is the bounding box of everything on the layer,
+which here is the two copies and the ink together.
+
+This replaces the marking overlay as what the pick opens. There is no Return
+yet; it is sticky send. `MarkingInkOverlay` and its grading-draft rooms are no
+longer mounted, and go when send lands. Only one recording runs at a time, so
+in a live class the lecture recording blocks a marking sticky, and the bar
+says so; marking from the gradebook link is not recorded as a lecture.
+
 ## Open
 
 - **Where a received sticky lands:** in the recipient's own layer, where they
