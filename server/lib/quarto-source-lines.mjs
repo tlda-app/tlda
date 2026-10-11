@@ -153,6 +153,17 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
     injections.push({ index, text, mode, line, ...(extra || {}) })
   }
 
+  const trimLeadingFences = (from, to) => {
+    let i = from
+    while (i < to && DIV_FENCE_RE.test(lines[i] ?? '')) i++
+    return i
+  }
+  const trimTrailingFences = (from, to) => {
+    let i = to
+    while (i > from && DIV_FENCE_RE.test(lines[i - 1] ?? '')) i--
+    return i
+  }
+
   for (const token of tokens) {
     if (!token.map) continue
     const [start, end] = token.map
@@ -177,6 +188,17 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
       }
     } else if (token.type === 'paragraph_open') {
       if (token.hidden) continue
+      // markdown-it does not know pandoc's `:::` divs, so text that starts on
+      // the line under a fence -- every exercise and solution callout in the
+      // QTM 285 sources -- arrives as one paragraph with the fence as its
+      // first line (and the closing `:::` as its last, when no blank line
+      // separates them). Marking skipped any paragraph with a fence at either
+      // end, so whole callouts carried no line: measured on the practice
+      // final, nothing between lines 350 and 476. The text is the paragraph
+      // without its fence lines, and that is what gets marked.
+      const start = trimLeadingFences(token.map[0], token.map[1])
+      const end = trimTrailingFences(start, token.map[1])
+      if (start >= end) continue
       const first = lines[start] ?? ''
       const last = lines[end - 1] ?? ''
       // Display-math opener: a lone `$$` paragraph at top level marks

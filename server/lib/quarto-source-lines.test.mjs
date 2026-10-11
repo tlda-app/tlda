@@ -46,15 +46,25 @@ test('fences take an own-line marker before the block, never inside it', () => {
   assert.ok(!lines.slice(fence, fence + 3).some(l => l.includes('tlda:')))
 })
 
-test('tight lists, setext, tables and div fences are skipped', () => {
+test('tight lists, setext, tables and div fences are skipped; text inside a div marks', () => {
   const src = `# T\n\n- alpha\n- beta\n\nSetext\n======\n\n| a |\n|---|\n| 1 |\n\n::: {.callout-note}\nBody.\n:::\n`
   const { text, markers } = injectQuartoSourceLines(src)
-  // Only the ATX heading marks: the tight items are hidden, the setext
-  // title spans two lines, the table rows have no 1:1 block, and the whole
-  // `:::` div region (fences and body together) parses as one paragraph
-  // token, so div interiors stay unmarked in v1.
-  assert.deepEqual(markers.map(m => m.line), [1])
-  assert.ok(!text.includes('tlda:14'))
+  // The tight items are hidden, the setext title spans two lines and the
+  // table rows have no 1:1 block. markdown-it reads the `:::` div (fences and
+  // body together) as one paragraph; its body is marked, its fences are not.
+  assert.deepEqual(markers.map(m => m.line), [1, 14])
+  assert.match(text, /^::: \{\.callout-note\}$/m)
+  assert.match(text, /^Body\. <!--tlda:14-->$/m)
+  assert.match(text, /^:::$/m)
+})
+
+test('an exercise written directly under its fence marks its first text line', () => {
+  const src = `# T\n\n::: {#exr-2a .callout-exercise}\nSuppose n is 100.\nExplain why.\n\n*Tip*. Change the labels.\n:::\n`
+  const { text, markers } = injectQuartoSourceLines(src)
+  assert.deepEqual(markers.map(m => m.line), [1, 4, 7])
+  assert.match(text, /^Explain why\. <!--tlda:4-->$/m)
+  assert.match(text, /^\*Tip\*\. Change the labels\. <!--tlda:7-->$/m)
+  assert.match(text, /^::: \{#exr-2a \.callout-exercise\}$/m)
 })
 
 test('nested fences are skipped; only top-level fences mark', () => {
