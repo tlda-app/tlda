@@ -12,7 +12,7 @@ function pathsOverlap(a, b) {
   return left.startsWith(right) || right.startsWith(left)
 }
 
-function moveAppBook(appDir, app) {
+export function moveAppBook(appDir, app) {
   const oldBook = join(appDir, '_book')
   const newBook = join(appDir, 'book')
   if (!existsSync(oldBook)) throw new Error('app compiler produced no _book directory')
