@@ -1,0 +1,105 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, access } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { unzipSync, strFromU8 } from 'fflate'
+import { createSourceLifecycleStore } from '../server/lib/source-lifecycle.mjs'
+import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
+import { deriveClassroomHandout, frozenClassroomTemplate } from '../server/lib/classroom-handout.mjs'
+import { classroomTemplateSource, classroomTemplateVersion } from '../server/routes/classroom.mjs'
+
+const MASTER = 'homework/master.qmd'
+const TEMPLATE = 'homework/handouts/master/master.qmd'
+const GENERATOR = 'bin/handout.py'
+const generator = `import pathlib, sys
+source, output = map(pathlib.Path, sys.argv[1:])
+output.write_text(source.read_text().replace('SOLUTION', 'ANSWER'))
+output.with_suffix('.css').write_text('frozen style')
+`
+
+async function sourceStore(t) {
+  const root = await mkdtemp(join(tmpdir(), 'classroom-frozen-source-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const lifecycle = createSourceLifecycleStore({ root, project: 'assignment-source' })
+  const git = await lifecycle.gitRepository()
+  const commit = (files, message = 'source', parent = null) => git.acceptRevision({
+    project: 'assignment-source', files: Object.entries(files).map(([path, content]) => ({ path, content })), message, parent,
+  })
+  const loadLifecycle = async () => lifecycle
+  return { lifecycle, git, commit, loadLifecycle }
+}
+
+test('comparison and archive remain on the frozen tree after current source and build advance', async t => {
+  const { git, commit, loadLifecycle } = await sourceStore(t)
+  const master = '---\ntitle: Frozen\n---\nSOLUTION\n'
+  const template = master.replace('SOLUTION', 'ANSWER')
+  const tree = await commit({ [MASTER]: master, [TEMPLATE]: template, [GENERATOR]: generator, 'other.qmd': 'Wrong master' })
+  const revision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${tree}`)
+  await git.advanceHead('assignment-source', revision, null)
+  await git.markBuilt('assignment-source', revision, null)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  const before = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  assert.equal(await frozenClassroomTemplate('assignment-source', revision, TEMPLATE, loadLifecycle), template)
+  assert.equal(strFromU8(before['master/master.qmd']), template)
+  assert.equal(strFromU8(before['master/master.css']), 'frozen style')
+  assert.equal((strFromU8(before['master/master.qmd']).match(/title:/g) || []).length, 1)
+
+  const laterMaster = master.replace('Frozen', 'Advanced')
+  const laterTree = await commit({ [MASTER]: laterMaster, [TEMPLATE]: 'Changed comparison', [GENERATOR]: generator.replace('frozen style', 'advanced style'), 'other.qmd': 'Wrong master' })
+  const laterRevision = await commit({ [MASTER]: laterMaster }, `source\n\nTlda-Build-Tree: ${laterTree}`, revision)
+  await git.advanceHead('assignment-source', laterRevision, revision)
+  await git.markBuilt('assignment-source', laterRevision, revision)
+  assert.equal(await git.head('assignment-source'), laterRevision)
+  assert.equal(await git.built('assignment-source'), laterRevision)
+  assert.equal(await frozenClassroomTemplate('assignment-source', revision, TEMPLATE, loadLifecycle), template)
+  const after = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  assert.deepEqual(after, before)
+  const advanced = unzipSync(await deriveClassroomHandout({ ...input, sourceVersion: laterRevision }, { loadLifecycle }))
+  assert.notDeepEqual(advanced, before)
+  assert.equal(strFromU8(advanced['master/master.qmd']), laterMaster.replace('SOLUTION', 'ANSWER'))
+  assert.equal(await frozenClassroomTemplate('assignment-source', laterRevision, TEMPLATE, loadLifecycle), 'Changed comparison')
+})
+
+test('missing frozen build tree refuses even when the authored revision carries usable source/tooling', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const files = { [MASTER]: 'SOLUTION', [GENERATOR]: generator, [TEMPLATE]: 'ANSWER' }
+  const missing = '1234567890123456789012345678901234567890'
+  const revision = await commit(files, `source\n\nTlda-Build-Tree: ${missing}`)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  await assert.rejects(deriveClassroomHandout(input, { loadLifecycle }), error => error.message.includes(missing) && error.message.includes(revision))
+  await assert.rejects(frozenClassroomTemplate('assignment-source', revision, TEMPLATE, loadLifecycle), error => error.message.includes(missing) && error.message.includes(TEMPLATE))
+  const noTrailer = await commit(files)
+  await assert.rejects(deriveClassroomHandout({ ...input, sourceVersion: noTrailer }, { loadLifecycle }), /lacks Tlda-Build-Tree/)
+})
+
+test('archive requires a frozen master coordinate and cleans its instance after generator failure', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const tree = await commit({ [MASTER]: 'SOLUTION', [GENERATOR]: 'raise RuntimeError("generator failed")' })
+  const revision = await commit({ [MASTER]: 'SOLUTION' }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR }
+  await assert.rejects(deriveClassroomHandout(input, { loadLifecycle }), /no frozen master file/)
+  let instanceRoot
+  const assemble = async options => {
+    const instance = await materializeBuildInstance(options)
+    instanceRoot = instance.root
+    return instance
+  }
+  await assert.rejects(deriveClassroomHandout({ ...input, templateSourceFile: MASTER }, { loadLifecycle, assemble }), /generator failed/)
+  await assert.rejects(access(instanceRoot), { code: 'ENOENT' })
+})
+
+test('freeze selects the successful source lifecycle revision, independent of current mainFile metadata', async () => {
+  const revision = 'abcdefabcdefabcdefabcdefabcdefabcdefabcd'
+  const options = {
+    loadProject: async () => ({ mainFile: 'other.qmd' }),
+    loadLifecycle: async () => ({ listRevisionLifecycles: () => [{ sourceRevision: revision, acceptSeq: 1, build: { state: 'built' }, version: { state: 'versioned' } }] }),
+  }
+  assert.equal(await classroomTemplateVersion('assignment-source', options), revision)
+  options.loadLifecycle = async () => ({ listRevisionLifecycles: () => [{ sourceRevision: revision, build: { state: 'pending' } }] })
+  await assert.rejects(classroomTemplateVersion('assignment-source', options), /build is not ready/)
+})
+
+test('old frozen records without a student template file refuse instead of reading current mainFile', async () => {
+  await assert.rejects(classroomTemplateSource('old-assignment', 'old-frozen-revision'), /old-assignment: frozen revision old-frozen-revision names no student template file/)
+})

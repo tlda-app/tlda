@@ -4,11 +4,28 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promise
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync } from 'fflate'
-import { readProject } from './project-store.mjs'
-import { checkoutSource } from './shadow-repo.mjs'
+import { sourceLifecycleStore } from './project-store.mjs'
+import { materializeBuildInstance } from './build-instance.mjs'
+import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseQmdReferences } from './classroom-submission.mjs'
 
 const execFileAsync = promisify(execFile)
+
+export async function frozenClassroomSource(sourceDocKey, sourceVersion, loadLifecycle = sourceLifecycleStore) {
+  const lifecycle = await loadLifecycle(sourceDocKey)
+  const git = await lifecycle.gitRepository()
+  const commit = await git.readCommitMeta(sourceVersion)
+  const buildTree = parseBuildTreeTrailer(commit?.message)
+  if (!buildTree) throw new Error(`${sourceDocKey}: frozen revision ${sourceVersion} lacks Tlda-Build-Tree`)
+  return { lifecycle, buildTree }
+}
+
+export async function frozenClassroomTemplate(sourceDocKey, sourceVersion, templateFile, loadLifecycle = sourceLifecycleStore) {
+  const { lifecycle, buildTree } = await frozenClassroomSource(sourceDocKey, sourceVersion, loadLifecycle)
+  const content = await lifecycle.readRevisionFile(buildTree, templateFile)
+  if (content == null) throw new Error(`${sourceDocKey}: cannot read template ${templateFile} from build tree ${buildTree} named by frozen revision ${sourceVersion}`)
+  return content.toString('utf8')
+}
 
 async function filesUnder(root, dir = root) {
   const files = {}
@@ -50,25 +67,21 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
 }
 
 export async function deriveClassroomHandout(
-  { sourceDocKey, sourceVersion, handoutFilter, templateFile = null },
-  { loadProject = readProject, checkoutRevision = checkoutSource } = {},
+  { sourceDocKey, sourceVersion, handoutFilter, templateSourceFile },
+  { loadLifecycle = sourceLifecycleStore, assemble = materializeBuildInstance } = {},
 ) {
   if (!sourceDocKey || !sourceVersion || !handoutFilter) throw new Error('assignment source, frozen revision, and handout filter are required')
-  const project = await loadProject(sourceDocKey)
-  if (!project?.mainFile) throw new Error('assignment source document not found')
-  // The named frozen QMD, not whatever mainFile currently renders: a handout
-  // project's mainFile is its rendered HTML. The mainFile fallback serves only
-  // records frozen before templateFile existed, where it names the master.
-  if (!templateFile && /\.html?$/i.test(project.mainFile)) {
-    throw new Error('assignment template names no QMD file; freeze the template with its file')
-  }
-  const file = templateFile || project.mainFile
-  // Both temp trees are created inside the guarded region: a staging failure
-  // after a successful checkout must still release the checkout.
-  let checkout = null
+  if (!templateSourceFile) throw new Error(`${sourceDocKey}: frozen revision ${sourceVersion} names no frozen master file`)
+  // The master path is frozen with the template. Current project metadata must
+  // not select a different file, and the generated comparison QMD is not input
+  // to the generator: generating it again duplicates its portable metadata.
+  const file = templateSourceFile
+  let instance = null
   let staging = null
   try {
-    checkout = await checkoutRevision(sourceDocKey, sourceVersion)
+    const { lifecycle, buildTree } = await frozenClassroomSource(sourceDocKey, sourceVersion, loadLifecycle)
+    instance = await assemble({ name: sourceDocKey, sourceRevision: sourceVersion, buildTree, lifecycle, materializeLinks: true })
+    const checkout = instance.source
     staging = await mkdtemp(join(tmpdir(), 'tlda-classroom-handout-'))
     const generator = resolve(checkout, handoutFilter)
     if (!within(checkout, generator)) throw new Error('handout filter escapes the assignment source')
@@ -82,7 +95,7 @@ export async function deriveClassroomHandout(
     return Buffer.from(zipSync(await filesUnder(handoutRoot)))
   } finally {
     await Promise.all([
-      checkout ? rm(checkout, { recursive: true, force: true }) : null,
+      instance ? rm(instance.root, { recursive: true, force: true }) : null,
       staging ? rm(staging, { recursive: true, force: true }) : null,
     ])
   }

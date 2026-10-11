@@ -33,7 +33,7 @@ test('root-level classroom variants carry nested Quarto assets with isolated nam
     fs.mkdirSync(path.join(bookDir, 'site_libs'), { recursive: true })
     fs.writeFileSync(path.join(inputDir, 'homework_files', 'figure-html', 'plot.png'), 'plot')
     const renderedPath = path.join(bookDir, 'hw1-solution.html')
-    fs.writeFileSync(renderedPath, '<link href="../site_libs/style.css"><img src="homework_files/figure-html/plot.png?v=1">')
+    fs.writeFileSync(renderedPath, '<link href="../site_libs/style.css"><script src="../../../site_libs/quarto.js"></script><a href="../../../chapter.html">Chapter</a><img src="homework_files/figure-html/plot.png?v=1">')
 
     stageRenderedVariantAssets({
       fixtureDir: root,
@@ -42,7 +42,7 @@ test('root-level classroom variants carry nested Quarto assets with isolated nam
       outputFile: 'hw1-solution.html',
     })
 
-    assert.equal(fs.readFileSync(renderedPath, 'utf8'), '<link href="site_libs/style.css"><img src="hw1-solution_files/figure-html/plot.png?v=1">')
+    assert.equal(fs.readFileSync(renderedPath, 'utf8'), '<link href="site_libs/style.css"><script src="site_libs/quarto.js"></script><a href="../../../chapter.html">Chapter</a><img src="hw1-solution_files/figure-html/plot.png?v=1">')
     assert.equal(fs.readFileSync(path.join(bookDir, 'hw1-solution_files', 'figure-html', 'plot.png'), 'utf8'), 'plot')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

@@ -410,11 +410,18 @@ test('status is asymmetric rather than instructor-only, and only an instructor r
 test('only instructor can freeze the generated handout reference', async () => {
   const f = await serverFixture()
   try {
-    const body = JSON.stringify({ templateDocKey: 'hw1-handout' })
+    const body = JSON.stringify({ templateDocKey: 'hw1-handout', templateFile: 'handouts/hw1.qmd', templateSourceFile: 'homework/hw1.qmd' })
     assert.equal((await f.request('/assignments/hw1/template', 'ada', { method: 'PUT', body })).status, 403)
     const frozen = await f.request('/assignments/hw1/template', 'instructor', { method: 'PUT', body })
     assert.equal(frozen.status, 200)
-    assert.equal((await frozen.json()).templateDocKey, 'hw1-handout')
+    const assignment = await frozen.json()
+    assert.equal(assignment.templateDocKey, 'hw1-handout')
+    assert.equal(assignment.templateFile, 'handouts/hw1.qmd')
+    assert.equal(assignment.templateSourceFile, 'homework/hw1.qmd')
+    const changed = await f.request('/assignments/hw1/template', 'instructor', {
+      method: 'PUT', body: JSON.stringify({ templateDocKey: 'hw1-handout', templateFile: 'handouts/hw1.qmd', templateSourceFile: 'other-master.qmd' }),
+    })
+    assert.equal(changed.status, 409)
     const missing = await f.request('/assignments/hw1/template', 'instructor', { method: 'PUT', body: JSON.stringify({ templateDocKey: 'other' }) })
     assert.equal(missing.status, 404)
   } finally { f.close() }

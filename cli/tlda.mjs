@@ -4045,9 +4045,9 @@ async function publishClassroomAssignment({
   // The frozen template is read as SOURCE TEXT, not served: strayAnswers diffs
   // the student's uploaded QMD against it line by line, and missingAnswers reads
   // the answer-block ids out of it. So it has to be a QMD, and specifically the
-  // one the student started from — the GENERATED HANDOUT QMD, which the
-  // generator wrote into the handout directory and `git add --all` committed
-  // with the rest of that project.
+  // one the student started from — the GENERATED HANDOUT QMD in the source
+  // project's immutable build tree. The rendered handout project contains
+  // HTML assets, not this QMD or the tooling needed to derive its archive.
   //
   // It could not be named before: classroomTemplateSource read the project's
   // mainFile and nothing else, and the handout project's mainFile is the
@@ -4063,14 +4063,16 @@ async function publishClassroomAssignment({
   // accepted. Retry only this readiness-dependent request: retrying the whole
   // publish operation creates a new source revision each time and restarts the
   // very build this request is waiting for.
-  const templateFile = basename(rendered.homeworkPath)
-  const frozen = await finishCliOperation('classroom template freeze', () => api('PUT', `/api/classroom/assignments/${encodeURIComponent(assignmentId)}/template`, { templateDocKey: handoutDocKey, templateFile }, { headers: classroomHeaders }))
+  const templateFile = rendered.handoutSource
+  const frozen = await finishCliOperation('classroom template freeze', () => api('PUT', `/api/classroom/assignments/${encodeURIComponent(assignmentId)}/template`, {
+    templateDocKey: sourceDocKey, templateFile, templateSourceFile: rendered.homeworkPath,
+  }, { headers: classroomHeaders }))
 
   console.log(green('Classroom setup complete.'))
   console.log(`Course: ${course.title || courseTitle} (${course.id || courseId})`)
   console.log(`Assignment: ${assignment.title || assignmentTitle} (${assignment.id || assignmentId})`)
   console.log(`Due: ${assignment.dueAt || dueAt}`)
-  console.log(`Template frozen: ${frozen.templateDocKey || handoutDocKey}/${frozen.templateFile || templateFile}@${frozen.templateVersion || '(server version)'}`)
+  console.log(`Template frozen: ${frozen.templateDocKey || sourceDocKey}/${frozen.templateFile || templateFile}@${frozen.templateVersion || '(server version)'}`)
   console.log(`Handout: ${handoutDocKey}`)
   console.log(`Source: ${assignment.sourceDocKey || sourceDocKey}`)
   console.log(`Generated from: ${rendered.homeworkPath}`)

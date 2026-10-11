@@ -159,28 +159,34 @@ test('the frozen template names a file, so it can be the handout QMD rather than
   // project's is the rendered HTML, so the only QMD reachable was the master --
   // and the master carries no answer blocks, so missingAnswers extracted zero
   // ids from it and could never fire. Naming the file reaches the generated
-  // handout QMD, which `git add --all` already committed in that project.
+  // handout QMD in the frozen source revision's named build tree.
   const f = fixture()
   try {
     f.store.freezeTemplate('hw1', {
-      templateDocKey: 'hw1-handout', templateVersion: 'v1', templateFile: 'hw1.qmd',
+      templateDocKey: 'hw1-source', templateVersion: 'v1', templateFile: 'handouts/hw1.qmd', templateSourceFile: 'homework/hw1.qmd',
     })
     const a = f.store.getAssignment('hw1')
-    assert.equal(a.templateDocKey, 'hw1-handout')
-    assert.equal(a.templateFile, 'hw1.qmd')
+    assert.equal(a.templateDocKey, 'hw1-source')
+    assert.equal(a.templateFile, 'handouts/hw1.qmd')
+    assert.equal(a.templateSourceFile, 'homework/hw1.qmd')
     assert.equal(a.templateVersion, 'v1')
-    assert.equal(f.store.listAssignments('qtm285')[0].templateFile, 'hw1.qmd')
+    assert.equal(f.store.listAssignments('qtm285')[0].templateFile, 'handouts/hw1.qmd')
+    assert.equal(f.store.listAssignments('qtm285')[0].templateSourceFile, 'homework/hw1.qmd')
+    for (const change of [{ templateFile: 'other.qmd' }, { templateSourceFile: 'other-master.qmd' }]) {
+      assert.throws(() => f.store.freezeTemplate('hw1', { ...a, ...change }), /already frozen/)
+    }
   } finally { f.close() }
 })
 
-test('an assignment frozen before the column reads its mainFile, as it always did', () => {
-  // Absent a file the reader falls back to the project's mainFile, which is what
-  // every assignment frozen before this column has. Not a fallback path invented
-  // here -- it is the only behaviour that ever existed, kept for rows that
-  // predate the field.
+test('an older frozen assignment keeps its absent file coordinates without refreezing', () => {
   const f = fixture()
   try {
     f.store.freezeTemplate('hw1', { templateDocKey: 'hw1-source', templateVersion: 'v0' })
     assert.equal(f.store.getAssignment('hw1').templateFile, null)
+    assert.equal(f.store.getAssignment('hw1').templateSourceFile, null)
+    assert.throws(() => f.store.freezeTemplate('hw1', {
+      templateDocKey: 'hw1-source', templateVersion: 'v0', templateSourceFile: 'homework/hw1.qmd',
+    }), /already frozen/)
+    assert.equal(f.store.getAssignment('hw1').templateSourceFile, null)
   } finally { f.close() }
 })

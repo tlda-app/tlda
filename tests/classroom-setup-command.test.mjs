@@ -278,7 +278,9 @@ test('classroom setup posts course, assignment, and frozen handout through exist
     // The freeze names a file as well as a project: the template is read as
     // source text, so it must be the generated handout QMD -- the master carries
     // no answer blocks, which left missingAnswers unable to fire at all.
-    assert.deepEqual(fixture.requests[8].body, { templateDocKey: 'hw1-handout', templateFile: 'hw1.qmd' })
+    assert.deepEqual(fixture.requests[8].body, {
+      templateDocKey: 'hw1-source', templateFile: 'homework/handouts/hw1/hw1.qmd', templateSourceFile: 'homework/hw1.qmd',
+    })
   } finally {
     await daemon.close()
     fs.rmSync(configDir, { recursive: true, force: true })

@@ -1,15 +1,14 @@
 import { Router } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity } from '../lib/auth.mjs'
-import { readdir, readFile, rm } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
 import { createProject, readProject, projectDir, replaceSourceFilesAsync, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
-import { checkoutSource, currentVersion } from '../lib/shadow-repo.mjs'
 import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
-import { deriveClassroomHandout } from '../lib/classroom-handout.mjs'
+import { deriveClassroomHandout, frozenClassroomTemplate } from '../lib/classroom-handout.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
@@ -297,14 +296,16 @@ function forStudent(assignment, principal, store) {
   return { ...withheld, solutionsLocked: true }
 }
 
-export async function classroomTemplateVersion(templateDocKey) {
-  const project = await readProject(templateDocKey)
+export async function classroomTemplateVersion(templateDocKey, { loadProject = readProject, loadLifecycle = sourceLifecycleStore } = {}) {
+  const project = await loadProject(templateDocKey)
   if (!project) throw new Error('template document not found')
-  const status = projectRevisionStatus((await sourceLifecycleStore(templateDocKey)).listRevisionLifecycles(templateDocKey))
+  const status = projectRevisionStatus((await loadLifecycle(templateDocKey)).listRevisionLifecycles(templateDocKey))
   if (status.status !== 'success') throw new Error('template document build is not ready')
-  const version = await currentVersion(templateDocKey)
-  if (!version?.hash) throw new Error('template document has no source history to freeze against')
-  return version.hash
+  // A shadow snapshot is a different commit and has no build-tree trailer.
+  // Freeze the successful lifecycle revision whose immutable commit names the
+  // full tree used for this build, rather than its version-history projection.
+  if (!status.sourceRevision) throw new Error('template document has no source revision to freeze against')
+  return status.sourceRevision
 }
 
 /**
@@ -323,19 +324,8 @@ export async function classroomTemplateVersion(templateDocKey) {
  * not that, whatever it is called. Fetch the change.
  */
 export async function classroomTemplateSource(templateDocKey, templateVersion, templateFile = null) {
-  const project = await readProject(templateDocKey)
-  // `templateFile` names the file to read; without one this falls back to the
-  // project's mainFile, which is what every assignment frozen before the column
-  // existed has. The handout project's mainFile is the rendered HTML, so the
-  // file has to be nameable for the template to be the handout QMD.
-  const file = templateFile || project?.mainFile
-  if (!file) return null
-  const checkout = await checkoutSource(templateDocKey, templateVersion)
-  try {
-    return await readFile(join(checkout, file), 'utf8')
-  } finally {
-    await rm(checkout, { recursive: true, force: true })
-  }
+  if (!templateFile) throw new Error(`${templateDocKey}: frozen revision ${templateVersion} names no student template file`)
+  return frozenClassroomTemplate(templateDocKey, templateVersion, templateFile)
 }
 
 /**
@@ -833,7 +823,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
         sourceDocKey: assignment.templateDocKey || assignment.sourceDocKey,
         sourceVersion: assignment.templateVersion,
         handoutFilter: assignment.handoutFilter,
-        templateFile: assignment.templateFile,
+        templateSourceFile: assignment.templateSourceFile,
       })
       res.setHeader('Content-Type', 'application/zip')
       res.setHeader('Content-Disposition', `attachment; filename="${assignment.id}-handout.zip"`)
@@ -846,11 +836,11 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   })
 
   router.put('/assignments/:assignmentId/template', instructorForAssignment, async (req, res) => {
-    const { templateDocKey, templateFile = null } = req.body || {}
+    const { templateDocKey, templateFile = null, templateSourceFile = null } = req.body || {}
     if (!templateDocKey) return res.status(400).json({ error: 'templateDocKey is required' })
     try {
       const templateVersion = await resolveTemplateVersion(templateDocKey)
-      res.json(store.freezeTemplate(req.params.assignmentId, { templateDocKey, templateVersion, templateFile }))
+      res.json(store.freezeTemplate(req.params.assignmentId, { templateDocKey, templateVersion, templateFile, templateSourceFile }))
     } catch (error) {
       const status = error.message.includes('not found') ? 404 : 409
       res.status(status).json({ error: error.message })

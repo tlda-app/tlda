@@ -296,8 +296,8 @@ export function stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath
   const copied = new Map()
 
   html = html.replace(/((?:src|href)=["'])([^"']+)(["'])/g, (match, before, reference, after) => {
-    if (reference.startsWith('../site_libs/')) {
-      return `${before}${reference.slice(3)}${after}`
+    if (/^(?:\.\.\/)+site_libs\//.test(reference)) {
+      return `${before}${reference.replace(/^(?:\.\.\/)+/, '')}${after}`
     }
     const cleanReference = reference.split(/[?#]/, 1)[0]
     const filesMatch = cleanReference.match(/^([^/]+_files)(\/.*)?$/)
