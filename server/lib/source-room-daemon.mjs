@@ -149,7 +149,9 @@ function mergeText({ base, current, incoming, project, filePath }) {
       { encoding: 'utf8' },
     )
     if (result.status === 0) return { ok: true, text: result.stdout, conflicted: false }
-    if (result.status === 1 && result.stdout.includes('<<<<<<<')) {
+    // merge-file returns the number of conflicts (capped at 127), not
+    // just 1. Multiple changed sections must still expose the held choice.
+    if (result.status > 0 && result.status <= 127 && result.stdout.includes('<<<<<<<')) {
       return { ok: true, text: result.stdout, conflicted: true }
     }
     return { ok: false, error: result.stderr || `git merge-file exited ${result.status}` }

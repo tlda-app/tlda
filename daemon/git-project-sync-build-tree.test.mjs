@@ -119,6 +119,25 @@ test('ordinary checkout settle keeps its own full branch as build inputs', async
   assert.equal(await git(['show', `${result.buildTree}:assets/style.scss`]), 'body { color: red; }\n')
 })
 
+test('a room save retains incoming source ancestry after a native writer advances', async t => {
+  const { checkout, git, sync, full, accepted } = await setup(t)
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nPending room edit.\n`)
+  const pending = await sync.editClusterSettled()
+  // Another writer publishes while this room's proposal is still pending.
+  // Source and full-input commits are distinct; neither accepted source
+  // revision is an ancestor of the full input tree it names.
+  const incoming = (await git(['commit-tree', `${accepted}^{tree}`, '-p', accepted,
+    '-m', `Native publication\n\n${buildTreeMessageBody(full)}`])).trim()
+  await git(['push', 'tlda', `${incoming}:refs/tlda/source/deck`])
+  await sync.headChanged(incoming)
+  const next = await sync.editClusterSettled()
+  assert.equal(next.status, 'SubmittedToBuildQueue')
+  await git(['merge-base', '--is-ancestor', incoming, next.revision])
+  await git(['merge-base', '--is-ancestor', pending.revision, next.revision])
+  assert.equal(await git(['show', `${next.buildTree}:main.qmd`]), `${original}\nPending room edit.\n`)
+  assert.equal(await git(['show', `${next.buildTree}:chapter.qmd`]), '# Other chapter\n')
+})
+
 test('a native checkout receives a browser edit without fast-forwarding onto its filtered source tree', async t => {
   const { checkout, git, sync, full, accepted } = await setup(t, { room: false })
   const branch = (await git(['symbolic-ref', 'HEAD'])).trim()

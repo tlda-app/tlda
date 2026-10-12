@@ -917,6 +917,7 @@ export function createGitProjectSync({
         ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', parent])).stdout)
         : null
       if (!extraTrailers && parent && parentBuildTree === namedBuildTree
+          && (!acceptedParent || await isAncestor(acceptedParent, parent))
           && (await git(['rev-parse', `${parent}^{tree}`])).stdout.trim() === tree) {
         return { commit: parent, tree, roots, members: [...members], dropped, changed: false }
       }
@@ -1051,6 +1052,7 @@ export function createGitProjectSync({
     if (!settledState) return { ok: false, status: 'empty-checkout' }
     const { commit: settled, members } = settledState
     let buildTreeCommit = null
+    let acceptedParent = null
     if (preserveAcceptedBuildTree) {
       const accepted = await rev(fetchedRef)
       // Falling through with no accepted commit would hand back `settled` as the
@@ -1078,6 +1080,11 @@ export function createGitProjectSync({
       if (!overlaid.commit) {
         throw new Error(`${project}: accepted source ${accepted} names no build tree; native edits cannot preserve its build inputs`)
       }
+      // A room can retain unpublished work while a native writer advances
+      // authority. Its full-input overlay descends from the accepted BUILD
+      // tree, which need not contain the accepted SOURCE revision. Keep that
+      // revision as ancestry too, or every later room save is WrongHead.
+      acceptedParent = accepted
       buildTreeCommit = overlaid.commit
     }
     // THE BRANCH AND THE REVISION ARE TWO DIFFERENT TREES, and keeping them apart is the
@@ -1095,7 +1102,7 @@ export function createGitProjectSync({
     // `build-worker.mjs`'s scope read. A full-tree revision would version `_extensions` and
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
-    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit })
+    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit, acceptedParent })
     await git(['update-ref', localRef, filtered.commit])
     await git(['update-ref', workBranchRef, settled])
     // Bring the author's index up to the commit we just made under them.
