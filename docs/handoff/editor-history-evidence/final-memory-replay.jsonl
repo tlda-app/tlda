@@ -1,0 +1,15 @@
+{"at": "2026-10-12T22:05:26.673693+00:00", "bytes": 8276320256, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 1}
+{"at": "2026-10-12T22:05:29.674210+00:00", "bytes": 7370981376, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 1}
+{"at": "2026-10-12T22:05:32.674785+00:00", "bytes": 4619014144, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:35.675304+00:00", "bytes": 5160103936, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:38.675846+00:00", "bytes": 5993431040, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:41.676915+00:00", "bytes": 5868687360, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:44.677426+00:00", "bytes": 5087858688, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:47.677998+00:00", "bytes": 5835841536, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:50.678499+00:00", "bytes": 5915254784, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:53.679036+00:00", "bytes": 4702040064, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:56.679667+00:00", "bytes": 4645748736, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:05:59.680202+00:00", "bytes": 5358538752, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:06:02.680775+00:00", "bytes": 5266227200, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:06:05.681337+00:00", "bytes": 5297152000, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
+{"at": "2026-10-12T22:06:08.681893+00:00", "bytes": 4939055104, "events": {"low": "0", "high": "0", "max": "204782", "oom": "1", "oom_kill": "1", "oom_group_kill": "0"}, "private_instances": 0}
