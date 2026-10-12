@@ -1,0 +1,104 @@
+name: Windows classroom check
+
+on:
+  workflow_dispatch:
+    inputs:
+      rehearsal:
+        description: Reviewed inactive testing URL, assignment, issued tuple, archive and installed-extension hashes (JSON)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  classroom:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      REHEARSAL_JSON: ${{ inputs.rehearsal }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require reviewed inactive inputs and real endpoint reachability
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $c = $env:REHEARSAL_JSON | ConvertFrom-Json
+          if ($c.inactiveTesting -ne $true) { throw 'Inactive testing input review is required' }
+          $url = [Uri]$c.registrationUrl
+          $origin = [Uri]$c.classroomOrigin
+          if ($url.Scheme -ne 'https' -or $url.Authority -ne $origin.Authority) { throw 'Registration must use the reviewed classroom origin' }
+          # A hosted runner must actually reach the real inactive surface.
+          # No tunnel, substitute page or token fallback is created here.
+          $page = Invoke-WebRequest -Uri $url -TimeoutSec 45
+          if ($page.StatusCode -ne 200) { throw "Registration surface returned $($page.StatusCode)" }
+          "interactive session: $([Environment]::UserInteractive)"
+          if (-not [Environment]::UserInteractive) { throw 'Actual interactive desktop session is unavailable' }
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+      - uses: quarto-dev/quarto-actions/setup@v2
+      - name: Install packages required by the real homework
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Rscript -e "p <- c('tidyverse','gt','htmltools','kableExtra','knitr','rmarkdown','scales'); install.packages(p, repos='https://cloud.r-project.org'); stopifnot(all(vapply(p, requireNamespace, logical(1), quietly=TRUE)))"
+          if ($LASTEXITCODE -ne 0) { throw "Homework package installation failed ($LASTEXITCODE)" }
+
+      - name: Install actual Positron and exact classroom VSIX
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = $env:GITHUB_WORKSPACE
+          $c = $env:REHEARSAL_JSON | ConvertFrom-Json
+          Invoke-WebRequest 'https://cdn.posit.co/positron/releases/win/x86_64/Positron-2026.10.0-297-UserSetup-x64.exe' -OutFile "$root/Positron-setup.exe"
+          $installer = Start-Process "$root/Positron-setup.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/CURRENTUSER' -PassThru
+          if (-not $installer.WaitForExit(300000)) { Stop-Process -Id $installer.Id -Force; throw 'Positron installer exceeded five minutes' }
+          if ($installer.ExitCode -ne 0) { throw "Positron installer failed ($($installer.ExitCode))" }
+          $exe = "$env:LOCALAPPDATA/Programs/Positron/Positron.exe"
+          if (-not (Test-Path $exe)) { throw 'Installed Positron executable is absent' }
+          if (([Uri]$c.extensionUrl).Scheme -ne 'https') { throw 'Reviewed extension HTTPS URL is required' }
+          if ($c.extensionSha256 -notmatch '^[a-f0-9]{64}$') { throw 'Reviewed VSIX SHA256 is required' }
+          Invoke-WebRequest -Uri $c.extensionUrl -OutFile "$root/classroom.vsix"
+          if ((Get-FileHash "$root/classroom.vsix" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $c.extensionSha256) { throw 'Installed VSIX differs from reviewed bytes' }
+          $cli = "$env:LOCALAPPDATA/Programs/Positron/bin/positron.cmd"
+          # This fresh Windows runner uses the actual installed profile so the
+          # browser's registered positron:// handler reaches this installation.
+          & $cli --install-extension "$root/classroom.vsix"
+          if ($LASTEXITCODE -ne 0) { throw "Classroom extension installation failed ($LASTEXITCODE)" }
+          $installed = & $cli --list-extensions --show-versions
+          if ($LASTEXITCODE -ne 0 -or $installed -notcontains "tlda-labs.tlda-classroom@$($c.extensionVersion)") { throw 'Expected installed classroom extension/version was not observed' }
+          "POSITRON_EXE=$exe" | Add-Content $env:GITHUB_ENV
+          $args = @('--remote-debugging-port=9222','--no-sandbox','--new-window','--disable-workspace-trust')
+          Start-Process $exe -ArgumentList $args | Out-Null
+          $ready = $false
+          for ($i=0; $i -lt 60; $i++) {
+            try { Invoke-RestMethod 'http://127.0.0.1:9222/json/version' -TimeoutSec 2 | Out-Null; $ready=$true; break } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ready) { throw 'Real Positron CDP endpoint did not answer within the bound' }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exercise actual classroom browser and IDE controls
+        timeout-minutes: 15
+        working-directory: bin/windows-classroom
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm install --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "Driver dependencies failed ($LASTEXITCODE)" }
+          node classroom-drive.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Actual classroom browser/IDE step failed ($LASTEXITCODE)" }
+
+      - name: Upload bounded evidence on success or failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-classroom-evidence
+          path: bin/windows-classroom/classroom-evidence/
+          if-no-files-found: warn

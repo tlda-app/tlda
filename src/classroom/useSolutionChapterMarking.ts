@@ -20,6 +20,7 @@ import type { SvgDocument } from '../loaders/types'
 import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
+import { STORE_HTTP } from '../activeConfig'
 
 /** One student's answer to one exercise, open on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -49,7 +50,7 @@ async function submissionPageUrl(contentRef: string, pagePath?: string | null): 
   // revisions old. `pageFiles` is derived from the current output, so it is
   // asked first; the hint remains only for the submission that carries its own
   // page and has no build record.
-  const response = await fetch(appendToken(`/api/projects/${encodeURIComponent(contentRef)}`))
+  const response = await fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(contentRef)}`))
   if (response.ok) {
     const project = await response.json() as { pageFiles?: string[] }
     const page = project.pageFiles?.[0]
@@ -62,7 +63,7 @@ async function submissionPageUrl(contentRef: string, pagePath?: string | null): 
 }
 
 function pageUrl(contentRef: string, page: string): string {
-  return appendToken(`/docs/${encodeURIComponent(contentRef)}/${page.split('/').map(encodeURIComponent).join('/')}`)
+  return appendToken(`${STORE_HTTP}/docs/${encodeURIComponent(contentRef)}/${page.split('/').map(encodeURIComponent).join('/')}`)
 }
 
 /**
@@ -86,7 +87,12 @@ async function loadAnswer(contentRef: string, exerciseId: string, into: Document
     for (const attribute of ['src', 'href']) {
       const value = element.getAttribute(attribute)
       if (!value || value.startsWith('#')) continue
-      element.setAttribute(attribute, new URL(value, new URL(url, window.location.origin)).href)
+      const resource = new URL(value, new URL(url, window.location.origin))
+      const storeOrigin = new URL(STORE_HTTP, window.location.origin).origin
+      const privateAssets = `/docs/${encodeURIComponent(contentRef)}/`
+      element.setAttribute(attribute, resource.origin === storeOrigin && resource.pathname.startsWith(privateAssets)
+        ? appendToken(resource.href)
+        : resource.href)
     }
   }
   return into.importNode(answer, true) as HTMLElement

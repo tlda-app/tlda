@@ -9,6 +9,7 @@ import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
 import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
 import { deriveClassroomHandout, frozenClassroomTemplate, remoteFrozenClassroomTemplate } from '../lib/classroom-handout.mjs'
+import { classroomPublicationLocation } from '../../shared/classroom-publication-route.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -574,9 +575,15 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     url.searchParams.delete('pwtab')
     url.searchParams.delete('pw')
     if (assignment) {
-      const page = assignment.bookPageFile.replace(/^_book\//, '')
-      url.pathname = ['docs', assignment.solutionsDocKey, 'app', ...page.split('/').filter(Boolean)]
-        .map(encodeURIComponent).join('/')
+      const publicationBase = req.app?.locals?.classroomPublicationBase
+      if (publicationBase) {
+        url.pathname = `${publicationBase}app.html`
+        url.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
+      } else {
+        const page = assignment.bookPageFile.replace(/^_book\//, '')
+        url.pathname = ['docs', assignment.solutionsDocKey, 'app', ...page.split('/').filter(Boolean)]
+          .map(encodeURIComponent).join('/')
+      }
     } else {
       url.searchParams.set('workspace', 'classroom-problems')
     }

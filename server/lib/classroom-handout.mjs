@@ -62,7 +62,9 @@ export async function frozenClassroomArchiveTemplate(tuple, loadLifecycle = sour
   if (!member) throw new Error(`${templateDocKey}@${templateVersion}: archive ${templateArchiveFile} has no member ${templateFile}`)
   const sha256 = createHash('sha256').update(member).digest('hex')
   if (sha256 !== templateSha256) throw new Error(`${templateDocKey}@${templateVersion}: issued member ${templateFile} SHA256 ${sha256} differs from expected ${templateSha256}`)
-  return { sourceProject: templateDocKey, sourceRevision: templateVersion, buildTree, archiveFile: templateArchiveFile, templateFile, sha256, content: Buffer.from(member).toString('base64'), archive: Buffer.from(archive) }
+  return { sourceProject: templateDocKey, sourceRevision: templateVersion, buildTree, archiveFile: templateArchiveFile, templateFile, sha256,
+    archiveSha256: createHash('sha256').update(archive).digest('hex'),
+    content: Buffer.from(member).toString('base64'), archive: Buffer.from(archive) }
 }
 
 /** Read through the existing named-environment server-to-server authority. */
@@ -89,6 +91,12 @@ export async function remoteFrozenClassroomTemplate(tuple, { includeArchive = fa
   const bytes = Buffer.from(result.content || '', 'base64')
   if (createHash('sha256').update(bytes).digest('hex') !== tuple.templateSha256) throw new Error(`issued template source ${env} returned content with the wrong issued-member digest`)
   if (includeArchive && typeof result.archive !== 'string') throw new Error(`issued template source ${env} returned no issued archive`)
+  if (includeArchive) {
+    const archive = Buffer.from(result.archive, 'base64')
+    if (createHash('sha256').update(archive).digest('hex') !== result.archiveSha256) throw new Error(`issued template source ${env} returned an archive with the wrong digest`)
+    const member = unzipSync(archive, { filter: entry => entry.name === tuple.templateFile })[tuple.templateFile]
+    if (!member || !Buffer.from(member).equals(bytes)) throw new Error(`issued template source ${env} returned an archive with a different issued member`)
+  }
   return { ...result, content: bytes.toString('utf8'), ...(includeArchive ? { archive: Buffer.from(result.archive, 'base64') } : {}) }
 }
 

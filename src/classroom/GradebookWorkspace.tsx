@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { classroomApi, type Assignment, type CourseStatus, type RepairLink } from './api'
 import { cellLabel, countLabel } from './markingLabels'
 import { markingHomeworkHref, returnedHomeworkHref } from './returnedHomeworkLink'
+import { PAGES_FROM } from '../activeConfig'
+import { documentBase } from '../pageSource'
+import { presentationRoute } from '../presentationRoute'
 import './ClassroomWorkspace.css'
 
 /**
@@ -123,6 +126,9 @@ export function GradebookWorkspace() {
   if (!data) return <main className="classroomWorkspace">Loading submissions…</main>
 
   const isStudent = data.viewer?.role === 'student'
+  const publicationBase = PAGES_FROM === 'files'
+    ? presentationRoute(window.location.pathname, window.location.search)?.basePath || documentBase('')
+    : undefined
 
   // An instructor opens a submission to mark it. A student opens their own work,
   // which is a different surface and the only one they may reach.
@@ -131,7 +137,7 @@ export function GradebookWorkspace() {
     const assignment = data.assignments.find(candidate => candidate.id === assignmentId)
     if (isStudent) {
       const returnedHref = state === 'returned' && assignment
-        ? returnedHomeworkHref(window.location.href, assignment, courseId)
+        ? returnedHomeworkHref(window.location.href, assignment, courseId, publicationBase)
         : null
       if (returnedHref) return returnedHref
       next.delete('course')
@@ -140,7 +146,7 @@ export function GradebookWorkspace() {
       return `?${next}`
     }
     const markingHref = assignment
-      ? markingHomeworkHref(window.location.href, assignment, courseId, studentId)
+      ? markingHomeworkHref(window.location.href, assignment, courseId, studentId, publicationBase)
       : null
     if (markingHref) return markingHref
     next.delete('course')

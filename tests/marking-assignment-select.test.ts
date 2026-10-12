@@ -65,6 +65,9 @@ test('a routed week3 page binds week3', () => {
 test('a legacy book/-prefixed location still matches', () => {
   const found = assignmentForOpenedPage(ASSIGNMENTS, bookDocument(), 'book/homework/homework-calibration.html')
   assert.equal(found?.id, 'week1-homework')
+  const frozen = [assignment('issued', '_book/homework/homework-calibration.html')]
+  assert.equal(assignmentForOpenedPage(frozen, bookDocument(), 'book/homework/homework-calibration.html')?.id, 'issued')
+  assert.equal(assignmentForOpenedPage(frozen, bookDocument(), 'other/homework/homework-calibration.html'), undefined)
 })
 
 test('a routed page no assignment claims binds nothing', () => {

@@ -1,0 +1,107 @@
+import express from 'express'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, join, relative, resolve } from 'node:path'
+import { createCourseDocumentManifest } from './course-document-manifest.mjs'
+import { renderPublishedShell } from './publish-copy.mjs'
+
+// serve-static-dir.mjs — the pic-static box is a file server, not a tlda server.
+// Serves one directory of prebuilt static files (an rsynced copy of the built
+// site, GitHub-Pages-style) off the persistent volume. No projects, no builds,
+// no fleet store, no auth. A future "cgi-bin" endpoint for a few buttons would
+// mount beside this, not inside it.
+
+export function createStaticPublicationRouter({ dir, shellConfigForRequest = null }) {
+  const app = express.Router()
+
+  // Existing chapter navigation points back to book/index.html. Its schedule
+  // has been retired; those links lead to the one landing instead.
+  app.get(['/static/book/', '/static/book/index.html'], (req, res) => res.redirect(302, `${req.baseUrl}/static/`))
+  app.get(['/app/book/', '/app/book/index.html'], (req, res) => res.redirect(302, `${req.baseUrl}/app/index.html`))
+
+  app.get('/document-manifest.json', (req, res, next) => {
+    const pageInfoPath = join(dir, 'static', 'page-info.json')
+    // Flat project copies still serve their own build-written manifest.
+    if (!existsSync(pageInfoPath)) return next()
+    try {
+      const pages = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
+      const manifest = createCourseDocumentManifest(pages, 'static/')
+      for (const page of manifest.pages) {
+        if (!statSync(join(dir, page.file)).isFile()) {
+          throw new Error(`Publication page is not a file: ${page.file}`)
+        }
+      }
+      res.set('Cache-Control', 'no-cache')
+      return res.json(manifest)
+    } catch (error) {
+      return res.status(error.code === 'ENOENT' ? 404 : 500).json({
+        error: `Could not generate the course document manifest from ${pageInfoPath}: ${error.message}`,
+      })
+    }
+  })
+
+  // `app/` opens the reader shell for the corresponding static page. The canvas
+  // loads that static page too; the app has no independently rendered book.
+  // Only claim a route whose rendered page exists: otherwise an invented chapter
+  // would receive the shell with 200 and hide the broken link. `_tldaShape` is the
+  // canvas iframe asking for the page bytes themselves, so it falls through.
+  const sendShell = (req, res) => {
+    const shell = join(dir, 'app.html')
+    if (!existsSync(shell)) return res.status(404).send('The preview copy has no application shell.')
+    res.set('Cache-Control', 'no-cache')
+    return shellConfigForRequest
+      ? res.type('html').send(renderPublishedShell(readFileSync(shell, 'utf8'), shellConfigForRequest(req)))
+      : res.sendFile(resolve(shell))
+  }
+  app.get('/app.html', sendShell)
+  app.use('/app', (req, res, next) => {
+    if (req.query?._tldaShape != null) return next()
+
+    const extension = extname(req.path)
+    if (extension && extension !== '.html' && extension !== '.htm') return next()
+
+    let requested
+    try {
+      requested = resolve(dir, 'static', `.${decodeURIComponent(req.path)}`)
+    } catch {
+      return next()
+    }
+    const inside = relative(join(dir, 'static'), requested)
+    if (inside.startsWith('..') || resolve(join(dir, 'static'), inside) !== requested) return next()
+
+    const candidates = extension
+      ? [requested]
+      : [requested, `${requested}.html`, join(requested, 'index.html')]
+    const isFile = candidate => {
+      try {
+        return statSync(candidate).isFile()
+      } catch {
+        return false
+      }
+    }
+    if (!candidates.some(isFile)) {
+      try {
+        if (statSync(requested).isDirectory()) return res.status(404).send('Not found.')
+      } catch (error) {
+        if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
+      }
+      return next()
+    }
+
+    // A mounted publication has a destination base that legacy /app paths do
+    // not encode. Use the same file-hosting shell URL emitted in the archive.
+    if (req.baseUrl !== '/app') {
+      const base = req.baseUrl.slice(0, -'/app'.length)
+      const params = new URLSearchParams(req.url.split('?')[1] || '')
+      const file = relative(join(dir, 'static'), candidates.find(isFile)).split('\\').join('/')
+      params.set('location', file)
+      return res.redirect(302, `${base}/app.html?${params}`)
+    }
+    return sendShell(req, res)
+  })
+
+  // Directory → index.html, extensionless → .html, everything else by filename.
+  // That is the GitHub Pages contract in three lines.
+  app.use(express.static(dir, { extensions: ['html'], index: 'index.html' }))
+
+  return app
+}

@@ -43,8 +43,9 @@ function cookieValue(response) {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null }) {
+async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null, publicationBase = null }) {
   const app = express()
+  if (publicationBase) app.locals.classroomPublicationBase = publicationBase
   app.use(express.json())
   app.use('/api/classroom', createClassroomRouter({ store }))
   const server = createServer(app)
@@ -91,6 +92,27 @@ async function mintCode(store, token, assignment = ASSIGNMENT) {
   assert.equal(minted.status, 201)
   return new URL(minted.body.handoffUrl).searchParams.get('handoff')
 }
+
+test('the configured publication handoff opens the shared book without changing instructor identity', async () => {
+  await withSetup(async (store, token) => {
+    const minted = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+      body: { assignment: ASSIGNMENT }, classroomToken: token, publicationBase: '/publication/',
+    })
+    assert.equal(minted.status, 201)
+    const destination = new URL(minted.body.handoffUrl)
+    assert.equal(destination.pathname, '/publication/app.html')
+    assert.equal(destination.searchParams.get('location'), 'book/homework/hw.html')
+    assert.equal(destination.searchParams.get('course'), COURSE)
+    const redeemed = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff/redeem`,
+      body: { transferCode: destination.searchParams.get('handoff') },
+    })
+    assert.equal(redeemed.status, 200)
+    assert.equal(redeemed.body.instructor.id, `${COURSE}:prof`)
+    assert.ok(redeemed.cookie)
+  })
+})
 
 test('the mint needs the instructor token: bearer-only gets 401 and nothing is minted', async () => {
   await withSetup(async store => {

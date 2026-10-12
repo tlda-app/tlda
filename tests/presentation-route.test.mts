@@ -127,6 +127,10 @@ test('the deck pairing derives from live page-info when toc.json predates it', a
 
 test('a mode switch keeps the classroom marker and nothing else', () => {
   assert.equal(
+    presentationPathWithCourse('/publication/app.html?location=book%2Fhomework%2Fsetup.html#answer', '?course=sandbox&classroomToken=secret'),
+    '/publication/app.html?location=book%2Fhomework%2Fsetup.html&course=sandbox#answer',
+  )
+  assert.equal(
     presentationPathWithCourse('/docs/qtm285-book/static/book/index.html', '?course=qtm285&pw=1'),
     '/docs/qtm285-book/static/book/index.html?course=qtm285',
   )

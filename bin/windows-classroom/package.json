@@ -1,0 +1,10 @@
+{
+  "name": "tlda-windows-classroom-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright": "1.58.2",
+    "fflate": "0.8.3",
+    "ws": "8.21.1"
+  }
+}

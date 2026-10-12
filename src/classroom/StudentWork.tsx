@@ -7,6 +7,7 @@ import type { SvgDocument } from '../loaders/types'
 import { classroomApi, type Assignment, type Submission } from './api'
 import { submissionLabel } from './markingLabels'
 import { readClassroomToken } from './classroomToken'
+import { STORE_HTTP } from '../activeConfig'
 import './ClassroomWorkspace.css'
 
 // What a student sees of their own work.
@@ -44,7 +45,7 @@ function withStudentIdentity(url: string): string {
 }
 
 async function firstPage(docKey: string) {
-  const basePath = `/docs/${encodeURIComponent(docKey)}/`
+  const basePath = `${STORE_HTTP}/docs/${encodeURIComponent(docKey)}/`
   const response = await fetch(withStudentIdentity(`${basePath}page-info.json`))
   if (!response.ok) throw new Error('Your submission is still being prepared. Give it a moment and reload.')
   const pages = await response.json()

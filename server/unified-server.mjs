@@ -123,6 +123,7 @@ import { applyNativeTaskEvents } from './lib/native-task-wrapper.mjs'
 import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
+import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
 import { copyAttachmentsToUploadDir } from './lib/chat-attachment-store.mjs'
 import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpTransport, startImapReceiver } from './lib/email-notification-transport.mjs'
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
@@ -6352,6 +6353,15 @@ if (existsSync(katexDir)) {
 }
 
 // ---------- Viewer SPA ----------
+// Only the configured file-reading role wraps its existing publication here.
+// The authoring store retains its project routes and classroom boundary.
+if (resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
+  app.locals.classroomPublicationBase = '/publication/'
+  app.use('/publication', createStaticPublicationRouter({
+    dir: process.env.TLDA_STATIC_DIR,
+    shellConfigForRequest: req => ({ ...configForRequest(req), basePath: '/publication/' }),
+  }))
+}
 // Serve built SPA from dist/ (Vite build output)
 // Assets use content-hashed filenames (long cache). index.html must be no-cache.
 const distDir = join(__dirname, '..', 'dist')

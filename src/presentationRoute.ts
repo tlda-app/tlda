@@ -72,7 +72,9 @@ export function presentationPath(mode: PresentationRoute['mode'], project: strin
 export function presentationPathWithCourse(path: string, search: string): string {
   const course = new URLSearchParams(search).get('course')
   if (!course) return path
-  return `${path}?course=${encodeURIComponent(course)}`
+  const url = new URL(path, 'https://tlda.invalid')
+  url.searchParams.set('course', course)
+  return `${url.pathname}${url.search.replace(/\+/g, '%20')}${url.hash}`
 }
 
 export function presentationLocationMatchesPage(routeOrLocation: PresentationRoute | string, sourceFile: string | undefined, pageUrl: string): boolean {

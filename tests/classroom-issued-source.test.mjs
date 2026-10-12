@@ -51,6 +51,14 @@ test('remote reader uses the named origin and export credential and rejects ever
     return Response.json(body)
   } })
   assert.equal((await read(reply)).content, content.toString())
+  const archive = Buffer.from(zipSync({ [tuple.templateFile]: content }))
+  const archiveReply = { ...reply, archive: archive.toString('base64'), archiveSha256: createHash('sha256').update(archive).digest('hex') }
+  const readArchive = body => remoteFrozenClassroomTemplate(tuple, { includeArchive: true, fetchImpl: async () => Response.json(body) })
+  assert.deepEqual((await readArchive(archiveReply)).archive, archive)
+  await assert.rejects(readArchive({ ...archiveReply, archiveSha256: '0'.repeat(64) }), /wrong digest/)
+  const differentMember = Buffer.from(zipSync({ [tuple.templateFile]: Buffer.from('different issued content') }))
+  await assert.rejects(readArchive({ ...archiveReply, archive: differentMember.toString('base64'),
+    archiveSha256: createHash('sha256').update(differentMember).digest('hex') }), /different issued member/)
   for (const key of ['sourceEnvironment', 'sourceProject', 'sourceRevision', 'archiveFile', 'templateFile', 'sha256', 'buildTree']) {
     await assert.rejects(read({ ...reply, [key]: 'different' }), /different frozen tuple/)
   }

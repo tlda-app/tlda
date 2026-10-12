@@ -45,3 +45,26 @@ test('returned homework has no book destination until both coordinates exist', (
   assert.equal(returnedHomeworkHref('https://pic.example/', base, 'qtm285'), null)
   assert.equal(returnedHomeworkHref('https://pic.example/', { ...base, solutionsDocKey: 'qtm285-course' }, 'qtm285'), null)
 })
+
+test('publication marking and returned work use the same book page under the serving base', () => {
+  const assignment = {
+    id: 'homework-1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-30T00:00:00.000Z',
+    solutionsDocKey: 'qtm285-course', bookPageFile: '_book/homework/homework-calibration-solutions.html',
+  }
+  const current = 'https://pic.example/publication/app.html?workspace=classroom-gradebook&course=qtm285'
+  const returned = returnedHomeworkHref(current, assignment, 'qtm285', '/publication/')
+  assert.ok(returned)
+  const marked = markingHomeworkHref(current, assignment, 'qtm285', 'qtm285:student', '/publication/')
+  assert.ok(marked)
+  for (const href of [returned, marked]) {
+    const destination = new URL(href, current)
+    assert.equal(destination.pathname, '/publication/app.html')
+    assert.equal(destination.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
+    assert.equal(destination.searchParams.has('workspace'), false)
+  }
+  assert.equal(new URL(marked, current).searchParams.get('markingStudent'), 'qtm285:student')
+  assert.equal(new URL(returned, current).searchParams.has('markingStudent'), false)
+  const rehearsal = new URL(returnedHomeworkHref(current, assignment, 'qtm285', '/pages-topology-test/')!, current)
+  assert.equal(rehearsal.pathname, '/pages-topology-test/app.html')
+  assert.equal(rehearsal.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
+})

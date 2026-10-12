@@ -13,11 +13,15 @@ export interface PagedDocument {
   pages: Array<{ src: string }>
 }
 
+function bookPage(path: string): string {
+  return path.replace(/^(?:static\/)?(?:_book|book)\//, '')
+}
+
 function pageEndsWithBookPage(src: string, page: string): boolean {
   try {
-    return decodeURIComponent(new URL(src, 'http://tlda.local').pathname).endsWith(page)
+    return decodeURIComponent(new URL(src, 'http://tlda.local').pathname).endsWith(`/${bookPage(page)}`)
   } catch {
-    return src.endsWith(page)
+    return src.endsWith(`/${bookPage(page)}`)
   }
 }
 
@@ -50,9 +54,9 @@ export function assignmentForOpenedPage<T extends BookPageHolder>(
   location: string | null,
 ): T | undefined {
   if (location) {
-    const stripped = location.replace(/^book\//, '')
+    const stripped = bookPage(location)
     return assignments.find(candidate =>
-      !!candidate.bookPageFile && stripped.endsWith(candidate.bookPageFile))
+      !!candidate.bookPageFile && stripped === bookPage(candidate.bookPageFile))
   }
   return assignments.find(candidate => documentIsAssignmentPage(document, candidate))
 }
