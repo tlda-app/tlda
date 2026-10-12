@@ -424,7 +424,7 @@ export function createGitProjectSync({
     return (await git(['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
   }
 
-  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null } = {}) {
+  async function filteredProjectCommit(workingCommit, { acceptedParent = null, namesBuildTree = false, extraTrailers = null, buildTreeCommit = null, baseTreeCommit = null } = {}) {
     // Selective population is eligible exactly when every configured root takes
     // the qmd or html closure branch: the qmd branch runs only the markdown
     // walker over fixed config files, the html branch reads no bytes at all, and
@@ -456,6 +456,21 @@ export function createGitProjectSync({
         if (tab < 0) throw new Error(`${project}: could not parse immutable tree entry`)
         const [mode, type, sha] = record.slice(0, tab).split(/\s+/)
         treeEntries.set(record.slice(tab + 1), { mode, type, sha })
+      }
+      // Item worktrees receive book-level files from their accepted base by
+      // rebase. A settle is not allowed to add or edit those files, even when
+      // the room tree omits them or carries a local edit. Room submissions
+      // pass their pre-request build tree; an ordinary settle uses the first
+      // parent of its full-tree commit.
+      const carryBase = baseTreeCommit || await rev(`${workingCommit}^`)
+      const baseTreeEntries = new Map()
+      if (carryBase) {
+        for (const record of (await git(['ls-tree', '-r', '-t', '-z', carryBase])).stdout.split('\0').filter(Boolean)) {
+          const tab = record.indexOf('\t')
+          if (tab < 0) throw new Error(`${project}: could not parse base tree entry`)
+          const [mode, type, sha] = record.slice(0, tab).split(/\s+/)
+          baseTreeEntries.set(record.slice(tab + 1), { mode, type, sha })
+        }
       }
       const paths = [...treeEntries.entries()]
         .filter(([, entry]) => entry.type !== 'tree')
@@ -644,6 +659,19 @@ export function createGitProjectSync({
       const qmdClosureDeps = { deriveCourseBookSpec, qmdDeckRenderRoots, qmdChunkSourcedFiles }
 
       const closures = new Map()
+      const requiredButNotMember = new Set()
+      const missingDependencyMessage = (candidate, item) => {
+        const baseEntry = baseTreeEntries.get(item.path)
+        const baseFile = baseEntry && baseEntry.type !== 'tree'
+        if (fs.existsSync(path.join(sourceDir, item.path))) {
+          return baseFile
+            ? `${project}: ${candidate} references ${item.path}, which is present but untracked — carrying the base version until it is staged`
+            : `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
+        }
+        return baseFile
+          ? `${project}: ${candidate} references ${item.path}, which is absent from the room tree — carrying the base version in the revision`
+          : `${project}: ${candidate} references ${item.path}, which is absent from the room tree and its base — leaving it out of the revision`
+      }
       for (const candidate of candidates) {
         if (/\.qmd$/i.test(candidate)) {
           // A QMD DOCUMENT GETS THE ORDINARY WALK, the same one `.md` has always had.
@@ -673,9 +701,8 @@ export function createGitProjectSync({
             exclude: [...closureConfig.excludes, ...deadItems],
           })
           for (const item of closure.missing || []) {
-            log.info?.(fs.existsSync(path.join(sourceDir, item.path))
-              ? `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
-              : `${project}: ${candidate} references ${item.path}, which is not in the project — leaving it out of the revision`)
+            requiredButNotMember.add(item.path)
+            log.info?.(missingDependencyMessage(candidate, item))
           }
           // LIBRARY IS PRESENT AND DEAD, NOT ABSENT. Skip, 2026-10-04: *"it's present
           // but dead."* Cutting it from the closure broke a real render — his
@@ -753,9 +780,8 @@ export function createGitProjectSync({
         // deletion to record: this function computes a closure, where
         // shadow-mirror was building a commit over a known path set.
         for (const item of missing) {
-          log.info?.(fs.existsSync(path.join(sourceDir, item.path))
-            ? `${project}: ${candidate} references ${item.path}, which is present but untracked — it joins the revision once it is staged`
-            : `${project}: ${candidate} references ${item.path}, which is not in the project — leaving it out of the revision`)
+          requiredButNotMember.add(item.path)
+          log.info?.(missingDependencyMessage(candidate, item))
         }
         closures.set(candidate, files)
       }
@@ -821,14 +847,37 @@ export function createGitProjectSync({
       }
       for (const link of symlinkMembers) members.add(link)
 
-      const dropped = paths.filter(file => DOCUMENT_FILE.test(file) && !members.has(file))
+      const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/')
+      // A file under a book-owned path that has no base entry was authored by
+      // this item room, so it cannot enter the item revision through closure.
+      for (const member of [...members]) {
+        if (isBookLevelPath(member) && !baseTreeEntries.has(member)) members.delete(member)
+      }
+      // The revision is the document closure plus unchanged build inputs. Keep
+      // these inputs in the tree without treating paths that are only build
+      // requirements as document members or actor-edited files.
+      const revisionEntries = new Map()
+      for (const member of members) {
+        if (isBookLevelPath(member)) continue
+        const entry = committedEntry(member)
+        if (!entry) throw new Error(`${project}: immutable closure member is absent: ${member}`)
+        revisionEntries.set(member, entry)
+      }
+      for (const [file, entry] of baseTreeEntries) {
+        if (entry.type !== 'tree' && isBookLevelPath(file)) revisionEntries.set(file, entry)
+      }
+      for (const file of requiredButNotMember) {
+        if (treeEntries.has(file)) continue
+        const entry = baseTreeEntries.get(file)
+        if (entry && entry.type !== 'tree') revisionEntries.set(file, entry)
+      }
+      const dropped = paths.filter(file => DOCUMENT_FILE.test(file) && !revisionEntries.has(file))
       const index = path.join(archiveDir, 'index')
       const env = { ...process.env, GIT_INDEX_FILE: index }
       await git(['read-tree', '--empty'], { env })
       const indexArgs = ['update-index', '--add']
-      for (const member of [...members].sort()) {
-        const entry = committedEntry(member)
-        if (!entry) throw new Error(`${project}: immutable closure member is absent: ${member}`)
+      for (const member of [...revisionEntries.keys()].sort()) {
+        const entry = revisionEntries.get(member)
         indexArgs.push('--cacheinfo', `${entry.mode},${entry.sha},${member}`)
       }
       await git(indexArgs, { env })
@@ -1360,9 +1409,9 @@ export function createGitProjectSync({
   // revision's build tree with the request laid over it. Null when the base names no build tree,
   // and the caller keeps its own commit, as before.
   async function overlayOnBuildTree(baseRevision, files, deletedFiles) {
-    if (!baseRevision) return null
+    if (!baseRevision) return { commit: null, base: null }
     const base = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', baseRevision])).stdout)
-    if (!base) return null
+    if (!base) return { commit: null, base: null }
     const tmpIndex = path.join(os.tmpdir(), `tlda-room-build-tree-${projectPart}-${process.pid}-${Date.now()}.index`)
     const env = { ...process.env, GIT_INDEX_FILE: tmpIndex }
     try {
@@ -1380,8 +1429,11 @@ export function createGitProjectSync({
       }
       for (const filePath of deletedFiles) await git(['update-index', '--force-remove', '--', filePath], { env })
       const tree = (await git(['write-tree'], { env })).stdout.trim()
-      if (tree === (await git(['rev-parse', `${base}^{tree}`])).stdout.trim()) return base
-      return (await git(['commit-tree', tree, '-p', base, '-m', 'tlda build tree for a room submission'])).stdout.trim()
+      if (tree === (await git(['rev-parse', `${base}^{tree}`])).stdout.trim()) return { commit: base, base }
+      return {
+        commit: (await git(['commit-tree', tree, '-p', base, '-m', 'tlda build tree for a room submission'])).stdout.trim(),
+        base,
+      }
     } finally {
       await fs.promises.rm(tmpIndex, { force: true })
     }
@@ -1694,7 +1746,7 @@ export function createGitProjectSync({
       //
       // The baseline stays reachable through the branch commit, as before, never through a ref of
       // its own.
-      const buildTreeCommit = await overlayOnBuildTree(
+      const { commit: buildTreeCommit, base: buildTreeBase } = await overlayOnBuildTree(
         hasExpectedRevision && pin !== null ? pin : await rev(fetchedRef),
         files,
         deletedFiles,
@@ -1703,6 +1755,7 @@ export function createGitProjectSync({
         namesBuildTree: true,
         extraTrailers: hasExpectedRevision ? formatGuardedSourcePinTrailer(pin) : null,
         buildTreeCommit,
+        baseTreeCommit: buildTreeBase || baseline,
       })
       await git(['update-ref', workBranchRef, candidate])
       await git(['update-ref', localRef, roomRevision.commit])

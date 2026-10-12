@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { createGitProjectSync } from './git-project-sync.mjs'
 
@@ -251,6 +251,89 @@ test('a reference to a file that does not exist skips without stopping the settl
     ['chapter2.tex', 'main.tex'],
     'every other file in the build still reached the server',
   )
+})
+
+test('project revisions carry base build requirements while filtering ordinary closure changes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-build-requirement-carry-'))
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  const write = (file, content) => {
+    const target = join(checkout, file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, content)
+  }
+
+  write('_quarto.yml', 'project:\n  type: book\n')
+  write('bin/check-book.mjs', 'book checker\n')
+  write('shared/book-only.qmd', 'book-only shared source\n')
+  write('shared/shared-code.qmd', 'shared source from base\n')
+  write('assets/required.svg', '<svg>from base</svg>\n')
+  write('chapter.qmd', [
+    '{{< include old.qmd >}}',
+    '{{< include changed.qmd >}}',
+    '{{< include shared/shared-code.qmd >}}',
+    '![](assets/required.svg)',
+  ].join('\n') + '\n')
+  write('old.qmd', 'old member\n')
+  write('changed.qmd', 'old bytes\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base project tree'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'book-item',
+    daemonId: 'daemon-a',
+    bindingId: 'binding-a',
+    documentRoots: ['chapter.qmd'],
+  })
+
+  // The room dropped every protected path and one ordinary required file.
+  // It also made normal closure edits: one dependency changed, another was
+  // added, and the no-longer-referenced dependency was deleted.
+  await git(checkout, ['rm', '-r', '_quarto.yml', 'bin', 'shared', 'assets', 'old.qmd'])
+  write('chapter.qmd', [
+    '{{< include changed.qmd >}}',
+    '{{< include added.qmd >}}',
+    '{{< include shared/shared-code.qmd >}}',
+    '{{< include bin/room-only.qmd >}}',
+    '![](assets/required.svg)',
+  ].join('\n') + '\n')
+  write('changed.qmd', 'new bytes\n')
+  write('added.qmd', 'new member\n')
+  write('bin/room-only.qmd', 'not authorized\n')
+  await git(checkout, ['add', '-A'])
+  await git(checkout, ['commit', '-m', 'room tree without book requirements'])
+  const missingRoomTree = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+
+  const missingRoomRevision = (await sync.projectRevision(missingRoomTree)).commit
+  const missingRoomPaths = (await git(checkout, ['ls-tree', '-r', '--name-only', missingRoomRevision])).stdout.trim().split('\n').sort()
+  assert.ok(missingRoomPaths.includes('_quarto.yml'), 'the base Quarto config survives when absent from the room')
+  assert.ok(missingRoomPaths.includes('bin/check-book.mjs'), 'base bin files survive when absent from the room')
+  assert.ok(missingRoomPaths.includes('shared/book-only.qmd'), 'unreferenced base shared files survive')
+  assert.ok(missingRoomPaths.includes('shared/shared-code.qmd'), 'base shared dependencies survive when absent from the room')
+  assert.ok(missingRoomPaths.includes('assets/required.svg'), 'a dependency missing from the room is carried from the base')
+  assert.equal((await git(checkout, ['show', `${missingRoomRevision}:_quarto.yml`])).stdout, 'project:\n  type: book\n')
+  assert.equal((await git(checkout, ['show', `${missingRoomRevision}:shared/shared-code.qmd`])).stdout, 'shared source from base\n')
+  assert.equal((await git(checkout, ['show', `${missingRoomRevision}:assets/required.svg`])).stdout, '<svg>from base</svg>\n')
+  assert.equal((await git(checkout, ['show', `${missingRoomRevision}:changed.qmd`])).stdout, 'new bytes\n')
+  assert.equal((await git(checkout, ['show', `${missingRoomRevision}:added.qmd`])).stdout, 'new member\n')
+  assert.ok(!missingRoomPaths.includes('bin/room-only.qmd'), 'an item cannot add a file inside the book-owned bin path')
+  assert.ok(!missingRoomPaths.includes('old.qmd'), 'an ordinary closure member removed from the room stays deleted')
+
+  // A present book config is still owned by the base. The room may not edit it.
+  await git(checkout, ['checkout', '-b', 'room-with-config-edit', base])
+  write('_quarto.yml', 'project:\n  type: website\n')
+  write('bin/check-book.mjs', 'room edit\n')
+  write('shared/book-only.qmd', 'room edit\n')
+  await git(checkout, ['add', '_quarto.yml', 'bin/check-book.mjs', 'shared/book-only.qmd'])
+  await git(checkout, ['commit', '-m', 'room config edit'])
+  const configPresentRoom = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  const configPresentRevision = (await sync.projectRevision(configPresentRoom)).commit
+  assert.equal((await git(checkout, ['show', `${configPresentRevision}:_quarto.yml`])).stdout, 'project:\n  type: book\n')
+  assert.equal((await git(checkout, ['show', `${configPresentRevision}:bin/check-book.mjs`])).stdout, 'book checker\n')
+  assert.equal((await git(checkout, ['show', `${configPresentRevision}:shared/book-only.qmd`])).stdout, 'book-only shared source\n')
 })
 
 test('a work branch that is really the revision chain is migrated, and its history is kept', async () => {
