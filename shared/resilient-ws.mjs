@@ -6,6 +6,8 @@
  * exponential backoff, heartbeat timeout, error/close dedup.
  */
 
+import http from 'node:http'
+import https from 'node:https'
 import { WebSocket } from 'ws'
 
 export class ResilientWS {
@@ -136,7 +138,11 @@ export class ResilientWS {
       // External wss:// (production) should validate normally.
       const isLocalWss = url.startsWith('wss://127.0.0.1') || url.startsWith('wss://localhost')
       this._log(`[${this._label}] connecting to ${url.replace(/token=[^&]+/, 'token=***')} (attempt ${attemptId})`)
-      const ws = new this._WebSocketImpl(url, isLocalWss ? { rejectUnauthorized: false } : undefined)
+      // ws dials its own socket unless given an agent, which skips the proxy
+      // Node applies to its global agents under NODE_USE_ENV_PROXY. Without
+      // that variable the global agent connects directly, as ws would.
+      const agent = url.startsWith('wss:') ? https.globalAgent : http.globalAgent
+      const ws = new this._WebSocketImpl(url, { agent, ...(isLocalWss ? { rejectUnauthorized: false } : {}) })
       this._ws = ws
       this._resetConnectAttemptTimer(ws, attemptId)
 
