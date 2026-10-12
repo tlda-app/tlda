@@ -55,7 +55,7 @@ import { STORE_HTTP } from '../activeConfig'
 import { appendToken } from '../authToken'
 import { clearChromeCondition, setChromeCondition } from '../chrome/conditions'
 import { htmlIframeElements } from '../htmlIframeRegistry'
-import { htmlDocumentHasSourceFile, htmlSourceLineAnchorAtCanvasY, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
+import { htmlDocumentHasSourceFile, htmlSourceLineAnchorAtCanvasPoint, htmlSourceLineCanvasPosition, type HtmlSourceLineAnchor } from '../htmlSourceAnchors'
 import { PDF_HEIGHT, PDF_WIDTH } from '../layoutConstants'
 import { getPref, subscribePref } from '../preferences'
 import { readabilityStyleVars } from '../readabilityProfile'
@@ -92,7 +92,6 @@ const SOURCE_CONTEXT_BEFORE = 28
 const SOURCE_CONTEXT_AFTER = 44
 const SOURCE_TRACK_INTERVAL_MS = 250
 const SOURCE_TRACK_LINE_THRESHOLD = 2
-const SOURCE_WHEEL_PX_PER_LINE = 18
 const SOURCE_SPLIT_LINE_WINDOW = 90
 const STORE_API = STORE_HTTP.replace(/\/$/, '')
 
@@ -466,11 +465,25 @@ function htmlSourceAnchorForViewport(mainEditor: any): (HtmlSourceLineAnchor & {
     if (!bestPage || score < bestPage.score) bestPage = { shape, bounds, score }
   }
   if (!bestPage) return null
-  const anchor = htmlSourceLineAnchorAtCanvasY(bestPage.shape, bestPage.bounds, centerY)
+  const anchor = htmlSourceLineAnchorAtCanvasPoint(bestPage.shape, bestPage.bounds, { x: centerX, y: centerY })
   return anchor ? { ...anchor, source: 'html-page' as const } : null
 }
 
+// Source scrolling owns its position until the reader actually navigates.
+// Include the rendered build and fragments: either can change without a pan.
+function readerPositionKey(mainEditor: any): string {
+  const camera = mainEditor.getCamera?.()
+  return JSON.stringify([camera?.x, camera?.y, camera?.z,
+    ...(mainEditor.getCurrentPageShapes?.() || [])
+      .filter((shape: any) => shape.type === 'html-page')
+      .map((shape: any) => [shape.id, shape.props.url,
+        Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.fragment.visible') || [])
+          .map(el => `${el.closest('section')?.id}:${el.getAttribute('data-fragment-index')}`)]),
+  ])
+}
+
 function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, file: string, line: number) {
+  if (mainEditor?.getCameraOptions?.().isLocked) return null
   const entry = sourceLineToEditorCanvas(mainEditor, lookup, file, line)
   if (!mainEditor || !entry) return null
   const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
@@ -491,10 +504,11 @@ function centerDocumentOnSourceLine(mainEditor: any, lookup: LookupData | null, 
 // to null and the wheel is a no-op — the same degradation the synctex path
 // has where the lookup has no entry.
 type HtmlCenteringEditor = {
-  getCurrentPageShapes?: () => Array<{ id: string; type?: string; props?: { source?: string } }>
+  getCurrentPageShapes?: () => Array<{ id: string; type?: string; props?: { source?: string; url?: string } }>
   getShapePageBounds?: (id: string) => unknown
   getCamera?: () => { x: number; y: number; z: number }
-  getViewportScreenBounds?: () => { h?: number; height?: number } | undefined
+  getCameraOptions?: () => { isLocked?: boolean }
+  getViewportScreenBounds?: () => { w?: number; width?: number; h?: number; height?: number } | undefined
   setCamera?: (camera: { x: number; y: number; z: number }, options?: { animation?: { duration: number } }) => void
 }
 
@@ -505,7 +519,7 @@ type HtmlCenteringEditor = {
 const HTML_LINE_SEARCH = 60
 
 function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1) {
-  if (!mainEditor) return null
+  if (!mainEditor || mainEditor.getCameraOptions?.().isLocked) return null
   const shapes = mainEditor.getCurrentPageShapes?.() || []
   // A file the page includes has no shape of its own: it is shown by the page
   // whose render carries its blocks.
@@ -531,9 +545,19 @@ function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null |
   const camera = mainEditor.getCamera?.() || { x: 0, y: 0, z: 1 }
   const viewport = mainEditor.getViewportScreenBounds?.()
   const viewportH = Number(viewport?.h ?? viewport?.height ?? window.innerHeight)
+  const viewportW = Number(viewport?.w ?? viewport?.width ?? window.innerWidth)
+  const deck = shape.props?.url?.includes('_tldaDeck=1')
+  if (deck && positioned.slide) {
+    const { indexh, indexv, fragmentCount } = positioned.slide
+    const target = htmlIframeElements.get(shape.id)?.contentWindow
+    target?.postMessage({ type: 'tlda-slide-goto', indexh, indexv }, '*')
+    if (fragmentCount !== undefined) {
+      target?.postMessage({ type: 'tlda-fragment-goto', indexh, indexv, current: fragmentCount }, '*')
+    }
+  }
   mainEditor.setCamera?.({
-    x: camera.x,
-    y: -positioned.canvasY + viewportH / (2 * camera.z),
+    x: deck ? -positioned.canvasX + viewportW / (2 * camera.z) : camera.x,
+    y: deck ? camera.y : -positioned.canvasY + viewportH / (2 * camera.z),
     z: camera.z,
   }, { animation: { duration: 0 } })
   return positioned
@@ -606,6 +630,9 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     anchored: true,
   } as TrackedSourceAnchor))
   const trackedAnchorRef = useRef(trackedAnchor)
+  const sourceScrollUntilRef = useRef(0)
+  const sourceScrollRafRef = useRef<number | null>(null)
+  const sourceDrivenPositionRef = useRef<string | null>(null)
   const [vimMode, setVimModeState] = useState('normal')
   const [status, setStatus] = useState<'loading' | 'ready' | 'dirty' | 'syncing' | 'synced' | 'error'>('loading')
   const [statusText, setStatusText] = useState('Loading source...')
@@ -884,6 +911,14 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }, [])
 
   useEffect(() => {
+    sourceDrivenPositionRef.current = null
+    sourceScrollUntilRef.current = 0
+    return () => {
+      if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
+    }
+  }, [doc?.projectName, file, activeDocumentVersion])
+
+  useEffect(() => {
     if (!doc?.projectName) return
     let cancelled = false
     async function resolveFile() {
@@ -951,15 +986,19 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       lookupRef.current = data
     })
     const track = () => {
-      if (cancelled || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
+      if (cancelled || statusRef.current === 'dirty' || statusRef.current === 'syncing'
+        || Date.now() < sourceScrollUntilRef.current) return
       const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
+      if (sourceDrivenPositionRef.current === readerPositionKey(mainEditor)) return
+      sourceDrivenPositionRef.current = null
       const next = sourceAnchorForViewport(mainEditor, lookup) || htmlSourceAnchorForViewport(mainEditor)
       if (!next) return
       setSourceSplit(next.source === 'synctex' && next.anchored ? sourceSplitForAnchor(lookup, next) : null)
       setTrackedAnchor(prev => {
         const nextLine = next.anchored ? next.line : null
         const resolved = { file: next.file, line: nextLine, source: next.source, anchored: next.anchored }
-        if (shouldReuseTrackedSourceAnchor(prev, resolved, SOURCE_TRACK_LINE_THRESHOLD)) return prev
+        const threshold = next.source === 'html-page' ? 1 : SOURCE_TRACK_LINE_THRESHOLD
+        if (shouldReuseTrackedSourceAnchor(prev, resolved, threshold)) return prev
         return { ...resolved, page: next.page }
       })
     }
@@ -1270,7 +1309,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           fullSourceRef.current = text
           savedTextRef.current = text
           loadedSourceRevisionRef.current = response.headers.get('X-TLDA-Source-Revision')
-          const sourceWindow = sourceWindowForText(text, Math.max(1, Number(trackedAnchor.line || shape.props.line || 1)))
+          const sourceWindow = sourceWindowForText(text, Math.max(1, Number(trackedAnchorRef.current.line || shape.props.line || 1)))
           sourceWindowRef.current = sourceWindow
           const view = new EditorView({
             parent: cmHostRef.current,
@@ -1306,7 +1345,30 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         sourceRoomSocketRef.current?.close()
         sourceRoomSocketRef.current = socket
         const sourceRevision = await new Promise<string | null>((resolve, reject) => {
-          const timeout = window.setTimeout(() => reject(new Error('source room timed out')), 10000)
+          // A cold native checkout can outlive this notice. Keep listening so
+          // its eventual sync opens the editor instead of leaving it blank
+          // until the person reloads the page.
+          const timeout = window.setTimeout(() => {
+            if (!cancelled) setStatusText(`Waiting for source room: ${file}...`)
+          }, 10000)
+          const initialMessage = (event: MessageEvent) => {
+            let message: any
+            try { message = JSON.parse(String(event.data)) } catch { return }
+            if (message?.type === 'error') {
+              window.clearTimeout(timeout)
+              socket.removeEventListener('message', initialMessage)
+              reject(new Error(typeof message.message === 'string' ? message.message : 'source room unavailable'))
+              return
+            }
+            if (message?.type === 'sync' && typeof message.update === 'string') {
+              window.clearTimeout(timeout)
+              socket.removeEventListener('message', initialMessage)
+              sourceRoomApplyingRemoteRef.current = true
+              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
+              requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
+              resolve(typeof message.sourceRevision === 'string' ? message.sourceRevision : null)
+            }
+          }
           socket.addEventListener('open', () => {
             const sendLocalUpdate = (update: Uint8Array, origin: unknown) => {
               if (origin === 'source-room') return
@@ -1330,25 +1392,16 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             }
             ydoc.on('update', sendLocalUpdate)
           }, { once: true })
-          socket.addEventListener('message', (event) => {
-            let message: any
-            try { message = JSON.parse(String(event.data)) } catch { return }
-            if (message?.type === 'error') {
-              window.clearTimeout(timeout)
-              reject(new Error(typeof message.message === 'string' ? message.message : 'source room unavailable'))
-              return
-            }
-            if (message?.type === 'sync' && typeof message.update === 'string') {
-              window.clearTimeout(timeout)
-              sourceRoomApplyingRemoteRef.current = true
-              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
-              requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
-              resolve(typeof message.sourceRevision === 'string' ? message.sourceRevision : null)
-            }
-          }, { once: true })
+          socket.addEventListener('message', initialMessage)
           socket.addEventListener('error', () => {
             window.clearTimeout(timeout)
+            socket.removeEventListener('message', initialMessage)
             reject(new Error('source room unavailable'))
+          }, { once: true })
+          socket.addEventListener('close', (event) => {
+            window.clearTimeout(timeout)
+            socket.removeEventListener('message', initialMessage)
+            reject(new Error(`source room closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`))
           }, { once: true })
         })
         const handleRoomMessage = (event: MessageEvent) => {
@@ -1402,7 +1455,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         const editorText = mergeDocs?.currentText ?? text
         conflictRawTextRef.current = mergeDocs ? text : ''
         setConflictMergeActive(!!mergeDocs)
-        const sourceWindow = sourceWindowForText(editorText, Math.max(1, Number(trackedAnchor.line || shape.props.line || 1)))
+        const sourceWindow = sourceWindowForText(editorText, Math.max(1, Number(trackedAnchorRef.current.line || shape.props.line || 1)))
         fullSourceRef.current = editorText
         sourceWindowRef.current = sourceWindow
         savedTextRef.current = text
@@ -1563,7 +1616,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
 	  useEffect(() => {
 	    const view = cmViewRef.current
-	    if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
+	    if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing'
+        || Date.now() < sourceScrollUntilRef.current || sourceDrivenPositionRef.current !== null) return
     const sourceWindow = sourceWindowForText(fullSourceRef.current, trackedAnchor.line || shape.props.line || 1)
     sourceWindowRef.current = sourceWindow
     setStatusText(trackedAnchorStatusText(sourceWindow))
@@ -1578,7 +1632,6 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const targetLine = Math.max(1, Math.min(sourceWindow.targetLine, view.state.doc.lines))
       const line = view.state.doc.line(targetLine)
       view.dispatch({
-        selection: { anchor: line.from },
         effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
       })
       updateCursorLaserFromView(view)
@@ -1610,20 +1663,42 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
   const handleWheel = (e: any) => {
     stopEventPropagation(e)
+    if (e.ctrlKey || !e.deltaY) return
     const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
     const currentLine = trackedAnchor.line || sourceWindowRef.current.targetLine || shape.props.line || 1
-    const lineDelta = editorWheelLineDelta(e.deltaY, SOURCE_WHEEL_PX_PER_LINE)
-    if (!lineDelta) return
-    // Editor-to-canvas follow: the synctex lookup first (the TeX behavior,
-    // unchanged), then the html-page anchor for qmd/markdown documents.
-    const entry = centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, currentLine + lineDelta)
-    if (entry) {
-      setTrackedAnchor({ file: entry.file, line: entry.line, page: entry.page, source: 'synctex', anchored: true })
+    const pdfEntry = centerDocumentOnSourceLine(mainEditor, lookupRef.current, file, currentLine + editorWheelLineDelta(e.deltaY))
+    if (pdfEntry) {
+      setTrackedAnchor({ file: pdfEntry.file, line: pdfEntry.line, page: pdfEntry.page, source: 'synctex', anchored: true })
       return
     }
-    const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, currentLine + lineDelta, lineDelta)
-    if (!htmlEntry) return
-    setTrackedAnchor({ file: htmlEntry.file, line: htmlEntry.line, page: htmlEntry.page, source: 'html-page', anchored: true })
+    // Let CodeMirror perform the user's scroll. Follow the line it actually
+    // reveals; deriving another scroll from wheel deltas double-counts native
+    // movement and makes small trackpad deltas jump whole source blocks.
+    sourceScrollUntilRef.current = Date.now() + 500
+  }
+  const handleSourceScroll = (e: any) => {
+    const view = cmViewRef.current
+    if (!view || e.target !== view.scrollDOM || Date.now() >= sourceScrollUntilRef.current) return
+    if (sourceScrollRafRef.current !== null) cancelAnimationFrame(sourceScrollRafRef.current)
+    sourceScrollRafRef.current = requestAnimationFrame(() => {
+      sourceScrollRafRef.current = null
+      const view = cmViewRef.current
+      if (!view || statusRef.current === 'dirty' || statusRef.current === 'syncing') return
+      const rect = view.scrollDOM.getBoundingClientRect()
+      const block = view.lineBlockAtHeight(rect.top + rect.height / 2 - view.documentTop)
+      const atEnd = view.scrollDOM.scrollTop + view.scrollDOM.clientHeight >= view.scrollDOM.scrollHeight - 1
+      const line = atEnd ? view.state.doc.lines : view.state.doc.lineAt(block.from).number
+      const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
+      const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, line, atEnd ? -1 : 1)
+      if (!htmlEntry) return
+      // Do not feed this camera move back through scrollIntoView. The user's
+      // native scroll (and selection) remains authoritative.
+      sourceDrivenPositionRef.current = readerPositionKey(mainEditor)
+      sourceScrollRafRef.current = requestAnimationFrame(() => {
+        sourceScrollRafRef.current = null
+        sourceDrivenPositionRef.current = readerPositionKey(mainEditor)
+      })
+    })
   }
   const currentFileConflicted = conflictFiles.includes(normalizeFile(file))
   const canResolveConflict = currentFileConflicted && !sourceHasConflictMarkers && status !== 'syncing'
@@ -1892,6 +1967,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       onPointerMove={stopEventPropagation}
       onKeyDown={handleKeyDown}
       onWheel={handleWheel}
+      onScrollCapture={handleSourceScroll}
     >
       <FleetPanelButtonGroup editor={editor} shape={shape} />
       {showVersionPicker && (

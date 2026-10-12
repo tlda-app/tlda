@@ -56,6 +56,12 @@ export function htmlSourceLineElement(doc: Document, pageFile: string, file: str
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>(`[data-source-line="${line}"]`))) {
     if (sourceFileOfElement(el, pageFile) === wanted) return el
   }
+  // Quarto marks blocks, not every line of a paragraph or code fence.
+  for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[data-source-end-line]'))) {
+    const start = sourceLineOfElement(el)
+    const end = Number(el.getAttribute('data-source-end-line'))
+    if (start !== null && start <= line && end >= line && sourceFileOfElement(el, pageFile) === wanted) return el
+  }
   return null
 }
 
@@ -113,8 +119,8 @@ function boundsValue(bounds: any, key: 'x' | 'y' | 'w' | 'h') {
  * served document, so comparing paths asks the identity question directly and
  * needs no mapping rule.
  *
- * Paths only: the reload adds `_tldaReload` and the render appends `_tldaShape`,
- * so query and fragment are not part of identity.
+ * The reload token identifies the build. Ignore presentation parameters such
+ * as `_tldaShape`, but never read the previous build while a reload is pending.
  *
  * **Unknown is not mismatch.** With no readable URL on either side this answers
  * `true`. An incorrect mismatch does not destroy anchor state — it returns
@@ -136,7 +142,11 @@ function sameDocumentPath(a: string, b: string): boolean {
       return url
     }
   }
-  return path(rawLeft) === path(rawRight)
+  if (path(rawLeft) !== path(rawRight)) return false
+  const loaded = new URL(a, 'https://html-page.invalid')
+  const requested = new URL(b, 'https://html-page.invalid')
+  const token = requested.searchParams.get('_tldaReload')
+  return !token || loaded.searchParams.get('_tldaReload') === token
 }
 
 /** The document the frame actually holds; `src` when its location is unreadable. */
@@ -174,10 +184,14 @@ function htmlAnchorContext(
   }
 
   const pageY = boundsValue(bounds, 'y')
+  const pageX = boundsValue(bounds, 'x')
+  const pageW = boundsValue(bounds, 'w')
   const pageH = boundsValue(bounds, 'h') || Number(shape?.props?.h || 0)
   const iframeH = iframe.clientHeight || pageH
   const scrollY = iframe.contentWindow?.scrollY || doc.documentElement?.scrollTop || doc.body?.scrollTop || 0
-  return { ok: true as const, file, shapeId, iframe, doc, pageY, pageH, iframeH, scrollY }
+  const iframeW = iframe.clientWidth || pageW
+  const scrollX = iframe.contentWindow?.scrollX || 0
+  return { ok: true as const, file, shapeId, iframe, doc, pageX, pageY, pageW, pageH, iframeW, iframeH, scrollX, scrollY }
 }
 
 export function htmlSourceLineAnchorAtCanvasY(
@@ -197,7 +211,7 @@ export function htmlSourceLineAnchorAtCanvasY(
     .map((el) => {
       const line = sourceLineOfElement(el)
       if (line == null || !isRendered(el)) return null
-      return { line, file: sourceFileOfElement(el, context.file), top: el.offsetTop }
+      return { line, file: sourceFileOfElement(el, context.file), top: el.getBoundingClientRect().top + context.scrollY }
     })
     .filter((entry): entry is { line: number; file: string; top: number } => !!entry)
     .sort((a, b) => a.top - b.top)
@@ -209,6 +223,48 @@ export function htmlSourceLineAnchorAtCanvasY(
   let best = anchors[0]
   for (const anchor of anchors) {
     if (anchor.top > targetY) break
+    best = anchor
+  }
+  return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
+}
+
+/** Decks are horizontal strips. Resolve within the slide under the reader,
+ * then use that slide's visible block positions to find the passage. */
+export function htmlSourceLineAnchorAtCanvasPoint(
+  shape: { id: string; props?: { h?: number; source?: string; url?: string } },
+  bounds: any,
+  point: { x: number; y: number },
+): HtmlSourceLineAnchor | null {
+  if (!shape.props?.url?.includes('_tldaDeck=1')) return htmlSourceLineAnchorAtCanvasY(shape, bounds, point.y)
+  const context = htmlAnchorContext(shape, bounds)
+  if (!context) return null
+  if (!context.ok) return context.anchor
+  const x = (point.x - context.pageX) * context.iframeW / context.pageW - context.scrollX
+  const y = (point.y - context.pageY) * context.iframeH / context.pageH - context.scrollY
+  const slides = Array.from(context.doc.querySelectorAll<HTMLElement>('.scroll-page'))
+  const slide = slides.map(el => ({ el, rect: el.getBoundingClientRect() }))
+    .sort((a, b) => Math.abs(x - Math.max(a.rect.left, Math.min(x, a.rect.right)))
+      - Math.abs(x - Math.max(b.rect.left, Math.min(x, b.rect.right))))[0]?.el
+  if (!slide) return null
+  // Fragment navigation changes the reading passage without moving the
+  // camera. Follow the newly revealed passage, including list-item markers.
+  const currentFragment = slide.querySelector<HTMLElement>('.fragment.visible.current-fragment')
+  const fragmentAnchor = currentFragment?.matches(SOURCE_LINE_SELECTOR)
+    ? currentFragment : currentFragment?.querySelector<HTMLElement>(SOURCE_LINE_SELECTOR)
+  const fragmentLine = fragmentAnchor && sourceLineOfElement(fragmentAnchor)
+  if (fragmentLine) return {
+    anchored: true, file: sourceFileOfElement(fragmentAnchor!, context.file),
+    line: fragmentLine, page: 0, shapeId: context.shapeId,
+  }
+  const anchors = Array.from(slide.querySelectorAll<HTMLElement>(SOURCE_LINE_SELECTOR))
+    .filter(el => isRendered(el) && !el.closest('.fragment:not(.visible)'))
+    .map(el => ({ line: sourceLineOfElement(el), file: sourceFileOfElement(el, context.file), top: el.getBoundingClientRect().top }))
+    .filter((entry): entry is { line: number; file: string; top: number } => entry.line !== null)
+    .sort((a, b) => a.top - b.top)
+  if (!anchors.length) return unanchoredHtmlAnchor('missing-line-anchor', context.file, context.shapeId)
+  let best = anchors[0]
+  for (const anchor of anchors) {
+    if (anchor.top > y) break
     best = anchor
   }
   return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
@@ -264,7 +320,10 @@ export function htmlSourceLineCanvasPosition(
   bounds: any,
   line: number,
   file?: string,
-): (Extract<HtmlSourceLineAnchor, { anchored: true }> & { canvasY: number }) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
+): (Extract<HtmlSourceLineAnchor, { anchored: true }> & {
+  canvasX: number; canvasY: number
+  slide?: { indexh: number; indexv: number; fragmentCount?: number }
+}) | Exclude<HtmlSourceLineAnchor, { anchored: true }> | null {
   const context = htmlAnchorContext(shape, bounds)
   if (!context) return null
   // `null` means "cannot answer right now", and the caller must treat it that
@@ -298,14 +357,28 @@ export function htmlSourceLineCanvasPosition(
   // resolves once the block is laid out again.
   if (!isRendered(el)) return null
 
-  const localY = (el.offsetTop - context.scrollY) * (context.pageH / (context.iframeH || context.pageH || 1))
+  const rect = el.getBoundingClientRect()
+  const localY = rect.top * (context.pageH / (context.iframeH || context.pageH || 1))
+  const slide = el.closest<HTMLElement>('.scroll-page')
+  const slideRect = slide?.getBoundingClientRect()
+  const section = slide?.querySelector('section[data-index-h]')
+  const fragment = el.closest('.fragment')
+  const fragmentIndex = fragment?.getAttribute('data-fragment-index')
+  const localX = (slideRect ? slideRect.left + slideRect.width / 2 : rect.left)
+    * (context.pageW / (context.iframeW || context.pageW || 1))
   return {
     anchored: true,
     file: sourceFile,
     line: sourceLine,
     page: 0,
     shapeId: context.shapeId,
+    canvasX: context.pageX + localX,
     canvasY: context.pageY + localY,
+    ...(section ? { slide: {
+      indexh: Number(section.getAttribute('data-index-h')),
+      indexv: Number(section.getAttribute('data-index-v') || 0),
+      ...(fragmentIndex !== null && fragmentIndex !== undefined ? { fragmentCount: Number(fragmentIndex) + 1 } : {}),
+    } } : {}),
   }
 }
 

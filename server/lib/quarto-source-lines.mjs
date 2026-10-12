@@ -13,11 +13,11 @@
  *      trailing inline comment — before the heading's trailing `{...}`
  *      attribute block when it has one, because pandoc parses that block only
  *      while it ends the line; top-level fenced code and display math take
- *      an own-line comment before the block. Everything else is skipped —
- *      tight-list content (a trailing comment loosens `<li>a</li>` into
- *      `<li><p>a</p></li>`, measured), setext underlines, tables, div
- *      fences, shortcodes, footnotes, raw HTML, thematic breaks, and YAML
- *      front matter. Skipped blocks degrade gracefully through the reader's
+ *      an own-line comment before the block. Tight-list content uses an empty
+ *      inline span instead: a trailing comment loosens `<li>a</li>` into
+ *      `<li><p>a</p></li>`. Setext underlines, tables, div fences, shortcodes,
+ *      footnotes, raw HTML, thematic breaks, and YAML front matter are skipped.
+ *      Skipped blocks degrade gracefully through the reader's
  *      nearest-anchor fallback.
  *   2. Quarto renders the marked copy once.
  *   3. `stampQuartoSourceLines` transfers each sentinel onto its block as
@@ -104,6 +104,7 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
     .filter((line) => !/^\s*<!--tlda:\d+(?:@\d+)?-->\s*$/.test(line))
     .join('\n')
     .replace(/ <!--tlda:\d+(?:@\d+)?-->/g, '')
+    .replace(/ \[\]\{data-tlda-line="\d+"(?: data-tlda-file="\d+")?\}/g, '')
   const lines = clean.split('\n')
   const fmEnd = frontMatterEnd(lines)
   const md = new MarkdownIt({ html: true })
@@ -187,7 +188,6 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
         mark(index, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1, { endLine: end })
       }
     } else if (token.type === 'paragraph_open') {
-      if (token.hidden) continue
       // markdown-it does not know pandoc's `:::` divs, so text that starts on
       // the line under a fence -- every exercise and solution callout in the
       // QTM 285 sources -- arrives as one paragraph with the fence as its
@@ -230,7 +230,10 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
         if (DISPLAY_MATH_RE.test(lines[i] ?? '')) { touchesMath = true; break }
       }
       if (touchesMath) continue
-      mark(end - 1, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1, { endLine: end })
+      const marker = token.hidden
+        ? `[]{data-tlda-line="${start + 1}"${fileIndex === null ? '' : ` data-tlda-file="${fileIndex}"`}}`
+        : SENTINEL(start + 1, fileIndex)
+      mark(end - 1, ` ${marker}`, 'trailing', start + 1, { endLine: end })
     } else if (token.type === 'fence' || token.type === 'code') {
       if (token.level !== 0) continue
       mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1, { endLine: end })
@@ -273,6 +276,16 @@ export function stampQuartoSourceLines(html, { files = [], ranges = {} } = {}) {
   const walker = doc.createTreeWalker(doc.body ?? doc, NF.SHOW_COMMENT)
   const comments = []
   while (walker.nextNode()) comments.push(walker.currentNode)
+  // Empty inline spans keep tight lists tight through Pandoc. Once rendered,
+  // they use exactly the same stamping and whitespace removal as comments.
+  for (const span of doc.querySelectorAll('span[data-tlda-line]')) {
+    const line = span.getAttribute('data-tlda-line')
+    const fileIndex = span.getAttribute('data-tlda-file')
+    if (!/^\d+$/.test(line) || fileIndex !== null && !/^\d+$/.test(fileIndex)) continue
+    const comment = doc.createComment(`tlda:${line}${fileIndex === null ? '' : `@${fileIndex}`}`)
+    span.replaceWith(comment)
+    comments.push(comment)
+  }
 
   let stamped = 0
   let unstamped = 0

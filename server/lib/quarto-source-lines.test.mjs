@@ -46,16 +46,28 @@ test('fences take an own-line marker before the block, never inside it', () => {
   assert.ok(!lines.slice(fence, fence + 3).some(l => l.includes('tlda:')))
 })
 
-test('tight lists, setext, tables and div fences are skipped; text inside a div marks', () => {
+test('tight lists and div text mark; setext, tables and div fences are skipped', () => {
   const src = `# T\n\n- alpha\n- beta\n\nSetext\n======\n\n| a |\n|---|\n| 1 |\n\n::: {.callout-note}\nBody.\n:::\n`
   const { text, markers } = injectQuartoSourceLines(src)
-  // The tight items are hidden, the setext title spans two lines and the
+  // Tight items use spans; the setext title spans two lines and the
   // table rows have no 1:1 block. markdown-it reads the `:::` div (fences and
   // body together) as one paragraph; its body is marked, its fences are not.
-  assert.deepEqual(markers.map(m => m.line), [1, 14])
+  assert.deepEqual(markers.map(m => m.line), [1, 3, 4, 14])
+  assert.match(text, /- alpha \[\]\{data-tlda-line="3"\}/)
   assert.match(text, /^::: \{\.callout-note\}$/m)
   assert.match(text, /^Body\. <!--tlda:14-->$/m)
   assert.match(text, /^:::$/m)
+})
+
+test('tight-list spans stamp individual fragments without changing list structure', () => {
+  const source = '- First\n- Second\n'
+  const marked = injectQuartoSourceLines(source, { fileIndex: 0 })
+  assert.equal(injectQuartoSourceLines(marked.text, { fileIndex: 0 }).text, marked.text)
+  const rendered = '<ul><li class="fragment">First <span data-tlda-line="1" data-tlda-file="0"></span></li><li class="fragment">Second <span data-tlda-line="2" data-tlda-file="0"></span></li></ul>'
+  const result = stampQuartoSourceLines(rendered, { files: ['part.qmd'], ranges: { 'part.qmd': { 1: 1, 2: 2 } } })
+  assert.equal(result.stamped, 2)
+  assert.match(result.html, /<li class="fragment" data-source-line="2" data-source-end-line="2" data-source-file="part.qmd">Second<\/li>/)
+  assert.doesNotMatch(result.html, /<p>|data-tlda|<span/)
 })
 
 test('an exercise written directly under its fence marks its first text line', () => {

@@ -239,6 +239,37 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const here = slideBoxes(document)[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
   }, [document, currentSlide])
+
+  // Panning and source-editor scrolling also select a slide. Keep Next and
+  // the counter on the slide in view without refitting the reader's camera.
+  useEffect(() => {
+    let camera = editor.getCamera()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = editor.store.listen(() => {
+      const next = editor.getCamera()
+      if (next.x === camera.x && next.y === camera.y && next.z === camera.z) return
+      camera = next
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const vp = editor.getViewportPageBounds()
+        const x = (vp.minX + vp.maxX) / 2
+        const y = (vp.minY + vp.maxY) / 2
+        const boxes = slideBoxes(documentForFit(document, grownRectsRef.current))
+        const index = boxes.findIndex(b => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)
+        if (index < 0 || index === currentSlide) return
+        const box = boxes[index]
+        setCurrentSlide(index)
+        storeSlide(deckPositionKey(document.name), index)
+        setFragmentInfo(fragmentState.get(fragmentKeyForBox(box)) ?? null)
+        if (box.indexh !== undefined) {
+          slideIframe(box.shapeId)?.contentWindow?.postMessage(
+            { type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv ?? 0 }, '*',
+          )
+        }
+      }, 100)
+    })
+    return () => { unsubscribe(); clearTimeout(timer) }
+  }, [editor, document, currentSlide])
   // Re-assert the selected address once the deck can hear it.
   //
   // The mount-time goto cannot land: measured on a fresh load, it reaches the

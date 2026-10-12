@@ -70,10 +70,18 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
 
   const cameraCalls: Array<{ target: unknown; opts: unknown }> = []
+  let camera = { x: 0, y: 0, z: 1 }
+  const listeners = new Set<() => void>()
   const editor = {
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
-    setCamera: (target: unknown, opts: unknown) => { cameraCalls.push({ target, opts }) },
-    store: { get: (_id: string) => null },
+    getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
+    getCamera: () => camera,
+    setCamera: (target: typeof camera, opts: unknown) => {
+      camera = target
+      cameraCalls.push({ target, opts })
+      for (const listen of listeners) listen()
+    },
+    store: { get: (_id: string) => null, listen: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
   const counterText = () =>
     (document.querySelector('.slides-nav-counter')?.textContent ?? '').replace(/\s+/g, ' ').trim()
@@ -104,6 +112,19 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   // And the navigator still works afterwards.
   await clickFirstNext()
   assert.equal(counterText(), '3 / 3')
+
+  // A source scroll or manual pan selects the slide without asking the
+  // navigator to fit it. Its controls must follow without changing the camera.
+  cameraCalls.length = 0
+  await act(async () => {
+    camera = { x: 100, y: 80, z: 1 }
+    for (const listen of listeners) listen()
+    await new Promise(resolve => setTimeout(resolve, 150))
+  })
+  assert.equal(counterText(), '1 / 3', 'counter follows the actual camera')
+  assert.equal(cameraCalls.length, 0, 'following a pan does not refit it')
+  await clickFirstNext()
+  assert.equal(counterText(), '2 / 3', 'Next advances from the slide the reader is on')
 
   await act(async () => root.unmount())
 })
@@ -150,8 +171,9 @@ test('pre-diamond slide controls reset fragments when leaving a slide', async (t
 
   const editor = {
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
+    getCamera: () => ({ x: 0, y: 0, z: 1 }),
     setCamera: () => {},
-    store: { get: (_id: string) => null },
+    store: { get: (_id: string) => null, listen: () => () => {} },
   }
   const root = createRoot(document.getElementById('root')!)
   t.after(async () => {

@@ -22,9 +22,11 @@ function equal(actual: unknown, expected: unknown, label: string) {
 const SHAPE = { id: 'shape:page-0', props: { h: 1000, source: 'chapter.qmd', url: '/docs/p/chapter.html' } }
 const BOUNDS = { x: 0, y: 0, w: 800, h: 1000 }
 
-function element(opts: { rendered: boolean; offsetTop?: number; file?: string }) {
+function element(opts: { rendered: boolean; offsetTop?: number; top?: number; file?: string }) {
   return {
     offsetTop: opts.offsetTop ?? 400,
+    getBoundingClientRect: () => ({ top: opts.top ?? opts.offsetTop ?? 400, left: 0 }),
+    closest: () => null,
     getAttribute: (name: string) => (name === 'data-source-file' ? opts.file ?? null : null),
     getClientRects: () => (opts.rendered ? [{ width: 600, height: 20 }] : []),
   }
@@ -93,7 +95,7 @@ equal(
 registerIframe(docWith(element({ rendered: true, offsetTop: 400 })))
 const ok = htmlSourceLineCanvasPosition(SHAPE, BOUNDS, 29)
 equal(ok && (ok as { anchored: boolean }).anchored, true, 'a laid-out block resolves')
-equal(ok && (ok as { canvasY: number }).canvasY, 400, 'canvasY follows offsetTop at scale 1')
+equal(ok && (ok as { canvasY: number }).canvasY, 400, 'canvasY follows the document position at scale 1')
 
 // 6. THE FRAME HOLDS A DIFFERENT DOCUMENT. Nothing intercepts an ordinary
 //    in-frame navigation and `props.url` is not updated by one, so the shape
@@ -186,5 +188,17 @@ equal(
   equal(part && (part as { file: string }).file, 'part.qmd', 'and names the included file')
 }
 
+// Nested positioned containers make offsetTop local to the container.
+registerIframe(docWith(element({ rendered: true, offsetTop: 12, top: 712 })))
+const nested = htmlSourceLineCanvasPosition(SHAPE, BOUNDS, 29)
+equal(nested?.anchored ? nested.canvasY : null, 712, 'nested block uses its document position')
+
+// Same path, previous build: keep the anchor until this reload actually loads.
+const reloaded = { ...SHAPE, props: { ...SHAPE.props, url: '/docs/p/chapter.html?_tldaReload=new' } }
+registerIframe(docWith(element({ rendered: true })), '/docs/p/chapter.html?_tldaReload=old')
+equal(htmlSourceLineCanvasPosition(reloaded, BOUNDS, 29), null, 'old build cannot answer for the new build')
+registerIframe(docWith(element({ rendered: true })), '/docs/p/chapter.html?_tldaReload=new&_tldaShape=page')
+equal(htmlSourceLineCanvasPosition(reloaded, BOUNDS, 29)?.anchored, true, 'matching build resolves despite presentation parameters')
+
 htmlIframeElements.delete(SHAPE.id)
-console.log('htmlSourceAnchorResolve: 12 cases pass')
+console.log('htmlSourceAnchorResolve: 15 cases pass')
