@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ordinaryRootsToCompile } from './build-quarto-project.mjs'
@@ -29,6 +29,30 @@ test('a change to a root, or to a file it includes, compiles that root only', ()
     assert.deepEqual(ordinaryRootsToCompile(roots, dir, ['exams/midterm.qmd'], retained), ['exams/midterm.qmd'])
     assert.deepEqual(ordinaryRootsToCompile(roots, dir, ['exams/shared/code.qmd', 'notes/chip.md'], retained), ['exams/final.qmd'])
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('changed declared roots compile even when they are missing from projectDir', () => {
+  const missingRoots = [
+    'chapters/chapter-sampling-with-replacement.qmd',
+    'chapters/chapter-sampling-without-replacement.qmd',
+  ]
+  for (const root of missingRoots) {
+    const dir = mkdtempSync(join(tmpdir(), 'tlda-roots-missing-'))
+    try {
+      assert.equal(existsSync(join(dir, root)), false)
+      const rootDecisions = []
+      assert.deepEqual(
+        ordinaryRootsToCompile([root], dir, [root], retained, rootDecision => rootDecisions.push(rootDecision)),
+        [root],
+      )
+      assert.deepEqual(rootDecisions, [{
+        root,
+        exists: false,
+        retained: true,
+        closureChangeIntersection: { scanned: false, reason: 'changed-root' },
+      }])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
 })
 
 test('anything that is not a document, an unknown change set, or no retained build compiles every root', () => {

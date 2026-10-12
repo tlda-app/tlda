@@ -252,15 +252,49 @@ export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => 
  * retained artifact on this branch, and an unknown change set.
  */
 const DOCUMENT_RE = /\.(?:md|markdown|qmd|rmd)$/i
-export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRetained) {
-  if (!Array.isArray(changedFiles)) return declared
-  const changed = changedFiles.map(file => String(file).replace(/\\/g, '/').replace(/^\.?\/+/, ''))
-  if (changed.length === 0 || !changed.every(file => DOCUMENT_RE.test(file))) return declared
+export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRetained, onRootDecision = null) {
+  const normalize = file => String(file).replace(/\\/g, '/').replace(/^\.?\/+/, '')
+  const reportRoot = (root, retained, closureChangeIntersection) => {
+    if (!onRootDecision) return
+    onRootDecision({
+      root,
+      exists: existsSync(join(projectDir, normalize(root))),
+      retained,
+      closureChangeIntersection,
+    })
+  }
+  const reportUnscannedRoots = (reason) => {
+    if (!onRootDecision) return
+    for (const root of declared) {
+      reportRoot(root, !!hasRetained(root), { scanned: false, reason })
+    }
+  }
+
+  if (!Array.isArray(changedFiles)) {
+    reportUnscannedRoots('change-set-unavailable')
+    return declared
+  }
+  const changed = changedFiles.map(normalize)
+  if (changed.length === 0 || !changed.every(file => DOCUMENT_RE.test(file))) {
+    reportUnscannedRoots(changed.length === 0 ? 'empty-change-set' : 'non-document-change')
+    return declared
+  }
   const changedSet = new Set(changed)
   return declared.filter((root) => {
-    if (!hasRetained(root)) return true
+    const normalizedRoot = normalize(root)
+    if (changedSet.has(normalizedRoot)) {
+      reportRoot(root, !!hasRetained(root), { scanned: false, reason: 'changed-root' })
+      return true
+    }
+    const retained = !!hasRetained(root)
+    if (!retained) {
+      reportRoot(root, retained, { scanned: false, reason: 'no-retained-artifact' })
+      return true
+    }
     const closure = scanMarkdownDependencyClosure(root, projectDir, { includeNavigationLinks: false })
-    return closure.files.some(file => changedSet.has(file))
+    const intersection = closure.files.filter(file => changedSet.has(file))
+    reportRoot(root, retained, { scanned: true, files: intersection })
+    return intersection.length > 0
   })
 }
 

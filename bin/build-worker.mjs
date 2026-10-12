@@ -268,10 +268,29 @@ async function renderRelevance(msg, lifecycle) {
     // published source, which is enough: a root's closure can only differ in
     // this revision if a file in it changed, and that file is in the change.
     const ordinaryRoots = declaredRootOf(project)
-    const otherDocument = project?.format === 'qmd' && !forceRebuild && !Array.isArray(msg.liveRoots)
-      && ordinaryRoots.length > 0 && scopeChangedFiles.length > 0
-      && ordinaryRootsToCompile(ordinaryRoots, sourceDir(msg.name), scopeChangedFiles,
-        root => !!readArtifact(msg.name, root, msg.branch || 'main')).length === 0
+    let otherDocument = false
+    if (project?.format === 'qmd' && !forceRebuild && !Array.isArray(msg.liveRoots)
+      && ordinaryRoots.length > 0 && scopeChangedFiles.length > 0) {
+      const relevanceSourceDir = sourceDir(msg.name)
+      const rootDecisions = []
+      const rootsToCompile = ordinaryRootsToCompile(
+        ordinaryRoots,
+        relevanceSourceDir,
+        scopeChangedFiles,
+        root => !!readArtifact(msg.name, root, msg.branch || 'main'),
+        rootDecision => rootDecisions.push(rootDecision),
+      )
+      console.log(`[build-worker] ${msg.name}: ordinary-root relevance ${JSON.stringify({
+        sourceRevision: msg.sourceRevision,
+        sourceDir: relevanceSourceDir,
+        ordinaryRoots,
+        scopeChangedFiles,
+        liveRootsIsArray: Array.isArray(msg.liveRoots),
+        rootDecisions,
+        rootsToCompile,
+      })}`)
+      otherDocument = rootsToCompile.length === 0
+    }
     return {
       skip: (outsideTree || otherDocument) && !forceRebuild,
       reason: forceRebuild ? 'forced-rebuild' : otherDocument ? `read by no root (${scopeChangedFiles.join(', ')})` : decision.reason,
