@@ -1479,6 +1479,7 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_agents_alive ON agents(dead, last_seen DESC);
       CREATE INDEX IF NOT EXISTS idx_agents_friendly_name ON agents(friendly_name);
       CREATE INDEX IF NOT EXISTS idx_agents_friendly_name_lower ON agents(lower(friendly_name));
+      CREATE INDEX IF NOT EXISTS idx_agents_id_lower ON agents(lower(id));
       CREATE INDEX IF NOT EXISTS idx_recipients_unread ON recipients(event_id) WHERE read = 0;
     `);
 
@@ -7380,7 +7381,8 @@ export class FleetStore {
       SELECT agents.id, coalesce(agents.last_seen, agents.registered_at, '') AS seen_at,
              NULL AS from_ts, NULL AS to_ts
         FROM agents, json_each(CASE WHEN json_valid(agents.labels) THEN agents.labels ELSE '[]' END) AS label
-        WHERE lower(label.value) = ?
+        WHERE agents.dead = 0
+          AND lower(label.value) = ?
     `).all(...idAliases, q, q, q);
     // Lineage stack first — its order is occupancy order, which is what a
     // positional selector counts against — then every id the name reached, most

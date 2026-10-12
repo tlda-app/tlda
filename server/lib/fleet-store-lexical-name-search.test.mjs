@@ -175,6 +175,50 @@ test('an id names the same agent at every instant', () => withStore(store => {
   )
 }))
 
+test('label resolution skips dead agents while id and name-history selectors still resolve them', () => withStore(store => {
+  const now = '2026-10-12T00:00:00.000Z'
+  store.upsertAgent({
+    id: 'fleet:alive-label-holder',
+    friendly_name: 'alive-label-holder',
+    labels: ['search-target'],
+    registered_at: now,
+    last_seen: now,
+  })
+  store.upsertAgent({
+    id: 'fleet:dead-label-holder',
+    friendly_name: 'dead-label-holder',
+    labels: ['search-target'],
+    registered_at: now,
+    last_seen: now,
+    dead: true,
+  })
+
+  assert.deepEqual(
+    store.resolveAgentSpans({ fragment: 'search-target' }).map(span => span.id),
+    ['fleet:alive-label-holder'],
+    'a label selector resolves living holders only',
+  )
+  assert.deepEqual(
+    store.resolveAgentSpans({ fragment: 'fleet:dead-label-holder' }).map(span => span.id),
+    ['fleet:dead-label-holder'],
+    'an explicit id still resolves a dead agent',
+  )
+  assert.deepEqual(
+    store.resolveAgentSpans({ fragment: 'dead-label-holder' }).map(span => span.id),
+    ['fleet:dead-label-holder'],
+    'a name-history selector still resolves a dead agent',
+  )
+}))
+
+test('the agent id resolver uses its lower-case expression index', () => withStore(store => {
+  const plan = store.db.prepare(`
+    EXPLAIN QUERY PLAN
+    SELECT id FROM agents WHERE lower(id) IN (?, ?)
+  `).all('fleet:alive-label-holder', 'alive-label-holder')
+  const detail = plan.map(row => row.detail).join('\n')
+  assert.match(detail, /SEARCH agents USING INDEX idx_agents_id_lower/)
+}))
+
 test('a name the fleet has never used resolves to nothing, not to everything', () => withStore(store => {
   seedHandoff(store)
   assert.deepEqual(store.resolveAgentSpans({ fragment: 'nobody-at-all' }), [])
