@@ -45,7 +45,7 @@ export function formatHighlight(annotation) {
 /**
  * Format a math-note annotation.
  * @param {object} annotation - annotation object with fields:
- *   color, sortLine, page, text, id
+ *   color, sortLine, page, text, id, choices, selectedChoice
  * @returns {string}
  */
 export function formatNote(annotation) {
@@ -54,6 +54,14 @@ export function formatNote(annotation) {
   let out = `[note] ${annotation.color || 'yellow'} ${lineRef}${fileRef}`
   const noteText = annotation.text || ''
   if (noteText) out += `\n  "${noteText}"`
+  const choices = Array.isArray(annotation.choices) ? annotation.choices : null
+  if (choices?.length) {
+    out += `\n  choices: ${choices.join(' | ')}`
+    const sel = annotation.selectedChoice
+    if (Number.isInteger(sel) && sel >= 0 && sel < choices.length) {
+      out += `\n  selected: ${choices[sel]}`
+    }
+  }
   return out
 }
 

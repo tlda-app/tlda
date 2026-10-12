@@ -23,13 +23,14 @@ type Rec = {
   x: number
   y: number
   isLocked?: boolean
-  props: { w: number; h: number; url?: string }
+  props: { w: number; h: number; url?: string; source?: string }
 }
 
 function makeEditor(shapes: Rec[]) {
   const byId = new Map<string, Rec>(shapes.map(s => [s.id, { ...s, props: { ...s.props } }]))
   const puts: Rec[][] = []
   const removed: string[][] = []
+  let ignoreShapeLock = false
   const editor = {
     getCurrentPageShapes: () => [...byId.values()],
     getShape: (id: string) => byId.get(id),
@@ -37,7 +38,18 @@ function makeEditor(shapes: Rec[]) {
       for (const s of news) byId.set(s.id, { ...s, props: { ...(s.props || {}) } })
     },
     deleteShapes: (ids: string[]) => { for (const id of ids) byId.delete(id) },
-    sendToBack: (_ids: string[]) => {},
+    run: (fn: () => void, options?: { ignoreShapeLock?: boolean }) => {
+      const previous = ignoreShapeLock
+      ignoreShapeLock = options?.ignoreShapeLock ?? previous
+      try { fn() } finally { ignoreShapeLock = previous }
+    },
+    sendToBack: (ids: string[]) => {
+      for (const id of ids) {
+        if (byId.get(id)?.isLocked) {
+          equal(ignoreShapeLock, true, 'locked document can be ordered below annotations')
+        }
+      }
+    },
     store: {
       remove: (ids: string[]) => { removed.push(ids); for (const id of ids) byId.delete(id) },
       put: (recs: Rec[]) => { puts.push(recs); for (const r of recs) byId.set(r.id, r) },
@@ -63,7 +75,7 @@ function doc(pages: ReturnType<typeof page>[]) {
 }
 
 function deckShape(url: string, w = 36120, h = 1000): Rec {
-  return { id: DECK_ID, type: 'html-page', x: 0, y: 0, isLocked: true, props: { w, h, url } }
+  return { id: DECK_ID, type: 'html-page', x: 0, y: 0, isLocked: true, props: { w, h, url, source: '' } }
 }
 
 // 1. TOKEN-ONLY — the regression. Same bounds, served URL tokened: no put,

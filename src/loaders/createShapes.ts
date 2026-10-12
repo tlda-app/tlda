@@ -118,7 +118,11 @@ function sendDocumentPagesToBack(editor: Editor) {
       (s.type as string) === 'zoomable-image' ||
       s.type === 'image')
     .map(s => s.id)
-  if (ids.length > 0) editor.sendToBack(ids)
+  // Pages stay locked against user moves, but that lock also makes tldraw
+  // discard sendToBack's index update. A transparent page iframe then captures
+  // clicks on annotations visible underneath it. Only bypass the lock while
+  // restoring the existing document-below-annotations ordering.
+  if (ids.length > 0) editor.run(() => editor.sendToBack(ids), { ignoreShapeLock: true })
 }
 
 /**

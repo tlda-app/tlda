@@ -1,0 +1,14 @@
+[
+  {
+    "file": "src/loaders/createShapes.ts",
+    "unchangedDiagnostics": {
+      "2 @typescript-eslint/no-explicit-any Unexpected any. Specify a different type.": 2
+    }
+  },
+  {
+    "file": "tests/slides-source-history.test.ts",
+    "unchangedDiagnostics": {
+      "2 @typescript-eslint/no-explicit-any Unexpected any. Specify a different type.": 4
+    }
+  }
+]

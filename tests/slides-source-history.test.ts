@@ -14,6 +14,7 @@ function editorFor(initial: any[] = []) {
     getCurrentPageShapes: () => [...shapes.values()],
     getShape: (id: string) => shapes.get(id),
     createShapes: put,
+    run: (fn: () => void) => fn(),
     sendToBack() {},
     store: { put, remove: (ids: string[]) => ids.forEach(id => shapes.delete(id)) },
   } as any
