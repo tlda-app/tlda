@@ -1922,6 +1922,71 @@ const FLEET_DAEMON_PIDFILE = join(homedir(), '.config', 'tlda', `fleet-daemon${D
 const FLEET_DAEMON_SOCKET = daemonLifecycleSocketPath(CONFIG_DIR, DAEMON_WORLD_NAME)
 const FLEET_DAEMON_LABEL = `com.tlda.fleet-daemon${DAEMON_WORLD_SUFFIX}`
 const FLEET_DAEMON_PLIST = join(homedir(), 'Library', 'LaunchAgents', `${FLEET_DAEMON_LABEL}.plist`)
+
+/**
+ * Every process running a fleet daemon other than the one launchd supervises.
+ *
+ * `daemon status` used to report only the launchd job, so a daemon started by
+ * hand -- from a worktree, a stale clone, a test harness -- was invisible to the
+ * one command whose job is to say what is running. On 2026-10-11 three were live
+ * at once: the supervised one, one from a worktree up 25 hours, and one a test
+ * run had started minutes earlier. They contended for the same fleet websocket,
+ * `project push` answered "daemon websocket is not connected", no build could be
+ * triggered, and the author spent the evening reading a render thirteen hours
+ * old. `daemon status` said everything was fine, because what it reports was
+ * fine. The omission was the defect.
+ *
+ * Identity comes from launchd rather than from a path: whatever pid launchd
+ * reports is the supervised one, and any other process running the daemon is
+ * not, whichever checkout it came from.
+ */
+function otherFleetDaemonProcesses(supervisedPid) {
+  let listing
+  try {
+    listing = execFileSync('/bin/ps', ['-eo', 'pid=,etime=,command='], { encoding: 'utf8' })
+  } catch {
+    return null  // Cannot enumerate; say so rather than imply none exist.
+  }
+  const found = []
+  for (const line of listing.split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/)
+    if (!match) continue
+    const pid = parseInt(match[1], 10)
+    if (!pid || pid === supervisedPid || pid === process.pid) continue
+    const argv = match[3].split(/\s+/)
+    // The script must appear as an argument that is a PATH to it, not merely as
+    // a string somewhere in the command line. Anything that mentions the daemon
+    // -- a shell running a script about it, an editor with it open, a grep -- is
+    // not a daemon, and reporting one as unsupervised would send the reader
+    // hunting a process that was never the problem. The real cases all carry an
+    // absolute path, which is what this requires.
+    const script = argv.find(token => token.endsWith('/fleet-daemon.mjs'))
+    if (!script) continue
+    // And it has to be node executing it: `node … /…/fleet-daemon.mjs`.
+    if (!/\bnode$/.test(argv[0]) && !argv.some(token => /\bnode$/.test(token))) continue
+    found.push({ pid, uptime: match[2], script })
+  }
+  return found
+}
+
+function reportUnsupervisedFleetDaemons(supervisedPid) {
+  const others = otherFleetDaemonProcesses(supervisedPid)
+  if (others === null) {
+    console.error(yellow('  could not enumerate processes, so unsupervised daemons are unchecked here'))
+    return
+  }
+  if (!others.length) return
+  console.error('')
+  console.error(red(`UNSUPERVISED: ${others.length} other process(es) are running a fleet daemon.`))
+  for (const { pid, uptime, script } of others) {
+    console.error(red(`  pid ${pid}  up ${uptime}  ${script}`))
+  }
+  console.error(dim('  They contend for the same fleet websocket as the supervised daemon, which'))
+  console.error(dim('  shows up as source pushes failing with "daemon websocket is not connected"'))
+  console.error(dim('  and builds that never trigger. Stop each one:'))
+  for (const { pid } of others) console.error(dim(`    kill ${pid}`))
+}
+
 const _cliDir = dirname(fileURLToPath(import.meta.url))
 const _cliDaemonScript = join(_cliDir, '..', 'bin', 'fleet-daemon.mjs')
 let _cliDaemonIdentity = { isWorktree: false, mainCheckoutPath: null }
@@ -3351,6 +3416,7 @@ async function cmdFleetWatch(sub) {
         if (connectedTarget) console.log(dim(`  Last WS target: ${connectedTarget}`))
         console.log(dim(`  Plist: ${FLEET_DAEMON_PLIST}`))
         console.log(dim(`  Log: ${FLEET_DAEMON_LOGFILE}`))
+        reportUnsupervisedFleetDaemons(pidLine ? parseInt(pidLine.split('=')[1].trim(), 10) : 0)
         return
       } catch {
         // Expected when a plist exists on disk but the launchd job is not loaded.
@@ -3370,6 +3436,7 @@ async function cmdFleetWatch(sub) {
       } catch {}
     }
     console.log(red('Fleet daemon not running.'))
+    reportUnsupervisedFleetDaemons(0)
     return
   }
 
