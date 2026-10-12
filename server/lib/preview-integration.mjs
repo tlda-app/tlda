@@ -13,8 +13,10 @@
  * alone, exactly like the trigger it replaces.
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
 import lockfile from 'proper-lockfile'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
@@ -25,18 +27,10 @@ import { assembleCourseAppSite } from './course-app-build.mjs'
 import { ROOT_REDIRECT, moveAppBook } from './course-publication-build.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy } from './publish-copy.mjs'
 
-export const PREVIEW_SEED_BASE_URL = 'https://qtm285.github.io'
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
 
-// Served-tree files the pipeline carries rather than generates: the landing
-// (hand-maintained; no template or generator exists) plus vendor/hand assets
-// with no course source. Everything else under static/ comes from the linked
-// integration, so a dropped member vanishes instead of lingering.
-const CARRIED_STATIC_TOP = ['index.html']
-const CARRIED_STATIC_DIRS = ['css', 'images']
-const CARRIED_BOOK_FILES = ['classroom-index.js']
-
-const LOCAL_ASSET_REF = /(?:href|src)="([^"#]+?)"/g
+const LOCAL_LINK_REF = /<a\b[^>]*\bhref=(["'])(.*?)\1/gi
+const execFileAsync = promisify(execFile)
 
 function newestRetained(project, root, branch, storeRoot) {
   const builds = listRootArtifacts(project, root, branch, storeRoot)
@@ -58,17 +52,13 @@ export function readIntegrationArtifact(project, root, branch, storeRoot) {
 }
 
 /**
- * Manifest items with a member project behind them. Solutions renders have
- * no projects (nothing builds them as members) and are reported, not linked.
+ * Manifest roots with a member project behind them. Multiple output pages
+ * remain attached to their one declared source root.
  */
 export function integrationItems(spec, projectsDir) {
   const items = []
   const skipped = []
   for (const source of [...(spec.documents || []), ...(spec.decks || [])]) {
-    if (/\.solutions\.qmd$/i.test(source)) {
-      skipped.push({ source, reason: 'solutions have no member project' })
-      continue
-    }
     const project = bookItemProjectName(source)
     if (!existsSync(join(projectsDir, project))) {
       skipped.push({ source, reason: `no member project ${project}` })
@@ -76,7 +66,7 @@ export function integrationItems(spec, projectsDir) {
     }
     items.push({ project, root: source, branch: 'main' })
   }
-  return { items, skipped, assets: [...(spec.assets || [])] }
+  return { items, skipped, assets: [...(spec.assets || [])], outputs: [...(spec.outputs || [])] }
 }
 
 function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
@@ -96,30 +86,33 @@ function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
   return skipped
 }
 
-function collectLocalAssetRefs(html) {
-  const refs = new Set()
-  for (const match of html.matchAll(LOCAL_ASSET_REF)) {
-    const ref = match[1].trim()
-    if (!ref || /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(ref)) continue
-    refs.add(ref.split('?')[0])
+function landingLinksNotCarried(html, staticDir) {
+  const missing = new Set()
+  const base = 'https://tlda-preview.invalid/static/'
+  const root = resolve(staticDir)
+  for (const match of html.matchAll(LOCAL_LINK_REF)) {
+    const href = match[2].trim()
+    let parsed
+    try { parsed = new URL(href, base) } catch { continue }
+    if (parsed.origin !== 'https://tlda-preview.invalid') continue
+    let rel = parsed.pathname
+    if (rel.startsWith('/static/')) rel = rel.slice('/static/'.length)
+    else rel = rel.replace(/^\/+/, '')
+    let decoded
+    try { decoded = decodeURIComponent(rel) } catch { decoded = rel }
+    const target = resolve(root, decoded)
+    if (target !== root && !target.startsWith(`${root}${sep}`)) continue
+    if (!existsSync(target)) missing.add(href)
   }
-  return [...refs]
-}
-
-async function fetchText(fetchImpl, url) {
-  const response = await fetchImpl(url)
-  if (!response.ok) throw new Error(`seed fetch failed: ${url} returned ${response.status}`)
-  return await response.text()
+  return [...missing]
 }
 
 /**
- * The static half: linked member bytes under book/, the carried landing,
- * vendor assets, and the linker's manifests at the half root. First run with
- * no served tree seeds the carried files from the published site (read-only;
- * logged); afterwards the served tree is the source and the seed is never
- * re-fetched.
+ * The static half: linked member bytes under book/, the landing rendered from
+ * the current index source, its course-owned resources, and the linker's
+ * manifests at the half root.
  */
-export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = [], servedStaticDir, staticDir, seedBaseUrl = PREVIEW_SEED_BASE_URL, fetchImpl = fetch, log = () => {} }) {
+export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = [], staticDir, log = () => {} }) {
   mkdirSync(staticDir, { recursive: true })
   const bookDir = join(staticDir, 'book')
   rmSync(bookDir, { recursive: true, force: true })
@@ -132,46 +125,23 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
     if (!courseDir || !existsSync(courseDir)) throw new Error('preview integration assets require an existing courseDir')
     skippedAssets = copyCourseAssetsToBook(courseDir, bookDir, assets, log)
   }
-  const servedBookDir = servedStaticDir ? join(servedStaticDir, 'book') : null
-  const servedExists = name => servedStaticDir && existsSync(join(servedStaticDir, name))
-  const seedFile = async (rel, dest) => {
-    const text = await fetchText(fetchImpl, `${seedBaseUrl}/static/${rel}`)
-    mkdirSync(dirname(dest), { recursive: true })
-    writeFileSync(dest, text)
-  }
-  // Seed once, carry forever: when a served tree stands it is the complete
-  // carried set, so no fetch runs (a file absent there was absent at seed).
-  // Only a missing served tree seeds from the published site.
-  const seeding = !servedStaticDir
-  let seeded = false
-  for (const name of CARRIED_STATIC_TOP) {
-    const dest = join(staticDir, name)
-    if (servedExists(name)) cpSync(join(servedStaticDir, name), dest)
-    else if (seeding) { await seedFile(name, dest); seeded = true }
-  }
-  for (const dir of CARRIED_STATIC_DIRS) {
-    const dest = join(staticDir, dir)
-    if (servedExists(dir)) cpSync(join(servedStaticDir, dir), dest, { recursive: true })
-    else if (seeding) {
-      const landing = readFileSync(join(staticDir, 'index.html'), 'utf8')
-      const refs = collectLocalAssetRefs(landing).filter(ref => ref === dir || ref.startsWith(`${dir}/`))
-      for (const ref of refs) await seedFile(ref, join(staticDir, ref))
-      seeded = true
-    }
-  }
-  for (const name of CARRIED_BOOK_FILES) {
-    const dest = join(bookDir, name)
-    if (servedBookDir && existsSync(join(servedBookDir, name))) cpSync(join(servedBookDir, name), dest)
-    else if (seeding) {
-      try { await seedFile(`book/${name}`, dest); seeded = true }
-      catch { log(`[preview-integration] book asset ${name} absent from served tree and seed; skipping`) }
-    }
-  }
+  const renderer = join(courseDir, 'bin', 'render-landing-page.py')
+  const index = join(courseDir, 'index.qmd')
+  if (!existsSync(renderer)) throw new Error(`course landing renderer is absent: ${renderer}`)
+  if (!existsSync(index)) throw new Error(`course landing input is absent: ${index}`)
+  const rendered = await execFileAsync('python3', [renderer, index, staticDir], {
+    cwd: courseDir,
+    encoding: 'utf8',
+    maxBuffer: 4 * 1024 * 1024,
+  })
+  if (rendered.stdout.trim()) log(`[preview-integration] ${rendered.stdout.trim()}`)
+  const landing = readFileSync(join(staticDir, 'index.html'), 'utf8')
+  const missingLinks = landingLinksNotCarried(landing, staticDir)
+  for (const href of missingLinks) log(`[preview-integration] landing link not carried: ${href}`)
   for (const name of ['page-info.json', 'toc.json']) {
     if (existsSync(join(bookDir, name))) cpSync(join(bookDir, name), join(staticDir, name))
   }
-  if (seeded) log('[preview-integration] seeded carried static files from the published site (one-time)')
-  return { bookDir, skippedAssets }
+  return { bookDir, skippedAssets, missingLinks }
 }
 
 function integrationManifestEntry({ linked, spec, contentTime }) {
@@ -210,7 +180,7 @@ function readState(statePath) {
 export async function runPreviewIntegration({
   courseDir, projectsDir, storeRoot, branch = 'main',
   staticDir, distDir, configDir, receiverUrl, secret,
-  statePath, seedBaseUrl = PREVIEW_SEED_BASE_URL, fetchImpl = fetch,
+  statePath,
   workRoot = tmpdir(), log = console.log,
 }) {
   for (const [label, dir] of [['courseDir', courseDir], ['projectsDir', projectsDir], ['storeRoot', storeRoot]]) {
@@ -226,7 +196,7 @@ export async function runPreviewIntegration({
 
   async function runLocked() {
     const spec = await deriveCourseBookSpec(courseDir, () => {})
-    const { items, skipped, assets } = integrationItems(spec, projectsDir)
+    const { items, skipped, assets, outputs } = integrationItems(spec, projectsDir)
     const linked = []
     const missing = []
     const retainedAts = []
@@ -260,7 +230,7 @@ export async function runPreviewIntegration({
       report = linkBook({
         project: 'course-publication', branch,
         items: linked, declaredRoots: linked.map(item => item.root),
-        declaredEntries, into: linkedBookDir, storeRoot, log,
+        declaredEntries, outputs, into: linkedBookDir, storeRoot, log,
       })
       // The app compiler reads page-info.json at the built root, beside _book.
       const linkedPageInfoPath = join(linkedBookDir, 'page-info.json')
@@ -285,16 +255,14 @@ export async function runPreviewIntegration({
       const staging = join(workDir, 'staging')
       mkdirSync(staging, { recursive: true })
       writeFileSync(join(staging, 'index.html'), ROOT_REDIRECT)
-      const previousStaticDir = join(staticDir, 'static')
       const staticHalf = await assembleStaticHalf({
         linkedBookDir,
         courseDir,
         assets,
-        servedStaticDir: existsSync(join(previousStaticDir, 'index.html')) ? previousStaticDir : null,
-        staticDir: join(staging, 'static'), seedBaseUrl, fetchImpl, log,
+        staticDir: join(staging, 'static'), log,
       })
       const skipped = [...notCarried, ...staticHalf.skippedAssets]
-      const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'))
+      const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log)
       moveAppBook(join(staging, 'app'), app)
       const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({
@@ -304,13 +272,13 @@ export async function runPreviewIntegration({
       const manifest = await previewManifest(staging)
       const state = readState(statePath)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
-        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped }
+        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped, landingLinksNotCarried: staticHalf.missingLinks }
       }
       const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
       mkdirSync(dirname(statePath), { recursive: true })
       writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: linked.length }, null, 2)}\n`)
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}, pointed at ${patched.config.store.ws}`)
-      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped }
+      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {
       if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
       else rmSync(workDir, { recursive: true, force: true })

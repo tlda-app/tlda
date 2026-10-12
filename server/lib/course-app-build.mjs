@@ -23,15 +23,12 @@ function inside(root, path) {
 
 function sourceForRenderedTarget(courseDir, target) {
   if (!target.endsWith('.html')) return null
-  const direct = target.replace(/\.html$/i, '.qmd')
-  const candidates = [direct]
   if (target.endsWith('-solutions.html')) {
-    candidates.unshift(target.replace(/-solutions\.html$/i, '.solutions.qmd'))
+    const master = target.replace(/-solutions\.html$/i, '.qmd')
+    return existsSync(join(courseDir, master)) ? master : null
   }
-  for (const candidate of candidates) {
-    if (existsSync(join(courseDir, candidate))) return candidate
-  }
-  return null
+  const direct = target.replace(/\.html$/i, '.qmd')
+  return existsSync(join(courseDir, direct)) ? direct : null
 }
 
 /**
@@ -98,6 +95,11 @@ export function deriveCourseAppSpec(courseDir, indexFile) {
       } else if (existsSync(join(root, target))) {
         links.push(target)
         addUnique(assets, target)
+      } else if (generatedHtml) {
+        // The landing renderer preserves every Schedule link. A target with
+        // no current source or carried asset is reported by preview integration
+        // and omitted from book membership until its source is ready.
+        links.push(target)
       } else {
         throw new Error(`${indexPath}: published link has no course input: ${published}`)
       }
@@ -270,12 +272,17 @@ export function mergeStaticScheduleLinks(appHtml, staticHtml, isDeclaredMember) 
  * against the same membership.
  */
 export function scheduleDeclaredNames(spec) {
-  return new Set([...spec.documents, ...spec.decks, ...spec.assets].flatMap(source => {
+  const names = [...spec.documents, ...spec.decks, ...spec.assets].flatMap(source => {
     const rendered = source.replace(/\.qmd$/i, '.html')
     const names = [source, rendered, `book/${rendered}`, `book/${source}`]
     if (source.endsWith('-slides.qmd')) names.push(`decks/${source.replace(/\.qmd$/i, '.html')}`)
     return names
-  }))
+  })
+  for (const output of spec.outputs || []) {
+    if (typeof output?.file !== 'string') continue
+    names.push(output.file, `book/${output.file}`)
+  }
+  return new Set(names)
 }
 
 /**
@@ -300,12 +307,20 @@ function mergeAppIndexSchedule(outputDir, indexFile, spec) {
 }
 
 /** Explicitly linked downloads are publication artifacts, not Quarto pages. */
-export function copyCourseAppAssets(courseDir, outputDir, spec) {
+export function copyCourseAppAssets(courseDir, outputDir, spec, log = console.log) {
+  const skipped = []
   for (const rel of spec.assets) {
+    const source = join(courseDir, rel)
+    if (!existsSync(source)) {
+      skipped.push({ source: rel, reason: 'asset missing' })
+      log(`[course-app] skipped ${rel}: asset missing`)
+      continue
+    }
     const destination = join(outputDir, rel)
     mkdirSync(dirname(destination), { recursive: true })
-    cpSync(join(courseDir, rel), destination)
+    cpSync(source, destination)
   }
+  return skipped
 }
 
 /**
@@ -315,7 +330,7 @@ export function copyCourseAppAssets(courseDir, outputDir, spec) {
  * every page from that source, never source to one page. Shared with the
  * chapter post-hook, which refreshes the same derived manifests live.
  */
-export function selectMembershipPages(allPages, sources) {
+export function selectMembershipPages(allPages, sources, outputs = null) {
   const pagesBySource = new Map()
   for (const page of allPages) {
     const source = page?.source?.file
@@ -323,7 +338,32 @@ export function selectMembershipPages(allPages, sources) {
     if (!pagesBySource.has(source)) pagesBySource.set(source, [])
     pagesBySource.get(source).push(page)
   }
-  return sources.flatMap(source => pagesBySource.get(source) || [])
+  if (!Array.isArray(outputs) || outputs.length === 0) {
+    return sources.flatMap(source => pagesBySource.get(source) || [])
+  }
+  const pageByFile = new Map(allPages.map(page => [normalizePageFile(page.file), page]))
+  const outputsBySource = new Map()
+  const seenOutputs = new Set()
+  for (const output of outputs) {
+    if (!output || typeof output.source !== 'string' || typeof output.file !== 'string') continue
+    const key = `${output.source}\0${normalizePageFile(output.file)}`
+    if (seenOutputs.has(key)) continue
+    seenOutputs.add(key)
+    if (!outputsBySource.has(output.source)) outputsBySource.set(output.source, [])
+    outputsBySource.get(output.source).push(output)
+  }
+  return sources.flatMap(source => (outputsBySource.get(source) || []).map(output => {
+    const page = pageByFile.get(normalizePageFile(output.file))
+    if (!page) throw new Error(`declared course output is absent from the TLDA build: ${output.file} (${source})`)
+    if (page?.source?.file !== source) {
+      throw new Error(`declared course output ${output.file} belongs to ${page?.source?.file || 'an unknown source'}, expected ${source}`)
+    }
+    return page
+  }))
+}
+
+function normalizePageFile(file) {
+  return String(file || '').replace(/\\/g, '/').replace(/^_book\//, '')
 }
 
 /**
@@ -342,7 +382,7 @@ export function filterTocToSelected(oldToc, allPages, pages, membershipSources) 
 }
 
 /** Compile an already-built TLDA project into the published course app tree. */
-export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null) {
+export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null, log = console.log) {
   const sourceRoot = resolve(courseDir)
   const builtRoot = resolve(builtDir)
   const outputRoot = resolve(outputDir)
@@ -367,10 +407,11 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
   const membership = await deriveCourseBookSpec(courseDir)
   const announcementSpec = deriveCourseAppSpec(courseDir, indexFile)
   const membershipSources = new Set([...membership.documents, ...membership.decks])
-  const membershipPages = values => values.flatMap(source =>
-    membershipSources.has(source) && pagesBySource.has(source) ? pagesBySource.get(source) : [])
+  const membershipPages = values => selectMembershipPages(
+    allPages, values.filter(source => membershipSources.has(source)), membership.outputs,
+  )
   const renderedSourcePages = values => suppliedSpec
-    ? values.flatMap(source => pagesBySource.has(source) ? pagesBySource.get(source) : [])
+    ? selectMembershipPages(allPages, values, suppliedSpec.outputs)
     : []
   const spec = {
     ...announcementSpec,
@@ -379,6 +420,8 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
     assets: suppliedSpec
       ? [...new Set([...announcementSpec.assets, ...suppliedSpec.assets])]
       : announcementSpec.assets,
+    outputs: [...new Map([...(membership.outputs || []), ...(suppliedSpec?.outputs || [])]
+      .map(output => [`${output.source}\0${normalizePageFile(output.file)}`, output])).values()],
     links: suppliedSpec
       ? [...new Set([...announcementSpec.links, ...suppliedSpec.links])]
       : announcementSpec.links,
@@ -386,17 +429,18 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
   const wantedSources = [...spec.documents, ...spec.decks]
   const missing = wantedSources.filter(source => !pagesBySource.has(source))
   if (missing.length) throw new Error(`declared course input is absent from the TLDA build: ${missing.join(', ')}`)
-  const pages = selectMembershipPages(allPages, wantedSources)
+  const pages = selectMembershipPages(allPages, wantedSources, spec.outputs)
 
   rmSync(outputDir, { recursive: true, force: true })
   mkdirSync(dirname(outputDir), { recursive: true })
   cpSync(builtDir, outputDir, { recursive: true })
   const selectedFiles = new Set(pages.map(page => page.file))
+  const selectedSources = new Set(pages.map(page => page?.source?.file).filter(Boolean))
   for (const page of allPages) {
     if (selectedFiles.has(page.file)) continue
     rmSync(join(outputDir, page.file), { force: true })
     const source = page?.source?.file
-    if (source) rmSync(join(outputDir, source), { force: true })
+    if (source && !selectedSources.has(source)) rmSync(join(outputDir, source), { force: true })
     const support = join(outputDir, page.file.replace(/\.html$/i, '_files'))
     if (existsSync(support) && statSync(support).isDirectory()) rmSync(support, { recursive: true, force: true })
   }
@@ -407,7 +451,7 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
     : pages.map((page, index) => ({ title: page.title, level: page.variant === 'slides' ? 'section' : 'chapter', page: index + 1 }))
   writeFileSync(join(outputDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
   writeFileSync(join(outputDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)
-  copyCourseAppAssets(courseDir, outputDir, spec)
+  copyCourseAppAssets(courseDir, outputDir, spec, log)
   mergeAppIndexSchedule(outputDir, indexFile, spec)
   writeFileSync(join(outputDir, 'course-app-spec.json'), `${JSON.stringify(spec, null, 2)}\n`)
   return { spec, pages, toc }

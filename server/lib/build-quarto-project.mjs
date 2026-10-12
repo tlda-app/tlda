@@ -264,6 +264,26 @@ export function ordinaryRootsToCompile(declared, projectDir, changedFiles, hasRe
   })
 }
 
+async function withProjectPreRenderDisabled(projectDir, render) {
+  const configPath = ['_quarto.yml', '_quarto.yaml', '_quarto_book.yml', '_quarto_book.yaml']
+    .map(name => join(projectDir, name))
+    .find(path => existsSync(path))
+  if (!configPath) return render()
+  const original = readFileSync(configPath, 'utf8')
+  const document = parseDocument(original)
+  if (document.errors.length) {
+    throw new Error(`${configPath}: ${document.errors.map(error => error.message).join('; ')}`)
+  }
+  if (!document.hasIn(['project', 'pre-render'])) return render()
+  document.setIn(['project', 'pre-render'], [])
+  writeFileSync(configPath, document.toString())
+  try {
+    return await render()
+  } finally {
+    writeFileSync(configPath, original)
+  }
+}
+
 export async function buildQuartoProject(name, log = console.log, {
   projectDir,
   outputDir,
@@ -350,9 +370,32 @@ export async function buildQuartoProject(name, log = console.log, {
     // order does not matter; both restores run even if the first throws.
     const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
     const marked = prepareMarkedQuartoRoot(projectDir, root, log)
-    let result
+    let results
     try {
-      result = await compileQuartoRoot({ projectDir, root, name, log })
+      const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
+        && !/\.(?:handout|solutions)\.qmd$/i.test(root)
+      const stem = root.replace(/\.qmd$/i, '')
+      const masterResult = await compileQuartoRoot({
+        projectDir, root, name, log,
+        ...(isHomeworkMaster ? {
+          outputFile: `${basename(stem)}-solutions.html`,
+          withholdSolutions: false,
+        } : {}),
+      })
+      if (!isHomeworkMaster) {
+        results = [masterResult]
+      } else {
+        const handoutRoot = `${stem}.handout.qmd`
+        if (!existsSync(join(projectDir, handoutRoot))) {
+          throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
+        }
+        const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
+          compileQuartoRoot({ projectDir, root: handoutRoot, name, log }))
+        results = [masterResult, templateResult]
+        for (const output of results) {
+          if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files)
+        }
+      }
     } finally {
       try {
         restoreMarkedQuartoRoot(projectDir, root, marked, log)
@@ -360,7 +403,6 @@ export async function buildQuartoProject(name, log = console.log, {
         restoreErrorTolerantQuartoRoot(tolerant)
       }
     }
-    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log, marked.files)
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's
     // whole premise is that a retained result survives things that happen
@@ -378,7 +420,7 @@ export async function buildQuartoProject(name, log = console.log, {
     // fourteen hours, 4G, on a disk at 100% where every render then fails on
     // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
     // closes the other two, success and a throwing retention.
-    const staged = stageRootOutput(projectDir, root, result.outputPath, log, buildId)
+    const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
     let retained
     try {
       retained = retainArtifact({
@@ -403,8 +445,9 @@ export async function buildQuartoProject(name, log = console.log, {
     // to say where the difference went. Skip's bar is `edit -> screen in 10
     // seconds or less`, and a total with no decomposition cannot be worked on.
     const retainMs = Date.now() - retainStartedAt
-    compiled.push({ root, ms: result.ms, buildId: retained.buildId, retainMs })
-    log(`[qmd] retained ${root} as ${retained.buildId}: render ${result.ms}ms, stage+retain ${retainMs}ms`)
+    const renderMsForRoot = results.reduce((total, result) => total + (result.ms || 0), 0)
+    compiled.push({ root, ms: renderMsForRoot, buildId: retained.buildId, retainMs })
+    log(`[qmd] retained ${root} as ${retained.buildId}: render ${renderMsForRoot}ms over ${results.length} output(s), stage+retain ${retainMs}ms`)
   }
 
   // Always relink, even when nothing compiled: the assembled tree is what the
@@ -981,11 +1024,9 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     )
   }
   const pageRelative = sourcePageRelative.replace(/\\/g, '/')
-  const stem = basename(root).replace(/\.qmd$/i, '')
-  const relativeDir = dirname(root) === '.' ? '' : dirname(root)
   const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-'))
-  const into = relativeDir ? join(staging, relativeDir) : staging
-  mkdirSync(into, { recursive: true })
+  const stagedPage = join(staging, pageRelative)
+  mkdirSync(dirname(stagedPage), { recursive: true })
   if (buildId) {
     // The page is written with its shared references scoped to this build, and
     // each referenced tree is copied in under that scope. So the artifact is
@@ -1000,7 +1041,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     const { html, trees: ojsTrees } = rewriteOjsModuleAssetReferences({
       html: withScopedAttributes, rendered, pageRelative, buildId, log,
     })
-    writeFileSync(join(into, `${stem}.html`), html)
+    writeFileSync(stagedPage, html)
     // UNION. A tree reached only from an ojs cell must be staged too, or its
     // rewritten path points at bytes nobody copied.
     for (const tree of new Set([...trees, ...ojsTrees])) {
@@ -1009,10 +1050,13 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   } else {
     // No build id: the page travels unmodified. Used only by the local staging
     // check, which exercises the root-scoping rule on its own.
-    cpSync(page, join(into, `${stem}.html`))
+    cpSync(page, stagedPage)
   }
-  const assets = join(rendered, relativeDir, `${stem}_files`)
-  if (existsSync(assets)) cpSync(assets, join(into, `${stem}_files`), { recursive: true })
+  const outputStem = basename(page).replace(/\.html?$/i, '')
+  const supportRelative = join(dirname(pageRelative), `${outputStem}_files`)
+  const assets = join(dirname(page), `${outputStem}_files`)
+  const stagedAssets = join(staging, supportRelative)
+  if (existsSync(assets)) cpSync(assets, stagedAssets, { recursive: true })
   // REFUSE A PAGE WHOSE OWN FIGURES ARE ABSENT. A warm render can return saved
   // markup referencing figures nothing rewrote; retaining that page records
   // broken plots as immutable. The shared passes above leave own-directory
@@ -1021,8 +1065,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   // actual references -- no name is constructed here. SCOPE LIMIT, STATED:
   // only this page's own companion directory is checked; a figure path
   // outside it is not covered by this refusal and is not claimed to be.
-  const stagedPage = join(into, `${stem}.html`)
-  const stagedFigures = join(into, `${stem}_files`) + sep
+  const stagedFigures = stagedAssets + sep
   const missingOwn = []
   for (const match of readFileSync(stagedPage, 'utf8').matchAll(/(src|href)="([^"]+)"/g)) {
     const [path] = match[2].split(/[?#]/)
@@ -1038,7 +1081,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     // refusal that leaks it fills tmp with one dead tree per failed build.
     rmSync(staging, { recursive: true, force: true })
     throw new Error(
-      `[qmd] ${root}: staged ${stem}.html references ${missingOwn.length} missing own figure(s): `
+      `[qmd] ${root}: staged ${pageRelative} references ${missingOwn.length} missing own figure(s): `
       + missingOwn.join(', '),
     )
   }
@@ -1054,8 +1097,48 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   // until then a chapter links with its sections reported missing rather than
   // with a sibling's sections presented as its own. A wrong table of contents
   // is worse than a named incomplete one.
-  log(`[qmd] ${root}: staged ${stem}.html${existsSync(assets) ? ` + ${stem}_files` : ''} for retention`)
+  log(`[qmd] ${root}: staged ${pageRelative}${existsSync(assets) ? ` + ${supportRelative}` : ''} for retention`)
   return staging
+}
+
+/** Stage several HTML outputs under one source root's retained artifact. */
+export function stageRootOutputs(projectDir, root, outputPaths, log = () => {}, buildId = null) {
+  if (!Array.isArray(outputPaths) || outputPaths.length === 0) {
+    throw new Error(`[qmd] ${root}: the renderer did not provide any output paths`)
+  }
+  const staging = mkdtempSync(join(tmpdir(), 'artifact-stage-many-'))
+  try {
+    for (const outputPath of outputPaths) {
+      const one = stageRootOutput(projectDir, root, outputPath, log, buildId)
+      try { mergeStagedTree(one, staging) }
+      finally { rmSync(one, { recursive: true, force: true }) }
+    }
+    return staging
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function mergeStagedTree(from, to) {
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = join(from, entry.name)
+    const destination = join(to, entry.name)
+    if (entry.isDirectory()) {
+      if (existsSync(destination) && !statSync(destination).isDirectory()) {
+        throw new Error(`[qmd] multi-output artifact path collides: ${destination}`)
+      }
+      mkdirSync(destination, { recursive: true })
+      mergeStagedTree(source, destination)
+    } else if (existsSync(destination)) {
+      if (!statSync(destination).isFile() || !readFileSync(source).equals(readFileSync(destination))) {
+        throw new Error(`[qmd] multi-output artifact files differ at shared path: ${destination}`)
+      }
+    } else {
+      mkdirSync(dirname(destination), { recursive: true })
+      copyFileSync(source, destination)
+    }
+  }
 }
 
 /**

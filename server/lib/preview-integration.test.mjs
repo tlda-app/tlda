@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { retainArtifact } from './build-artifacts.mjs'
+import { linkBook } from './book-link.mjs'
 import { assembleStaticHalf, integrationItems, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
 
@@ -22,7 +23,7 @@ function writePage(dir, rel, title, body) {
 
 function fixtureCourse(root) {
   writeFileSync(join(root, 'index.qmd'), '# Course\n\n## Schedule\n\n| Date | Class |\n|---|---|\n| Th Oct 8 | [Alpha](chapters/a.qmd) |\n')
-  writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: book\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - chapters/a.qmd\n    - chapters/b.qmd\n')
+  writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: book\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - chapters/a.qmd\n    - chapters/b.qmd\n    - homework/hw.qmd\n')
   mkdirSync(join(root, 'chapters'), { recursive: true })
   writeFileSync(join(root, 'chapters', 'a.qmd'), '# Alpha\n')
   writeFileSync(join(root, 'chapters', 'b.qmd'), '# Beta\n')
@@ -31,12 +32,35 @@ function fixtureCourse(root) {
   writeFileSync(join(root, 'bin', 'book-spec.json'), JSON.stringify({
     version: 1,
     index: 'index.qmd',
-    documents: ['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd'],
+    documents: ['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd', 'homework/hw.qmd'],
     decks: [],
     assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'],
+    outputs: [
+      { file: 'index.html', source: 'index.qmd' },
+      { file: 'chapters/a.html', source: 'chapters/a.qmd' },
+      { file: 'chapters/b.html', source: 'chapters/b.qmd' },
+      { file: 'homework/hw.html', source: 'homework/hw.qmd' },
+      { file: 'homework/hw-solutions.html', source: 'homework/hw.qmd', variant: 'solutions' },
+    ],
   }))
   mkdirSync(join(root, 'homework', 'handouts'), { recursive: true })
   writeFileSync(join(root, 'homework', 'handouts', 'sample-handout.zip'), 'zip bytes')
+  writeFileSync(join(root, 'homework', 'hw.qmd'), '---\ntitle: Homework\nready: true\nsolutions-ready: true\n---\n')
+  mkdirSync(join(root, 'bin', 'landing'), { recursive: true })
+  writeFileSync(join(root, 'bin', 'landing-fixture.html'), LANDING)
+  writeFileSync(join(root, 'bin', 'landing-fixture.css'), CSS)
+  writeFileSync(join(root, 'bin', 'render-landing-page.py'), [
+    'import shutil',
+    'import sys',
+    'from pathlib import Path',
+    'source = Path(__file__).parent',
+    'out = Path(sys.argv[2])',
+    'out.mkdir(parents=True, exist_ok=True)',
+    "(out / 'index.html').write_text((source / 'landing-fixture.html').read_text(), encoding='utf8')",
+    "(out / 'css').mkdir(exist_ok=True)",
+    "shutil.copyfile(source / 'landing-fixture.css', out / 'css' / 'site.css')",
+    "print('rendered fixture landing')",
+  ].join('\n') + '\n')
 }
 
 function retainPage(storeRoot, project, root, body, { buildId = null, sourceRevision = 'a'.repeat(40) } = {}) {
@@ -61,36 +85,70 @@ function harness() {
   mkdirSync(storeRoot, { recursive: true })
   mkdirSync(staticDir, { recursive: true })
   fixtureCourse(courseDir)
-  for (const project of ['index', 'a', 'b']) mkdirSync(join(projectsDir, project), { recursive: true })
+  for (const project of ['index', 'a', 'b', 'hw']) mkdirSync(join(projectsDir, project), { recursive: true })
   retainPage(storeRoot, 'index', 'index.qmd', 'v1')
   retainPage(storeRoot, 'a', 'chapters/a.qmd', 'v1')
   retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-old', { buildId: 'oldbuild-1' })
   const second = retainPage(storeRoot, 'b', 'chapters/b.qmd', 'v1-new', { buildId: 'newbuild-1' })
+  const homework = mkdtempSync(join(tmpdir(), 'tlda-preview-hw-'))
+  writePage(homework, 'homework/hw.html', 'Homework template', 'template')
+  writePage(homework, 'homework/hw-solutions.html', 'Homework solutions', 'solutions')
+  try {
+    retainArtifact({ project: 'hw', root: 'homework/hw.qmd', branch: 'main', fromDir: homework, sourceRevision: 'a'.repeat(40), storeRoot })
+  } finally {
+    rmSync(homework, { recursive: true, force: true })
+  }
   return { root, courseDir, projectsDir, storeRoot, staticDir, second }
 }
 
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
-  + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> <a href="book/homework/handouts/sample-handout.zip">Download</a></td></tr></tbody></table></body></html>'
+  + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> '
+  + '<a href="book/homework/handouts/sample-handout.zip">Download</a> '
+  + '<a href="book/homework/handouts/missing-handout.zip">Missing download</a> '
+  + '<a href="book/chapters/not-ready.html">Future</a></td></tr></tbody></table></body></html>'
 const CSS = 'body{margin:0}'
 
-function seedFetch(url) {
-  const path = String(url)
-  const body = path.endsWith('/static/index.html') ? LANDING : path.endsWith('/static/css/site.css') ? CSS : null
-  if (body === null) return Promise.resolve({ ok: false, status: 404, text: async () => '' })
-  return Promise.resolve({ ok: true, status: 200, text: async () => body })
-}
-
-test('integration items map manifest sources to member projects, solutions reported not linked', async () => {
+test('integration items keep paired homework outputs on the master project', async () => {
   const { projectsDir } = harness()
-  const { items, skipped } = integrationItems({
-    documents: ['index.qmd', 'chapters/a.qmd', 'homework/hw.solutions.qmd'],
+  const { items, skipped, outputs } = integrationItems({
+    documents: ['index.qmd', 'chapters/a.qmd', 'homework/hw.qmd'],
     decks: [],
     assets: ['homework/handouts/sample-handout.zip'],
+    outputs: [
+      { file: 'homework/hw.html', source: 'homework/hw.qmd' },
+      { file: 'homework/hw-solutions.html', source: 'homework/hw.qmd', variant: 'solutions' },
+    ],
   }, projectsDir)
-  assert.deepEqual(items.map(item => item.project).sort(), ['a', 'index'])
-  assert.equal(skipped.length, 1)
-  assert.match(skipped[0].reason, /no member project/)
+  assert.deepEqual(items.map(item => item.project).sort(), ['a', 'hw', 'index'])
+  assert.equal(skipped.length, 0)
+  assert.deepEqual(outputs.map(({ file, source, variant }) => ({ file, source, variant })), [
+    { file: 'homework/hw.html', source: 'homework/hw.qmd', variant: undefined },
+    { file: 'homework/hw-solutions.html', source: 'homework/hw.qmd', variant: 'solutions' },
+  ])
   assert.deepEqual(integrationItems({ assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'] }, projectsDir).assets, ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'])
+})
+
+test('preview selects only ready homework outputs while a direct build links both', () => {
+  const { storeRoot } = harness()
+  const item = { project: 'hw', root: 'homework/hw.qmd', branch: 'main' }
+  const selected = join(mkdtempSync(join(tmpdir(), 'tlda-book-selected-')), 'book')
+  const preview = linkBook({
+    project: 'course-publication', items: [item], declaredRoots: [item.root],
+    outputs: [{ file: 'homework/hw.html', source: item.root }],
+    into: selected, storeRoot, log: () => {},
+  })
+  assert.equal(existsSync(join(selected, 'homework/hw.html')), true)
+  assert.equal(existsSync(join(selected, 'homework/hw-solutions.html')), false)
+  assert.deepEqual(preview.pages.map(page => page.file), ['homework/hw.html'])
+
+  const direct = join(mkdtempSync(join(tmpdir(), 'tlda-book-direct-')), 'book')
+  const local = linkBook({
+    project: 'homework-project', items: [item], declaredRoots: [item.root],
+    into: direct, storeRoot, log: () => {},
+  })
+  assert.equal(existsSync(join(direct, 'homework/hw-solutions.html')), true)
+  assert.deepEqual(local.pages.map(page => page.file), ['homework/hw.html', 'homework/hw-solutions.html'])
+  assert.equal(local.pages.find(page => page.variant === 'solutions')?.source.file, item.root)
 })
 
 test('artifact choice is selected, else newest retained, else none', async () => {
@@ -108,7 +166,7 @@ test('artifact choice is selected, else newest retained, else none', async () =>
   assert.equal(missing.entry, null)
 })
 
-test('static half links member bytes, seeds the landing once, then carries it', async t => {
+test('static half regenerates the landing, carries selected outputs and zips, and logs missing targets', async t => {
   assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
   const h = harness()
   const quartoPath = join(h.courseDir, '_quarto.yml')
@@ -126,48 +184,56 @@ test('static half links member bytes, seeds the landing once, then carries it', 
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
   t.after(() => server.close())
   const url = `http://127.0.0.1:${server.address().port}/api/preview-copy`
-  const calls = []
   const logs = []
-  const countingFetch = async target => { calls.push(String(target)); return seedFetch(target) }
   const base = {
     courseDir: h.courseDir, projectsDir: h.projectsDir, storeRoot: h.storeRoot,
     staticDir: h.staticDir, distDir: DIST, configDir: CONFIG,
     receiverUrl: url, secret: 'shhh', statePath: join(h.root, 'state.json'),
-    fetchImpl: countingFetch, log: line => logs.push(line),
+    log: line => logs.push(line),
   }
   const first = await runPreviewIntegration(base)
   assert.equal(first.delivered, true)
-  assert.equal(first.members, 3)
+  assert.equal(first.members, 4)
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-project.qmd: no member project no-project'))
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-artifact.qmd: no retained artifact'))
   assert.ok(logs.includes('[preview-integration] skipped homework/handouts/missing-handout.zip: asset missing'))
+  assert.ok(logs.includes('[preview-integration] landing link not carried: book/homework/handouts/missing-handout.zip'))
+  assert.ok(logs.includes('[preview-integration] landing link not carried: book/chapters/not-ready.html'))
   assert.ok(first.skipped.some(item => item.source === 'homework/handouts/missing-handout.zip' && item.reason === 'asset missing'))
+  assert.deepEqual(first.landingLinksNotCarried.sort(), [
+    'book/chapters/not-ready.html',
+    'book/homework/handouts/missing-handout.zip',
+  ])
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'css', 'site.css'), 'utf8'), CSS)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
   assert.equal(readFileSync(join(h.staticDir, 'app', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
+  assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'homework', 'hw.html')))
+  assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'homework', 'hw-solutions.html')))
+  assert.ok(existsSync(join(h.staticDir, 'app', 'book', 'homework', 'hw-solutions.html')))
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v1/)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'b.html'), 'utf8'), /v1-new/)
   assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'index.html')))
   assert.ok(existsSync(join(h.staticDir, 'app', 'book', 'chapters', 'a.html')))
   assert.ok(existsSync(join(h.staticDir, 'index.html')))
   const manifest = JSON.parse(readFileSync(join(h.staticDir, 'manifest.json'), 'utf8'))
-  assert.equal(manifest.documents['qtm285-book'].pages, 3)
+  assert.equal(manifest.documents['qtm285-book'].pages, 5)
   const pageInfo = JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8'))
   assert.ok(pageInfo.every(page => page.build?.sourceRevision), 'every linked page names its build')
-  const seedCalls = calls.length
-  assert.ok(seedCalls > 0, 'first run seeds carried files')
+  assert.equal(pageInfo.find(page => page.file === 'homework/hw-solutions.html')?.variant, 'solutions')
 
   const again = await runPreviewIntegration(base)
   assert.equal(again.delivered, false)
   assert.equal(again.reason, 'tree unchanged')
-  assert.equal(calls.length, seedCalls, 'no reseed while the served tree stands')
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
 
   retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
+  const updatedLanding = LANDING.replace('>Alpha</a>', '>Current Alpha</a>')
+  writeFileSync(join(h.courseDir, 'bin', 'landing-fixture.html'), updatedLanding)
   const moved = await runPreviewIntegration(base)
   assert.equal(moved.delivered, true)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v2/)
-  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), updatedLanding)
 })
 
 test('assembleStaticHalf stages the linked book under book/ with manifests at the half root', async () => {
@@ -177,7 +243,10 @@ test('assembleStaticHalf stages the linked book under book/ with manifests at th
   writeFileSync(join(linked, 'chapters', 'a.html'), '<html><h1>A</h1></html>')
   writeFileSync(join(linked, 'page-info.json'), '[]')
   const out = join(root, 'static')
-  await assembleStaticHalf({ linkedBookDir: linked, servedStaticDir: null, staticDir: out, fetchImpl: seedFetch, log: () => {} })
+  const courseDir = join(root, 'course')
+  mkdirSync(courseDir, { recursive: true })
+  fixtureCourse(courseDir)
+  await assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: out, log: () => {} })
   assert.equal(readFileSync(join(out, 'book', 'chapters', 'a.html'), 'utf8'), '<html><h1>A</h1></html>')
   assert.equal(readFileSync(join(out, 'page-info.json'), 'utf8'), '[]')
   assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), LANDING)

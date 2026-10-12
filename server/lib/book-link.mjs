@@ -1,5 +1,5 @@
-import { cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { listArtifacts, readArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 
@@ -33,7 +33,7 @@ const HTML_PAGE_HEIGHT = 1000
  * transaction, never one root's raw render — which is what stops a partial
  * state ever being live.
  */
-export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, into, storeRoot = null, items = null, log = console.log }) {
+export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, outputs = null, into, storeRoot = null, items = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
   const retained = items === null
     ? listArtifacts(project, branch, storeRoot)
@@ -59,6 +59,18 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   // manifest. Levels come from the revision's own config, matched on the exact
   // source path.
   const levelFor = new Map((declaredEntries || []).map(entry => [entry.path, entry.level]))
+  const selectedBySource = new Map()
+  if (outputs !== null) {
+    if (!Array.isArray(outputs)) throw new Error('[link] outputs must be an array when supplied')
+    for (const output of outputs) {
+      if (!output || typeof output.source !== 'string' || typeof output.file !== 'string') {
+        throw new Error('[link] selected outputs require source and file')
+      }
+      const file = cleanOutputPath(output.file)
+      if (!selectedBySource.has(output.source)) selectedBySource.set(output.source, [])
+      selectedBySource.get(output.source).push({ ...output, file })
+    }
+  }
 
   const pages = []
   const entries = []
@@ -68,15 +80,21 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       entries.push({ root, built: false })
       continue
     }
-    for (const file of readdirSync(held.output)) {
-      cpSync(join(held.output, file), join(into, file), { recursive: true })
+    const selections = outputs === null ? null : selectedBySource.get(root)
+    if (outputs !== null && (!selections || selections.length === 0)) {
+      throw new Error(`[link] ${root}: no page output is selected for this declared root`)
     }
-    // The page this root produced, named as the extractor expects: a path
-    // relative to the output directory. It must exist there by now, since the
-    // artifact's bytes were just copied in -- and `extractHtmlToc` refuses a
-    // declared page whose HTML is absent, which is the check that catches a
-    // retained artifact missing its page.
-    const page = pageFileFor(root)
+    const rootPages = selections
+      ? copySelectedOutputs(held.output, into, root, selections)
+      : (() => {
+        for (const file of readdirSync(held.output)) {
+          cpSync(join(held.output, file), join(into, file), { recursive: true })
+        }
+        return findHtmlPages(held.output).map(file => ({ file, variant: inferVariant(file, root) }))
+      })()
+    if (rootPages.length === 0) {
+      throw new Error(`[link] ${root}: retained artifact ${held.buildId} contains no HTML page`)
+    }
     // NO TITLE. The extractor's order is
     // `stripPositionPrefix(entry.title) || firstHeadingText(html) || entry.title`,
     // so ANY title here wins over the document's own first heading -- measured:
@@ -89,8 +107,9 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
     // the document manifest REFUSES a page without positive dimensions, so
     // omitting them failed the build after a good render. Not invented here;
     // taken from the path that already serves HTML.
-    pages.push({
-      file: page, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT,
+    for (const rootPage of rootPages) pages.push({
+      file: rootPage.file, title: '', width: HTML_PAGE_WIDTH, height: HTML_PAGE_HEIGHT,
+      ...(rootPage.variant ? { variant: rootPage.variant } : {}),
       // `source` is the declared root this page came from, which is what the
       // course-surface consumer matches on, and `tocLevel` carries a declared
       // part through to the TOC and the manifest.
@@ -126,7 +145,8 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
     entries.push({
       root,
       built: true,
-      page,
+      page: rootPages[0].file,
+      pages: rootPages.map(page => page.file),
       // The provenance travels with the page, because Skip's authoring
       // invariant asks for it: *"It should be possible to identify which
       // source/build produced the artifact currently being displayed."*
@@ -237,8 +257,62 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   return report
 }
 
-/** The page a root renders to, relative to the output directory. */
-function pageFileFor(root) {
-  const clean = String(root).replace(/\\/g, '/').replace(/^\.?\/+/, '')
-  return clean.replace(/\.qmd$/i, '.html')
+function cleanOutputPath(value) {
+  const file = String(value).replace(/\\/g, '/')
+  if (!file || file.startsWith('/') || file.split('/').some(part => part === '..' || part === '')) {
+    throw new Error(`[link] selected output path is not relative to the artifact: ${value}`)
+  }
+  if (!/\.html?$/i.test(file)) throw new Error(`[link] selected output is not HTML: ${value}`)
+  return file
+}
+
+function inferVariant(file, root) {
+  if (file.endsWith('-solutions.html')) return 'solutions'
+  if (root.startsWith('decks/')) return 'slides'
+  return undefined
+}
+
+function findHtmlPages(directory, prefix = '') {
+  const pages = []
+  for (const entry of readdirSync(join(directory, prefix), { withFileTypes: true })) {
+    const file = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) {
+      if (entry.name === '_assets' || entry.name.endsWith('_files')) continue
+      pages.push(...findHtmlPages(directory, file))
+    } else if (entry.isFile() && /\.html?$/i.test(entry.name)) {
+      pages.push(file)
+    }
+  }
+  return pages.sort((a, b) => {
+    const aSolutions = a.endsWith('-solutions.html')
+    const bSolutions = b.endsWith('-solutions.html')
+    if (aSolutions !== bSolutions) return aSolutions ? 1 : -1
+    return a < b ? -1 : a > b ? 1 : 0
+  })
+}
+
+function copySelectedOutputs(sourceDir, into, root, selections) {
+  const pages = []
+  let copiedSharedAssets = false
+  for (const selection of selections) {
+    const file = selection.file
+    const source = resolve(sourceDir, file)
+    const rel = relative(resolve(sourceDir), source)
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || !existsSync(source) || !statSync(source).isFile()) {
+      throw new Error(`[link] ${root}: selected page ${file} is absent from retained artifact ${sourceDir}`)
+    }
+    const destination = join(into, file)
+    mkdirSync(dirname(destination), { recursive: true })
+    cpSync(source, destination)
+    const support = file.replace(/\.html?$/i, '_files')
+    const supportSource = join(sourceDir, support)
+    if (existsSync(supportSource)) cpSync(supportSource, join(into, support), { recursive: true })
+    const shared = join(sourceDir, '_assets')
+    if (!copiedSharedAssets && existsSync(shared)) {
+      cpSync(shared, join(into, '_assets'), { recursive: true })
+      copiedSharedAssets = true
+    }
+    pages.push({ file, variant: selection.variant || inferVariant(file, root) })
+  }
+  return pages
 }

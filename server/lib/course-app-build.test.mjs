@@ -84,18 +84,23 @@ test('a published deck link resolves by chapter correspondence when its source f
   assert.ok(spec.links.includes('decks/chapter-bootstrap-slides.html'))
 })
 
-test('a published deck link without an in-list chapter still fails with the evidence inline', () => {
+test('a generated landing keeps an unbuilt deck link for the preview report', () => {
   const root = fixture()
   const publication = join(mkdtempSync(join(tmpdir(), 'course-release-index-')), 'index.html')
   writeFileSync(publication, '<a href="book/decks/chapter-bootstrap-slides.html">Bootstrap slides</a>\n')
-  assert.throws(() => deriveCourseAppSpec(root, publication), /published link has no course input: book\/decks\/chapter-bootstrap-slides\.html/)
+  const spec = deriveCourseAppSpec(root, publication)
+  assert.deepEqual(spec.decks, [])
+  assert.deepEqual(spec.assets, [])
+  assert.ok(spec.links.includes('decks/chapter-bootstrap-slides.html'))
 })
 
-test('a published non-deck page without a source still fails', () => {
+test('a generated landing keeps an unbuilt chapter link for the preview report', () => {
   const root = fixture()
   const publication = join(mkdtempSync(join(tmpdir(), 'course-release-index-')), 'index.html')
   writeFileSync(publication, '<a href="book/chapters/not-there.html">Missing</a>\n')
-  assert.throws(() => deriveCourseAppSpec(root, publication), /published link has no course input: book\/chapters\/not-there\.html/)
+  const spec = deriveCourseAppSpec(root, publication)
+  assert.deepEqual(spec.documents, ['index.qmd'])
+  assert.ok(spec.links.includes('chapters/not-there.html'))
 })
 
 test('a source index deck link in rendered form resolves by chapter correspondence', () => {
@@ -183,6 +188,48 @@ test('every page a declared source generates is a member through its master', as
     '_book/index.html', '_book/homework/hw.html', '_book/homework/hw-solutions.html',
   ])
   assert.equal(existsSync(join(output, '_book/homework/hw-solutions.html')), true)
+})
+
+test('the app tree contains only the homework outputs selected by the book spec', async () => {
+  const root = fixture()
+  writeFileSync(join(root, '_quarto.yml'), 'project:\n  type: tlda\nbook:\n  title: Course\n  chapters:\n    - index.qmd\n    - homework/hw.qmd\n')
+  writeFileSync(join(root, 'homework/hw.qmd'), '---\ntitle: HW\nready: true\nsolutions-ready: false\n---\n')
+  const index = join(mkdtempSync(join(tmpdir(), 'course-app-selected-index-')), 'index.html')
+  writeFileSync(index, '<a href="book/homework/hw.html">Homework</a>\n')
+  const built = join(mkdtempSync(join(tmpdir(), 'course-app-selected-built-')), 'built')
+  const output = join(mkdtempSync(join(tmpdir(), 'course-app-selected-output-')), 'app-site')
+  const pages = [
+    { file: '_book/index.html', title: 'Course', source: { file: 'index.qmd' } },
+    { file: '_book/homework/hw.html', title: 'Homework', source: { file: 'homework/hw.qmd' } },
+    { file: '_book/homework/hw-solutions.html', title: 'Homework solutions', source: { file: 'homework/hw.qmd' }, variant: 'solutions' },
+  ]
+  for (const page of pages) {
+    mkdirSync(join(built, dirname(page.file)), { recursive: true })
+    writeFileSync(join(built, page.file), '<h1>' + page.title + '</h1>')
+  }
+  writeFileSync(join(built, 'page-info.json'), JSON.stringify(pages))
+  writeFileSync(join(built, 'toc.json'), JSON.stringify([
+    { title: 'Course', level: 'chapter', page: 1 },
+    { title: 'Homework', level: 'chapter', page: 2 },
+    { title: 'Homework solutions', level: 'chapter', page: 3 },
+  ]))
+  const spec = {
+    documents: ['index.qmd', 'homework/hw.qmd'],
+    decks: [],
+    assets: [],
+    links: ['homework/hw.html'],
+    outputs: [
+      { file: 'index.html', source: 'index.qmd' },
+      { file: 'homework/hw.html', source: 'homework/hw.qmd' },
+    ],
+  }
+  const { pages: selected } = await assembleCourseAppSite(root, index, built, output, spec, () => {})
+  assert.deepEqual(selected.map(page => page.file), [
+    '_book/index.html', '_book/homework/hw.html',
+  ])
+  assert.equal(existsSync(join(output, '_book/homework/hw.html')), true)
+  assert.equal(existsSync(join(output, '_book/homework/hw-solutions.html')), false)
+  assert.equal(readFileSync(join(output, 'page-info.json'), 'utf8').includes('homework/hw-solutions.html'), false)
 })
 
 test('schedule parity merges only the static schedule slice by date', () => {

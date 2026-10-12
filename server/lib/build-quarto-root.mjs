@@ -114,10 +114,19 @@ export function assertQuartoOutputHasBody(outputPath, root) {
  * freeze staging and a per-document queue; none of that is here, and none of it
  * is needed to render one file.
  */
-export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log = console.log }) {
+export async function compileQuartoRoot({
+  projectDir, root, name = 'quarto', log = console.log,
+  outputFile = null, withholdSolutions = null,
+}) {
   if (!projectDir || !root) throw new Error('compileQuartoRoot requires projectDir and root')
   if (!existsSync(join(projectDir, root))) {
     throw new Error(`[quarto] ${root} is not in the build tree at ${projectDir}`)
+  }
+  if (outputFile !== null && (typeof outputFile !== 'string' || !/^[^/\\]+\.html?$/i.test(outputFile))) {
+    throw new Error(`[quarto] ${root}: outputFile must be an HTML filename, got ${JSON.stringify(outputFile)}`)
+  }
+  if (withholdSolutions !== null && typeof withholdSolutions !== 'boolean') {
+    throw new Error(`[quarto] ${root}: withholdSolutions must be boolean when supplied`)
   }
   const quarto = await quartoBinary()
   // NO --log-level debug HERE, and the reason is worth keeping. It was added on
@@ -130,6 +139,8 @@ export async function compileQuartoRoot({ projectDir, root, name = 'quarto', log
   // easier.
   const args = ['render', root]
   if (qmdDeckRenderRoots(projectDir, log).includes(root)) args.push('--profile', DECK_PROFILE)
+  if (outputFile !== null) args.push('--metadata', `output-file:${outputFile}`)
+  if (withholdSolutions !== null) args.push('--metadata', `withhold-solutions:${withholdSolutions}`)
   log(`[quarto] ${args.join(' ')}`)
   const startedAt = Date.now()
   const running = execFileAsync(quarto, args, { cwd: projectDir, maxBuffer: 32 * 1024 * 1024 })
