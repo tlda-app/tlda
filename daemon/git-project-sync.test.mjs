@@ -336,6 +336,79 @@ test('project revisions carry base build requirements while filtering ordinary c
   assert.equal((await git(checkout, ['show', `${configPresentRevision}:shared/book-only.qmd`])).stdout, 'book-only shared source\n')
 })
 
+test('an item settle carries missing book-owned paths from its base into the submitted revision', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-settle-book-path-carry-'))
+  const remote = join(root, 'server.git')
+  const checkout = join(root, 'checkout')
+  await git(root, ['init', '--bare', remote])
+  await git(root, ['init', '-b', 'main', checkout])
+  await git(checkout, ['config', 'user.name', 'fixture'])
+  await git(checkout, ['config', 'user.email', 'fixture@example.test'])
+  await git(checkout, ['remote', 'add', 'tlda', remote])
+  const write = (file, content) => {
+    const target = join(checkout, file)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, content)
+  }
+
+  write('_quarto.yml', 'project:\n  type: book\n')
+  write('bin/check-book.mjs', 'book checker\n')
+  write('shared/book-only.qmd', 'book-only shared source\n')
+  write('shared/shared-code.qmd', 'shared source from base\n')
+  write('chapter.qmd', [
+    '{{< include old.qmd >}}',
+    '{{< include changed.qmd >}}',
+    '{{< include shared/shared-code.qmd >}}',
+  ].join('\n') + '\n')
+  write('old.qmd', 'old member\n')
+  write('changed.qmd', 'old bytes\n')
+  await git(checkout, ['add', '.'])
+  await git(checkout, ['commit', '-m', 'base item tree'])
+  const base = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
+  await git(checkout, ['push', 'tlda', `${base}:refs/tlda/source/book-item`])
+  await git(checkout, ['update-ref', 'refs/tlda/applied/binding-a', base])
+  await git(checkout, ['fetch', 'tlda', '+refs/tlda/source/book-item:refs/tlda/fetched/book-item'])
+
+  const sync = createGitProjectSync({
+    sourceDir: checkout,
+    project: 'book-item',
+    daemonId: 'daemon-a',
+    bindingId: 'binding-a',
+    remote: 'tlda',
+    documentRoots: ['chapter.qmd'],
+  })
+  await sync.standOnWorkBranch()
+
+  // The room removes the book-owned paths, stages a protected-path addition,
+  // and makes ordinary closure changes in the same settle.
+  await git(checkout, ['rm', '-r', '--', '_quarto.yml', 'bin', 'shared', 'old.qmd'])
+  write('chapter.qmd', [
+    '{{< include changed.qmd >}}',
+    '{{< include added.qmd >}}',
+    '{{< include shared/shared-code.qmd >}}',
+    '{{< include bin/room-only.qmd >}}',
+  ].join('\n') + '\n')
+  write('changed.qmd', 'new bytes\n')
+  write('added.qmd', 'new member\n')
+  write('bin/room-only.qmd', 'not authorized\n')
+  await git(checkout, ['add', '-A'])
+
+  const settled = await sync.editClusterSettled()
+  assert.equal(settled.status, 'SubmittedToBuildQueue')
+  const paths = (await git(remote, ['ls-tree', '-r', '--name-only', settled.revision])).stdout.trim().split('\n').sort()
+  assert.ok(paths.includes('_quarto.yml'), 'the settle preserves the base Quarto config')
+  assert.ok(paths.includes('bin/check-book.mjs'), 'the settle preserves base bin files')
+  assert.ok(paths.includes('shared/book-only.qmd'), 'the settle preserves unreferenced base shared files')
+  assert.ok(paths.includes('shared/shared-code.qmd'), 'the settle preserves a referenced base shared file')
+  assert.equal((await git(remote, ['show', `${settled.revision}:_quarto.yml`])).stdout, 'project:\n  type: book\n')
+  assert.equal((await git(remote, ['show', `${settled.revision}:bin/check-book.mjs`])).stdout, 'book checker\n')
+  assert.equal((await git(remote, ['show', `${settled.revision}:shared/shared-code.qmd`])).stdout, 'shared source from base\n')
+  assert.equal((await git(remote, ['show', `${settled.revision}:changed.qmd`])).stdout, 'new bytes\n')
+  assert.equal((await git(remote, ['show', `${settled.revision}:added.qmd`])).stdout, 'new member\n')
+  assert.ok(!paths.includes('bin/room-only.qmd'), 'the settle excludes room-only files under book-owned prefixes')
+  assert.ok(!paths.includes('old.qmd'), 'the settle retains ordinary closure deletions')
+})
+
 test('a work branch that is really the revision chain is migrated, and its history is kept', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-work-branch-migrate-'))
   const remote = join(root, 'server.git')
