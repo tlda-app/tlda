@@ -25,6 +25,7 @@
 import { useEffect } from 'react'
 import type { Editor, TLShape, TLViewportId } from 'tldraw'
 import { log } from '../logger'
+import { twoFingerShapeGestureSuppressed } from './fleet-gesture-tool-gate'
 import { pagePointToClient } from '../wm/viewport-coordinates'
 import {
   FLEET_SHAPE_TYPES,
@@ -706,6 +707,11 @@ export function useFleetGestures(opts: {
           // If the second finger lands just outside the panel, do NOT promote this
           // to a margin-cluster gesture; that makes single-panel drags move a group.
           const shape = (commonPanel ?? (hit0?.source === 'dom' ? s0 : hit1?.source === 'dom' ? s1 : s0 ?? s1))!
+          if (twoFingerShapeGestureSuppressed(shape.type as string, main.getCurrentToolId())) {
+            state = { kind: 'none' }
+            setGestureActive(false)
+            return // draw tool: the docview is written through, not moved or resized
+          }
           const b = overlay.getShapePageBounds(shape.id)
           if (!b) {
             log.warn(LOG_NS, 'gesture abort: no overlay bounds for shape', { id: shape.id, type: shape.type })
