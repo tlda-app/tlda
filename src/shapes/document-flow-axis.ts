@@ -70,6 +70,13 @@ export function documentFlowAxis(
   if (spatialDeckStripInView(editor)) return 'x'
   const bounds = getPageBounds(editor)
   if (!bounds || bounds.pageShapes.length === 0) return 'y'
+  // A standalone deck keeps its declared axis when the reader pans into its
+  // above-deck HUD margin and the strip no longer overlaps the viewport.
+  // History geometry and tall overflow must not turn that navigation into a
+  // chapter-style horizontal HUD pan.
+  if (bounds.pageShapes.some(shape => shape.type === 'html-page' &&
+    shape.meta?.managedKind !== 'page-column' &&
+    String(shape.props?.url || '').includes('_tldaDeck=1'))) return 'x'
   if (bounds.pageShapes.length < 2) {
     const only = editor.getShapePageBounds(bounds.pageShapes[0].id)
     return only && only.w > only.h * FLOW_ASPECT ? 'x' : 'y'

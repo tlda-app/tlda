@@ -149,6 +149,13 @@ test('a standalone deck declares its flow before the bridge measures the strip',
   assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [standalone] })), 'x')
 })
 
+test('panning into the standalone deck HUD margin does not flip its flow axis', () => {
+  const standalone = { ...strip, x: 0, props: { ...strip.props, w: 24510, h: 8461 }, meta: {} }
+  const editor = mockEditor({ shapes: [standalone], center: [18000, -1200] })
+  assert.equal(spatialDeckStripInView(editor), null)
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [standalone] })), 'x')
+})
+
 test('the chapter alone still flows vertically', () => {
   const editor = mockEditor({ shapes: [chapter], center: [400, 500] })
   const flow = documentFlowAxis(editor, () => ({ pageShapes: [chapter] }))
