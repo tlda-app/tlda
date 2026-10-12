@@ -149,12 +149,14 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   collect(QUARTO_INCLUDE_RE, 'include')
   // The chunk pass. Its matches are the SECOND capture group -- the first is the
   // quote character -- so it cannot share `collect`, which reads `m[1]`.
+  // Tagged `exec`: an execution-time read resolves against the project root,
+  // not the document, and the closure needs the kind to tell them apart.
   for (const block of fencedCodeBlocks(content)) {
     for (const m of block.matchAll(READ_CALL_RE)) {
       const ref = m[2].trim()
       if (!ref || isExternal(ref) || seen.has(ref)) continue
       seen.add(ref)
-      deps.push({ ref, abs: resolveRef(ref, baseDir) })
+      deps.push({ ref, kind: 'exec', abs: resolveRef(ref, baseDir) })
     }
   }
   return deps
@@ -292,7 +294,10 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
       // A leading slash means the project root, whatever the current base is.
-      const targetAbs = ref.startsWith('/') ? path.resolve(root, `.${ref}`) : path.resolve(scanBase, ref)
+      // An execution-time read also resolves from the root: R runs with the
+      // project root as its working directory, whatever carried the base here.
+      const base = dep.kind === 'exec' || ref.startsWith('/') ? root : scanBase
+      const targetAbs = path.resolve(base, ref.startsWith('/') ? `.${ref}` : ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
       // Before the existence check: an excluded reference is not a missing one.
@@ -354,7 +359,10 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
     for (const dep of scanMarkdownDeps(content, path.dirname(abs))) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
-      const targetAbs = path.resolve(path.dirname(abs), ref)
+      // Same as the sync walk: an execution-time read resolves from the
+      // project root, where R runs, not from the reading file.
+      const base = dep.kind === 'exec' ? root : path.dirname(abs)
+      const targetAbs = path.resolve(base, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
       if (!await isFile(targetAbs)) {

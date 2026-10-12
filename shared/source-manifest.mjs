@@ -10,6 +10,11 @@ export const MARKDOWN_DEPENDENCY_EXTENSIONS = new Set([
   '.css', '.js', '.json', '.csv', '.txt',
   '.mp4', '.webm', '.mp3', '.wav',
   '.vsix',
+  // Targets of RECOGNISED_READ_FUNCTIONS (markdown-deps.mjs): source() reads
+  // .r, readRDS/load read .rds/.rda/.RData, read.table and friends read
+  // .dat/.tab/.tsv. Without them the walk extracts the read and then drops
+  // the file, so a data edit never intersects any closure.
+  '.r', '.rds', '.rda', '.rdata', '.dat', '.tab', '.tsv',
 ])
 
 export const TEXT_EXTENSIONS = new Set([
