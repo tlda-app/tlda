@@ -871,6 +871,7 @@ export function FleetHUD({
   // click anywhere on the page (which fired the deferred handler).
   useEffect(() => {
     setFleetBounds(resetFleetBoundsTracker())
+    let panelMovedByUser = false
 
     const unsub = mainEditor.store.listen(({ changes }) => {
       const humanId = getHumanId()
@@ -925,6 +926,9 @@ export function FleetHUD({
             to: { x: to.x, y: to.y },
             changedProps: Object.keys(to.props || {}).filter(k => (from.props || {})[k] !== to.props[k]),
           }))
+        panelMovedByUser ||= updatedFleet.some(shape =>
+          shape.from.x !== shape.to.x || shape.from.y !== shape.to.y ||
+          shape.changedProps.some(key => key === 'w' || key === 'h'))
         log.debug('fleet-gesture', 'fleet update deferred during user drag', { updatedFleet })
         if (probe.isEnabled('hud')) {
           probe.record('hud', 'hud-bounds-defer-drag', 0, { updatedCount: updatedFleet.length })
@@ -967,12 +971,13 @@ export function FleetHUD({
         // document margin and undoes the user's recovery of an offscreen editor.
         const baseAnchor = hudAnchorRef.current
         const effectiveAnchor = readHudCameraAnchor()
-        if (baseAnchor && effectiveAnchor) {
+        if (panelMovedByUser && baseAnchor && effectiveAnchor) {
           const flowAxis = documentPageFlowAxis(mainEditor)
           const anchor = fleetHudAnchorForPersistence({ flowAxis, baseAnchor, effectiveAnchor })
           saveAnchorOffsets(mainEditor, anchor.panOffset, anchor.cameraY, flowAxis)
           hudAnchorPositionedRef.current = true
         }
+        panelMovedByUser = false
         const bounds = resetFleetBoundsTracker()
         setFleetBounds(bounds)
         if (probe.isEnabled('hud')) {

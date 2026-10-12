@@ -17,7 +17,7 @@ import { diffTokens } from '../shared/word-diff.mjs'
 
 export type PageToken = { text: string; node: Text; start: number; end: number }
 
-const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, .chapter-number, [aria-hidden="true"], [hidden]'
+const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, .chapter-number, [hidden]'
 
 /** The words of a rendered page in reading order, each with where it sits. */
 export function pageTokens(doc: Document, root?: Element): PageToken[] {
@@ -25,10 +25,16 @@ export function pageTokens(doc: Document, root?: Element): PageToken[] {
   // Chapter comparison excludes Quarto's generated navigation and numbering.
   const body = root ?? doc.querySelector('main#quarto-document-content') ?? doc.body
   if (!body) return tokens
+  // Reveal leaves aria-hidden on inactive slides even when the spatial deck
+  // lays them all out. Compare that slide's words, while still excluding its
+  // genuinely hidden descendants (for example duplicate accessible math).
+  const spatialSlide = root?.matches('.reveal .scroll-page section') ? root : null
   const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     const parent = node.parentElement
     if (!parent || parent.closest(SKIP_SELECTOR)) continue
+    const ariaHidden = parent.closest('[aria-hidden="true"]')
+    if (ariaHidden && ariaHidden !== spatialSlide) continue
     if (parent.getClientRects().length === 0) continue
     for (const match of node.data.matchAll(/\S+/g)) {
       const start = match.index ?? 0

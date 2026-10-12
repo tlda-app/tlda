@@ -411,6 +411,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
   const staleSlidePages: HtmlPageShape[] = []
   for (const shape of existingShapes) {
     if (!isHtmlPageShape(shape) || expectedIds.has(shape.id)) continue
+    if (shape.meta?.managedKind === 'page-column') continue
     const url = shape.props.url || ''
     if (url.includes('_tldaH=') || url.includes('_tldaDeck=1')) {
       staleSlidePages.push(shape)
@@ -434,6 +435,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
           w: page.bounds.w,
           h: page.bounds.h,
           url: page.src,
+          source: htmlPageSourceProp(page.source),
         },
       } satisfies HtmlPageShapePartial
       createHtmlPageShape(editor, deckShape)
@@ -452,6 +454,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
       shape.y === page.bounds.y &&
       shape.props?.w === page.bounds.w &&
       shape.props?.h === page.bounds.h &&
+      shape.props?.source === htmlPageSourceProp(page.source) &&
       (shape.props?.url === page.src || keepUrl)
     ) continue
     putHtmlPageShape(editor, {
@@ -464,6 +467,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
         w: page.bounds.w,
         h: page.bounds.h,
         url: keepUrl ? shape.props.url : page.src,
+        source: htmlPageSourceProp(page.source),
       },
     })
     changed = true

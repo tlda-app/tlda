@@ -59,6 +59,19 @@ test('added and removed slides remain changes even when their words are identica
   assert.equal(deckAlignmentX(editor, 'current', 'old', 250), 0)
 })
 
+test('inactive Reveal slides still compare in the spatial deck without hidden duplicate text', () => {
+  const old = deck('old', [['kept', 'Same'], ['removed', 'Removed slide']])
+  const current = deck('current', [['added', 'Added slide'], ['kept', 'Same']])
+  for (const doc of [old, current]) {
+    for (const section of doc.querySelectorAll('section')) section.setAttribute('aria-hidden', 'true')
+  }
+  current.querySelector('#kept')!.insertAdjacentHTML('beforeend', '<span aria-hidden="true">Hidden duplicate</span>')
+  const changes = compare()
+  assert.deepEqual(changes.map(s => s.meta.diffType).sort(), ['addition', 'deletion'])
+  assert.equal(changes.find(s => s.meta.diffType === 'addition')!.x, 0)
+  assert.equal(changes.find(s => s.meta.diffType === 'deletion')!.x, 700)
+})
+
 test('missing and duplicate IDs refuse comparison instead of positional fallback', () => {
   assert.throws(() => deckSlidesById(deck('old', [['', 'No ID']])), /no stable ID/)
   assert.throws(() => deckSlidesById(deck('old', [['a', 'One'], ['a', 'Two']])), /duplicate slide ID a/)
