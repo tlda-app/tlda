@@ -16,9 +16,11 @@ import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
 import { projectRevisionStatus as revisionStatusOf, resolveScopeHeads } from '../server/lib/source-lifecycle.mjs'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
+import { installBuildInstanceCleanup } from '../server/lib/build-instance-cleanup.mjs'
+const instanceCleanup = installBuildInstanceCleanup()
 const BUILD_HEARTBEAT_MS = Number(process.env.TLDA_BUILD_HEARTBEAT_MS) || 15_000
 
 let nextRpcId = 1
@@ -391,7 +393,6 @@ process.on('message', async (msg) => {
   }
   if (msg?.t !== 'build') return
   const jobReceivedAt = Date.now()
-  let instanceRoot = null
   const heartbeat = BUILD_HEARTBEAT_MS > 0
     ? setInterval(() => process.send?.({ t: 'heartbeat' }), BUILD_HEARTBEAT_MS)
     : null
@@ -484,6 +485,7 @@ process.on('message', async (msg) => {
     let beforeBuildDocumentAt = null
     let afterBuildDocumentAt = null
     const instance = await materializeBuildInstance({
+      onAllocated: instanceCleanup.track,
       name: msg.name,
       sourceRevision: msg.sourceRevision,
       // The tree to assemble, when the revision named one. `sourceRevision` stays the
@@ -504,7 +506,6 @@ process.on('message', async (msg) => {
       priorRevision: isQmd && relevance ? relevance.scopeHead ?? null : null,
     })
     const materializedAt = Date.now()
-    instanceRoot = instance.root
     instanceProject = instance.project
     // Say what the silent half of the build just spent. Without this the gap
     // between "revision accepted" and the first Quarto line is unexplained
@@ -711,20 +712,7 @@ process.on('message', async (msg) => {
     await failBuild(e)
   } finally {
     if (heartbeat) clearInterval(heartbeat)
-    if (instanceRoot) {
-      setProjectPathOverride(msg.name, null)
-      // Synchronous, over the whole instance, after `done` is sent.
-      const cleanupStartedAt = Date.now()
-      try {
-        rmSync(instanceRoot, { recursive: true, force: true })
-        console.log(`[build-worker] ${msg.name}: removed the private instance in ${Date.now() - cleanupStartedAt}ms`)
-      } catch (cleanupError) {
-        // Cleanup failure must not replace the build's already-recorded disposition.
-        console.error(`[build-worker] failed to remove private instance ${instanceRoot}: ${cleanupError?.message || cleanupError}`)
-      }
-    }
+    setProjectPathOverride(msg.name, null)
+    instanceCleanup.remove()
   }
 })
-
-// If the parent goes away, don't linger.
-process.on('disconnect', () => process.exit(0))

@@ -23,7 +23,7 @@ import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, changedFiles = null, priorRevision = null }) {
+export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, changedFiles = null, priorRevision = null, onAllocated = null }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
   // THE TREE A BUILD IS ASSEMBLED FROM IS NOT ALWAYS ITS IDENTITY.
   //
@@ -75,6 +75,9 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   // materialize its source must still refuse rather than proceed on a partial
   // tree.
   try {
+    // Let the owning worker clean up cancellation/disconnect during the
+    // awaited materialization, before this function can return the instance.
+    onAllocated?.(instanceRoot)
     return await materializeInto({
       instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles, priorRevision,
     })
