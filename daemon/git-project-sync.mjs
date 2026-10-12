@@ -1078,8 +1078,12 @@ export function createGitProjectSync({
       // A native room contains source, not the complete build inputs. Apply
       // its accumulated source delta to the immutable accepted build tree;
       // keep both the room branch and revision membership as they were.
+      // The accepted projection can carry dependencies never tracked by this
+      // room. Absence there is not a deletion by its writer. Compare against
+      // the shared room history, so only authored changes overlay the inputs.
+      const roomBase = (await git(['merge-base', accepted, settled])).stdout.trim()
       const records = (await git([
-        'diff-tree', '-r', '--no-commit-id', '--raw', '--no-renames', '--abbrev=40', '-z', accepted, settled,
+        'diff-tree', '-r', '--no-commit-id', '--raw', '--no-renames', '--abbrev=40', '-z', roomBase, settled,
       ])).stdout.split('\0').filter(Boolean)
       const entries = []
       const deletedFiles = []

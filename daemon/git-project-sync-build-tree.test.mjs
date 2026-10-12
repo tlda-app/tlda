@@ -119,6 +119,31 @@ test('ordinary checkout settle keeps its own full branch as build inputs', async
   assert.equal(await git(['show', `${result.buildTree}:assets/style.scss`]), 'body { color: red; }\n')
 })
 
+test('a wider accepted projection does not turn absent room inputs into deletions', async t => {
+  const { checkout, git, sync, full, accepted } = await setup(t)
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nPending room edit.\n`)
+  const pending = await sync.editClusterSettled()
+  // Publication carries another dependency from the full inputs into its
+  // source projection. It has never existed in this room's tracked tree.
+  const env = { ...process.env, GIT_INDEX_FILE: join(checkout, '.git', 'wider.index') }
+  await git(['read-tree', accepted], { env })
+  const blob = (await git(['rev-parse', `${full}:assets/style.scss`])).trim()
+  await git(['update-index', '--add', '--cacheinfo', `100644,${blob},assets/style.scss`], { env })
+  const incoming = (await git(['commit-tree', (await git(['write-tree'], { env })).trim(), '-p', accepted,
+    '-m', `Wider source projection\n\n${buildTreeMessageBody(full)}`])).trim()
+  await git(['push', 'tlda', `${incoming}:refs/tlda/source/deck`])
+  await sync.headChanged(incoming)
+  rmSync(join(checkout, 'picture.png')) // An actual deletion still belongs to the author.
+  const next = await sync.editClusterSettled()
+  assert.equal(next.status, 'SubmittedToBuildQueue')
+  assert.equal(await git(['ls-tree', next.buildTree, '--', 'assets/style.scss']),
+    await git(['ls-tree', full, '--', 'assets/style.scss']))
+  assert.equal((await git(['ls-tree', next.buildTree, '--', 'picture.png'])).trim(), '')
+  assert.equal(await git(['show', `${next.buildTree}:main.qmd`]), `${original}\nPending room edit.\n`)
+  await git(['merge-base', '--is-ancestor', incoming, next.revision])
+  await git(['merge-base', '--is-ancestor', pending.revision, next.revision])
+})
+
 test('a room save retains incoming source ancestry after a native writer advances', async t => {
   const { checkout, git, sync, full, accepted } = await setup(t)
   writeFileSync(join(checkout, 'main.qmd'), `${original}\nPending room edit.\n`)
