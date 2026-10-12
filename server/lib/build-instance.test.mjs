@@ -271,6 +271,27 @@ test('a prose-only change clears when the old revision is unavailable', () => {
   }
 })
 
+// A data file the document's R code reads changed: the closure sees it, so
+// the chunk cache clears. Before the execution-read base fix the CSV never
+// joined the closure and the edit kept serving pre-edit calculations.
+test('a data-file change clears the reading document\'s chunk cache', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-stale-data-test-'))
+  mkdirSync(join(root, 'chapters', 'doc_cache'), { recursive: true })
+  mkdirSync(join(root, 'data'), { recursive: true })
+  writeFileSync(join(root, 'chapters', 'doc_cache', 'cache.rds'), 'cached chunks')
+  writeFileSync(join(root, 'chapters', 'doc.qmd'), '---\ntitle: t\n---\n\n```{r}\ntown <- read.csv("data/town.csv")\n```\n')
+  writeFileSync(join(root, 'data', 'town.csv'), 'h\n1\n')
+  try {
+    const result = clearStaleChunkCaches(root, ['data/town.csv'], new Map())
+    assert.deepEqual(result.kept, [])
+    assert.equal(result.cleared.length, 1)
+    assert.equal(result.cleared[0].document, 'chapters/doc.qmd')
+    assert.throws(() => readFileSync(join(root, 'chapters', 'doc_cache', 'cache.rds')), /ENOENT/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a change outside the closure leaves caches alone', () => {
   const root = staleFixture(STALE_DOC)
   try {

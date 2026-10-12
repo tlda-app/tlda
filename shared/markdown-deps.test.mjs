@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { scanMarkdownDependencyClosure, scanMarkdownDeps, RECOGNISED_READ_FUNCTIONS } from './markdown-deps.mjs'
+import { scanMarkdownDependencyClosure, scanMarkdownDependencyClosureAsync, scanMarkdownDeps, RECOGNISED_READ_FUNCTIONS } from './markdown-deps.mjs'
 
 // A NESTED INCLUDE RESOLVES FROM THE TOP-LEVEL DOCUMENT, NOT THE INCLUDING FILE.
 //
@@ -89,4 +89,54 @@ test('file.path is not a recognised read', () => {
   assert.ok(!RECOGNISED_READ_FUNCTIONS.includes('file.path'))
   assert.ok(RECOGNISED_READ_FUNCTIONS.includes('read.csv'))
   assert.ok(RECOGNISED_READ_FUNCTIONS.includes('source'))
+})
+
+// AN R-CHUNK READ RESOLVES AGAINST THE PROJECT ROOT, NOT THE DOCUMENT.
+//
+// Quarto executes project code with the project root as the working directory:
+// chapters/moments-population.qmd calls read.csv("data/vote-history-markov.csv")
+// and the render finds data/ at the root, with no root.dir override anywhere in
+// the course. The walk used to resolve that ref against the document's directory,
+// so the closure admitted chapters/data/x.csv when planted and otherwise reported
+// the read missing while omitting the real file — and a data edit never
+// intersected any closure, so every gate sharing this walk (chunk-cache
+// invalidation, the root rebuild filter) kept serving pre-edit calculations.
+//
+// Both candidates are planted here, mirroring the nested-include test above.
+function execReadFixture() {
+  const source = mkdtempSync(join(tmpdir(), 'tlda-qmd-data-'))
+  mkdirSync(join(source, 'chapters'))
+  mkdirSync(join(source, 'chapters', 'data'))
+  mkdirSync(join(source, 'shared'))
+  mkdirSync(join(source, 'data'))
+  mkdirSync(join(source, 'R'))
+  writeFileSync(join(source, 'chapters', 'doc.qmd'), '{{< include ../shared/lib.qmd >}}\n')
+  writeFileSync(join(source, 'shared', 'lib.qmd'), '```{r}\nd <- read.csv("data/x.csv")\nsource("R/helpers.R")\n```\n')
+  writeFileSync(join(source, 'data', 'x.csv'), 'v\n1\n')
+  writeFileSync(join(source, 'chapters', 'data', 'x.csv'), 'v\n2\n')
+  writeFileSync(join(source, 'R', 'helpers.R'), '# helpers\n')
+  return source
+}
+
+test('an R-chunk data read resolves against the project root', () => {
+  const closure = scanMarkdownDependencyClosure('chapters/doc.qmd', execReadFixture(), { includeNavigationLinks: false })
+
+  assert.ok(closure.files.includes('data/x.csv'), `root data must be a member: ${closure.files.join(',')}`)
+  assert.ok(!closure.files.includes('chapters/data/x.csv'), 'the document-relative candidate must not be admitted')
+  assert.deepEqual(closure.missing, [])
+})
+
+test('a sourced R file is a dependency of the reading document', () => {
+  const closure = scanMarkdownDependencyClosure('chapters/doc.qmd', execReadFixture(), { includeNavigationLinks: false })
+
+  assert.ok(closure.files.includes('R/helpers.R'), `sourced R must be a member: ${closure.files.join(',')}`)
+  assert.deepEqual(closure.missing, [])
+})
+
+test('the async closure agrees on execution reads', async () => {
+  const closure = await scanMarkdownDependencyClosureAsync('chapters/doc.qmd', execReadFixture())
+
+  assert.ok(closure.files.includes('data/x.csv'), `root data must be a member: ${closure.files.join(',')}`)
+  assert.ok(closure.files.includes('R/helpers.R'), `sourced R must be a member: ${closure.files.join(',')}`)
+  assert.deepEqual(closure.missing, [])
 })
