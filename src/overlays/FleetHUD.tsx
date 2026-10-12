@@ -962,6 +962,17 @@ export function FleetHUD({
       if (draggingRef.current) {
         const t0 = probe.isEnabled('hud') ? performance.now() : 0
         draggingRef.current = false
+        // A panel move is an explicit position choice too. Without retaining
+        // its camera frame, reload re-anchors the moved panel's far edge to the
+        // document margin and undoes the user's recovery of an offscreen editor.
+        const baseAnchor = hudAnchorRef.current
+        const effectiveAnchor = readHudCameraAnchor()
+        if (baseAnchor && effectiveAnchor) {
+          const flowAxis = documentPageFlowAxis(mainEditor)
+          const anchor = fleetHudAnchorForPersistence({ flowAxis, baseAnchor, effectiveAnchor })
+          saveAnchorOffsets(mainEditor, anchor.panOffset, anchor.cameraY, flowAxis)
+          hudAnchorPositionedRef.current = true
+        }
         const bounds = resetFleetBoundsTracker()
         setFleetBounds(bounds)
         if (probe.isEnabled('hud')) {
@@ -975,7 +986,7 @@ export function FleetHUD({
       unsub()
       window.removeEventListener('pointerup', handlePointerUp, true)
     }
-  }, [mainEditor, readMaintainedFleetBounds, resetFleetBoundsTracker])
+  }, [mainEditor, readHudCameraAnchor, readMaintainedFleetBounds, resetFleetBoundsTracker])
 
   // Watch for SVG/HTML page shapes to arrive (async on browser restore).
   // If no saved panOffset exists, reset so it recomputes with real shape bounds.

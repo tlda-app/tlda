@@ -1003,6 +1003,9 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   const resolveSourceFilePath = async (sourceFile: string) => {
     const normalized = normalizeFile(sourceFile)
+    // Document roots and include anchors already supply project-relative paths.
+    // Do not block opening one on the whole project's document inventory.
+    if (normalized.includes('/')) return normalized
     const files = await loadSourceFiles()
     if (files.includes(normalized)) return normalized
     const base = basename(normalized)
@@ -1251,6 +1254,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setStatusText(`Loading ${file}...`)
       try {
         const sourcePath = await resolveSourceFilePath(file)
+        if (cancelled || !cmHostRef.current) return
         if (activeDocumentVersion && !activeDocumentVersion.writable) {
           const query = `?revision=${encodeURIComponent(activeDocumentVersion.commit)}`
           const response = await fetch(projectApiPath(doc!.projectName, `/source/${encodeURIComponent(sourcePath)}${query}`))
@@ -1875,7 +1879,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setVersionPickerBusy(false)
     }
   }
-  const showStatusBar = status === 'dirty' || status === 'syncing'
+  const showStatusBar = status === 'loading' || status === 'dirty' || status === 'syncing' || status === 'error'
   const reserveStatusBar = useVim || showStatusBar
   const showVersionPicker = documentVersions.length > 0
 
@@ -1927,7 +1931,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       )}
       {showStatusBar && (
         <div className={`fleet-source-editor-status fleet-source-editor-status-${status}`}>
-          {(status === 'dirty' || status === 'syncing' || status === 'error') && <span>{statusText}</span>}
+          <span role={status === 'error' ? 'alert' : 'status'}>{statusText}</span>
         </div>
       )}
       <div className="fleet-source-editor-body">

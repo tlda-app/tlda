@@ -1,8 +1,16 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { JSDOM } from 'jsdom'
-import { pageTokens } from '../src/htmlCompare'
 import { diffTokens } from '../shared/word-diff.mjs'
+
+const handlesBefore = new Set(process._getActiveHandles())
+const { pageTokens } = await import('../src/htmlCompare')
+const handles = process._getActiveHandles().filter(handle => !handlesBefore.has(handle))
+after(() => {
+  for (const handle of handles) {
+    if (handle.constructor?.name === 'MessagePort' && 'close' in handle) (handle as { close(): void }).close()
+  }
+})
 
 function words(html: string) {
   const dom = new JSDOM(html)
