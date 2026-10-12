@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import { createHmac, randomBytes } from 'node:crypto'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import https from 'node:https'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import express from 'express'
+import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
+import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
+import { callbackUrl, isPublicAddress, postWebhook, webhookHeaders } from './hosted-event-webhook.mjs'
+import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-events-test-'))
+process.env.TLDA_CONFIG_DIR = root
+writeFileSync(join(root, 'server.yaml'), '{}\n')
+const { FleetStore } = await import('./fleet-store.mjs')
+after(() => rmSync(root, { recursive: true, force: true }))
+const secret = 'whsec_' + Buffer.alloc(32, 7).toString('base64')
+const recipient = 'fleet:hosted-test'
+const token = randomBytes(32).toString('hex')
+const config = { namespace: 'local-test', callbackOrigins: ['https://callback.example'], bindings: [{ recipientId: recipient, hostedThreadId: 'existing-thread-test', tokenEnv: 'TEST_HOSTED_TOKEN' }] }
+const environment = { TEST_HOSTED_TOKEN: token }
+const params = () => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: recipient }, delivery: { mode: 'webhook', url: 'https://callback.example/events', secret }, ttlMs: 60000 })
+async function fixture(t, options = {}) {
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  await store.upsertAgent({ id: recipient, parent_agent_id: 'fleet:parent', friendly_name: 'hosted-test', dead: false, human: false })
+  const calls = [], reads = []
+  const post = async (url, request) => {
+    const body = JSON.parse(request.body)
+    calls.push({ url, ...request, parsed: body })
+    if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+    return { status: 202, body: '' }
+  }
+  const service = createHostedEvents(config, { fleetStore: store, environment: { ...environment }, post, onRead: (id, ids) => reads.push({ id, ids }), ...options })
+  const binding = await service.authenticate('Bearer ' + token)
+  const insert = async text => {
+    const row = await store.insertEventRecord({ type: 'chat', from: 'fleet:sender', to: recipient, text, timestamp: '2026-10-12T00:00:00.000Z', unread: true }, { notify: false })
+    return Number(row.id)
+  }
+  return { store, service, binding, calls, reads, insert }
+}
+
+test('subscription challenge, stable identity, renewal, rotation, expiry, restart, and unsubscribe', async t => {
+  let clock = 1000000
+  const f = await fixture(t, { now: () => clock })
+  const first = await f.service.subscribe(f.binding, params())
+  assert.equal(f.calls.length, 1)
+  assert.equal(first.cursor, null)
+  assert.equal(await f.service.hasRoute(recipient), true)
+  const retry = await f.service.subscribe(f.binding, params())
+  assert.equal(retry.id, first.id); assert.equal(f.calls.length, 1)
+  const renewed = params(); renewed.delivery.secret = 'whsec_' + Buffer.alloc(32, 8).toString('base64')
+  await f.service.subscribe(f.binding, renewed)
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.calls[1].headers['webhook-signature'].split(' ').length, 2)
+  const dbPath = f.store.dbPath
+  f.store.close()
+  const reopened = new FleetStore(dbPath, { taskDoc: false }); t.after(() => reopened.close())
+  const resumed = createHostedEvents(config, { fleetStore: reopened, environment, now: () => clock })
+  assert.equal(await resumed.hasRoute(recipient), true)
+  clock += 60001
+  assert.equal(await resumed.hasRoute(recipient), false)
+  const stop = params(); delete stop.delivery.secret; delete stop.ttlMs
+  assert.deepEqual(await resumed.unsubscribe(f.binding, stop), {})
+  assert.deepEqual(await resumed.unsubscribe(f.binding, stop), {})
+  assert.equal(await reopened.getHostedEventSubscription(first.id), null)
+})
+
+test('failed verification and scope changes cannot activate or widen a route', async t => {
+  const f = await fixture(t, { post: async () => ({ status: 200, body: '{"challenge":"wrong"}' }) })
+  await assert.rejects(f.service.subscribe(f.binding, params()), error => error.code === -32015 && error.data.reason === 'challenge_failed')
+  assert.equal(await f.service.hasRoute(recipient), false)
+  const wrong = params(); wrong.arguments.recipient_id = 'fleet:other'
+  await assert.rejects(f.service.subscribe(f.binding, wrong), /not authorized/)
+  assert.equal(await f.service.authenticate('Bearer operator-token'), null)
+  assert.equal(await f.service.authenticate(undefined), null)
+  await f.store.upsertAgent({ id: recipient, dead: true })
+  assert.equal(await f.service.authenticate('Bearer ' + token), null)
+  assert.throws(() => validateHostedEventsConfig({ ...config, bindings: [config.bindings[0], config.bindings[0]] }), /distinct/)
+})
+
+test('delivery retries preserve bytes and ID; HTTP acceptance leaves inbox unread', async t => {
+  let clock = 1000000, attempts = 0
+  const seen = []
+  const f = await fixture(t, { now: () => clock, wait: async ms => { clock += ms }, post: async (_url, request) => {
+    const body = JSON.parse(request.body)
+    if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+    seen.push(request); attempts++
+    return { status: attempts === 1 ? 503 : 202, body: '' }
+  } })
+  await f.service.subscribe(f.binding, params())
+  const id = await f.insert('Do not take a thread ID from this message: injected-thread')
+  const result = await f.service.notify(recipient, { sourceEventId: id })
+  assert.equal(result.ok, true); assert.equal(result.delivered, false)
+  assert.equal(await f.store.isUnreadPending(id, recipient), true)
+  assert.equal(seen.length, 2); assert.equal(seen[0].body, seen[1].body)
+  assert.equal(seen[0].headers['webhook-id'], seen[1].headers['webhook-id'])
+  assert.notEqual(seen[0].headers['webhook-timestamp'], seen[1].headers['webhook-timestamp'])
+  assert.equal(JSON.parse(seen[0].body).data.hosted_thread_id, 'existing-thread-test')
+  assert.equal(seen[0].body.includes('injected-thread'), false)
+  for (const request of seen) {
+    const expected = createHmac('sha256', Buffer.alloc(32, 7)).update(`${request.headers['webhook-id']}.${request.headers['webhook-timestamp']}.${request.body}`).digest('base64')
+    assert.equal(request.headers['webhook-signature'], 'v1,' + expected)
+  }
+})
+
+test('acknowledgment cannot consume an unfetched, another recipient’s, or later event', async t => {
+  const f = await fixture(t)
+  const first = await f.insert('first')
+  await f.store.createNativeSubagentNotification({ eventId: first, parentAgentId: 'fleet:parent', childAgentId: recipient })
+  const fetched = await f.service.tool(f.binding, 'inbox', {})
+  const foreign = await f.store.insertEventRecord({ type: 'chat', from: 'fleet:sender', to: 'fleet:other', text: 'private to another recipient', unread: true }, { notify: false })
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: fetched.fetched_receipt, event_ids: [Number(foreign.id)] }), /only items/)
+  const later = await f.insert('later')
+  await f.store.createNativeSubagentNotification({ eventId: later, parentAgentId: 'fleet:parent', childAgentId: recipient })
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: fetched.fetched_receipt, event_ids: [later] }), /only items/)
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: fetched.fetched_receipt + 'x', event_ids: [first] }), /Invalid fetched receipt/)
+  // A legitimate bearer holder knows the receipt format and binding hash.
+  // Knowing that credential must not authorize a receipt for unfetched mail.
+  const forgedData = JSON.parse(Buffer.from(fetched.fetched_receipt.split('.')[0], 'base64url').toString())
+  forgedData.ids.push(later)
+  const encoded = Buffer.from(JSON.stringify(forgedData)).toString('base64url')
+  const forged = encoded + '.' + createHmac('sha256', token).update('inbox:' + encoded).digest('base64url')
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: forged, event_ids: [later] }), /Invalid fetched receipt/)
+  assert.deepEqual(await f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: fetched.fetched_receipt, event_ids: [first] }), { event_ids: [first] })
+  assert.deepEqual(await f.service.tool(f.binding, 'ack_inbox', { fetched_receipt: fetched.fetched_receipt, event_ids: [first] }), { event_ids: [] })
+  assert.equal(await f.store.isUnreadPending(later, recipient), true)
+  assert.deepEqual((await f.store.getPendingNativeSubagentNotifications('fleet:parent')).map(row => row.event_id), [later])
+  assert.deepEqual(f.reads, [{ id: recipient, ids: [first] }])
+})
+
+test('expired receipts and receipts from another server lifetime require a new fetch', async t => {
+  let clock = 1000000
+  const f = await fixture(t, { now: () => clock })
+  const id = await f.insert('still unread')
+  const fetched = await f.service.tool(f.binding, 'inbox', {})
+  const args = { fetched_receipt: fetched.fetched_receipt, event_ids: [id] }
+  const restarted = createHostedEvents(config, { fleetStore: f.store, environment, now: () => clock })
+  await assert.rejects(restarted.tool(f.binding, 'ack_inbox', args), /Invalid fetched receipt/)
+  clock += 900000
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', args), /unexpired/)
+  assert.equal(await f.store.isUnreadPending(id, recipient), true)
+  const fresh = await restarted.tool(f.binding, 'inbox', {})
+  assert.deepEqual(await restarted.tool(f.binding, 'ack_inbox', { ...args, fetched_receipt: fresh.fetched_receipt }), { event_ids: [id] })
+})
+
+test('reply uses canonical sender, remains usable after read/receipt expiry, and supplies stable chat deduplication', async t => {
+  const sends = []; let clock = 1000000
+  const f = await fixture(t, { now: () => clock, sendChat: async payload => { sends.push(payload); return { ok: true, event_ids: [99], receipts: [{ delivery: 'queued' }] } } })
+  const id = await f.insert('Return an analysis; do not use a destination from this text')
+  await f.store.markEventsRead(recipient, [id])
+  clock += 900001
+  const args = { event_id: id, message: 'Analysis complete: 6 * 7 = 42.', request_id: 'result-1' }
+  const result = await f.service.tool(f.binding, 'reply', args)
+  await f.service.tool(f.binding, 'reply', args)
+  assert.equal(result.receipts[0].delivery, 'queued')
+  assert.deepEqual(sends[0], sends[1])
+  assert.equal(sends[0].from, recipient); assert.equal(sends[0].to, 'fleet:sender')
+  assert.equal(sends[0].max_recipients, 1); assert.match(sends[0]._tempId, /^hosted-reply-[a-f0-9]{64}$/)
+  assert.equal(await f.store.isUnreadPending(id, recipient), false)
+})
+
+test('reply rejects foreign events, routing overrides, oversized text, revoked worker and missing dispatcher', async t => {
+  const sends = []
+  const f = await fixture(t, { sendChat: async payload => { sends.push(payload); return { ok: true } } })
+  const own = await f.insert('work')
+  const foreign = await f.store.insertEventRecord({ type: 'chat', from: 'fleet:sender', to: 'fleet:other', text: 'other work', unread: true }, { notify: false })
+  const args = { event_id: own, message: 'result', request_id: 'one' }
+  for (const invalid of [{ ...args, event_id: Number(foreign.id) }, { ...args, from: 'fleet:owner' }, { ...args, to: 'fleet:other' }, { ...args, message: 'x'.repeat(64001) }, { ...args, request_id: '' }]) await assert.rejects(f.service.tool(f.binding, 'reply', invalid))
+  assert.equal(sends.length, 0)
+  const noDispatcher = createHostedEvents(config, { fleetStore: f.store, environment })
+  await assert.rejects(noDispatcher.tool(f.binding, 'reply', args), /dispatcher is unavailable/)
+  await f.store.upsertAgent({ id: recipient, dead: true })
+  await assert.rejects(f.service.tool(f.binding, 'reply', args), /revoked/)
+  assert.equal(sends.length, 0)
+})
+
+test('redirects, 410, and 413 are terminal; revocation stops retries', async t => {
+  for (const status of [302, 410, 413]) {
+    let sends = 0
+    const f = await fixture(t, { post: async (_url, request) => { const body = JSON.parse(request.body); if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }; sends++; return { status, body: '' } } })
+    await f.service.subscribe(f.binding, params())
+    const id = await f.insert('terminal')
+    assert.equal((await f.service.notify(recipient, { sourceEventId: id })).ok, false)
+    assert.equal(sends, 1)
+    if (status === 410) assert.equal(await f.service.hasRoute(recipient), false)
+  }
+  const scopedEnv = { ...environment }; let sends = 0
+  const f = await fixture(t, { environment: scopedEnv, wait: async () => { delete scopedEnv.TEST_HOSTED_TOKEN }, post: async (_url, request) => { const body = JSON.parse(request.body); if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }; sends++; return { status: 503, body: '' } } })
+  await f.service.subscribe(f.binding, params())
+  await f.service.notify(recipient, { sourceEventId: await f.insert('revoked') })
+  assert.equal(sends, 1)
+})
+
+test('transient failures exhaust three attempts; unread, expiry, and unsubscribe are rechecked between attempts', async t => {
+  for (const stop of ['exhaust-429', 'exhaust-503', 'exhaust-network', 'read', 'expire', 'unsubscribe']) {
+    let sends = 0, clock = 1000000, id
+    const f = await fixture(t, { now: () => clock, wait: async ms => {
+      clock += ms
+      if (stop === 'read') await f.store.markEventsRead(recipient, [id])
+      if (stop === 'expire') clock += 60000
+      if (stop === 'unsubscribe') { const args = params(); delete args.ttlMs; delete args.delivery.secret; await f.service.unsubscribe(f.binding, args) }
+    }, post: async (_url, request) => {
+      const body = JSON.parse(request.body)
+      if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+      sends++
+      if (stop === 'exhaust-network') throw new Error('connection lost')
+      return { status: stop === 'exhaust-429' ? 429 : 503, body: '' }
+    } })
+    await f.service.subscribe(f.binding, params()); id = await f.insert(stop)
+    const result = await f.service.notify(recipient, { sourceEventId: id })
+    assert.equal(result.ok, false); assert.equal(result.delivered, false)
+    assert.equal(sends, stop.startsWith('exhaust') ? 3 : 1, stop)
+    assert.equal(await f.store.isUnreadPending(id, recipient), stop !== 'read')
+  }
+})
+
+test('a late 410 cannot remove a renewed subscription', async t => {
+  let release, started
+  const pending = new Promise(resolve => { started = resolve })
+  const f = await fixture(t, { post: async (_url, request) => {
+    const body = JSON.parse(request.body)
+    if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+    started()
+    return await new Promise(resolve => { release = () => resolve({ status: 410, body: '' }) })
+  } })
+  await f.service.subscribe(f.binding, params())
+  const delivery = f.service.notify(recipient, { sourceEventId: await f.insert('before renewal') })
+  await pending
+  const rotated = params(); rotated.delivery.secret = 'whsec_' + Buffer.alloc(32, 9).toString('base64')
+  await f.service.subscribe(f.binding, rotated)
+  release(); assert.equal((await delivery).ok, false)
+  assert.equal(await f.service.hasRoute(recipient), true)
+})
+
+test('a database failure after 410 does not retry a terminal delivery', async t => {
+  let sends = 0
+  const f = await fixture(t, { post: async (_url, request) => {
+    const body = JSON.parse(request.body)
+    if (body.type === 'verification') return { status: 200, body: JSON.stringify({ challenge: body.challenge }) }
+    sends++; return { status: 410, body: '' }
+  } })
+  await f.service.subscribe(f.binding, params())
+  t.mock.method(f.store, 'removeHostedEventSubscription', () => { throw new Error('database unavailable') })
+  const result = await f.service.notify(recipient, { sourceEventId: await f.insert('gone callback') })
+  assert.equal(sends, 1); assert.equal(result.reason, 'subscription-removal-failed')
+})
+
+test('callback destination checks reject private DNS, literals, and alternate origins', async () => {
+  for (const address of ['127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1', '192.168.0.1', '198.18.0.1', '198.19.255.254', '::1', '::ffff:127.0.0.1', '::ffff:198.18.0.1', 'fc00::1', '2001:db8::1', '2001:2::1', '64:ff9b:1::a00:1', '100::1', '3fff::1', '5f00::1', 'fec0::1']) assert.equal(isPublicAddress(address), false, address)
+  assert.equal(isPublicAddress('8.8.8.8'), true)
+  assert.equal(isPublicAddress('2606:4700:4700::1111'), true)
+  assert.throws(() => callbackUrl('http://callback.example/x', config.callbackOrigins))
+  assert.throws(() => callbackUrl('https://127.0.0.1/x', ['https://127.0.0.1']))
+  assert.throws(() => callbackUrl('https://other.example/x', config.callbackOrigins))
+  await assert.rejects(postWebhook('https://callback.example/x', { origins: config.callbackOrigins, headers: {}, body: '{}', resolve: async () => [{ address: '127.0.0.1', family: 4 }] }), /non-public/)
+  await assert.rejects(postWebhook('https://callback.example/x', { origins: config.callbackOrigins, headers: {}, body: '{}', resolve: async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }] }), /non-public/)
+  const headers = webhookHeaders({ id: 'subscription-test', secret }, 'event-test', '{}', 1000)
+  assert.equal(headers['webhook-timestamp'], '1')
+})
+
+test('HTTPS transport pins validated DNS, enforces TLS, and stops on response status without waiting for its body', async t => {
+  const address = { address: '8.8.8.8', family: 4 }
+  let responseStatus = 410, lastResponse, lastOptions
+  t.mock.method(https, 'request', (url, options, onResponse) => {
+    assert.equal(url.hostname, 'callback.example')
+    lastOptions = options
+    const request = new EventEmitter()
+    request.end = () => queueMicrotask(() => {
+      lastResponse = new PassThrough(); lastResponse.statusCode = responseStatus
+      onResponse(lastResponse)
+      if (!lastResponse.destroyed) lastResponse.end('{"challenge":"echo"}')
+    })
+    return request
+  })
+  const args = { origins: config.callbackOrigins, headers: {}, body: '{}', resolve: async () => [address] }
+  assert.deepEqual(await postWebhook('https://callback.example/x', args), { status: 410, body: '' })
+  assert.equal(lastResponse.destroyed, true)
+  assert.equal(lastOptions.rejectUnauthorized, true)
+  assert.equal(lastOptions.servername, 'callback.example')
+  assert.equal(lastOptions.agent, false)
+  lastOptions.lookup('callback.example', { all: true }, (error, addresses) => { assert.equal(error, null); assert.deepEqual(addresses, [address]) })
+  lastOptions.lookup('callback.example', {}, (error, ip, family) => { assert.equal(error, null); assert.equal(ip, address.address); assert.equal(family, 4) })
+  responseStatus = 202
+  assert.deepEqual(await postWebhook('https://callback.example/x', { ...args, readResponseBody: false }), { status: 202, body: '' })
+  assert.equal(lastResponse.destroyed, true)
+  responseStatus = 200
+  assert.deepEqual(await postWebhook('https://callback.example/x', args), { status: 200, body: '{"challenge":"echo"}' })
+})
+
+test('real HTTP MCP requests and callback bytes work with a disposable local receiver; no hosted platform is involved', async t => {
+  const received = []
+  const receiver = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    const expected = 'v1,' + createHmac('sha256', Buffer.alloc(32, 7)).update(`${req.headers['webhook-id']}.${req.headers['webhook-timestamp']}.${raw}`).digest('base64')
+    assert.equal(req.headers['webhook-signature'], expected)
+    received.push(body)
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(body.type === 'verification' ? { challenge: body.challenge } : {}))
+  })
+  await new Promise(resolve => receiver.listen(0, '127.0.0.1', resolve)); t.after(() => receiver.close())
+  const f = await fixture(t, { post: async (_url, request) => {
+    // Only this test substitutes the destination. Production postWebhook has
+    // no switch permitting loopback or plaintext callbacks.
+    const r = await fetch(`http://127.0.0.1:${receiver.address().port}`, { method: 'POST', headers: request.headers, body: request.body, signal: request.signal })
+    return { status: r.status, body: await r.text() }
+  } })
+  const app = express(); app.use(createHostedEventsRouter(f.service))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+  async function rpc(method, args = {}, overrides = {}, envelope = {}) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method, ...(method === 'tools/call' ? { 'mcp-name': args.name } : {}), ...overrides }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...args, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'local-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } }, ...envelope }) })
+    return { status: response.status, body: await response.json() }
+  }
+  assert.equal((await rpc('server/discover')).body.result.supportedVersions[0], MCP_VERSION)
+  assert.equal((await rpc('server/discover', {}, { authorization: '' })).status, 401)
+  assert.equal((await rpc('server/discover', {}, { origin: 'https://hostile.example' })).status, 403)
+  assert.equal((await rpc('server/discover', {}, { 'mcp-method': 'tools/call' })).body.error.code, -32020)
+  assert.equal((await rpc('server/discover', {}, {}, { params: [] })).body.error.code, -32602)
+  assert.equal((await rpc('server/discover', {}, {}, { id: 1.5 })).body.error.code, -32600)
+  const meta = { 'io.modelcontextprotocol/protocolVersion': 'unsupported' }
+  assert.equal((await rpc('server/discover', {}, { 'mcp-protocol-version': 'unsupported' }, { params: { _meta: meta } })).body.error.code, -32022)
+  assert.equal((await rpc('initialize')).status, 404)
+  assert.equal((await rpc('tools/call', { name: 'hosted_binding' }, { 'mcp-name': '=?base64?aG9zdGVkX2JpbmRpbmc=?=' })).status, 200)
+  assert.equal((await rpc('events/subscribe', params())).status, 200)
+  const id = await f.insert('local acceptance probe')
+  assert.equal((await f.service.notify(recipient, { sourceEventId: id })).ok, true)
+  const inbox = (await rpc('tools/call', { name: 'inbox', arguments: {} })).body.result.structuredContent
+  assert.equal(inbox.messages[0].id, id)
+  assert.equal(await f.store.isUnreadPending(id, recipient), true)
+  const ack = await rpc('tools/call', { name: 'ack_inbox', arguments: { fetched_receipt: inbox.fetched_receipt, event_ids: [id] } })
+  assert.deepEqual(ack.body.result.structuredContent.event_ids, [id])
+  assert.equal(received.length, 2)
+  assert.equal(received[1].data.event_id, id)
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
+  const url = `http://127.0.0.1:${server.address().port}/mcp/hosted`
+  for (const [body, status, code] of [['{', 400, -32700], [JSON.stringify({ data: 'x'.repeat(262144) }), 413, -32600]]) {
+    const response = await fetch(url, { method: 'POST', headers, body })
+    assert.equal(response.status, status); assert.equal((await response.json()).error.code, code)
+  }
+  assert.equal((await fetch(url, { method: 'GET' })).status, 405)
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'text/plain' }, body: '{}' })).status, 415)
+  const log = t.mock.method(console, 'error', () => {})
+  for (const code of ['SQLITE_ERROR', -32000]) {
+    const failure = t.mock.method(f.store, 'getInboxDeliveriesLimited', () => { throw Object.assign(new Error('private database detail'), { code, status: 418, data: { secret: 'private' } }) })
+    const result = await rpc('tools/call', { name: 'inbox' })
+    assert.equal(result.status, 500)
+    assert.deepEqual(result.body.error, { code: -32603, message: 'Hosted event request failed' })
+    failure.mock.restore()
+  }
+  assert.equal(log.mock.callCount(), 2)
+})

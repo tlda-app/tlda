@@ -664,6 +664,16 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_native_subagent_notifications_parent_pending
         ON native_subagent_notifications(parent_agent_id, acknowledged_at, event_id);
 
+      -- MCP transport subscriptions only. Mail stays in events/recipients.
+      CREATE TABLE IF NOT EXISTS hosted_event_subscriptions (
+        id TEXT PRIMARY KEY,
+        recipient_id TEXT NOT NULL,
+        binding_key TEXT NOT NULL,
+        record_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_hosted_event_subscriptions_recipient
+        ON hosted_event_subscriptions(recipient_id, binding_key);
+
       -- Task state. THE RECORD, not a cache: nothing rebuilds this table from
       -- events, so a column lost here is lost -- success_criteria, blocked_by,
       -- metadata and the timestamps have no other copy. Transitions are
@@ -3222,13 +3232,41 @@ export class FleetStore {
     `).all(parentAgentId);
   }
 
-  acknowledgeNativeSubagentNotifications(parentAgentId, childAgentId, acknowledgedAt = new Date().toISOString()) {
+  acknowledgeNativeSubagentNotifications(parentAgentId, childAgentId, eventIds = [], acknowledgedAt = new Date().toISOString()) {
+    const ids = [...new Set(Array.isArray(eventIds) ? eventIds : [])].filter(Number.isSafeInteger);
+    if (!ids.length) return { acknowledged: 0 };
     const result = this.db.prepare(`
       UPDATE native_subagent_notifications
       SET acknowledged_at = ?
       WHERE parent_agent_id = ? AND child_agent_id = ? AND acknowledged_at IS NULL
-    `).run(acknowledgedAt, parentAgentId, childAgentId);
+        AND event_id IN (${ids.map(() => '?').join(',')})
+        AND EXISTS (SELECT 1 FROM recipients r
+          WHERE r.event_id = native_subagent_notifications.event_id
+            AND r.agent_id = child_agent_id AND r.read = 1)
+    `).run(acknowledgedAt, parentAgentId, childAgentId, ...ids);
     return { acknowledged: Number(result.changes || 0) };
+  }
+
+  getHostedEventSubscription(id) {
+    const row = this.db.prepare('SELECT record_json FROM hosted_event_subscriptions WHERE id = ?').get(id);
+    return row ? JSON.parse(row.record_json) : null;
+  }
+
+  listHostedEventSubscriptions(recipientId, bindingKey) {
+    return this.db.prepare('SELECT record_json FROM hosted_event_subscriptions WHERE recipient_id = ? AND binding_key = ? ORDER BY id')
+      .all(recipientId, bindingKey).map(row => JSON.parse(row.record_json));
+  }
+
+  putHostedEventSubscription(row) {
+    this.db.prepare(`INSERT INTO hosted_event_subscriptions (id, recipient_id, binding_key, record_json)
+      VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+      recipient_id = excluded.recipient_id, binding_key = excluded.binding_key, record_json = excluded.record_json`)
+      .run(row.id, row.recipient_id, row.binding_key, JSON.stringify(row));
+    return { id: row.id };
+  }
+
+  removeHostedEventSubscription(id, bindingKey) {
+    return this.db.prepare('DELETE FROM hosted_event_subscriptions WHERE id = ? AND binding_key = ?').run(id, bindingKey).changes;
   }
 
   getAgentDaemonRoutes(agentIds) {

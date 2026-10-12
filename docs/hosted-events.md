@@ -1,0 +1,254 @@
+# Hosted session notifications through MCP Events
+
+The opt-in hosted adapter exposes `/mcp/hosted` on the unified server. It sends
+notifications selected by existing TLDA subscription policies to a verified MCP
+callback. Mail remains in the canonical fleet `events` and `recipients` tables.
+The hosted platform owns session execution; this route needs no local daemon or
+fabricated process presence.
+
+This is a bounded integration surface, with local tests but no claim of a proven
+ChatGPT installation or automatic hosted-child resumption. A webhook's successful
+HTTP response proves callback receipt only. It does not prove that a turn began,
+mail was read, or work completed.
+
+## Browser users and administrator responsibilities
+
+The intended user experience is browser-first TLDA, including on Windows. A
+professor or student signs in and sends an ordinary TLDA message. That message
+must automatically cause the next turn in the existing hosted session, including
+after its previous turn has ended. End users must not need Terminal.app, a shell,
+tmux, a local daemon, a Mac, or manual forwarding into a cloud task. Operator
+setup scripts are cloud provisioning tools, not professor prerequisites.
+
+Administrators handle the endpoint, deployment secrets, fleet identity/thread
+binding, callback allowlist, plugin installation, and event automation. Before a
+live rollout, the authorized owner must approve the deployment/access scope and
+the connection and automatic event handling. Any required account consent belongs
+in the browser connection flow. Those one-time approvals must not become a
+per-message task creation or relay step for ordinary TLDA users.
+
+The remaining sections are an administrator/developer reference. Their protocol
+details and commands are not an end-user onboarding flow. Missing live installation
+and automatic-resumption proof mean this adapter alone does not yet establish
+classroom readiness. For bounded work during an existing cloud turn, see
+[Cloud fleet workers](cloud-fleet-workers.md).
+
+## Private connection
+
+The team-owned tailnet is the network boundary. The finite cloud client can use
+the scoped adapter credential directly through an authorized tailnet connection.
+No OAuth provider or public ingress is needed for that client.
+
+For a ChatGPT connection, the documented [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+keeps the upstream private. Its [static MCP headers](https://github.com/openai/tunnel-client/blob/v0.0.16/docs/configuration.md)
+support secret environment references. Configure `mcp.extra_headers.Authorization`
+as `env:TLDA_HOSTED_AUTHORIZATION`, whose value is the complete `Bearer <secret>`
+header. Optional discovery headers use `mcp.discovery_extra_headers`.
+The tunnel control-plane API key is a separate credential. Restrict tunnel access
+to the intended team workspace and recipient binding.
+
+This supports a proposed connection with no browser OAuth and a privately injected
+upstream credential; it is not a verified installation of this MCP Events adapter.
+Verify actual `server/discover`, tools, and event subscription in the intended
+hosted surface before claiming success. A legacy `initialize` probe is insufficient.
+Keep secrets in deployment storage, never URLs, prompts, or this repository.
+
+## Deployment configuration
+
+Add the following to deployment-owned `server.yaml`, using actual verified
+identifiers and the exact callback origin supplied by the platform:
+
+```yaml
+hostedEvents:
+  namespace: test-deployment
+  callbackOrigins:
+    - https://callback.example.com
+  bindings:
+    - recipientId: fleet:disposable-hosted-agent
+      hostedThreadId: existing-hosted-thread-id
+      tokenEnv: TLDA_HOSTED_TEST_TOKEN
+```
+
+The example is not a runnable platform configuration. Keep `namespace` stable
+for the lifetime of this deployment's fleet database. Each binding needs a
+different existing nonhuman, nondead fleet identity, hosted thread, environment
+variable, and secret value. Provision a randomly generated secret of at least
+32 bytes through the deployment's secret store. The server rejects values
+shorter than 32 characters, duplicates, and reuse of the ordinary read, write,
+or agent token. Authentication is enforced even when general TLDA token gating
+is disabled. The client receives only its configured recipient's capabilities.
+
+The operator supplies the thread binding after verifying it against the hosted
+platform. Message content, subscription arguments, and tool arguments cannot
+replace that binding. `hosted_binding` returns the trusted pair. A binding does
+not itself create a hosted session or grant permission to send it a message.
+
+Use one unified-server process for this adapter. Its subscription mutations,
+in-flight coalescing, and receipt signing key are process-local; multiple replicas
+do not coordinate them. Persist the canonical fleet database, including its
+`hosted_event_subscriptions` table. That table contains callback URLs and signing
+secrets: protect the database, WAL files, and backups as credentials.
+
+Expose only the intended authenticated HTTPS endpoint through the approved
+ingress. The adapter has no browser-origin allowance, proxy bypass, or insecure
+TLS mode. Outbound callback HTTPS and DNS must be available. A `callbackOrigins`
+entry is an exact HTTPS origin, not a suffix, wildcard, or path permission. Do not
+broaden the allowlist to make a failed destination work. Resolve the exact target
+before deploying. A Mac role uses [guarded role deployment](../scripts/imac-role/README.md);
+[Fly deployment](live-deploy.md) does not update that role.
+
+## Protocol and tools
+
+The endpoint implements the small MCP `2026-07-28` HTTP surface required by
+[ChatGPT MCP Events](https://developers.openai.com/plugins/build/mcp-events).
+It uses `server/discover`, not an `initialize` handshake or an HTTP session.
+The existing stdio SDK endpoint is unchanged. Each POST carries one JSON-RPC
+request and `Authorization: Bearer <scoped-secret>`. Bodies are capped at 256 KiB;
+compressed requests and other content types are rejected.
+
+Clients send `Content-Type: application/json`,
+`Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2026-07-28`,
+and `Mcp-Method` matching the method. `tools/call` also needs matching `Mcp-Name`.
+Every request's `params._meta` contains:
+
+```json
+{
+  "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+  "io.modelcontextprotocol/clientInfo": { "name": "review-client", "version": "1" },
+  "io.modelcontextprotocol/clientCapabilities": {}
+}
+```
+
+These fields follow [MCP versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+and [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http).
+Successful responses include `resultType: "complete"`. Invalid input produces
+numeric JSON-RPC errors; unexpected database/runtime failures return HTTP 500,
+code `-32603`, and a generic message without internal details.
+
+| Method or tool | Scope and behavior |
+| --- | --- |
+| `server/discover` | Advertises tools and events for this authenticated connection. |
+| `events/list` | Lists `tlda.inbox.notification`, filtered to the configured recipient. |
+| `events/subscribe` | Accepts that name, `arguments: {recipient_id}`, and `delivery: {mode: "webhook", url, secret}`. Grants at most one hour, including for omitted/null `ttlMs`. Only one active callback per binding. Non-null replay cursors are rejected. |
+| `events/unsubscribe` | Uses the same name, arguments, and delivery mode/URL, without the secret. Scoped and idempotent. |
+| `hosted_binding` | Takes `{}` and returns `recipient_id` and `hosted_thread_id`. |
+| `inbox` | Takes optional `limit` (1–100; default 50). Returns unread messages and `fetched_receipt`; leaves mail unread. |
+| `ack_inbox` | Takes `fetched_receipt` and `event_ids`. Marks only IDs from that fetched batch read. Returns IDs newly marked read; repeating an acknowledgment can return an empty list. |
+| `reply` | Takes `event_id`, `message`, and stable `request_id`. Sends canonical fleet chat from the bound worker to the canonical sender of an event addressed to it. Accepts no sender/destination override. Maximum 64,000 UTF-8 bytes and characters. |
+
+Call tools through `tools/call`; tool definitions come from `tools/list`. Fetch
+and acknowledge successive batches until no unread messages remain. A receipt
+lasts 15 minutes and is bound to one recipient/thread/credential configuration.
+Its HMAC key is held only by the server, so a bearer holder cannot mint receipts
+for unfetched mail. Restarting the server invalidates outstanding receipts:
+fetch again. A network error after acknowledgment can leave mail already read;
+retrying the same still-valid receipt is safe. Read acknowledgment does not report
+task completion.
+
+Reply is permitted after reading the input and after its fetch receipt expires.
+The canonical event's recipient set supplies authorization. Identical content,
+request ID, input event and binding reuse the normal chat dispatcher's durable
+deduplication key. Different content is a new send. The returned event IDs prove
+storage, not delivery or task completion. The tool does not close structured tasks.
+
+Native parent-notification acknowledgment now requires explicit event IDs and
+canonical read state too. Older clients omitting IDs get an acknowledgment count
+of zero; upgrade their MCP client to stop repeated parent notices. They cannot
+accidentally clear later or unread messages.
+
+## Callback behavior and failures
+
+Before activating a route, the adapter signs a fresh random challenge and
+requires its constant-time echo in a successful response. Verification is cached
+for five minutes for the same binding, destination, and secret. A changed secret
+requires verification; active rotation signs with both keys for 60 seconds.
+Subscriptions survive restart until their granted expiration. Changing the
+namespace, recipient/thread binding, or bearer secret invalidates old ownership.
+
+Every connection resolves DNS anew, rejects nonpublic results (including a mixed
+public/private answer), pins the selected address, and verifies TLS against the
+original hostname. IP-literal URLs and redirects are forbidden. The classifier
+also excludes special ranges omitted by the pinned IP library, with conservative
+IPv6 exclusions based on the [IANA IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/)
+and [IPv6 registries](https://www.iana.org/assignments/iana-ipv6-special-registry/).
+These checks apply to both verification and delivery.
+
+Events contain a stable logical event ID, canonical timestamp, recipient,
+configured thread, and canonical TLDA event ID. They contain no message text or
+instructions. Each request uses Standard Webhooks signatures over the exact body
+bytes. Delivery tries at most three times, with one- and two-second backoff and a
+ten-second deadline per attempt. Each retry keeps the event ID/body and signs
+again. Access, subscription expiration, and unread state are rechecked first.
+
+| Result | Adapter action |
+| --- | --- |
+| 2xx | Records callback receipt only; leaves inbox unread. |
+| 410 | Stops this delivery and removes the matching subscription unless it was concurrently renewed. If persistence fails, reports `subscription-removal-failed`; it does not retry this terminal delivery. |
+| Other 4xx except 429, including 413 | Stops this delivery; leaves mail unread. |
+| Redirect or forbidden destination | Stops without following or bypassing it. |
+| 429, 5xx, connection failure, timeout | Retries within the bound, then reports failure; leaves mail unread. |
+
+Delivery status is decided from response headers; a slow or oversized response
+body cannot turn a terminal response into a retry. Challenge echoes are bounded
+to 64 KiB. Unsubscribe prevents subsequent attempts; a request already sent can
+still arrive. A 410 cleanup failure leaves the subscription record present, so
+later events may attempt that callback until cleanup succeeds or it expires.
+The `hosted-event.notify` control-plane trace distinguishes `callback-accepted`
+from `not-accepted`; neither claims a hosted turn started.
+
+## Restart, replay, and cleanup
+
+**There is no durable notification outbox or replay cursor.** Subscriptions and
+unread mail persist, but pending delivery attempts and coalescing do not. A crash
+between storing mail and posting its notice, downtime, exhausted retries, or an
+expired subscription can leave unread mail without a future automatic notice.
+Re-subscribing does not replay it. Repeated notifications can also occur after
+ambiguous network failures; consumers must tolerate the stable event ID appearing
+again. This is not an exactly-once or guaranteed-resumption service.
+
+Recover by explicitly fetching the canonical inbox after reconnecting/restarting
+and acknowledging only received IDs. Do not describe that manual recovery as
+automatic hosted-session delivery. Receipt expiration/restart requires a new
+fetch; it never silently acknowledges mail.
+
+For normal teardown, unsubscribe while the credential is valid, verify that the
+route is inactive, revoke the dedicated credential, then remove the opt-in binding
+and restart through the standard server procedure. Retiring the disposable agent
+also stops access. Revocation through deployment environment changes requires
+restarting the running process. Expired or invalidated subscription records may
+remain in the database; treat their contents as sensitive under the normal
+database retention policy. Do not erase canonical mail to clean up a transport.
+
+## Verification boundary
+
+From the approved source checkout, with dependencies installed and no repository
+`.env`, run the isolated tests below. They launch this checkout's server on
+loopback with disposable configuration, credentials and databases:
+
+```sh
+node --test scripts/cloud-fleet.test.mjs server/lib/hosted-events.test.mjs server/lib/hosted-events-wire.test.mjs
+npm run lint:guards
+```
+
+The tests use isolated state and disposable credentials. They exercise the real
+fleet store, HTTP adapter, canonical unified-server chat dispatch, and a local
+callback receiver. The local receiver substitutes transport only in the test;
+the real server rejects its deliberately private destination. HTTPS option tests
+inspect pinning and TLS settings without proving a public TLS handshake.
+
+The integrated test also runs the finite cloud client through inbox fetch,
+acknowledgment, work-result reply and concurrent/repeated deduplication into the
+canonical sender's inbox. Its computation is test code, not a hosted model turn.
+
+An authorized hosted acceptance test still needs the authenticated installation,
+exact deployment target, existing child binding, and a short-lived platform
+subscription. The platform delivers an event to the subscribed chat; the thread
+ID in an event is not a platform routing command. The intended parent must use
+the trusted mapping to resume that same existing child automatically as part of
+the authorized event handler; a human relaying the notice fails acceptance.
+The test must let the
+parent and child finish their turns, send a unique TLDA message afterward, observe
+an automatic new turn in that child, and verify its fetch and exact acknowledgment.
+A callback 2xx, an already-running test client, or a manually sent parent probe
+does not establish that complete chain. Deployment, installation, message sending,
+and subscription creation each require their applicable authorization.

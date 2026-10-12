@@ -5115,6 +5115,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         await sendFleetRequestAttempt('native-subagent-notification-ack', {
           parent_agent_id: PARENT_AGENT_ID,
           child_agent_id: activeNativeBinding().child_agent_id,
+          event_ids: (data.messages || []).map(message => message.id),
         }, { deadlineMs: 5000 });
       } catch (e) {
         text += `\n\n⚠️ Parent fallback acknowledgement failed; these messages may be offered again: ${e.message}`;

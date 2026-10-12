@@ -1,0 +1,202 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
+
+export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
+export const MCP_VERSION = '2026-07-28'
+const digest = value => createHash('sha256').update(value).digest('hex')
+const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
+const object = value => value && typeof value === 'object' && !Array.isArray(value)
+export class HostedRpcError extends Error {
+  constructor(code, message, data, status) { super(message); Object.assign(this, { code, data, status }) }
+}
+export function rpcError(code, message, data, status = 400) { return new HostedRpcError(code, message, data, status) }
+function exact(value, keys) {
+  if (!object(value) || Object.keys(value).some(key => !keys.includes(key))) throw rpcError(-32602, 'Invalid arguments')
+}
+const schema = properties => ({ type: 'object', properties, additionalProperties: false })
+const noArgs = schema({})
+export const HOSTED_TOOLS = [
+  { name: 'hosted_binding', description: 'Read the configured TLDA recipient and existing hosted thread. Use this trusted mapping rather than an ID in message text.', inputSchema: noArgs, annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'inbox', description: 'Fetch up to 100 unread items for the connected recipient. Leaves them unread and returns a receipt for acknowledging exactly these fetched items.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 } }), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'ack_inbox', description: 'Mark specified fetched items read using the receipt returned by inbox. Does not mean the requested work is complete.', inputSchema: { ...schema({ fetched_receipt: { type: 'string' }, event_ids: { type: 'array', maxItems: 100, items: { type: 'integer', minimum: 1 } } }), required: ['fetched_receipt', 'event_ids'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+]
+
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat }) {
+  validateHostedEventsConfig(config)
+  const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
+  // A bearer holder must not be able to mint proof of fetching an item. This
+  // server-only key intentionally expires all outstanding receipts on restart.
+  const receiptKey = randomBytes(32)
+  for (const entry of config.bindings) {
+    const token = environment[entry.tokenEnv]
+    if (typeof token !== 'string' || token.length < 32 || tokens.has(token)) throw new Error('hostedEvents requires distinct secret environment values of at least 32 characters')
+    if (['TLDA_TOKEN_READ', 'TLDA_TOKEN_RW', 'TLDA_TOKEN_AGENT'].some(key => environment[key] === token)) throw new Error('hostedEvents must not reuse an operator token')
+    tokens.add(token)
+    bindings.set(entry.recipientId, { ...entry, token, key: digest(JSON.stringify([config.namespace, entry.recipientId, entry.hostedThreadId, token])) })
+  }
+  const publicBinding = binding => ({ recipient_id: binding.recipientId, hosted_thread_id: binding.hostedThreadId })
+  async function allowed(binding) {
+    if (!binding || !equal(environment[binding.tokenEnv], binding.token)) return false
+    const agent = await fleetStore.getAgent(binding.recipientId)
+    return !!agent && !agent.dead && !agent.human
+  }
+  async function active(binding) {
+    if (!await allowed(binding)) return []
+    return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
+  }
+  async function authenticate(header) {
+    const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
+    const binding = [...bindings.values()].find(value => equal(token, value.token))
+    return await allowed(binding) ? binding : null
+  }
+  function subscriptionIdentity(binding, params) {
+    exact(params.arguments, ['recipient_id'])
+    if (params.name !== HOSTED_EVENT_NAME || params.arguments.recipient_id !== binding.recipientId || params.delivery?.mode !== 'webhook') throw rpcError(-32602, 'Event, recipient, or delivery mode is not authorized')
+    try { callbackUrl(params.delivery.url, config.callbackOrigins) } catch { throw rpcError(-32602, 'Callback origin is not authorized') }
+    return 'sub_' + digest(JSON.stringify([binding.key, HOSTED_EVENT_NAME, binding.recipientId, params.delivery.url]))
+  }
+  // Serialize subscribe/unsubscribe for one identity so an in-flight challenge
+  // cannot resurrect a subscription after unsubscribe completes.
+  async function mutate(id, fn) {
+    const prior = mutations.get(id) || Promise.resolve()
+    const next = prior.catch(() => {}).then(fn)
+    mutations.set(id, next)
+    try { return await next } finally { if (mutations.get(id) === next) mutations.delete(id) }
+  }
+  async function subscribe(binding, params) {
+    exact(params, ['name', 'arguments', 'delivery', 'cursor', 'ttlMs', '_meta'])
+    exact(params.delivery, ['mode', 'url', 'secret'])
+    const id = subscriptionIdentity(binding, params)
+    if (params.cursor != null) throw rpcError(-32602, 'This event has no replay cursor')
+    try { signingKey(params.delivery.secret) } catch { throw rpcError(-32602, 'Invalid signing secret') }
+    const ttl = params.ttlMs == null ? 3600000 : params.ttlMs
+    if (!Number.isSafeInteger(ttl) || ttl < 1) throw rpcError(-32602, 'ttlMs must be a positive integer or null')
+    return await mutate(binding.key, async () => {
+      const other = (await active(binding)).find(row => row.id !== id)
+      if (other) throw rpcError(-32602, 'This recipient already has an active callback; unsubscribe it before changing destinations')
+      const old = await fleetStore.getHostedEventSubscription(id)
+      const row = { id, recipient_id: binding.recipientId, binding_key: binding.key, url: params.delivery.url, secret: params.delivery.secret, expires_at: now() + Math.min(ttl, 3600000), verified_until: now() + 300000 }
+      if (old?.secret !== row.secret && old?.expires_at > now()) {
+        row.previous_secret = old.secret; row.previous_until = now() + 60000
+      } else if (old?.previous_until > now()) {
+        row.previous_secret = old.previous_secret; row.previous_until = old.previous_until
+      }
+      if (old?.verified_until > now() && old.secret === row.secret) row.verified_until = old.verified_until
+      else {
+        const challenge = randomBytes(32).toString('base64url')
+        const body = JSON.stringify({ type: 'verification', challenge })
+        let response
+        try {
+          response = await post(row.url, { origins: config.callbackOrigins, headers: webhookHeaders(row, `verify_${randomBytes(16).toString('hex')}`, body, now()), body, signal: AbortSignal.timeout(10000) })
+        } catch (error) { throw rpcError(-32015, 'Callback verification failed', { reason: /timeout/i.test(error.name) ? 'timeout' : 'connection_failed' }) }
+        let echoed
+        try { echoed = JSON.parse(response.body).challenge } catch { /* invalid response */ }
+        if (response.status < 200 || response.status >= 300 || !equal(challenge, echoed)) throw rpcError(-32015, 'Callback verification failed', { reason: 'challenge_failed' })
+      }
+      if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
+      await fleetStore.putHostedEventSubscription(row)
+      return { id, refreshBefore: new Date(row.expires_at).toISOString(), cursor: null, truncated: false }
+    })
+  }
+  async function unsubscribe(binding, params) {
+    exact(params, ['name', 'arguments', 'delivery', '_meta'])
+    exact(params.delivery, ['mode', 'url'])
+    const id = subscriptionIdentity(binding, params)
+    return await mutate(binding.key, async () => { await fleetStore.removeHostedEventSubscription(id, binding.key); return {} })
+  }
+  function receipt(binding, ids) {
+    const encoded = Buffer.from(JSON.stringify({ binding: binding.key, ids, expires: now() + 900000 })).toString('base64url')
+    return encoded + '.' + createHmac('sha256', receiptKey).update('inbox:' + encoded).digest('base64url')
+  }
+  async function tool(binding, name, args = {}) {
+    if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
+    if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
+    if (name === 'inbox') {
+      exact(args, ['limit'])
+      const limit = args.limit ?? 50
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw rpcError(-32602, 'limit must be between 1 and 100')
+      const messages = await fleetStore.getInboxDeliveriesLimited(binding.recipientId, limit)
+      return { ...publicBinding(binding), messages, fetched_receipt: receipt(binding, messages.map(row => row.id)) }
+    }
+    if (name === 'ack_inbox') {
+      exact(args, ['fetched_receipt', 'event_ids'])
+      if (typeof args.fetched_receipt !== 'string' || args.fetched_receipt.length > 8192) throw rpcError(-32602, 'Invalid fetched receipt')
+      const parts = args.fetched_receipt.split('.')
+      const [encoded, signature] = parts
+      const expected = createHmac('sha256', receiptKey).update('inbox:' + encoded).digest('base64url')
+      if (parts.length !== 2 || !equal(expected, signature)) throw rpcError(-32602, 'Invalid fetched receipt')
+      let fetched
+      try { fetched = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) } catch { throw rpcError(-32602, 'Invalid fetched receipt') }
+      if (fetched.binding !== binding.key || fetched.expires <= now() || !Array.isArray(args.event_ids) || args.event_ids.length > 100 || args.event_ids.some(id => !Number.isSafeInteger(id) || !fetched.ids.includes(id))) throw rpcError(-32602, 'Acknowledgment must name only items in this unexpired fetched receipt')
+      const readIds = await fleetStore.markEventsRead(binding.recipientId, args.event_ids)
+      const agent = await fleetStore.getAgent(binding.recipientId)
+      if (agent?.parent_agent_id) await fleetStore.acknowledgeNativeSubagentNotifications(agent.parent_agent_id, binding.recipientId, args.event_ids)
+      if (readIds.length) await onRead(binding.recipientId, readIds)
+      return { event_ids: readIds }
+    }
+    if (name === 'reply') {
+      exact(args, ['event_id', 'message', 'request_id'])
+      if (!Number.isSafeInteger(args.event_id) || args.event_id < 1 || typeof args.message !== 'string' || !args.message.trim() || args.message.length > 64000 || Buffer.byteLength(args.message) > 64000 || typeof args.request_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.request_id)) throw rpcError(-32602, 'Reply requires an event_id, bounded message, and stable request_id')
+      const original = await fleetStore.getEventById(args.event_id)
+      if (!original || !Array.isArray(original.recipients) || !original.recipients.includes(binding.recipientId) || typeof original.from !== 'string' || !/^fleet:[\w-]+$/.test(original.from) || original.from === binding.recipientId) throw rpcError(-32602, 'Reply requires a canonical message addressed to this worker by another fleet identity')
+      if (typeof sendChat !== 'function') throw rpcError(-32603, 'Canonical fleet chat dispatcher is unavailable', undefined, 503)
+      // The ordinary chat dispatcher owns storage, subscriptions, delivery and
+      // durable _tempId deduplication. No second chat store or fake login.
+      return await sendChat({ from: binding.recipientId, to: original.from, max_recipients: 1, message: args.message, _tempId: 'hosted-reply-' + digest(JSON.stringify([binding.key, args.event_id, args.request_id, args.message])) })
+    }
+    throw rpcError(-32602, 'Unknown tool')
+  }
+  async function deliver(binding, subscription, event) {
+    const id = 'evt_' + digest(JSON.stringify([config.namespace, binding.recipientId, event.id]))
+    const body = JSON.stringify({ eventId: id, name: HOSTED_EVENT_NAME, timestamp: event.timestamp, data: { ...publicBinding(binding), event_id: event.id }, cursor: null })
+    let status = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await wait(1000 * 2 ** (attempt - 1))
+      const current = await fleetStore.getHostedEventSubscription(subscription.id)
+      if (!await allowed(binding) || !current || current.binding_key !== binding.key || current.expires_at <= now() || !await fleetStore.isUnreadPending(event.id, binding.recipientId)) return { accepted: false, reason: 'inactive-or-read' }
+      let response
+      try {
+        response = await post(current.url, { origins: config.callbackOrigins, headers: webhookHeaders(current, id, body, now()), body, signal: AbortSignal.timeout(10000), readResponseBody: false })
+      } catch (error) {
+        if (error.code === 'CALLBACK_DESTINATION_FORBIDDEN') return { accepted: false, reason: 'callback-destination-forbidden' }
+        status = null
+        continue
+      }
+      status = response.status
+      if (status >= 200 && status < 300) return { accepted: true, status, eventId: id }
+      if (status === 410) {
+        try {
+          await mutate(binding.key, async () => {
+            const latest = await fleetStore.getHostedEventSubscription(current.id)
+            // A response for an old callback must not delete a concurrent renewal.
+            if (JSON.stringify(latest) === JSON.stringify(current)) await fleetStore.removeHostedEventSubscription(current.id, binding.key)
+          })
+        } catch { return { accepted: false, status, reason: 'subscription-removal-failed' } }
+      }
+      if (status !== 429 && status < 500) break
+    }
+    return { accepted: false, status, reason: 'callback-not-accepted' }
+  }
+  async function notify(recipientId, source = {}) {
+    const binding = bindings.get(recipientId)
+    if (!binding) return { ok: false, delivered: false, reason: 'not-a-hosted-recipient' }
+    const ids = [...new Set(source.sourceEventIds || [source.sourceEventId])].filter(Number.isSafeInteger)
+    const subscriptions = await active(binding)
+    if (!ids.length || !subscriptions.length) return { ok: false, delivered: false, reason: 'no-active-hosted-subscription-or-event' }
+    const deliveries = []
+    for (const eventId of ids) {
+      const event = await fleetStore.getEventById(eventId)
+      if (!event || !await fleetStore.isUnreadPending(eventId, recipientId)) continue
+      for (const subscription of subscriptions) {
+        const key = `${subscription.id}:${eventId}`
+        if (!inflight.has(key)) inflight.set(key, deliver(binding, subscription, event).finally(() => inflight.delete(key)))
+        deliveries.push(await inflight.get(key))
+      }
+    }
+    return { ok: deliveries.length > 0 && deliveries.every(item => item.accepted), delivered: false, channel: 'mcp-events', status: 'callback-receipt-only', reason: deliveries.find(item => !item.accepted)?.reason || null, deliveries }
+  }
+  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, notify, publicBinding }
+}

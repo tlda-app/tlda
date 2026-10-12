@@ -1,5 +1,6 @@
 import { parseDurationMs } from './inbox-attention.mjs'
 import { isAbsoluteRoot } from './runtime-root.mjs'
+import { validateHostedEventsConfig } from './hosted-events-config.mjs'
 
 function isRecord(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -127,6 +128,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // Optional server-owned email notification transport. Contact bindings stay
   // private here; roster and chat APIs expose only delivery state.
   'email',
+  // Optional MCP Events route; absent preserves ordinary harness delivery.
+  'hostedEvents',
   // IANA zone name (e.g. "America/New_York") that human-readable times render
   // in. DISPLAY ONLY — stored timestamps stay UTC. Read by getDisplayTimeZone()
   // in shared/display-time.mjs. Absent = render in the host machine's own zone.
@@ -282,6 +285,7 @@ export function validateProjectDaemonOverrideTopLevel(root, label = 'project dae
 
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
+  validateHostedEventsConfig(config.hostedEvents)
   if (config.appName !== undefined && (typeof config.appName !== 'string' || !config.appName.trim())) {
     throw new Error(`${label}: "appName" must be a nonempty string`)
   }

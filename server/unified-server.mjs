@@ -105,6 +105,8 @@ import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mj
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
+import { createHostedEvents } from './lib/hosted-events.mjs'
+import { createHostedEventsRouter } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot } from './lib/sync-rooms.mjs'
@@ -4023,6 +4025,14 @@ initAuth()
 
 // Express app
 const app = express()
+const serverRuntimeConfig = loadServerConfig()
+const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
+  fleetStore,
+  onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
+  sendChat: payload => dispatchInternalChat(payload),
+}) : null
+// Authenticate and apply the bounded MCP parser before general JSON/CORS.
+if (hostedEvents) app.use(createHostedEventsRouter(hostedEvents))
 
 app.use(createGitHttpHandler({
   resolveIdentity,
@@ -4251,7 +4261,6 @@ app.post('/api/voice/whisper/stop', async (req, res) => {
 //                       and therefore does not die when this machine is
 //                       deployed. Absent means the browser uses the same-origin
 //                       proxy, which is the route that ships today.
-const serverRuntimeConfig = loadServerConfig()
 const emailRuntimeConfig = (() => {
   const configured = serverRuntimeConfig.email
   if (!configured) return null
@@ -7596,6 +7605,13 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
   if (!agent) return { ok: false, delivered: false, skipped: true, reason: 'missing-agent' }
   if (agent.dead) return { ok: false, delivered: false, skipped: true, reason: 'dead-agent' }
   if (agent.human) return { ok: false, delivered: false, skipped: true, reason: 'human-agent' }
+  // An explicit hosted route selects one transport. The platform owns its
+  // session lifecycle; no daemon presence or fabricated process state is used.
+  if (hostedEvents?.configured(agentId)) {
+    const result = await hostedEvents.notify(agentId, source)
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'hosted-event.notify', status: result.ok ? 'callback-accepted' : 'not-accepted', detail: { agent: agentId, delivered: false, reason: result.reason || null } })
+    return result
+  }
   if (isReservedShellAgent(agent)) {
     spawnLibrarian.observeLiveness({
       type: 'agent-liveness',
@@ -8101,7 +8117,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       error('native-subagent-notification-ack requires parent_agent_id and child_agent_id')
       return
     }
-    const result = await fleetStore.acknowledgeNativeSubagentNotifications?.(parentAgentId, childAgentId)
+    const result = await fleetStore.acknowledgeNativeSubagentNotifications?.(parentAgentId, childAgentId, msg.event_ids)
     reply({ ok: true, ...(result || { acknowledged: 0 }) })
     return
   }
@@ -9449,6 +9465,8 @@ async function dispatchFleetWsMessage(ws, msg) {
       const nativeParentId = recipientAgent?.parent_agent_id || null
       const hasOpenDirectChannel = hasOpenFleetSocketForAgent(to)
       const daemonRoute = await fleetStore.getAgentDaemonRoute?.(to)
+      const hostedConfigured = hostedEvents?.configured(to) || false
+      const hostedRoute = hostedConfigured && await hostedEvents.hasRoute(to)
       const deliveryBlockReason = (() => {
         if (!recipientAgent || recipientAgent.human || to === SERVER_OWNER_ID) return null
         // Load-bearing wording: the receipt renders "It was not delivered:
@@ -9457,6 +9475,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         // must name death, not a mechanism — "no daemon route" reads as a
         // transient routing fault and invites a retry that can never work.
         if (recipientAgent.dead) return 'recipient is dead — reanimate it to deliver'
+        if (hostedConfigured) return hostedRoute ? null : 'recipient has no active hosted event subscription'
         // ONLY while it is still starting. Past its deadline a shell is an
         // unreachable agent, and blocking here is what made 1,675 rows accept
         // mail that was never announced -- measured 2026-09-12, 5 of 5 sampled
@@ -9472,7 +9491,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         return null
       })()
       const nativeChildHasDirectChannel = nativeParentId
-        ? hasOpenDirectChannel || !!daemonRoute
+        ? hostedConfigured || hasOpenDirectChannel || !!daemonRoute
         : false
       const nativeNeedsParent = !!nativeParentId && !nativeChildHasDirectChannel
       const inboxStatus = normalizeInboxStatus(recipientAgent?.metadata?.inboxStatus)
@@ -9521,7 +9540,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         reason: deliveryBlockReason,
       } : deliveryDecision ? {
         recipient: to,
-        delivery: nativeNeedsParent ? 'queued' : deliveryDecision.delivery,
+        delivery: nativeNeedsParent || (hostedConfigured && deliveryDecision.delivery === 'notified') ? 'queued' : deliveryDecision.delivery,
         status: inboxStatus,
         statusTag: inboxStatusTag,
         deliveryChannel,
@@ -9539,6 +9558,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         recipientAgent,
         nativeNeedsParent,
         nativeParentId,
+        hostedConfigured,
         subscriptionDeliveries,
         // The delivery facts that used to be scalar metadata keys describing
         // "the" recipient. One entry per recipient of this one event.
@@ -9622,7 +9642,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         priority: basePriority,
         delivery: r.entry.delivery,
         deliveryChannel: r.entry.deliveryChannel,
-        wokeRecipient: r.deliveryDecision ? (r.nativeNeedsParent ? false : r.deliveryDecision.wokeRecipient) : 'no',
+        wokeRecipient: r.hostedConfigured ? 'no' : r.deliveryDecision ? (r.nativeNeedsParent ? false : r.deliveryDecision.wokeRecipient) : 'no',
         notifyBy: r.deliveryDecision?.notifyBy || null,
         ...(r.entry.reason ? { reason: r.entry.reason } : {}),
         // The receipt formatter omits the inbox-status bracket for a dead
@@ -10765,15 +10785,22 @@ async function dispatchFleetWsMessage(ws, msg) {
 
 async function dispatchInternalChat(payload) {
   const id = `internal-email-${randomUUID()}`
-  let frame = null
-  const ws = {
-    readyState: 1,
-    send(raw) { frame = JSON.parse(String(raw)) },
-  }
-  await dispatchFleetWsMessage(ws, { id, type: 'chat', ...payload })
-  if (!frame || frame.id !== id) throw new Error('internal chat dispatcher did not return a result')
-  if (frame.error) throw new Error(frame.error?.message || String(frame.error))
-  return frame.result
+  // Chat dispatch queues insertion and returns before its reply. Wait for the
+  // correlated result, including when a retry joins an in-flight insertion.
+  return await new Promise((resolve, reject) => {
+    const ws = {
+      readyState: 1,
+      send(raw) {
+        try {
+          const frame = JSON.parse(String(raw))
+          if (frame.id !== id) return
+          if (frame.error) reject(new Error(frame.error?.message || String(frame.error)))
+          else resolve(frame.result)
+        } catch (error) { reject(error) }
+      },
+    }
+    dispatchFleetWsMessage(ws, { id, type: 'chat', ...payload }).catch(reject)
+  })
 }
 
 // ---------- Skill qualification checking (server-side) ----------
