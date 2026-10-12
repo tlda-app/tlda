@@ -79,13 +79,21 @@ export function integrationItems(spec, projectsDir) {
   return { items, skipped, assets: [...(spec.assets || [])] }
 }
 
-function copyCourseAssetsToBook(courseDir, bookDir, assets) {
+function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
+  const skipped = []
   for (const rel of assets) {
     const source = join(courseDir, rel)
+    if (!existsSync(source)) {
+      const item = { source: rel, reason: 'asset missing' }
+      skipped.push(item)
+      log(`[preview-integration] skipped ${rel}: asset missing`)
+      continue
+    }
     const destination = join(bookDir, rel)
     mkdirSync(dirname(destination), { recursive: true })
     cpSync(source, destination)
   }
+  return skipped
 }
 
 function collectLocalAssetRefs(html) {
@@ -119,9 +127,10 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
   for (const entry of readdirSync(linkedBookDir)) {
     cpSync(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
   }
+  let skippedAssets = []
   if (assets.length) {
     if (!courseDir || !existsSync(courseDir)) throw new Error('preview integration assets require an existing courseDir')
-    copyCourseAssetsToBook(courseDir, bookDir, assets)
+    skippedAssets = copyCourseAssetsToBook(courseDir, bookDir, assets, log)
   }
   const servedBookDir = servedStaticDir ? join(servedStaticDir, 'book') : null
   const servedExists = name => servedStaticDir && existsSync(join(servedStaticDir, name))
@@ -162,7 +171,7 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
     if (existsSync(join(bookDir, name))) cpSync(join(bookDir, name), join(staticDir, name))
   }
   if (seeded) log('[preview-integration] seeded carried static files from the published site (one-time)')
-  return { bookDir }
+  return { bookDir, skippedAssets }
 }
 
 function integrationManifestEntry({ linked, spec, contentTime }) {
@@ -277,13 +286,14 @@ export async function runPreviewIntegration({
       mkdirSync(staging, { recursive: true })
       writeFileSync(join(staging, 'index.html'), ROOT_REDIRECT)
       const previousStaticDir = join(staticDir, 'static')
-      await assembleStaticHalf({
+      const staticHalf = await assembleStaticHalf({
         linkedBookDir,
         courseDir,
         assets,
         servedStaticDir: existsSync(join(previousStaticDir, 'index.html')) ? previousStaticDir : null,
         staticDir: join(staging, 'static'), seedBaseUrl, fetchImpl, log,
       })
+      const skipped = [...notCarried, ...staticHalf.skippedAssets]
       const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'))
       moveAppBook(join(staging, 'app'), app)
       const now = new Date().toISOString()
@@ -294,13 +304,13 @@ export async function runPreviewIntegration({
       const manifest = await previewManifest(staging)
       const state = readState(statePath)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
-        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped: notCarried }
+        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped }
       }
       const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
       mkdirSync(dirname(statePath), { recursive: true })
       writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: linked.length }, null, 2)}\n`)
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}, pointed at ${patched.config.store.ws}`)
-      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped: notCarried }
+      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped }
     } finally {
       if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
       else rmSync(workDir, { recursive: true, force: true })

@@ -33,7 +33,7 @@ function fixtureCourse(root) {
     index: 'index.qmd',
     documents: ['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd'],
     decks: [],
-    assets: ['homework/handouts/sample-handout.zip'],
+    assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'],
   }))
   mkdirSync(join(root, 'homework', 'handouts'), { recursive: true })
   writeFileSync(join(root, 'homework', 'handouts', 'sample-handout.zip'), 'zip bytes')
@@ -90,7 +90,7 @@ test('integration items map manifest sources to member projects, solutions repor
   assert.deepEqual(items.map(item => item.project).sort(), ['a', 'index'])
   assert.equal(skipped.length, 1)
   assert.match(skipped[0].reason, /no member project/)
-  assert.deepEqual(integrationItems({ assets: ['homework/handouts/sample-handout.zip'] }, projectsDir).assets, ['homework/handouts/sample-handout.zip'])
+  assert.deepEqual(integrationItems({ assets: ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'] }, projectsDir).assets, ['homework/handouts/sample-handout.zip', 'homework/handouts/missing-handout.zip'])
 })
 
 test('artifact choice is selected, else newest retained, else none', async () => {
@@ -140,6 +140,8 @@ test('static half links member bytes, seeds the landing once, then carries it', 
   assert.equal(first.members, 3)
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-project.qmd: no member project no-project'))
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-artifact.qmd: no retained artifact'))
+  assert.ok(logs.includes('[preview-integration] skipped homework/handouts/missing-handout.zip: asset missing'))
+  assert.ok(first.skipped.some(item => item.source === 'homework/handouts/missing-handout.zip' && item.reason === 'asset missing'))
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'css', 'site.css'), 'utf8'), CSS)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
