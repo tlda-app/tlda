@@ -47,7 +47,8 @@ import {
   toFleetAgentDirectoryRow,
 } from './FleetAgentDirectoryRow'
 import { fleetAgentListed, fleetTableDeadRowToAgent } from './FleetAgentDirectoryModel'
-import { getFleetHttpBase } from '../fleet/fleet-data.mjs'
+import { getFleetHttpBase, getSpawnMailbox } from '../fleet/fleet-data.mjs'
+import { confirmedMintAgent, mintOutcome, type MintOutcome } from '../fleet/mint-outcome'
 
 
 const DEFAULT_W = 340
@@ -188,9 +189,9 @@ type SortKey = 'active' | 'name' | 'status'
 
 // --- Optimistic spawn card ---
 // Appears immediately when the user submits a spawn; disappears when the real
-// agent registers (reconciled by name or model+novelty). Transient per-device
+// agent's own mailbox confirms its launch. Transient per-device
 // state — kept in React component state, not shared via Yjs or shape props.
-interface OptimisticAgent {
+interface OptimisticAgent extends MintOutcome {
   optimisticId: string
   model: string        // alias as sent to spawn (e.g. 'opus48')
   project?: string
@@ -198,9 +199,6 @@ interface OptimisticAgent {
   effort?: string
   modelOptions?: Record<string, string>
   startedAt: number    // Date.now() at submit
-  status: 'spawning' | 'error'
-  errorMessage?: string
-  existingIds: string[] // agent IDs present at spawn time (model-only reconciliation)
 }
 
 type AgentListItem =
@@ -208,17 +206,7 @@ type AgentListItem =
   | { type: 'agent'; agent: any }
 
 function matchingAgentForOptimistic(opt: OptimisticAgent, agents: any[]): any | undefined {
-  const exactNameMatch = opt.name
-    ? agents.find((agent: any) => !agent.dead && agent.friendly_name === opt.name)
-    : undefined
-  if (exactNameMatch) return exactNameMatch
-
-  const existingSet = new Set(opt.existingIds)
-  return agents.find((agent: any) => {
-    if (agent.dead || existingSet.has(agent.id)) return false
-    if (opt.project && agent.metadata?.project && agent.metadata.project !== opt.project) return false
-    return formatFleetAgentModel(agent.metadata?.model) === formatFleetAgentModel(opt.model)
-  })
+  return confirmedMintAgent(opt, agents)
 }
 
 const FleetAgentsScroller = forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
@@ -477,10 +465,45 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   // Optimistic spawn cards — transient per-device state, not shared.
   const [optimisticAgents, setOptimisticAgents] = useState<OptimisticAgent[]>([])
   const [spawnNotice, setSpawnNotice] = useState('')
-  // Stable ref for agents so submitSpawn can read the current list without
-  // taking agents as a dep (it changes frequently and would re-create the callback).
-  const agentsRef = useRef<any[]>(agents)
-  agentsRef.current = agents
+  const pendingMints = JSON.stringify(optimisticAgents
+    .filter(opt => opt.status === 'spawning' && opt.mailboxId)
+    .map(opt => [opt.optimisticId, opt.mailboxId]))
+  useEffect(() => {
+    const pending: [string, string][] = JSON.parse(pendingMints)
+    if (!pending.length) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      await Promise.all(pending.map(async ([optimisticId, mailboxId]) => {
+        try {
+          const result = mintOutcome(await getSpawnMailbox(mailboxId))
+          if (cancelled || result.status === 'spawning') return
+          setOptimisticAgents(rows => rows.map(row => row.optimisticId === optimisticId ? { ...row, ...result } : row))
+        } catch (error: any) {
+          if (cancelled) return
+          setOptimisticAgents(rows => rows.map(row => row.optimisticId === optimisticId
+            ? { ...row, errorMessage: `Awaiting launch confirmation: ${error?.message || error}` } : row))
+        }
+      }))
+      if (!cancelled) timer = setTimeout(poll, 2000)
+    }
+    void poll()
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [pendingMints])
+
+  const requestMint = useCallback((opt: OptimisticAgent) => {
+    spawnAgent(opt.model || undefined, opt.project, opt.name, opt.modelOptions || {})
+      .then((result: any) => {
+        setOptimisticAgents(rows => rows.map(row => row.optimisticId === opt.optimisticId
+          ? { ...row, ...mintOutcome(result) } : row))
+      })
+      .catch((error: any) => {
+        const message = String(error?.message || error || 'Mint failed')
+        setSpawnError(message)
+        setOptimisticAgents(rows => rows.map(row => row.optimisticId === opt.optimisticId
+          ? { ...row, status: 'error', errorMessage: message } : row))
+      })
+  }, [])
 
   // Reconcile: drop an optimistic card when a matching real agent arrives.
   // Runs on every agents update and when optimistic rows change. Only writes
@@ -594,6 +617,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
     const { project, name, model, options } = parsedSpawn
     setSpawnError('')
     setSpawnNotice('')
+    setDropdownDismissed(true)
 
     // Add optimistic card immediately — the real agent will reconcile it away.
     const optimisticId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
@@ -607,25 +631,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
       modelOptions: options,
       startedAt: Date.now(),
       status: 'spawning',
-      // Snapshot current IDs for model-only reconciliation (a new agent with the
-      // right model will have an ID that wasn't in this set).
-      existingIds: agentsRef.current.map((a: any) => a.id),
     }
     setOptimisticAgents(prev => [...prev, optimistic])
 
-    spawnAgent(effectiveModel || undefined, project || currentDoc || undefined, name, options)
-      .catch((e: any) => {
-        const message = String(e?.message || e || 'Spawn failed')
-        setSpawnError(message)
-        spawnInputRef.current?.focus()
-        // Mark the card errored — persists until dismissed or retried by the user.
-        setOptimisticAgents(prev => prev.map(o =>
-          o.optimisticId === optimisticId
-            ? { ...o, status: 'error' as const, errorMessage: message }
-            : o
-        ))
-      })
-  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel])
+    requestMint(optimistic)
+  }, [spawnDoc, projectList, currentDoc, parsedSpawn, defaultSpawnModel, requestMint])
   const dropdownOpen = spawnFocused && !dropdownDismissed && segCandidates.length > 0
   const spawnDefaults = useMemo<[string, string, string]>(() => [
     currentDoc || projectList[0] || '',
@@ -753,6 +763,7 @@ function FleetAgentsInner({ shape }: { shape: any }) {
   const rowItems = useMemo<AgentListItem[]>(() => {
     const unfoldedAgentIds = new Set<string>()
     const unfoldingItems = optimisticAgents.map((opt): AgentListItem => {
+      if (opt.agentId && opt.status !== 'unconfirmed') unfoldedAgentIds.add(opt.agentId)
       const agent = matchingAgentForOptimistic(opt, agents)
       if (!agent) return { type: 'optimistic', opt }
       unfoldedAgentIds.add(agent.id)
@@ -855,16 +866,11 @@ function FleetAgentsInner({ shape }: { shape: any }) {
                     setOptimisticAgents(prev => prev.filter(o => o.optimisticId !== item.opt.optimisticId))
                   }}
                   onRetry={() => {
+                    const retry: OptimisticAgent = { ...item.opt, status: 'spawning', agentId: undefined, mailboxId: undefined, assignedName: undefined, errorMessage: undefined }
                     setOptimisticAgents(prev => prev.map(o =>
-                      o.optimisticId === item.opt.optimisticId ? { ...o, status: 'spawning' as const, errorMessage: undefined } : o
+                      o.optimisticId === item.opt.optimisticId ? retry : o
                     ))
-                    spawnAgent(item.opt.model || undefined, item.opt.project, item.opt.name, item.opt.modelOptions || (item.opt.effort ? { effort: item.opt.effort } : {}))
-                      .catch((e: any) => {
-                        const msg = String(e?.message || e || 'Spawn failed')
-                        setOptimisticAgents(prev => prev.map(o =>
-                          o.optimisticId === item.opt.optimisticId ? { ...o, status: 'error' as const, errorMessage: msg } : o
-                        ))
-                      })
+                    requestMint(retry)
                   }}
                 />
               ) : (
@@ -1071,16 +1077,14 @@ function OptimisticAgentRow({
   onStartDrag: (e: React.PointerEvent, pillType: 'agent' | 'label' | 'team', value: string, displayName: string, color: string) => void
 }) {
   const isError = opt.status === 'error'
-  const nameText = opt.name || '…'
-  // A spawning agent is already a real chat target: drag its name to filter the
-  // chat just like a live agent. The filter value is opt.name — the friendly_name
-  // it will register with — so the filter carries over once it inhabits. Only a
-  // named, non-errored card is a valid drag source.
-  const canDrag = !isError && !!opt.name
+  const unconfirmed = opt.status === 'unconfirmed'
+  const nameText = opt.assignedName || opt.name || '…'
+  // Only the server-reserved identity is a real chat target.
+  const canDrag = !isError && !!opt.agentId
   const dragColor = getFleetAgentNickColor(opt.name || opt.optimisticId, false)
   const modelStr = formatFleetAgentModel(opt.model)
   const [hovered, setHovered] = useState(false)
-  const showActions = isError && hovered
+  const showActions = (isError || unconfirmed || opt.status === 'completed') && hovered
   return (
     <div
       className={`fleet-agents-row fleet-agents-row--optimistic${isError ? ' fleet-agents-row--spawn-error' : ''}`}
@@ -1089,7 +1093,7 @@ function OptimisticAgentRow({
     >
       <div
         className="fleet-agents-row-main"
-        style={{ opacity: 0.45, cursor: 'default' }}
+        style={{ opacity: isError || unconfirmed ? 1 : 0.45, cursor: 'default' }}
         onPointerDown={(e) => stopEventPropagation(e)}
       >
         <span className="fleet-agents-unread-dot" />
@@ -1104,24 +1108,25 @@ function OptimisticAgentRow({
         <span
           className="fleet-agents-col-name"
           style={{ display: 'flex', alignItems: 'center', gap: 3, ...(canDrag ? { cursor: 'grab', touchAction: 'none' } : null) }}
-          onPointerDown={canDrag ? (e) => { e.stopPropagation(); onStartDrag(e, 'agent', opt.name!, opt.name!, dragColor) } : undefined}
+          onPointerDown={canDrag ? (e) => { e.stopPropagation(); onStartDrag(e, 'agent', opt.agentId!, nameText, dragColor) } : undefined}
         >
-          {!isError && <span className="fleet-agents-spawn-spinner" aria-hidden="true" />}
+          {opt.status === 'spawning' && <span className="fleet-agents-spawn-spinner" aria-hidden="true" />}
           {isError && <span className="fleet-agents-opt-error-icon" aria-hidden="true">✗</span>}
           <span style={{ opacity: 0.75 }}>{nameText}</span>
         </span>
         <span className="fleet-agents-col-seen">now</span>
         <span className="fleet-agents-col-ctx" />
-        <span className="fleet-agents-col-task" style={{ opacity: 0.6 }}>
-          {isError && !showActions && (opt.errorMessage || 'spawn failed')}
-          {showActions && (
+        <span className="fleet-agents-col-task" style={{ opacity: isError || unconfirmed ? 1 : 0.6 }} title={opt.errorMessage} role={isError ? 'alert' : undefined}>
+          {(isError || unconfirmed) && (opt.errorMessage || 'Launch not confirmed')}
+          {showActions && isError && (
             <button
               className="fleet-agents-opt-retry"
               onPointerDown={(e) => { stopEventPropagation(e); e.preventDefault() }}
               onClick={(e) => { e.stopPropagation(); onRetry() }}
             >Retry</button>
           )}
-          {!isError && `spawning ${modelStr}`}
+          {opt.status === 'spawning' && (opt.errorMessage || `spawning ${modelStr}`)}
+          {opt.status === 'completed' && 'Launched; waiting for roster'}
         </span>
         <span className="fleet-agents-col-labels" />
       </div>

@@ -748,6 +748,10 @@ export function spawnAgent(model, project, name, options = {}) {
   return browserFleetTransport.durable('spawn', { fresh: true, model, ...(project ? { project } : {}), ...(name ? { name } : {}), ...modelOptions })
 }
 
+export function getSpawnMailbox(mailboxId) {
+  return browserFleetTransport.ephemeral('spawn-mailbox', { mailbox_id: mailboxId })
+}
+
 export function renameAgent(id, name) {
   return browserFleetTransport.durable('rename', { agent: id, name })
 }
