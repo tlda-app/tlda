@@ -13,6 +13,7 @@ import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-eve
 import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
 import { callbackUrl, isPublicAddress, postWebhook, webhookHeaders } from './hosted-event-webhook.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-events-test-'))
 process.env.TLDA_CONFIG_DIR = root
@@ -24,6 +25,12 @@ const recipient = 'fleet:hosted-test'
 const token = randomBytes(32).toString('hex')
 const config = { namespace: 'local-test', callbackOrigins: ['https://callback.example'], bindings: [{ recipientId: recipient, hostedThreadId: 'existing-thread-test', tokenEnv: 'TEST_HOSTED_TOKEN' }] }
 const environment = { TEST_HOSTED_TOKEN: token }
+test('endpoint exposure is an explicit boolean and cannot weaken real binding validation', () => {
+  for (const exposeHostedEndpoint of [true, false]) assert.doesNotThrow(() => validateServerConfigTopLevel({ exposeHostedEndpoint }))
+  assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: 'true' }), /must be a boolean/)
+  assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: true, hostedEvents: {} }), /namespace/)
+  assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: true, hostedEvents: { ...config, bindings: [] } }), /at least one explicit route/)
+})
 const params = () => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: recipient }, delivery: { mode: 'webhook', url: 'https://callback.example/events', secret }, ttlMs: 60000 })
 async function fixture(t, options = {}) {
   const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })

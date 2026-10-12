@@ -130,6 +130,9 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   'email',
   // Optional MCP Events route; absent preserves ordinary harness delivery.
   'hostedEvents',
+  // Expose the POST-only endpoint before a real hosted binding is configured.
+  // This grants no worker access and is off unless explicitly true.
+  'exposeHostedEndpoint',
   // IANA zone name (e.g. "America/New_York") that human-readable times render
   // in. DISPLAY ONLY — stored timestamps stay UTC. Read by getDisplayTimeZone()
   // in shared/display-time.mjs. Absent = render in the host machine's own zone.
@@ -297,7 +300,7 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
   if (config.uploadDir !== undefined && (typeof config.uploadDir !== 'string' || !config.uploadDir.trim())) {
     throw new Error(`${label}: "uploadDir" must be a nonempty path`)
   }
-  for (const key of ['tokenGating', 'tokensFromEnvironmentOnly']) {
+  for (const key of ['tokenGating', 'tokensFromEnvironmentOnly', 'exposeHostedEndpoint']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') {
       throw new Error(`${label}: "${key}" must be a boolean`)
     }

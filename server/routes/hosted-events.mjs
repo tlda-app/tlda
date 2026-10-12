@@ -21,8 +21,8 @@ export function createHostedEventsRouter(service) {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST').end()
     let id = null
     try {
-      const binding = await service.authenticate(req.headers.authorization)
-      if (!binding) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
+      const binding = service ? await service.authenticate(req.headers.authorization) : null
+      if (service && !binding) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
       if (!req.is('application/json')) throw rpcError(-32600, 'Content-Type must be application/json', undefined, 415)
       await new Promise((resolve, reject) => parse(req, res, error => {
         if (!error) return resolve()
@@ -34,6 +34,9 @@ export function createHostedEventsRouter(service) {
       const body = req.body
       if (!object(body) || body.jsonrpc !== '2.0' || !(typeof body.id === 'string' || Number.isSafeInteger(body.id)) || typeof body.method !== 'string') throw rpcError(-32600, 'Expected one JSON-RPC request')
       id = body.id
+      if (!service) throw rpcError(-32603, 'Hosted worker access is unavailable: no hostedEvents binding is configured', {
+        missing: ['hostedEvents.namespace', 'hostedEvents.callbackOrigins', 'hostedEvents.bindings[].recipientId', 'hostedEvents.bindings[].hostedThreadId', 'hostedEvents.bindings[].tokenEnv', 'the scoped secret environment values referenced by tokenEnv'],
+      }, 503)
       const params = body.params
       if (!object(params) || !object(params._meta)) throw rpcError(-32602, 'Required MCP client metadata is missing')
       const meta = params._meta

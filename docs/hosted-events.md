@@ -55,6 +55,19 @@ Keep secrets in deployment storage, never URLs, prompts, or this repository.
 
 ## Deployment configuration
 
+To expose only the endpoint before a real worker binding exists, explicitly set
+this in deployment-owned `server.yaml`:
+
+```yaml
+exposeHostedEndpoint: true
+```
+
+Without `hostedEvents`, GET returns 405 with `Allow: POST`; POST requests return
+HTTP 503 and a JSON-RPC configuration error naming the missing binding fields.
+No worker can authenticate or call tools in this state. Omit the exposure option
+to preserve the unconfigured deployment's existing behavior. A configured
+`hostedEvents` binding continues to activate the original authenticated adapter.
+
 Add the following to deployment-owned `server.yaml`, using actual verified
 identifiers and the exact callback origin supplied by the platform:
 

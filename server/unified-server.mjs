@@ -4032,7 +4032,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   sendChat: payload => dispatchInternalChat(payload),
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
-if (hostedEvents) app.use(createHostedEventsRouter(hostedEvents))
+if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents))
 
 app.use(createGitHttpHandler({
   resolveIdentity,

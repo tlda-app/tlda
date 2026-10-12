@@ -153,3 +153,73 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     rmSync(state, { recursive: true, force: true })
   }
 })
+
+test('explicit exposure returns a binding error through the real server; the unconfigured default keeps its HTML fallback', { timeout: 45000 }, async () => {
+  assert.equal(resolve(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf8' }).trim()), resolve(repo))
+  assert.equal(existsSync(join(repo, '.env')), false)
+  for (const exposed of [false, true]) {
+    const state = mkdtempSync(join(tmpdir(), 'tlda-hosted-exposure-'))
+    const configDir = join(state, 'config'); mkdirSync(configDir)
+    const probe = createServer(); await new Promise(done => probe.listen(0, '127.0.0.1', done))
+    const port = probe.address().port; await new Promise(done => probe.close(done))
+    const base = `http://127.0.0.1:${port}`
+    const operator = randomBytes(32).toString('hex')
+    const env = Object.fromEntries(['PATH', 'HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
+    Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-exposure-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1' })
+    writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(exposed ? { exposeHostedEndpoint: true } : {}) }))
+    writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: hosted-exposure-test\n  values:\n    hosted-exposure-test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
+    let pid
+    try {
+      const start = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},reclaimPort:false}));`
+      pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', start], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
+      let healthy = false, healthFailure = 'no health response observed'
+      for (let i = 0; i < 150; i++) {
+        try {
+          const r = await fetch(base + '/api/health', { headers: { authorization: 'Bearer ' + operator }, signal: AbortSignal.timeout(5000) })
+          if (r.ok) { healthy = true; break }
+          healthFailure = `HTTP ${r.status}`
+        } catch (error) { healthFailure = error.cause?.code || error.message }
+        await sleep(100)
+      }
+      assert.ok(healthy, `Health probe ${base}/api/health did not become ready: ${healthFailure}\n${readFileSync(join(state, 'server.log'), 'utf8')}`)
+      const url = base + '/mcp/hosted'
+      const get = await fetch(url)
+      assert.equal(get.status, exposed ? 405 : 200)
+      if (exposed) assert.equal(get.headers.get('allow'), 'POST')
+      else assert.match(get.headers.get('content-type'), /text\/html/)
+      for (const method of ['server/discover', 'tools/list', 'tools/call']) {
+        const response = await fetch(url, {
+          method: 'POST', headers: { 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method, ...(method === 'tools/call' ? { 'mcp-name': 'hosted_binding' } : {}), authorization: 'Bearer ' + operator },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params: { ...(method === 'tools/call' ? { name: 'hosted_binding', arguments: {} } : {}), _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'exposure-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
+        })
+        assert.equal(response.status, exposed ? 503 : 404)
+        if (!exposed) { assert.match(response.headers.get('content-type'), /text\/html/); continue }
+        const body = await response.json()
+        assert.equal(body.jsonrpc, '2.0'); assert.equal(body.id, 7)
+        assert.equal(body.error.code, -32603)
+        assert.match(body.error.message, /no hostedEvents binding is configured/)
+        assert.ok(body.error.data.missing.includes('hostedEvents.bindings[].hostedThreadId'))
+        assert.equal(JSON.stringify(body).includes(operator), false)
+      }
+      if (exposed) {
+        const browser = await fetch(url, { method: 'POST', headers: { origin: 'https://hostile.example', 'content-type': 'application/json' }, body: '{}' })
+        assert.equal(browser.status, 403)
+      }
+    } catch (error) {
+      error.message += '\nDisposable unified-server log:\n' + readFileSync(join(state, 'server.log'), 'utf8')
+      throw error
+    } finally {
+      if (pid) {
+        try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+        let alive = true
+        for (let i = 0; i < 100; i++) {
+          try { const status = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim(); alive = !!status && !status.startsWith('Z') } catch (error) { if (error.status !== 1) throw error; alive = false }
+          if (!alive) break
+          await sleep(100)
+        }
+        assert.equal(alive, false, `Owned exposure server ${pid} did not stop; state retained at ${state}`)
+      }
+      rmSync(state, { recursive: true, force: true })
+    }
+  }
+})
