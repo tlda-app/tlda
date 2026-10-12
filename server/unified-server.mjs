@@ -10783,23 +10783,43 @@ async function dispatchFleetWsMessage(ws, msg) {
   if (id) reply({ ok: false, error: `unknown type: ${type}` })
 }
 
+// Bounds ONLY the caller's wait for the correlated chat reply frame. The
+// insert behind that frame is not cancelled and no dedup state is touched:
+// if this deadline fires, the message may already be stored, and a retry
+// with the same _tempId recovers the original result. The chat handler's
+// pre-reply chain (recipient resolution plus one event insert) normally
+// completes in milliseconds, so 30s is a wide margin. One precise limit:
+// a synchronous event-loop stall inside the insert cannot be interrupted
+// by this timer — it fires only when the loop next yields.
+const INTERNAL_CHAT_REPLY_DEADLINE_MS = 30_000
+
 async function dispatchInternalChat(payload) {
   const id = `internal-email-${randomUUID()}`
   // Chat dispatch queues insertion and returns before its reply. Wait for the
   // correlated result, including when a retry joins an in-flight insertion.
   return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(
+        `internal chat reply not confirmed within ${INTERNAL_CHAT_REPLY_DEADLINE_MS}ms `
+        + `(id=${id}, _tempId=${payload?._tempId || 'none'}, to=${payload?.to || 'none'}): `
+        + 'outcome unconfirmed — the insert may have completed; '
+        + 'retry with the same _tempId to recover the original result',
+      ))
+    }, INTERNAL_CHAT_REPLY_DEADLINE_MS)
+    const settleResolve = (value) => { clearTimeout(timer); resolve(value) }
+    const settleReject = (error) => { clearTimeout(timer); reject(error) }
     const ws = {
       readyState: 1,
       send(raw) {
         try {
           const frame = JSON.parse(String(raw))
           if (frame.id !== id) return
-          if (frame.error) reject(new Error(frame.error?.message || String(frame.error)))
-          else resolve(frame.result)
-        } catch (error) { reject(error) }
+          if (frame.error) settleReject(new Error(frame.error?.message || String(frame.error)))
+          else settleResolve(frame.result)
+        } catch (error) { settleReject(error) }
       },
     }
-    dispatchFleetWsMessage(ws, { id, type: 'chat', ...payload }).catch(reject)
+    dispatchFleetWsMessage(ws, { id, type: 'chat', ...payload }).catch(settleReject)
   })
 }
 

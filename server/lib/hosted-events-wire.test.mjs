@@ -135,7 +135,19 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     if (pid) {
       try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
       let alive = true
-      for (let i = 0; i < 100; i++) { try { alive = readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')[2] !== 'Z' } catch { alive = false } if (!alive) break; await sleep(100) }
+      for (let i = 0; i < 100; i++) {
+        try {
+          // ps works on both the Mac test host and Linux. A missing /proc
+          // directory on Mac must never count as proof that a server stopped.
+          const state = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+          alive = !!state && !state.startsWith('Z')
+        } catch (error) {
+          if (error.status !== 1) throw error
+          alive = false // ps reports no matching process with status 1.
+        }
+        if (!alive) break
+        await sleep(100)
+      }
       assert.equal(alive, false, `Owned server ${pid} did not stop; state retained at ${state}`)
     }
     rmSync(state, { recursive: true, force: true })
