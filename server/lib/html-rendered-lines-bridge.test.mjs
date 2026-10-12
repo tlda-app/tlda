@@ -320,7 +320,65 @@ test('picture lint measures visible text ranges across mixed containers, caption
   ])
 })
 
-test('picture lint excludes text and pictures hidden in another fragment state', () => {
+test('picture lint includes visibly rendered text with aria-hidden', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const text = layoutElement('P', {
+    id: 'aria-hidden-copy',
+    attributes: { 'aria-hidden': 'true' },
+  })
+  text.textContent = 'visibly rendered text'
+  const photo = layoutElement('IMG', {
+    id: 'photo-below-aria-hidden-text',
+    rect: layoutRect(40, 70),
+    attributes: { alt: 'A visible photo' },
+  })
+  const textNode = layoutText('visibly rendered text', text, [layoutRect(10, 20)])
+  text.textNodes = [textNode]
+  const root = layoutElement('SECTION', { children: [text, photo] })
+  const measured = measureLayout(source, {
+    root,
+    blocks: [text],
+    pictures: [photo],
+    textNodes: [textNode],
+  })
+
+  assert.equal(measured.blocks.length, 0, 'the existing exported-block path still omits aria-hidden block text')
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 10, bottom: 20 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures.map(picture => picture.id))), ['photo-below-aria-hidden-text'])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
+    'WARNING: Picture 1 is not above all text on this slide.',
+  ])
+})
+
+test('picture lint includes a visibly rendered picture with aria-hidden', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const paragraph = layoutElement('P', { id: 'visible-copy' })
+  paragraph.textContent = 'visible copy'
+  const photo = layoutElement('IMG', {
+    id: 'aria-hidden-photo-below-copy',
+    rect: layoutRect(40, 70),
+    attributes: { alt: 'A visible photo', 'aria-hidden': 'true' },
+  })
+  const textNode = layoutText('visible copy', paragraph, [layoutRect(10, 20)])
+  paragraph.textNodes = [textNode]
+  const root = layoutElement('SECTION', { children: [paragraph, photo] })
+  const measured = measureLayout(source, {
+    root,
+    blocks: [paragraph],
+    pictures: [photo],
+    textNodes: [textNode],
+  })
+
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 10, bottom: 20 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures.map(picture => picture.id))), ['aria-hidden-photo-below-copy'])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
+    'WARNING: Picture 1 is not above all text on this slide.',
+  ])
+})
+
+test('picture lint excludes text and pictures in an opacity-zero fragment state', () => {
   const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
   const source = injectedFunction(html, 'tldaMeasureRenderedLines')
   const visibleParagraph = layoutElement('P', { id: 'visible-copy' })
@@ -334,7 +392,6 @@ test('picture lint excludes text and pictures hidden in another fragment state',
   const hiddenFragment = layoutElement('DIV', {
     classes: ['fragment'],
     style: { opacity: '0' },
-    attributes: { 'aria-hidden': 'true' },
     children: [hiddenText, hiddenPhoto],
   })
   const visiblePhoto = layoutElement('IMG', {
@@ -359,7 +416,6 @@ test('picture lint excludes text and pictures hidden in another fragment state',
   assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(firstFrame.visibleTextRects, firstFrame.pictures))), [])
 
   hiddenFragment.style.opacity = '1'
-  hiddenFragment.attributes['aria-hidden'] = 'false'
   const laterFrame = measure()
   assert.deepEqual(
     JSON.parse(JSON.stringify(laterFrame.visibleTextRects.map(rect => rect.top).sort((a, b) => a - b))),

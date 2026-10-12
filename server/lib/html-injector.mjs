@@ -369,7 +369,6 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         var currentStyle = getComputedStyle(current);
         var opacity = parseFloat(currentStyle.opacity);
         if (currentStyle.display === 'none' || currentStyle.visibility === 'hidden' || currentStyle.visibility === 'collapse' || currentStyle.contentVisibility === 'hidden' || opacity === 0) return false;
-        if (current !== root && current.getAttribute && current.getAttribute('aria-hidden') === 'true') return false;
         if (current === document.documentElement) break;
       }
       return true;
