@@ -225,12 +225,17 @@ function apiNeedsLocalOutbound(dnsAlias) {
 
 export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {}) {
   const emptyPermission = policy.empty === true
+  // Match the reader's CONFIG_DIR, including a relative override in the
+  // launched workspace. Only the existing reader caches are infrastructure.
+  const configDir = path.resolve(policy.workspace || process.cwd(), env.TLDA_CONFIG_DIR || path.join(os.homedir(), '.config', 'tlda'))
+  const deckArtifacts = path.join(configDir, 'deck-capture-artifacts')
   const allowRead = uniqueSorted([...(policy.read_roots || []), ...(emptyPermission ? [] : FENCE_AGENT_READ_ROOTS)].map(expandPathPattern))
   const broadWriteRoots = []
   const allowWrite = uniqueSorted([
     ...(policy.write_roots || []),
     ...harnessStateWriteRoots(env),
     ...(emptyPermission ? [] : FENCE_AGENT_WRITE_ROOTS),
+    ...(emptyPermission ? [] : [deckArtifacts, `${deckArtifacts}/**`, path.join(configDir, 'deck-capture.*.json'), path.join(configDir, 'document-view.*.json')]),
     ...(emptyPermission ? [] : broadWriteRoots),
   ].map(expandPathPattern))
   const denyRead = [...FENCE_DENY_READ, ...(policy.deny_read_roots || [])]
