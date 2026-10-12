@@ -4,7 +4,7 @@ Sandbox branch: `fix/editor-history-integration`. No deployment or live data cha
 
 ## Integration and source provenance
 
-The integration base is current `origin/main`, `b70f219126e59feba74d4ee28071bd56d7a79b79`, rechecked against GitHub during delivery. These named source branches were inspected before integration:
+The original integration base was `origin/main` at `b70f219126e59feba74d4ee28071bd56d7a79b79`, inspected before integration. GitHub reports PR #2 merged externally at 2026-10-12 22:12:56 UTC through `de51415d05c5dff2b653df8c337a99d064a7255a`. That is now main. The final native sibling-checkpoint fix (`829fd15cd908360a7cc7a6c1455fdbd9e75c0b3a`) and replay evidence (`b035d6051e3f4932e6665a6eadcceff7a17aae7e`) descend linearly from it and need follow-up review; this worker did not merge main or deploy. These named source branches were inspected before integration:
 
 | Source | Original tip | Integration |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ The final broader `daemon/git-project-sync.test.mjs` check passes 9 of 12 tests;
 
 The build-instance/cleanup run passes 14 of 15 tests; the existing build-instance fixture calls the absent `lifecycle.bootstrap` API before reaching its assertion. This is recorded separately from the two passing real-process cleanup tests.
 
-CI was checked through GitHub APIs on the published code head: zero check runs, zero workflow runs, and no commit status entries (combined status `pending`). No CI pass is claimed.
+CI was checked through GitHub APIs at 2026-10-12 22:15 UTC on published head `b035d6051e3f4932e6665a6eadcceff7a17aae7e`: zero check runs, zero workflow runs, and no commit status entries (combined status `pending`). No CI pass is claimed.
 
 Environmental limits and follow-up acceptance:
 
