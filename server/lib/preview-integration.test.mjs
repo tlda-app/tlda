@@ -26,6 +26,17 @@ function fixtureCourse(root) {
   mkdirSync(join(root, 'chapters'), { recursive: true })
   writeFileSync(join(root, 'chapters', 'a.qmd'), '# Alpha\n')
   writeFileSync(join(root, 'chapters', 'b.qmd'), '# Beta\n')
+  mkdirSync(join(root, 'bin'), { recursive: true })
+  writeFileSync(join(root, 'bin', 'generate-index.py'), 'from pathlib import Path\nprint(Path(__file__).with_name("book-spec.json").read_text())\n')
+  writeFileSync(join(root, 'bin', 'book-spec.json'), JSON.stringify({
+    version: 1,
+    index: 'index.qmd',
+    documents: ['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd'],
+    decks: [],
+    assets: ['homework/handouts/sample-handout.zip'],
+  }))
+  mkdirSync(join(root, 'homework', 'handouts'), { recursive: true })
+  writeFileSync(join(root, 'homework', 'handouts', 'sample-handout.zip'), 'zip bytes')
 }
 
 function retainPage(storeRoot, project, root, body, { buildId = null, sourceRevision = 'a'.repeat(40) } = {}) {
@@ -59,7 +70,7 @@ function harness() {
 }
 
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
-  + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a></td></tr></tbody></table></body></html>'
+  + '<body><table><tbody><tr><td>Day</td><td><a href="book/chapters/a.html">Alpha</a> <a href="book/homework/handouts/sample-handout.zip">Download</a></td></tr></tbody></table></body></html>'
 const CSS = 'body{margin:0}'
 
 function seedFetch(url) {
@@ -74,10 +85,12 @@ test('integration items map manifest sources to member projects, solutions repor
   const { items, skipped } = integrationItems({
     documents: ['index.qmd', 'chapters/a.qmd', 'homework/hw.solutions.qmd'],
     decks: [],
+    assets: ['homework/handouts/sample-handout.zip'],
   }, projectsDir)
   assert.deepEqual(items.map(item => item.project).sort(), ['a', 'index'])
   assert.equal(skipped.length, 1)
   assert.match(skipped[0].reason, /no member project/)
+  assert.deepEqual(integrationItems({ assets: ['homework/handouts/sample-handout.zip'] }, projectsDir).assets, ['homework/handouts/sample-handout.zip'])
 })
 
 test('artifact choice is selected, else newest retained, else none', async () => {
@@ -101,6 +114,10 @@ test('static half links member bytes, seeds the landing once, then carries it', 
   const quartoPath = join(h.courseDir, '_quarto.yml')
   writeFileSync(quartoPath, readFileSync(quartoPath, 'utf8')
     .replace('    - chapters/b.qmd\n', '    - chapters/b.qmd\n    - chapters/no-project.qmd\n    - chapters/no-artifact.qmd\n'))
+  const specPath = join(h.courseDir, 'bin', 'book-spec.json')
+  const spec = JSON.parse(readFileSync(specPath, 'utf8'))
+  spec.documents.push('chapters/no-project.qmd', 'chapters/no-artifact.qmd')
+  writeFileSync(specPath, JSON.stringify(spec))
   writeFileSync(join(h.courseDir, 'chapters', 'no-project.qmd'), '# No project\n')
   writeFileSync(join(h.courseDir, 'chapters', 'no-artifact.qmd'), '# No artifact\n')
   mkdirSync(join(h.projectsDir, 'no-artifact'))
@@ -125,6 +142,8 @@ test('static half links member bytes, seeds the landing once, then carries it', 
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-artifact.qmd: no retained artifact'))
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'css', 'site.css'), 'utf8'), CSS)
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
+  assert.equal(readFileSync(join(h.staticDir, 'app', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v1/)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'b.html'), 'utf8'), /v1-new/)
   assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'index.html')))

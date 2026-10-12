@@ -76,7 +76,16 @@ export function integrationItems(spec, projectsDir) {
     }
     items.push({ project, root: source, branch: 'main' })
   }
-  return { items, skipped }
+  return { items, skipped, assets: [...(spec.assets || [])] }
+}
+
+function copyCourseAssetsToBook(courseDir, bookDir, assets) {
+  for (const rel of assets) {
+    const source = join(courseDir, rel)
+    const destination = join(bookDir, rel)
+    mkdirSync(dirname(destination), { recursive: true })
+    cpSync(source, destination)
+  }
 }
 
 function collectLocalAssetRefs(html) {
@@ -102,13 +111,17 @@ async function fetchText(fetchImpl, url) {
  * logged); afterwards the served tree is the source and the seed is never
  * re-fetched.
  */
-export async function assembleStaticHalf({ linkedBookDir, servedStaticDir, staticDir, seedBaseUrl = PREVIEW_SEED_BASE_URL, fetchImpl = fetch, log = () => {} }) {
+export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = [], servedStaticDir, staticDir, seedBaseUrl = PREVIEW_SEED_BASE_URL, fetchImpl = fetch, log = () => {} }) {
   mkdirSync(staticDir, { recursive: true })
   const bookDir = join(staticDir, 'book')
   rmSync(bookDir, { recursive: true, force: true })
   mkdirSync(bookDir, { recursive: true })
   for (const entry of readdirSync(linkedBookDir)) {
     cpSync(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
+  }
+  if (assets.length) {
+    if (!courseDir || !existsSync(courseDir)) throw new Error('preview integration assets require an existing courseDir')
+    copyCourseAssetsToBook(courseDir, bookDir, assets)
   }
   const servedBookDir = servedStaticDir ? join(servedStaticDir, 'book') : null
   const servedExists = name => servedStaticDir && existsSync(join(servedStaticDir, name))
@@ -204,7 +217,7 @@ export async function runPreviewIntegration({
 
   async function runLocked() {
     const spec = await deriveCourseBookSpec(courseDir, () => {})
-    const { items, skipped } = integrationItems(spec, projectsDir)
+    const { items, skipped, assets } = integrationItems(spec, projectsDir)
     const linked = []
     const missing = []
     const retainedAts = []
@@ -266,6 +279,8 @@ export async function runPreviewIntegration({
       const previousStaticDir = join(staticDir, 'static')
       await assembleStaticHalf({
         linkedBookDir,
+        courseDir,
+        assets,
         servedStaticDir: existsSync(join(previousStaticDir, 'index.html')) ? previousStaticDir : null,
         staticDir: join(staging, 'static'), seedBaseUrl, fetchImpl, log,
       })
