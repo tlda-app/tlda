@@ -1959,6 +1959,8 @@ export async function recordBuildVersion({
   sourceRevision,
   acceptSeq,
   forceEmpty = false,
+  snapshotSourceDir,
+  expectedHistoryHead,
 } = {}) {
   const versionStartedAt = Date.now()
   const project = await readProject(name)
@@ -1973,8 +1975,20 @@ export async function recordBuildVersion({
     warnings = warnings ?? extracted.warnings
   }
 
+  if (snapshotSourceDir && sourceRevision) {
+    const lifecycle = await sourceLifecycleStore(name)
+    const previous = lifecycle.listRevisionLifecycles(name).find(row => row.sourceRevision === sourceRevision)?.version
+    if (previous?.state === 'versioned' && previous.result?.buildReadyAt >= readyAt) {
+      const current = await currentVersion(name)
+      if (!current?.hash || current.hash !== expectedHistoryHead) {
+        throw new Error(`History tip changed before confirming repeated publication for ${name}`)
+      }
+      return { hash: current.hash, committed: false, status: 'repeated-publication' }
+    }
+  }
+
   const beforeCommitSnapshotAt = Date.now()
-  const result = await commitSnapshot(name, sourceRevision, { forceEmpty })
+  const result = await commitSnapshot(name, sourceRevision, { forceEmpty, snapshotSourceDir, expectedHistoryHead })
   const afterCommitSnapshotAt = Date.now()
   // Reported at each terminal point below rather than here: a line printed at
   // this position covers only the prefix and leaves the sentinel write and the
@@ -2013,6 +2027,8 @@ export async function recordBuildVersion({
         await _reporter.recordRevisionPhase(name, sourceRevision, 'version', 'versioned', {
           shadowVersion: current.hash,
           disposition: result.status,
+          buildReadyAt: readyAt,
+          forceEmpty,
         })
       }
     }
@@ -2030,7 +2046,7 @@ export async function recordBuildVersion({
   const beforeSentinelAt = Date.now()
   await updateDocVersionSentinel(name, result.hash, readyAt, errors, warnings, sourceRevision, acceptSeq)
   const afterSentinelAt = Date.now()
-  await _reporter.recordRevisionPhase(name, sourceRevision, 'version', 'versioned', { shadowVersion: result.hash })
+  await _reporter.recordRevisionPhase(name, sourceRevision, 'version', 'versioned', { shadowVersion: result.hash, buildReadyAt: readyAt, forceEmpty })
   _reporter.emitGlobalEvent('version-committed', { name, hash: result.hash, timestamp: result.timestamp })
   reportVersionSpans(
     `sentinel ${afterSentinelAt - beforeSentinelAt}ms, phase record ${Date.now() - afterSentinelAt}ms`,
@@ -2077,9 +2093,21 @@ export async function finalizeBuildVersion({
   acceptSeq,
   lastBuildSuccess,
   forceEmpty = false,
+  snapshotSourceDir,
+  expectedHistoryHead,
 }) {
+  // Workers prepare immutable inputs; the publication owner chooses the final
+  // accepted parent and records the hash. No worker hash is announced early.
+  if (typeof _reporter.finalizeBuildVersion === 'function') {
+    await _reporter.finalizeBuildVersion(name, {
+      expectedPages, svgsReadyAt: svgsReadyAt ?? Date.now(), buildErrSnapshot, buildWarnSnapshot,
+      sourceRevision, acceptSeq, lastBuildSuccess, forceEmpty,
+    })
+    return { hash: null, committed: false, deferred: true }
+  }
   const recorded = await recordBuildVersion({
     name, ctx, expectedPages, svgsReadyAt, buildErrSnapshot, buildWarnSnapshot, sourceRevision, acceptSeq, forceEmpty,
+    snapshotSourceDir, expectedHistoryHead,
   })
   if (!recorded.hash) {
     return recorded

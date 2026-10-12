@@ -28,6 +28,8 @@ import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { writeSentinel } from './sentinel.mjs'
+import { finalizeBuildVersion } from './build-runner.mjs'
+import { currentVersion, ensureShadowRepo } from './shadow-repo.mjs'
 import { loadServerConfig } from '../../shared/config.mjs'
 import { ForkTransport, createRemoteTransport } from './build-transport.mjs'
 import { cloneTree } from './tree-clone.mjs'
@@ -785,6 +787,16 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       await recordNotPublished('build_failed', { refused: true, reason, stage: 'before-swap' })
       return { published: false, refused: true, reason, sourceRevision }
     }
+    // An old worker has no request, and remains compatible during rollout.
+    // New requests name the same project/revision as this publication; the
+    // instance path is derived here rather than trusted from another machine.
+    for (const request of reports.filter(report => report.method === 'finalizeBuildVersion')) {
+      const [requestedName, details] = request.args || []
+      if (requestedName !== name || details?.sourceRevision !== sourceRevision
+        || (Number.isInteger(details?.acceptSeq) ? details.acceptSeq : 0) !== (Number.isInteger(acceptSeq) ? acceptSeq : 0)) {
+        throw new Error(`Version finalization does not belong to ${name} source revision ${sourceRevision}`)
+      }
+    }
     const transaction = join(liveProject, `.build-publish-${randomUUID()}`)
     mkdirSync(transaction, { recursive: true })
     // Reflink-first, async fallback. A forked worker's instance is created
@@ -912,16 +924,44 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
         headMoved = true
       }
 
+      lifecycle.recordRevisionAdmission(name, sourceRevision, acceptSeq, await readRevisionActor(git, sourceRevision))
+
       // These reports were produced against this immutable instance. Apply
       // them only after the same revision owns both published artifacts and
       // the shared head. Old source-lifecycle/mirror reports are not a second
       // queue or source authority and are deliberately not replayed.
       for (const report of reports) {
         if (['publishBuildInstance', 'recordBuildResult', 'mirrorShadow'].includes(report.method)) continue
+        if (report.method === 'finalizeBuildVersion') {
+          const details = report.args[1]
+          await ensureShadowRepo(name)
+          const acceptedHistory = await currentVersion(name)
+          if (!acceptedHistory?.hash) throw new Error(`Cannot read accepted history tip for ${name} before recording ${sourceRevision}`)
+          try {
+            await finalizeBuildVersion({
+              ...details,
+              name,
+              projDir: instanceProject,
+              snapshotSourceDir: join(instanceProject, 'source'),
+              expectedHistoryHead: acceptedHistory.hash,
+              ctx: { addLog: message => {
+                appendFileSync(join(liveProject, 'build.log'), `${message}\n`)
+                console.log(`[build:${name}] ${message}`)
+              } },
+            })
+          } catch (error) {
+            try {
+              lifecycle.recordRevisionPhase(name, sourceRevision, 'version', 'version_failed', { reason: error.message })
+            } catch (recordError) {
+              console.error(`[build:${name}] Version recording failed (${error.message}); its failure could not be recorded: ${recordError.message}`)
+            }
+            throw error
+          }
+          continue
+        }
         const sink = reportSinks[report.method]
         if (sink) await sink(...(report.args || []))
       }
-      lifecycle.recordRevisionAdmission(name, sourceRevision, acceptSeq, await readRevisionActor(git, sourceRevision))
       // The replaced set is the record of what this build produced, so it is
       // also the honest answer to which phase to write: no `output` means
       // nothing rendered, which is `not_required` rather than `built`.

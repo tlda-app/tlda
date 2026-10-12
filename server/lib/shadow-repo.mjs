@@ -424,7 +424,7 @@ async function stageEverything(repoDir) {
   }
 }
 
-export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false } = {}) {
+export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false, snapshotSourceDir = null, expectedHistoryHead } = {}) {
   // The two halves are rooted DIFFERENTLY and that is deliberate, so nobody
   // "corrects" one to match the other:
   //
@@ -435,7 +435,7 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
   // Snapshotting the live `source/` instead would race the publish swap and
   // could version content the build never saw.
   const repoDir = shadowRepoDir(name)
-  const srcDir = sourceDir(name)
+  const srcDir = snapshotSourceDir ?? sourceDir(name)
 
   if (!existsSync(srcDir)) {
     throw new Error(`Source directory not found: ${srcDir}`)
@@ -456,6 +456,12 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
 
   const project = await readProject(name)
   return withSnapshotLock(repoDir, async () => {
+    if (expectedHistoryHead !== undefined) {
+      const { stdout } = await execAsync('git rev-parse HEAD', { cwd: repoDir, timeout: 5000 })
+      if (stdout.trim() !== expectedHistoryHead) {
+        throw new Error(`History tip changed before recording ${name}: expected ${expectedHistoryHead}, found ${stdout.trim()}`)
+      }
+    }
     if (project?.format === 'markdown') {
       const { stdout } = await execAsync('git ls-tree -rz --name-only HEAD', { cwd: repoDir, timeout: 10000 })
       const previousFiles = stdout.split('\0').filter(rel => rel && rel !== '.gitignore' && rel !== 'CLAUDE.md')
