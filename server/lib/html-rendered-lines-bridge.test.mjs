@@ -78,6 +78,67 @@ test('the browser measurement groups words by their rendered rows', () => {
     lines: ['one two', 'three'],
   }])
 })
+
+test('the deck layout request measures picture boxes and leaves default payloads unchanged', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const textNode = { textContent: 'Slide text', parentElement: { closest: () => null } }
+  const block = {
+    tagName: 'P',
+    id: 'copy',
+    textContent: textNode.textContent,
+    closest: () => null,
+    querySelector: () => null,
+    getBoundingClientRect: () => ({ top: 40, bottom: 60, left: 0, right: 200, width: 200, height: 20 }),
+  }
+  const image = {
+    tagName: 'IMG',
+    id: 'deck-photo',
+    parentElement: { closest: () => null },
+    closest: () => null,
+    getAttribute: name => name === 'alt' ? 'A deck photo' : null,
+    getBoundingClientRect: () => ({ top: 10, bottom: 30, left: 0, right: 80, width: 80, height: 20 }),
+  }
+  const root = {
+    tagName: 'SECTION',
+    querySelectorAll: selector => selector === 'img, svg, canvas' ? [image] : [block],
+  }
+  const run = includePictureLayout => vm.runInNewContext(`(${source})(null, ${includePictureLayout})`, {
+    Reveal: { getCurrentSlide: () => root },
+    window: { location: { href: 'https://example.test/deck' } },
+    NodeFilter: { SHOW_TEXT: 4 },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    document: {
+      title: 'Measured deck',
+      body: { querySelectorAll: () => [] },
+      querySelector: () => null,
+      createTreeWalker: () => {
+        let returned = false
+        return { nextNode: () => returned ? null : (returned = true, textNode) }
+      },
+      createRange: () => ({
+        setStart: () => {},
+        setEnd: () => {},
+        getClientRects: () => [{ top: 45, bottom: 55, height: 10, width: 20 }],
+      }),
+    },
+    Array,
+    Math,
+  })
+
+  const measured = run(true)
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].layoutRect)), { top: 40, bottom: 60 })
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures)), [{
+    tag: 'img',
+    id: 'deck-photo',
+    alt: 'A deck photo',
+    layoutRect: { top: 10, bottom: 30 },
+  }])
+  const defaultMeasurement = run(false)
+  assert.equal('layoutRect' in defaultMeasurement.blocks[0], false)
+  assert.equal('pictures' in defaultMeasurement, false)
+})
+
 test('the browser measurement keeps slide-level aria-hidden text but still skips node-level hidden text', () => {
   const html = injectBridge('<html><body><main><p>deck line</p></main></body></html>')
   const source = injectedFunction(html, 'tldaMeasureRenderedLines')

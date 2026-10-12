@@ -41,11 +41,26 @@
  */
 export const WALK_VERSION = 2
 
+export interface LinearLayoutRect {
+  top: number
+  bottom: number
+}
+
 export interface LinearBlock {
   tag: string
   id: string | null
   text: string
   lines: string[]
+  /** Vertical bounds of the rendered text block, requested only for linting. */
+  layoutRect?: LinearLayoutRect | null
+}
+
+export interface LinearPicture {
+  tag: string
+  id: string | null
+  alt: string | null
+  /** Vertical bounds in the addressed slide frame. */
+  layoutRect?: LinearLayoutRect | null
 }
 
 export interface LinearFigure {
@@ -64,6 +79,7 @@ export interface LinearFrame {
   frame: number
   totalFrames: number
   blocks: LinearBlock[]
+  warnings: string[]
   figures: LinearFigure[]
   /** Addressed slide's box in clone-viewport CSS px at measure time, or null
    * when the bridge predates the field. A capture invoker clips to this box
@@ -202,15 +218,40 @@ function driveClone(frame: HTMLIFrameElement): CloneDriver | null {
   return driver
 }
 
-async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[] }> {
+function validLayoutRect(rect: LinearLayoutRect | null | undefined): rect is LinearLayoutRect {
+  return !!rect && Number.isFinite(rect.top) && Number.isFinite(rect.bottom) && rect.bottom >= rect.top
+}
+
+/**
+ * Pictures pass only when each picture box is above every measured text box.
+ * The check deliberately uses vertical bounds alone: side-by-side or
+ * overlapping pictures are not above all of the slide's text.
+ */
+export function pictureOrderWarnings(blocks: LinearBlock[], pictures: LinearPicture[]): string[] {
+  if (!blocks.length || blocks.some(block => !validLayoutRect(block.layoutRect))) return []
+  const textTops = blocks.map(block => block.layoutRect!.top)
+
+  return pictures.flatMap((picture, index) => {
+    if (!validLayoutRect(picture.layoutRect)) return []
+    if (!textTops.some(textTop => picture.layoutRect!.bottom > textTop)) return []
+    return [`WARNING: Picture ${index + 1} is not above all text on this slide.`]
+  })
+}
+
+async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[]; warnings: string[] }> {
   const requestId = `linearize-${++driver.requestId}`
-  const answer = driver.nextMessage<{ requestId?: string | null; measurement?: { blocks?: LinearBlock[] } }>(
+  const answer = driver.nextMessage<{
+    requestId?: string | null
+    measurement?: { blocks?: LinearBlock[]; pictures?: LinearPicture[] }
+  }>(
     'tlda-rendered-lines', 15_000,
   )
-  driver.window.postMessage({ type: 'tlda-measure-rendered-lines', requestId }, '*')
+  driver.window.postMessage({ type: 'tlda-measure-rendered-lines', requestId, includePictureLayout: true }, '*')
   const data = await answer
   if (data.requestId !== requestId) fail(`measure roundtrip mismatch (want ${requestId})`)
-  return { blocks: Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : [] }
+  const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
+  const pictures = Array.isArray(data.measurement?.pictures) ? data.measurement.pictures : []
+  return { blocks, warnings: pictureOrderWarnings(blocks, pictures) }
 }
 
 function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
@@ -345,6 +386,7 @@ export async function collectDeckLinear(
           frame: f + 1,
           totalFrames,
           blocks: measured.blocks,
+          warnings: measured.warnings,
           figures,
           slideBox,
         })
@@ -370,6 +412,7 @@ export async function collectDeckLinear(
           // ships stale text with fresh pixels, one state behind.
           const remeasured = await measureFrame(driver)
           frames[frames.length - 1].blocks = remeasured.blocks
+          frames[frames.length - 1].warnings = remeasured.warnings
         }
         if (f < totalFrames - 1) {
           postClone(driver, { type: 'tlda-fragment-next', indexh: slide.indexh, indexv: slide.indexv })
@@ -411,12 +454,15 @@ export function assembleLinearHtml(linear: LinearDeck): string {
       ? `Slide ${frame.slideIndex} — frame ${frame.frame}/${frame.totalFrames}`
       : `Slide ${frame.slideIndex}`
     const blocks = frame.blocks.map(blockHtml).join('\n')
+    const warnings = (frame.warnings ?? []).map(warning => (
+      `<p class="warning" role="note">${escapeHtml(warning)}</p>`
+    )).join('\n')
     const figures = frame.figures.map((figure, i) => (
       figure.png
         ? `<figure><img src="${figure.png}" width="${figure.width}" height="${figure.height}" alt="slide ${frame.slideIndex} figure ${i + 1}"><figcaption>slide ${frame.slideIndex} figure ${i + 1} (${figure.kind}, ${figure.width}×${figure.height})</figcaption></figure>`
         : `<p><em>slide ${frame.slideIndex} figure ${i + 1} not captured: ${escapeHtml(figure.note || 'unknown reason')}</em></p>`
     )).join('\n')
-    return `<section>\n<h2>${escapeHtml(heading)}</h2>\n${blocks}\n${figures}\n</section>`
+    return `<section>\n<h2>${escapeHtml(heading)}</h2>\n${warnings}\n${blocks}\n${figures}\n</section>`
   }).join('\n')
   return `<!doctype html>
 <html lang="en">
@@ -513,13 +559,17 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
     const filename = linearizeFilename(deckName)
     const html = assembleLinearHtml(linear)
     const slideCount = new Set(linear.frames.map(frame => frame.slideIndex)).size
+    const warningCount = linear.frames.reduce((total, frame) => total + frame.warnings.length, 0)
     downloadLinearFile(filename, html)
     window.__tldaLinearizeResult = {
       state: 'done', filename, html, slideCount,
       frameCount: linear.frames.length, finishedAt: new Date().toISOString(),
       frames: linear.frames,
     }
-    console.info(`[linearize] done: ${filename}, ${slideCount} slides, ${linear.frames.length} frames`)
+    for (const frame of linear.frames) {
+      for (const warning of frame.warnings) console.warn(`[linearize] slide ${frame.slideIndex}: ${warning}`)
+    }
+    console.info(`[linearize] done: ${filename}, ${slideCount} slides, ${linear.frames.length} frames, ${warningCount} warnings`)
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e)
     window.__tldaLinearizeResult = { state: 'error', error, finishedAt: new Date().toISOString() }

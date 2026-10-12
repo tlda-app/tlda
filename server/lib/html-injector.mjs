@@ -337,7 +337,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     return title.replace(/\\s+/g, ' ').trim();
   }
 
-  function tldaMeasureRenderedLines(candidatesSelector) {
+  function tldaMeasureRenderedLines(candidatesSelector, includePictureLayout) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
     // addressed slide. Measure that first (the hidden!==root guard below keeps
@@ -363,6 +363,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     // or writes any state outside its own call.
     var candidates = root.querySelectorAll(candidatesSelector || 'h1, h2, h3, h4, li, p');
     var widenedRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
+    var pictureLayoutRequest = includePictureLayout === true;
     for (var blockIndex = 0; blockIndex < candidates.length; blockIndex++) {
       var block = candidates[blockIndex];
       if (block.closest('svg') || block.querySelector('svg')) continue;
@@ -448,12 +449,19 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           text: blockText,
           lines: lines.map(function(line) { return line.words.join(' '); }),
         };
-        if (viewRequest) {
-          var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
-          var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
+        if (viewRequest || pictureLayoutRequest) {
           var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
-          entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
-          entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
+          if (viewRequest) {
+            var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
+            var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
+            entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
+            entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
+          }
+          if (pictureLayoutRequest) {
+            entry.layoutRect = blockRect && !closedCallout
+              ? { top: blockRect.top, bottom: blockRect.bottom }
+              : null;
+          }
           if (closedCallout) {
             entry.closedCallout = { id: closedCallout.id || null, title: tldaCalloutTitle(closedCallout) };
           }
@@ -461,7 +469,31 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         blocks.push(entry);
       }
     }
-    return { url: window.location.href, title: document.title, blocks: blocks };
+    var measurement = { url: window.location.href, title: document.title, blocks: blocks };
+    if (pictureLayoutRequest) {
+      var pictures = [];
+      var pictureNodes = root.querySelectorAll('img, svg, canvas');
+      for (var pictureIndex = 0; pictureIndex < pictureNodes.length; pictureIndex++) {
+        var picture = pictureNodes[pictureIndex];
+        var tag = (picture.tagName || '').toLowerCase();
+        // An embedded SVG (including KaTeX/MathJax glyphs) is part of its
+        // enclosing picture or equation, not a separate picture box.
+        if (picture.parentElement && picture.parentElement.closest && picture.parentElement.closest('svg')) continue;
+        if (tag === 'svg' && picture.closest && picture.closest('.katex, .math, .MathJax, .MathJax_Display, mjx-container')) continue;
+        var pictureStyle = getComputedStyle(picture);
+        if (pictureStyle.display === 'none' || pictureStyle.visibility === 'hidden') continue;
+        var pictureRect = picture.getBoundingClientRect ? picture.getBoundingClientRect() : null;
+        if (!pictureRect || pictureRect.width < 2 || pictureRect.height < 2) continue;
+        pictures.push({
+          tag: tag,
+          id: picture.id || null,
+          alt: tag === 'img' && picture.getAttribute ? picture.getAttribute('alt') : null,
+          layoutRect: { top: pictureRect.top, bottom: pictureRect.bottom },
+        });
+      }
+      measurement.pictures = pictures;
+    }
+    return measurement;
   }
 
   window.addEventListener('message', function(event) {
@@ -479,6 +511,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
               typeof event.data.candidates === 'string' && event.data.candidates
                 ? event.data.candidates
                 : null,
+              event.data.includePictureLayout === true,
             ),
           }, '*');
         });
