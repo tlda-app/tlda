@@ -70,6 +70,7 @@ const stageReport = (method, args) => {
   return Promise.resolve(method === 'writeSentinel' ? { skipped: false } : null)
 }
 setBuildReporter({
+  finalizeBuildVersion: (name, details) => stageReport('finalizeBuildVersion', [name, details]),
   broadcastSignal: (room, signal, payload) => stageReport('broadcastSignal', [room, signal, payload]),
   putShape:        (docName, shape)        => stageReport('putShape', [docName, shape]),
   patchShape:      (docName, shapeId, propsPatch) => stageReport('patchShape', [docName, shapeId, propsPatch]),
