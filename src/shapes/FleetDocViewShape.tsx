@@ -127,6 +127,9 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   const doc = useContext(ProjectContext)
   const isSelected = useValue('docview-selected', () => editor.getSelectedShapeIds().includes(shape.id), [editor, shape.id])
   const containerRef = useRef<HTMLDivElement>(null)
+  // With the draw tool active the pen writes through the docview, as it does
+  // through a chat (FleetChatShape's penActive; .fleet-pen-mode in fleet-chat.css).
+  const penActive = useValue('docview-pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
   const isSelectedRef = useRef(false)
   isSelectedRef.current = isSelected
 
@@ -499,7 +502,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   return (
     <div
       ref={containerRef}
-      className="fleet-docview fleet-shape"
+      className={`fleet-docview fleet-shape${penActive ? ' fleet-pen-mode' : ''}`}
       style={{ width: w, height: h, position: 'relative' }}
       onPointerDown={stopEventPropagation}
     >

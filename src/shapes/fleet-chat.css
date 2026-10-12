@@ -3867,6 +3867,12 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
   pointer-events: none !important;
 }
 
+/* With the highlighter open, a stylus drag across words selects them. The log's
+   pan-y would hand that drag to the browser as a scroll, so no mark is made. */
+.fleet-highlight-mode .fleet-chat-log {
+  touch-action: none;
+}
+
 /* --- ClusterShape --- */
 
 .cluster-shape {

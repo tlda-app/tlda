@@ -3564,6 +3564,7 @@ function FleetChatInner({ shape }: { shape: any }) {
   const quietDmTraffic = quietTrafficSuppressesActivity(filter, trafficMode)
   void useValue('editing', () => editor.getEditingShapeId() === shape.id, [editor, shape.id])
   const penActive = useValue('pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
+  const highlighterActive = useValue('highlighter-active', () => editor.getCurrentToolId() === 'highlight', [editor])
   const [filterOpen, setFilterOpen] = useState(false)
   const [filterOpenByPill, setFilterOpenByPill] = useState(false)
   const { startDrag: startUnreadRailDrag } = usePillDrag()
@@ -7835,7 +7836,7 @@ function FleetChatInner({ shape }: { shape: any }) {
     >
       <div
         ref={setShapeContainer}
-        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}`}
+        className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
         style={{
           ...fleetStyleVars,
           width: '100%',
