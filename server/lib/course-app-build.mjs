@@ -330,7 +330,7 @@ export function copyCourseAppAssets(courseDir, outputDir, spec, log = console.lo
  * every page from that source, never source to one page. Shared with the
  * chapter post-hook, which refreshes the same derived manifests live.
  */
-export function selectMembershipPages(allPages, sources, outputs = null) {
+export function selectMembershipPages(allPages, sources, outputs = null, { onMissingOutput = null } = {}) {
   const pagesBySource = new Map()
   for (const page of allPages) {
     const source = page?.source?.file
@@ -352,13 +352,19 @@ export function selectMembershipPages(allPages, sources, outputs = null) {
     if (!outputsBySource.has(output.source)) outputsBySource.set(output.source, [])
     outputsBySource.get(output.source).push(output)
   }
-  return sources.flatMap(source => (outputsBySource.get(source) || []).map(output => {
+  return sources.flatMap(source => (outputsBySource.get(source) || []).flatMap(output => {
     const page = pageByFile.get(normalizePageFile(output.file))
-    if (!page) throw new Error(`declared course output is absent from the TLDA build: ${output.file} (${source})`)
+    if (!page) {
+      if (typeof onMissingOutput === 'function') {
+        onMissingOutput(output.file, source)
+        return []
+      }
+      throw new Error(`declared course output is absent from the TLDA build: ${output.file} (${source})`)
+    }
     if (page?.source?.file !== source) {
       throw new Error(`declared course output ${output.file} belongs to ${page?.source?.file || 'an unknown source'}, expected ${source}`)
     }
-    return page
+    return [page]
   }))
 }
 
@@ -382,7 +388,7 @@ export function filterTocToSelected(oldToc, allPages, pages, membershipSources) 
 }
 
 /** Compile an already-built TLDA project into the published course app tree. */
-export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null, log = console.log, membershipSpec = null) {
+export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null, log = console.log, membershipSpec = null, { onMissingOutput = null } = {}) {
   const sourceRoot = resolve(courseDir)
   const builtRoot = resolve(builtDir)
   const outputRoot = resolve(outputDir)
@@ -408,10 +414,10 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
   const announcementSpec = deriveCourseAppSpec(courseDir, indexFile)
   const membershipSources = new Set([...membership.documents, ...membership.decks])
   const membershipPages = values => selectMembershipPages(
-    allPages, values.filter(source => membershipSources.has(source)), membership.outputs,
+    allPages, values.filter(source => membershipSources.has(source)), membership.outputs, { onMissingOutput },
   )
   const renderedSourcePages = values => suppliedSpec
-    ? selectMembershipPages(allPages, values, suppliedSpec.outputs)
+    ? selectMembershipPages(allPages, values, suppliedSpec.outputs, { onMissingOutput })
     : []
   const spec = {
     ...announcementSpec,
@@ -429,7 +435,11 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
   const wantedSources = [...spec.documents, ...spec.decks]
   const missing = wantedSources.filter(source => !pagesBySource.has(source))
   if (missing.length) throw new Error(`declared course input is absent from the TLDA build: ${missing.join(', ')}`)
-  const pages = selectMembershipPages(allPages, wantedSources, spec.outputs)
+  const pages = selectMembershipPages(allPages, wantedSources, spec.outputs, { onMissingOutput })
+  if (typeof onMissingOutput === 'function') {
+    const selectedOutputs = new Set(pages.map(page => `${page.source.file}\0${normalizePageFile(page.file)}`))
+    spec.outputs = spec.outputs.filter(output => selectedOutputs.has(`${output.source}\0${normalizePageFile(output.file)}`))
+  }
 
   rmSync(outputDir, { recursive: true, force: true })
   mkdirSync(dirname(outputDir), { recursive: true })

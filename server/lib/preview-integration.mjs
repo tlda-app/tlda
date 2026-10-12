@@ -235,12 +235,14 @@ export async function runPreviewIntegration({
     }
     const carriedOutputs = []
     const missingOutputs = []
+    const reportedMissingOutputs = new Set()
     for (const output of outputs) {
       const artifact = artifactByRoot.get(output?.source)
       if (!artifact || hasDeclaredOutput(artifact, output)) {
         carriedOutputs.push(output)
       } else {
         missingOutputs.push({ source: output.file, reason: 'declared output missing' })
+        reportedMissingOutputs.add(output.file)
         log(`[preview-integration] not carried: ${output.file}`)
       }
     }
@@ -296,10 +298,18 @@ export async function runPreviewIntegration({
         assets,
         staticDir: join(staging, 'static'), log,
       })
-      const skipped = [...notCarried, ...missingOutputs, ...staticHalf.skippedAssets]
       const appMembership = { ...spec, outputs: carriedOutputs }
-      const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log, appMembership)
+      const app = await assembleCourseAppSite(
+        courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log, appMembership,
+        { onMissingOutput: file => {
+          if (reportedMissingOutputs.has(file)) return
+          reportedMissingOutputs.add(file)
+          missingOutputs.push({ source: file, reason: 'declared output missing' })
+          log(`[preview-integration] not carried: ${file}`)
+        } },
+      )
       moveAppBook(join(staging, 'app'), app)
+      const skipped = [...notCarried, ...missingOutputs, ...staticHalf.skippedAssets]
       const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({
         staging, distDir, configDir,

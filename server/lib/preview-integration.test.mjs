@@ -177,6 +177,12 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   const specPath = join(h.courseDir, 'bin', 'book-spec.json')
   const spec = JSON.parse(readFileSync(specPath, 'utf8'))
   spec.documents.push('chapters/no-project.qmd', 'chapters/no-artifact.qmd')
+  spec.documents.push('homework/homework-descriptive.solutions.qmd')
+  spec.outputs.push({
+    file: 'homework/homework-descriptive-solutions.html',
+    source: 'homework/homework-descriptive.solutions.qmd',
+    variant: 'solutions',
+  })
   writeFileSync(specPath, JSON.stringify(spec))
   writeFileSync(join(h.courseDir, 'chapters', 'no-project.qmd'), '# No project\n')
   writeFileSync(join(h.courseDir, 'chapters', 'no-artifact.qmd'), '# No artifact\n')
@@ -197,7 +203,9 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.equal(first.delivered, true)
   assert.equal(first.members, 4)
   assert.ok(logs.includes('[preview-integration] not carried: homework/hw-solutions.html'))
+  assert.ok(logs.includes('[preview-integration] not carried: homework/homework-descriptive-solutions.html'))
   assert.ok(first.skipped.some(item => item.source === 'homework/hw-solutions.html' && item.reason === 'declared output missing'))
+  assert.ok(first.skipped.some(item => item.source === 'homework/homework-descriptive-solutions.html' && item.reason === 'declared output missing'))
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-project.qmd: no member project no-project'))
   assert.ok(logs.includes('[preview-integration] skipped chapters/no-artifact.qmd: no retained artifact'))
   assert.ok(logs.includes('[preview-integration] skipped homework/handouts/missing-handout.zip: asset missing'))
@@ -225,6 +233,8 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   const pageInfo = JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8'))
   assert.ok(pageInfo.every(page => page.build?.sourceRevision), 'every linked page names its build')
   assert.equal(pageInfo.find(page => page.file === 'homework/hw-solutions.html'), undefined)
+  const appSpec = JSON.parse(readFileSync(join(h.staticDir, 'app', 'course-app-spec.json'), 'utf8'))
+  assert.equal(appSpec.outputs.some(output => output.file === 'homework/homework-descriptive-solutions.html'), false)
 
   const again = await runPreviewIntegration(base)
   assert.equal(again.delivered, false)
