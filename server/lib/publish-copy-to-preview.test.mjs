@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,18 @@ import { copyBuildOutputToPreview, swapPreviewCopyIntoPlace } from './publish-co
 const TLDA = new URL('../..', import.meta.url).pathname
 const CONFIG = join(TLDA, 'config/deployments/preview-store')
 const CLASS_SITE_CONFIG = join(TLDA, 'config/deployments/class-site')
+
+function configWithBasePath(sourceDir, basePath) {
+  const root = mkdtempSync(join(tmpdir(), 'preview-config-'))
+  const configDir = join(root, 'deployment')
+  cpSync(sourceDir, configDir, { recursive: true })
+  const daemonPath = join(configDir, 'daemon.yaml')
+  const daemon = readFileSync(daemonPath, 'utf8')
+  const pages = '      pages: files\n'
+  assert.equal(daemon.split(pages).length - 1, 1, 'the deployment config has one files-page declaration')
+  writeFileSync(daemonPath, daemon.replace(pages, `${pages}      basePath: ${basePath}\n`))
+  return configDir
+}
 
 function anOutputDir() {
   const dir = mkdtempSync(join(tmpdir(), 'preview-output-'))
@@ -28,7 +40,7 @@ test('the copy carries the build, the app, and this destination’s config', asy
   const outputDir = anOutputDir()
   const staticDir = join(mkdtempSync(join(tmpdir(), 'preview-served-')), 'site')
   const result = await copyBuildOutputToPreview({
-    outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CONFIG,
+    outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: configWithBasePath(CONFIG, '/static/'),
     document: { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } },
   })
 
@@ -55,7 +67,7 @@ test('the class-site shell uses its own /app/ destination path', async () => {
   const outputDir = anOutputDir()
   const staticDir = join(mkdtempSync(join(tmpdir(), 'class-site-copy-')), 'site')
   await copyBuildOutputToPreview({
-    outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CLASS_SITE_CONFIG,
+    outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: configWithBasePath(CLASS_SITE_CONFIG, '/app/'),
     document: { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } },
   })
 

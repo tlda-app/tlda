@@ -59,7 +59,6 @@ environments:
       # beside it. Nothing the browser can see tells it that, which is why it is
       # declared here and baked into the copy by the publish step.
       pages: files
-      basePath: /static/
 
 taskDoc:
   globalDir: /app/server/persist/preview-store/fleet-task-doc
