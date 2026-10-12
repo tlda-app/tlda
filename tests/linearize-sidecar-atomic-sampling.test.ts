@@ -27,7 +27,7 @@ type CloneMessage = { type?: string; current?: number; requestId?: string }
 
 interface FakeParentWindow {
   location: { href: string; search: string }
-  __tldaLinearizeFrames: Array<{ key: number; frame: number }>
+  __tldaLinearizeFrames: Array<{ key: number; frame: number; sample?: { blocks: Array<{ text: string }> } }>
   __tldaLinearizeRelease: number
   addEventListener: (type: string, fn: (event: { source: unknown; data: unknown }) => void) => void
   removeEventListener: (type: string, fn: (event: { source: unknown; data: unknown }) => void) => void
@@ -152,6 +152,8 @@ test('hold-mode sidecar text matches the screenshotted state per frame', async (
         pixelsByFrame.get(frame.frame),
         `frame ${frame.frame}: sidecar must describe the screenshotted state`,
       )
+      assert.equal(fakeWindow.__tldaLinearizeFrames.find(entry => entry.frame === frame.frame)?.sample?.blocks[0].text,
+        pixelsByFrame.get(frame.frame), 'each completed frame exposes its settled text before the whole walk ends')
     }
   } finally {
     if (priorWindow === undefined) delete (globalThis as Record<string, unknown>).window

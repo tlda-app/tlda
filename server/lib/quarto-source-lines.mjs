@@ -182,9 +182,9 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
       // same as the clean line and stamps the same h2.
       const trailingGroup = TRAILING_BRACE_GROUP_RE.exec(line)
       if (trailingGroup) {
-        mark(index, SENTINEL(start + 1, fileIndex), 'before-attr', start + 1, { suffix: trailingGroup[0] })
+        mark(index, SENTINEL(start + 1, fileIndex), 'before-attr', start + 1, { suffix: trailingGroup[0], endLine: end })
       } else {
-        mark(index, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1)
+        mark(index, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1, { endLine: end })
       }
     } else if (token.type === 'paragraph_open') {
       if (token.hidden) continue
@@ -204,7 +204,7 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
       // Display-math opener: a lone `$$` paragraph at top level marks
       // own-line so the math block itself never carries inline content.
       if (token.level === 0 && end - start === 1 && DISPLAY_MATH_RE.test(first)) {
-        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
+        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1, { endLine: end })
         continue
       }
       // A paragraph that contains display math (`$$` on its own line, with or
@@ -219,7 +219,7 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
       if (mathLines > 0) {
         if (token.level !== 0 || mathLines % 2 !== 0) continue
         if (DIV_FENCE_RE.test(first) || TABLE_ROW_RE.test(first) || SHORTCODE_RE.test(first)) continue
-        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
+        mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1, { endLine: end })
         continue
       }
       if (structurallySignificant(first) || structurallySignificant(last)) continue
@@ -230,10 +230,10 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
         if (DISPLAY_MATH_RE.test(lines[i] ?? '')) { touchesMath = true; break }
       }
       if (touchesMath) continue
-      mark(end - 1, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1)
+      mark(end - 1, ` ${SENTINEL(start + 1, fileIndex)}`, 'trailing', start + 1, { endLine: end })
     } else if (token.type === 'fence' || token.type === 'code') {
       if (token.level !== 0) continue
-      mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1)
+      mark(start, SENTINEL(start + 1, fileIndex), 'own-line', start + 1, { endLine: end })
     }
     // Every other token (containers, closers, hrs, html blocks, inline):
     // no marker of its own. Containers mark through their children.
@@ -254,7 +254,7 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
   }
   return {
     text: out.join('\n'),
-    markers: injections.map(({ mode, line }) => ({ mode, line })).sort((a, b) => a.line - b.line),
+    markers: injections.map(({ mode, line, endLine }) => ({ mode, line, endLine })).sort((a, b) => a.line - b.line),
   }
 }
 
@@ -266,7 +266,7 @@ export function injectQuartoSourceLines(sourceText, { fileIndex = null } = {}) {
  * the nearest block ancestor; standalone (own-line) sentinels resolve to the
  * nearest following block. First marker wins; unknown comments are ignored.
  */
-export function stampQuartoSourceLines(html, { files = [] } = {}) {
+export function stampQuartoSourceLines(html, { files = [], ranges = {} } = {}) {
   const dom = new JSDOM(String(html ?? ''))
   const doc = dom.window.document
   const NF = dom.window.NodeFilter
@@ -292,6 +292,8 @@ export function stampQuartoSourceLines(html, { files = [] } = {}) {
     const file = match[2] == null ? null : files[Number(match[2])]
     if (target && !target.hasAttribute('data-source-line') && (match[2] == null || file)) {
       target.setAttribute('data-source-line', match[1])
+      const endLine = ranges[file || '']?.[match[1]]
+      if (Number.isInteger(endLine)) target.setAttribute('data-source-end-line', String(endLine))
       if (file) target.setAttribute('data-source-file', file)
       stamped++
     } else {

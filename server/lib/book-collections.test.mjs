@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { PRIMARY_BOOK_OWNER, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
+import { PRIMARY_BOOK_OWNER, coalesceRepeatedCarriers, bookNeighboursForMember, boundProjectSet, primaryManifestError, resolveBookMember, servedMemberTitle } from './book-collections.mjs'
 import { setProjectPathOverride } from './project-store.mjs'
 
 function record(name, { mainFile = null, roots = [], archived = false, built = null, created = '2026-09-01T00:00:00.000Z' } = {}) {
@@ -28,6 +28,9 @@ test('legacy ladder without a registry: candidate name or the honest miss', () =
   ])
   assert.equal(resolveBookMember(ITEM, { owner: 'book', records, boundProjects: null }).state, 'linked')
   assert.equal(resolveBookMember(ITEM, { owner: 'book', records, boundProjects: null }).name, 'chapter-sampling')
+  assert.equal(resolveBookMember(ITEM, { owner: 'chapter-sampling', records,
+    boundProjects: new Set(['chapter-sampling']) }).state, 'linked',
+  'a normal item manifest can establish a collection containing that same item')
   assert.equal(
     resolveBookMember('chapters/chapter-missing.qmd', { owner: 'book', records, boundProjects: null }).state,
     'no-project',
@@ -36,42 +39,42 @@ test('legacy ladder without a registry: candidate name or the honest miss', () =
   assert.equal(resolveBookMember(ITEM, { owner: 'book', records: mismatch, boundProjects: null }).state, 'root-mismatch')
 })
 
-test('a bound live chapter wins over the unbound candidate-name corpse', () => {
-  // Measured live: `chapter-sampling` never built and has no checkout, while
-  // `control-sampling` is bound to the same root and built. Name-only
-  // resolution shows the corpse.
+test('a newer bound test carrier cannot replace the manifest item project', () => {
   const records = new Map([
-    ['chapter-sampling', record('chapter-sampling', { mainFile: ITEM })],
-    ['control-sampling', record('control-sampling', { mainFile: ITEM, built: '2026-10-03T19:18:57.102Z' })],
+    ['chapter-sampling', record('chapter-sampling', { mainFile: ITEM, built: '2026-10-01T00:00:00Z' })],
+    ['newest-test', record('newest-test', { mainFile: ITEM, built: '2026-10-12T00:00:00Z' })],
   ])
   const resolved = resolveBookMember(ITEM, {
-    owner: 'qtm285-book',
-    records,
-    boundProjects: new Set(['control-sampling', 'qtm285-book']),
+    owner: 'qtm285-book', records,
+    boundProjects: new Set(['chapter-sampling', 'newest-test']),
   })
   assert.equal(resolved.state, 'linked')
-  assert.equal(resolved.name, 'control-sampling')
+  assert.equal(resolved.name, 'chapter-sampling')
+  assert.equal(resolveBookMember(ITEM, {
+    owner: 'qtm285-book', records, boundProjects: new Set(['newest-test']),
+  }).state, 'unbound', 'missing own binding stays visible; another binding is not authority')
+  records.delete('chapter-sampling')
+  assert.equal(resolveBookMember(ITEM, {
+    owner: 'qtm285-book', records, boundProjects: new Set(['newest-test']),
+  }).state, 'no-project')
 })
 
-test('freshest build wins among bound candidates, ties break by name', () => {
-  const records = new Map([
-    ['b-project', record('b-project', { mainFile: ITEM, built: '2026-10-02T00:00:00.000Z' })],
-    ['a-project', record('a-project', { mainFile: ITEM, built: '2026-10-04T00:00:00.000Z' })],
-    ['c-project', record('c-project', { mainFile: ITEM, built: '2026-10-04T00:00:00.000Z' })],
-  ])
-  const boundProjects = new Set(['a-project', 'b-project', 'c-project'])
-  assert.equal(resolveBookMember(ITEM, { owner: 'book', records, boundProjects }).name, 'a-project')
-  const tied = new Map([
-    ['c-project', record('c-project', { mainFile: ITEM, built: '2026-10-04T00:00:00.000Z' })],
-    ['b-project', record('b-project', { mainFile: ITEM, built: '2026-10-04T00:00:00.000Z' })],
-  ])
-  assert.equal(
-    resolveBookMember(ITEM, { owner: 'book', records: tied, boundProjects: new Set(['b-project', 'c-project']) }).name,
-    'b-project',
-  )
+test('normal item manifests establish one ordered book without a separate owner project', () => {
+  const members = [
+    { item: 'chapters/z.qmd', name: 'z', state: 'linked', level: 'chapter' },
+    { item: 'chapters/missing.qmd', name: 'missing', state: 'no-project', level: 'chapter' },
+    { item: 'chapters/a.qmd', name: 'a', state: 'linked', level: 'chapter' },
+  ]
+  const collections = ['aaa-test', 'a', 'z'].map(owner => ({ owner, members }))
+  const [book] = coalesceRepeatedCarriers(collections)
+  assert.equal(book.owner, 'z', 'first manifest item, not alphabetic or freshest test carrier')
+  assert.deepEqual(book.members.map(member => member.name), ['z', 'missing', 'a'])
+  assert.equal(coalesceRepeatedCarriers([...collections, { owner: PRIMARY_BOOK_OWNER, members }])[0].owner, PRIMARY_BOOK_OWNER)
+  assert.equal(coalesceRepeatedCarriers([...collections, { owner: 'other-order', members: [...members].reverse() }]).length, 2,
+    'different manifest orders remain separate; neither is silently rearranged')
 })
 
-test('the owner is never its own member and archived projects never resolve', () => {
+test('a separate book carrier never substitutes for an unbound item', () => {
   const records = new Map([
     ['qtm285-book', record('qtm285-book', { mainFile: ITEM, built: '2026-10-05T00:00:00.000Z' })],
     ['old-chapter', record('old-chapter', { mainFile: ITEM, built: '2026-10-05T00:00:00.000Z', archived: true })],
@@ -86,6 +89,8 @@ test('the owner is never its own member and archived projects never resolve', ()
   // record exists and binds this root, so it reads as unbound, not linked.
   assert.equal(resolved.state, 'unbound')
   assert.equal(resolved.name, 'chapter-sampling')
+  records.get('chapter-sampling').archived = true
+  assert.equal(resolveBookMember(ITEM, { records, boundProjects: null }).state, 'no-project')
 })
 
 test('a live registry with nothing bound falls back through the candidate name', () => {

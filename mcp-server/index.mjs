@@ -2361,7 +2361,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           fragments: { type: 'string', description: 'Decks: 1-based frame selection within each slide, e.g. "1-2"; omit for all states.' },
           resolution: { type: 'string', description: 'Decks: capture resolution, "full" (default) or "half".' },
           // Chapter selection
-          lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the section(s) it spans.' },
+          lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },
           heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },
           // Shared
           file: { type: 'string', description: 'The page to view when the project holds more than one (decks: the deck file; chapters: the HTML page file).' },

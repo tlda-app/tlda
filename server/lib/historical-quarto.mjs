@@ -124,7 +124,7 @@ async function render(name, hash7, root, log) {
     } finally {
       restoreMarkedQuartoRoot(tree, root, marked, log)
     }
-    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log, marked.files)
+    if (marked) stampRenderedQuartoRoot(result.outputPath, root, marked.count, log, marked.files, marked.ranges)
     const staged = stageRootOutput(tree, root, result.outputPath, log, `shadow-${hash7}`)
     try {
       const dir = historicalQuartoDir(name, hash7)

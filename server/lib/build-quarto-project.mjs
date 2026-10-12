@@ -61,6 +61,7 @@ export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
   // the editor can follow the reader into them. A chapter that is mostly
   // `{{< include >}}` lines otherwise has no markers in most of its page.
   const files = []
+  const ranges = { '': Object.fromEntries(markers.map(marker => [marker.line, marker.endLine])) }
   const included = []
   let count = markers.length
   for (const file of includedQuartoFiles(projectDir, root)) {
@@ -74,13 +75,14 @@ export function prepareMarkedQuartoRoot(projectDir, root, log = () => {}) {
     const marked = injectQuartoSourceLines(bytes, { fileIndex: files.length })
     if (marked.markers.length === 0) continue
     files.push(file)
+    ranges[file] = Object.fromEntries(marked.markers.map(marker => [marker.line, marker.endLine]))
     included.push({ file, original: bytes })
     writeFileSync(join(projectDir, file), marked.text)
     count += marked.markers.length
   }
   if (count === 0) return null
   if (markers.length > 0) writeFileSync(join(projectDir, root), text)
-  return { original, count, files, included }
+  return { original, count, files, included, ranges }
 }
 
 const INCLUDE_RE = /^\s*\{\{<\s*include\s+["']?([^"'\s>]+)["']?\s*>\}\}\s*$/
@@ -225,8 +227,8 @@ export function restoreErrorTolerantQuartoRoot(tolerant) {
  * Warns loudly (but never fails the build) when quarto dropped the
  * sentinels, since silent marker loss would silently decouple the editor.
  */
-export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => {}, files = []) {
-  const { html, stamped, unstamped } = stampQuartoSourceLines(readFileSync(outputPath, 'utf8'), { files })
+export function stampRenderedQuartoRoot(outputPath, root, injected, log = () => {}, files = [], ranges = {}) {
+  const { html, stamped, unstamped } = stampQuartoSourceLines(readFileSync(outputPath, 'utf8'), { files, ranges })
   if (stamped > 0 || unstamped > 0) writeFileSync(outputPath, html)
   if (injected > 0 && stamped === 0) {
     log(`[qmd] ${root}: WARNING: injected ${injected} source-line markers but the render carried none; editor coupling stays decoupled for this page`)
@@ -426,9 +428,6 @@ export async function buildQuartoProject(name, log = console.log, {
         const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
           compileQuartoRoot({ projectDir, root: handoutRoot, name, log }))
         results = [masterResult, templateResult]
-        for (const output of results) {
-          if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files)
-        }
       }
     } finally {
       try {
@@ -436,6 +435,9 @@ export async function buildQuartoProject(name, log = console.log, {
       } finally {
         restoreErrorTolerantQuartoRoot(tolerant)
       }
+    }
+    for (const output of results) {
+      if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files, marked.ranges)
     }
     // Retained immediately, per root, before the next one compiles. A later
     // root failing must not cost an earlier one its artifact -- the model's

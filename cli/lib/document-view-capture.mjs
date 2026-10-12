@@ -5,10 +5,9 @@
  * fetches), asks the page's own injected bridge for its measured rendered
  * blocks, resolves the requested selection to document anchors with the ONE
  * shared anchor rule (mcp-server/lib/document-view.mjs — the MCP side runs the
- * same function on the same measured headings), and screenshots the selected
- * section's full DOM extent with a Range: figures, captions and layout are
- * inside the clip because the clip is the section, not the union of its text
- * blocks.
+ * same function on the same measured blocks), and screenshots the selected
+ * region's full DOM extent with a Range: figures, captions and layout between
+ * its boundary blocks are inside the clip.
  *
  * Text and pixels come from one settled page state: the measurement and the
  * region rectangle are read from the same load, before any scroll, and the
@@ -197,67 +196,40 @@ async function main() {
     const blocks = Array.isArray(measurement.blocks) ? measurement.blocks : []
     if (!blocks.length) throw new Error('measurement returned no blocks; the page rendered nothing measurable')
 
-    // One anchor rule, same function the MCP side runs on the same headings.
-    const headers = blocks
-      .filter(b => /^h[1-4]$/.test(String(b.tag)))
-      .map(b => ({ tag: b.tag, sourceLine: b.sourceLine, text: b.text }))
-    const anchors = resolveViewAnchors(headers, selectionSpec)
-    if (anchors.error) {
-      const extra = anchors.candidates
-        ? `\nCandidates:\n${anchors.candidates.map(c => `- h${c.index} ${c.tag} line ${c.sourceLine}`).join('\n')}`
-        : ''
-      throw new Error(`view: ${anchors.error}${extra}`)
+    const anchors = resolveViewAnchors(blocks, selectionSpec)
+    if (anchors.error) throw new Error(`view: ${anchors.error}`)
+    const startBlock = blocks[anchors.startIndex]
+    const endAfter = selectionSpec.heading === undefined
+    const endBlock = blocks[anchors.endIndex - (endAfter ? 1 : 0)] || null
+    if (!startBlock || !Number.isInteger(startBlock.domIndex) || (endBlock && !Number.isInteger(endBlock.domIndex))) {
+      throw new Error('measurement has no DOM anchors for the selected blocks; rebuild the served bridge')
     }
 
-    // Index alignment first: the anchors index into the MEASURED heading
-    // list and the region needs DOM elements. Measurement skips invisible
-    // and svg-bearing blocks, so a heading it skipped would silently shift
-    // every later index; the two lists must be identical before either index
-    // is used, and a mismatch refuses rather than risking the wrong region.
-    const domHeads = await page.evaluate(() => {
+    // Candidate indices come from the bridge's own measurement. Validate each
+    // boundary against the live DOM before using the same interval for pixels.
+    const readRegion = ({ start, end }) => page.evaluate(({ start, end, endAfter, candidates }) => {
       const root = document.querySelector('main') || document.body
-      return Array.from(root.querySelectorAll('h1, h2, h3, h4')).map(h => {
-        const v = h.getAttribute('data-source-line')
-        const n = v == null ? null : Number(v)
-        return {
-          tag: h.tagName.toLowerCase(),
-          sourceLine: Number.isInteger(n) ? n : null,
-          // The bridge's own reader, so a heading that holds a formula reads the way the measurement
-          // read it; a page without the bridge's reader falls back to the raw text, as before.
-          text: (typeof window.__tldaReadableBlockText === 'function' ? window.__tldaReadableBlockText(h) : (h.textContent || '')).replace(/\s+/g, ' ').trim(),
-        }
-      })
-    })
-    const aligned = domHeads.length === headers.length && domHeads.every((h, i) =>
-      h.tag === headers[i].tag && h.sourceLine === headers[i].sourceLine && h.text === headers[i].text)
-    if (!aligned) {
-      throw new Error(`heading list differs between measurement (${headers.length}) and DOM (${domHeads.length}); refusing index-based anchors`)
-    }
-
-    // The region is the selected section(s)' full DOM extent, measured with a
-    // Range between the anchor headings — figures beyond the first/last text
-    // block are inside it because they are inside the range, not because any
-    // block box was unioned with another.
-    // One reader for the selected section's rect, in viewport coordinates at
-    // whatever scroll position the page is in; used at scroll zero and again
-    // after scrolling, so the two answers cannot come from different math.
-    const readRegion = ({ startIdx, endIdx }) => page.evaluate(({ startIdx, endIdx }) => {
-      const root = document.querySelector('main') || document.body
-      const heads = Array.from(root.querySelectorAll('h1, h2, h3, h4'))
-      const startEl = startIdx == null ? null : heads[startIdx]
-      const endEl = endIdx == null ? null : heads[endIdx]
-      if (startIdx != null && !startEl) return { error: `no heading element at index ${startIdx}` }
-      if (endIdx != null && !endEl) return { error: `no heading element at index ${endIdx}` }
+      const nodes = Array.from(root.querySelectorAll(candidates))
+      const resolve = block => {
+        if (!block) return null
+        const el = nodes[block.domIndex]
+        if (!el || el.tagName.toLowerCase() !== block.tag
+          || Number(el.getAttribute('data-source-line') || 0) !== Number(block.sourceLine || 0)
+          || (el.getAttribute('data-source-file') || null) !== (block.sourceFile || null)) return null
+        return el
+      }
+      const startEl = resolve(start)
+      const endEl = resolve(end)
+      if (!startEl || (end && !endEl)) return { error: 'selected block anchors differ between measurement and DOM; recapture' }
       const range = document.createRange()
-      if (startEl) range.setStartBefore(startEl)
-      else range.setStart(root, 0)
-      if (endEl) range.setEndBefore(endEl)
-      else if (root.lastElementChild) range.setEndAfter(root.lastElementChild)
+      range.setStartBefore(startEl)
+      if (endEl && endAfter) range.setEndAfter(endEl)
+      else if (endEl) range.setEndBefore(endEl)
       else range.setEnd(root, root.childNodes.length)
       const r = range.getBoundingClientRect()
       return { x: r.left, y: r.top, w: r.width, h: r.height, scrollY: window.scrollY }
-    }, { startIdx, endIdx })
-    const anchorsArg = { startIdx: anchors.startHeadingIndex, endIdx: anchors.endHeadingIndex }
+    }, { start, end, endAfter, candidates: CHAPTER_CANDIDATES })
+    const anchorsArg = { start: startBlock, end: endBlock }
     let region = await readRegion(anchorsArg)
     if (region.error) throw new Error(region.error)
     if (![region.x, region.y, region.w, region.h].every(Number.isFinite) || region.w <= 0 || region.h <= 0) {
@@ -290,7 +262,7 @@ async function main() {
     }
     if (clip.height > viewportH || clip.width > viewportW
       || clip.y + clip.height > viewportH || clip.x + clip.width > viewportW) {
-      throw new Error(`selection region is ${Math.round(region.w)}x${Math.round(region.h)}px at viewport y ${Math.round(region.y)} (document y ${Math.round(region.y + region.scrollY)}), outside the ${viewportW}x${viewportH} capture viewport; the section is taller or wider than one capture — narrow the window`)
+      throw new Error(`selection region is ${Math.round(region.w)}x${Math.round(region.h)}px at viewport y ${Math.round(region.y)} (document y ${Math.round(region.y + region.scrollY)}), outside the ${viewportW}x${viewportH} capture viewport; the selected region is taller or wider than one capture — narrow the window`)
     }
     const pngName = 'capture.png'
     await page.screenshot({ path: join(outDir, pngName), clip })

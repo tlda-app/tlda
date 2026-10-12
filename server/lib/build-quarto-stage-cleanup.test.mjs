@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -20,7 +20,7 @@ const stageDirs = () => readdirSync(tmpdir()).filter(name => name.startsWith('ar
 
 // Other builds on this machine allocate staging trees too, so the assertion is
 // on the DELTA across this build and never on the absolute count.
-test('a compiled root leaves no staging tree behind', NEED_QUARTO, async () => {
+test('a compiled chapter keeps source anchors and leaves no staging tree behind', NEED_QUARTO, async () => {
   const base = mkdtempSync(join(tmpdir(), 'tlda-stage-cleanup-'))
   const projectDir = join(base, 'tree')
   mkdirSync(join(projectDir, 'chapters'), { recursive: true })
@@ -50,6 +50,11 @@ test('a compiled root leaves no staging tree behind', NEED_QUARTO, async () => {
     for (const name of leaked) rmSync(join(tmpdir(), name), { recursive: true, force: true })
     assert.deepEqual(leaked, [],
       `the compile path leaked ${leaked.length} staging tree(s): ${leaked.join(', ')}`)
+    const rendered = readFileSync(join(base, 'out/chapters/c.html'), 'utf8')
+    assert.match(rendered, /data-source-line="1"/)
+    assert.match(rendered, /data-source-line="3"/)
+    assert.doesNotMatch(rendered, /<!--tlda:/)
+    assert.equal(readFileSync(join(projectDir, 'chapters/c.qmd'), 'utf8'), '# Heading\n\nPlain prose.\n')
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

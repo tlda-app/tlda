@@ -98,6 +98,15 @@ test('stamp transfers sentinels onto blocks and leaves no residue', () => {
   assert.ok(!html.includes('tlda:'), 'sentinel comments must be fully stripped')
 })
 
+test('source spans retain the final source line for interior-line capture', () => {
+  const { markers } = injectQuartoSourceLines('# Title\n\nFirst line\nsecond line\nthird line.\n')
+  assert.deepEqual(markers.map(({ line, endLine }) => [line, endLine]), [[1, 1], [3, 5]])
+  const { html } = stampQuartoSourceLines('<p>First line second line third line. <!--tlda:3--></p>', {
+    ranges: { '': Object.fromEntries(markers.map(m => [m.line, m.endLine])) },
+  })
+  assert.match(html, /data-source-line="3" data-source-end-line="5"/)
+})
+
 test('own-line sentinel ahead of bare media output stamps the media, not the next heading', () => {
   // F1: an R plot renders as a lone <img> with no block wrapper. The cell's
   // own-line sentinel must land on that img; resolving past it stamps the

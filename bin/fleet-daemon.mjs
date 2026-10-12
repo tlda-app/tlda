@@ -1375,7 +1375,10 @@ const agentLauncher = createAgentLauncher({
   machineId: MACHINE_ID,
   permissionLedger,
   sendMsg,
-  getProjects: () => projects,
+  getProjects: () => projects.map(project => ({
+    ...project,
+    sourceDir: sourceSync.getSourceDir(project.name),
+  })),
   tmux,
   tmuxArgs: TMUX_ARGS,
   tmuxSocket: TMUX_SOCKET,

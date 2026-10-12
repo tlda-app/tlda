@@ -12,15 +12,13 @@
  *  - the candidate set a chapter measurement asks for (captions, tables and
  *    display math alongside the prose skeleton the deck walk measures);
  *  - the anchor rule that turns a selection into a section of the document —
- *    ONE implementation, called with the measured heading list on both sides,
+ *    ONE implementation, called with the measured block list on both sides,
  *    so the text and the captured pixels cannot answer different questions;
  *  - the reader text and the identity legs.
  *
- * Selection is the section(s) spanned, never a raw block window: a figure
- * between the section's heading and its first paragraph, or after its last,
- * is inside the selected region because the region is the section's DOM
- * extent (the driver spans it with a Range), not the union of text blocks.
- * The window chooses sections; it never trims one.
+ * Heading selection spans a section. Source-line selection spans its mapped
+ * rendered blocks. Both use DOM ranges, retaining figures and layout between
+ * the same anchors as the returned text.
  */
 
 import { join } from 'node:path'
@@ -64,88 +62,50 @@ export function parseLineWindow(spec) {
 }
 
 /**
- * The anchor rule. `headers` is the document's headings in document order,
- * each { tag, sourceLine, text }; callers build it from measured blocks
- * (MCP side) or from live DOM elements (driver side) and get the same answer
- * because this is the only implementation.
- *
- * Heading selection: the named heading starts the section; it ends just
- * before the next heading of the same or higher rank. Line selection: the
- * section containing startLine starts it; the first heading after endLine
- * with rank no lower than the started section's ends it (no started section
- * means any next heading ends it).
- *
- * Returns { startHeadingIndex, endHeadingIndex } (null = document start/end)
- * or { error, candidates? }.
+ * Resolve one rendered region against the measured block list. A heading
+ * selects its section; a source window selects its overlapping source blocks,
+ * ending after the last selected block rather than expanding to a heading.
+ * Unstamped content between those anchors belongs to the same DOM region.
  */
-export function resolveViewAnchors(headers, selection) {
-  const list = Array.isArray(headers) ? headers : []
-  const levelOf = (h) => headingLevel(h.tag)
-  const lineOf = (h) => (Number.isInteger(h.sourceLine) ? h.sourceLine : null)
-
+export function resolveViewAnchors(blocks, selection) {
+  const list = Array.isArray(blocks) ? blocks : []
   if (selection.heading !== undefined) {
     const wanted = squashWhitespace(selection.heading)
     if (!wanted) return { error: 'heading selection is empty' }
-    const hits = list.map((h, i) => ({ h, i })).filter(({ h }) => squashWhitespace(h.text) === wanted)
+    const hits = list.map((block, index) => ({ block, index }))
+      .filter(({ block }) => headingLevel(block.tag) != null && squashWhitespace(block.text) === wanted)
     if (hits.length === 0) return { error: `no heading matches ${JSON.stringify(String(selection.heading))}` }
-    if (hits.length > 1) {
-      return {
-        error: `heading ${JSON.stringify(String(selection.heading))} matches ${hits.length} headings; select by lines instead`,
-        candidates: hits.map(({ h, i }) => ({ index: i, tag: h.tag, sourceLine: lineOf(h) })),
-      }
+    if (hits.length > 1) return {
+      error: `heading ${JSON.stringify(String(selection.heading))} matches ${hits.length} headings; select by lines instead`,
+      candidates: hits.map(({ block, index }) => ({ index, tag: block.tag, sourceLine: block.sourceLine })),
     }
-    const startHeadingIndex = hits[0].i
-    const startLevel = levelOf(hits[0].h)
-    let endHeadingIndex = null
-    for (let j = startHeadingIndex + 1; j < list.length; j++) {
-      const level = levelOf(list[j])
-      if (level != null && level <= startLevel) { endHeadingIndex = j; break }
+    const startIndex = hits[0].index
+    const rank = headingLevel(hits[0].block.tag)
+    let endIndex = list.length
+    for (let index = startIndex + 1; index < list.length; index++) {
+      const level = headingLevel(list[index].tag)
+      if (level != null && level <= rank) { endIndex = index; break }
     }
-    return { startHeadingIndex, endHeadingIndex }
+    return { startIndex, endIndex }
   }
 
-  // Line window.
-  let { startLine, endLine } = selection
-  let startHeadingIndex = null
-  let startLevel = null
-  for (let i = 0; i < list.length; i++) {
-    const line = lineOf(list[i])
-    if (line == null || line > startLine) continue
-    startHeadingIndex = i
-    startLevel = levelOf(list[i])
-  }
-  let endHeadingIndex = null
-  for (let j = 0; j < list.length; j++) {
-    const line = lineOf(list[j])
-    if (line == null || line <= endLine) continue
-    const level = levelOf(list[j])
-    if (startLevel == null || (level != null && level <= startLevel)) { endHeadingIndex = j; break }
-  }
-  return { startHeadingIndex, endHeadingIndex }
+  // Included-file line numbers are a different coordinate system. A root's
+  // line window must never snap to an included file's coincident line number.
+  const stamped = list.map((block, index) => ({ block, index }))
+    .filter(({ block }) => !block.sourceFile && Number.isInteger(block.sourceLine) && block.sourceLine > 0)
+  if (!stamped.length) return { error: 'rendered page has no source-line anchors for this source; rebuild it before selecting lines' }
+  const matching = stamped.filter(({ block }) => block.sourceLine <= selection.endLine
+    && (Number.isInteger(block.sourceEndLine) ? block.sourceEndLine : block.sourceLine) >= selection.startLine)
+  if (!matching.length) return { error: `no rendered source block maps to lines ${selection.startLine}-${selection.endLine}; unmapped source cannot be captured precisely` }
+  return { startIndex: matching[0].index, endIndex: matching.at(-1).index + 1 }
 }
 
-/**
- * Slice the measured blocks to the anchored section(s). The heading list is
- * built from the blocks themselves — the chapter candidates include h1-h4, so
- * the measured blocks ARE the document's readable order — and both callers
- * get the same answer because `resolveViewAnchors` is the one anchor rule.
- * Blocks between the anchors ride along even when they carry no source line
- * (tight-list items are deliberately unstamped), which is why the slice is
- * positional rather than a line filter.
- */
+/** Text and capture use the same measured block interval. */
 export function selectViewBlocks(blocks, selection) {
   const list = Array.isArray(blocks) ? blocks : []
-  const headers = list.filter(b => headingLevel(b.tag) != null)
-  const anchors = resolveViewAnchors(headers, selection)
+  const anchors = resolveViewAnchors(list, selection)
   if (anchors.error) return anchors
-  const startIndex = anchors.startHeadingIndex == null ? 0 : list.indexOf(headers[anchors.startHeadingIndex])
-  const endIndex = anchors.endHeadingIndex == null
-    ? list.length
-    : list.indexOf(headers[anchors.endHeadingIndex])
-  if (startIndex < 0 || endIndex < 0 || endIndex < startIndex) {
-    return { error: 'selection anchors do not line up with the measured blocks; recapture' }
-  }
-  return { blocks: list.slice(startIndex, endIndex), startIndex, endIndex }
+  return { blocks: list.slice(anchors.startIndex, anchors.endIndex), ...anchors }
 }
 
 /**

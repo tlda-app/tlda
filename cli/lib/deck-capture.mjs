@@ -67,6 +67,11 @@ const PROJECT_ROOT = join(HERE, '..', '..')
  */
 export const CAPTURE_COLOR_SCHEME = 'light'
 
+export function renderedFrameText(blocks) {
+  return blocks.map(block => Array.isArray(block.lines) && block.lines.length
+    ? block.lines.join('\n') : String(block.text || '')).join('\n\n')
+}
+
 /** Translate a whole slide from clone CSS pixels into page CSS pixels. */
 export function slideCaptureClip(box, origin, viewport, where) {
   const boxOk = box && [box.x, box.y, box.w, box.h, origin.x, origin.y, origin.contentW, origin.contentH, origin.scaleX, origin.scaleY].every(Number.isFinite)
@@ -202,6 +207,9 @@ async function main() {
     process.exit(code)
   }
   const deadline = Date.now() + timeoutMs
+  const states = []
+  let progress = null
+  let timings = []
   try {
     const page = await browser.newPage({ viewport: { width: VIEWPORT.w, height: VIEWPORT.h }, deviceScaleFactor: dsf, colorScheme: CAPTURE_COLOR_SCHEME })
     // Seed the app's stored theme light before any app script runs. The app
@@ -290,18 +298,32 @@ async function main() {
     const captureScale = Math.min(1, VIEWPORT.w / 1400)
     await page.addStyleTag({ content: `iframe[src*="linearize-"]{opacity:1 !important;z-index:2147483647 !important;border:0 !important;padding:0 !important;margin:0 !important;transform-origin:0 0 !important;transform:scale(${captureScale}) !important}` })
 
-    const states = []
     const seen = new Set()
+    const sampled = new Set()
     const wantedSet = new Set(wanted)
     const wantedFrameSet = wantedFrames ? new Set(wantedFrames) : null
     const walkedTotals = new Map()
     let walkSummary = null
     while (Date.now() < deadline) {
-      const snapshot = await page.evaluate(() => ({
-        frames: Array.isArray(window.__tldaLinearizeFrames) ? window.__tldaLinearizeFrames : [],
+      const snapshot = await page.evaluate(({ sampledKeys }) => ({
+        frames: Array.isArray(window.__tldaLinearizeFrames)
+          ? window.__tldaLinearizeFrames.filter(entry => !sampledKeys.includes(entry.key)) : [],
         outcome: window.__tldaLinearizeResult || null,
-      }))
+        progress: window.__tldaLinearizeProgress || null,
+        timings: window.__tldaLinearizeTimings || [],
+      }), { sampledKeys: [...sampled] })
+      progress = snapshot.progress
+      timings = snapshot.timings
       for (const entry of snapshot.frames) {
+        // A settled sample arrives after its screenshot's release. Retain it
+        // immediately, so a later stalled slide does not erase measured text.
+        const captured = states.find(state => state.key === entry.key)
+        if (captured && entry.sample) {
+          captured.text = renderedFrameText(entry.sample.blocks)
+          captured.blockCount = entry.sample.blocks.length
+          captured.figureCount = entry.sample.figureCount
+          sampled.add(entry.key)
+        }
         if (seen.has(entry.key)) continue
         seen.add(entry.key)
         if (Number(entry.walkVersion) !== walkVersion) {
@@ -408,6 +430,8 @@ async function main() {
             box,
             ground,
           })
+        } else {
+          sampled.add(entry.key)
         }
         await page.evaluate((key) => { window.__tldaLinearizeRelease = key }, entry.key)
       }
@@ -420,16 +444,17 @@ async function main() {
         for (const f of outcome.frames || []) textByKey.set(`${f.slideIndex}:${f.frame}`, f)
         for (const st of states) {
           const f = textByKey.get(`${st.slideIndex}:${st.frame}`)
-          st.text = f ? f.blocks.map(b => b.lines.join('\n')).join('\n\n') : ''
-          st.blockCount = f ? f.blocks.length : 0
-          st.figureCount = f ? f.figures.length : 0
+          if (!f) throw new Error(`captured slide ${st.slideIndex} frame ${st.frame} has no settled rendered text`)
+          st.text = renderedFrameText(f.blocks)
+          st.blockCount = f.blocks.length
+          st.figureCount = f.figures.length
         }
         break
       }
       if (outcome && outcome.state === 'error') throw new Error(`walk failed: ${outcome.error}`)
       await page.waitForTimeout(250)
     }
-    if (!walkSummary) throw new Error('capture timed out waiting for the walk')
+    if (!walkSummary) throw new Error(`capture timed out waiting for the walk; last stage ${JSON.stringify(progress)}`)
 
     // Pin check: every deck HTML response the page actually rendered must
     // equal the pinned prefetch bytes. None observed, or any drift, fails
@@ -484,6 +509,7 @@ async function main() {
         note: 'subresource responses observed during capture only; unreadable or still-pending bodies excluded; reported, never matched for reuse',
       },
       walkSummary,
+      timings,
       states,
     }
     result.artifactId = artifactIdFor(result.identity)
@@ -503,7 +529,10 @@ async function main() {
     } catch {
       // Cleanup best-effort: the failure result below is what matters.
     }
-    writeFileSync(join(outDir, 'result.json'), JSON.stringify({ ok: false, error: e.message || String(e) }, null, 2))
+    writeFileSync(join(outDir, 'result.json'), JSON.stringify({ ok: false, error: e.message || String(e),
+      diagnostics: { progress, timings, renderedText: states.filter(state => typeof state.text === 'string')
+        .map(({ slideIndex, frame, text }) => ({ slideIndex, frame, text })) },
+    }, null, 2))
     process.stderr.write(`[deck-capture] failed: ${e.message || e}\n`)
     await release(1)
   }

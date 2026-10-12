@@ -2,9 +2,9 @@
  * Book collections, derived live from accepted manifests.
  *
  * A collection is a project whose ACCEPTED revision carries a Quarto config
- * declaring book items — unless the project is itself one of those items,
- * in which case it is a member, not another container for the same
- * manifest — paired with those items in manifest order. Nothing is stored:
+ * declaring book items, paired with those items in manifest order. Normal
+ * book linking creates item projects, so their accepted manifests also
+ * establish the collection. Repeated carriers coalesce below. Nothing is stored:
  * every read resolves the owner's accepted revision, reads its manifest
  * bytes, and computes the member list. A manifest edit takes effect on the
  * next read.
@@ -16,18 +16,9 @@
  * `book link` creator used — a candidate, never proof of binding. Binding is
  * validated per member against the current project record.
  *
- * Member resolution prefers a LIVE project: among the records root-bound to
- * the item, one with a daemon-reported checkout binding wins, freshest build
- * first. The candidate-name record is what `book link` created, and it is
- * often a corpse — never built, no checkout — while the chapter Skip actually
- * works in lives under another name (measured: `chapter-sampling` unbuilt
- * against `control-sampling` built). Resolving by name alone shows him the
- * corpse. The binding registry is the daemon's own report
- * (`server-source-bindings.json`, written by the `source-bindings-set`
- * handler); this module only reads it. A missing or empty registry means no
- * daemon has ever reported — a daemonless preview, a fresh server — and
- * resolution falls back to the legacy candidate-name ladder exactly, so those
- * servers see no change.
+ * The manifest item's own project is authoritative. Another project's root
+ * path, build date, or live binding cannot transfer that membership. Missing
+ * records and bindings remain visible as unlinked items in manifest order.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -84,47 +75,14 @@ export function boundProjectSet() {
   }
 }
 
-function freshnessMs(record) {
-  const ms = Date.parse(record?.lastBuildSuccess || record?.lastBuild || record?.createdAt || '')
-  return Number.isFinite(ms) ? ms : 0
-}
-
-/**
- * One manifest item's project, or the honest reason there is none.
- *
- * With a live registry (`boundProjects` non-null): every non-archived record
- * root-bound to the item and carrying a reported binding is a candidate, the
- * freshest build wins, ties break by name. The owner itself is never its own
- * member. Nothing bound resolves by the candidate name instead: no record is
- * `no-project`, a record bound elsewhere is `root-mismatch`, and a record
- * bound HERE but with no live checkout is `unbound` — the corpse case, shown
- * rather than linked.
- *
- * Without one (`boundProjects` null): the legacy ladder exactly —
- * candidate-name record or `no-project`, `rootBound` or `root-mismatch`.
- * Daemonless servers keep the answers they already serve.
- *
- * Returns `{ name, record, state }`. `name` is the resolved project for
- * `linked`, else the candidate name the row is identified by.
- */
-export function resolveBookMember(item, { owner, records, boundProjects }) {
-  const candidateName = bookItemProjectName(item)
-  if (boundProjects) {
-    const bound = [...records.values()]
-      .filter(record => record?.name !== owner && !record?.archived && boundProjects.has(record?.name) && rootBound(record, item))
-      .sort((a, b) => (freshnessMs(b) - freshnessMs(a)) || String(a.name).localeCompare(String(b.name)))
-    if (bound.length > 0) return { name: bound[0].name, record: bound[0], state: 'linked' }
-    const record = records.get(candidateName) || null
-    if (!record) return { name: candidateName, record: null, state: 'no-project' }
-    if (!rootBound(record, item)) return { name: candidateName, record, state: 'root-mismatch' }
-    return { name: candidateName, record, state: 'unbound' }
-  }
-  const record = records.get(candidateName) || null
-  return {
-    name: candidateName,
-    record,
-    state: !record ? 'no-project' : rootBound(record, item) ? 'linked' : 'root-mismatch',
-  }
+/** Resolve the manifest item's own project, without substituting another carrier. */
+export function resolveBookMember(item, { records, boundProjects }) {
+  const name = bookItemProjectName(item)
+  const record = records.get(name) || null
+  if (!record || record.archived) return { name, record, state: 'no-project' }
+  if (!rootBound(record, item)) return { name, record, state: 'root-mismatch' }
+  if (boundProjects && !boundProjects.has(name)) return { name, record, state: 'unbound' }
+  return { name, record, state: 'linked' }
 }
 
 /**
@@ -168,13 +126,6 @@ async function deriveOne(name, records, boundProjects) {
     if (primaryError) return { error: primaryError }
     return null
   }
-  // A project that is itself an item of the manifest it carries is a member,
-  // not another container for that same manifest — measured on ordinary
-  // items deriving byte-identical repeats of the owner's book. The naming
-  // relation already exists for members, so this adds no counts, no
-  // hardcodes, and no registry.
-  const selfNamed = items.some(item => bookItemProjectName(item) === name)
-  if (selfNamed) return null
   const levels = config ? bookRootLevelsFrom(config.parsed) : new Map()
   const members = []
   for (const item of items) {
@@ -237,7 +188,7 @@ function groupKey(collection) {
   ].join('\0\0')
 }
 
-function coalesceRepeatedCarriers(survivors) {
+export function coalesceRepeatedCarriers(survivors) {
   const groups = new Map()
   for (const collection of survivors) {
     const key = groupKey(collection)
@@ -248,8 +199,15 @@ function coalesceRepeatedCarriers(survivors) {
   return [...groups.values()].map(group => {
     // Deterministic survivor among content-identical carriers: members and
     // levels are equal by key, so only the owner/manifestRev label comes
-    // from the surviving carrier.
-    group.sort((a, b) => a.owner.localeCompare(b.owner))
+    // from the surviving carrier. Preserve the identified book owner when
+    // present; otherwise the first linked manifest item anchors a normally
+    // linked book. A historical/test carrier cannot outrank that item.
+    const memberIndex = collection => {
+      const index = collection.members.findIndex(member => member.name === collection.owner && member.state === 'linked')
+      return index < 0 ? Infinity : index
+    }
+    group.sort((a, b) => Number(b.owner === PRIMARY_BOOK_OWNER) - Number(a.owner === PRIMARY_BOOK_OWNER)
+      || memberIndex(a) - memberIndex(b) || a.owner.localeCompare(b.owner))
     return group[0]
   })
 }

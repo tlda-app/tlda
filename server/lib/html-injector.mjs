@@ -507,6 +507,10 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
           var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
           entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
+          entry.sourceFile = block.getAttribute ? block.getAttribute('data-source-file') : null;
+          var endLineAttr = block.getAttribute ? block.getAttribute('data-source-end-line') : null;
+          entry.sourceEndLine = endLineAttr == null ? entry.sourceLine : Number(endLineAttr);
+          entry.domIndex = blockIndex;
           entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
           if (closedCallout) {
             entry.closedCallout = { id: closedCallout.id || null, title: tldaCalloutTitle(closedCallout) };
