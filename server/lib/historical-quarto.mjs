@@ -20,7 +20,7 @@
 import { execFile } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import {
@@ -32,6 +32,7 @@ import {
 } from './build-quarto-project.mjs'
 import { projectDir, sourceDir } from './project-store.mjs'
 import { shadowRepoDir } from './shadow-repo.mjs'
+import { overlayTree } from './tree-clone.mjs'
 
 const execFileAsync = promisify(execFile)
 const inFlight = new Map()
@@ -61,6 +62,13 @@ export async function historicalQuartoRootForPage(name, hash7, page) {
     }
   }
   return null
+}
+
+export async function applyHistoricalQuartoArchive(archive, tree) {
+  const staged = join(dirname(archive), 'version')
+  mkdirSync(staged)
+  await execFileAsync('tar', ['xf', archive, '-C', staged])
+  await overlayTree(staged, tree)
 }
 
 function donePath(name, hash7, root) {
@@ -99,13 +107,14 @@ async function render(name, hash7, root, log) {
   const instance = mkdtempSync(join(tmpdir(), `tlda-shadow-quarto-${hash7}-`))
   const tree = join(instance, 'source')
   try {
-    // The live tree, links kept as links (Quarto's config is one), then that
-    // version's files over it.
+    // Copy today's source with links intact, then stage the archive before
+    // overlaying it. A historical symlink can replace its copied alias
+    // directory while leaving the current shared target in place.
     cpSync(live, tree, { recursive: true, verbatimSymlinks: true })
     rmSync(join(tree, '_book'), { recursive: true, force: true })
     const archive = join(instance, 'version.tar')
     await execFileAsync('git', ['archive', '--format=tar', '-o', archive, hash7], { cwd: repo, maxBuffer: 64 * 1024 * 1024 })
-    await execFileAsync('tar', ['xf', archive, '-C', tree])
+    await applyHistoricalQuartoArchive(archive, tree)
 
     await generateSharedCode(tree, name, log)
     const marked = prepareMarkedQuartoRoot(tree, root, log)
