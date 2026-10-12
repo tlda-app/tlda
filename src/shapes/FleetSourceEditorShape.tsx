@@ -14,7 +14,7 @@ import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.m
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { log } from '../logger'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
-import { ChangeSet, EditorState, Prec, Text } from '@codemirror/state'
+import { ChangeSet, Compartment, EditorState, Prec, Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, redo, undo } from '@codemirror/commands'
 import { getOriginalDoc, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
@@ -584,6 +584,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const cmHostRef = useRef<HTMLDivElement>(null)
   const cmViewRef = useRef<EditorView | null>(null)
+  const incomingEditabilityRef = useRef(new Compartment())
+  const sourceLoadGenerationRef = useRef(0)
   const secondaryCmHostRef = useRef<HTMLDivElement>(null)
   const secondaryCmViewRef = useRef<EditorView | null>(null)
   const cmKeydownCleanupRef = useRef<(() => void) | null>(null)
@@ -623,6 +625,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   )
   const [sourceHasConflictMarkers, setSourceHasConflictMarkers] = useState(false)
   const [conflictMergeActive, setConflictMergeActive] = useState(false)
+  const [choosingIncoming, setChoosingIncoming] = useState(false)
   const statusRef = useRef(status)
   const lookupRef = useRef<LookupData | null>(null)
   const conflictFilesRef = useRef<string[]>([])
@@ -677,7 +680,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   }
 
   const activateVoiceEditor = (view: EditorView | null, label = 'editor') => {
-    if (!view) return
+    if (!view || view.state.readOnly) return
     voiceSessionRef.current = { view }
     view.focus()
     setVoiceAccumulator({
@@ -1240,6 +1243,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     let roomDoc: Y.Doc | null = null
 
     async function loadSource() {
+      sourceLoadGenerationRef.current += 1
+      setChoosingIncoming(false)
       if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
       writeTimerRef.current = null
       setStatus('loading')
@@ -1403,6 +1408,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           doc: editorText,
           extensions: [
             sourceEditorHistoryKeymap,
+            incomingEditabilityRef.current.of([]),
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
@@ -1757,7 +1763,54 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (!view) return
     const rawText = conflictRawTextRef.current || view.state.doc.toString()
     const mergeDocs = conflictMergeDocs(rawText, side)
-    if (!mergeDocs) return
+    if (!mergeDocs) {
+      if (side !== 'theirs' || heldConflictFile !== normalizeFile(file) || choosingIncoming || !doc?.projectName) return
+      const heldText = view.state.doc.toString()
+      const generation = sourceLoadGenerationRef.current
+      const isCurrentPane = () => cmViewRef.current === view && sourceLoadGenerationRef.current === generation
+      view.contentDOM.blur()
+      voiceSessionRef.current = null
+      if (voiceUpdateRef.current) clearVoiceAccumulator(voiceUpdateRef.current)
+      if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
+      writeTimerRef.current = null
+      view.dispatch({ effects: incomingEditabilityRef.current.reconfigure([
+        EditorState.readOnly.of(true), EditorView.editable.of(false),
+      ]) })
+      setChoosingIncoming(true)
+      setStatus('syncing')
+      setStatusText('Choosing incoming version...')
+      void (async () => {
+        try {
+          const sourcePath = await resolveSourceFilePath(file)
+          const response = await fetch(projectApiPath(doc.projectName, `/source/${encodeURIComponent(sourcePath)}`))
+          if (!response.ok) throw new Error(`source ${response.status}`)
+          const revision = response.headers.get('X-TLDA-Source-Revision')
+          if (!revision || !/^[0-9a-f]{40}$/i.test(revision)) throw new Error('Incoming source has no revision')
+          const incomingText = await response.text()
+          if (!isCurrentPane()) return
+          if (view.state.doc.toString() !== heldText) {
+            setStatus('dirty')
+            setStatusText('Incoming version not chosen — your held text changed while it was loading. Your text is retained.')
+            return
+          }
+          // The room transaction preserves held text in its baseline parent,
+          // adopts the requested bytes, and refuses if this accepted head moved.
+          // Its room updates, rather than a local buffer replacement, show the result.
+          await writeSourceFile(sourcePath, incomingText, revision)
+        } catch (error: unknown) {
+          if (!isCurrentPane()) return
+          setStatus('dirty')
+          const message = error instanceof Error ? error.message : 'Could not choose incoming version'
+          setStatusText(`Incoming version not chosen — ${message}`)
+        } finally {
+          if (isCurrentPane()) {
+            view.dispatch({ effects: incomingEditabilityRef.current.reconfigure([]) })
+            setChoosingIncoming(false)
+          }
+        }
+      })()
+      return
+    }
     conflictSideRef.current = side
     const original = getOriginalDoc(view.state)
     const originalChanges = ChangeSet.of(
@@ -1868,8 +1921,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       {currentFileConflicted && (
         <div className="fleet-source-editor-conflict" onPointerDown={stopEventPropagation}>
           <button type="button" onClick={() => applyConflictSide('ours')} disabled={!sourceHasConflictMarkers && !conflictMergeActive}>ours</button>
-          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={!sourceHasConflictMarkers && !conflictMergeActive}>theirs</button>
-          <button type="button" onClick={resolveConflict} disabled={!canResolveConflict}>resolved</button>
+          <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && heldConflictFile !== normalizeFile(file))}>theirs</button>
+          <button type="button" onClick={resolveConflict} disabled={choosingIncoming || !canResolveConflict}>resolved</button>
         </div>
       )}
       {showStatusBar && (
