@@ -228,7 +228,7 @@ export function htmlSourceLineAnchorAtCanvasY(
   return { anchored: true, file: best.file, line: best.line, page: 0, shapeId: context.shapeId }
 }
 
-/** Decks are horizontal strips. Resolve within the slide under the reader,
+/** Resolve within the slide under the reader in the originating arrangement,
  * then use that slide's visible block positions to find the passage. */
 export function htmlSourceLineAnchorAtCanvasPoint(
   shape: { id: string; props?: { h?: number; source?: string; url?: string } },
@@ -242,9 +242,12 @@ export function htmlSourceLineAnchorAtCanvasPoint(
   const x = (point.x - context.pageX) * context.iframeW / context.pageW - context.scrollX
   const y = (point.y - context.pageY) * context.iframeH / context.pageH - context.scrollY
   const slides = Array.from(context.doc.querySelectorAll<HTMLElement>('.scroll-page'))
+  const writing = shape.props.url.includes('_tldaWriting=1')
+  const distance = (rect: DOMRect) => writing
+    ? Math.abs(y - Math.max(rect.top, Math.min(y, rect.bottom)))
+    : Math.abs(x - Math.max(rect.left, Math.min(x, rect.right)))
   const slide = slides.map(el => ({ el, rect: el.getBoundingClientRect() }))
-    .sort((a, b) => Math.abs(x - Math.max(a.rect.left, Math.min(x, a.rect.right)))
-      - Math.abs(x - Math.max(b.rect.left, Math.min(x, b.rect.right))))[0]?.el
+    .sort((a, b) => distance(a.rect) - distance(b.rect))[0]?.el
   if (!slide) return null
   // Fragment navigation changes the reading passage without moving the
   // camera. Follow the newly revealed passage, including list-item markers.

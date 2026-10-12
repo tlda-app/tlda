@@ -74,7 +74,6 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   const listeners = new Set<() => void>()
   const editor = {
     getCurrentPageShapes: () => [],
-    getViewportPageBounds: () => ({ minX: 0, maxX: 1200, minY: 0, maxY: 800 }),
     getIsReadonly: () => false,
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
     getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),

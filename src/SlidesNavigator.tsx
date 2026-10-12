@@ -222,6 +222,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // Latest grown rects from deck extents carrying measured heights; null
   // until the bridge settles. The camera fits these, not the authored rects.
   const grownRectsRef = useRef<DeckSlideRect[] | null>(null)
+  const writingRectsRef = useRef<DeckSlideRect[] | null>(null)
+  const pendingWritingFragmentRef = useRef<{ index: number; current: number } | null>(null)
   // What the mount init resolved the landing request against: the totalSlides
   // in scope, and whether measured rects were in yet. A landing resolved
   // before the deck's real layout was in (total clamped against the single
@@ -260,8 +262,21 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         const vp = editor.getViewportPageBounds()
         const x = (vp.minX + vp.maxX) / 2
         const y = (vp.minY + vp.maxY) / 2
-        const boxes = slideBoxes(documentForFit(document, grownRectsRef.current))
-        const index = boxes.findIndex(b => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)
+        const viewed: unknown = spatialDeckStripInView(editor)?.shape
+        const writing = isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId ? viewed : null
+        const boxes = writing
+          ? (writingRectsRef.current || writingLayoutForDocument(document)?.rects || []).map(rect => ({
+              ...rect, x: writing.x + rect.x, y: writing.y + rect.y, shapeId: writing.id,
+            }))
+          : slideBoxes(documentForFit(document, grownRectsRef.current))
+        // The writing HUD sits in a side margin; the viewport center can be
+        // beside the strip while its vertical reading position is unambiguous.
+        const index = writing
+          ? boxes.reduce((best, box, i) => {
+              const distance = (b: typeof box) => Math.abs(y - Math.max(b.y, Math.min(y, b.y + b.height)))
+              return best < 0 || distance(box) < distance(boxes[best]) ? i : best
+            }, -1)
+          : boxes.findIndex(b => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)
         if (index < 0 || index === currentSlide) return
         const box = boxes[index]
         setCurrentSlide(index)
@@ -300,6 +315,22 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   useEffect(() => {
     const onDeckExtent = (e: MessageEvent) => {
       if (e.data?.type !== 'tlda-deck-extent') return
+      const writing: unknown = editor.getShape?.(e.data.shapeId)
+      if (isDeckWritingShape(writing) && writing.meta.canonicalDeckShapeId === document.pages[0]?.shapeId) {
+        const frame = slideIframe(writing.id)
+        if (!frame?.contentWindow || e.source !== frame.contentWindow) return
+        if (!Array.isArray(e.data.slides) || !(e.data.width > 0) || !(e.data.height > 0)) return
+        const layout = deckLayout(withMeasuredHeights(e.data.slides), { width: e.data.width, height: e.data.height, mode: 'vertical', gap: 1 })
+        writingRectsRef.current = layout.rects
+        const pending = pendingWritingFragmentRef.current
+        const at = pending && layout.rects[pending.index]
+        if (pending && at) {
+          frame.contentWindow.postMessage({ type: 'tlda-slide-goto', indexh: at.indexh, indexv: at.indexv }, '*')
+          frame.contentWindow.postMessage({ type: 'tlda-fragment-goto', indexh: at.indexh, indexv: at.indexv, current: pending.current }, '*')
+          pendingWritingFragmentRef.current = null
+        }
+        return
+      }
       const box = slideBoxes(document)[currentSlide]
       if (!box || box.indexh === undefined) return
       if (e.data.shapeId !== box.shapeId) return
@@ -486,7 +517,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         landingResolvedRef.current = { total: totalSlides, rects: grownRectsRef.current !== null }
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
-        const initialTarget = navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
+        const initialTarget = writingInView ? null : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
         if (initialTarget) lastNavTargetRef.current = initialTarget
       }
     }
@@ -637,10 +668,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   }, [handleNext, handlePrev, document, currentSlide, goToSlide, deckLoads, writingInView])
 
   const showWriting = () => {
+    const previewBox = slideBoxes(document)[currentSlide]
+    const fragment = previewBox && fragmentState.get(fragmentKeyForBox(previewBox))
+    pendingWritingFragmentRef.current = { index: currentSlide, current: fragment?.current || 0 }
     const shape = reconcileDeckWritingShape(editor, document, true)
     const layout = writingLayoutForDocument(document)
-    const first = layout?.rects[0]
+    const first = writingRectsRef.current?.[currentSlide] || layout?.rects[currentSlide]
     if (!shape || !first) return
+    const target = slideIframe(shape.id)?.contentWindow
+    if (target && writingRectsRef.current) {
+      target.postMessage({ type: 'tlda-slide-goto', indexh: first.indexh, indexv: first.indexv }, '*')
+      target.postMessage({ type: 'tlda-fragment-goto', indexh: first.indexh, indexv: first.indexv, current: fragment?.current || 0 }, '*')
+      pendingWritingFragmentRef.current = null
+    }
     const vp = editor.getViewportScreenBounds()
     // Include the blank writing space and leave a usable side margin. The
     // ordinary preview's slide fit remains unchanged.
@@ -650,6 +690,18 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       y: -shape.y - first.y + DECK_FRAME_OUTSET,
       z,
     }, { animation: { duration: 350 } })
+  }
+
+  const showPreview = () => {
+    const writing = spatialDeckStripInView(editor)?.shape
+    const previewBox = slideBoxes(document)[currentSlide]
+    const fragment = writing && previewBox && fragmentState.get(fragmentKeyForBox({ ...previewBox, shapeId: writing.id }))
+    goToSlide(currentSlide)
+    if (previewBox && fragment) {
+      slideIframe(previewBox.shapeId)?.contentWindow?.postMessage({
+        type: 'tlda-fragment-goto', indexh: previewBox.indexh, indexv: previewBox.indexv, current: fragment.current,
+      }, '*')
+    }
   }
 
   const containerStyle: React.CSSProperties = {
@@ -714,7 +766,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           onPointerUp={stopEventPropagation}
           onTouchStart={stopEventPropagation}
           onTouchEnd={stopEventPropagation}
-          onClick={() => writingInView ? goToSlide(currentSlide) : showWriting()}
+          onClick={() => writingInView ? showPreview() : showWriting()}
           disabled={!writingInView && editor.getIsReadonly()}
           aria-label={writingInView ? 'Return to deck preview' : 'Open deck writing arrangement'}
         >

@@ -1,6 +1,7 @@
 export type SourceCursorAnchorKind = 'synctex' | 'html-page'
 
 export type TrackedSourceCursorAnchor = {
+  shapeId?: string
   file: string
   line: number | null
   source?: SourceCursorAnchorKind
@@ -8,6 +9,7 @@ export type TrackedSourceCursorAnchor = {
 }
 
 export type ResolvedSourceCursorAnchor = {
+  shapeId?: string
   file: string
   line: number | null
   source: SourceCursorAnchorKind
@@ -48,13 +50,16 @@ function normalizeScrollFile(file: string): string {
 
 // The canvas shape showing a source file: the wheel target for html
 // documents, mirroring how the synctex path centers on a lookup entry.
-export function htmlShapeForSourceFile<T extends { type?: unknown; props?: { source?: unknown } }>(
+export function htmlShapeForSourceFile<T extends { id?: unknown; type?: unknown; props?: { source?: unknown } }>(
   shapes: readonly T[] | null | undefined,
   file: string,
+  preferredShapeId?: string,
 ): T | null {
   const wanted = normalizeScrollFile(file)
   if (!wanted) return null
-  for (const shape of shapes || []) {
+  const candidates = [...(shapes || [])]
+  if (preferredShapeId) candidates.sort((a, b) => Number(b.id === preferredShapeId) - Number(a.id === preferredShapeId))
+  for (const shape of candidates) {
     if (shape?.type !== 'html-page') continue
     const source = shape?.props?.source
     if (typeof source !== 'string' || !source) continue
@@ -69,6 +74,7 @@ export function shouldReuseTrackedSourceAnchor(
   lineThreshold: number,
 ) {
   if (prev.source !== next.source) return false
+  if (prev.shapeId !== next.shapeId) return false
   if (prev.file === next.file && prev.line === next.line && prev.anchored === next.anchored) return true
   return !!(
     next.anchored &&

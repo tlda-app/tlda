@@ -260,6 +260,7 @@ type SourceAnchor = {
 }
 
 type TrackedSourceAnchor = {
+  shapeId?: string
   file: string
   line: number | null
   page: number
@@ -518,12 +519,13 @@ type HtmlCenteringEditor = {
 // to the nearest marked line.
 const HTML_LINE_SEARCH = 60
 
-function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1) {
+function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null | undefined, file: string, line: number, direction = 1, preferredShapeId?: string) {
   if (!mainEditor || mainEditor.getCameraOptions?.().isLocked) return null
-  const shapes = mainEditor.getCurrentPageShapes?.() || []
+  const shapes = [...(mainEditor.getCurrentPageShapes?.() || [])]
+  if (preferredShapeId) shapes.sort((a, b) => Number(b.id === preferredShapeId) - Number(a.id === preferredShapeId))
   // A file the page includes has no shape of its own: it is shown by the page
   // whose render carries its blocks.
-  const shape = htmlShapeForSourceFile(shapes, file)
+  const shape = htmlShapeForSourceFile(shapes, file, preferredShapeId)
     || shapes.find((s) => {
       if (s?.type !== 'html-page') return false
       const doc = htmlIframeElements.get(String(s.id))?.contentDocument
@@ -547,6 +549,7 @@ function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null |
   const viewportH = Number(viewport?.h ?? viewport?.height ?? window.innerHeight)
   const viewportW = Number(viewport?.w ?? viewport?.width ?? window.innerWidth)
   const deck = shape.props?.url?.includes('_tldaDeck=1')
+  const horizontalDeck = deck && !shape.props?.url?.includes('_tldaWriting=1')
   if (deck && positioned.slide) {
     const { indexh, indexv, fragmentCount } = positioned.slide
     const target = htmlIframeElements.get(shape.id)?.contentWindow
@@ -556,8 +559,8 @@ function centerDocumentOnHtmlSourceLine(mainEditor: HtmlCenteringEditor | null |
     }
   }
   mainEditor.setCamera?.({
-    x: deck ? -positioned.canvasX + viewportW / (2 * camera.z) : camera.x,
-    y: deck ? camera.y : -positioned.canvasY + viewportH / (2 * camera.z),
+    x: horizontalDeck ? -positioned.canvasX + viewportW / (2 * camera.z) : camera.x,
+    y: horizontalDeck ? camera.y : -positioned.canvasY + viewportH / (2 * camera.z),
     z: camera.z,
   }, { animation: { duration: 0 } })
   return positioned
@@ -996,7 +999,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       setSourceSplit(next.source === 'synctex' && next.anchored ? sourceSplitForAnchor(lookup, next) : null)
       setTrackedAnchor(prev => {
         const nextLine = next.anchored ? next.line : null
-        const resolved = { file: next.file, line: nextLine, source: next.source, anchored: next.anchored }
+        const resolved = { file: next.file, line: nextLine, source: next.source, anchored: next.anchored,
+          shapeId: 'shapeId' in next ? next.shapeId : undefined }
         const threshold = next.source === 'html-page' ? 1 : SOURCE_TRACK_LINE_THRESHOLD
         if (shouldReuseTrackedSourceAnchor(prev, resolved, threshold)) return prev
         return { ...resolved, page: next.page }
@@ -1689,7 +1693,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       const atEnd = view.scrollDOM.scrollTop + view.scrollDOM.clientHeight >= view.scrollDOM.scrollHeight - 1
       const line = atEnd ? view.state.doc.lines : view.state.doc.lineAt(block.from).number
       const mainEditor = (typeof window !== 'undefined' && (window as any).__tldraw_editor__) || editor
-      const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, line, atEnd ? -1 : 1)
+      const originatingShapeId = htmlSourceAnchorForViewport(mainEditor)?.shapeId || trackedAnchorRef.current.shapeId
+      const htmlEntry = centerDocumentOnHtmlSourceLine(mainEditor, file, line, atEnd ? -1 : 1, originatingShapeId)
       if (!htmlEntry) return
       // Do not feed this camera move back through scrollIntoView. The user's
       // native scroll (and selection) remains authoritative.
