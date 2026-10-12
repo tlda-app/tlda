@@ -1043,6 +1043,19 @@ export function createGitProjectSync({
     }
   }
 
+  async function containsBuildInputs(settled, inputs) {
+    if (await isAncestor(inputs, settled)) return true
+    // Independent room checkpoints can name distinct commits of identical
+    // inputs. Prove equivalence on the author's history after their common
+    // ancestor; never attach an unseen, different incoming input tree.
+    let common
+    try { common = (await git(['merge-base', inputs, settled])).stdout.trim() }
+    catch (error) { if (error.code === 1) return false; throw error }
+    const tree = (await git(['rev-parse', `${inputs}^{tree}`])).stdout.trim()
+    const trees = (await git(['log', '--format=%T', `${common}..${settled}`])).stdout.trim().split('\n')
+    return trees.includes(tree)
+  }
+
   async function commitSettledTree() {
     const conflicts = await unresolved()
     if (conflicts.length) return { ok: false, status: 'conflicted', conflicted: conflicts }
@@ -1086,6 +1099,14 @@ export function createGitProjectSync({
       // revision as ancestry too, or every later room save is WrongHead.
       acceptedParent = accepted
       buildTreeCommit = overlaid.commit
+    } else {
+      const accepted = await rev(fetchedRef)
+      const inputs = accepted && parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', accepted])).stdout)
+      // A native author may already have committed a follow-up when another
+      // source revision of the same inputs arrives. Their branch must stay
+      // put. Proven input ancestry lets the proposal acknowledge that source
+      // revision without merging a filtered projection into their checkout.
+      if (inputs && await containsBuildInputs(settled, inputs)) acceptedParent = accepted
     }
     // THE BRANCH AND THE REVISION ARE TWO DIFFERENT TREES, and keeping them apart is the
     // whole point of this function now.
@@ -2043,8 +2064,10 @@ export function createGitProjectSync({
       : null
     const target = fullInputs || fetched
     const head = await rev('HEAD')
-    if (!head || head === target) return false
-    if (!(await isAncestor(head, target))) return false
+    if (!head) return false
+    const sameInputs = fullInputs && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim()
+      === (await git(['rev-parse', `${target}^{tree}`])).stdout.trim()
+    if (head !== target && !sameInputs && !(await isAncestor(head, target))) return false
     // Staged AND unstaged, against HEAD. Untracked files are deliberately not
     // counted: they are not part of the project's history, and a fast-forward
     // does not touch them.
@@ -2053,7 +2076,10 @@ export function createGitProjectSync({
     } catch {
       return false
     }
-    await git(['merge', '--ff-only', target])
+    // Two accepted source revisions may name the same full-input commit.
+    // The checkout is already right in that case, but membership/ancestry
+    // must still advance or its next edit is rejected against the new head.
+    if (head !== target && !sameInputs) await git(['merge', '--ff-only', target])
     // The member ref follows the branch, as it does on every settle
     // (`commitSettledTree` moves both together). `members()` — the watcher's
     // gate and the recovery sweep's filter — reads `localRef`, so without this

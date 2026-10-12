@@ -165,10 +165,48 @@ test('a native checkout receives a browser edit without fast-forwarding onto its
   }
   assert.equal((await git(['rev-parse', 'refs/tlda/project/deck'])).trim(), revision,
     'source membership still follows the accepted source revision')
+  const equivalentInputs = (await git(['commit-tree', `${inputs}^{tree}`, '-p', full, '-m', 'Another checkpoint of identical inputs'])).trim()
+  const sameInputs = (await git(['commit-tree', `${revision}^{tree}`, '-p', revision, '-p', equivalentInputs,
+    '-m', `Another accepted revision of the same inputs\n\n${buildTreeMessageBody(equivalentInputs)}`])).trim()
+  await git(['push', 'tlda', `${sameInputs}:refs/tlda/source/deck`])
+  assert.equal((await sync.headChanged(sameInputs)).status, 'advanced')
+  assert.equal((await git(['rev-parse', branch])).trim(), inputs)
+  assert.equal((await git(['rev-parse', 'refs/tlda/project/deck'])).trim(), sameInputs,
+    'an unchanged full-input checkout still observes the latest source ancestry')
   writeFileSync(join(checkout, 'main.qmd'), `${text}\nNative follow-up.\n`)
   const next = await sync.editClusterSettled()
   assert.equal(next.status, 'SubmittedToBuildQueue')
+  await git(['merge-base', '--is-ancestor', sameInputs, next.revision])
   assert.equal(await git(['show', `${next.buildTree}:chapter.qmd`]), '# Other chapter\n')
+  const laterSource = (await git(['commit-tree', `${sameInputs}^{tree}`, '-p', sameInputs,
+    '-m', `Later source publication\n\n${buildTreeMessageBody(equivalentInputs)}`])).trim()
+  await git(['push', 'tlda', `${laterSource}:refs/tlda/source/deck`])
+  const nativeHead = (await git(['rev-parse', 'HEAD'])).trim()
+  assert.equal((await sync.headChanged(laterSource)).status, 'observed')
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), nativeHead, 'native follow-up history stays put')
+  const resubmitted = await sync.editClusterSettled()
+  assert.equal(resubmitted.status, 'SubmittedToBuildQueue')
+  await git(['merge-base', '--is-ancestor', laterSource, resubmitted.revision])
+  await git(['merge-base', '--is-ancestor', next.revision, resubmitted.revision])
+  assert.equal(await git(['show', `${resubmitted.buildTree}:main.qmd`]), `${text}\nNative follow-up.\n`)
+
+  // Different incoming inputs have NOT been incorporated by the author.
+  // Do not manufacture accepted ancestry for that case.
+  const env = { ...process.env, GIT_INDEX_FILE: join(checkout, '.git', 'unseen.index') }
+  writeFileSync(join(checkout, 'new-style.txt'), 'body { color: purple; }\n')
+  const newStyle = (await git(['hash-object', '-w', 'new-style.txt'])).trim()
+  await git(['read-tree', equivalentInputs], { env })
+  await git(['update-index', '--cacheinfo', `100644,${newStyle},assets/style.scss`], { env })
+  const unseenInputs = (await git(['commit-tree', (await git(['write-tree'], { env })).trim(), '-p', equivalentInputs, '-m', 'Unseen native inputs'])).trim()
+  const unseenSource = (await git(['commit-tree', `${laterSource}^{tree}`, '-p', laterSource, '-p', unseenInputs,
+    '-m', `Different incoming inputs\n\n${buildTreeMessageBody(unseenInputs)}`])).trim()
+  await git(['push', 'tlda', `${unseenSource}:refs/tlda/source/deck`])
+  assert.equal((await sync.headChanged(unseenSource)).status, 'observed')
+  const declinedAncestry = await sync.editClusterSettled()
+  await assert.rejects(git(['merge-base', '--is-ancestor', unseenSource, declinedAncestry.revision]), error => error.code === 1)
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), nativeHead)
+  const retainedInputs = parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', declinedAncestry.revision]))
+  assert.equal(await git(['show', `${retainedInputs}:assets/style.scss`]), 'body { color: black; }\n')
 })
 
 test('native settle cannot replace unknown accepted build inputs with its partial checkout', async t => {
