@@ -51,9 +51,10 @@ export interface LinearBlock {
   id: string | null
   text: string
   lines: string[]
-  /** Vertical bounds of the rendered text block, requested only for linting. */
-  layoutRect?: LinearLayoutRect | null
 }
+
+/** Vertical bounds of one visible rendered text range in the slide frame. */
+export type LinearTextRect = LinearLayoutRect
 
 export interface LinearPicture {
   tag: string
@@ -223,13 +224,13 @@ function validLayoutRect(rect: LinearLayoutRect | null | undefined): rect is Lin
 }
 
 /**
- * Pictures pass only when each picture box is above every measured text box.
+ * Pictures pass only when each picture box is above every visible text range.
  * The check deliberately uses vertical bounds alone: side-by-side or
  * overlapping pictures are not above all of the slide's text.
  */
-export function pictureOrderWarnings(blocks: LinearBlock[], pictures: LinearPicture[]): string[] {
-  if (!blocks.length || blocks.some(block => !validLayoutRect(block.layoutRect))) return []
-  const textTops = blocks.map(block => block.layoutRect!.top)
+export function pictureOrderWarnings(textRects: LinearTextRect[], pictures: LinearPicture[]): string[] {
+  const textTops = textRects.filter(validLayoutRect).map(rect => rect.top)
+  if (!textTops.length) return []
 
   return pictures.flatMap((picture, index) => {
     if (!validLayoutRect(picture.layoutRect)) return []
@@ -242,7 +243,7 @@ async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[
   const requestId = `linearize-${++driver.requestId}`
   const answer = driver.nextMessage<{
     requestId?: string | null
-    measurement?: { blocks?: LinearBlock[]; pictures?: LinearPicture[] }
+    measurement?: { blocks?: LinearBlock[]; visibleTextRects?: LinearTextRect[]; pictures?: LinearPicture[] }
   }>(
     'tlda-rendered-lines', 15_000,
   )
@@ -250,8 +251,9 @@ async function measureFrame(driver: CloneDriver): Promise<{ blocks: LinearBlock[
   const data = await answer
   if (data.requestId !== requestId) fail(`measure roundtrip mismatch (want ${requestId})`)
   const blocks = Array.isArray(data.measurement?.blocks) ? data.measurement.blocks : []
+  const textRects = Array.isArray(data.measurement?.visibleTextRects) ? data.measurement.visibleTextRects : []
   const pictures = Array.isArray(data.measurement?.pictures) ? data.measurement.pictures : []
-  return { blocks, warnings: pictureOrderWarnings(blocks, pictures) }
+  return { blocks, warnings: pictureOrderWarnings(textRects, pictures) }
 }
 
 function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {

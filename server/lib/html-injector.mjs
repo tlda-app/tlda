@@ -364,6 +364,60 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     var candidates = root.querySelectorAll(candidatesSelector || 'h1, h2, h3, h4, li, p');
     var widenedRequest = typeof candidatesSelector === 'string' && candidatesSelector !== '';
     var pictureLayoutRequest = includePictureLayout === true;
+    function isVisibleLayoutElement(element) {
+      for (var current = element; current; current = current.parentElement) {
+        var currentStyle = getComputedStyle(current);
+        var opacity = parseFloat(currentStyle.opacity);
+        if (currentStyle.display === 'none' || currentStyle.visibility === 'hidden' || currentStyle.visibility === 'collapse' || currentStyle.contentVisibility === 'hidden' || opacity === 0) return false;
+        if (current !== root && current.getAttribute && current.getAttribute('aria-hidden') === 'true') return false;
+        if (current === document.documentElement) break;
+      }
+      return true;
+    }
+    function visibleTextLayoutRects() {
+      var rects = [];
+      var mathSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math';
+      var mathWithVisibleText = new Set();
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      var textNode;
+      while ((textNode = walker.nextNode())) {
+        var text = textNode.textContent || '';
+        var owner = textNode.parentElement;
+        // SVG is measured as a picture; its internal labels belong to that
+        // image. Text siblings in an SVG-containing block still count.
+        if (!/\\S/.test(text) || !owner || (owner.closest && owner.closest('svg')) || !isVisibleLayoutElement(owner)) continue;
+        var range = document.createRange();
+        range.setStart(textNode, 0);
+        range.setEnd(textNode, text.length);
+        var visibleRects = Array.from(range.getClientRects()).filter(function(rect) {
+          return rect.width > 1 && rect.height > 1 && Number.isFinite(rect.top) && Number.isFinite(rect.bottom);
+        });
+        visibleRects.forEach(function(rect) {
+          rects.push({ top: rect.top, bottom: rect.bottom });
+        });
+        if (visibleRects.length) {
+          for (var current = owner; current; current = current.parentElement) {
+            if (current.matches && current.matches(mathSelector)) mathWithVisibleText.add(current);
+            if (current === root) break;
+          }
+        }
+      }
+      // MathJax's SVG output can have no text node with a rendered range.
+      // Its visible container box is the text bound in that case. Prefer one
+      // outer math box and skip math SVGs when pictures are measured below.
+      var mathNodes = root.querySelectorAll(mathSelector);
+      for (var mathIndex = 0; mathIndex < mathNodes.length; mathIndex++) {
+        var math = mathNodes[mathIndex];
+        if (!isVisibleLayoutElement(math) || mathWithVisibleText.has(math)) continue;
+        var outerMath = math.parentElement && math.parentElement.closest ? math.parentElement.closest(mathSelector) : null;
+        if (outerMath && outerMath !== root) continue;
+        var mathRect = math.getBoundingClientRect ? math.getBoundingClientRect() : null;
+        if (mathRect && mathRect.width > 1 && mathRect.height > 1 && Number.isFinite(mathRect.top) && Number.isFinite(mathRect.bottom)) {
+          rects.push({ top: mathRect.top, bottom: mathRect.bottom });
+        }
+      }
+      return rects;
+    }
     for (var blockIndex = 0; blockIndex < candidates.length; blockIndex++) {
       var block = candidates[blockIndex];
       if (block.closest('svg') || block.querySelector('svg')) continue;
@@ -449,19 +503,12 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
           text: blockText,
           lines: lines.map(function(line) { return line.words.join(' '); }),
         };
-        if (viewRequest || pictureLayoutRequest) {
+        if (viewRequest) {
           var blockRect = block.getBoundingClientRect ? block.getBoundingClientRect() : null;
-          if (viewRequest) {
-            var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
-            var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
-            entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
-            entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
-          }
-          if (pictureLayoutRequest) {
-            entry.layoutRect = blockRect && !closedCallout
-              ? { top: blockRect.top, bottom: blockRect.bottom }
-              : null;
-          }
+          var sourceLineAttr = block.getAttribute ? block.getAttribute('data-source-line') : null;
+          var sourceLineNum = sourceLineAttr == null ? null : Number(sourceLineAttr);
+          entry.sourceLine = Number.isInteger(sourceLineNum) ? sourceLineNum : null;
+          entry.rect = blockRect && !closedCallout ? { x: blockRect.left, y: blockRect.top, w: blockRect.width, h: blockRect.height } : null;
           if (closedCallout) {
             entry.closedCallout = { id: closedCallout.id || null, title: tldaCalloutTitle(closedCallout) };
           }
@@ -471,6 +518,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     }
     var measurement = { url: window.location.href, title: document.title, blocks: blocks };
     if (pictureLayoutRequest) {
+      measurement.visibleTextRects = visibleTextLayoutRects();
       var pictures = [];
       var pictureNodes = root.querySelectorAll('img, svg, canvas');
       for (var pictureIndex = 0; pictureIndex < pictureNodes.length; pictureIndex++) {
@@ -480,8 +528,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
         // enclosing picture or equation, not a separate picture box.
         if (picture.parentElement && picture.parentElement.closest && picture.parentElement.closest('svg')) continue;
         if (tag === 'svg' && picture.closest && picture.closest('.katex, .math, .MathJax, .MathJax_Display, mjx-container')) continue;
-        var pictureStyle = getComputedStyle(picture);
-        if (pictureStyle.display === 'none' || pictureStyle.visibility === 'hidden') continue;
+        if (!isVisibleLayoutElement(picture)) continue;
         var pictureRect = picture.getBoundingClientRect ? picture.getBoundingClientRect() : null;
         if (!pictureRect || pictureRect.width < 2 || pictureRect.height < 2) continue;
         pictures.push({

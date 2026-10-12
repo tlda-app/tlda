@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import vm from 'node:vm'
 
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
+import { pictureOrderWarnings } from '../../src/linearizeDeckExport.ts'
 
 function injectedFunction(html, name) {
   // The declaration may carry a parameter list; match the name and opening
@@ -18,6 +19,96 @@ function injectedFunction(html, name) {
     if (depth === 0) return html.slice(start, i + 1)
   }
   throw new Error(`${name} has no closing brace`)
+}
+
+const deckCandidates = 'h1, h2, h3, h4, li, p'
+const mathTextSelector = '.katex-display, .katex, .math.display, .MathJax, .MathJax_Display, mjx-container, math'
+
+function layoutRect(top, bottom, width = 20) {
+  return { top, bottom, left: 0, right: width, width, height: bottom - top }
+}
+
+function layoutElement(tagName, { id = '', classes = [], style = {}, rect = layoutRect(0, 10), attributes = {}, children = [] } = {}) {
+  const element = {
+    tagName: tagName.toUpperCase(),
+    id,
+    parentElement: null,
+    className: classes.join(' '),
+    classList: { contains: name => classes.includes(name) },
+    style: { display: 'block', visibility: 'visible', opacity: '1', ...style },
+    attributes,
+    children,
+    rect,
+    getAttribute(name) { return this.attributes[name] ?? null },
+    getBoundingClientRect() { return this.rect },
+    matches(selector) {
+      return selector.split(',').some(part => {
+        const term = part.trim()
+        if (term === '[aria-hidden="true"]') return this.getAttribute('aria-hidden') === 'true'
+        if (term.startsWith('.')) return term.slice(1).split('.').every(name => classes.includes(name))
+        return this.tagName.toLowerCase() === term.toLowerCase()
+      })
+    },
+    closest(selector) {
+      for (let current = this; current; current = current.parentElement) {
+        if (current.matches(selector)) return current
+      }
+      return null
+    },
+    querySelector(selector) {
+      for (const child of this.children) {
+        if (child.matches(selector)) return child
+        const nested = child.querySelector(selector)
+        if (nested) return nested
+      }
+      return null
+    },
+    querySelectorAll() { return [] },
+  }
+  for (const child of children) child.parentElement = element
+  return element
+}
+
+function layoutText(textContent, parentElement, rects) {
+  return { nodeType: 3, textContent, parentElement, rects }
+}
+
+function measureLayout(source, { root, blocks = [], pictures = [], mathNodes = [], textNodes = [] }) {
+  const nodesByContainer = new Map([[root, textNodes]])
+  for (const block of blocks) nodesByContainer.set(block, block.textNodes ?? [])
+  root.querySelectorAll = selector => {
+    if (selector === deckCandidates) return blocks
+    if (selector === 'img, svg, canvas') return pictures
+    if (selector === mathTextSelector) return mathNodes
+    return []
+  }
+  return vm.runInNewContext(`(${source})(null, true)`, {
+    Reveal: { getCurrentSlide: () => root },
+    window: { location: { href: 'https://example.test/deck' } },
+    NodeFilter: { SHOW_TEXT: 4 },
+    getComputedStyle: element => element.style,
+    document: {
+      title: 'Measured deck',
+      documentElement: root,
+      body: { querySelectorAll: () => [] },
+      querySelector: () => null,
+      createTreeWalker: container => {
+        const nodes = nodesByContainer.get(container) ?? []
+        let index = 0
+        return { nextNode: () => nodes[index++] ?? null }
+      },
+      createRange: () => {
+        let node = null
+        return {
+          setStart: next => { node = next },
+          setEnd: () => {},
+          getClientRects: () => node?.rects ?? [],
+        }
+      },
+    },
+    Array,
+    Math,
+  })
 }
 
 test('chapter and deck bridges expose settled-DOM line measurement without screenshots', () => {
@@ -101,7 +192,11 @@ test('the deck layout request measures picture boxes and leaves default payloads
   }
   const root = {
     tagName: 'SECTION',
-    querySelectorAll: selector => selector === 'img, svg, canvas' ? [image] : [block],
+    querySelectorAll: selector => selector === 'img, svg, canvas'
+      ? [image]
+      : selector === mathTextSelector
+        ? []
+        : [block],
   }
   const run = includePictureLayout => vm.runInNewContext(`(${source})(null, ${includePictureLayout})`, {
     Reveal: { getCurrentSlide: () => root },
@@ -127,7 +222,8 @@ test('the deck layout request measures picture boxes and leaves default payloads
   })
 
   const measured = run(true)
-  assert.deepEqual(JSON.parse(JSON.stringify(measured.blocks[0].layoutRect)), { top: 40, bottom: 60 })
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 45, bottom: 55 }])
+  assert.equal('layoutRect' in measured.blocks[0], false)
   assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures)), [{
     tag: 'img',
     id: 'deck-photo',
@@ -137,6 +233,140 @@ test('the deck layout request measures picture boxes and leaves default payloads
   const defaultMeasurement = run(false)
   assert.equal('layoutRect' in defaultMeasurement.blocks[0], false)
   assert.equal('pictures' in defaultMeasurement, false)
+  assert.equal('visibleTextRects' in defaultMeasurement, false)
+  assert.deepEqual(Object.keys(defaultMeasurement), ['url', 'title', 'blocks'])
+})
+
+test('a picture above later text in one paragraph uses the text range, not the paragraph box', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const paragraph = layoutElement('P', {
+    id: 'mixed-copy',
+    rect: layoutRect(10, 90),
+  })
+  paragraph.textContent = 'later text'
+  const photo = layoutElement('IMG', {
+    id: 'photo-above-copy',
+    rect: layoutRect(10, 60),
+    attributes: { alt: 'A photo' },
+  })
+  const textNode = layoutText('later text', paragraph, [layoutRect(80, 90)])
+  paragraph.children.push(photo)
+  photo.parentElement = paragraph
+  paragraph.textNodes = [textNode]
+  const root = layoutElement('SECTION', { children: [paragraph] })
+  const measured = measureLayout(source, {
+    root,
+    blocks: [paragraph],
+    pictures: [photo],
+    textNodes: [textNode],
+  })
+
+  assert.equal(measured.blocks.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.visibleTextRects)), [{ top: 80, bottom: 90 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [])
+})
+
+test('picture lint measures visible text ranges across mixed containers, captions, tables, headings, math, and divs', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+
+  const caption = layoutElement('FIGCAPTION')
+  const tableCell = layoutElement('TD')
+  const tableRow = layoutElement('TR', { children: [tableCell] })
+  const table = layoutElement('TABLE', { children: [tableRow] })
+  const h5 = layoutElement('H5')
+  const h6 = layoutElement('H6')
+  const div = layoutElement('DIV')
+  const chartSvg = layoutElement('SVG', { id: 'chart', rect: layoutRect(0, 5) })
+  const mixedParagraph = layoutElement('P', { id: 'mixed-copy', children: [chartSvg] })
+  mixedParagraph.textContent = 'text after inline chart'
+  const mathSvg = layoutElement('SVG', { id: 'math-glyphs', rect: layoutRect(130, 145) })
+  const math = layoutElement('MJX-CONTAINER', { rect: layoutRect(130, 145), children: [mathSvg] })
+  const pictureBelowText = layoutElement('IMG', {
+    id: 'photo',
+    rect: layoutRect(150, 165),
+    attributes: { alt: 'A photograph' },
+  })
+  const root = layoutElement('SECTION', {
+    children: [caption, table, h5, h6, div, mixedParagraph, math, pictureBelowText],
+  })
+  const textNodes = [
+    layoutText('Figure caption', caption, [layoutRect(10, 20)]),
+    layoutText('table value', tableCell, [layoutRect(30, 40)]),
+    layoutText('fifth level', h5, [layoutRect(50, 60)]),
+    layoutText('sixth level', h6, [layoutRect(70, 80)]),
+    layoutText('div copy', div, [layoutRect(90, 100)]),
+    layoutText('copy beside svg', mixedParagraph, [layoutRect(110, 120)]),
+    layoutText('chart lettering', chartSvg, [layoutRect(1, 4)]),
+    layoutText('math lettering', mathSvg, [layoutRect(132, 140)]),
+  ]
+  const measured = measureLayout(source, {
+    root,
+    blocks: [mixedParagraph],
+    pictures: [chartSvg, mathSvg, pictureBelowText],
+    mathNodes: [math],
+    textNodes,
+  })
+
+  assert.equal(measured.blocks.length, 0, 'the existing wrapped-line export still skips this SVG-containing block')
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(measured.visibleTextRects.map(rect => rect.top).sort((a, b) => a - b))),
+    [10, 30, 50, 70, 90, 110, 130],
+  )
+  assert.deepEqual(JSON.parse(JSON.stringify(measured.pictures.map(picture => picture.id))), ['chart', 'photo'], 'math SVG is not a separate picture')
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(measured.visibleTextRects, measured.pictures))), [
+    'WARNING: Picture 2 is not above all text on this slide.',
+  ])
+})
+
+test('picture lint excludes text and pictures hidden in another fragment state', () => {
+  const html = injectSlidesBridge('<html><head></head><body><div class="reveal"><div class="slides"><section></section></div></div></body></html>')
+  const source = injectedFunction(html, 'tldaMeasureRenderedLines')
+  const visibleParagraph = layoutElement('P', { id: 'visible-copy' })
+  visibleParagraph.textContent = 'visible copy'
+  const hiddenText = layoutElement('SPAN', { rect: layoutRect(10, 20) })
+  const hiddenPhoto = layoutElement('IMG', {
+    id: 'hidden-photo',
+    rect: layoutRect(100, 130),
+    attributes: { alt: 'Another frame photo' },
+  })
+  const hiddenFragment = layoutElement('DIV', {
+    classes: ['fragment'],
+    style: { opacity: '0' },
+    attributes: { 'aria-hidden': 'true' },
+    children: [hiddenText, hiddenPhoto],
+  })
+  const visiblePhoto = layoutElement('IMG', {
+    id: 'visible-photo',
+    rect: layoutRect(10, 30),
+    attributes: { alt: 'Visible photo' },
+  })
+  const root = layoutElement('SECTION', { children: [visibleParagraph, hiddenFragment, visiblePhoto] })
+  const visibleTextNode = layoutText('visible copy', visibleParagraph, [layoutRect(80, 90)])
+  const hiddenTextNode = layoutText('later copy', hiddenText, [layoutRect(10, 20)])
+
+  const measure = () => measureLayout(source, {
+    root,
+    blocks: [visibleParagraph],
+    pictures: [visiblePhoto, hiddenPhoto],
+    textNodes: [visibleTextNode, hiddenTextNode],
+  })
+
+  const firstFrame = measure()
+  assert.deepEqual(JSON.parse(JSON.stringify(firstFrame.visibleTextRects)), [{ top: 80, bottom: 90 }])
+  assert.deepEqual(JSON.parse(JSON.stringify(firstFrame.pictures.map(picture => picture.id))), ['visible-photo'])
+  assert.deepEqual(JSON.parse(JSON.stringify(pictureOrderWarnings(firstFrame.visibleTextRects, firstFrame.pictures))), [])
+
+  hiddenFragment.style.opacity = '1'
+  hiddenFragment.attributes['aria-hidden'] = 'false'
+  const laterFrame = measure()
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(laterFrame.visibleTextRects.map(rect => rect.top).sort((a, b) => a - b))),
+    [10, 80],
+  )
+  assert.deepEqual(JSON.parse(JSON.stringify(laterFrame.pictures.map(picture => picture.id))), ['visible-photo', 'hidden-photo'])
+  assert.equal(JSON.parse(JSON.stringify(pictureOrderWarnings(laterFrame.visibleTextRects, laterFrame.pictures))).length, 2)
 })
 
 test('the browser measurement keeps slide-level aria-hidden text but still skips node-level hidden text', () => {

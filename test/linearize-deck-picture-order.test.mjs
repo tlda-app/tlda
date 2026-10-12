@@ -3,13 +3,7 @@ import assert from 'node:assert/strict'
 
 import { assembleLinearHtml, pictureOrderWarnings } from '../src/linearizeDeckExport.ts'
 
-const textBlock = (top, bottom) => ({
-  tag: 'p',
-  id: null,
-  text: 'Slide text',
-  lines: ['Slide', 'text'],
-  layoutRect: { top, bottom },
-})
+const textRange = (top, bottom) => ({ top, bottom })
 
 const picture = (top, bottom) => ({
   tag: 'img',
@@ -18,19 +12,19 @@ const picture = (top, bottom) => ({
   layoutRect: { top, bottom },
 })
 
-test('a picture above every measured text block has no warning', () => {
+test('a picture above every visible text range has no warning', () => {
   assert.deepEqual(
     pictureOrderWarnings(
-      [textBlock(40, 55), textBlock(80, 100)],
+      [textRange(40, 55), textRange(80, 100)],
       [picture(10, 30)],
     ),
     [],
   )
 })
 
-test('a picture below any measured text block warns without dropping wrapped lines', () => {
+test('a picture below any visible text range warns without dropping wrapped lines', () => {
   const warnings = pictureOrderWarnings(
-    [textBlock(10, 25), textBlock(80, 100)],
+    [textRange(10, 25), textRange(80, 100)],
     [picture(40, 70)],
   )
   assert.deepEqual(warnings, [
