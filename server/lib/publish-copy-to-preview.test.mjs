@@ -9,6 +9,7 @@ import { copyBuildOutputToPreview, swapPreviewCopyIntoPlace } from './publish-co
 
 const TLDA = new URL('../..', import.meta.url).pathname
 const CONFIG = join(TLDA, 'config/deployments/preview-store')
+const CLASS_SITE_CONFIG = join(TLDA, 'config/deployments/class-site')
 
 function anOutputDir() {
   const dir = mkdtempSync(join(tmpdir(), 'preview-output-'))
@@ -37,12 +38,31 @@ test('the copy carries the build, the app, and this destination’s config', asy
   assert.ok(existsSync(join(staticDir, 'document-manifest.json')))
   // The application, and one shell that names this destination.
   assert.ok(existsSync(join(staticDir, 'app.html')))
-  assert.match(readFileSync(join(staticDir, 'app.html'), 'utf8'), /window\.__TLDA_CONFIG__=/)
+  const appShell = readFileSync(join(staticDir, 'app.html'), 'utf8')
+  assert.match(appShell, /window\.__TLDA_CONFIG__=/)
+  assert.match(appShell, /src="\/static\/assets\/[^\"]+\.js"/)
+  assert.match(appShell, /href="\/static\/assets\/[^\"]+\.css"/)
+  assert.doesNotMatch(appShell, /(?:src|href)="\/assets\//)
+  assert.match(appShell, /"basePath":"\/static\/"/)
   const staticPage = readFileSync(join(staticDir, 'static', 'book', 'index.html'), 'utf8')
   assert.match(staticPage, /static page/)
   assert.match(result.store, /^wss:\/\//)
   // The manifest, because a file server has no API to ask for the document.
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(staticDir, 'manifest.json'), 'utf8')).documents), ['a-book'])
+})
+
+test('the class-site shell uses its own /app/ destination path', async () => {
+  const outputDir = anOutputDir()
+  const staticDir = join(mkdtempSync(join(tmpdir(), 'class-site-copy-')), 'site')
+  await copyBuildOutputToPreview({
+    outputDir, staticDir, distDir: join(TLDA, 'dist'), configDir: CLASS_SITE_CONFIG,
+    document: { name: 'a-book', record: { name: 'a-book', pages: 1, format: 'qmd' } },
+  })
+
+  const appShell = readFileSync(join(staticDir, 'app.html'), 'utf8')
+  assert.match(appShell, /src="\/app\/assets\/[^\"]+\.js"/)
+  assert.match(appShell, /href="\/app\/assets\/[^\"]+\.css"/)
+  assert.match(appShell, /"basePath":"\/app\/"/)
 })
 
 test('a second copy replaces the first rather than merging into it', async () => {

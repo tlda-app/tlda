@@ -80,6 +80,15 @@ test('pages absent is allowed, and stays absent rather than being guessed here',
   assert.equal(validateStrictEnvironments(cfg).testing.pages, undefined)
 })
 
+test('basePath is an optional destination string', () => {
+  const cfg = structuredClone(BASE)
+  cfg.values.testing.basePath = '/static/'
+  assert.equal(validateStrictEnvironments(cfg).testing.basePath, '/static/')
+
+  cfg.values.testing.basePath = 7
+  assert.throws(() => validateStrictEnvironments(cfg), /basePath.*string/)
+})
+
 test('cross-environment isolation: testing override does not change stable or installed roots', () => {
   const values = validateStrictEnvironments(withRoot('testing', '/Users/you/worktrees/daemon-testing'))
   const testing = resolveRuntimeRootForEnv(values, 'testing', '/repo/checkout')

@@ -56,9 +56,10 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
 
   const tag = `<script>window.__TLDA_CONFIG__=${JSON.stringify(config)}</script>`
   const raw = (await readFile(shellSource, 'utf8')).replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
-  const html = raw.includes('<script type="module"')
+  const withConfig = raw.includes('<script type="module"')
     ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
     : raw.replace('</head>', `${tag}\n</head>`)
+  const html = rebaseShellAssets(withConfig, config.basePath)
   await writeFile(join(staging, 'app.html'), html)
 
   // A copy whose pages are files needs the list of them as a file too. The
@@ -85,6 +86,23 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     await writeFile(join(staging, 'manifest.json'), `${JSON.stringify({ documents: { [document.name]: entry } }, null, 2)}\n`)
   }
   return { config, shell: 'app.html', manifest: config.pages === 'files' }
+}
+
+function rebaseShellAssets(html, basePath) {
+  const references = [...html.matchAll(/\b(?:src|href)\s*=\s*(["'])(\/[^"']*)\1/gi)]
+    .map(match => match[2])
+  const assetReference = references.find(reference => reference.includes('/assets/'))
+  const assetSegment = assetReference?.indexOf('/assets/') ?? -1
+  const buildBase = assetSegment === -1 ? '/' : assetReference.slice(0, assetSegment + 1)
+  const destinationBase = basePath || '/'
+  if (buildBase === destinationBase) return html
+
+  return html.replace(
+    /(\b(?:src|href)\s*=\s*)(["'])(\/[^"']*)\2/gi,
+    (whole, attribute, quote, reference) => reference.startsWith(buildBase)
+      ? `${attribute}${quote}${destinationBase}${reference.slice(buildBase.length)}${quote}`
+      : whole,
+  )
 }
 
 /**

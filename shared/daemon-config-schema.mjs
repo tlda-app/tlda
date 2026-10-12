@@ -448,7 +448,7 @@ export function validateStrictEnvironments(environments, label = 'daemon.yaml en
   if (!isRecord(environments.values)) {
     throw new Error(`${label}.values must be an object of named environment entries`)
   }
-  const allowed = new Set([...STRICT_SERVER_FIELDS, 'runtimeRoot', 'pages'])
+  const allowed = new Set([...STRICT_SERVER_FIELDS, 'runtimeRoot', 'pages', 'basePath'])
   for (const [name, raw] of Object.entries(environments.values)) {
     if (!isRecord(raw)) {
       throw new Error(`tlda environment "${name}" must be an object in ${label}.values`)
@@ -477,6 +477,9 @@ export function validateStrictEnvironments(environments, label = 'daemon.yaml en
     // browser can see.
     if (raw.pages !== undefined && raw.pages !== 'store' && raw.pages !== 'files') {
       throw new Error(`tlda environment "${name}": "pages" must be "store" or "files" in ${label}.${name}, got ${JSON.stringify(raw.pages)}`)
+    }
+    if (raw.basePath !== undefined && typeof raw.basePath !== 'string') {
+      throw new Error(`tlda environment "${name}": "basePath" must be a string in ${label}.${name}`)
     }
   }
   return environments.values

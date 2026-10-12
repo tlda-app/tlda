@@ -23,6 +23,7 @@ const DAEMON_COMPLETE = `environments:
       database: https://db.example
       store: https://store.example
       licenseKey: SERVER-LICENSE
+      basePath: course/app
     unlicensed:
       database: https://db2.example
       store: https://store2.example
@@ -69,6 +70,7 @@ const r = cfg.resolveConfig()
 check('complete: database axis resolves', r.database.http === 'https://db.example')
 check('complete: store axis resolves', r.store.http === 'https://store.example')
 check('complete: uses per-environment license', r.licenseKey === 'SERVER-LICENSE')
+check('destination basePath is normalized', r.basePath === '/course/app/')
 check('daemon reader accepts local daemon config',
       ledger.readDaemonConfig(join(DIR, 'daemon.yaml')).default === 'wd')
 check('getFleetServerUrl = database axis', cfg.getFleetServerUrl() === 'https://db.example')
@@ -132,6 +134,7 @@ check('top-level license fallback THROWS in resolver', throws(() => cfg.resolveC
 writeFileSync(join(DIR, 'server.yaml'), SERVER_COMPLETE)
 writeFileSync(join(DIR, 'daemon.yaml'), DAEMON_COMPLETE)
 check('empty-string license is accepted', cfg.resolveConfig('unlicensed').licenseKey === '')
+check('absent destination basePath resolves to root', cfg.resolveConfig('unlicensed').basePath === '/')
 process.env.TLDA_ENV = 'complete'
 check('string override selects the named environment',
       cfg.resolveConfig('unlicensed').database.http === 'https://db2.example')

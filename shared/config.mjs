@@ -494,7 +494,7 @@ export function initConfig() {
  */
 export function resolveConfig(envName = null) {
   const { name, raw } = resolveStrictEnvironmentAuthority(loadDaemonYaml(), envName)
-  const { database, store, licenseKey, pages } = raw
+  const { database, store, licenseKey, pages, basePath } = raw
   return {
     name,
     database: { http: _httpForm(database), ws: _wsForm(database) },
@@ -503,7 +503,22 @@ export function resolveConfig(envName = null) {
     // Resolved rather than optional, so a reader never has to know what absent
     // meant. The schema allows only these two words.
     pages: pages || 'store',
+    // This is where the destination serves its tree, independently of the
+    // base the client build used for its asset URLs.
+    basePath: _basePathForm(basePath),
   }
+}
+
+/** `/`, or a path with exactly one leading and trailing slash. */
+function _basePathForm(value) {
+  const raw = (value || '').trim()
+  if (!raw || raw === '/') return '/'
+  const segments = raw.split('/').filter(Boolean)
+  if (!segments.length) return '/'
+  if (segments.some(segment => segment === '.' || segment === '..') || /[?#\\]/.test(raw)) {
+    throw new Error(`tlda config: "basePath" must be a URL path without dot segments, query, or fragment, got ${JSON.stringify(value)}`)
+  }
+  return `/${segments.join('/')}/`
 }
 
 export function listEnvironments(envName = null) {
