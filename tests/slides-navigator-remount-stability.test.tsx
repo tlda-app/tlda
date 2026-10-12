@@ -33,10 +33,18 @@ function deckDocument() {
   }
 }
 
-test('equal-content document prop keeps deck position and camera', async () => {
+function resetTestDeck() {
+  const doc = deckDocument()
+  doc.name = 'slides-fragment-reset-test'
+  doc.pages[0].shapeId = 'shape:fragment-reset-test'
+  return doc
+}
+
+test('equal-content document prop keeps deck position and camera', async (t) => {
   const { JSDOM } = await import('jsdom')
   // No url: opaque origin, sessionStorage throws — the resume mask is off.
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true })
+  t.after(() => dom.window.close())
   Object.assign(globalThis, {
     window: dom.window,
     document: dom.window.document,
@@ -70,8 +78,8 @@ test('equal-content document prop keeps deck position and camera', async () => {
   const counterText = () =>
     (document.querySelector('.slides-nav-counter')?.textContent ?? '').replace(/\s+/g, ' ').trim()
   const clickFirstNext = async () => {
-    const next = document.querySelector('button[aria-label="Next slide"]') as HTMLElement | null
-    assert.ok(next, 'a Next control must exist')
+    const next = document.querySelector('.slides-nav-button--next') as HTMLElement | null
+    assert.ok(next, 'an Advance control must exist')
     await act(async () => { next.click() })
   }
 
@@ -98,4 +106,147 @@ test('equal-content document prop keeps deck position and camera', async () => {
   assert.equal(counterText(), '3 / 3')
 
   await act(async () => root.unmount())
+})
+
+test('pre-diamond slide controls reset fragments when leaving a slide', async (t) => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+    pretendToBeVisual: true,
+    url: 'https://tlda.test/',
+  })
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    location: dom.window.location,
+    Event: dom.window.Event,
+    Blob: dom.window.Blob,
+    MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true },
+  })
+
+  const React = await import('react')
+  ;(globalThis as any).React = React
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
+  const messages: Array<{ type: string; indexh?: number; indexv?: number }> = []
+  const iframe = document.createElement('iframe')
+  const shape = document.createElement('div')
+  shape.dataset.shapeId = 'shape:fragment-reset-test'
+  shape.append(iframe)
+  document.body.append(shape)
+  Object.defineProperty(iframe.contentWindow!, 'postMessage', {
+    configurable: true,
+    value: (message: { type: string; indexh?: number; indexv?: number }) => messages.push(message),
+  })
+
+  const editor = {
+    getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
+    setCamera: () => {},
+    store: { get: (_id: string) => null },
+  }
+  const root = createRoot(document.getElementById('root')!)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    dom.window.close()
+  })
+  const counterText = () =>
+    (document.querySelector('.slides-nav-counter')?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  const button = (label: string) =>
+    document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null
+  const advanceButton = () =>
+    document.querySelector('.slides-nav-button--next') as HTMLButtonElement | null
+  const jumpButton = () =>
+    document.querySelector('.slides-nav-button--next-slide') as HTMLButtonElement | null
+  const click = async (label: string) => {
+    const target = button(label)
+    assert.ok(target, `${label} control must exist`)
+    await act(async () => { target.click() })
+  }
+
+  await act(async () => {
+    root.render(createElement(SlidesNavigator as any, { editor, document: resetTestDeck() }))
+  })
+  assert.equal(counterText(), '1 / 3')
+  assert.equal(button('Previous')?.disabled, true)
+  assert.equal(advanceButton()?.disabled, false)
+  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
+  assert.equal(jumpButton(), null)
+
+  await act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'tlda-fragment-state',
+        shapeId: 'shape:fragment-reset-test',
+        indexh: 0,
+        indexv: 0,
+        current: 2,
+        total: 2,
+      },
+    }))
+  })
+  assert.equal(button('Previous')?.disabled, false)
+  assert.equal(advanceButton()?.disabled, false)
+  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
+  assert.equal(jumpButton(), null)
+  assert.equal(button('Previous fragment'), null)
+
+  await click('Advance')
+  assert.equal(counterText(), '2 / 3')
+  messages.length = 0
+  await act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'tlda-fragment-state',
+        shapeId: 'shape:fragment-reset-test',
+        indexh: 1,
+        indexv: 0,
+        current: 0,
+        total: 2,
+      },
+    }))
+  })
+  assert.ok(jumpButton(), 'jump should appear while this slide has unstepped fragments')
+  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '6 9 12 15 18 9')
+
+  await act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', {
+      data: {
+        type: 'tlda-fragment-state',
+        shapeId: 'shape:fragment-reset-test',
+        indexh: 1,
+        indexv: 0,
+        current: 2,
+        total: 2,
+      },
+    }))
+  })
+  assert.equal(jumpButton(), null, 'jump should hide when there are no remaining fragments')
+  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
+
+  await click('Advance')
+  assert.equal(counterText(), '3 / 3')
+  const resetSteps = messages.filter(message => message.type === 'tlda-fragment-prev')
+  assert.equal(resetSteps.length, 2)
+  assert.ok(resetSteps.every(message => message.indexh === 1 && message.indexv === 0))
+  assert.equal(advanceButton()?.disabled, true)
+
+  await click('Previous')
+  assert.match(counterText(), /^2 \/ 3.*\(0\/2\)$/)
+  assert.equal(button('Previous fragment'), null)
+  assert.equal(advanceButton()?.disabled, false)
+  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '6 9 12 15 18 9')
+  assert.ok(jumpButton())
+
+  await click('Next slide')
+  assert.equal(counterText(), '3 / 3')
+
 })
