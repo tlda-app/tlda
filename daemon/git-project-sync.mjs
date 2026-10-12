@@ -847,7 +847,7 @@ export function createGitProjectSync({
       }
       for (const link of symlinkMembers) members.add(link)
 
-      const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/')
+      const isBookLevelPath = file => file === '_quarto.yml' || file.startsWith('bin/') || file.startsWith('shared/') || file.startsWith('_extensions/')
       // A file under a book-owned path that has no base entry was authored by
       // this item room, so it cannot enter the item revision through closure.
       for (const member of [...members]) {
