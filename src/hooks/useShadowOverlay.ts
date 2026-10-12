@@ -25,7 +25,7 @@ import { readIdentityEpoch } from '../fleet/identity-epoch.mjs'
 // @ts-ignore — vanilla JS module
 import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { usePageColumn } from './usePageColumn'
-import { htmlAlignmentOffset } from '../htmlCompare'
+import { deckAlignmentX, htmlAlignmentOffset } from '../htmlCompare'
 import type { PageColumnOptions } from './usePageColumn'
 import { PAGE_GAP, PDF_HEIGHT, PDF_WIDTH, TARGET_WIDTH } from '../layoutConstants'
 
@@ -135,6 +135,9 @@ export function useShadowOverlay(
   const shadowLayoutError = layoutForRender?.error ?? null
   // Y offset for the shadow column — aligned to viewport center on scrub
   const [shadowYOffset, setShadowYOffset] = useState(0)
+  const [deckColumnX, setDeckColumnX] = useState<number | null>(null)
+  const [alignmentError, setAlignmentError] = useState<string | null>(null)
+  const isDeck = document.pages.length === 1 && String(document.pages[0].src).includes('_tldaDeck=1')
   // Incrementing this re-runs the alignment effect without changing activeVersion
   const [alignCounter, setAlignCounter] = useState(0)
   // Changelog dots are absent until event history is available through the
@@ -145,12 +148,11 @@ export function useShadowOverlay(
   documentRef.current = document
 
   // An HTML document compares page against page: each root's old render
-  // beside its current self. Decks are not in this (their page is a strip of
-  // slides, not a page). Null for paged documents.
+  // beside its current self. A deck uses its own rendered slide IDs.
   const htmlPages = useMemo(() => {
     const pages = document.pages
     if (!pages.length) return null
-    const html = pages.every(p => /\.html?(?:[?#]|$)/i.test(String((p as any).src || '')) && !String((p as any).src || '').includes('_tldaDeck=1'))
+    const html = pages.every(p => /\.html?(?:[?#]|$)/i.test(String((p as any).src || '')))
     if (!html) return null
     const roots = pages
       .map(p => ({ root: String((p as any).source?.file || ''), shapeId: String(p.shapeId) }))
@@ -198,8 +200,8 @@ export function useShadowOverlay(
   }, [])
 
   const columnX = useMemo(
-    () => compareColumnX(document.pages) + columnXOffset,
-    [document.pages, columnXOffset],
+    () => (isDeck ? (deckColumnX ?? document.pages[0].bounds.x) : compareColumnX(document.pages)) + columnXOffset,
+    [document.pages, columnXOffset, isDeck, deckColumnX],
   )
 
   // Fetch historical layout when committed version changes. Late responses
@@ -257,6 +259,12 @@ export function useShadowOverlay(
     let attemptsLeft = ALIGN_ATTEMPTS * 5
     const editor = editorRef.current
     const hash7 = committedVersion.hash.slice(0, 7)
+    setAlignmentError(null)
+    if (isDeck) {
+      setDeckColumnX(null)
+      const current = editor.getShape(pages[0].shapeId as TLShapeId) as any
+      setShadowYOffset((current?.props.h ?? document.pages[0].bounds.height) + 120)
+    }
     const tryAlign = () => {
       if (cancelled) return
       const vp = editor.getViewportPageBounds()
@@ -268,8 +276,17 @@ export function useShadowOverlay(
         if (b && centerY >= b.y && centerY <= b.y + b.h) index = i
       })
       const oldShape = editor.getCurrentPageShapes().find(s => new RegExp(`^shape:col-\\d+-shadow-${hash7}-p${index + 1}$`).test(s.id as string))
+      if (isDeck && oldShape) {
+        try {
+          const x = deckAlignmentX(editor, pages[0].shapeId, oldShape.id, vp.x + vp.w / 2)
+          if (x !== null) { setDeckColumnX(x); return }
+        } catch (error) {
+          setAlignmentError(error instanceof Error ? error.message : String(error))
+          return
+        }
+      }
       const offset = oldShape
-        ? htmlAlignmentOffset(editor, pages[index].shapeId, oldShape.id as string, centerY, shadowYOffsetRef.current)
+        && !isDeck ? htmlAlignmentOffset(editor, pages[index].shapeId, oldShape.id as string, centerY, shadowYOffsetRef.current)
         : null
       if (offset !== null) {
         setShadowYOffset(prev => (Math.abs(prev - offset) < 0.5 ? prev : offset))
@@ -283,7 +300,7 @@ export function useShadowOverlay(
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [committedVersion?.hash, projectName, alignCounter])
+  }, [committedVersion?.hash, projectName, alignCounter, isDeck])
 
   // Align shadow column Y to viewport center using SyncTeX label matching.
   // 1. Find the source line nearest to the viewport center in the current doc's lookup.
@@ -544,7 +561,7 @@ export function useShadowOverlay(
     shadowVisible: visible,
     shadowColumnX: columnX,
     shadowYOffset,
-    shadowLayoutError,
+    shadowLayoutError: shadowLayoutError ?? alignmentError,
     shadowChangelog: changelog,
     showShadowOverlay: show,
     hideShadowOverlay: hide,

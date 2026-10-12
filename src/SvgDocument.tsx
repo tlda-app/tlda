@@ -113,7 +113,7 @@ import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { ScrollyOverlay } from './overlays/ScrollyOverlay'
 import { ScreenshotCapture } from './overlays/ScreenshotCapture'
 import { FleetHUD } from './overlays/FleetHUD'
-import { navigateToPage } from './panels/helpers'
+import { navigateToAnchor, navigateToPage } from './panels/helpers'
 import { routedAppPageNumber } from './routedAppPageNumber'
 import { ClassroomDocViewPlayback } from './overlays/ClassroomDocViewPlayback'
 import { ClassroomPlaybackPill } from './pills/ClassroomPlaybackPill'
@@ -1882,7 +1882,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
                     // camera — the chapter the last visit left centered — so a
                     // deck route shows the chapter's iframe. Center the routed
                     // shape the same way a ToC click does.
-                    navigateToPage(editor, document, pageNum)
+                    const anchor = window.location.hash.slice(1)
+                    if (anchor && !isPresentation) navigateToAnchor(editor, document, pageNum, decodeURIComponent(anchor))
+                    else navigateToPage(editor, document, pageNum)
                   }
                 } else if (initialCamera.page) {
                   const pages = editor.getPages()

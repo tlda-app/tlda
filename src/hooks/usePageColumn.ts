@@ -425,6 +425,13 @@ class PageColumn {
       const message = String(e instanceof Error ? e.message : e).replace(/[<&]/g, c => (c === '<' ? '&lt;' : '&amp;'))
       url = `data:text/html,${encodeURIComponent(`<body style="font:14px system-ui;color:#991b1b;background:#fff5f5;padding:24px"><b>Version ${hash7} of ${page.root} is unavailable</b><p>${message}</p></body>`)}`
     }
+    const currentQuery = new URL(String(current.props.url || ''), window.location.origin).searchParams
+    if (currentQuery.get('_tldaDeck') === '1' && !url.startsWith('data:')) {
+      const historicalUrl = new URL(url, window.location.origin)
+      historicalUrl.searchParams.set('_tldaDeck', '1')
+      historicalUrl.searchParams.set('view', 'scroll')
+      url = `${historicalUrl.pathname}${historicalUrl.search}`
+    }
     if (this.destroyed) return
     const shapeId = makeShapeId(this.columnId, pageNum)
     if (!this.editor.getShape(shapeId)) {
@@ -614,16 +621,19 @@ class PageColumn {
   }
 
   setColumnX(x: number) {
+    const delta = x - this.columnX
     this.columnX = x
     for (const p of this.loaded) {
       const shapeId = makeShapeId(this.columnId, p)
       const shape = this.editor.getShape(shapeId)
       if (shape) {
         if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
-        this.editor.updateShape({ id: shapeId, type: shape.type, x })
+        const nextX = shape.x + delta
+        this.editor.updateShape({ id: shapeId, type: shape.type, x: nextX, meta: this.updatePageMeta(p, shape, { x: nextX }) })
         this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
       }
     }
+    this.moveHandle(delta, 0)
   }
 
   setYOffset(dy: number) {
@@ -634,10 +644,23 @@ class PageColumn {
       const shape = this.editor.getShape(shapeId)
       if (shape) {
         if (shape.isLocked) this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: false })
-        this.editor.updateShape({ id: shapeId, type: shape.type, y: shape.y + delta })
+        const nextY = shape.y + delta
+        this.editor.updateShape({ id: shapeId, type: shape.type, y: nextY, meta: this.updatePageMeta(p, shape, { y: nextY }) })
         this.editor.updateShape({ id: shapeId, type: shape.type, isLocked: true })
       }
     }
+    this.moveHandle(0, delta)
+  }
+
+  private moveHandle(dx: number, dy: number) {
+    if (!this.handleId || !this.handlePos) return
+    const handle = this.editor.getShape(this.handleId)
+    if (!handle) return
+    const x = handle.x + dx
+    const y = handle.y + dy
+    // Update before writing so the drag listener does not apply this move twice.
+    this.handlePos = { x, y }
+    this.editor.updateShape({ id: handle.id, type: handle.type, x, y, meta: { ...handle.meta, ...this.handleMeta({ x, y, w: 1, h: HANDLE_HEIGHT }) } })
   }
 }
 
@@ -753,6 +776,11 @@ export function usePageColumn(
   // Propagate yOffset changes to an existing column without destroying it.
   // The optionsKey doesn't include yOffset, so this handles SyncTeX alignment updates.
   const col = columnRef.current
+  if (col && options && options.columnX !== col.options.columnX) {
+    const newX = options.columnX
+    col.options = { ...col.options, columnX: newX }
+    requestAnimationFrame(() => { if (!col.destroyed) col.setColumnX(newX) })
+  }
   if (col && options && options.yOffset !== undefined && options.yOffset !== col.options.yOffset) {
     const newOffset = options.yOffset
     col.options = { ...col.options, yOffset: newOffset }

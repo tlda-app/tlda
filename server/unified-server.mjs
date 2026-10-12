@@ -5829,7 +5829,9 @@ app.use('/docs', (req, res, next) => {
     const sendQuartoPage = async (pagePath) => {
       const html = await fs.promises.readFile(pagePath, 'utf8')
       res.set('Cache-Control', 'public, max-age=86400')
-      return res.type('html').send(injectBridge(html, `/docs/${name}/`))
+      // Choose from this historical render, never the latest deck's metadata.
+      const isDeck = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
+      return res.type('html').send(isDeck ? injectSlidesBridge(html) : injectBridge(html, `/docs/${name}/`))
     }
     if (await docPathExists(histPath)) {
       if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendQuartoPage(histPath)

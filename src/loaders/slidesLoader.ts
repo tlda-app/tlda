@@ -78,6 +78,7 @@ export function createSlidesDocumentFromPageInfo(
     shapeId: createShapeId(pageId),
     width: layout.stripWidth,
     height: layout.stripHeight,
+    ...(deck.source?.file ? { source: deck.source } : {}),
   }]
 
   console.log(`Slides document ready (one deck document, ${slides.length} slides, ${layout.stripWidth}×${layout.stripHeight})`)

@@ -31,7 +31,7 @@ export function useWholeDocumentDiff(
   }, [editorRef])
 
   useEffect(() => {
-    if (!visible || !activeHash || !columnX || pageCount < 1) {
+    if (!visible || !activeHash || !Number.isFinite(columnX) || pageCount < 1) {
       clear()
       setLoading(false)
       setError(null)

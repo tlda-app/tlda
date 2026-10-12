@@ -68,6 +68,8 @@ export interface SlideInfo {
   /** The deck's address space, one entry per slide. See deckLayout.ts. */
   slides?: DeckSlide[]
   variant?: 'slides'
+  /** The source root rendered by this deck. */
+  source?: { file?: string }
 }
 
 export interface TargetInfo {

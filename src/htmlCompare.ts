@@ -17,12 +17,13 @@ import { diffTokens } from '../shared/word-diff.mjs'
 
 export type PageToken = { text: string; node: Text; start: number; end: number }
 
-const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, [aria-hidden="true"], [hidden]'
+const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, .chapter-number, [aria-hidden="true"], [hidden]'
 
 /** The words of a rendered page in reading order, each with where it sits. */
-export function pageTokens(doc: Document): PageToken[] {
+export function pageTokens(doc: Document, root?: Element): PageToken[] {
   const tokens: PageToken[] = []
-  const body = doc.body
+  // Chapter comparison excludes Quarto's generated navigation and numbering.
+  const body = root ?? doc.querySelector('main#quarto-document-content') ?? doc.body
   if (!body) return tokens
   const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
@@ -141,6 +142,47 @@ function inRegion(r: { y: number; h: number }, region: { minY: number; maxY: num
   return !region || (r.y + r.h > region.minY && r.y < region.maxY)
 }
 
+/** Each render supplies its own slide identities. Never pair slides by order. */
+export function deckSlidesById(doc: Document): Map<string, Element> {
+  const slides = new Map<string, Element>()
+  const pages = Array.from(doc.querySelectorAll('.reveal .scroll-page'))
+  if (!pages.length) throw new Error('compare: the deck has not laid out its slides yet')
+  for (const page of pages) {
+    const section = page.querySelector('section')
+    if (!section?.id) throw new Error('compare: a slide has no stable ID')
+    if (slides.has(section.id)) throw new Error(`compare: duplicate slide ID ${section.id}`)
+    slides.set(section.id, section)
+  }
+  return slides
+}
+
+/** Align the reading slide by ID while retaining both decks' original order. */
+export function deckAlignmentX(editor: Editor, currentShapeId: string, oldShapeId: string, canvasX: number): number | null {
+  const currentDoc = shapeDocument(currentShapeId)
+  const oldDoc = shapeDocument(oldShapeId)
+  const currentBox = shapeBox(editor, currentShapeId)
+  if (!currentDoc || !oldDoc || !currentBox) return null
+  if (!currentDoc.querySelector('.scroll-page') || !oldDoc.querySelector('.scroll-page')) return null
+  const currentSlides = deckSlidesById(currentDoc)
+  const oldSlides = deckSlidesById(oldDoc)
+  const currentScale = currentBox.w / docWidth(currentDoc)
+  const oldBox = shapeBox(editor, oldShapeId)
+  if (!oldBox) return null
+  const oldScale = oldBox.w / docWidth(oldDoc)
+  let reading: { id: string; x: number; distance: number } | null = null
+  for (const [id, section] of currentSlides) {
+    const rect = section.getBoundingClientRect()
+    const x = currentBox.x + (rect.left + (currentDoc.defaultView?.scrollX || 0)) * currentScale
+    const right = x + rect.width * currentScale
+    const distance = Math.max(x - canvasX, canvasX - right, 0)
+    if (!reading || distance < reading.distance) reading = { id, x, distance }
+  }
+  const oldSlide = reading && oldSlides.get(reading.id)
+  if (!reading || !oldSlide) return null
+  const oldRect = oldSlide.getBoundingClientRect()
+  return reading.x - (oldRect.left + (oldDoc.defaultView?.scrollX || 0)) * oldScale
+}
+
 /**
  * Diff the current page against the old one shown beside it, over a band of
  * the canvas (the divider diff) or the whole page (Show diff). Both sides are
@@ -157,15 +199,32 @@ export function diffHtmlPages(
   const currentDoc = shapeDocument(currentShapeId)
   const oldDoc = shapeDocument(oldShapeId)
   if (!currentDoc || !oldDoc) throw new Error('compare: a page in the comparison has not loaded')
-  const pick = (shapeId: string, doc: Document) => pageTokens(doc).filter((token) => {
+  const pick = (shapeId: string, doc: Document, root?: Element) => pageTokens(doc, root).filter((token) => {
     const rects = tokenCanvasRects(editor, shapeId, doc, [token])
     return rects.length > 0 && rects.some(r => inRegion(r, region))
   })
-  const current = pick(currentShapeId, currentDoc)
-  const old = pick(oldShapeId, oldDoc)
-  const { added, deleted } = diffTokens(old.map(t => t.text), current.map(t => t.text))
-  const addedRects = tokenCanvasRects(editor, currentShapeId, currentDoc, added.map(j => current[j]))
-  const deletedRects = tokenCanvasRects(editor, oldShapeId, oldDoc, deleted.map(i => old[i]))
+  const addedTokens: PageToken[] = []
+  const deletedTokens: PageToken[] = []
+  const compare = (current: PageToken[], old: PageToken[]) => {
+    const { added, deleted } = diffTokens(old.map(t => t.text), current.map(t => t.text))
+    addedTokens.push(...added.map(j => current[j]))
+    deletedTokens.push(...deleted.map(i => old[i]))
+  }
+  if (currentDoc.querySelector('.reveal .slides') || oldDoc.querySelector('.reveal .slides')) {
+    const currentSlides = deckSlidesById(currentDoc)
+    const oldSlides = deckSlidesById(oldDoc)
+    for (const [id, section] of currentSlides) {
+      const oldSection = oldSlides.get(id)
+      compare(pick(currentShapeId, currentDoc, section), oldSection ? pick(oldShapeId, oldDoc, oldSection) : [])
+    }
+    for (const [id, section] of oldSlides) {
+      if (!currentSlides.has(id)) compare([], pick(oldShapeId, oldDoc, section))
+    }
+  } else {
+    compare(pick(currentShapeId, currentDoc), pick(oldShapeId, oldDoc))
+  }
+  const addedRects = tokenCanvasRects(editor, currentShapeId, currentDoc, addedTokens)
+  const deletedRects = tokenCanvasRects(editor, oldShapeId, oldDoc, deletedTokens)
   return [
     ...diffHighlightShapes(addedRects, 'light-green', triggerId),
     ...diffHighlightShapes(deletedRects, 'light-red', triggerId),
