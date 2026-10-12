@@ -35,6 +35,7 @@ test('changed declared roots compile even when they are missing from projectDir'
   const missingRoots = [
     'chapters/chapter-sampling-with-replacement.qmd',
     'chapters/chapter-sampling-without-replacement.qmd',
+    'chapters/chapter-joint-distributions-and-independence.qmd',
   ]
   for (const root of missingRoots) {
     const dir = mkdtempSync(join(tmpdir(), 'tlda-roots-missing-'))
