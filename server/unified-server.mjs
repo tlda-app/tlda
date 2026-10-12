@@ -101,6 +101,7 @@ import { createSourceProposalAdmissionConnectionDispatcher, createSourceProposal
 import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
 import projectRoutes from './routes/projects.mjs'
+import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
 import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
@@ -413,6 +414,7 @@ scheduleStartupTaskDocFlush()
 const SESSION_BACKFILL_STARTUP_DELAY_MS = Number(process.env.TLDA_SESSION_BACKFILL_STARTUP_DELAY_MS || 60_000)
 
 const HOT_OP_WARN_MS = Number(process.env.TLDA_HOT_OP_WARN_MS || 50)
+const inFlightRequestTracker = createInFlightRequestTracker()
 const sourceProposalAdmissionHandler = createSourceProposalAdmissionHandler({
   parseDaemonProposalRef,
   sourceLifecycleStore,
@@ -441,6 +443,7 @@ setInterval(() => {
     })
   }
   eventLoopDelay.reset()
+  inFlightRequestTracker.tick()
 }, 1000).unref()
 
 // The lag numbers above say WHEN the loop stalled but never WHAT stalled it, and
@@ -4049,6 +4052,7 @@ app.use((req, res, next) => {
 })
 
 app.use((req, res, next) => {
+  inFlightRequestTracker.start(req, res)
   const start = performance.now()
   res.on('finish', () => {
     const durationMs = performance.now() - start
