@@ -175,7 +175,7 @@ test('an id names the same agent at every instant', () => withStore(store => {
   )
 }))
 
-test('label resolution skips dead agents while id and name-history selectors still resolve them', () => withStore(store => {
+test('dead-agent labels remain resolvable; explicit ids and names do too', () => withStore(store => {
   const now = '2026-10-12T00:00:00.000Z'
   store.upsertAgent({
     id: 'fleet:alive-label-holder',
@@ -187,7 +187,7 @@ test('label resolution skips dead agents while id and name-history selectors sti
   store.upsertAgent({
     id: 'fleet:dead-label-holder',
     friendly_name: 'dead-label-holder',
-    labels: ['search-target'],
+    labels: ['dead-only-target'],
     registered_at: now,
     last_seen: now,
     dead: true,
@@ -196,7 +196,12 @@ test('label resolution skips dead agents while id and name-history selectors sti
   assert.deepEqual(
     store.resolveAgentSpans({ fragment: 'search-target' }).map(span => span.id),
     ['fleet:alive-label-holder'],
-    'a label selector resolves living holders only',
+    'a living agent label still resolves',
+  )
+  assert.deepEqual(
+    store.resolveAgentSpans({ fragment: 'dead-only-target' }).map(span => span.id),
+    ['fleet:dead-label-holder'],
+    'a label held only by a dead agent still resolves',
   )
   assert.deepEqual(
     store.resolveAgentSpans({ fragment: 'fleet:dead-label-holder' }).map(span => span.id),

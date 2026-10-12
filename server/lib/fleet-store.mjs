@@ -7381,8 +7381,7 @@ export class FleetStore {
       SELECT agents.id, coalesce(agents.last_seen, agents.registered_at, '') AS seen_at,
              NULL AS from_ts, NULL AS to_ts
         FROM agents, json_each(CASE WHEN json_valid(agents.labels) THEN agents.labels ELSE '[]' END) AS label
-        WHERE agents.dead = 0
-          AND lower(label.value) = ?
+        WHERE lower(label.value) = ?
     `).all(...idAliases, q, q, q);
     // Lineage stack first — its order is occupancy order, which is what a
     // positional selector counts against — then every id the name reached, most
