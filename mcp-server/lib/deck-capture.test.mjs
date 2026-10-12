@@ -57,6 +57,17 @@ test('half capture scales the whole authored slide without reflow or cropping', 
   assert.throws(() => slideCaptureClip(box, { ...scaled, x: 60 }, half, 'shifted'), /refusing a cropped capture/)
 })
 
+test('clipped capture refusal reports the measured slide box and clone viewport', () => {
+  const box = { x: 0, y: 0, w: 1290, h: 1065 }
+  const origin = { x: 0, y: 0, contentW: 1290, contentH: 1064, scaleX: 1, scaleY: 1 }
+  assert.throws(
+    () => slideCaptureClip(box, origin, { w: 1400, h: 6200 }, 'slide 2 frame 1'),
+    error => error.message ===
+      'slide 2 frame 1: slide box not fully inside the clone viewport; refusing a clipped capture ' +
+      '(slide box {"x":0,"y":0,"w":1290,"h":1065}; clone content viewport 1290×1064)',
+  )
+})
+
 test('scaled capture rounds outward at each fractional edge', () => {
   const box = { x: 0.5, y: 1.5, w: 1289, h: 999 }
   const origin = { x: 0, y: 0, contentW: 1290, contentH: 1064, scaleX: 0.5, scaleY: 0.5 }
@@ -83,6 +94,19 @@ test('capture session is pinned light so transparent decks ground readable', () 
     'utf8',
   )
   assert.match(runnerSource, /colorScheme:\s*CAPTURE_COLOR_SCHEME/)
+})
+
+test('capture-only slide navigation centers the clone before reporting its box', () => {
+  const bridgeSource = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'server', 'lib', 'html-injector.mjs'),
+    'utf8',
+  )
+  const captureBranchStart = bridgeSource.indexOf('if (e.data.scrollIntoView === true && !deckLayoutStyle)')
+  assert.notEqual(captureBranchStart, -1, 'capture-only scroll branch must remain guarded')
+  const captureBranchEnd = bridgeSource.indexOf('setTimeout(reportFragmentState, 50);', captureBranchStart)
+  assert.notEqual(captureBranchEnd, -1, 'capture branch must report the measured slide after scrolling')
+  const captureBranch = bridgeSource.slice(captureBranchStart, captureBranchEnd)
+  assert.match(captureBranch, /scrolled\.scrollIntoView\(\{\s*behavior:\s*'instant',\s*block:\s*'center',\s*inline:\s*'center',?\s*\}\)/)
 })
 
 test('ranges select 1-based slides; unknown slides error', () => {

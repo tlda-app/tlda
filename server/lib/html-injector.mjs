@@ -2669,7 +2669,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         if (e.data.scrollIntoView === true && !deckLayoutStyle) {
           try {
             var scrolled = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
-            if (scrolled && scrolled.scrollIntoView) scrolled.scrollIntoView();
+            if (scrolled && scrolled.scrollIntoView) scrolled.scrollIntoView({
+              behavior: 'instant',
+              block: 'center',
+              inline: 'center',
+            });
           } catch (scrollError) { /* report still goes out; the box shows where we are */ }
         }
         setTimeout(reportFragmentState, 50);

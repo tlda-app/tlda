@@ -73,7 +73,14 @@ export function slideCaptureClip(box, origin, viewport, where) {
     && origin.scaleX > 0 && origin.scaleY > 0
     && box.x >= 0 && box.y >= 0 && box.w > 0 && box.h > 0
     && box.x + box.w <= origin.contentW && box.y + box.h <= origin.contentH
-  if (!boxOk) throw new Error(`${where}: slide box not fully inside the clone viewport; refusing a clipped capture`)
+  if (!boxOk) {
+    const boxDescription = JSON.stringify(box ?? null)
+    const viewportDescription = origin ? `${origin.contentW}×${origin.contentH}` : 'unknown'
+    throw new Error(
+      `${where}: slide box not fully inside the clone viewport; refusing a clipped capture ` +
+      `(slide box ${boxDescription}; clone content viewport ${viewportDescription})`,
+    )
+  }
   const left = origin.x + box.x * origin.scaleX
   const top = origin.y + box.y * origin.scaleY
   const clip = {
