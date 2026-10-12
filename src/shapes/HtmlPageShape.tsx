@@ -35,7 +35,7 @@ import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
 import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase, filesBasePath } from '../pageSource'
+import { documentBase, FILES_BASE } from '../pageSource'
 import { resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
@@ -1951,7 +1951,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // same bytes answer under this copy's base. Re-root render-locally — the
   // room keeps whatever each author wrote, and each reader reads its own.
   const shapeSrcUrl = PAGES_FROM === 'files' && shape.props.url
-    ? resolveShapeUrlForServeBase(shape.props.url, filesBasePath(import.meta.env.BASE_URL), window.location.origin)
+    ? resolveShapeUrlForServeBase(shape.props.url, FILES_BASE, window.location.origin)
     : (shape.props.url ?? '')
   // Pass shape ID and auth token to iframe
   const urlWithParams = shapeSrcUrl

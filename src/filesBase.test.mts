@@ -2,9 +2,8 @@
  * filesBasePath: the served base a published copy resolves files against.
  *
  * Domain-root serving (file server, user site) resolves at `/`, unchanged.
- * Project-pages subpath serving resolves under the project path. The build
- * bakes the base into BASE_URL; this helper only normalizes it, and the
- * wiring line below it is the one consumer.
+ * Project-pages subpath serving resolves under the destination's configured
+ * project path, without requiring a different app build.
  */
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -21,6 +20,7 @@ function equal(actual: unknown, expected: unknown, label: string) {
     store: { http: 'https://store.invalid', ws: 'wss://store.invalid' },
     licenseKey: '',
     pages: 'files',
+    basePath: '/pages-topology-test/',
   },
 }
 
@@ -42,8 +42,8 @@ equal(joinServedBase('/pages-topology-test/', '/pages-topology-test/'), '/pages-
 equal(joinServedBase('/pages-topology-test/', '/other/'), '/pages-topology-test/other/', 'subpath join rooted path')
 equal(joinServedBase(undefined, '/docs/x/'), '/docs/x/', 'missing base joins at root')
 
-// Wiring: under node/tsx import.meta.env has no BASE_URL, so documentBase
-// resolves the domain-root default — the pre-change behavior, pinned.
-equal(documentBase('qtm285-book'), '/', 'documentBase defaults to root')
+// The same client build can serve a different destination. Under node/tsx
+// there is no compile-time BASE_URL, but the configured base must still win.
+equal(documentBase('qtm285-book'), '/pages-topology-test/', 'documentBase uses destination config')
 
 console.log('filesBase: 11/11 ok')

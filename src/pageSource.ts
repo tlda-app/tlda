@@ -15,7 +15,7 @@
 // NOT everything the app fetches from the store belongs here. Build errors,
 // project metadata, health and fleet config are the development environment
 // asking its own server about itself, and they stay where they were.
-import { PAGES_FROM, STORE_HTTP } from './activeConfig'
+import { ACTIVE_CONFIG, PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { appendToken, getToken } from './authToken'
 import { readClassroomToken } from './classroom/classroomToken'
 import type { HtmlPageEntry } from './svgDocumentLoader'
@@ -48,7 +48,7 @@ const ASSET_BASE = STORE_HTTP
 // for it, so there is no `/docs/<name>/` prefix to add — the document's bytes,
 // and the `page-info.json` that lists them, sit under the served base. That
 // base is `/` on a domain root (file server, user site) and the project path
-// on a project-pages subpath; the build bakes it into BASE_URL.
+// on a project-pages subpath; the destination's injected config names it.
 export function filesBasePath(servedBase: string | undefined): string {
   if (!servedBase) return '/'
   return servedBase.endsWith('/') ? servedBase : `${servedBase}/`
@@ -60,7 +60,7 @@ export function joinServedBase(servedBase: string | undefined, path: string): st
   if (path.startsWith(base)) return path
   return `${base}${path.startsWith('/') ? path.slice(1) : path}`
 }
-const FILES_BASE = filesBasePath(import.meta.env?.BASE_URL)
+export const FILES_BASE = filesBasePath(ACTIVE_CONFIG.basePath)
 
 /**
  * Where one document's bytes live.

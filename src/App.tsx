@@ -26,7 +26,7 @@ import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
 import { HomeworkComparisonWorkspace } from './classroom/HomeworkComparisonWorkspace'
 import { isSubmissionRef } from './classroom/submissionRoute'
-import { STORE_HTTP } from './activeConfig'
+import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
 import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
@@ -438,9 +438,10 @@ function DocumentApp() {
 
     try {
       // When basePath is already absolute (cross-origin asset server), use it directly.
-      // Otherwise prepend BASE_URL for same-origin relative paths.
+      // File copies already resolve against their configured destination base.
+      // Store-mode relative paths retain the app build's serving base.
       const isAbsolute = config.basePath.startsWith('http://') || config.basePath.startsWith('https://')
-      const fullBasePath = isAbsolute
+      const fullBasePath = isAbsolute || PAGES_FROM === 'files'
         ? config.basePath
         : joinServedBase(import.meta.env.BASE_URL, config.basePath)
 
