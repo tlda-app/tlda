@@ -119,6 +119,39 @@ test('ordinary checkout settle keeps its own full branch as build inputs', async
   assert.equal(await git(['show', `${result.buildTree}:assets/style.scss`]), 'body { color: red; }\n')
 })
 
+test('a native checkout receives a browser edit without fast-forwarding onto its filtered source tree', async t => {
+  const { checkout, git, sync, full, accepted } = await setup(t, { room: false })
+  const branch = (await git(['symbolic-ref', 'HEAD'])).trim()
+  const text = `${original}\nBrowser edit.\n`
+  writeFileSync(join(checkout, 'main.qmd'), text)
+  await git(['add', 'main.qmd'])
+  const inputs = (await git(['commit-tree', (await git(['write-tree'])).trim(), '-p', full, '-m', 'Browser full inputs'])).trim()
+  const blob = (await git(['rev-parse', `${inputs}:main.qmd`])).trim()
+  await git(['read-tree', accepted])
+  await git(['update-index', '--cacheinfo', `100644,${blob},main.qmd`])
+  const revision = (await git(['commit-tree', (await git(['write-tree'])).trim(), '-p', accepted, '-m', `Browser source\n\n${buildTreeMessageBody(inputs)}`])).trim()
+  await git(['reset', '--hard', full])
+  await git(['push', 'tlda', `${revision}:refs/tlda/source/deck`, `${inputs}:refs/tlda/build-tree/deck`])
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: pink; }\n')
+  assert.equal((await sync.headChanged(revision)).status, 'observed')
+  assert.equal((await git(['rev-parse', branch])).trim(), full)
+  assert.match(await git(['diff', '--', 'assets/style.scss']), /pink/,
+    'an active native writer keeps both their branch and dirty content')
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: black; }\n')
+  assert.equal((await sync.headChanged(revision)).status, 'advanced')
+  assert.equal((await git(['rev-parse', branch])).trim(), inputs)
+  assert.equal(await git(['show', 'HEAD:main.qmd']), text)
+  for (const file of ['chapter.qmd', '_quarto-slides.yml', 'assets/style.scss', 'theme.scss', 'bin/pre-render.mjs']) {
+    assert.equal(await git(['ls-tree', 'HEAD', '--', file]), await git(['ls-tree', full, '--', file]), file)
+  }
+  assert.equal((await git(['rev-parse', 'refs/tlda/project/deck'])).trim(), revision,
+    'source membership still follows the accepted source revision')
+  writeFileSync(join(checkout, 'main.qmd'), `${text}\nNative follow-up.\n`)
+  const next = await sync.editClusterSettled()
+  assert.equal(next.status, 'SubmittedToBuildQueue')
+  assert.equal(await git(['show', `${next.buildTree}:chapter.qmd`]), '# Other chapter\n')
+})
+
 test('native settle cannot replace unknown accepted build inputs with its partial checkout', async t => {
   const { checkout, git, sync } = await setup(t, { namesBuildTree: false })
   const before = (await git(['rev-parse', 'HEAD'])).trim()

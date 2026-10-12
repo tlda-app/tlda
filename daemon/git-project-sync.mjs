@@ -2027,9 +2027,17 @@ export function createGitProjectSync({
     if (fetched === await rev(localRef)) return false
     const local = await rev(localRef)
     if (local && await isAncestor(fetched, local)) return false
+    // A browser revision is a filtered source view, even when it arrived
+    // from another writer. A person's checkout advances to its full build
+    // inputs; fast-forwarding onto the view would delete unrelated inputs
+    // and the watcher would publish that truncated tree on the next save.
+    const fullInputs = !preserveAcceptedBuildTree
+      ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', fetched])).stdout)
+      : null
+    const target = fullInputs || fetched
     const head = await rev('HEAD')
-    if (!head || head === fetched) return false
-    if (!(await isAncestor(head, fetched))) return false
+    if (!head || head === target) return false
+    if (!(await isAncestor(head, target))) return false
     // Staged AND unstaged, against HEAD. Untracked files are deliberately not
     // counted: they are not part of the project's history, and a fast-forward
     // does not touch them.
@@ -2038,7 +2046,7 @@ export function createGitProjectSync({
     } catch {
       return false
     }
-    await git(['merge', '--ff-only', fetched])
+    await git(['merge', '--ff-only', target])
     // The member ref follows the branch, as it does on every settle
     // (`commitSettledTree` moves both together). `members()` — the watcher's
     // gate and the recovery sweep's filter — reads `localRef`, so without this
