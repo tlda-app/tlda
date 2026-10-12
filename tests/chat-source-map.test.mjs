@@ -231,3 +231,32 @@ test('a selection starting inside an existing mark still takes the formatting it
   range.setEndAfter(body.querySelector('.katex'))
   assert.equal(sourceSpanForRange(body, source, range).text, '**this part** and $x^2$')
 })
+
+test('a docs app route in authored markdown stays a whole-document navigation link', () => {
+  const route = '/docs/qtm285-book/app/book/chapters/chapter-bootstrap.html'
+  const body = rendered(`[the whole chapter](${route})`)
+  const link = body.querySelector('a.chat-link')
+  assert.equal(link?.getAttribute('href'), route)
+  assert.equal(link?.target, '_blank')
+  assert.equal(link?.textContent, 'the whole chapter')
+  assert.equal(body.querySelector('.ref-chip-place'), null)
+})
+
+test('a bare docs app route becomes a clickable whole-document navigation link', () => {
+  const route = '/docs/qtm285-book/app/book/chapters/chapter-bootstrap.html'
+  const body = rendered(`Open ${route} now.`)
+  const link = body.querySelector('a.chat-link')
+  assert.equal(link?.getAttribute('href'), route)
+  assert.equal(link?.textContent, route)
+  assert.equal(body.querySelector('.ref-chip-place'), null)
+})
+
+test('a passage route still renders as a place chip', () => {
+  const route = '/docs/qtm285-book/chapters/chapter-bootstrap.html#L420'
+  const body = rendered(`[the passage](${route})`)
+  const chip = body.querySelector('.ref-chip-place')
+  assert.equal(chip?.dataset.docUrl, '/docs/qtm285-book/chapters/chapter-bootstrap.html')
+  assert.equal(chip?.dataset.line, '420')
+  assert.equal(chip?.textContent?.includes('the passage'), true)
+  assert.equal(body.querySelector('a.chat-link'), null)
+})

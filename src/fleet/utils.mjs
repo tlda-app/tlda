@@ -462,8 +462,29 @@ export function renderMarkdown(html, extraMacros) {
 // slash blah, slash blah"). It renders as a chip; dragging or clicking it
 // puts a card of that place on the canvas.
 const DOC_PLACE_RE = /^(?:https?:\/\/[^/\s"]+)?(\/docs\/([^/"#?\s]+)\/(?:history\/shadow-([0-9a-f]{7,40})\/quarto\/)?([^"#?\s]+?\.html))(?:#L(\d+))?$/i
+// The app presentation route names a whole current document. It is navigation,
+// not a place to attach as a canvas card.
+const DOC_APP_ROUTE_RE = /^(?:https?:\/\/[^/\s"#]+)?\/docs\/[^/"#?\s]+\/app\/[^"#?\s]+\.html(?:\?[^#"\s]*)?(?:#[^"\s]*)?$/i
+
+function isDocAppRoute(href) {
+  return DOC_APP_ROUTE_RE.test(String(href))
+}
+
+function addChatLinkClass(anchor) {
+  if (/\bclass="[^"]*\bchat-link\b[^"]*"/.test(anchor)) return anchor
+  if (/\bclass="([^"]*)"/.test(anchor)) {
+    return anchor.replace(/\bclass="([^"]*)"/, (_, classes) => `class="${classes} chat-link"`)
+  }
+  return anchor.replace(/^<a\b/i, '<a class="chat-link"')
+}
+
+function docAppNavigationLink(href) {
+  if (!isDocAppRoute(href)) return null
+  return `<a href="${href}" target="_blank" class="chat-link">${href}</a>`
+}
 
 function docPlaceChip(href, label) {
+  if (isDocAppRoute(href)) return null
   const m = String(href).match(DOC_PLACE_RE)
   if (!m) return null
   const [, url, project, version, file, line] = m
@@ -476,6 +497,7 @@ function docPlaceChip(href, label) {
 function docPlaceChips(html) {
   // Authored links: `[text](/docs/...#L420)`, and bare URLs linkified above.
   html = html.replace(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g, (whole, href, inner) => {
+    if (isDocAppRoute(href)) return addChatLinkClass(whole)
     const bare = inner === href
     return docPlaceChip(href, bare ? '' : inner) || whole
   })
@@ -491,8 +513,8 @@ function docPlaceChips(html) {
       return segment
     }
     if (inCode > 0 || inAnchor > 0) return segment
-    return segment.replace(/(^|[\s(])(\/docs\/[^\s<>"')]+?\.html(?:#L\d+)?)(?=$|[\s).,;!?])/g,
-      (whole, before, href) => `${before}${docPlaceChip(href, '') || href}`)
+    return segment.replace(/(^|[\s(])(\/docs\/[^<>"')\s]+?\.html(?:\?[^<>"')\s]*)?(?:#[^<>"')\s]*)?)(?=$|[\s).,;!?])/g,
+      (whole, before, href) => `${before}${docAppNavigationLink(href) || docPlaceChip(href, '') || href}`)
   })
 }
 
