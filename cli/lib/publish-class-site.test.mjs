@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { checkoutRemoteUrl, classSiteRefusal, commitAndPushClassSite, configuredPublicationTarget, deletionsFromPublish, remoteIsConfiguredTarget, stagePublishedTree, writePublishedTree } from './publish-class-site.mjs'
+import { checkoutRemoteUrl, classSiteRefusal, commitAndPushClassSite, configuredPublicationTarget, deletionsFromPublish, remoteIsConfiguredTarget, stagePublishedTree, writePublishedTree, wholePublicationPlan, publicationFileInventory, publicationWorkflowInputs } from './publish-class-site.mjs'
 
 const sha = (text) => createHash('sha256').update(Buffer.from(text)).digest('hex')
 
@@ -95,6 +95,106 @@ test('publishing removes a page the build no longer produces', async () => {
     rmSync(staging, { recursive: true, force: true })
     rmSync(checkout, { recursive: true, force: true })
   }
+})
+
+test('whole publication withdraws tracked files while preserving inputs and nested local state', async () => {
+  const checkout = classSite()
+  const staging = mkdtempSync(join(tmpdir(), 'whole-publication-'))
+  try {
+    writeFileSync(join(checkout, '.gitignore'), 'static/book/local.txt\n')
+    writeFileSync(join(checkout, 'withdrawn.html'), 'old root public page')
+    execFileSync('git', ['-C', checkout, 'add', '.gitignore', 'withdrawn.html'])
+    execFileSync('git', ['-C', checkout, 'commit', '--quiet', '-m', 'local ignore'])
+    writeFileSync(join(checkout, 'static/book/local.txt'), 'local bytes')
+    mkdirSync(join(staging, 'static/book'), { recursive: true })
+    writeFileSync(join(staging, 'static/book/new.html'), 'new public page')
+    const inputs = ['README.md', '.gitignore']
+    const plan = await wholePublicationPlan({ staging, checkout, repositoryInputs: inputs })
+    assert.deepEqual(plan.removed, ['static/book/withdrawn.html', 'withdrawn.html'])
+    await writePublishedTree({ staging, checkout, subdirectory: '.', wholeTreeInputs: inputs })
+    assert.equal(existsSync(join(checkout, 'static/book/withdrawn.html')), false)
+    assert.equal(existsSync(join(checkout, 'withdrawn.html')), false)
+    assert.equal(readFileSync(join(checkout, 'static/book/local.txt'), 'utf8'), 'local bytes')
+    assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'not part of the published tree')
+    assert.deepEqual(await publicationFileInventory(checkout, plan.paths), await publicationFileInventory(staging, plan.incoming))
+    const uncommitted = await wholePublicationPlan({ staging, checkout, repositoryInputs: inputs, resumeReviewed: true })
+    assert.equal(uncommitted.matchesReviewed, true)
+    await writePublishedTree({ staging, checkout, subdirectory: '.', wholeTreeInputs: inputs, resumeReviewed: true })
+    assert.equal(execFileSync('git', ['-C', checkout, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim(), 'local ignore')
+    writeFileSync(join(checkout, 'README.md'), 'unrelated source edit')
+    writeFileSync(join(checkout, 'notes.txt'), 'unrelated untracked notes')
+    const first = await commitAndPushClassSite({ checkout, subdirectory: '.', project: 'course', revision: 'a'.repeat(40), push: false, exactPaths: plan.paths })
+    assert.equal(first.changed, true)
+    assert.equal(execFileSync('git', ['-C', checkout, 'show', 'HEAD:README.md'], { encoding: 'utf8' }), 'not part of the published tree')
+    assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'unrelated source edit')
+    assert.equal(execFileSync('git', ['-C', checkout, 'ls-files', 'notes.txt'], { encoding: 'utf8' }), '')
+    const again = await writePublishedTree({ staging, checkout, subdirectory: '.', wholeTreeInputs: inputs })
+    assert.equal((await commitAndPushClassSite({ checkout, subdirectory: '.', project: 'course', push: false, exactPaths: again.paths })).changed, false)
+  } finally { rmSync(checkout, { recursive: true, force: true }); rmSync(staging, { recursive: true, force: true }) }
+})
+
+test('whole publication refuses repository, ordinary local, ignored and directory collisions before deletion', async () => {
+  for (const name of ['README.md', 'local.txt', 'static/book/local.txt', 'static/book', 'static/book/withdrawn.html/child.html']) {
+    const checkout = classSite()
+    const staging = mkdtempSync(join(tmpdir(), 'whole-collision-'))
+    try {
+      writeFileSync(join(checkout, '.gitignore'), 'static/book/local.txt\n')
+      writeFileSync(join(checkout, 'local.txt'), 'ordinary local')
+      writeFileSync(join(checkout, 'static/book/local.txt'), 'ignored local')
+      mkdirSync(join(staging, name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : '.'), { recursive: true })
+      writeFileSync(join(staging, name), 'incoming')
+      await assert.rejects(writePublishedTree({ staging, checkout, subdirectory: '.', wholeTreeInputs: ['README.md', '.gitignore'] }), /collides|conflict/)
+      assert.equal(readFileSync(join(checkout, 'static/book/withdrawn.html'), 'utf8'), 'a page he pulled')
+      assert.equal(readFileSync(join(checkout, 'local.txt'), 'utf8'), 'ordinary local')
+    } finally { rmSync(checkout, { recursive: true, force: true }); rmSync(staging, { recursive: true, force: true }) }
+  }
+})
+
+test('whole publication retry sends only the single exact reviewed commit after a refused push', async () => {
+  const checkout = classSite()
+  const bare = mkdtempSync(join(tmpdir(), 'whole-publication-remote-'))
+  try {
+    execFileSync('git', ['init', '--quiet', '--bare', bare])
+    execFileSync('git', ['-C', checkout, 'remote', 'add', 'origin', bare])
+    execFileSync('git', ['-C', checkout, 'push', '--quiet', 'origin', 'HEAD:main'])
+    const before = execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim()
+    const hook = join(bare, 'hooks/pre-receive')
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n'); chmodSync(hook, 0o755)
+    writeFileSync(join(checkout, 'static/book/one.html'), 'reviewed chapter')
+    const publicationTree = await publicationFileInventory(checkout, ['static/book/withdrawn.html', 'static/book/one.html'], { gitObjects: true })
+    const options = { checkout, subdirectory: '.', project: 'course', revision: 'a'.repeat(64), publicationTree,
+      publicationRoot: 'a'.repeat(64), publicationInputs: ['README.md'], exactPaths: ['static/book/one.html'] }
+    await assert.rejects(commitAndPushClassSite(options))
+    const pending = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+    assert.notEqual(pending, before)
+    assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), before)
+    await assert.rejects(commitAndPushClassSite({ ...options, publicationTree: publicationTree.map(file => ({ ...file, blob: 'b'.repeat(40) })) }), /Committed public bytes differ/)
+    assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), before)
+    rmSync(hook)
+    const retried = await commitAndPushClassSite(options)
+    assert.equal(retried.pushed, true)
+    assert.equal(retried.commit, pending)
+    assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), pending)
+    assert.equal((await commitAndPushClassSite(options)).pushed, false)
+    writeFileSync(join(checkout, 'README.md'), 'unrelated committed change')
+    execFileSync('git', ['-C', checkout, 'add', 'README.md'])
+    execFileSync('git', ['-C', checkout, 'commit', '--quiet', '-m', `unrelated\n\nTlda-Publication-Root: ${'a'.repeat(64)}`])
+    await assert.rejects(commitAndPushClassSite(options), /not the single exact reviewed publication/)
+    assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), pending)
+  } finally { rmSync(checkout, { recursive: true, force: true }); rmSync(bare, { recursive: true, force: true }) }
+})
+
+test('whole publication reads upload inputs from the committed workflow despite unrelated working edits', async () => {
+  const checkout = classSite()
+  try {
+    const workflow = '.github/workflows/pages.yml'
+    mkdirSync(join(checkout, '.github/workflows'), { recursive: true })
+    writeFileSync(join(checkout, workflow), `env:\n  TLDA_PUBLICATION_REPOSITORY_INPUTS: '["README.md"]'\n`)
+    execFileSync('git', ['-C', checkout, 'add', workflow])
+    execFileSync('git', ['-C', checkout, 'commit', '--quiet', '-m', 'workflow'])
+    writeFileSync(join(checkout, workflow), `env:\n  TLDA_PUBLICATION_REPOSITORY_INPUTS: '["wrong"]'\n`)
+    assert.deepEqual(await publicationWorkflowInputs({ checkout, workflow }), ['.github', 'README.md'])
+  } finally { rmSync(checkout, { recursive: true, force: true }) }
 })
 
 test('a publish commits, and publishing the same thing again changes nothing', async () => {

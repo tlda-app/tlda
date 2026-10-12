@@ -18,11 +18,13 @@
 import { execFile as execFileCb, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 
 import { promisify } from 'node:util'
+import { parse as parseYaml } from 'yaml'
+import { gitBlobId } from '../../shared/git-blob-id.mjs'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -94,7 +96,88 @@ const CLASS_SITE_REPOSITORIES = [/qtm285\.github\.io/i]
 export function configuredPublicationTarget(courseRelease) {
   const repository = courseRelease?.publication?.repository
   if (typeof repository !== 'string' || !repository) return null
-  return { repository, url: courseRelease.publication.url || null }
+  return { repository, url: courseRelease.publication.url || null,
+    ...(courseRelease.publication.workflow ? { workflow: courseRelease.publication.workflow } : {}) }
+}
+
+/** The existing destination workflow declares which tracked files are inputs. */
+export async function publicationWorkflowInputs({ checkout, workflow }) {
+  if (typeof workflow !== 'string' || !/^\.github\/workflows\/[^/]+\.ya?ml$/.test(workflow)) {
+    throw new Error('Whole publication requires its explicit destination workflow path')
+  }
+  const { stdout } = await execFileAsync('git', ['-C', checkout, 'show', `HEAD:${workflow}`], { encoding: 'utf8' })
+  const document = parseYaml(stdout)
+  const inputs = JSON.parse(document?.env?.TLDA_PUBLICATION_REPOSITORY_INPUTS || 'null')
+  if (!Array.isArray(inputs) || inputs.some(value => typeof value !== 'string' || !value || /[/\\\0]/.test(value) || value === '.' || value === '..' || value === '.git')) {
+    throw new Error('The publication workflow must declare exact repository input roots as a JSON array')
+  }
+  return [...new Set(['.github', ...inputs])]
+}
+
+const underRoot = (path, root) => path === root || path.startsWith(`${root}/`)
+const overlaps = (a, b) => underRoot(a, b) || underRoot(b, a)
+
+async function repositoryPaths(checkout, ...args) {
+  const { stdout } = await execFileAsync('git', ['-C', checkout, 'ls-files', '-z', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  return stdout.split('\0').filter(Boolean)
+}
+
+/** Exact tracked public changes; local files are never a deletion candidate. */
+export async function wholePublicationPlan({ staging, checkout, repositoryInputs, resumeReviewed = false }) {
+  const incoming = await filesUnder(staging)
+  const tracked = await repositoryPaths(checkout, '--cached')
+  const local = [...await repositoryPaths(checkout, '--others', '--exclude-standard'),
+    ...await repositoryPaths(checkout, '--others', '--ignored', '--exclude-standard')]
+  const publicPaths = tracked.filter(path => !repositoryInputs.some(root => underRoot(path, root)))
+  const paths = [...new Set([...publicPaths, ...incoming])].sort()
+  let matchesReviewed = false
+  if (resumeReviewed) {
+    try {
+      matchesReviewed = JSON.stringify(await publicationFileInventory(staging, incoming)) === JSON.stringify(await publicationFileInventory(checkout, paths))
+    } catch (error) { if (error.code !== 'EISDIR' && error.code !== 'ENOTDIR') throw error }
+  }
+  for (const path of incoming) {
+    if (path === '.git' || path.startsWith('.git/') || repositoryInputs.some(root => overlaps(path, root))) throw new Error(`Incoming publication collides with repository input ${path}; nothing written`)
+    const collision = local.find(other => overlaps(path, other) && !(matchesReviewed && other === path))
+    if (collision) throw new Error(`Incoming publication ${path} collides with local file ${collision}; nothing written`)
+    const parts = path.split('/')
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const current = parts.slice(0, depth).join('/')
+      let info
+      try { info = await lstat(join(checkout, current)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+      if (info.isSymbolicLink() || (depth < parts.length ? !info.isDirectory() : !info.isFile())) {
+        throw new Error(`Incoming publication ${path} has a file/directory conflict at ${current}; nothing written`)
+      }
+    }
+  }
+  // An ignored new filename would be copied but omitted from the Git upload.
+  const check = execFileAsync('git', ['-C', checkout, 'check-ignore', '--no-index', '-z', '--stdin'], { encoding: 'utf8' })
+  check.child.stdin.end(incoming.join('\0') + '\0')
+  let ignored = ''
+  try { ignored = (await check).stdout } catch (error) { if (error.code !== 1) throw error }
+  if (ignored) throw new Error(`Publication path is ignored by the destination: ${ignored.split('\0').filter(Boolean).join(', ')}; nothing written`)
+  const removed = publicPaths.filter(path => !incoming.includes(path))
+  for (const path of removed) {
+    let info
+    try { info = await lstat(join(checkout, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+    if (!info.isFile() && !info.isSymbolicLink()) throw new Error(`Withdrawn publication file ${path} is now a directory; nothing written`)
+  }
+  return { incoming, trackedPublic: publicPaths, removed, paths, matchesReviewed }
+}
+
+export async function publicationFileInventory(root, paths, { gitObjects = false } = {}) {
+  const files = []
+  for (const path of [...new Set(paths)].sort()) {
+    let content
+    try { content = await readFile(join(root, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+    files.push({ path, sha256: createHash('sha256').update(content).digest('hex'), ...(gitObjects ? { blob: gitBlobId(content) } : {}) })
+  }
+  return files
+}
+
+export async function repositoryInputInventory(checkout, repositoryInputs) {
+  const tracked = await repositoryPaths(checkout, '--cached')
+  return publicationFileInventory(checkout, tracked.filter(path => repositoryInputs.some(root => underRoot(path, root))))
 }
 
 /** Whether a checkout's remote is the repository the course names. */
@@ -235,12 +318,29 @@ export async function deletionsFromPublish({ staging, checkout, subdirectory, ro
  * and the bootstrap deck from the 62-deletion incident. So wholesale is kept
  * and the removals are SPLIT: see `deletionsFromPublish`.
  */
-export async function writePublishedTree({ staging, checkout, subdirectory, allowDeletions = false }) {
+export async function writePublishedTree({ staging, checkout, subdirectory, allowDeletions = false, wholeTreeInputs = null, resumeReviewed = false }) {
   if (!existsSync(join(checkout, '.git'))) {
     throw new Error(`${checkout} is not a git checkout — publishing commits and pushes, so it needs one`)
   }
   const destination = resolve(checkout, subdirectory)
   const checkoutRoot = resolve(checkout)
+  if (wholeTreeInputs) {
+    if (destination !== checkoutRoot) throw new Error('Whole publication must target the checkout root')
+    const plan = await wholePublicationPlan({ staging, checkout, repositoryInputs: wholeTreeInputs, resumeReviewed })
+    const preserved = await repositoryInputInventory(checkout, wholeTreeInputs)
+    const expected = await publicationFileInventory(staging, plan.incoming)
+    for (const path of plan.removed) await rm(join(checkout, path), { force: true })
+    for (const path of plan.incoming) {
+      await mkdir(dirname(join(checkout, path)), { recursive: true })
+      await cp(join(staging, path), join(checkout, path))
+    }
+    const actual = await publicationFileInventory(checkout, plan.paths)
+    const afterInputs = await repositoryInputInventory(checkout, wholeTreeInputs)
+    if (JSON.stringify(expected) !== JSON.stringify(actual) || JSON.stringify(preserved) !== JSON.stringify(afterInputs)) {
+      throw new Error('Written publication differs from reviewed public files or changed repository inputs; nothing committed')
+    }
+    return { destination, removed: plan.removed.length, paths: plan.paths }
+  }
   if (destination !== checkoutRoot && !destination.startsWith(`${checkoutRoot}${sep}`)) {
     throw new Error(`${subdirectory} resolves outside ${checkout}; nothing was written`)
   }
@@ -282,14 +382,65 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
  * again is how somebody checks the first one worked. Everything else throws,
  * because a publish that did not publish must never read like one that did.
  */
-export async function commitAndPushClassSite({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true }) {
+export async function commitAndPushClassSite({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true, exactPaths = null, publicationRoot = null, publicationInputs = null, publicationTree = null }) {
   const git = async (...args) => (await execFileAsync('git', args, { cwd: checkout, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout
-  await git('add', '--all', '--', subdirectory)
+  let pendingCommit = null
+  if (publicationRoot) {
+    if (!exactPaths || !publicationInputs || !publicationTree || !/^[a-f0-9]{64}$/.test(publicationRoot)) throw new Error('Whole publication requires exact reviewed paths, inputs, bytes and root')
+    if (push) {
+      const remoteHead = (await git('ls-remote', remote, `refs/heads/${branch}`)).trim().split(/\s+/)[0]
+      if (!/^[a-f0-9]{40}$/.test(remoteHead)) throw new Error(`Cannot identify remote ${branch}; nothing committed or pushed`)
+      const head = (await git('rev-parse', 'HEAD')).trim()
+      if (head !== remoteHead) {
+        const parents = (await git('show', '-s', '--format=%P', 'HEAD')).trim().split(/\s+/)
+        const message = await git('show', '-s', '--format=%B', 'HEAD')
+        const changes = (await git('diff-tree', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', 'HEAD')).split('\0').filter(Boolean)
+        if (parents.length !== 1 || parents[0] !== remoteHead || !message.split('\n').includes(`Tlda-Publication-Root: ${publicationRoot}`)
+          || changes.some(path => publicationInputs.some(root => underRoot(path, root)))) {
+          throw new Error(`Local HEAD ${head} differs from remote ${remoteHead} and is not the single exact reviewed publication commit; nothing committed or pushed`)
+        }
+        pendingCommit = head
+      }
+    }
+  }
+  const verifyCommittedPublication = async () => {
+    if (!publicationRoot) return
+    const records = (await git('ls-tree', '-r', '--full-tree', '-z', 'HEAD')).split('\0').filter(Boolean)
+    const actual = records.map(record => {
+      const split = record.indexOf('\t')
+      const [mode, type, blob] = record.slice(0, split).split(' ')
+      return { path: record.slice(split + 1), blob, type, mode }
+    }).filter(file => !publicationInputs.some(root => underRoot(file.path, root)))
+    if (actual.some(file => file.type !== 'blob' || file.mode !== '100644' && file.mode !== '100755')) throw new Error('Committed publication contains a link or non-file; nothing pushed')
+    const sort = (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+    const expected = publicationTree.map(({ path, blob }) => ({ path, blob })).sort(sort)
+    const committed = actual.map(({ path, blob }) => ({ path, blob })).sort(sort)
+    if (JSON.stringify(expected) !== JSON.stringify(committed)) throw new Error('Committed public bytes differ from the exact reviewed destination tree; nothing pushed')
+  }
+  if (exactPaths) {
+    const temporary = await mkdtemp(join(tmpdir(), 'tlda-publication-paths-'))
+    try {
+      const pathspec = join(temporary, 'paths')
+      await writeFile(pathspec, exactPaths.map(path => `:(literal)${path}`).join('\0') + '\0')
+      await git('add', '--all', `--pathspec-from-file=${pathspec}`, '--pathspec-file-nul')
+    } finally { await rm(temporary, { recursive: true, force: true }) }
+    const allStaged = (await git('diff', '--cached', '--name-only', '-z')).split('\0').filter(Boolean)
+    if (allStaged.some(path => !exactPaths.includes(path))) throw new Error('Unreviewed paths are staged; nothing committed')
+  } else await git('add', '--all', '--', subdirectory)
   const staged = (await git('diff', '--cached', '--name-only', '--', subdirectory)).split('\n').filter(Boolean)
-  if (staged.length === 0) return { changed: false, files: 0, commit: null, pushed: false }
+  if (staged.length === 0) {
+    await verifyCommittedPublication()
+    if (pendingCommit) {
+      await git('push', remote, `HEAD:${branch}`)
+      return { changed: false, files: 0, commit: pendingCommit, pushed: true }
+    }
+    return { changed: false, files: 0, commit: null, pushed: false }
+  }
+  if (pendingCommit) throw new Error('The pending reviewed publication has additional changes; nothing committed or pushed')
   const stamp = revision ? `@${revision.slice(0, 7)}` : ''
-  await git('commit', '--quiet', '--message', `Publish ${project}${stamp} to the class site`)
+  await git('commit', '--quiet', '--message', `Publish ${project}${stamp} to the class site${publicationRoot ? `\n\nTlda-Publication-Root: ${publicationRoot}` : ''}`)
   const commit = (await git('rev-parse', 'HEAD')).trim()
+  await verifyCommittedPublication()
   if (!push) return { changed: true, files: staged.length, commit, pushed: false }
   await git('push', remote, `HEAD:${branch}`)
   return { changed: true, files: staged.length, commit, pushed: true }

@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
  * SOURCE MAPS DO NOT GO OUT. They are 32MB of the 49MB build and they are for
  * whoever is debugging the app, not for a course site.
  */
-export async function patchStagedTreeForDestination({ staging, distDir, configDir, document = null }) {
+export async function publicationDestinationConfig(configDir) {
   const previousConfigDir = process.env.TLDA_CONFIG_DIR
   const previousEnv = process.env.TLDA_ENV
   process.env.TLDA_CONFIG_DIR = resolve(configDir)
@@ -41,6 +41,33 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
     if (previousEnv !== undefined) process.env.TLDA_ENV = previousEnv
   }
 
+  return config
+}
+
+/** Retarget the reviewed shell without replacing its reviewed asset bundle. */
+export async function patchPublishedShellForDestination({ staging, configDir }) {
+  const config = await publicationDestinationConfig(configDir)
+  await patchPublishedShell(staging, config)
+  return config
+}
+
+async function patchPublishedShell(staging, config) {
+  const shellSource = join(staging, 'app.html')
+  await writeFile(shellSource, renderPublishedShell(await readFile(shellSource, 'utf8'), config))
+}
+
+/** Retarget the existing shell and its references, keeping its asset bundle. */
+export function renderPublishedShell(source, config) {
+  const raw = source.replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
+  const tag = `<script>window.__TLDA_CONFIG__=${JSON.stringify(config)}</script>`
+  const withConfig = raw.includes('<script type="module"')
+    ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
+    : raw.replace('</head>', `${tag}\n</head>`)
+  return rebaseShellAssets(withConfig, config.basePath)
+}
+
+export async function patchStagedTreeForDestination({ staging, distDir, configDir, document = null }) {
+  const config = await publicationDestinationConfig(configDir)
   const shellSource = join(distDir, 'index.html')
   if (!existsSync(shellSource)) {
     throw new Error(`${distDir} holds no index.html, so there is no app to put in the copy — run the client build first`)
@@ -54,13 +81,8 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
       && basename(source) !== '.DS_Store',
   })
 
-  const tag = `<script>window.__TLDA_CONFIG__=${JSON.stringify(config)}</script>`
-  const raw = (await readFile(shellSource, 'utf8')).replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
-  const withConfig = raw.includes('<script type="module"')
-    ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
-    : raw.replace('</head>', `${tag}\n</head>`)
-  const html = rebaseShellAssets(withConfig, config.basePath)
-  await writeFile(join(staging, 'app.html'), html)
+  await cp(shellSource, join(staging, 'app.html'))
+  await patchPublishedShell(staging, config)
 
   // A copy whose pages are files needs the list of them as a file too. The
   // server answers `/docs/manifest.json` by walking its projects directory;
