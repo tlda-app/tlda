@@ -143,10 +143,16 @@ export function slideLabel(slide) {
  * oldest first, then marks with no slide. `messages` are chat events
  * ({ id, timestamp, text, metadata.chat_marks }).
  */
-export function formatChatPlan(messages, { deck = null } = {}) {
+export function formatChatPlan(messages, { deck = null, slideOrder = null } = {}) {
   const bySlide = new Map()
   const unplaced = []
   let count = 0
+  const currentOrderById = new Map()
+  if (Array.isArray(slideOrder)) {
+    for (const [index, id] of slideOrder.entries()) {
+      if (typeof id === 'string' && id) currentOrderById.set(id, index + 1)
+    }
+  }
   for (const msg of [...messages].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))) {
     for (const m of msg.metadata?.chat_marks || []) {
       if (m.status === YANK) continue
@@ -158,10 +164,12 @@ export function formatChatPlan(messages, { deck = null } = {}) {
       if (!m.slide) { unplaced.push(line); continue }
       // One group per slide: by its section id when it has one (the number
       // can differ between marks made before and after an insert).
-      // One group per slide id. The number recorded with the latest mark only
-      // orders the groups; it never decides which slide a mark is on.
+      // The current deck order resolves section ids for this plan. A stored
+      // number remains a fallback for ids absent from the deck.
       const key = m.slide.afterId ? `after:${m.slide.afterId}` : `#${m.slide.id}`
-      const order = (Number.isFinite(m.slide.n) ? m.slide.n : Infinity) + (m.slide.afterId ? 0.5 : 0)
+      const currentN = currentOrderById.get(m.slide.afterId || m.slide.id)
+      const baseN = Number.isFinite(currentN) ? currentN : (Number.isFinite(m.slide.n) ? m.slide.n : Infinity)
+      const order = baseN + (m.slide.afterId ? 0.5 : 0)
       if (!bySlide.has(key)) bySlide.set(key, { label: slideLabel(m.slide), order, lines: [] })
       const group = bySlide.get(key)
       group.order = order

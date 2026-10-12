@@ -88,6 +88,36 @@ test('the plan groups marks by slide in deck order, then unplaced, for one deck'
   assert.equal(formatChatPlan([other], { deck: 'rv' }), null)
 })
 
+test('current deck order handles slide_id-only marks and stale stored numbers', () => {
+  const later = addChatMark([], {
+    text, quote: 'the spread slide', status: 'live', by: 'a',
+    slide: { deck: 'rv', id: 'spread', title: 'Spread' },
+  }).mark
+  const earlier = addChatMark([], {
+    text, quote: 'the matrix slide', status: 'cut', by: 'a',
+    slide: { deck: 'rv', id: 'matrix', title: 'Matrix' },
+  }).mark
+  assert.equal(Object.hasOwn(later.slide, 'n'), false)
+  assert.equal(Object.hasOwn(earlier.slide, 'n'), false)
+
+  const message = { id: 4, timestamp: '2026-10-10T04:00:00Z', text, metadata: { chat_marks: [later, earlier] } }
+  const currentOrder = ['matrix', 'spread']
+  const expected = [
+    'slide #matrix "Matrix"', '  cut  chat#4  "the matrix slide"',
+    'slide #spread "Spread"', '  live  chat#4  "the spread slide"',
+  ].join('\n')
+  assert.equal(formatChatPlan([message], { deck: 'rv', slideOrder: currentOrder }), expected)
+
+  const stale = {
+    ...message,
+    metadata: { chat_marks: [
+      { ...later, slide: { ...later.slide, n: 1 } },
+      { ...earlier, slide: { ...earlier.slide, n: 2 } },
+    ] },
+  }
+  assert.equal(formatChatPlan([stale], { deck: 'rv', slideOrder: currentOrder }), expected)
+})
+
 test('marks on the same slide id group together even if its number changed', () => {
   const before = addChatMark([], { text, quote: 'the spread slide', status: 'cut', by: 'a', slide: { deck: 'rv', n: 6, id: 'spread', title: 'Spread' } }).mark
   const after = addChatMark([], { text, quote: 'same center different widths', status: 'live', by: 'a', slide: { deck: 'rv', n: 7, id: 'spread', title: 'Spread' } }).mark

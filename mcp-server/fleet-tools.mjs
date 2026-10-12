@@ -3933,7 +3933,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     try {
       const data = await mcpFleetTransport.ephemeral('chat-plan', { ...(args.since ? { since: args.since } : {}) });
       if (!data?.ok) return { content: [{ type: 'text', text: `chat_plan failed: ${data?.error || 'no reason given'}` }], isError: true };
-      const plan = formatChatPlan(data.events || [], { deck: args.deck });
+      const plan = formatChatPlan(data.events || [], { deck: args.deck, slideOrder: context.slideOrder });
       const scanned = (data.events || []).length;
       if (!plan) return { content: [{ type: 'text', text: `No marks for deck ${args.deck}${args.since ? ` since ${args.since}` : ''} (${scanned} marked message(s) in total, none about this deck). Mark his planning messages with chat_mark first.` }] };
       return { content: [{ type: 'text', text: `Plan for ${args.deck}, from his marked messages (live green, cut black, question orange; ✎ = his mark):\n\n${plan}` }] };

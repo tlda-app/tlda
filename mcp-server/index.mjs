@@ -4227,7 +4227,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   // Dispatch to fleet tools
-  const fleetResult = await handleFleetTool(name, args, { threadId, toolUseId });
+  const fleetContext = { threadId, toolUseId };
+  if (name === 'chat_plan' && args?.deck) {
+    try {
+      const resolved = await resolveDeckForRead(args.deck);
+      fleetContext.slideOrder = resolved.slides.map(slide => slide.id);
+    } catch (e) {
+      return {
+        content: [{ type: 'text', text: `chat_plan cannot resolve the current deck order: ${e.message}` }],
+        isError: true,
+      };
+    }
+  }
+  const fleetResult = await handleFleetTool(name, args, fleetContext);
   if (fleetResult !== null) return fleetResult;
 
   return {
