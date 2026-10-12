@@ -7,7 +7,7 @@ import path from 'node:path'
 import { ClassroomStore } from '../server/lib/classroom-store.mjs'
 import { classroomPrincipal, createClassroomRouter } from '../server/routes/classroom.mjs'
 
-async function serverFixture({ resolveSubmissionBuild = async contentRef => ({ buildStatus: contentRef === 'hw1-ada' ? 'success' : 'missing', buildAt: '2026-09-02T03:41:51Z' }) } = {}) {
+async function serverFixture({ readIssuedTemplate, resolveSubmissionBuild = async contentRef => ({ buildStatus: contentRef === 'hw1-ada' ? 'success' : 'missing', buildAt: '2026-09-02T03:41:51Z' }) } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-classroom-api-'))
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
@@ -18,7 +18,7 @@ async function serverFixture({ resolveSubmissionBuild = async contentRef => ({ b
   store.submit({ assignmentId: 'hw1', studentId: 'ada', contentRef: 'hw1-ada' })
   store.addFeedback({ id: 'draft', assignmentId: 'hw1', studentId: 'ada', title: 'Draft', text: 'Private.' })
   const app = express(); app.use(express.json())
-  app.use('/api/classroom', createClassroomRouter({ store, resolveRegistrationAccess: req => req.headers.authorization === 'Bearer read-access', resolveManifestAccess: req => req.query.token === 'read-access', resolveLinkAccessToken: () => 'read-access', resolveSubmissionBuild, resolveTemplateVersion(docKey) {
+  app.use('/api/classroom', createClassroomRouter({ store, readIssuedTemplate, resolveRegistrationAccess: req => req.headers.authorization === 'Bearer read-access', resolveManifestAccess: req => req.query.token === 'read-access', resolveLinkAccessToken: () => 'read-access', resolveSubmissionBuild, resolveTemplateVersion(docKey) {
     if (docKey !== 'hw1-handout') throw new Error('template document not found')
     return 'build-abc'
   }, resolvePrincipal(req, classroomStore) {
@@ -420,6 +420,40 @@ test('only instructor can freeze the generated handout reference', async () => {
     assert.equal(changed.status, 409)
     const missing = await f.request('/assignments/hw1/template', 'instructor', { method: 'PUT', body: JSON.stringify({ templateDocKey: 'other' }) })
     assert.equal(missing.status, 404)
+  } finally { f.close() }
+})
+
+test('issued freeze verifies before recording, and a later read failure stops the upload', async () => {
+  let fail = true
+  let reads = 0
+  const tree = 'c'.repeat(40)
+  const f = await serverFixture({ readIssuedTemplate: async tuple => {
+    reads += 1
+    assert.equal(tuple.templateVersion, 'a'.repeat(40))
+    if (fail) throw new Error('source origin: issued archive is absent from frozen build tree')
+    return { buildTree: tree, content: 'issued template' }
+  } })
+  try {
+    const tuple = { templateDocKey: 'course-index', templateVersion: 'a'.repeat(40), templateFile: 'master/master.qmd',
+      templateSourceEnvironment: 'source', templateArchiveFile: 'handouts/master.zip', templateSha256: 'b'.repeat(64) }
+    const init = { method: 'PUT', body: JSON.stringify(tuple) }
+    assert.equal((await f.request('/assignments/hw1/template', 'ada', init)).status, 403)
+    assert.equal(reads, 0)
+    const refused = await f.request('/assignments/hw1/template', 'instructor', init)
+    assert.equal(refused.status, 409)
+    assert.match((await refused.json()).error, /issued archive is absent/)
+    assert.equal(f.store.getAssignment('hw1').templateVersion, null)
+    fail = false
+    const frozen = await f.request('/assignments/hw1/template', 'instructor', init)
+    assert.equal(frozen.status, 200)
+    assert.equal((await frozen.json()).templateBuildTree, tree)
+    fail = true
+    const upload = await f.request('/assignments/hw1/submissions/grace/upload', 'grace', {
+      method: 'POST', headers: { 'content-type': 'application/zip' }, body: Buffer.from('uninspected upload'),
+    })
+    assert.equal(upload.status, 409)
+    assert.match((await upload.json()).error, /not checked or stored/)
+    assert.equal(f.store.getSubmission('hw1', 'grace'), null)
   } finally { f.close() }
 })
 

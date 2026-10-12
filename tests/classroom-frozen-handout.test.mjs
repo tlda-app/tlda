@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { unzipSync, strFromU8 } from 'fflate'
+import { unzipSync, zipSync, strFromU8 } from 'fflate'
+import { createHash } from 'node:crypto'
 import { createSourceLifecycleStore } from '../server/lib/source-lifecycle.mjs'
 import { materializeBuildInstance } from '../server/lib/build-instance.mjs'
-import { deriveClassroomHandout, frozenClassroomTemplate } from '../server/lib/classroom-handout.mjs'
+import { deriveClassroomHandout, frozenClassroomTemplate, frozenClassroomArchiveTemplate } from '../server/lib/classroom-handout.mjs'
 import { classroomTemplateSource, classroomTemplateVersion } from '../server/routes/classroom.mjs'
 
 const MASTER = 'homework/master.qmd'
@@ -59,6 +60,32 @@ test('comparison and archive remain on the frozen tree after current source and 
   assert.notDeepEqual(advanced, before)
   assert.equal(strFromU8(advanced['master/master.qmd']), laterMaster.replace('SOLUTION', 'ANSWER'))
   assert.equal(await frozenClassroomTemplate('assignment-source', laterRevision, TEMPLATE, loadLifecycle), 'Changed comparison')
+})
+
+test('issued archive member stays frozen after source advance, with missing-member and digest controls', async t => {
+  const { git, commit, loadLifecycle } = await sourceStore(t)
+  const archiveFile = 'homework/handouts/master-handout.zip'
+  const memberFile = 'master/master.qmd'
+  const content = Buffer.from('The issued answer template')
+  const archive = Buffer.from(zipSync({ [memberFile]: content }))
+  const tree = await commit({ [archiveFile]: archive })
+  const revision = await commit({ [MASTER]: 'original' }, `source\n\nTlda-Build-Tree: ${tree}`)
+  await git.advanceHead('assignment-source', revision, null)
+  const tuple = { templateDocKey: 'assignment-source', templateVersion: revision, templateArchiveFile: archiveFile,
+    templateFile: memberFile, templateSha256: createHash('sha256').update(content).digest('hex') }
+  const before = await frozenClassroomArchiveTemplate(tuple, loadLifecycle)
+  assert.deepEqual(before.archive, archive)
+  assert.equal(Buffer.from(before.content, 'base64').toString(), content.toString())
+  const laterTree = await commit({ [archiveFile]: Buffer.from(zipSync({ [memberFile]: Buffer.from('Changed template') })) })
+  const laterRevision = await commit({ [MASTER]: 'advanced' }, `source\n\nTlda-Build-Tree: ${laterTree}`, revision)
+  await git.advanceHead('assignment-source', laterRevision, revision)
+  assert.equal(await git.head('assignment-source'), laterRevision)
+  assert.deepEqual(await frozenClassroomArchiveTemplate(tuple, loadLifecycle), before)
+  await assert.rejects(frozenClassroomArchiveTemplate({ ...tuple, templateVersion: laterRevision }, loadLifecycle), /differs from expected/)
+  await assert.rejects(frozenClassroomArchiveTemplate({ ...tuple, templateFile: 'master/missing.qmd' }, loadLifecycle), /has no member/)
+  await assert.rejects(frozenClassroomArchiveTemplate({ ...tuple, templateArchiveFile: 'missing.zip' }, loadLifecycle), /absent from build tree/)
+  await assert.rejects(frozenClassroomArchiveTemplate({ ...tuple, templateBuildTree: laterTree }, loadLifecycle), /differs from frozen/)
+  await assert.rejects(frozenClassroomArchiveTemplate({ ...tuple, templateFile: '../master.qmd' }, loadLifecycle), /exact relative path/)
 })
 
 test('missing frozen build tree refuses even when the authored revision carries usable source/tooling', async t => {

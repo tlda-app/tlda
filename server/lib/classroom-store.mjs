@@ -135,6 +135,9 @@ export class ClassroomStore {
     // student QMD. Freeze both paths so later mainFile edits cannot select a
     // different master from the same immutable build tree.
     if (!assignmentColumns.has('template_source_file')) this.db.exec('ALTER TABLE assignments ADD COLUMN template_source_file TEXT')
+    for (const column of ['template_source_environment', 'template_archive_file', 'template_sha256', 'template_build_tree']) {
+      if (!assignmentColumns.has(column)) this.db.exec(`ALTER TABLE assignments ADD COLUMN ${column} TEXT`)
+    }
     // The answer ids a submission actually contains. Problem-by-problem marking
     // pairs one exercise across every student, so the join key has to survive
     // upload rather than being re-derived by reparsing each archive.
@@ -468,10 +471,12 @@ export class ClassroomStore {
   }
   getAssignment(id) { return this.db.prepare(`SELECT id,course_id AS courseId,title,due_at AS dueAt,solutions_doc_key AS solutionsDocKey,
     solutions_version AS solutionsVersion,template_doc_key AS templateDocKey,template_version AS templateVersion,template_file AS templateFile,template_source_file AS templateSourceFile,
+    template_source_environment AS templateSourceEnvironment,template_archive_file AS templateArchiveFile,template_sha256 AS templateSha256,template_build_tree AS templateBuildTree,
     source_doc_key AS sourceDocKey,handout_doc_key AS handoutDocKey,handout_filter AS handoutFilter,solution_filter AS solutionFilter,
     book_page_file AS bookPageFile FROM assignments WHERE id=?`).get(id) || null }
   listAssignments(courseId) { return this.db.prepare(`SELECT id,course_id AS courseId,title,due_at AS dueAt,solutions_doc_key AS solutionsDocKey,
     solutions_version AS solutionsVersion,template_doc_key AS templateDocKey,template_version AS templateVersion,template_file AS templateFile,template_source_file AS templateSourceFile,
+    template_source_environment AS templateSourceEnvironment,template_archive_file AS templateArchiveFile,template_sha256 AS templateSha256,template_build_tree AS templateBuildTree,
     source_doc_key AS sourceDocKey,handout_doc_key AS handoutDocKey,handout_filter AS handoutFilter,solution_filter AS solutionFilter,
     book_page_file AS bookPageFile FROM assignments WHERE course_id=? ORDER BY due_at`).all(courseId) }
   /**
@@ -492,6 +497,7 @@ export class ClassroomStore {
     if (!docKey) return []
     return this.db.prepare(`SELECT id,course_id AS courseId,title,due_at AS dueAt,solutions_doc_key AS solutionsDocKey,
       solutions_version AS solutionsVersion,template_doc_key AS templateDocKey,template_version AS templateVersion,template_file AS templateFile,template_source_file AS templateSourceFile,
+    template_source_environment AS templateSourceEnvironment,template_archive_file AS templateArchiveFile,template_sha256 AS templateSha256,template_build_tree AS templateBuildTree,
       source_doc_key AS sourceDocKey,handout_doc_key AS handoutDocKey,handout_filter AS handoutFilter,solution_filter AS solutionFilter,
       book_page_file AS bookPageFile
       FROM assignments WHERE solutions_doc_key=? OR source_doc_key=? ORDER BY due_at`).all(docKey, docKey)
@@ -509,6 +515,7 @@ export class ClassroomStore {
     if (!bookPageFile || !courseId) return null
     return this.db.prepare(`SELECT id,course_id AS courseId,title,due_at AS dueAt,solutions_doc_key AS solutionsDocKey,
       solutions_version AS solutionsVersion,template_doc_key AS templateDocKey,template_version AS templateVersion,template_file AS templateFile,template_source_file AS templateSourceFile,
+    template_source_environment AS templateSourceEnvironment,template_archive_file AS templateArchiveFile,template_sha256 AS templateSha256,template_build_tree AS templateBuildTree,
       source_doc_key AS sourceDocKey,handout_doc_key AS handoutDocKey,handout_filter AS handoutFilter,solution_filter AS solutionFilter,
       book_page_file AS bookPageFile
       FROM assignments WHERE book_page_file=? AND course_id=?`).get(bookPageFile, courseId) || null
@@ -619,17 +626,20 @@ export class ClassroomStore {
       && owner.layerScope === 'common'
   }
 
-  freezeTemplate(assignmentId, { templateDocKey, templateVersion, templateFile = null, templateSourceFile = null }) {
+  freezeTemplate(assignmentId, { templateDocKey, templateVersion, templateFile = null, templateSourceFile = null,
+    templateSourceEnvironment = null, templateArchiveFile = null, templateSha256 = null, templateBuildTree = null }) {
     if (!templateDocKey || !templateVersion) throw new Error('templateDocKey and templateVersion are required')
     const assignment = this.getAssignment(assignmentId)
     if (!assignment) throw new Error('assignment not found')
     if (assignment.templateDocKey || assignment.templateVersion) {
       if (assignment.templateDocKey === templateDocKey && assignment.templateVersion === templateVersion
-        && assignment.templateFile === templateFile && assignment.templateSourceFile === templateSourceFile) return assignment
+        && assignment.templateFile === templateFile && assignment.templateSourceFile === templateSourceFile
+        && assignment.templateSourceEnvironment === templateSourceEnvironment && assignment.templateArchiveFile === templateArchiveFile
+        && assignment.templateSha256 === templateSha256 && assignment.templateBuildTree === templateBuildTree) return assignment
       throw new Error('assignment template is already frozen')
     }
-    this.db.prepare('UPDATE assignments SET template_doc_key=?,template_version=?,template_file=?,template_source_file=? WHERE id=?')
-      .run(templateDocKey, templateVersion, templateFile, templateSourceFile, assignmentId)
+    this.db.prepare('UPDATE assignments SET template_doc_key=?,template_version=?,template_file=?,template_source_file=?,template_source_environment=?,template_archive_file=?,template_sha256=?,template_build_tree=? WHERE id=?')
+      .run(templateDocKey, templateVersion, templateFile, templateSourceFile, templateSourceEnvironment, templateArchiveFile, templateSha256, templateBuildTree, assignmentId)
     return this.getAssignment(assignmentId)
   }
 

@@ -49,6 +49,7 @@ import { deriveBookCollections } from '../lib/book-collections.mjs'
 import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
+import { frozenClassroomArchiveTemplate } from '../lib/classroom-handout.mjs'
 import { changedTextRegions } from '../lib/changed-text-regions.mjs'
 import { compareCourseSurfaces, pageBuildCurrency, resolvePublishedBase } from '../lib/course-surface-marks.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
@@ -449,6 +450,24 @@ router.post('/', requireOperatorWrite, async (req, res) => {
     res.status(201).json(project)
   } catch (e) {
     res.status(409).json({ error: e.message })
+  }
+})
+
+// The exact issued archive is read by another configured tlda environment
+// through the existing server-to-server authentication boundary.
+router.get('/:name/issued-template/:revision', requirePromotionExport, async (req, res) => {
+  try {
+    validatePromotionName(req.params.name)
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: `Issued template source project ${req.params.name} is absent` })
+    const result = await frozenClassroomArchiveTemplate({
+      templateDocKey: req.params.name, templateVersion: req.params.revision,
+      templateFile: req.query.templateFile, templateArchiveFile: req.query.templateArchiveFile,
+      templateSha256: req.query.templateSha256, templateBuildTree: req.query.templateBuildTree || null,
+    })
+    const { archive, ...metadata } = result
+    res.json({ ...metadata, sourceEnvironment: getActiveEnvName(), ...(req.query.includeArchive === '1' ? { archive: archive.toString('base64') } : {}) })
+  } catch (error) {
+    res.status(409).json({ error: `Issued template ${req.params.name}@${req.params.revision}: ${error.message}` })
   }
 })
 

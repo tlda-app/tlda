@@ -178,6 +178,24 @@ test('the frozen template names a file, so it can be the handout QMD rather than
   } finally { f.close() }
 })
 
+test('an issued archive freeze retains every source coordinate and refuses replacement', () => {
+  const f = fixture()
+  try {
+    const tuple = { templateDocKey: 'course-index', templateVersion: 'a'.repeat(40), templateFile: 'master/master.qmd',
+      templateSourceEnvironment: 'source', templateArchiveFile: 'handouts/master.zip',
+      templateSha256: 'b'.repeat(64), templateBuildTree: 'c'.repeat(40) }
+    const frozen = f.store.freezeTemplate('hw1', tuple)
+    for (const [key, value] of Object.entries(tuple)) {
+      assert.equal(frozen[key], value)
+      assert.equal(f.store.listAssignments('qtm285')[0][key], value)
+    }
+    assert.deepEqual(f.store.freezeTemplate('hw1', tuple), frozen)
+    for (const key of ['templateSourceEnvironment', 'templateArchiveFile', 'templateSha256', 'templateBuildTree']) {
+      assert.throws(() => f.store.freezeTemplate('hw1', { ...tuple, [key]: 'changed' }), /already frozen/)
+    }
+  } finally { f.close() }
+})
+
 test('an older frozen assignment keeps its absent file coordinates without refreezing', () => {
   const f = fixture()
   try {

@@ -8,7 +8,7 @@ import { createProject, readProject, projectDir, replaceSourceFilesAsync, source
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
 import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
-import { deriveClassroomHandout, frozenClassroomTemplate } from '../lib/classroom-handout.mjs'
+import { deriveClassroomHandout, frozenClassroomTemplate, remoteFrozenClassroomTemplate } from '../lib/classroom-handout.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -369,12 +369,14 @@ export async function classroomTemplateSource(templateDocKey, templateVersion, t
  * student's mistake. An assignment with no frozen template simply does not get
  * that check — see `strayAnswers`, which makes no claim without one.
  */
-async function frozenTemplateSource(store, assignmentId, resolveTemplateSource) {
+async function frozenTemplateSource(store, assignmentId, resolveTemplateSource, readIssuedTemplate) {
   const assignment = store.getAssignment(assignmentId)
   if (!assignment?.templateDocKey || !assignment.templateVersion) return null
   try {
+    if (assignment.templateSourceEnvironment) return (await readIssuedTemplate(assignment)).content
     return await resolveTemplateSource(assignment.templateDocKey, assignment.templateVersion, assignment.templateFile)
   } catch (error) {
+    if (assignment.templateSourceEnvironment) throw error
     // A template that cannot be read must not block a hand-in. The check is
     // skipped and the reason reaches the log rather than the student.
     console.error(`[classroom] could not read template for ${assignmentId}:`, error)
@@ -389,7 +391,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   // The manifest and icon name a course and a project — neither is student
   // information — so they are open. The bearer check that used to sit here
@@ -851,7 +853,9 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const p = req.classroomPrincipal
     if (p.role === 'student' && p.courseId !== assignment.courseId) return res.status(403).json({ error: 'Forbidden' })
     try {
-      const archive = await deriveHandout({
+      const archive = assignment.templateSourceEnvironment
+        ? (await readIssuedTemplate(assignment, { includeArchive: true })).archive
+        : await deriveHandout({
         sourceDocKey: assignment.templateDocKey || assignment.sourceDocKey,
         sourceVersion: assignment.templateVersion,
         handoutFilter: assignment.handoutFilter,
@@ -868,9 +872,18 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   })
 
   router.put('/assignments/:assignmentId/template', instructorForAssignment, async (req, res) => {
-    const { templateDocKey, templateFile = null, templateSourceFile = null } = req.body || {}
+    const { templateDocKey, templateFile = null, templateSourceFile = null,
+      templateSourceEnvironment = null, templateVersion: issuedRevision = null,
+      templateArchiveFile = null, templateSha256 = null } = req.body || {}
     if (!templateDocKey) return res.status(400).json({ error: 'templateDocKey is required' })
     try {
+      if (templateSourceEnvironment) {
+        const tuple = { templateDocKey, templateFile, templateSourceFile, templateSourceEnvironment,
+          templateVersion: issuedRevision, templateArchiveFile, templateSha256 }
+        const verified = await readIssuedTemplate(tuple)
+        return res.json(store.freezeTemplate(req.params.assignmentId, { ...tuple, templateBuildTree: verified.buildTree }))
+      }
+      if (templateArchiveFile || templateSha256) throw new Error('issued archive freeze requires its explicit configured source environment')
       const templateVersion = await resolveTemplateVersion(templateDocKey)
       res.json(store.freezeTemplate(req.params.assignmentId, { templateDocKey, templateVersion, templateFile, templateSourceFile }))
     } catch (error) {
@@ -979,7 +992,10 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       const archive = Buffer.concat(chunks)
       if (!archive.length) return fail(422, { error: 'The upload was empty — no file bytes arrived.' })
 
-      const inspection = inspectSubmissionArchive(archive, { template: await frozenTemplateSource(store, assignmentId, resolveTemplateSource) })
+      let template
+      try { template = await frozenTemplateSource(store, assignmentId, resolveTemplateSource, readIssuedTemplate) }
+      catch (error) { return fail(409, { error: `The frozen issued template could not be read; this upload was not checked or stored. ${error.message}` }) }
+      const inspection = inspectSubmissionArchive(archive, { template })
       if (!inspection.ok) return fail(422, { error: 'This archive cannot be marked yet.', problems: inspection.errors })
 
       const contentRef = `submission-${assignmentId}-${studentId}`
