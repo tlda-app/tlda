@@ -38,7 +38,7 @@ export function isCanvasPageShape(s: unknown): boolean {
 }
 
 /**
- * The book deck strip in view, if any.
+ * The deck strip in view, if any, standalone or inside a book.
  *
  * A deck inside a book is reached by panning, not by teleporting, so no wrap
  * ever re-points HUD geometry at it — while the chapter it sits beside keeps
@@ -72,7 +72,7 @@ export function spatialDeckStripInView(editor: Editor): {
   } | null = null
   for (const shape of editor.getCurrentPageShapes()) {
     const like = asShapeLike(shape)
-    if (like.type !== 'html-page' || !like.meta?.spatialWorldDocument) continue
+    if (like.type !== 'html-page') continue
     const url = String((shape as { props?: { url?: unknown } }).props?.url || '')
     if (!url.includes('_tldaDeck=1')) continue
     const b = editor.getShapePageBounds(shape.id as TLShapeId)

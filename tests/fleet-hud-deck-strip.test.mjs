@@ -132,6 +132,23 @@ test('an unmeasured strip flows horizontally by declaration, not aspect', () => 
   assert.equal(flow, 'x')
 })
 
+test('a standalone deck with tall overflow keeps horizontal HUD flow while reading later slides', () => {
+  // Measured in the isolated Least Squares deck: overflow made the strip
+  // shorter than the 3:1 aspect threshold. It has no book-only metadata.
+  const standalone = { ...strip, x: 0, props: { ...strip.props, w: 24510, h: 8461 }, meta: {} }
+  const history = { ...standalone, id: 'shape:col-2-shadow-27c2cb1-p1', y: 8581,
+    meta: { managedKind: 'page-column' } }
+  const editor = mockEditor({ shapes: [standalone, history], center: [18000, 500] })
+  assert.equal(spatialDeckStripInView(editor)?.shape.id, standalone.id)
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [standalone, history] })), 'x')
+})
+
+test('a standalone deck declares its flow before the bridge measures the strip', () => {
+  const standalone = { ...unmeasuredStrip, x: 0, meta: {} }
+  const editor = mockEditor({ shapes: [standalone], center: [645, 500] })
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [standalone] })), 'x')
+})
+
 test('the chapter alone still flows vertically', () => {
   const editor = mockEditor({ shapes: [chapter], center: [400, 500] })
   const flow = documentFlowAxis(editor, () => ({ pageShapes: [chapter] }))
