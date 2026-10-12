@@ -296,6 +296,11 @@ async function renderRelevance(msg, lifecycle) {
       reason: forceRebuild ? 'forced-rebuild' : otherDocument ? `read by no root (${scopeChangedFiles.join(', ')})` : decision.reason,
       changedFiles,
       scopeChangedFiles,
+      // The last revision that actually built, which the scope set diffs
+      // against: the instance reads its document bytes to tell a prose-only
+      // change from a code change. Null on a first build or forced rebuild, in
+      // which case everything clears.
+      scopeHead: scopeHead ?? null,
       // The roots this build may compile: the revision's own live-root
       // snapshot, intersected with what changed. Skip's model, 02:49: "TLDA
       // builds the root that changed. Nothing else."
@@ -495,6 +500,7 @@ process.on('message', async (msg) => {
       // set, not the order set: it diffs against the last revision that
       // actually built, which is the tree the caches hold.
       changedFiles: isQmd && relevance ? relevance.scopeChangedFiles : null,
+      priorRevision: isQmd && relevance ? relevance.scopeHead ?? null : null,
     })
     const materializedAt = Date.now()
     instanceRoot = instance.root
@@ -519,6 +525,9 @@ process.on('message', async (msg) => {
       // an editor why a figure moved this build.
       for (const cleared of t.staleChunkCaches || []) {
         console.log(`[build-worker] ${msg.name}: cleared knitr chunk cache for ${cleared.document} (${cleared.changed} changed since the last built revision)`)
+      }
+      for (const kept of t.keptChunkCaches || []) {
+        console.log(`[build-worker] ${msg.name}: kept knitr chunk cache for ${kept.document} (prose-only change since the last built revision)`)
       }
     }
     setProjectPathOverride(msg.name, instanceProject)

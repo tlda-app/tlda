@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 const execFileAsync = promisify(execFile)
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import { materializeAcceptedRevision } from './revision-tree-materializer.mjs'
 import { CACHED_ITEMS, chunkCacheDirectories, levelsFor } from '../../shared/compiler-cache-items.mjs'
+import { codeRegionsEqual } from '../../shared/markdown-code-regions.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 
@@ -22,7 +23,7 @@ import { collectHtmlArtifactPaths } from '../../cli/lib/html-artifact-files.mjs'
 // merely measured.
 const since = start => Math.round(Number(process.hrtime.bigint() - start) / 1e6)
 
-export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, changedFiles = null }) {
+export async function materializeBuildInstance({ name, sourceRevision, buildTree = null, lifecycle, seedProject = null, seedOutput = false, temporaryRoot = tmpdir(), materializeLinks = false, changedFiles = null, priorRevision = null }) {
   if (!name || !sourceRevision || !lifecycle) throw new Error('name, sourceRevision, and lifecycle are required')
   // THE TREE A BUILD IS ASSEMBLED FROM IS NOT ALWAYS ITS IDENTITY.
   //
@@ -75,7 +76,7 @@ export async function materializeBuildInstance({ name, sourceRevision, buildTree
   // tree.
   try {
     return await materializeInto({
-      instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles,
+      instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles, priorRevision,
     })
   } catch (error) {
     // Only what THIS call created. `instanceRoot` came from `mkdtempSync` a few
@@ -224,7 +225,7 @@ function instanceDirectoryName(name) {
   return String(name).replace(/[:/\\]/g, '-')
 }
 
-async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles = null }) {
+async function materializeInto({ instanceRoot, name, sourceRevision, revision, lifecycle, seedProject, seedOutput, materializeLinks, changedFiles = null, priorRevision = null }) {
   const project = join(instanceRoot, instanceDirectoryName(name))
   const source = join(project, 'source')
   mkdirSync(source, { recursive: true })
@@ -403,9 +404,42 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
 
   let staleCacheMs = 0
   let staleChunkCaches = []
+  let keptChunkCaches = []
   if (Array.isArray(changedFiles) && changedFiles.length > 0) {
     mark = process.hrtime.bigint()
-    staleChunkCaches = clearStaleChunkCaches(source, changedFiles)
+    // The previous built revision's bytes for the documents that hold caches,
+    // so a document changed only in prose can keep its cache. One read for
+    // every cache-holding document; a doc the prior revision lacks reads null
+    // and clears, which is today's behavior. Without a prior revision there is
+    // nothing to compare against and everything clears, also today's behavior.
+    let oldDocuments = null
+    if (priorRevision) {
+      const cachedDocuments = []
+      for (const cacheDir of chunkCacheDirectories(source)) {
+        const document = chunkCacheDocument(source, cacheDir)
+        if (document && !cachedDocuments.includes(document)) cachedDocuments.push(document)
+      }
+      if (cachedDocuments.length > 0) {
+        // Best effort, like every other cache in this file: a store that
+        // cannot serve the previous revision degrades to clearing (today's
+        // behavior, always correct output), never to failing the render. The
+        // warning names the revision so a persistent failure is findable.
+        try {
+          oldDocuments = new Map()
+          const blobs = await lifecycle.readRevisionFiles(priorRevision, cachedDocuments)
+          for (const document of cachedDocuments) {
+            const bytes = blobs.get(document) ?? null
+            oldDocuments.set(document, bytes == null ? null : bytes.toString('utf8'))
+          }
+        } catch (prefetchError) {
+          console.warn(`[instance] ${name}: cannot read previous built revision ${priorRevision} for cache comparison (${prefetchError?.message || prefetchError}); clearing chunk caches`)
+          oldDocuments = null
+        }
+      }
+    }
+    const stale = clearStaleChunkCaches(source, changedFiles, oldDocuments)
+    staleChunkCaches = stale.cleared
+    keptChunkCaches = stale.kept
     staleCacheMs = since(mark)
   }
 
@@ -422,6 +456,7 @@ async function materializeInto({ instanceRoot, name, sourceRevision, revision, l
       writeSourceMs,
       staleCacheMs,
       staleChunkCaches,
+      keptChunkCaches,
       totalMs: seedOutputMs + seedCachesMs + writeSourceMs + staleCacheMs,
       sourceFiles: fileCount,
       sourceBytes: byteCount,
@@ -468,23 +503,56 @@ function chunkCacheDocument(sourceRoot, cacheDir) {
  * keeps its warmth, which is the point of carrying the caches at all.
  *
  * The test is the same include/asset/`source()` closure the rest of the build
- * path walks (shared/markdown-deps.mjs), and it includes the document itself,
- * so any change to the document re-runs its chunks. Navigation links are
- * excluded, as everywhere else — a page linking this one does not change it.
+ * path walks (shared/markdown-deps.mjs), and it includes the document itself.
+ * Navigation links are excluded, as everywhere else — a page linking this one
+ * does not change it.
  *
- * Returns what it cleared; the caller reports it.
+ * A document that is ITSELF the only intersecting change is compared, not
+ * cleared outright: when every executable region (fenced code, inline code,
+ * front matter, shortcodes) is byte-identical between the previous built
+ * revision and this one, the edit was prose and the cache is kept. Knitr's own
+ * keys would hit on that edit — they cover chunk code and options, not prose —
+ * and deleting the cache first is what made every prose edit pay a full R
+ * re-execution (measured 2026-10-12: a prose-only edit re-ran every chunk at
+ * 53s against 48s cold). A same-document helper redefinition still clears,
+ * because its code regions differ, which preserves the S=1000 case above: the
+ * narrowing only ever keeps a cache whose code did not move. Anything else —
+ * a dependency changed, the old bytes are missing, the comparison fails —
+ * clears, which is the previous behavior.
+ *
+ * `oldDocuments` maps document paths to the previous built revision's text
+ * (null when that revision lacks the file). Without it nothing can be proven
+ * prose and everything clears.
+ *
+ * Returns what it cleared and what it kept; the caller reports both.
  */
-export function clearStaleChunkCaches(sourceRoot, changedFiles) {
+export function clearStaleChunkCaches(sourceRoot, changedFiles, oldDocuments = null) {
   const changed = new Set((changedFiles || []).map(normalizeProjectPath))
   const cleared = []
+  const kept = []
   for (const cacheDir of chunkCacheDirectories(sourceRoot)) {
     const document = chunkCacheDocument(sourceRoot, cacheDir)
     if (!document) continue
     const closure = scanMarkdownDependencyClosure(document, sourceRoot, { includeNavigationLinks: false })
-    const hit = closure.files.find(file => changed.has(file))
-    if (!hit) continue
+    const hits = closure.files.filter(file => changed.has(file))
+    if (hits.length === 0) continue
+    if (hits.length === 1 && hits[0] === normalizeProjectPath(document) && oldDocuments) {
+      const oldText = oldDocuments.has(document) ? oldDocuments.get(document) : oldDocuments.get(normalizeProjectPath(document))
+      if (oldText != null) {
+        let newText = null
+        try {
+          newText = readFileSync(join(sourceRoot, document), 'utf8')
+        } catch {
+          newText = null
+        }
+        if (newText != null && codeRegionsEqual(oldText, newText, posix.extname(document))) {
+          kept.push({ document })
+          continue
+        }
+      }
+    }
     rmSync(join(sourceRoot, cacheDir), { recursive: true, force: true })
-    cleared.push({ document, changed: hit })
+    cleared.push({ document, changed: hits[0] })
   }
-  return cleared
+  return { cleared, kept }
 }
