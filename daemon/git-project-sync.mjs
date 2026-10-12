@@ -2031,18 +2031,18 @@ export function createGitProjectSync({
    *
    *   on the work branch    a checkout parked elsewhere is somebody standing in
    *                         their own history; not ours to move.
-   *   HEAD is an ancestor   no divergence, so no merge is possible and nothing
-   *                         of theirs is behind us.
+   *   inputs incorporated   HEAD is an ancestor, or its exact full tree is
+   *                         already on the accepted input history.
    *   no tracked changes    their edits are never committed unasked, which is
    *                         the exact damage the note above records.
    *   not already there     nothing to do.
    *
    * `merge --ff-only` is the primitive because **it refuses anything that is not
    * a fast-forward**, so git independently re-checks the conclusion reached
-   * here. It creates no commit, synthesizes no history, forces no checkout, and
-   * cannot conflict: on a fast-forward the branch pointer and the tree move
-   * together. If any condition fails this returns false and the revision stays
-   * parked exactly as it was.
+   * here. Equivalent sibling checkpoints use a commit with the accepted full
+   * tree and both histories as parents, then the same guarded fast-forward.
+   * No content merge or forced checkout is used. If a condition fails, the
+   * revision stays parked exactly as it was.
    */
   async function fastForwardToAcceptedHead(fetched) {
     if (await currentBranchRef() !== workBranchRef) return false
@@ -2066,12 +2066,17 @@ export function createGitProjectSync({
     const fullInputs = !preserveAcceptedBuildTree
       ? parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', fetched])).stdout)
       : null
-    const target = fullInputs || fetched
+    let target = fullInputs || fetched
     const head = await rev('HEAD')
     if (!head) return false
     const sameInputs = fullInputs && (await git(['rev-parse', `${head}^{tree}`])).stdout.trim()
       === (await git(['rev-parse', `${target}^{tree}`])).stdout.trim()
-    if (head !== target && !sameInputs && !(await isAncestor(head, target))) return false
+    const direct = head === target || sameInputs || await isAncestor(head, target)
+    // The checkout may stand on a sibling checkpoint with exactly the same
+    // inputs as an ancestor of the incoming build. Preserve both histories
+    // when adopting its descendant, rather than stranding later browser saves.
+    const equivalentAncestor = !direct && fullInputs && await containsBuildInputs(target, head)
+    if (!direct && !equivalentAncestor) return false
     // Staged AND unstaged, against HEAD. Untracked files are deliberately not
     // counted: they are not part of the project's history, and a fast-forward
     // does not touch them.
@@ -2079,6 +2084,11 @@ export function createGitProjectSync({
       await git(['diff', '--quiet', 'HEAD'])
     } catch {
       return false
+    }
+    if (equivalentAncestor) {
+      const tree = (await git(['rev-parse', `${target}^{tree}`])).stdout.trim()
+      target = (await git(['commit-tree', tree, '-p', head, '-p', target,
+        '-m', 'Adopt accepted inputs across equivalent checkpoints'])).stdout.trim()
     }
     // Two accepted source revisions may name the same full-input commit.
     // The checkout is already right in that case, but membership/ancestry

@@ -243,6 +243,37 @@ test('native settle cannot replace unknown accepted build inputs with its partia
   assert.match((await git(['status', '--porcelain'])).trim(), /main.qmd/)
 })
 
+test('a later browser save advances a clean native sibling checkpoint without losing history', async t => {
+  const { checkout, git, sync, full, accepted } = await setup(t, { room: false })
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nFirst browser edit.\n`)
+  await git(['add', 'main.qmd'])
+  const firstTree = (await git(['write-tree'])).trim()
+  const native = (await git(['commit-tree', firstTree, '-p', full, '-m', 'Native checkpoint'])).trim()
+  const equivalent = (await git(['commit-tree', firstTree, '-p', full, '-m', 'Accepted checkpoint'])).trim()
+  await git(['reset', '--hard', native])
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nSecond browser edit.\n`)
+  await git(['add', 'main.qmd'])
+  const inputs = (await git(['commit-tree', (await git(['write-tree'])).trim(), '-p', equivalent, '-m', 'Later browser inputs'])).trim()
+  const blob = (await git(['rev-parse', `${inputs}:main.qmd`])).trim()
+  await git(['read-tree', accepted])
+  await git(['update-index', '--cacheinfo', `100644,${blob},main.qmd`])
+  const source = (await git(['commit-tree', (await git(['write-tree'])).trim(), '-p', accepted,
+    '-m', `Later source\n\n${buildTreeMessageBody(inputs)}`])).trim()
+  await git(['reset', '--hard', native])
+  await git(['push', 'tlda', `${source}:refs/tlda/source/deck`, `${inputs}:refs/tlda/build-tree/deck`])
+  writeFileSync(join(checkout, 'assets/style.scss'), 'Unpublished writer text.\n')
+  assert.equal((await sync.headChanged(source)).status, 'observed')
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), native)
+  assert.match(await git(['diff', '--', 'assets/style.scss']), /Unpublished writer text/)
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: black; }\n')
+  assert.equal((await sync.headChanged(source)).status, 'advanced')
+  await git(['merge-base', '--is-ancestor', native, 'HEAD'])
+  await git(['merge-base', '--is-ancestor', inputs, 'HEAD'])
+  assert.equal((await git(['rev-parse', 'HEAD^{tree}'])).trim(), (await git(['rev-parse', `${inputs}^{tree}`])).trim())
+  assert.equal(await git(['show', 'HEAD:main.qmd']), `${original}\nSecond browser edit.\n`)
+  assert.equal((await git(['status', '--porcelain'])).trim(), '')
+})
+
 test('native settle refuses when the accepted ref names no commit at all', async t => {
   const { checkout, git, sync } = await setup(t)
   // The ref the accepted build tree is read from can genuinely go away — this
