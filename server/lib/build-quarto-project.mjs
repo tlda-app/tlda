@@ -1089,26 +1089,51 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
     cpSync(page, stagedPage)
   }
   const outputStem = basename(page).replace(/\.html?$/i, '')
-  const supportRelative = join(dirname(pageRelative), `${outputStem}_files`)
-  const assets = join(dirname(page), `${outputStem}_files`)
-  const stagedAssets = join(staging, supportRelative)
-  if (existsSync(assets)) cpSync(assets, stagedAssets, { recursive: true })
+  const stagedHtml = readFileSync(stagedPage, 'utf8')
+  const supportDirectories = new Set([`${outputStem}_files`])
+  // Quarto may name its companion tree after the source, even when output-file
+  // names the HTML differently (the generated .handout.qmd path does this).
+  // Follow only the page's actual adjacent *_files references, never its whole
+  // parent directory, which also contains other roots' rendered pages.
+  for (const match of stagedHtml.matchAll(/(?:src|href)="(?:\.\/)?([^/"?#]+_files)\//g)) {
+    supportDirectories.add(match[1])
+  }
+  const stagedCompanions = []
+  for (const support of supportDirectories) {
+    const assets = join(dirname(page), support)
+    if (!existsSync(assets)) continue
+    const supportRelative = join(dirname(pageRelative), support)
+    copyTreeMaterialized(assets, join(staging, supportRelative), [])
+    stagedCompanions.push(supportRelative)
+  }
+  // Student photos and other adjacent resources need not live in *_files.
+  // Carry referenced existing files individually; copying their parent would
+  // also retain unrelated sibling pages. Shared trees were scoped above.
+  for (const match of stagedHtml.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    const [reference] = match[1].split(/[?#]/)
+    if (!reference || /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(reference) || /\.html?$/i.test(reference)) continue
+    const target = resolve(outputDirectory, reference)
+    const local = relative(outputDirectory, target)
+    if (!local || local === '..' || local.startsWith(`..${sep}`) || !existsSync(target) || !statSync(target).isFile()) continue
+    const destination = resolve(dirname(stagedPage), local)
+    if (!existsSync(destination)) copyTreeMaterialized(target, destination, [])
+  }
   // REFUSE A PAGE WHOSE OWN FIGURES ARE ABSENT. A warm render can return saved
   // markup referencing figures nothing rewrote; retaining that page records
   // broken plots as immutable. The shared passes above leave own-directory
   // references untouched by design, so a reference resolving under this page's
   // own <stem>_files must name a staged file. Read from the staged page's
   // actual references -- no name is constructed here. SCOPE LIMIT, STATED:
-  // only this page's own companion directory is checked; a figure path
+  // only this page's adjacent companion directories are checked; a figure path
   // outside it is not covered by this refusal and is not claimed to be.
-  const stagedFigures = stagedAssets + sep
+  const stagedFigures = [...supportDirectories].map(support => join(dirname(stagedPage), support) + sep)
   const missingOwn = []
-  for (const match of readFileSync(stagedPage, 'utf8').matchAll(/(src|href)="([^"]+)"/g)) {
+  for (const match of stagedHtml.matchAll(/(src|href)="([^"]+)"/g)) {
     const [path] = match[2].split(/[?#]/)
     if (!path || /^(https?:|data:|mailto:|#|\/\/)/i.test(path)) continue
     if (/\.html?$/i.test(path)) continue
     const target = resolve(dirname(stagedPage), path)
-    if (!target.startsWith(stagedFigures)) continue
+    if (!stagedFigures.some(prefix => target.startsWith(prefix))) continue
     if (!existsSync(target)) missingOwn.push(path)
   }
   if (missingOwn.length) {
@@ -1133,7 +1158,7 @@ export function stageRootOutput(projectDir, root, outputPath, log = () => {}, bu
   // until then a chapter links with its sections reported missing rather than
   // with a sibling's sections presented as its own. A wrong table of contents
   // is worse than a named incomplete one.
-  log(`[qmd] ${root}: staged ${pageRelative}${existsSync(assets) ? ` + ${supportRelative}` : ''} for retention`)
+  log(`[qmd] ${root}: staged ${pageRelative}${stagedCompanions.map(path => ` + ${path}`).join('')} for retention`)
   return staging
 }
 

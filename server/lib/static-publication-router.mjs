@@ -102,6 +102,8 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
   // Directory → index.html, extensionless → .html, everything else by filename.
   // That is the GitHub Pages contract in three lines.
   app.use(express.static(dir, { extensions: ['html'], index: 'index.html' }))
+  // A missing mounted asset must not reach the outer viewer SPA fallback.
+  app.use((_req, res) => res.status(404).type('text').send('Not found.'))
 
   return app
 }

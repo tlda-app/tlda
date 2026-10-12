@@ -102,7 +102,7 @@ import { admitDaemonHeartbeat } from './lib/daemon-heartbeat-admission.mjs'
 import { annotateIdleFreshness } from './lib/trusted-idle-freshness.mjs'
 import projectRoutes from './routes/projects.mjs'
 import { createInFlightRequestTracker } from './lib/in-flight-request-tracker.mjs'
-import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess } from './routes/classroom.mjs'
+import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './routes/classroom.mjs'
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
@@ -5764,7 +5764,7 @@ app.use('/docs', async (req, res, next) => {
       if (project?.format === 'html') {
         const access = classroomStore.documentAccess(name, null)
         if (access.restricted) {
-          return requireRead(req, res, async error => {
+          return requireClassroomDocumentReader(req, res, async error => {
             if (error) return next(error)
             const gated = await runDocsAccessCheck(req, res, name)
             if (gated) return gated === 'sent' ? undefined : next(gated)
@@ -5779,7 +5779,7 @@ app.use('/docs', async (req, res, next) => {
               return res.sendFile(resolve(assetPath), { dotfiles: 'allow' })
             }
             next()
-          })
+          }, name)
         }
         let assetPath
         try {
@@ -5801,7 +5801,7 @@ app.use('/docs', async (req, res, next) => {
 app.use('/docs', (req, res, next) => {
   // Exempt site_libs (Quarto static assets) from auth — loaded by iframes which can't inject Authorization headers
   if (req.path.includes('/site_libs/')) return next()
-  requireRead(req, res, next)
+  requireClassroomDocumentReader(req, res, next, docsProjectName(req.path.slice(1).split('/')[0]))
 }, async (req, res, next) => {
   // Skip manifest (handled above)
   if (req.path === '/manifest.json') return next()

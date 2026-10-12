@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
-import { extractToken, resolveIdentity } from '../lib/auth.mjs'
+import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
@@ -289,6 +289,18 @@ export function requireClassroomDocumentAccess(req, res, next) {
   return res.status(403).json({ error: access.submission
     ? 'A submitted assignment is readable by the student who handed it in and by an instructor'
     : 'Classroom solution access requires instructor access or a submitted assignment' })
+}
+
+// Rendered classroom work and its page metadata are read as the entitled
+// person. Source, history and mutation routes retain their operator boundary.
+// Callers still run requireClassroomDocumentAccess after this admission gate.
+export function requireClassroomDocumentReader(req, res, next, name = req.params?.name) {
+  const store = req.app?.locals?.classroomStore
+  const resolvePrincipal = req.app?.locals?.resolveClassroomPrincipal || classroomPrincipal
+  const principal = store && resolvePrincipal(req, store)
+  const access = store && name && store.documentAccess(name, principal)
+  if (principal && access?.restricted && access.allowed) return next()
+  return requireRead(req, res, next)
 }
 
 function ownsStudent(principal, studentId, store, courseId = null) {

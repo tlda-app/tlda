@@ -1,7 +1,7 @@
 // The project fetch must carry the classroom credential, and a refusal must
 // name the credential that is actually missing.
 //
-// `src/App.tsx:fetchDocConfig` used to load `/api/projects/:name` over a bare
+// `src/pageSource.ts:fetchDocConfig` used to load `/api/projects/:name` over a bare
 // fetch: no classroom token, and a 401/403 handler prescribing `?token=`, which
 // cannot help when the bearer admits but no classroom principal resolves. The
 // app could not open any classroom-restricted project, and it sent the reader
@@ -75,21 +75,22 @@ async function documentRequest(store, path, { bearer = true } = {}) {
 }
 
 const appSource = await readFile(new URL('../../src/App.tsx', import.meta.url), 'utf8')
+const pageSource = await readFile(new URL('../../src/pageSource.ts', import.meta.url), 'utf8')
 
 test('the project fetch carries the classroom credential on the URL', () => {
   // What the test below drives by hand, the app must do on every load: the
   // classroom token rides `appendToken` onto the project URL, alongside the
   // bearer the patched fetch injects as an Authorization header.
-  assert.match(appSource, /appendToken\(\s*`\$\{ASSET_BASE\}\/api\/projects\/\$\{projectName\}/)
+  assert.match(pageSource, /appendToken\(\s*`\$\{ASSET_BASE\}\/api\/projects\/\$\{projectName\}/)
 })
 
 test('the refusal message names the missing credential, never ?token= for a classroom refusal', () => {
   // The old handler prescribed `?token=` for every 401/403 — the wrong remedy
   // for a classroom refusal. The message below must survive as the bearer-only
   // branch: no bearer, `?token=` is genuinely the fix.
-  assert.match(appSource, /if \(!getToken\(\)\) \{\s*throw new Error\('Authentication required\. Add \?token=TOKEN to the URL\.'\)/)
+  assert.match(pageSource, /if \(!getToken\(\)\) \{\s*throw new Error\('Authentication required\. Add \?token=TOKEN to the URL\.'\)/)
   // And the branch below it must name the classroom sign-in, not a token.
-  assert.match(appSource, /classroom sign-in/)
+  assert.match(pageSource, /classroom sign-in/)
   // The load path must not rewrite the message back to `?token=` either —
   // that rewrite is what sent readers after a credential that could not help.
   assert.doesNotMatch(appSource, /message: isAuth \? 'Authentication required\. Add \?token=TOKEN/)

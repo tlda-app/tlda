@@ -77,7 +77,7 @@ import { scanMarkdownDeps } from '../../shared/markdown-deps.mjs'
 import { readSharedDocumentThroughOwner } from '../lib/document-association-sources.mjs'
 import { readShadowChangelog, readShadowIndexInfo } from '../lib/shadow-changelog.mjs'
 import { clearSourceSyncConflicts, clearSourceSyncRefusal, recordSourceSyncConflicts, recordSourceSyncRefusal, sourceConflictOwner } from '../lib/source-sync-conflicts.mjs'
-import { classroomPrincipal, requireClassroomDocumentAccess } from './classroom.mjs'
+import { classroomPrincipal, requireClassroomDocumentAccess, requireClassroomDocumentReader } from './classroom.mjs'
 import { formatForDocumentPath, normalizeDocumentRoots } from '../../shared/document-roots.mjs'
 import { CopyLiveRoomError, copyLiveRoomSnapshot } from '../lib/copy-live-room.mjs'
 import { CopySubmissionTreeError, copySubmissionTree } from '../lib/copy-submission-tree.mjs'
@@ -567,10 +567,11 @@ function decidesByRoom(req) {
 
 router.use('/:name', (req, res, next) => (decidesByRoom(req)
   ? next()
-  : requireRead(req, res, () => requireClassroomDocumentAccess(req, res, next))))
+  : ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/'
+    ? requireClassroomDocumentReader : requireRead)(req, res, () => requireClassroomDocumentAccess(req, res, next))))
 
 // Get project
-router.get('/:name', requireRead, async (req, res) => {
+router.get('/:name', async (req, res) => {
   const project = await readProject(req.params.name)
   if (!project) return res.status(404).json({ error: 'Project not found' })
 

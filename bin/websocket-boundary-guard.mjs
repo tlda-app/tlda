@@ -112,6 +112,14 @@ const MINIFIED = /\.min\.js$/
 // a product site that has not been looked at yet.
 
 const ALLOWED = {
+  'bin/windows-classroom/positron-drive.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Speaks Chrome DevTools Protocol JSON-RPC to the installed Positron desktop on loopback. '
+      + 'Target.attachToTarget session IDs and Runtime/Input request-response IDs belong to CDP, '
+      + 'not the fleet hello, acknowledgment or replay protocol carried by fleet transport. '
+      + 'This bounded acceptance driver must exercise the actual IDE controls.',
+  },
   // --- wire tests: the socket IS the thing under test ----------------------
   //
   // Each of these drives a real endpoint to prove frames cross it. Routing them
