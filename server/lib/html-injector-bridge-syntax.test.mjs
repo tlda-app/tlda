@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import vm from 'node:vm'
+import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const INJECTOR = join(here, 'html-injector.mjs')
@@ -69,5 +70,25 @@ test('the slides bridge still carries its deck-mode coordinate frame', () => {
   // parent half is src/loaders/deckLayout.ts and the shape that posts to it.
   for (const literal of ['tlda-deck-extent', 'tlda-deck-layout', 'applyDeckLayout', 'reportDeckExtent']) {
     assert.ok(bridge.text.includes(literal), `bridge lost ${literal}`)
+  }
+})
+
+test('every published executable is inert on a plain visit and active on a canvas request', () => {
+  const html = '<html><head></head><body class="course"></body></html>'
+  for (const output of [injectBridge(html, '', '', { publication: true }), injectSlidesBridge(html, { publication: true })]) {
+    const scripts = [...output.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1])
+    assert.ok(scripts.length >= 2, 'the actual injector must emit executable scripts')
+    for (const script of scripts) {
+      for (const embedded of [false, true]) {
+        let touched = false
+        const effect = () => { touched = true; throw new Error('publication effect') }
+        const storage = { reveal: 'stored-position', removeItem() { touched = true } }
+        const window = { location: { search: embedded ? '?_tldaShape=shape:test' : '' }, addEventListener: effect }
+        const context = { window, URLSearchParams, sessionStorage: storage, document: new Proxy({}, { get: effect }), setTimeout: effect }
+        try { new vm.Script(script).runInNewContext(context) }
+        catch (error) { assert.equal(error.message, 'publication effect') }
+        assert.equal(touched, embedded, 'plain visits have no effects; the same script must activate for a canvas request')
+      }
+    }
   }
 })

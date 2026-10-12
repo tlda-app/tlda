@@ -20,13 +20,18 @@ const host = process.env.HOST || '0.0.0.0'
 const app = express()
 app.disable('x-powered-by')
 
+// Existing chapter navigation points back to book/index.html. Its schedule
+// has been retired; those links lead to the one landing instead.
+app.get(['/static/book/', '/static/book/index.html'], (_req, res) => res.redirect(302, '/static/'))
+app.get(['/app/book/', '/app/book/index.html'], (_req, res) => res.redirect(302, '/app/index.html'))
+
 app.get('/document-manifest.json', (req, res, next) => {
-  const pageInfoPath = join(dir, 'app', 'page-info.json')
+  const pageInfoPath = join(dir, 'static', 'page-info.json')
   // Flat project copies still serve their own build-written manifest.
   if (!existsSync(pageInfoPath)) return next()
   try {
     const pages = JSON.parse(readFileSync(pageInfoPath, 'utf8'))
-    const manifest = createCourseDocumentManifest(pages, 'app/')
+    const manifest = createCourseDocumentManifest(pages, 'static/')
     for (const page of manifest.pages) {
       if (!statSync(join(dir, page.file)).isFile()) {
         throw new Error(`Publication page is not a file: ${page.file}`)
@@ -41,8 +46,8 @@ app.get('/document-manifest.json', (req, res, next) => {
   }
 })
 
-// `app/` contains the rendered pages the canvas loads, but a person entering
-// that address needs the reader shell packaged beside them as `app.html`.
+// `app/` opens the reader shell for the corresponding static page. The canvas
+// loads that static page too; the app has no independently rendered book.
 // Only claim a route whose rendered page exists: otherwise an invented chapter
 // would receive the shell with 200 and hide the broken link. `_tldaShape` is the
 // canvas iframe asking for the page bytes themselves, so it falls through.
@@ -54,12 +59,12 @@ app.use('/app', (req, res, next) => {
 
   let requested
   try {
-    requested = resolve(dir, 'app', `.${decodeURIComponent(req.path)}`)
+    requested = resolve(dir, 'static', `.${decodeURIComponent(req.path)}`)
   } catch {
     return next()
   }
-  const inside = relative(join(dir, 'app'), requested)
-  if (inside.startsWith('..') || resolve(join(dir, 'app'), inside) !== requested) return next()
+  const inside = relative(join(dir, 'static'), requested)
+  if (inside.startsWith('..') || resolve(join(dir, 'static'), inside) !== requested) return next()
 
   const candidates = extension
     ? [requested]

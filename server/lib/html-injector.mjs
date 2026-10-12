@@ -2948,7 +2948,15 @@ const SLIDES_HEAD_SCRIPT = `
  * Inject slides bridge into reveal.js HTML.
  * Also injects a head script to clear stored reveal state before initialization.
  */
-export function injectSlidesBridge(html) {
+// Published pages are also opened directly. Gate every injected executable
+// before it changes that native page; ordinary server callers keep their path.
+function publicationScript(script, publication) {
+  if (!publication) return script
+  return script.replace('<script>', '<script>\nif (new URLSearchParams(window.location.search).has("_tldaShape")) {')
+    .replace(/<\/script>\s*$/, '}\n</script>')
+}
+
+export function injectSlidesBridge(html, { publication = false } = {}) {
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.
   // Keep the last occurrence of each (the real structural tag); escape all earlier ones.
@@ -2967,13 +2975,13 @@ export function injectSlidesBridge(html) {
   const headCloseMatch = /(<\/head>)(\s*<body\s)/i.exec(patched)
   if (headCloseMatch) {
     const headCloseIdx = headCloseMatch.index
-    patched = patched.slice(0, headCloseIdx) + FAULT_BEACON_SCRIPT + SLIDES_HEAD_SCRIPT + patched.slice(headCloseIdx)
+    patched = patched.slice(0, headCloseIdx) + publicationScript(FAULT_BEACON_SCRIPT, publication) + publicationScript(SLIDES_HEAD_SCRIPT, publication) + patched.slice(headCloseIdx)
   }
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {
-    return patched.slice(0, bodyCloseIdx) + SLIDES_BRIDGE_SCRIPT + patched.slice(bodyCloseIdx)
+    return patched.slice(0, bodyCloseIdx) + publicationScript(SLIDES_BRIDGE_SCRIPT, publication) + patched.slice(bodyCloseIdx)
   }
-  return patched + SLIDES_BRIDGE_SCRIPT
+  return patched + publicationScript(SLIDES_BRIDGE_SCRIPT, publication)
 }
 
 /**
@@ -3180,7 +3188,7 @@ function ownWorkScript(ownWorkUrl) {
 </script>`
 }
 
-export function injectBridge(html, basePath = '', ownWorkUrl = '') {
+export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication = false } = {}) {
   // Quarto's relative asset references (site_libs, ../figs/) already resolve
   // against the chapter file's own /docs URL, which is where the request for
   // the chapter goes. Rewriting them against the project root breaks them: a
@@ -3195,7 +3203,7 @@ export function injectBridge(html, basePath = '', ownWorkUrl = '') {
   if (headOpenIdx !== -1) {
     const headOpenClose = patched.indexOf('>', headOpenIdx)
     if (headOpenClose !== -1) {
-      patched = patched.slice(0, headOpenClose + 1) + FAULT_BEACON_SCRIPT + patched.slice(headOpenClose + 1)
+      patched = patched.slice(0, headOpenClose + 1) + publicationScript(FAULT_BEACON_SCRIPT, publication) + patched.slice(headOpenClose + 1)
     }
   }
 
@@ -3204,7 +3212,7 @@ export function injectBridge(html, basePath = '', ownWorkUrl = '') {
   // their clicks to the parent (app/static parity, docs/spec/spec.md §3).
   // Markdown-format documents still get a title through injectChapterTitle,
   // which has no static twin to match.
-  const trailing = BRIDGE_SCRIPT + (ownWorkUrl ? ownWorkScript(ownWorkUrl) : '')
+  const trailing = publicationScript(BRIDGE_SCRIPT, publication) + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
 
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {

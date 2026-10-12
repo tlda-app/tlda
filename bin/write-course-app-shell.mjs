@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path'
 import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { createCourseDocumentManifest } from '../server/lib/course-document-manifest.mjs'
 import { writeDocumentManifest } from '../server/lib/document-manifest.mjs'
+import { publicationRedirect } from '../server/lib/course-publication-build.mjs'
 
 const usage = 'usage: node bin/write-course-app-shell.mjs <app-half-directory> <dist-directory> <destination-config-directory> <document-name>'
 const [appDir, distDir, configDir, name, ...extra] = process.argv.slice(2)
@@ -42,6 +43,6 @@ const patched = await patchStagedTreeForDestination({
 // that has no page to center on.
 const first = encodeURIComponent(pages[0].file)
 writeFileSync(join(root, 'index.html'),
-  `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0; url=${patched.shell}?location=${first}">\n<link rel="canonical" href="${patched.shell}?location=${first}">\n`)
+  publicationRedirect(`${patched.shell}?location=${first}`))
 writeDocumentManifest(root, createCourseDocumentManifest(pages, ''))
 console.log(`Wrote the app shell, manifest.json and document-manifest.json into ${root} for ${pages.length} pages, pointed at ${patched.config.store.http}`)

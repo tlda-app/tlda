@@ -23,8 +23,11 @@ import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 import { linkBook } from './book-link.mjs'
 import { listRootArtifacts, readArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
-import { assembleCourseAppSite } from './course-app-build.mjs'
-import { ROOT_REDIRECT, moveAppBook } from './course-publication-build.mjs'
+import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
+import { extractHtmlToc } from './html-toc-extractor.mjs'
+import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
+import { createCourseDocumentManifest } from './course-document-manifest.mjs'
+import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy } from './publish-copy.mjs'
 
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
@@ -149,16 +152,33 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
   })
   if (rendered.stdout.trim()) log(`[preview-integration] ${rendered.stdout.trim()}`)
   const landing = readFileSync(join(staticDir, 'index.html'), 'utf8')
+  // The landing is the index the app reads too. Do not carry the retained
+  // book index's independently rendered schedule beside it.
+  writeFileSync(join(bookDir, 'index.html'), publicationRedirect('../index.html'))
+  const linkedPages = JSON.parse(readFileSync(join(linkedBookDir, 'page-info.json'), 'utf8'))
+  const pages = linkedPages.map(page => page.file === 'index.html'
+    ? { ...page, file: 'index.html', title: '', build: undefined }
+    : { ...page, file: `book/${page.file}` })
+  // Instrument the one static tree before it is reviewed. Both plain-file
+  // hosts and preview serve these exact bytes; only canvas requests activate
+  // the existing bridge. Each assembly starts from retained member output.
+  for (const page of pages) {
+    const path = join(staticDir, page.file)
+    const html = readFileSync(path, 'utf8')
+    writeFileSync(path, page.variant === 'slides'
+      ? injectSlidesBridge(html, { publication: true })
+      : injectBridge(html, '', '', { publication: true }))
+  }
+  writeFileSync(join(staticDir, 'page-info.json'), `${JSON.stringify(pages, null, 2)}\n`)
+  const toc = extractHtmlToc(staticDir, pages)
+  writeFileSync(join(staticDir, 'toc.json'), `${JSON.stringify(toc, null, 2)}\n`)
   const missingLinks = landingLinksNotCarried(landing, staticDir)
   for (const href of missingLinks) log(`[preview-integration] landing link not carried: ${href}`)
-  for (const name of ['page-info.json', 'toc.json']) {
-    if (existsSync(join(bookDir, name))) cpSync(join(bookDir, name), join(staticDir, name))
-  }
-  return { bookDir, skippedAssets, missingLinks }
+  return { bookDir, pages, toc, skippedAssets, missingLinks }
 }
 
-function integrationManifestEntry({ linked, spec, contentTime }) {
-  const pageFiles = linked.pages.map(page => page.file).filter(Boolean)
+function integrationManifestEntry({ pages, spec, contentTime }) {
+  const pageFiles = pages.map(page => `static/${page.file}`)
   return {
     name: 'qtm285-book',
     title: 'Prediction, Inference, and Causality I',
@@ -166,7 +186,7 @@ function integrationManifestEntry({ linked, spec, contentTime }) {
     format: 'qmd',
     documentRoots: [...(spec.documents || []), ...(spec.decks || [])]
       .map(path => ({ path, format: /\.md$/i.test(path) && !/\.qmd$/i.test(path) ? 'markdown' : 'qmd' })),
-    pages: linked.pages.length,
+    pages: pages.length,
     pageFiles,
     classSiteUrl: 'https://qtm285.github.io/static',
     previewUrl: `${PREVIEW_PUBLIC_BASE_URL}/static`,
@@ -235,14 +255,12 @@ export async function runPreviewIntegration({
     }
     const carriedOutputs = []
     const missingOutputs = []
-    const reportedMissingOutputs = new Set()
     for (const output of outputs) {
       const artifact = artifactByRoot.get(output?.source)
-      if (!artifact || hasDeclaredOutput(artifact, output)) {
+      if (artifact && hasDeclaredOutput(artifact, output)) {
         carriedOutputs.push(output)
       } else {
         missingOutputs.push({ source: output.file, reason: 'declared output missing' })
-        reportedMissingOutputs.add(output.file)
         log(`[preview-integration] not carried: ${output.file}`)
       }
     }
@@ -269,15 +287,12 @@ export async function runPreviewIntegration({
         items: linkable, declaredRoots: linkable.map(item => item.root),
         declaredEntries, outputs: carriedOutputs, into: linkedBookDir, storeRoot, log,
       })
-      // The app compiler reads page-info.json at the built root, beside _book.
       const linkedPageInfoPath = join(linkedBookDir, 'page-info.json')
       const hasLinkedPageInfo = existsSync(linkedPageInfoPath)
       const linkedPageCount = Array.isArray(report?.pages) ? report.pages.length : null
       if (!hasLinkedPageInfo || !(linkedPageCount > 0)) {
         throw new Error(`[preview-integration] course-publication on ${branch}: linked page-info.json ${hasLinkedPageInfo ? 'exists' : 'is absent'}; report page count ${linkedPageCount ?? 'unavailable'}; refusing to assemble the publication`)
       }
-      writeFileSync(join(linkedDir, 'page-info.json'), `${JSON.stringify(report.pages.map(page => ({ ...page, file: `_book/${page.file}` })), null, 2)}\n`)
-      if (existsSync(join(linkedBookDir, 'toc.json'))) cpSync(join(linkedBookDir, 'toc.json'), join(linkedDir, 'toc.json'))
       // Deterministic link stamp (see integrationManifestEntry): the linker
       // stamps wall-clock; the integration restamps content time. Guarded —
       // if the report shape ever changes this degrades to wall-clock.
@@ -298,22 +313,26 @@ export async function runPreviewIntegration({
         assets,
         staticDir: join(staging, 'static'), log,
       })
-      const appMembership = { ...spec, outputs: carriedOutputs }
-      const app = await assembleCourseAppSite(
-        courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log, appMembership,
-        { onMissingOutput: file => {
-          if (reportedMissingOutputs.has(file)) return
-          reportedMissingOutputs.add(file)
-          missingOutputs.push({ source: file, reason: 'declared output missing' })
-          log(`[preview-integration] not carried: ${file}`)
-        } },
-      )
-      moveAppBook(join(staging, 'app'), app)
+      // The app carries metadata and a shell, not another copy of the book.
+      mkdirSync(join(staging, 'app'), { recursive: true })
+      for (const page of staticHalf.pages) {
+        const entry = join(staging, 'app', page.file)
+        mkdirSync(dirname(entry), { recursive: true })
+        const shell = relative(dirname(entry), join(staging, 'app.html')).split(sep).join('/')
+        writeFileSync(entry, publicationRedirect(`${shell}?location=${encodeURIComponent(page.file)}`))
+      }
+      const oldBookEntry = join(staging, 'app', 'book', 'index.html')
+      mkdirSync(dirname(oldBookEntry), { recursive: true })
+      writeFileSync(oldBookEntry, publicationRedirect('../../app.html?location=index.html'))
+      writeFileSync(join(staging, 'app', 'page-info.json'), `${JSON.stringify(staticHalf.pages, null, 2)}\n`)
+      writeFileSync(join(staging, 'page-info.json'), `${JSON.stringify(staticHalf.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
+      writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
+      writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
       const skipped = [...notCarried, ...missingOutputs, ...staticHalf.skippedAssets]
       const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({
         staging, distDir, configDir,
-        document: { name: 'qtm285-book', record: integrationManifestEntry({ linked: report, spec, contentTime }) },
+        document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) },
       })
       const manifest = await previewManifest(staging)
       const state = readState(statePath)

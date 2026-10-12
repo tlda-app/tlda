@@ -4,7 +4,12 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { assembleCourseAppSite } from './course-app-build.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 
-export const ROOT_REDIRECT = '<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0; url=./static/">\n<link rel="canonical" href="./static/">\n'
+export function publicationRedirect(destination) {
+  const href = destination.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+  return `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="refresh" content="0; url=${href}">\n<link rel="canonical" href="${href}">\n`
+}
+
+export const ROOT_REDIRECT = publicationRedirect('./static/')
 
 function pathsOverlap(a, b) {
   const left = `${resolve(a)}/`

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,10 +9,11 @@ import { retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
 import { assembleStaticHalf, integrationItems, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
+import { injectBridge } from './html-injector.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
-const DIST = join(REPO, 'dist')
+const DIST = realpathSync(join(REPO, 'dist'))
 const CONFIG = join(REPO, 'config', 'deployments', 'preview-store')
 
 function writePage(dir, rel, title, body) {
@@ -216,30 +217,38 @@ test('static half regenerates the landing, carries selected outputs and zips, an
     'book/chapters/not-ready.html',
     'book/homework/handouts/missing-handout.zip',
   ])
-  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(LANDING, '', '', { publication: true }))
   assert.equal(readFileSync(join(h.staticDir, 'static', 'css', 'site.css'), 'utf8'), CSS)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
-  assert.equal(readFileSync(join(h.staticDir, 'app', 'book', 'homework', 'handouts', 'sample-handout.zip'), 'utf8'), 'zip bytes')
+  const appChapter = readFileSync(join(h.staticDir, 'app', 'book', 'chapters', 'a.html'), 'utf8')
+  assert.match(appChapter, /app\.html\?location=book%2Fchapters%2Fa\.html/, 'plain hosts carry the existing shell-entry route')
+  assert.doesNotMatch(appChapter, /a v1/, 'the app entry carries no second chapter content')
   assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'homework', 'hw.html')))
   assert.equal(existsSync(join(h.staticDir, 'static', 'book', 'homework', 'hw-solutions.html')), false)
   assert.equal(existsSync(join(h.staticDir, 'app', 'book', 'homework', 'hw-solutions.html')), false)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v1/)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'b.html'), 'utf8'), /v1-new/)
-  assert.ok(existsSync(join(h.staticDir, 'static', 'book', 'index.html')))
-  assert.ok(existsSync(join(h.staticDir, 'app', 'book', 'chapters', 'a.html')))
+  assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'index.html'), 'utf8'), /url=\.\.\/index\.html/, 'chapter back links go to the one landing on plain hosts too')
   assert.ok(existsSync(join(h.staticDir, 'index.html')))
   const manifest = JSON.parse(readFileSync(join(h.staticDir, 'manifest.json'), 'utf8'))
   assert.equal(manifest.documents['qtm285-book'].pages, 4)
   const pageInfo = JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8'))
-  assert.ok(pageInfo.every(page => page.build?.sourceRevision), 'every linked page names its build')
+  assert.ok(pageInfo.filter(page => page.file !== 'index.html').every(page => page.build?.sourceRevision), 'every retained member names its build')
+  assert.equal(pageInfo[0].file, 'index.html', 'the first page is the reviewed static landing')
+  assert.equal(pageInfo[0].build, undefined, 'the landing must not claim the retired index render produced it')
   assert.equal(pageInfo.find(page => page.file === 'homework/hw-solutions.html'), undefined)
-  const appSpec = JSON.parse(readFileSync(join(h.staticDir, 'app', 'course-app-spec.json'), 'utf8'))
-  assert.equal(appSpec.outputs.some(output => output.file === 'homework/homework-descriptive-solutions.html'), false)
+  const appPages = JSON.parse(readFileSync(join(h.staticDir, 'app', 'page-info.json'), 'utf8'))
+  assert.deepEqual(appPages, pageInfo, 'app and static name the same content')
+  const rootPages = JSON.parse(readFileSync(join(h.staticDir, 'page-info.json'), 'utf8'))
+  assert.deepEqual(rootPages.map(page => page.file), pageInfo.map(page => `static/${page.file}`))
+  const physicalManifest = JSON.parse(readFileSync(join(h.staticDir, 'document-manifest.json'), 'utf8'))
+  assert.deepEqual(physicalManifest.pages.map(page => page.file), rootPages.map(page => page.file), 'plain hosts read the same publication metadata without rebuilding it at post')
+  assert.equal(existsSync(join(h.staticDir, 'app', 'course-app-spec.json')), false)
 
   const again = await runPreviewIntegration(base)
   assert.equal(again.delivered, false)
   assert.equal(again.reason, 'tree unchanged')
-  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(LANDING, '', '', { publication: true }))
 
   retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
   const updatedLanding = LANDING.replace('>Alpha</a>', '>Current Alpha</a>')
@@ -247,7 +256,8 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   const moved = await runPreviewIntegration(base)
   assert.equal(moved.delivered, true)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v2/)
-  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), updatedLanding)
+  assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(updatedLanding, '', '', { publication: true }))
+  assert.deepEqual(JSON.parse(readFileSync(join(h.staticDir, 'app', 'page-info.json'), 'utf8')), JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8')))
 })
 
 test('assembleStaticHalf stages the linked book under book/ with manifests at the half root', async () => {
@@ -262,7 +272,7 @@ test('assembleStaticHalf stages the linked book under book/ with manifests at th
   fixtureCourse(courseDir)
   await assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: out, log: () => {} })
   assert.equal(readFileSync(join(out, 'book', 'chapters', 'a.html'), 'utf8'), '<html><h1>A</h1></html>')
-  assert.equal(readFileSync(join(out, 'page-info.json'), 'utf8'), '[]')
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'page-info.json'), 'utf8')), [])
   assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), LANDING)
 })
 
