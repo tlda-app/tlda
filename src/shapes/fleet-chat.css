@@ -3868,7 +3868,9 @@ body.phone-mode .fleet-agents-shape .fleet-agents-body::-webkit-scrollbar-thumb 
 }
 
 /* With the highlighter open, a stylus drag across words selects them. The log's
-   pan-y would hand that drag to the browser as a scroll, so no mark is made. */
+   pan-y would hand that drag to the browser as a scroll, so no mark is made.
+   This rule (0,2,0) outranks `.fleet-chat-log { touch-action: pan-y }` (0,1,0);
+   flatten the selectors and the scroll comes back. */
 .fleet-highlight-mode .fleet-chat-log {
   touch-action: none;
 }
