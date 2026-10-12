@@ -20,7 +20,7 @@
  * is created, nothing is force-checked-out, and any divergence or any local edit
  * falls straight back to parking.
  *
- * **The two parking tests are the point of this file.** A rule that only ever
+ * **The parking tests are the point of this file.** A rule that only ever
  * advanced would be indistinguishable from the behaviour that was removed, so
  * each of them asserts not merely that the branch stayed put but that **the
  * person's own bytes are still on disk afterwards.**
@@ -88,8 +88,11 @@ const paper = dir => readFileSync(join(dir, 'paper.md'), 'utf8')
 test('CLEAN AND BEHIND: the browser edit arrives on disk', async () => {
   const { dir, remote } = await checkoutBehindTheServer()
   assert.doesNotMatch(paper(dir), /BROWSER-EDIT/, 'precondition: the edit is not on disk yet')
+  const sync = syncOver(dir, remote)
+  const base = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim()
+  await git(dir, ['update-ref', sync.refs.localRef, base])
 
-  const result = await syncOver(dir, remote).headChanged()
+  const result = await sync.headChanged()
 
   assert.equal(result.ok, true, JSON.stringify(result))
   assert.equal(result.status, 'advanced', `it advanced rather than parked: ${JSON.stringify(result)}`)
@@ -97,6 +100,69 @@ test('CLEAN AND BEHIND: the browser edit arrives on disk', async () => {
   // And it was a fast-forward, not a merge: no merge commit exists.
   const parents = (await git(dir, ['rev-list', '--parents', '-n', '1', 'HEAD'])).stdout.trim().split(/\s+/)
   assert.equal(parents.length, 2, `one parent, so no merge commit was created: ${parents.join(' ')}`)
+})
+
+test('DELAYED ACCEPTANCE: an older projection parks after the local projection advances', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-delayed-acceptance-'))
+  const remote = join(root, 'server.git')
+  const dir = join(root, 'work')
+  await git(root, ['init', '--bare', '-b', 'main', remote])
+  await git(root, ['init', '-b', 'main', dir])
+  await git(dir, ['config', 'user.email', 'me@tlda'])
+  await git(dir, ['config', 'user.name', 'me'])
+  writeFileSync(join(dir, 'paper.md'), '# paper\n\nbaseline\n')
+  writeFileSync(join(dir, 'notes.txt'), 'author-owned file\n')
+  await git(dir, ['add', '-A'])
+  await git(dir, ['commit', '-qm', 'base'])
+  const base = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim()
+  await git(dir, ['checkout', '-q', '-b', `tlda/${PROJECT}`])
+  await git(dir, ['push', '-q', remote, `${base}:refs/tlda/source/${PROJECT}`])
+
+  const sync = syncOver(dir, remote)
+  const projectionIndex = join(root, 'projection.index')
+  const withProjectionIndex = args => execFile('git', args, {
+    cwd: dir,
+    env: { ...process.env, GIT_INDEX_FILE: projectionIndex },
+    encoding: 'utf8',
+    timeout: 30_000,
+  })
+
+  // The submitted projection filters out notes.txt. The server is still at
+  // base while a later local projection is already the revisionRef tip.
+  await withProjectionIndex(['read-tree', base])
+  await withProjectionIndex(['update-index', '--force-remove', 'notes.txt'])
+  const acceptedSource = join(root, 'accepted-paper.md')
+  writeFileSync(acceptedSource, '# paper\n\nbaseline\n\nBROWSER-EDIT\n')
+  const acceptedBlob = (await git(dir, ['hash-object', '-w', acceptedSource])).stdout.trim()
+  await withProjectionIndex(['update-index', '--cacheinfo', `100644,${acceptedBlob},paper.md`])
+  const acceptedTree = (await withProjectionIndex(['write-tree'])).stdout.trim()
+  const delayedAcceptance = (await git(dir, [
+    'commit-tree', acceptedTree, '-p', base, '-m', 'browser proposal accepted late',
+  ])).stdout.trim()
+
+  const laterSource = join(root, 'later-paper.md')
+  writeFileSync(laterSource, '# paper\n\nnewer local projection\n')
+  const laterBlob = (await git(dir, ['hash-object', '-w', laterSource])).stdout.trim()
+  await withProjectionIndex(['update-index', '--cacheinfo', `100644,${laterBlob},paper.md`])
+  const laterTree = (await withProjectionIndex(['write-tree'])).stdout.trim()
+  const laterLocalProjection = (await git(dir, [
+    'commit-tree', laterTree, '-p', delayedAcceptance, '-m', 'newer local projection',
+  ])).stdout.trim()
+  await git(dir, ['update-ref', sync.refs.localRef, laterLocalProjection])
+
+  // The earlier proposal is accepted only after revisionRef has moved ahead.
+  await git(dir, ['push', '-q', remote, `${delayedAcceptance}:refs/tlda/source/${PROJECT}`])
+  const result = await sync.headChanged(delayedAcceptance)
+
+  assert.equal(result.status, 'observed', `delayed acceptance parks: ${JSON.stringify(result)}`)
+  assert.equal((await git(dir, ['rev-parse', 'HEAD'])).stdout.trim(), base, 'the repaired work branch stays put')
+  assert.equal((await git(dir, ['rev-parse', sync.refs.localRef])).stdout.trim(), laterLocalProjection, 'the newer local projection stays recorded')
+  assert.equal(readFileSync(join(dir, 'notes.txt'), 'utf8'), 'author-owned file\n', 'the filtered projection cannot delete the author-owned file')
+  assert.doesNotMatch(paper(dir), /BROWSER-EDIT/, 'the delayed acceptance remains parked off disk')
+  const fetched = (await git(dir, ['rev-parse', `refs/tlda/fetched/${PROJECT}`])).stdout.trim()
+  assert.equal(fetched, delayedAcceptance, 'the accepted revision is fetched and reachable')
+  assert.match((await git(dir, ['show', `${fetched}:paper.md`])).stdout, /BROWSER-EDIT/)
+  await assert.rejects(git(dir, ['cat-file', '-e', `${fetched}:notes.txt`]), 'the accepted projection is filtered')
 })
 
 test('DIRTY: a tracked local modification parks, and the local bytes survive', async () => {

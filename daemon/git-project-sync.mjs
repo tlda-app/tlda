@@ -1990,6 +1990,8 @@ export function createGitProjectSync({
     // The point of advancing is to take in work that arrived from SOMEWHERE
     // ELSE, which is never equal to what we just published.
     if (fetched === await rev(localRef)) return false
+    const local = await rev(localRef)
+    if (local && await isAncestor(fetched, local)) return false
     const head = await rev('HEAD')
     if (!head || head === fetched) return false
     if (!(await isAncestor(head, fetched))) return false
