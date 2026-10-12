@@ -6,6 +6,7 @@
 import type { Editor, TLPageId, TLShapeId } from 'tldraw'
 import type { SvgDocument } from './types'
 import { sameDocumentIgnoringReloadToken } from '../html-page-navigation-helpers'
+import { isDeckWritingShape, reconcileDeckWritingShape } from './deckWriting'
 
 function htmlPageSourceProp(source: SvgDocument['pages'][number]['source']) {
   // Page source arrives in two shapes: the typed markdown form
@@ -411,6 +412,7 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
   const staleSlidePages: HtmlPageShape[] = []
   for (const shape of existingShapes) {
     if (!isHtmlPageShape(shape) || expectedIds.has(shape.id)) continue
+    if (isDeckWritingShape(shape)) continue
     if (shape.meta?.managedKind === 'page-column') continue
     const url = shape.props.url || ''
     if (url.includes('_tldaH=') || url.includes('_tldaDeck=1')) {
@@ -472,6 +474,8 @@ export function createSlidesShapes(editor: Editor, document: SvgDocument): boole
     })
     changed = true
   }
+
+  reconcileDeckWritingShape(editor, document)
 
   if (!changed) {
     sendDocumentPagesToBack(editor)

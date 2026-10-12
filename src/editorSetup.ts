@@ -15,6 +15,7 @@ import { setCurrentDocumentInfo, createSvgDocumentLayout, createHtmlDocumentFrom
 import { createSvgShapes, createHtmlShapes, createSlidesShapes, createImageShapes } from './loaders/createShapes'
 import { loadSlidesDocument } from './loaders/slidesLoader'
 import { DECK_FRAME_OUTSET } from './loaders/deckLayout'
+import { isDeckWritingShape } from './loaders/deckWriting'
 import { anchorShape } from './anchorCluster'
 import { snapHighlighterToText, restoreHighlightsFromShapes, showSourceContextCardForShape } from './highlighterSnap'
 import { snapHtmlHighlightToText } from './htmlSelection'
@@ -451,7 +452,8 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
     const isCurrentProjectPreview =
       shape.meta?.temporaryMarkdownColumn === true &&
       shape.meta?.materializedDoc === document.name
-    if (!pageShapeIds.has(shape.id) && !isCurrentProjectPreview) continue
+    const isWritingView = isDeckWritingShape(shape) && pageShapeIds.has(shape.meta.canonicalDeckShapeId as TLShapeId)
+    if (!pageShapeIds.has(shape.id) && !isCurrentProjectPreview && !isWritingView) continue
     const currentUrl = shape.props.url
     if (!currentUrl) continue
 

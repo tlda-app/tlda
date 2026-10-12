@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Editor } from 'tldraw'
+import type { SvgDocument } from '../src/loaders/types'
+import { deckArrangementOptions, deckLayout } from '../src/loaders/deckLayout'
+import { deckWritingShapeId, deckWritingUrl, reconcileDeckWritingShape } from '../src/loaders/deckWriting'
+import { documentFlowAxis } from '../src/shapes/document-flow-axis'
+import { isDocumentPageShape, spatialDeckStripInView } from '../src/shapes/document-pages'
+import { createSlidesShapes } from '../src/loaders/createShapes'
+
+const slides = [
+  { index: 0, indexh: 0, indexv: 0, id: 'first' },
+  { index: 1, indexh: 0, indexv: 1, id: 'tall', measuredHeight: 2300 },
+  { index: 2, indexh: 1, indexv: 0, id: 'last' },
+]
+const previewUrl = '/docs/deck/main.html?_tldaDeck=1&view=scroll'
+
+test('writing geometry leaves one authored-height gap after fitting and overflowing slides', () => {
+  const before = structuredClone(slides)
+  const options = { width: 1290, height: 1000 }
+  const preview = deckLayout(slides, { ...options, ...deckArrangementOptions(previewUrl) })
+  const writing = deckLayout(slides, { ...options, ...deckArrangementOptions(deckWritingUrl(previewUrl)) })
+  assert.deepEqual(preview.rects.map(r => [r.x, r.y]), [[0, 0], [1935, 0], [3870, 0]])
+  assert.deepEqual(writing.rects.map(r => [r.x, r.y, r.height]), [[0, 0, 1000], [0, 2000, 2300], [0, 5300, 1000]])
+  assert.deepEqual(writing.rects.map(r => [r.index, r.indexh, r.indexv]), preview.rects.map(r => [r.index, r.indexh, r.indexv]))
+  assert.deepEqual(slides, before)
+})
+
+function setup() {
+  const primary = {
+    id: 'shape:deck-deck', type: 'html-page', parentId: 'page:page', x: 0, y: 0,
+    isLocked: true, props: { w: 5160, h: 2300, url: previewUrl, source: 'main.qmd' }, meta: {},
+  }
+  const records = new Map<string, typeof primary>([[primary.id, primary]])
+  let readonly = false
+  let viewport = { minX: 0, maxX: 1400, minY: 0, maxY: 1000 }
+  const editor = {
+    getShape: (id: string) => records.get(id),
+    getCurrentPageShapes: () => [...records.values()],
+    getShapePageBounds: (id: string) => {
+      const s = records.get(id)
+      return s ? { x: s.x, y: s.y, w: s.props.w, h: s.props.h } : null
+    },
+    getViewportPageBounds: () => viewport,
+    getIsReadonly: () => readonly,
+    sendToBack: () => {},
+    createShapes: (shapes: typeof primary[]) => shapes.forEach(s => records.set(s.id, s)),
+    store: {
+      put: (shapes: typeof primary[]) => shapes.forEach(s => records.set(s.id, s)),
+      remove: (ids: string[]) => ids.forEach(id => records.delete(id)),
+    },
+  } as unknown as Editor
+  const document = {
+    name: 'deck', format: 'slides', pages: [{ shapeId: primary.id, src: previewUrl, source: { file: 'main.qmd' }, bounds: { x: 0, y: 0, w: 5160, h: 2300 } }],
+    slideInfo: [{ file: 'main.html', width: 1290, height: 1000, slides }],
+  } as unknown as SvgDocument
+  return { editor, document, primary, records, setReadonly: () => { readonly = true }, look: (v: typeof viewport) => { viewport = v } }
+}
+
+test('opt-in creates one persistent view of the canonical file without another manifest entry', () => {
+  const { editor, document, primary, records } = setup()
+  const before = structuredClone(document)
+  assert.equal(reconcileDeckWritingShape(editor, document), null)
+  assert.equal(records.size, 1)
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  assert.equal(writing.id, deckWritingShapeId(primary.id))
+  assert.equal(writing.props.source, primary.props.source)
+  assert.equal(new URL(writing.props.url, 'http://local').pathname, '/docs/deck/main.html')
+  assert.equal(writing.isLocked, true)
+  assert.equal(isDocumentPageShape(writing), false)
+  assert.equal(isDocumentPageShape(primary), true)
+  assert.equal(reconcileDeckWritingShape(editor, document, true), writing)
+  assert.equal(records.size, 2)
+  assert.equal(records.get(primary.id), primary)
+  assert.deepEqual(document, before)
+  writing.props.url += '&_tldaReload=123'
+  assert.equal(reconcileDeckWritingShape(editor, document)?.props.url, writing.props.url)
+})
+
+test('read-only opening does not create a writing shape', () => {
+  const { editor, document, records, setReadonly } = setup()
+  setReadonly()
+  assert.equal(reconcileDeckWritingShape(editor, document, true), null)
+  assert.equal(records.size, 1)
+})
+
+test('normal slide reconciliation retains the writing view and its measured geometry', () => {
+  const { editor, document, records } = setup()
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  writing.props.h = 6300
+  writing.props.url += '&_tldaReload=42'
+  createSlidesShapes(editor, document)
+  assert.equal(records.get(writing.id), writing)
+  assert.equal(writing.props.h, 6300)
+  assert.equal(document.pages.length, 1)
+  document.pages[0].source = { file: 'renamed.qmd' } as typeof document.pages[0]['source']
+  document.pages[0].src = '/docs/deck/renamed.html?_tldaDeck=1&view=scroll'
+  createSlidesShapes(editor, document)
+  assert.equal(records.size, 2)
+  assert.equal(records.get(writing.id)?.props.source, 'renamed.qmd')
+  assert.match(records.get(writing.id)!.props.url, /renamed.html.*_tldaWriting=1/)
+})
+
+test('HUD flow follows the writing view into its side margin and returns to preview flow', () => {
+  const { editor, document, primary, look } = setup()
+  const writing = reconcileDeckWritingShape(editor, document, true)!
+  look({ minX: writing.x - 400, maxX: writing.x + 1400, minY: 2000, maxY: 3000 })
+  assert.equal(spatialDeckStripInView(editor)?.shape.id, writing.id)
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [primary] })), 'y')
+  look({ minX: writing.x - 1600, maxX: writing.x - 200, minY: 3000, maxY: 4000 })
+  assert.equal(spatialDeckStripInView(editor)?.shape.id, writing.id)
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [primary] })), 'y')
+  look({ minX: 0, maxX: 1400, minY: 0, maxY: 1000 })
+  assert.equal(spatialDeckStripInView(editor)?.shape.id, primary.id)
+  assert.equal(documentFlowAxis(editor, () => ({ pageShapes: [primary] })), 'x')
+})

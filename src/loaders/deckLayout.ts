@@ -75,6 +75,12 @@ export interface DeckLayout {
 
 export const DEFAULT_DECK_GAP = 0.5
 
+/** The writing view changes placement only; ordinary deck URLs keep preview geometry. */
+export function deckArrangementOptions(url: string): Pick<DeckLayoutOptions, 'mode' | 'gap'> {
+  const query = new URLSearchParams(url.split('?')[1]?.split('#')[0] || '')
+  return query.get('_tldaWriting') === '1' ? { mode: 'vertical', gap: 1 } : {}
+}
+
 /**
  * Breathing room between slide content and its frame, in authored px.
  *

@@ -153,6 +153,7 @@ async function stageHtmlNote(doc, line, text, {
   if (!docPage?.file) return null;
   const all = await getShapes(doc, server);
   const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
+    && s.meta?.managedKind !== 'deck-writing'
     && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
   if (!target) return null;
   let maxIndex = 'a1';
@@ -205,6 +206,7 @@ export async function stageCard(doc, line, {
     const docPage = Array.isArray(docPages) ? docPages[0] : null;
     const all = docPage?.file ? await getShapes(doc, server) : [];
     const target = all.find(s => s?.typeName === 'shape' && s.type === 'html-page'
+      && s.meta?.managedKind !== 'deck-writing'
       && !s.meta?.spatialWorldDocument && String(s.props?.url || '').includes(docPage.file));
     if (!target) {
       return { ok: false, error: `Line ${line} of "${doc}": no lookup.json, and no rendered page of ${docPage?.file || 'it'} on its canvas to place the card beside.` };

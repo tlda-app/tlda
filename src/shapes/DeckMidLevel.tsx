@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { HTMLContainer, stopEventPropagation, useEditor, useValue } from 'tldraw'
 import { htmlIframeElements } from '../htmlIframeRegistry'
-import { deckLayout, type DeckSlide, type DeckSlideRect } from '../loaders/deckLayout'
+import { deckLayout, deckArrangementOptions, withMeasuredHeights, type DeckSlide, type DeckSlideRect } from '../loaders/deckLayout'
 import { SPATIAL_MAP_ZOOM } from '../spatialDocumentWorld'
 import { ProjectContext } from '../PanelContext'
 import { fleetDurable, fleetEphemeral, getHumanId } from '../fleet/fleet-data.mjs'
@@ -67,6 +67,7 @@ type DeckPageInfo = {
 export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const editor = useEditor()
   const [cells, setCells] = useState<Array<{ rect: DeckSlideRect; title: string; id?: string }>>([])
+  const [authoredHeight, setAuthoredHeight] = useState(0)
   const doc = useContext(ProjectContext) as any
   const deckName: string | null = doc?.projectName || doc?.name || null
   const plan = useDeckPlan(deckName)
@@ -89,7 +90,19 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
         const deck = (infos as DeckPageInfo[]).find(info => info?.variant === 'slides' && Array.isArray(info.slides))
           ?? (infos as DeckPageInfo[]).find(info => Array.isArray(info?.slides))
         if (!deck || typeof deck.width !== 'number' || typeof deck.height !== 'number') return
-        const layout = deckLayout(deck.slides ?? [], { width: deck.width, height: deck.height })
+        setAuthoredHeight(deck.height)
+        // Mid zoom can mount after the bridge has already measured overflow.
+        // Read that same document's content heights, then follow later extents.
+        const pages = Array.from(htmlIframeElements.get(shape.id)?.contentDocument?.querySelectorAll('.scroll-page') || [])
+        const slides = (deck.slides ?? []).map((slide, index) => ({
+          ...slide,
+          measuredHeight: pages[index]
+            ? Math.max(0, ...Array.from(pages[index].querySelectorAll('section')).map(section => section.scrollHeight))
+            : undefined,
+        }))
+        const layout = deckLayout(slides, {
+          width: deck.width, height: deck.height, ...deckArrangementOptions(String(shape.props.url || '')),
+        })
         const titles = new Map<number, string>()
         const ids = new Map<number, string>()
         for (const slide of deck.slides ?? []) {
@@ -109,7 +122,22 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
     }
     void load()
     return () => { live = false; controller.abort() }
-  }, [shape.props.url])
+  }, [shape.id, shape.props.url])
+  useEffect(() => {
+    const measured = (event: MessageEvent) => {
+      if (event.data?.type !== 'tlda-deck-extent' || event.data.shapeId !== shape.id) return
+      setAuthoredHeight(event.data.height)
+      const layout = deckLayout(withMeasuredHeights(event.data.slides || []), {
+        width: event.data.width, height: event.data.height,
+        ...deckArrangementOptions(String(shape.props.url || '')),
+      })
+      setCells(previous => previous.map(cell => ({
+        ...cell, rect: layout.rects.find(rect => rect.index === cell.rect.index) || cell.rect,
+      })))
+    }
+    window.addEventListener('message', measured)
+    return () => window.removeEventListener('message', measured)
+  }, [shape.id, shape.props.url])
   // Canvas-space lengths shrink with the zoom; sizing against it keeps the
   // cell hairline constant in screen px.
   const z = Math.max(zoom, SPATIAL_MAP_ZOOM)
@@ -136,6 +164,9 @@ export function DeckMidLevel({ shape }: { shape: DeckMidLevelShape }) {
   const gapBeside = (i: number) => {
     const r = cells[i].rect
     const next = cells[i + 1]?.rect
+    if (deckArrangementOptions(String(shape.props.url || '')).mode === 'vertical') {
+      return { x: r.x, y: r.y + r.height, w: r.width, h: next ? next.y - (r.y + r.height) : authoredHeight }
+    }
     if (next && next.y > r.y + r.height) return { x: r.x, y: r.y + r.height, w: r.width, h: next.y - (r.y + r.height) }
     const w = next ? next.x - (r.x + r.width) : r.width * 0.5
     return { x: r.x + r.width, y: r.y, w, h: r.height }

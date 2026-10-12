@@ -1,4 +1,5 @@
 import type { Editor, TLShape, TLShapeId } from 'tldraw'
+import { isDeckWritingShape } from '../loaders/deckWriting'
 
 type ShapeLike = {
   id?: TLShapeId
@@ -15,6 +16,7 @@ function asShapeLike(value: unknown): ShapeLike {
 }
 
 export function isDocumentPageShape(s: unknown): boolean {
+  if (isDeckWritingShape(s)) return false
   const shape = asShapeLike(s)
   const type = shape.type
   if (type !== 'svg-page' && type !== 'html-page') return false
@@ -70,6 +72,7 @@ export function spatialDeckStripInView(editor: Editor): {
     bounds: { x: number; y: number; w: number; h: number }
     overlap: number
   } | null = null
+  const candidates: Array<{ shape: TLShape; bounds: { x: number; y: number; w: number; h: number } }> = []
   for (const shape of editor.getCurrentPageShapes()) {
     const like = asShapeLike(shape)
     if (like.type !== 'html-page') continue
@@ -77,6 +80,7 @@ export function spatialDeckStripInView(editor: Editor): {
     if (!url.includes('_tldaDeck=1')) continue
     const b = editor.getShapePageBounds(shape.id as TLShapeId)
     if (!b) continue
+    candidates.push({ shape, bounds: { x: b.x, y: b.y, w: b.w, h: b.h } })
     const overlapW = Math.min(viewport.maxX, b.x + b.w) - Math.max(viewport.minX, b.x)
     if (overlapW <= 0) continue
     const overlapH = Math.min(viewport.maxY, b.y + b.h) - Math.max(viewport.minY, b.y)
@@ -86,7 +90,21 @@ export function spatialDeckStripInView(editor: Editor): {
       best = { shape, bounds: { x: b.x, y: b.y, w: b.w, h: b.h }, overlap }
     }
   }
-  if (!best) return null
+  if (!best) {
+    // A writer can pan fully into a side margin. Keep tracking the nearest
+    // arrangement of that deck instead of reverting to the preview's top HUD.
+    // Decks without a writing companion retain their existing overlap rule.
+    const writing = candidates.filter(candidate => isDeckWritingShape(candidate.shape))
+    if (!writing.length) return null
+    const sourceIds = new Set(writing.map(candidate => (candidate.shape.meta as { canonicalDeckShapeId: string }).canonicalDeckShapeId))
+    const paired = candidates.filter(candidate => isDeckWritingShape(candidate.shape) || sourceIds.has(candidate.shape.id))
+    const cx = (viewport.minX + viewport.maxX) / 2
+    const cy = (viewport.minY + viewport.maxY) / 2
+    const distance = ({ bounds: b }: typeof paired[number]) =>
+      Math.hypot(Math.max(b.x - cx, 0, cx - b.x - b.w), Math.max(b.y - cy, 0, cy - b.y - b.h))
+    paired.sort((a, b) => distance(a) - distance(b))
+    return paired[0] || null
+  }
   return { shape: best.shape, bounds: best.bounds }
 }
 

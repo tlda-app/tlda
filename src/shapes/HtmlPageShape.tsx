@@ -28,7 +28,7 @@ import {
 import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
-import { deckLayout, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
+import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
 import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
@@ -1775,7 +1775,9 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
         // handshake state so a navigator that is already up hides them again.
         // This is what keeps a rebuild from stranding the deck bare or native.
         if (String(shape.props.url || '').includes('_tldaDeck=1')) {
-          postDeckNavActive(shape.id, isDeckNavActive(shape.id))
+          // The writing arrangement is navigated by the canvas. Native Reveal
+          // arrows describe presentation state, not this vertical scroll view.
+          postDeckNavActive(shape.id, deckArrangementOptions(shape.props.url).mode === 'vertical' || isDeckNavActive(shape.id))
         }
         return
       }
@@ -1794,6 +1796,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
         const layout = deckLayout(withMeasuredHeights(e.data.slides || []), {
           width: e.data.width,
           height: e.data.height,
+          ...deckArrangementOptions(shape.props.url || ''),
         })
         iframeRef.current?.contentWindow?.postMessage(
           { type: 'tlda-deck-layout', layout }, '*',

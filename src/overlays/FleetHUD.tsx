@@ -8,7 +8,7 @@
  * Pointer events pass through to the main canvas for non-fleet areas.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { react } from 'tldraw'
+import { react, useValue } from 'tldraw'
 import type { Editor, TLShape, TLShapeId, TLViewportId } from 'tldraw'
 import { CanvasClipPanel, syncCanvasClipPanelViewportCamera, type ClipBounds } from '../CanvasClipPanel'
 import { useFleetIdentity } from '../fleet-data-adapter'
@@ -29,7 +29,8 @@ import {
   FLEET_HUD_PHONE_DEFAULT_TOP_PAD_PX,
 } from '../shapes/fleet-layout-sizing'
 import { getLayoutReadabilityTokens } from '../readabilityProfile'
-import { isDocumentPageShape } from '../shapes/document-pages'
+import { isDocumentPageShape, spatialDeckStripInView } from '../shapes/document-pages'
+import { isDeckWritingShape } from '../loaders/deckWriting'
 import { documentPageFlowAxis, getDocumentPageBounds } from '../shapes/fleet-layout-context'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
 import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops } from './fleet-hud-anchor-rule'
@@ -508,6 +509,9 @@ export function FleetHUD({
   }, [])
   const hudAnchorRef = useRef<FleetHudAnchor | null>(null)
   const lastHudFlowAxisRef = useRef<Axis | null>(null)
+  // Crossing between preview and writing arrangements must run the anchor
+  // transition even when no document or fleet shape changed.
+  const renderFlowAxis = useValue('fleet-hud-flow-axis', () => documentPageFlowAxis(mainEditor), [mainEditor])
   // True once the held anchor is his position (saved restore, adopted stored,
   // deliberate pan) rather than a derived default. Distinct from userPannedRef,
   // which arms the heals: a mount-restored anchor must heal (userPanned false)
@@ -1164,11 +1168,16 @@ export function FleetHUD({
         // strip-top projection on every camera update. Base is rebased with
         // it so the ride delta below doesn't double-apply. His first
         // deliberate strip pan saves and positions, which stops the tracking.
-        if (shouldTrackDeckTops(hudAnchorPositionedRef.current, flowAxis) && fleetBounds && hudAnchorRef.current) {
+        const writingDefault = !hudAnchorPositionedRef.current && isDeckWritingShape(spatialDeckStripInView(mainEditor)?.shape)
+        if ((shouldTrackDeckTops(hudAnchorPositionedRef.current, flowAxis) || writingDefault) && fleetBounds && hudAnchorRef.current) {
           const fresh = defaultAnchorForBounds(fleetBounds)
           if (fresh) {
-            hudAnchorRef.current = { ...hudAnchorRef.current, cameraY: fresh.cameraY }
-            hudBaseCameraRef.current = { ...hudBaseCameraRef.current, y: cam.y }
+            // A writing deck has the same zoom/refit behavior, with its margin
+            // on x. Track that live edge until the user positions the HUD.
+            const anchorKey = flowAxis === 'x' ? 'cameraY' : 'panOffset'
+            const marginAxis = crossAxis(flowAxis)
+            hudAnchorRef.current = { ...hudAnchorRef.current, [anchorKey]: fresh[anchorKey] }
+            hudBaseCameraRef.current = { ...hudBaseCameraRef.current, [marginAxis]: cam[marginAxis] }
           }
         }
         logHudAnchorStateChange('camera-update', flowAxis)
@@ -1594,11 +1603,6 @@ export function FleetHUD({
     // it up and replaces this provisional value.
   }
 
-  const baseAnchor = hudAnchorRef.current
-  if (!baseAnchor) return null
-  // Read once for the render pass — it walks every page shape, and this render
-  // path needs the same answer twice.
-  const renderFlowAxis = documentPageFlowAxis(mainEditor)
   // Cross-axis move (chapter <-> deck): the held anchor's values were derived
   // under the other axis and its pinned/ride roles just swapped. Adopt the
   // stored anchor when it was written under this axis, else re-derive the
@@ -1608,8 +1612,12 @@ export function FleetHUD({
   // effect, like the two anchor derivations around it.
   if (lastHudFlowAxisRef.current !== null && lastHudFlowAxisRef.current !== renderFlowAxis) {
     const storedMeta = mainEditor.getShape(getMyAnchorId() as TLShapeId)?.meta
+    const enteringWriting = isDeckWritingShape(spatialDeckStripInView(mainEditor)?.shape)
     const resolved = resolveAnchorAfterFlowFlip({
-      storedMeta,
+      // A saved writing offset belongs to its previous camera framing. On
+      // entry from preview, frame the margin against this view's live edge.
+      // A reload within the same arrangement still restores its saved anchor.
+      storedMeta: enteringWriting ? undefined : storedMeta,
       flowAxis: renderFlowAxis,
       defaultAnchor: defaultAnchorForBounds(activeFleetBounds),
     })
@@ -1621,6 +1629,10 @@ export function FleetHUD({
     }
   }
   lastHudFlowAxisRef.current = renderFlowAxis
+  // A flow flip may just have replaced this anchor. Do not reapply the old
+  // orientation's offsets immediately after deriving the new ones.
+  const baseAnchor = hudAnchorRef.current
+  if (!baseAnchor) return null
   configureFleetHudOverlayLayer(hudWm, {
     flowAxis: renderFlowAxis,
     panOffset: baseAnchor.panOffset,

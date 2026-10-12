@@ -73,6 +73,9 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   let camera = { x: 0, y: 0, z: 1 }
   const listeners = new Set<() => void>()
   const editor = {
+    getCurrentPageShapes: () => [],
+    getViewportPageBounds: () => ({ minX: 0, maxX: 1200, minY: 0, maxY: 800 }),
+    getIsReadonly: () => false,
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
     getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
     getCamera: () => camera,
@@ -170,6 +173,9 @@ test('pre-diamond slide controls reset fragments when leaving a slide', async (t
   })
 
   const editor = {
+    getCurrentPageShapes: () => [],
+    getViewportPageBounds: () => ({ minX: 0, maxX: 1200, minY: 0, maxY: 800 }),
+    getIsReadonly: () => false,
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
     getCamera: () => ({ x: 0, y: 0, z: 1 }),
     setCamera: () => {},

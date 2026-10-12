@@ -1,5 +1,6 @@
 import type { Editor } from 'tldraw'
 import { spatialDeckStripInView } from './document-pages'
+import { isDeckWritingShape } from '../loaders/deckWriting'
 
 /**
  * The axis a document's pages run along, and the rule that everything about
@@ -67,7 +68,8 @@ export function documentFlowAxis(
   // test reads 'y' until the bridge speaks and the fix goes inert exactly
   // when the deck is still loading. Skip, 2026-09-28: the axis is part of
   // the format. Both callers are HUD-context and want the viewed document.
-  if (spatialDeckStripInView(editor)) return 'x'
+  const viewedDeck = spatialDeckStripInView(editor)
+  if (viewedDeck) return isDeckWritingShape(viewedDeck.shape) ? 'y' : 'x'
   const bounds = getPageBounds(editor)
   if (!bounds || bounds.pageShapes.length === 0) return 'y'
   // A standalone deck keeps its declared axis when the reader pans into its

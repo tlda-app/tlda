@@ -10,11 +10,13 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { stopEventPropagation, type Editor } from 'tldraw'
+import { stopEventPropagation, useValue, type Editor } from 'tldraw'
 import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
+import { isDeckWritingShape, reconcileDeckWritingShape, writingLayoutForDocument } from './loaders/deckWriting'
+import { spatialDeckStripInView } from './shapes/document-pages'
 import { broadcastSlideFragment, broadcastSlideIndex, onSlideFragment, onSlideIndex } from './useYjsSync'
 import { getRole } from './viewerRole'
 import {
@@ -202,6 +204,10 @@ function resetSlideFragmentsToStart(box: { shapeId: string; indexh?: number; ind
 }
 
 export function SlidesNavigator({ editor, document, embedded = false }: SlidesNavigatorProps) {
+  const writingInView = useValue(`deck-writing-in-view-${document.name}`, () => {
+    const viewed: unknown = spatialDeckStripInView(editor)?.shape
+    return isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
+  }, [editor, document])
   const [currentSlide, setCurrentSlide] = useState(0)
   const [fragmentInfo, setFragmentInfo] = useState<{ current: number; total: number } | null>(null)
   /** Bumped each time the deck announces itself, i.e. once per deck frame load. */
@@ -575,6 +581,9 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
 
   // Keyboard navigation
   useEffect(() => {
+    // The writing column is a canvas for scrolling and editing. Presentation
+    // keys continue to drive the untouched preview when the reader returns.
+    if (writingInView) return
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault()
@@ -625,7 +634,23 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       window.removeEventListener('keydown', handler)
       deckDocument?.removeEventListener('keydown', handler)
     }
-  }, [handleNext, handlePrev, document, currentSlide, goToSlide, deckLoads])
+  }, [handleNext, handlePrev, document, currentSlide, goToSlide, deckLoads, writingInView])
+
+  const showWriting = () => {
+    const shape = reconcileDeckWritingShape(editor, document, true)
+    const layout = writingLayoutForDocument(document)
+    const first = layout?.rects[0]
+    if (!shape || !first) return
+    const vp = editor.getViewportScreenBounds()
+    // Include the blank writing space and leave a usable side margin. The
+    // ordinary preview's slide fit remains unchanged.
+    const z = fitZoomForBox(vp, { width: first.width * 1.6, height: first.height * 2 }, DECK_FRAME_OUTSET)
+    editor.setCamera({
+      x: -shape.x - first.x + (vp.width / z - first.width) / 2,
+      y: -shape.y - first.y + DECK_FRAME_OUTSET,
+      z,
+    }, { animation: { duration: 350 } })
+  }
 
   const containerStyle: React.CSSProperties = {
     position: 'fixed',
@@ -680,8 +705,23 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const nav = (
     <div
       style={containerStyle}
-      className="slides-navigator"
+      className={`slides-navigator${writingInView ? ' slides-navigator--writing' : ''}`}
     >
+      {!embedded && document.deckLayout?.rects.length && (
+        <button
+          className="slides-arrangement-button"
+          onPointerDown={stopEventPropagation}
+          onPointerUp={stopEventPropagation}
+          onTouchStart={stopEventPropagation}
+          onTouchEnd={stopEventPropagation}
+          onClick={() => writingInView ? goToSlide(currentSlide) : showWriting()}
+          disabled={!writingInView && editor.getIsReadonly()}
+          aria-label={writingInView ? 'Return to deck preview' : 'Open deck writing arrangement'}
+        >
+          {writingInView ? 'Preview' : 'Writing'}
+        </button>
+      )}
+      {!writingInView && <>
       <button
         className="slides-nav-button slides-nav-button--prev"
         style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
@@ -737,6 +777,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           </svg>
         </button>
       )}
+      </>}
     </div>
   )
 
@@ -747,6 +788,20 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     <>
       {nav}
       <style>{`
+        .slides-arrangement-button {
+          position: fixed;
+          left: calc(50% + 70px);
+          bottom: 0;
+          min-height: 28px;
+          border: 0;
+          background: transparent;
+          color: inherit;
+          font: inherit;
+          font-size: 12px;
+          pointer-events: auto;
+          cursor: pointer;
+          opacity: 0.65;
+        }
         .slides-navigator button:active {
           background: transparent !important;
           opacity: 0.7 !important;

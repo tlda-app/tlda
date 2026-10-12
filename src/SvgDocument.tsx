@@ -154,6 +154,8 @@ import { useWholeDocumentDiff } from './hooks/useWholeDocumentDiff'
 import { ShadowHistoryOverlay } from './overlays/ShadowHistoryOverlay'
 import { PlaybackPill } from './pills/PlaybackPill'
 import { SlidesNavigator } from './SlidesNavigator'
+import { isDeckWritingShape } from './loaders/deckWriting'
+import { spatialDeckStripInView } from './shapes/document-pages'
 import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
@@ -1837,6 +1839,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
               const tool = editor.getCurrentToolId()
               localStorage.setItem(sessionKey, JSON.stringify({
                 camera: { x: cam.x, y: cam.y, z: cam.z },
+                deckWritingView: isDeckWritingShape(spatialDeckStripInView(editor)?.shape),
                 pageId: editor.getCurrentPageId(),
                 tool,
                 proofMode: proofModeRef.current,
@@ -1849,7 +1852,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
             try {
               const raw = localStorage.getItem(sessionKey)
               if (!raw) return null
-              return JSON.parse(raw) as { camera?: { x: number; y: number; z: number }; pageId?: string; tool?: string; proofMode?: boolean; panelsLocal?: boolean }
+              return JSON.parse(raw) as { camera?: { x: number; y: number; z: number }; deckWritingView?: boolean; pageId?: string; tool?: string; proofMode?: boolean; panelsLocal?: boolean }
             } catch { return null }
           }
 
@@ -1894,7 +1897,11 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
                 if (initialCamera.hasPosition) {
                   editor.setCamera({ x: initialCamera.x, y: initialCamera.y, z: initialCamera.z })
                 }
-              } else if (session?.camera && !isPresentation) {
+              } else if (session?.camera && (!isPresentation || (
+                session.deckWritingView &&
+                !new URLSearchParams(window.location.search).has('slide') &&
+                editor.getCurrentPageShapes().some(isDeckWritingShape)
+              ))) {
                 editor.setCamera(session.camera)
               }
               const readinessWindow = window as Window & {
