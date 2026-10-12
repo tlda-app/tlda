@@ -27,7 +27,7 @@ function bindingId(project, sourceDir) {
   return Buffer.from(`${project}\0${path.resolve(sourceDir)}`).toString('base64url')
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -220,6 +220,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       bindingId: item.bindingId,
       remote: projectRemoteUrl(item.project),
       documentRoots: item.documentRoots || [],
+      preserveAcceptedBuildTree,
       log,
       // sourceDir rides along because the members in `event` are project-relative
       // and the attribution lookup needs absolute paths.

@@ -1,0 +1,143 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFile as execFileCb } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { createGitProjectSync } from './git-project-sync.mjs'
+import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tree-trailers.mjs'
+
+const execFile = promisify(execFileCb)
+const quiet = { info() {}, warn() {}, error() {} }
+const original = '# Deck\n\n{{< include part.qmd >}}\n\n![Picture](picture.png)\n'
+
+async function setup(t, { room = true, namesBuildTree = true } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-native-build-tree-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, 'checkout')
+  const remote = join(root, 'remote.git')
+  const git = async (args, options = {}) => (await execFile('git', args, {
+    cwd: checkout, encoding: 'utf8', timeout: 30000, ...options,
+  })).stdout
+  await execFile('git', ['init', '--bare', remote], { cwd: root })
+  await execFile('git', ['init', '-b', 'main', checkout], { cwd: root })
+  await git(['config', 'user.name', 'test author'])
+  await git(['config', 'user.email', 'author@example.test'])
+  await git(['remote', 'add', 'tlda', remote])
+  mkdirSync(join(checkout, 'assets'))
+  mkdirSync(join(checkout, 'bin'))
+  writeFileSync(join(checkout, 'main.qmd'), original)
+  writeFileSync(join(checkout, 'part.qmd'), 'Original included text.\n')
+  writeFileSync(join(checkout, 'picture.png'), Buffer.from([0, 255, 1, 128]))
+  writeFileSync(join(checkout, '_quarto.yml'), 'project:\n  type: book\nbook:\n  chapters: [chapter.qmd]\n')
+  writeFileSync(join(checkout, '_quarto-slides.yml'), 'project:\n  type: default\n  render: [main.qmd]\nbook: null\n')
+  writeFileSync(join(checkout, 'chapter.qmd'), '# Other chapter\n')
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: black; }\n')
+  symlinkSync('assets/style.scss', join(checkout, 'theme.scss'))
+  writeFileSync(join(checkout, 'bin/pre-render.mjs'), 'process.exit(0)\n')
+  chmodSync(join(checkout, 'bin/pre-render.mjs'), 0o755)
+  await git(['add', '.'])
+  await git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'Full build inputs'])
+  const full = (await git(['rev-parse', 'HEAD'])).trim()
+  const sourceFiles = ['_quarto.yml', 'main.qmd', 'part.qmd', 'picture.png']
+  const env = { ...process.env, GIT_INDEX_FILE: join(root, 'source.index') }
+  await git(['read-tree', '--empty'], { env })
+  const entries = await git(['ls-tree', '-r', '-z', full, '--', ...sourceFiles])
+  const args = ['update-index', '--add']
+  for (const record of entries.split('\0').filter(Boolean)) {
+    const [header, file] = record.split('\t')
+    const [mode, , sha] = header.split(' ')
+    args.push('--cacheinfo', `${mode},${sha},${file}`)
+  }
+  await git(args, { env })
+  const sourceTree = (await git(['write-tree'], { env })).trim()
+  const message = namesBuildTree ? `Accepted source\n\n${buildTreeMessageBody(full)}` : 'Accepted source'
+  const accepted = (await git(['commit-tree', sourceTree, '-p', full, '-m', message])).trim()
+  await git(['push', 'tlda', `${accepted}:refs/tlda/source/deck`])
+  if (room) await git(['checkout', '--detach', accepted])
+  const submitted = []
+  const sync = createGitProjectSync({
+    sourceDir: checkout, project: 'deck', daemonId: 'test-daemon', bindingId: 'test-binding',
+    documentRoots: ['main.qmd'], log: quiet, preserveAcceptedBuildTree: room,
+    onSubmitted: event => submitted.push(event),
+  })
+  await sync.headChanged(accepted)
+  await sync.standOnWorkBranch()
+  return { checkout, remote, git, sync, submitted, full, accepted, sourceFiles }
+}
+
+test('native queue settles preserve full accepted build inputs and accumulated edits', async t => {
+  const { checkout, remote, git, sync, submitted, full, accepted, sourceFiles } = await setup(t)
+  const firstText = `${original}\n`
+  writeFileSync(join(checkout, 'main.qmd'), firstText)
+  const first = await sync.editClusterSettled()
+  assert.equal(first.status, 'SubmittedToBuildQueue')
+  const buildTree = parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', first.revision]))
+  assert.equal(first.buildTree, buildTree)
+  assert.equal(await git(['show', `${buildTree}:main.qmd`]), firstText)
+  for (const file of ['_quarto-slides.yml', 'chapter.qmd', 'theme.scss', 'assets/style.scss', 'bin/pre-render.mjs']) {
+    assert.equal(await git(['ls-tree', buildTree, '--', file]), await git(['ls-tree', full, '--', file]), file)
+  }
+  const revisionFiles = (await git(['ls-tree', '-r', '--name-only', first.revision])).trim().split('\n')
+  assert.deepEqual(revisionFiles, sourceFiles, 'build-only files must not become source members')
+  assert.deepEqual((await git(['ls-tree', '-r', '--name-only', 'HEAD'])).trim().split('\n'), sourceFiles,
+    'the source room branch remains its source checkout')
+  await git(['merge-base', '--is-ancestor', accepted, first.revision])
+  await execFile('git', ['--git-dir', remote, 'cat-file', '-e', `${buildTree}:_quarto-slides.yml`])
+  assert.equal((await git(['status', '--porcelain'])).trim(), '')
+
+  // The first proposal has not been published. A second save must carry both
+  // pending edits over the same accepted build tree, rather than only the last.
+  writeFileSync(join(checkout, 'part.qmd'), 'Second native edit.\n')
+  writeFileSync(join(checkout, 'picture.png'), Buffer.from([255, 0, 128, 1]))
+  const second = await sync.editClusterSettled()
+  assert.equal(second.status, 'SubmittedToBuildQueue')
+  assert.equal(await git(['show', `${second.buildTree}:main.qmd`]), firstText)
+  assert.equal(await git(['show', `${second.buildTree}:part.qmd`]), 'Second native edit.\n')
+  assert.deepEqual(await git(['show', `${second.buildTree}:picture.png`], { encoding: 'buffer' }), Buffer.from([255, 0, 128, 1]))
+  assert.equal(await git(['ls-tree', second.buildTree, '--', '_quarto-slides.yml']), await git(['ls-tree', full, '--', '_quarto-slides.yml']))
+  assert.equal(submitted.length, 2)
+
+  writeFileSync(join(checkout, 'main.qmd'), original)
+  writeFileSync(join(checkout, 'part.qmd'), 'Original included text.\n')
+  writeFileSync(join(checkout, 'picture.png'), Buffer.from([0, 255, 1, 128]))
+  const undone = await sync.editClusterSettled()
+  assert.equal(undone.status, 'equal-tree')
+  const undoneRevision = (await git(['rev-parse', 'refs/tlda/project/deck'])).trim()
+  assert.equal(parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', undoneRevision])), full,
+    'undo names the exact accepted build inputs, without copying or clearing prior proposals')
+})
+
+test('ordinary checkout settle keeps its own full branch as build inputs', async t => {
+  const { checkout, git, sync } = await setup(t, { room: false })
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\n`)
+  writeFileSync(join(checkout, 'assets/style.scss'), 'body { color: red; }\n')
+  const result = await sync.editClusterSettled()
+  assert.equal(result.status, 'SubmittedToBuildQueue')
+  assert.equal(result.buildTree, (await git(['rev-parse', 'HEAD'])).trim())
+  assert.equal(await git(['show', `${result.buildTree}:assets/style.scss`]), 'body { color: red; }\n')
+})
+
+test('native settle cannot replace unknown accepted build inputs with its partial checkout', async t => {
+  const { checkout, git, sync } = await setup(t, { namesBuildTree: false })
+  const before = (await git(['rev-parse', 'HEAD'])).trim()
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\n`)
+  await assert.rejects(sync.editClusterSettled(), /accepted source .* names no build tree/)
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), before)
+  assert.match((await git(['status', '--porcelain'])).trim(), /main.qmd/)
+})
+
+test('native settle refuses when the accepted ref names no commit at all', async t => {
+  const { checkout, git, sync } = await setup(t)
+  // The ref the accepted build tree is read from can genuinely go away — this
+  // file's own fetch path deletes it. Without a refusal the settle would fall
+  // back to the room branch as build inputs and still report ok, which is the
+  // exact substitution preserveAcceptedBuildTree exists to prevent.
+  await git(['update-ref', '-d', 'refs/tlda/fetched/deck'])
+  const before = (await git(['rev-parse', 'HEAD'])).trim()
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\n`)
+  await assert.rejects(sync.editClusterSettled(), /refs\/tlda\/fetched\/deck resolves to no commit/)
+  assert.equal((await git(['rev-parse', 'HEAD'])).trim(), before, 'a refused settle moves no ref')
+  assert.match((await git(['status', '--porcelain'])).trim(), /main.qmd/, 'the edit is retained')
+})

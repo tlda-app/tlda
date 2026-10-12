@@ -283,6 +283,7 @@ function sourceRoomGitManager(project) {
   manager = createGitSyncManager({
     bindingsFile: join(getProjectDir(project), '.source-room', 'git-bindings.json'),
     daemonId: sourceRoomDaemonKey(project),
+    preserveAcceptedBuildTree: true,
     // The browser leg has no observed identity in this pipeline, so its
     // commits stamp the gap explicitly rather than inventing an actor.
     // Held work, not unrecorded history.

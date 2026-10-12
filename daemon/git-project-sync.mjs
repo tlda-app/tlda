@@ -123,6 +123,7 @@ export function createGitProjectSync({
   onMirrorArrived = () => {},
   runGit = null,
   resolveActor = null,
+  preserveAcceptedBuildTree = false,
 } = {}) {
   if (!sourceDir || !project || !daemonId || !bindingId) throw new Error('sourceDir, project, daemonId, and bindingId are required')
   const projectPart = safeRefPart(project)
@@ -1049,6 +1050,36 @@ export function createGitProjectSync({
     const settledState = await settledCommit()
     if (!settledState) return { ok: false, status: 'empty-checkout' }
     const { commit: settled, members } = settledState
+    let buildTreeCommit = null
+    if (preserveAcceptedBuildTree) {
+      const accepted = await rev(fetchedRef)
+      // Falling through with no accepted commit would hand back `settled` as the
+      // build tree — the very value this option exists to stop using — and would
+      // report ok. The neighbouring failure (ref present, names no build tree)
+      // already refuses, so this one refuses too rather than silently differing.
+      if (!accepted) {
+        throw new Error(`${project}: ${fetchedRef} resolves to no commit, so there is no accepted build tree to preserve; refusing rather than building native edits from the room branch ${settled}`)
+      }
+      // A native room contains source, not the complete build inputs. Apply
+      // its accumulated source delta to the immutable accepted build tree;
+      // keep both the room branch and revision membership as they were.
+      const records = (await git([
+        'diff-tree', '-r', '--no-commit-id', '--raw', '--no-renames', '--abbrev=40', '-z', accepted, settled,
+      ])).stdout.split('\0').filter(Boolean)
+      const entries = []
+      const deletedFiles = []
+      for (let index = 0; index < records.length; index += 2) {
+        const [, mode, , sha] = records[index].split(/\s+/)
+        const file = records[index + 1]
+        if (mode === '000000') deletedFiles.push(file)
+        else entries.push({ mode, sha, path: file })
+      }
+      const overlaid = await overlayOnBuildTree(accepted, [], deletedFiles, entries)
+      if (!overlaid.commit) {
+        throw new Error(`${project}: accepted source ${accepted} names no build tree; native edits cannot preserve its build inputs`)
+      }
+      buildTreeCommit = overlaid.commit
+    }
     // THE BRANCH AND THE REVISION ARE TWO DIFFERENT TREES, and keeping them apart is the
     // whole point of this function now.
     //
@@ -1064,7 +1095,7 @@ export function createGitProjectSync({
     // `build-worker.mjs`'s scope read. A full-tree revision would version `_extensions` and
     // the library, and would make one library edit trigger rebuilds across every book root,
     // which the spec forbids by name.
-    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true })
+    const filtered = await filteredProjectCommit(settled, { namesBuildTree: true, buildTreeCommit })
     await git(['update-ref', localRef, filtered.commit])
     await git(['update-ref', workBranchRef, settled])
     // Bring the author's index up to the commit we just made under them.
@@ -1088,13 +1119,12 @@ export function createGitProjectSync({
     // and may be sitting anywhere, and resetting an index against a branch the
     // tree is not on would be a corruption rather than a repair.
     if (await currentBranchRef() === workBranchRef) await git(['reset', '-q', '--mixed'])
-    // `buildTree` is the branch's commit: the tree a build must be assembled from, because the
-    // closure deliberately excludes files the render needs. It is NOT the revision and must
-    // never be used as its identity.
+    // A normal checkout builds its branch. A native room builds the accepted
+    // inputs with its source delta. Neither is the revision's identity.
     return {
       ok: true,
       revision: filtered.commit,
-      buildTree: settled,
+      buildTree: buildTreeCommit || settled,
       changed: true,
       roots: configuredRoots,
       members: filtered.members || members,
@@ -1408,7 +1438,7 @@ export function createGitProjectSync({
   // "Unsupported project type tlda". So a submission builds from the revision it stands on: that
   // revision's build tree with the request laid over it. Null when the base names no build tree,
   // and the caller keeps its own commit, as before.
-  async function overlayOnBuildTree(baseRevision, files, deletedFiles) {
+  async function overlayOnBuildTree(baseRevision, files, deletedFiles, entries = []) {
     if (!baseRevision) return { commit: null, base: null }
     const base = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', baseRevision])).stdout)
     if (!base) return { commit: null, base: null }
@@ -1416,6 +1446,11 @@ export function createGitProjectSync({
     const env = { ...process.env, GIT_INDEX_FILE: tmpIndex }
     try {
       await git(['read-tree', base], { env })
+      // Queue settles already have immutable blobs. Carry their exact modes
+      // and bytes without decoding binary content or flattening symlinks.
+      for (const entry of entries) {
+        await git(['update-index', '--add', '--cacheinfo', `${entry.mode},${entry.sha},${entry.path}`], { env })
+      }
       for (const file of files) {
         const content = Buffer.isBuffer(file.content) ? file.content : Buffer.from(String(file.content ?? ''))
         const blobPath = path.join(os.tmpdir(), `tlda-room-blob-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`)
