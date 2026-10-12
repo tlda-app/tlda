@@ -83,7 +83,8 @@ async function main(argv) {
           + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
       }
     } catch (error) {
-      console.error(`[preview-integration-watch] pass failed (keeps watching): ${error?.message || error}`)
+      console.error(`[preview-integration-watch] pass failed${once ? '' : ' (keeps watching)'}: ${error?.message || error}`)
+      if (once) process.exitCode = 1
     }
     if (once) return
     await new Promise(resolveSleep => setTimeout(resolveSleep, intervalMs))

@@ -12,10 +12,10 @@
  * Non-fatal by contract: a failed refresh logs and leaves the served tree
  * alone, exactly like the trigger it replaces.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import lockfile from 'proper-lockfile'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
@@ -67,6 +67,19 @@ export function integrationItems(spec, projectsDir) {
     items.push({ project, root: source, branch: 'main' })
   }
   return { items, skipped, assets: [...(spec.assets || [])], outputs: [...(spec.outputs || [])] }
+}
+
+function hasDeclaredOutput(artifact, output) {
+  if (!output || typeof output.source !== 'string' || typeof output.file !== 'string') return true
+  const file = output.file.replace(/\\/g, '/')
+  if (!file || file.startsWith('/') || file.split('/').some(part => part === '..' || part === '') || !/\.html?$/i.test(file)) {
+    return true
+  }
+  const source = resolve(artifact.output)
+  const target = resolve(source, file)
+  const pathFromArtifact = relative(source, target)
+  if (!pathFromArtifact || pathFromArtifact === '..' || pathFromArtifact.startsWith(`..${sep}`)) return true
+  return existsSync(target) && statSync(target).isFile()
 }
 
 function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
@@ -198,6 +211,7 @@ export async function runPreviewIntegration({
     const spec = await deriveCourseBookSpec(courseDir, () => {})
     const { items, skipped, assets, outputs } = integrationItems(spec, projectsDir)
     const linked = []
+    const artifactByRoot = new Map()
     const missing = []
     const retainedAts = []
     for (const item of items) {
@@ -206,6 +220,7 @@ export async function runPreviewIntegration({
       else {
         if (via === 'newest') log(`[preview-integration] ${item.project}: no selection; linking newest retained build ${entry.buildId}`)
         linked.push(item)
+        artifactByRoot.set(item.root, entry)
         if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
       }
     }
@@ -218,6 +233,26 @@ export async function runPreviewIntegration({
       log('[preview-integration] no member artifacts retained yet; keeping the served tree')
       return { delivered: false, reason: 'no member artifacts yet', members: 0, skipped: notCarried }
     }
+    const carriedOutputs = []
+    const missingOutputs = []
+    for (const output of outputs) {
+      const artifact = artifactByRoot.get(output?.source)
+      if (!artifact || hasDeclaredOutput(artifact, output)) {
+        carriedOutputs.push(output)
+      } else {
+        missingOutputs.push({ source: output.file, reason: 'declared output missing' })
+        log(`[preview-integration] not carried: ${output.file}`)
+      }
+    }
+    const linkable = linked.filter(item => {
+      const selected = outputs.filter(output => output?.source === item.root)
+      return selected.length === 0 || selected.some(output => carriedOutputs.includes(output))
+    })
+    if (linkable.length === 0) {
+      const skipped = [...notCarried, ...missingOutputs]
+      log('[preview-integration] no declared page outputs are available; keeping the served tree')
+      return { delivered: false, reason: 'no declared page outputs available', members: 0, skipped }
+    }
     let declaredEntries = null
     try { declaredEntries = declaredEntriesOfRevision(courseDir) } catch (error) {
       log(`[preview-integration] chapter levels unavailable (${error?.message || error}); linking without them`)
@@ -229,8 +264,8 @@ export async function runPreviewIntegration({
     try {
       report = linkBook({
         project: 'course-publication', branch,
-        items: linked, declaredRoots: linked.map(item => item.root),
-        declaredEntries, outputs, into: linkedBookDir, storeRoot, log,
+        items: linkable, declaredRoots: linkable.map(item => item.root),
+        declaredEntries, outputs: carriedOutputs, into: linkedBookDir, storeRoot, log,
       })
       // The app compiler reads page-info.json at the built root, beside _book.
       const linkedPageInfoPath = join(linkedBookDir, 'page-info.json')
@@ -261,8 +296,9 @@ export async function runPreviewIntegration({
         assets,
         staticDir: join(staging, 'static'), log,
       })
-      const skipped = [...notCarried, ...staticHalf.skippedAssets]
-      const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log)
+      const skipped = [...notCarried, ...missingOutputs, ...staticHalf.skippedAssets]
+      const appMembership = { ...spec, outputs: carriedOutputs }
+      const app = await assembleCourseAppSite(courseDir, join(staging, 'static', 'index.html'), linkedDir, join(staging, 'app'), null, log, appMembership)
       moveAppBook(join(staging, 'app'), app)
       const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({

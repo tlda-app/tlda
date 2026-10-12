@@ -382,7 +382,7 @@ export function filterTocToSelected(oldToc, allPages, pages, membershipSources) 
 }
 
 /** Compile an already-built TLDA project into the published course app tree. */
-export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null, log = console.log) {
+export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outputDir, suppliedSpec = null, log = console.log, membershipSpec = null) {
   const sourceRoot = resolve(courseDir)
   const builtRoot = resolve(builtDir)
   const outputRoot = resolve(outputDir)
@@ -404,7 +404,7 @@ export async function assembleCourseAppSite(courseDir, indexFile, builtDir, outp
     if (!pagesBySource.has(source)) pagesBySource.set(source, [])
     pagesBySource.get(source).push(page)
   }
-  const membership = await deriveCourseBookSpec(courseDir)
+  const membership = membershipSpec || await deriveCourseBookSpec(courseDir)
   const announcementSpec = deriveCourseAppSpec(courseDir, indexFile)
   const membershipSources = new Set([...membership.documents, ...membership.decks])
   const membershipPages = values => selectMembershipPages(
