@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import express from 'express'
 import { retainArtifact } from './build-artifacts.mjs'
 import { assembleStaticHalf, integrationItems, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
-import { startPreviewCopyReceiver } from '../routes/preview-copy.mjs'
+import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
@@ -97,20 +98,31 @@ test('artifact choice is selected, else newest retained, else none', async () =>
 test('static half links member bytes, seeds the landing once, then carries it', async t => {
   assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
   const h = harness()
-  const server = await startPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', port: 0, host: '127.0.0.1' })
+  const quartoPath = join(h.courseDir, '_quarto.yml')
+  writeFileSync(quartoPath, readFileSync(quartoPath, 'utf8')
+    .replace('    - chapters/b.qmd\n', '    - chapters/b.qmd\n    - chapters/no-project.qmd\n    - chapters/no-artifact.qmd\n'))
+  writeFileSync(join(h.courseDir, 'chapters', 'no-project.qmd'), '# No project\n')
+  writeFileSync(join(h.courseDir, 'chapters', 'no-artifact.qmd'), '# No artifact\n')
+  mkdirSync(join(h.projectsDir, 'no-artifact'))
+  const app = express()
+  app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
   t.after(() => server.close())
   const url = `http://127.0.0.1:${server.address().port}/api/preview-copy`
   const calls = []
+  const logs = []
   const countingFetch = async target => { calls.push(String(target)); return seedFetch(target) }
   const base = {
     courseDir: h.courseDir, projectsDir: h.projectsDir, storeRoot: h.storeRoot,
     staticDir: h.staticDir, distDir: DIST, configDir: CONFIG,
     receiverUrl: url, secret: 'shhh', statePath: join(h.root, 'state.json'),
-    fetchImpl: countingFetch, log: () => {},
+    fetchImpl: countingFetch, log: line => logs.push(line),
   }
   const first = await runPreviewIntegration(base)
   assert.equal(first.delivered, true)
   assert.equal(first.members, 3)
+  assert.ok(logs.includes('[preview-integration] skipped chapters/no-project.qmd: no member project no-project'))
+  assert.ok(logs.includes('[preview-integration] skipped chapters/no-artifact.qmd: no retained artifact'))
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), LANDING)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'css', 'site.css'), 'utf8'), CSS)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v1/)

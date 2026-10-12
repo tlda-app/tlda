@@ -217,10 +217,14 @@ export async function runPreviewIntegration({
         if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
       }
     }
+    const notCarried = [...skipped, ...missing]
+    for (const item of notCarried) {
+      log(`[preview-integration] skipped ${item.source || item.root}: ${item.reason}`)
+    }
     const contentTime = retainedAts.length ? retainedAts.sort().at(-1) : new Date().toISOString()
     if (linked.length === 0) {
       log('[preview-integration] no member artifacts retained yet; keeping the served tree')
-      return { delivered: false, reason: 'no member artifacts yet', members: 0, skipped: [...skipped, ...missing] }
+      return { delivered: false, reason: 'no member artifacts yet', members: 0, skipped: notCarried }
     }
     let declaredEntries = null
     try { declaredEntries = declaredEntriesOfRevision(courseDir) } catch (error) {
@@ -275,13 +279,13 @@ export async function runPreviewIntegration({
       const manifest = await previewManifest(staging)
       const state = readState(statePath)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
-        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped: [...skipped, ...missing] }
+        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped: notCarried }
       }
       const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
       mkdirSync(dirname(statePath), { recursive: true })
       writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: linked.length }, null, 2)}\n`)
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}, pointed at ${patched.config.store.ws}`)
-      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped: [...skipped, ...missing] }
+      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped: notCarried }
     } finally {
       if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
       else rmSync(workDir, { recursive: true, force: true })
@@ -343,9 +347,8 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
       statePath: env.statePath || `${env.staticDir}.integration-state.json`,
       log,
     })
-    const skipped = (result.skipped || []).map(entry => entry.source || entry.root).join(', ')
     log(`[preview-integration] after ${name}: ${result.delivered ? `delivered ${result.files} file(s), root ${result.root.slice(0, 12)}` : result.reason}`
-      + ` (${result.members} member(s)${skipped ? `; skipped ${skipped}` : ''})`)
+      + ` (${result.members} member(s))`)
     return { triggered: true, ...result }
   } catch (error) {
     log(`[preview-integration] refresh after ${name} failed (preview keeps serving): ${error?.message || error}`)
