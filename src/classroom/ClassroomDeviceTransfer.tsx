@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classroomApi, type DeviceTransfer, type RegisteredStudent } from './api'
-import { positronConnectUrl, rememberClassroomToken } from './classroomToken'
+import { positronConnectUrl, readClassroomToken, rememberClassroomToken } from './classroomToken'
 import './ClassroomWorkspace.css'
 
 export function ClassroomDeviceTransferSettings() {
-  const classroomToken = new URLSearchParams(window.location.search).get('classroomToken')
+  const classroomToken = readClassroomToken()
   const [courseId, setCourseId] = useState('')
   const [transfer, setTransfer] = useState<DeviceTransfer | null>(null)
   const [error, setError] = useState('')
