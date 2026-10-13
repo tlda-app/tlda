@@ -572,17 +572,24 @@ router.use('/:name', async (req, res, next) => {
     // Check the exact page lists this response will expose, not a different
     // project read after admission. Existing submission admission is unchanged.
     const project = await readProject(req.params.name)
+    const includePageInfo = req.query.include === 'page-info'
+    const storedPageLists = [project?.pageFiles, project?.pageInfo]
+    const needsPageWitness = storedPageLists.every(pages => pages == null || (Array.isArray(pages) && !pages.length))
     let pageInfo
-    if (req.query.include === 'page-info' && FORMATS_WITH_OWN_PAGE_INFO.has(project?.format)) {
+    if ((includePageInfo || needsPageWitness) && FORMATS_WITH_OWN_PAGE_INFO.has(project?.format)) {
       try {
         pageInfo = JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8'))
       } catch { /* Preserve the metadata handler's absent-page-info response. */ }
     }
     req.classroomReaderProject = project
-    req.classroomReaderPageInfo = pageInfo
-    const exposedPageInfo = pageInfo || project?.pageInfo
-    const solutionPages = [...(Array.isArray(project?.pageFiles) ? project.pageFiles : []),
-      ...(Array.isArray(exposedPageInfo) ? exposedPageInfo.map(page => page?.file) : [])]
+    req.classroomReaderPageInfo = includePageInfo ? pageInfo : undefined
+    // A bare response may have no stored page list. Use its actual output
+    // index as the witness without adding pageInfo to that response. Stored
+    // pages remain part of admission even when include replaces pageInfo.
+    const solutionPages = storedPageLists.every(pages => pages == null || Array.isArray(pages))
+      ? [...(project?.pageFiles || []), ...(project?.pageInfo || []).map(page => page?.file),
+        ...((includePageInfo || needsPageWitness) && Array.isArray(pageInfo) ? pageInfo.map(page => page?.file) : [])]
+      : []
     return requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages })
   }
   return requireRead(req, res, admitted)
