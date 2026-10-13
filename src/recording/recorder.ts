@@ -21,7 +21,7 @@
  */
 
 import { getSnapshot } from 'tldraw'
-import type { Editor, TLRecord } from 'tldraw'
+import type { Editor, TLRecord, TLShapeId } from 'tldraw'
 import { log } from '../logger'
 import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
 import { discardDraft, persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } from './draftOutbox'
@@ -55,7 +55,16 @@ export interface BaseEvent {
   snapshot: ReturnType<typeof getSnapshot>
 }
 
-export type RecordingEvent = StrokeEvent | CameraEvent | BaseEvent
+export interface StickyPlaybackEvent {
+  t: number
+  kind: 'sticky-playback'
+  shapeId: TLShapeId
+  timeMs: number
+  playing: boolean
+  muted: boolean
+}
+
+export type RecordingEvent = StrokeEvent | CameraEvent | BaseEvent | StickyPlaybackEvent
 
 /**
  * Which student's answer to which problem a recording marks, when it marks one.
@@ -213,6 +222,8 @@ interface Capture {
   audioChunks: Blob[]
   transcript: TranscriptCapture | null
   transcriptError: string | null
+  playedStickies: Map<TLShapeId, number>
+  playbackBounds: { x: number; y: number; w: number; h: number } | null
   events: RecordingEvent[]
   t0: number
   unlistenStore: (() => void) | null
@@ -427,6 +438,8 @@ export async function startRecording(
     audioChunks: [],
     transcript: null,
     transcriptError: null,
+    playedStickies: new Map(),
+    playbackBounds: null,
     events: [],
     t0: 0,
     unlistenStore: null,
@@ -929,6 +942,7 @@ export function switchRecordingEditor(
   const snapshot = getSnapshot(editor.store)
   capture.events.push({ t: now(capture), kind: 'base', snapshot: baseShapes ? withShapes(snapshot, baseShapes) : snapshot })
   attachEditor(capture, editor)
+  notify() // sample any sticky already playing on the newly attached layer
   return true
 }
 
@@ -938,6 +952,38 @@ export function detachRecordingEditor(token: string, editor: Editor): boolean {
   const capture = captures.get(token)
   if (!capture || stateOf(capture).status !== 'recording' || capture.editor !== editor) return false
   return switchRecordingEditor(token, null)
+}
+
+/** Keep a played sticky and its transport on this layer's recording clock. */
+export function noteStickyPlayback(editor: Editor, shapeId: string, timeMs: number, playing: boolean, muted: boolean, sample = false): void {
+  const shape = editor.getShape(shapeId as TLShapeId)
+  if (!shape || (shape as { type: string }).type !== 'av-sticky') return
+  for (const capture of captures.values()) {
+    if (capture.editor !== editor || capture.paused || stateOf(capture).status !== 'recording') continue
+    if (!playing && !capture.playedStickies.has(shape.id)) continue
+    const t = now(capture)
+    if (sample && t - (capture.playedStickies.get(shape.id) ?? -Infinity) < WARP_SAMPLE_MS) continue
+    if (!capture.playedStickies.has(shape.id)) {
+      // Existing material is normally outside the take. Explicitly playing it
+      // makes this snapshot part of the recording, without editing the source
+      // shape or adding it to the shapes Wrap deletes from the author's layer.
+      capture.events.push({ kind: 'stroke', t, put: [structuredClone(shape)], remove: [] })
+    }
+    capture.playedStickies.set(shape.id, t)
+    capture.events.push({ kind: 'sticky-playback', t, shapeId: shape.id, timeMs, playing, muted })
+    const b = editor.getShapePageBounds(shape.id)
+    if (b) {
+      const a = capture.playbackBounds
+      const x = Math.min(a?.x ?? b.x, b.x), y = Math.min(a?.y ?? b.y, b.y)
+      capture.playbackBounds = { x, y,
+        w: Math.max(a ? a.x + a.w : b.x + b.w, b.x + b.w) - x,
+        h: Math.max(a ? a.y + a.h : b.y + b.h, b.y + b.h) - y }
+    }
+  }
+}
+
+export function recordedPlaybackBounds(token: string) {
+  return captures.get(token)?.playbackBounds ?? null
 }
 
 /**

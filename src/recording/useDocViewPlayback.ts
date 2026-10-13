@@ -14,6 +14,7 @@ import { noteParentJump, type RecordingMeta } from './recorder'
 import { getRecording, recordingAudioUrl, type RecordingSummary } from './recordingApi'
 import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
 import { documentShapeUtils, frozenPlaybackStore, parseRecordingRef } from './docViewPlayback'
+import { syncNestedAudio, type PlaybackClock } from './nestedPlayback'
 
 /**
  * `HTMLMediaElement.HAVE_METADATA` — enough of the track has loaded for
@@ -58,6 +59,8 @@ export interface PlaybackView {
   camera?: { x: number; y: number; z: number }
   /** Rest on the recording's final state rather than its start. */
   restAtEnd?: boolean
+  /** Nested playback follows the recording that captured its transport. */
+  controlled?: PlaybackClock
 }
 
 /**
@@ -87,6 +90,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const rafRef = useRef<number | null>(null)
   // Wall-clock origin: the moment that corresponds to t=0 of the recording.
   const originRef = useRef(0)
+  const controlledRef = useRef(view.controlled)
 
   const duration = meta?.duration_ms ?? 0
 
@@ -121,6 +125,19 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   }, [])
 
   useEffect(() => stopClock, [stopClock])
+
+  const controlledTime = view.controlled?.timeMs
+  const controlledPlaying = view.controlled?.playing ?? false
+  const controlledMuted = view.controlled?.muted ?? false
+  useEffect(() => {
+    const controlled = controlledTime === undefined ? undefined : { timeMs: controlledTime, playing: controlledPlaying, muted: controlledMuted }
+    controlledRef.current = controlled
+    if (!controlled || !meta) return
+    stopClock()
+    const next = Math.max(0, Math.min(duration, controlled.timeMs))
+    engineRef.current?.seek(next)
+    if (audioRef.current) syncNestedAudio(audioRef.current, controlled, duration)
+  }, [controlledTime, controlledPlaying, controlledMuted, meta, duration, stopClock])
 
   const pause = useCallback(() => {
     audioRef.current?.pause()
@@ -198,9 +215,13 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const noteAudioMissing = useCallback(() => setHasAudio(false), [])
 
   const attachAudio = useCallback((el: HTMLAudioElement | null) => {
+    if (!el) audioRef.current?.pause()
     audioRef.current = el
-    if (el) el.muted = muted
-  }, [muted])
+    if (el) {
+      el.muted = muted
+      if (controlledRef.current) syncNestedAudio(el, controlledRef.current, duration)
+    }
+  }, [muted, duration])
 
   const viewCamera = view.camera
   const restAtEnd = !!view.restAtEnd
@@ -218,6 +239,11 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
       setCurrentMs(meta.duration_ms)
     }
     engineRef.current = engine
+    if (controlledRef.current) {
+      const next = Math.max(0, Math.min(meta.duration_ms, controlledRef.current.timeMs))
+      engine.seek(next)
+      setCurrentMs(next)
+    }
     // The camera's parts, not the object: a caller rebuilding it each render
     // must not remount the engine.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -226,9 +252,9 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   return {
     meta,
     store,
-    currentMs,
+    currentMs: controlledTime === undefined ? currentMs : Math.max(0, Math.min(duration, controlledTime)),
     duration,
-    playing,
+    playing: controlledTime === undefined ? playing : controlledPlaying && controlledTime < duration,
     muted,
     hasAudio,
     attachAudio,

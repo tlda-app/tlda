@@ -4,7 +4,7 @@
  * component.
  */
 
-import { createContext, useContext, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
@@ -15,6 +15,8 @@ import { formatTimecode } from '../recording/timeControls'
 import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { AvStickyShape } from './AvStickyShape'
 import './AvStickyShape.css'
+import { noteStickyPlayback, subscribeRecorder, type RecordingEvent } from '../recording/recorder'
+import { nestedPlaybackAt } from '../recording/nestedPlayback'
 
 /**
  * The document's utils with culling off.
@@ -50,7 +52,7 @@ interface StickyMeta {
 }
 
 /** Inside another sticky's player: played, not acted on. */
-const InPlayer = createContext(false)
+const InPlayer = createContext<{ events: RecordingEvent[]; currentMs: number; playing: boolean } | null>(null)
 
 /**
  * Send this sticky to the other side of its conversation: the server copies it,
@@ -156,8 +158,10 @@ function StickyActions({ shape }: { shape: AvStickyShape }) {
 }
 
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
+  const editor = useEditor()
   const { w, h, doc, recordingId, originX, originY } = shape.props
   const inPlayer = useContext(InPlayer)
+  const nested = !!inPlayer
   const [transcriptOpen, setTranscriptOpen] = useState(false)
   const inkH = Math.max(0, h - STICKY_TRANSPORT_H)
   // The recording's own coordinates are the page the ink was written on, so
@@ -166,18 +170,45 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const playback = useDocViewPlayback(doc, recordingId ? `draft:${recordingId}` : undefined, {
     camera,
     restAtEnd: true,
+    controlled: inPlayer ? nestedPlaybackAt(inPlayer.events, shape.id, inPlayer.currentMs, inPlayer.playing) : undefined,
   })
   const shapeUtils = useMemo(() => {
     const utils = documentShapeUtils()
     return utils ? uncullable(utils) : null
   }, [])
   const { store, meta, currentMs, duration, playing, play, pause, scrub, attachAudio, audioSrc, hasAudio, noteAudioMissing } = playback
+  const transportRef = useRef({ currentMs, playing, muted: playback.muted })
+  useEffect(() => {
+    transportRef.current = { currentMs, playing, muted: playback.muted }
+    // Keep actual media time, including startup/buffering delays, on the outer
+    // clock. The recorder throttles these samples; button actions stay exact.
+    if (!nested && playing) noteStickyPlayback(editor, shape.id, currentMs, playing, playback.muted, true)
+  }, [currentMs, playing, playback.muted, editor, shape.id, nested])
+  useEffect(() => {
+    if (nested) return
+    // Starting or resuming the outer recorder also samples already-playing
+    // children. Off-record inner seeks therefore become a jump on resume.
+    return subscribeRecorder(() => {
+      const state = transportRef.current
+      noteStickyPlayback(editor, shape.id, state.currentMs, state.playing, state.muted)
+    })
+  }, [editor, shape.id, nested])
+
+  const togglePlay = () => {
+    const next = playing ? currentMs : currentMs >= duration ? 0 : currentMs
+    if (!inPlayer) noteStickyPlayback(editor, shape.id, next, !playing, playback.muted)
+    if (playing) pause(); else play()
+  }
+  const seek = (next: number) => {
+    if (!inPlayer) noteStickyPlayback(editor, shape.id, next, playing, playback.muted)
+    scrub(next)
+  }
 
   return (
     <HTMLContainer className="tlda-av-sticky" style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH }}>
         {store && shapeUtils ? (
-          <InPlayer.Provider value>
+          <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
             <Tldraw
               store={store}
               shapeUtils={shapeUtils}
@@ -200,7 +231,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
       >
         <button
           type="button"
-          onClick={() => (playing ? pause() : play())}
+          onClick={togglePlay}
           disabled={duration <= 0}
           aria-label={playing ? 'Pause' : 'Play'}
         >
@@ -211,7 +242,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
           min={0}
           max={Math.max(1, duration)}
           value={Math.min(currentMs, duration)}
-          onChange={event => scrub(Number(event.target.value))}
+          onChange={event => seek(Number(event.target.value))}
           aria-label="Playhead"
         />
         <span className="tlda-av-sticky-time">

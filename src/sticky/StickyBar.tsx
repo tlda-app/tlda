@@ -19,6 +19,7 @@ import {
   getRecorderState,
   pauseRecording,
   recordingElapsedMs,
+  recordedPlaybackBounds,
   resumeRecording,
   stopRecording,
   subscribeRecorder,
@@ -239,6 +240,7 @@ function OpenSticky({
   useEffect(() => {
     if (status !== 'wrapping' || !token || wrapStartedRef.current) return
     wrapStartedRef.current = true
+    const playbackBounds = recordedPlaybackBounds(token)
     void (async () => {
       let recordingId: string | null = null
       let failure: string | null = null
@@ -257,7 +259,7 @@ function OpenSticky({
       }
       stopListening.current?.()
       const written = stillWritten(editor)
-      let box = writtenRef.current
+      let box = playbackBounds ? unionBox(writtenRef.current, playbackBounds) : writtenRef.current
       for (const id of written) {
         const bounds = editor.getShapePageBounds(id)
         if (bounds) box = unionBox(box, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })

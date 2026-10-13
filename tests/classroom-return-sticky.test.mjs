@@ -174,3 +174,32 @@ test('a student cannot return a sticky', async () => {
     await h.close()
   }
 })
+
+for (const direction of ['return', 'reply']) {
+  test(`a ${direction} preserves nested transport and copies the referenced audio`, async () => {
+    const h = await harness()
+    try {
+      const child = { ...stickyRecord('rec-sticky'), id: 'shape:inner' }
+      const transport = { t: 200, kind: 'sticky-playback', shapeId: child.id, timeMs: 900, playing: true, muted: false }
+      const outer = { id: 'rec-outer', doc: SOLUTIONS, duration_ms: 5000,
+        events: [{ t: 100, kind: 'stroke', put: [child], remove: [] }, transport] }
+      fs.writeFileSync(path.join(h.recordings, 'rec-outer.json'), JSON.stringify(outer))
+      fs.writeFileSync(path.join(h.recordings, 'rec-outer.audio'), 'outer opus')
+      const input = { problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyRecord('rec-outer') }
+      const response = direction === 'return' ? await h.returnSticky('instructor', input) : await h.replySticky(input)
+      const body = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(body))
+      const delivery = body.returnedSticky ?? body.sentSticky
+      const copied = JSON.parse(fs.readFileSync(path.join(h.recordings, `${delivery.recordingId}.json`)))
+      assert.deepEqual(copied.events[1], transport)
+      const copiedChild = copied.events[0].put[0]
+      assert.equal(copiedChild.id, transport.shapeId, 'the event still addresses its copied inner shape')
+      assert.notEqual(copiedChild.props.recordingId, 'rec-sticky')
+      const inner = JSON.parse(fs.readFileSync(path.join(h.recordings, `${copiedChild.props.recordingId}.json`)))
+      assert.equal(inner.room, delivery.roomId)
+      assert.deepEqual(inner.transcript, TRANSCRIPT)
+      assert.equal(fs.readFileSync(path.join(h.recordings, `${copiedChild.props.recordingId}.audio`), 'utf8'), 'opus bytes')
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.recordings, 'rec-outer.json'))), outer)
+    } finally { await h.close() }
+  })
+}
