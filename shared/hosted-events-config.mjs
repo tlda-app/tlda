@@ -7,7 +7,9 @@ export function validateHostedEventsConfig(config) {
   }
   exact(config, ['namespace', 'callbackOrigins', 'bindings'], 'configuration')
   if (typeof config.namespace !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(config.namespace)) throw new Error('hostedEvents.namespace must be a stable deployment identifier')
-  if (!Array.isArray(config.callbackOrigins) || !config.callbackOrigins.length) throw new Error('hostedEvents.callbackOrigins must explicitly allow HTTPS callback origins')
+  // An explicitly empty list permits authenticated discovery before the
+  // platform supplies a callback. It authorizes no subscription or delivery.
+  if (!Array.isArray(config.callbackOrigins)) throw new Error('hostedEvents.callbackOrigins must be an explicit array of HTTPS origins (empty disables callbacks)')
   for (const origin of config.callbackOrigins) {
     const url = new URL(origin)
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw new Error('hostedEvents.callbackOrigins must contain exact HTTPS origins')

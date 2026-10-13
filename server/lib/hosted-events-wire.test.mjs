@@ -171,20 +171,35 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
   }
 })
 
-test('explicit exposure returns a binding error through the real server; the unconfigured default keeps its HTML fallback', { timeout: 45000 }, async () => {
+test('real server distinguishes default fallback, unbound exposure and authenticated discovery with no callback approval', { timeout: 45000 }, async () => {
   assert.equal(resolve(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: repo, encoding: 'utf8' }).trim()), resolve(repo))
   assert.equal(existsSync(join(repo, '.env')), false)
-  for (const exposed of [false, true]) {
+  for (const mode of ['default', 'exposed', 'discovery']) {
+    const exposed = mode !== 'default', bound = mode === 'discovery'
     const state = mkdtempSync(join(tmpdir(), 'tlda-hosted-exposure-'))
     const configDir = join(state, 'config'); mkdirSync(configDir)
     const probe = createServer(); await new Promise(done => probe.listen(0, '127.0.0.1', done))
     const port = probe.address().port; await new Promise(done => probe.close(done))
     const base = `http://127.0.0.1:${port}`
     const operator = randomBytes(32).toString('hex')
+    const scoped = randomBytes(32).toString('hex')
+    const recipient = 'fleet:bootstrap-test'
     const env = Object.fromEntries(['PATH', 'HOME', 'LANG'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
     Object.assign(env, { NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'hosted-exposure-test', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: operator, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1' })
-    writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(exposed ? { exposeHostedEndpoint: true } : {}) }))
+    if (bound) env.HOSTED_BOOTSTRAP_TOKEN = scoped
+    const hostedEvents = { namespace: 'bootstrap-test', callbackOrigins: [], bindings: [{ recipientId: recipient, hostedThreadId: 'existing-bootstrap-thread', tokenEnv: 'HOSTED_BOOTSTRAP_TOKEN' }] }
+    writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bound ? { hostedEvents } : exposed ? { exposeHostedEndpoint: true } : {}) }))
     writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: hosted-exposure-test\n  values:\n    hosted-exposure-test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
+    if (bound) {
+      const oldConfig = process.env.TLDA_CONFIG_DIR; process.env.TLDA_CONFIG_DIR = configDir
+      try {
+        const { FleetStore } = await import('./fleet-store.mjs')
+        const store = new FleetStore(env.TLDA_FLEET_DB, { taskDoc: false })
+        try { await store.upsertAgent({ id: recipient, friendly_name: 'bootstrap-test', human: false, dead: false }) } finally { store.close() }
+      } finally {
+        if (oldConfig === undefined) delete process.env.TLDA_CONFIG_DIR; else process.env.TLDA_CONFIG_DIR = oldConfig
+      }
+    }
     let pid
     try {
       const start = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},reclaimPort:false}));`
@@ -204,19 +219,37 @@ test('explicit exposure returns a binding error through the real server; the unc
       assert.equal(get.status, exposed ? 405 : 200)
       if (exposed) assert.equal(get.headers.get('allow'), 'POST')
       else assert.match(get.headers.get('content-type'), /text\/html/)
-      for (const method of ['server/discover', 'tools/list', 'tools/call']) {
+      for (const method of ['server/discover', 'events/list', 'tools/list', 'tools/call']) {
         const response = await fetch(url, {
-          method: 'POST', headers: { 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method, ...(method === 'tools/call' ? { 'mcp-name': 'hosted_binding' } : {}), authorization: 'Bearer ' + operator },
+          method: 'POST', headers: { 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method, ...(method === 'tools/call' ? { 'mcp-name': 'hosted_binding' } : {}), authorization: 'Bearer ' + (bound ? scoped : operator) },
           body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params: { ...(method === 'tools/call' ? { name: 'hosted_binding', arguments: {} } : {}), _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'exposure-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
         })
-        assert.equal(response.status, exposed ? 503 : 404)
+        assert.equal(response.status, bound ? 200 : exposed ? 503 : 404)
         if (!exposed) { assert.match(response.headers.get('content-type'), /text\/html/); continue }
         const body = await response.json()
         assert.equal(body.jsonrpc, '2.0'); assert.equal(body.id, 7)
+        if (bound) {
+          if (method === 'server/discover') assert.deepEqual(body.result.supportedVersions, [MCP_VERSION])
+          if (method === 'events/list') assert.deepEqual(body.result.events[0].inputSchema.properties.recipient_id.enum, [recipient])
+          if (method === 'tools/list') assert.ok(body.result.tools.some(tool => tool.name === 'hosted_binding'))
+          if (method === 'tools/call') assert.deepEqual(body.result.structuredContent, { recipient_id: recipient, hosted_thread_id: 'existing-bootstrap-thread' })
+          continue
+        }
         assert.equal(body.error.code, -32603)
         assert.match(body.error.message, /no hostedEvents binding is configured/)
         assert.ok(body.error.data.missing.includes('hostedEvents.bindings[].hostedThreadId'))
         assert.equal(JSON.stringify(body).includes(operator), false)
+      }
+      if (bound) {
+        const secret = 'whsec_' + randomBytes(32).toString('base64')
+        const body = JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'events/subscribe', params: { name: HOSTED_EVENT_NAME, arguments: { recipient_id: recipient }, delivery: { mode: 'webhook', url: 'https://callback.example/private-path?token=private-token', secret }, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'bootstrap-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } })
+        for (const credential of ['', operator, scoped]) {
+          const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'events/subscribe', authorization: 'Bearer ' + credential }, body })
+          assert.equal(response.status, credential === scoped ? 400 : 401)
+          if (credential === scoped) assert.deepEqual((await response.json()).error.data, { callback_origin: 'https://callback.example', required_configuration: 'hostedEvents.callbackOrigins' })
+        }
+        const log = readFileSync(join(state, 'server.log'), 'utf8')
+        for (const privateValue of [scoped, secret, 'private-path', 'private-token']) assert.equal(log.includes(privateValue), false)
       }
       if (exposed) {
         const browser = await fetch(url, { method: 'POST', headers: { origin: 'https://hostile.example', 'content-type': 'application/json' }, body: '{}' })

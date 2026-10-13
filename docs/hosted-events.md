@@ -68,14 +68,14 @@ No worker can authenticate or call tools in this state. Omit the exposure option
 to preserve the unconfigured deployment's existing behavior. A configured
 `hostedEvents` binding continues to activate the original authenticated adapter.
 
-Add the following to deployment-owned `server.yaml`, using actual verified
-identifiers and the exact callback origin supplied by the platform:
+For authenticated discovery, add the following to deployment-owned `server.yaml`
+using actual verified identifiers. Start with an explicitly empty callback
+allowlist if the platform has not yet supplied its destination:
 
 ```yaml
 hostedEvents:
   namespace: test-deployment
-  callbackOrigins:
-    - https://callback.example.com
+  callbackOrigins: []
   bindings:
     - recipientId: fleet:disposable-hosted-agent
       hostedThreadId: existing-hosted-thread-id
@@ -90,6 +90,29 @@ variable, and secret value. Provision a randomly generated secret of at least
 shorter than 32 characters, duplicates, and reuse of the ordinary read, write,
 or agent token. Authentication is enforced even when general TLDA token gating
 is disabled. The client receives only its configured recipient's capabilities.
+
+The platform supplies its callback URL and signing secret in `events/subscribe`,
+after authenticated `server/discover` and `events/list`. An empty allowlist lets
+discovery, catalog reads and the bound worker's existing tools work, but disables
+all callbacks, including previously stored subscriptions. It does not remove
+those stored records.
+
+After authenticated discovery works, explicitly request event monitoring. The
+first subscription attempt is rejected before any callback request, verification
+or database write. For a structurally valid HTTPS callback, the authenticated
+JSON-RPC error includes only `data.callback_origin` and the configuration field
+requiring approval. It does not return or log the callback path, query or signing
+secret. No pending subscription or approval record is created.
+
+The operator must verify that the reported origin belongs to the intended
+platform request; a bearer holder's proposed URL is not approval. Add that exact
+origin to deployment-owned `callbackOrigins`, apply it through the authorized
+server lifecycle, then explicitly retry subscription from the platform. The new
+request must still pass all URL/DNS/TLS checks and the signed verification
+challenge before activation. Do not use a guessed origin, wildcard or automatic
+trust. If a retry supplies a different origin, it requires its own approval.
+The connector's presentation of this error and retry flow still needs live
+validation; authenticated discovery alone does not prove event delivery.
 
 The operator supplies the thread binding after verifying it against the hosted
 platform. Message content, subscription arguments, and tool arguments cannot
@@ -106,8 +129,8 @@ Expose only the intended authenticated HTTPS endpoint through the approved
 ingress. The adapter has no browser-origin allowance, proxy bypass, or insecure
 TLS mode. Outbound callback HTTPS and DNS must be available. A `callbackOrigins`
 entry is an exact HTTPS origin, not a suffix, wildcard, or path permission. Do not
-broaden the allowlist to make a failed destination work. Resolve the exact target
-before deploying. A Mac role uses [guarded role deployment](../scripts/imac-role/README.md);
+broaden the allowlist to make a failed destination work. Resolve and approve the
+exact target before activating callbacks. A Mac role uses [guarded role deployment](../scripts/imac-role/README.md);
 [Fly deployment](live-deploy.md) does not update that role.
 
 ## Protocol and tools

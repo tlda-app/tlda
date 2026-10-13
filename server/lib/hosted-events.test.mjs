@@ -30,6 +30,10 @@ test('endpoint exposure is an explicit boolean and cannot weaken real binding va
   assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: 'true' }), /must be a boolean/)
   assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: true, hostedEvents: {} }), /namespace/)
   assert.throws(() => validateServerConfigTopLevel({ exposeHostedEndpoint: true, hostedEvents: { ...config, bindings: [] } }), /at least one explicit route/)
+  assert.doesNotThrow(() => validateServerConfigTopLevel({ hostedEvents: { ...config, callbackOrigins: [] } }))
+  for (const callbackOrigins of [undefined, null, '*', ['https://callback.example/path'], ['http://callback.example']]) {
+    assert.throws(() => validateHostedEventsConfig({ ...config, callbackOrigins }))
+  }
 })
 const params = () => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: recipient }, delivery: { mode: 'webhook', url: 'https://callback.example/events', secret }, ttlMs: 60000 })
 async function fixture(t, options = {}) {
@@ -89,6 +93,75 @@ test('failed verification and scope changes cannot activate or widen a route', a
   await f.store.upsertAgent({ id: recipient, dead: true })
   assert.equal(await f.service.authenticate('Bearer ' + token), null)
   assert.throws(() => validateHostedEventsConfig({ ...config, bindings: [config.bindings[0], config.bindings[0]] }), /distinct/)
+})
+
+test('empty callback allowlist keeps persisted subscriptions inactive without deleting them', async t => {
+  const f = await fixture(t)
+  const subscription = await f.service.subscribe(f.binding, params())
+  let posts = 0
+  const discoveryOnly = createHostedEvents({ ...config, callbackOrigins: [] }, {
+    fleetStore: f.store, environment, post: async () => { posts++; throw new Error('No callback is approved') },
+  })
+  assert.equal(await discoveryOnly.hasRoute(recipient), false)
+  assert.equal((await discoveryOnly.notify(recipient, { sourceEventId: await f.insert('held during setup') })).ok, false)
+  assert.equal(posts, 0)
+  assert.ok(await f.store.getHostedEventSubscription(subscription.id))
+})
+
+test('authenticated discovery precedes callback approval; rejection reveals only origin and creates no pending registration', async t => {
+  const f = await fixture(t)
+  let posts = 0
+  const discoveryOnly = createHostedEvents({ ...config, callbackOrigins: [] }, {
+    fleetStore: f.store, environment, post: async () => { posts++; throw new Error('No callback is approved') },
+  })
+  const app = express(); app.use(createHostedEventsRouter(discoveryOnly))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+  const errors = t.mock.method(console, 'error', () => {})
+  async function rpc(method, args = {}, credential = token) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...args, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'bootstrap-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  for (const method of ['server/discover', 'events/list', 'tools/list']) {
+    assert.equal((await rpc(method, {}, '')).status, 401)
+    assert.equal((await rpc(method)).status, 200)
+  }
+  assert.deepEqual((await rpc('server/discover')).body.result.supportedVersions, [MCP_VERSION])
+  assert.deepEqual((await rpc('events/list')).body.result.events[0].inputSchema.properties.recipient_id.enum, [recipient])
+  const request = params(); request.delivery.url = 'https://callback.example/private-callback-path?token=private-query-token'
+  assert.equal((await rpc('events/subscribe', request, '')).status, 401)
+  const foreign = structuredClone(request); foreign.arguments.recipient_id = 'fleet:other'
+  assert.equal((await rpc('events/subscribe', foreign)).body.error.data, undefined)
+  const rejected = await rpc('events/subscribe', request)
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.body.error.code, -32602)
+  assert.match(rejected.body.error.message, /operator approval/)
+  assert.deepEqual(rejected.body.error.data, { callback_origin: 'https://callback.example', required_configuration: 'hostedEvents.callbackOrigins' })
+  for (const privateValue of [secret, token, 'private-callback-path', 'private-query-token']) assert.equal(JSON.stringify(rejected).includes(privateValue), false)
+  for (const url of ['not a URL', 'http://callback.example/x', 'https://user:password@callback.example/x', 'https://callback.example/x#fragment', 'https://127.0.0.1/x']) {
+    const invalid = params(); invalid.delivery.url = url
+    const response = await rpc('events/subscribe', invalid)
+    assert.equal(response.status, 400); assert.equal(response.body.error.data, undefined)
+  }
+  assert.equal(posts, 0)
+  assert.equal(errors.mock.callCount(), 0)
+  assert.equal(await discoveryOnly.hasRoute(recipient), false)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM hosted_event_subscriptions').get().count, 0)
+  // A separately configured service represents operator approval and restart.
+  // The first rejected request left nothing to activate automatically.
+  assert.equal(await f.service.hasRoute(recipient), false)
+  await f.service.subscribe(f.binding, request)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].parsed.type, 'verification')
+  assert.equal(await f.service.hasRoute(recipient), true)
+  const stored = await f.store.listHostedEventSubscriptions(recipient, f.binding.key)
+  const malicious = params(); malicious.delivery.url = 'https://unapproved.example/events'; malicious.delivery.secret = 'whsec_' + Buffer.alloc(32, 9).toString('base64')
+  await assert.rejects(f.service.subscribe(f.binding, malicious), /operator approval/)
+  assert.deepEqual(await f.store.listHostedEventSubscriptions(recipient, f.binding.key), stored)
+  assert.deepEqual(await f.service.tool(f.binding, 'hosted_binding'), { recipient_id: recipient, hosted_thread_id: config.bindings[0].hostedThreadId })
+  assert.equal(f.calls.length, 1)
 })
 
 test('delivery retries preserve bytes and ID; HTTP acceptance leaves inbox unread', async t => {

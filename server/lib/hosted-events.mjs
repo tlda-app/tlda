@@ -44,7 +44,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return !!agent && !agent.dead && !agent.human
   }
   async function active(binding) {
-    if (!await allowed(binding)) return []
+    if (!config.callbackOrigins.length || !await allowed(binding)) return []
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
   async function authenticate(header) {
@@ -55,7 +55,12 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   function subscriptionIdentity(binding, params) {
     exact(params.arguments, ['recipient_id'])
     if (params.name !== HOSTED_EVENT_NAME || params.arguments.recipient_id !== binding.recipientId || params.delivery?.mode !== 'webhook') throw rpcError(-32602, 'Event, recipient, or delivery mode is not authorized')
-    try { callbackUrl(params.delivery.url, config.callbackOrigins) } catch { throw rpcError(-32602, 'Callback origin is not authorized') }
+    try { callbackUrl(params.delivery.url, config.callbackOrigins) } catch (error) {
+      if (error.callbackOrigin) throw rpcError(-32602, 'Callback origin is not authorized; operator approval is required', {
+        callback_origin: error.callbackOrigin, required_configuration: 'hostedEvents.callbackOrigins',
+      })
+      throw rpcError(-32602, 'Callback origin is not authorized')
+    }
     return 'sub_' + digest(JSON.stringify([binding.key, HOSTED_EVENT_NAME, binding.recipientId, params.delivery.url]))
   }
   // Serialize subscribe/unsubscribe for one identity so an in-flight challenge

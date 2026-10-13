@@ -39,8 +39,11 @@ export function isPublicAddress(address) {
 
 export function callbackUrl(value, origins) {
   const url = new URL(value)
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash || !origins.includes(url.origin)) throw forbidden('Callback must use an explicitly allowed HTTPS origin')
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw forbidden('Callback must use an explicitly allowed HTTPS origin')
   if (isIP(url.hostname.replace(/^\[|\]$/g, ''))) throw forbidden('Callback must use a DNS hostname')
+  // Only the origin may be exposed for operator approval. Callback paths,
+  // queries, credentials and signing secrets must never enter diagnostics.
+  if (!origins.includes(url.origin)) throw Object.assign(forbidden('Callback origin requires operator approval'), { callbackOrigin: url.origin })
   return url
 }
 
