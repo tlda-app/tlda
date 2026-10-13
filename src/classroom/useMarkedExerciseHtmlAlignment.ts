@@ -232,13 +232,21 @@ export function useMarkedExerciseHtmlAlignment(
       if (!solutionDocument?.body || !solutionFrame?.src || !studentFrames.some(candidate => candidate.contentDocument?.body)) {
         return
       }
+      // Pair only into fully loaded documents. A solution clone's spans are
+      // already typeset, so their firstChild is a rendered element rather
+      // than the text the student document's own typeset loop reads; moving
+      // clones in before that loop has run makes it throw on the clone and
+      // abandon every later student span. The interval and observer above
+      // retry this until both documents report 'complete', which is after
+      // their DOMContentLoaded typeset listeners have run.
+      if (solutionDocument.readyState !== 'complete') return
       // Hide the solution page only once its callouts have actually been placed
       // somewhere. `pairMarkedExerciseCallouts` returns how many it moved; if it
       // moved none, hiding the page would remove content and put nothing in its
       // place.
       let paired = 0
       for (const studentFrame of studentFrames) {
-        if (studentFrame.contentDocument?.body) {
+        if (studentFrame.contentDocument?.body && studentFrame.contentDocument.readyState === 'complete') {
           const selectedExerciseId = new URLSearchParams(window.location.search).get('problem')?.replace(/^ans-/, '')
           paired += pairMarkedExerciseCallouts(studentFrame.contentDocument, solutionDocument, solutionFrame.src, selectedExerciseId)
           studentFrame.contentWindow?.dispatchEvent(new Event('resize'))
