@@ -17,6 +17,9 @@
 
 import type { Editor, TLShapePartial } from 'tldraw'
 import { discardRecording, startRecording } from '../recording/recorder'
+import { captureRecordingTranscript } from '../recording/recordingTranscript'
+import { subscribeRecordingTranscript } from '../voice.mjs'
+import { getPref } from '../preferences'
 
 export type StickyStatus = 'idle' | 'starting' | 'recording' | 'wrapping'
 
@@ -115,7 +118,10 @@ export async function startSticky(
   setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom })
   let token: string | null = null
   try {
-    token = await startRecording(null, doc, { userInitiated: true, alongside: true })
+    token = await startRecording(null, doc, {
+      userInitiated: true, alongside: true,
+      transcribe: start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')),
+    })
   } catch (error) {
     endStickySession((error as Error).message)
     return

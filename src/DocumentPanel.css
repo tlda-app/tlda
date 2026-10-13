@@ -2782,6 +2782,34 @@ body.phone-mode .phone-page-indicator.visible {
 }
 .voice-note-btn:hover { opacity: var(--ui-tone-active); }
 
+.voice-sticky-label {
+  position: absolute;
+  right: calc(100% + 8px);
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.voice-sticky-stop {
+  position: fixed;
+  right: 51px;
+  bottom: 49px;
+  min-height: 27px;
+  z-index: var(--tlda-z-top-control);
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: var(--color-panel, #fff);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 8px;
+  pointer-events: all;
+}
+
+body.phone-mode .voice-sticky-stop {
+  bottom: calc(76px + env(safe-area-inset-bottom) + var(--tlda-vv-bottom, 0px));
+  right: calc(max(4px, env(safe-area-inset-right)) + var(--tlda-vv-right, 0px) + 52px);
+  min-height: 44px;
+}
+
 
 body.phone-mode .voice-note-btn {
   bottom: calc(76px + env(safe-area-inset-bottom) + var(--tlda-vv-bottom, 0px));

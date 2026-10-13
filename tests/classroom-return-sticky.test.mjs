@@ -20,6 +20,7 @@ import { studentOverlayRoomId } from '../shared/classroom-rooms.mjs'
 
 const SOLUTIONS = 'hw1-solutions'
 const BOOK_ROOM = 'doc-hw1-solutions'
+const TRANSCRIPT = { source: 'deepgram', status: 'captured', segments: [{ startMs: 100, endMs: 800, text: 'Synthetic feedback.' }] }
 
 function stickyRecord(recordingId, doc = SOLUTIONS) {
   return {
@@ -50,7 +51,7 @@ async function harness({ landing = true } = {}) {
 
   const recordings = path.join(projectDir(SOLUTIONS), 'recordings')
   fs.mkdirSync(recordings, { recursive: true })
-  fs.writeFileSync(path.join(recordings, 'rec-sticky.json'), JSON.stringify({ id: 'rec-sticky', doc: SOLUTIONS, duration_ms: 5000, events: [], author: { role: 'instructor' } }))
+  fs.writeFileSync(path.join(recordings, 'rec-sticky.json'), JSON.stringify({ id: 'rec-sticky', doc: SOLUTIONS, duration_ms: 5000, events: [], transcript: TRANSCRIPT, author: { role: 'instructor' } }))
   fs.writeFileSync(path.join(recordings, 'rec-sticky.audio'), 'opus bytes')
 
   const rooms = new Map()
@@ -82,14 +83,31 @@ async function harness({ landing = true } = {}) {
     body: JSON.stringify(body),
   })
   const status = () => store.getSubmission('hw1', 'qtm285:ada', { includeDrafts: true }).gradingStatus
+  const instructorId = store.instructorForToken('prof-secret').id
+  const replySticky = body => fetch(`http://127.0.0.1:${server.address().port}/api/classroom/assignments/hw1/submissions/qtm285%3Aada/reply-sticky`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-test-role': 'ada' }, body: JSON.stringify({ ...body, instructorId }),
+  })
   const close = async () => {
     await new Promise(resolve => server.close(resolve))
     await closeProjectStore()
     store.db.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
-  return { recordings, rooms, returnSticky, status, close }
+  return { recordings, rooms, returnSticky, replySticky, status, close }
 }
+
+test('a student reply retains transcript and media through classroom delivery', async () => {
+  const h = await harness()
+  try {
+    const response = await h.replySticky({ problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyRecord('rec-sticky') })
+    const body = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(body))
+    const { recordingId, roomId, shapeId } = body.sentSticky
+    assert.equal(h.rooms.get(roomId).get(shapeId).props.recordingId, recordingId)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`))).transcript, TRANSCRIPT)
+    assert.equal(fs.readFileSync(path.join(h.recordings, `${recordingId}.audio`), 'utf8'), 'opus bytes')
+  } finally { await h.close() }
+})
 
 test('a returned sticky lands in the student\'s own layer with a recording they may play', async () => {
   const h = await harness()
@@ -109,10 +127,12 @@ test('a returned sticky lands in the student\'s own layer with a recording they 
 
     assert.notEqual(recordingId, 'rec-sticky', 'the recording is a copy, not the original')
     const copied = JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`), 'utf8'))
+    assert.deepEqual(copied.transcript, TRANSCRIPT, 'the recipient keeps the durable transcript with the playable audio')
     assert.equal(copied.room, studentOverlayRoomId(BOOK_ROOM, 'qtm285:ada'),
       'the copy is in the student\'s own layer, which is what lets them, and only them, play it')
     assert.equal(fs.readFileSync(path.join(h.recordings, `${recordingId}.audio`), 'utf8'), 'opus bytes')
     const original = JSON.parse(fs.readFileSync(path.join(h.recordings, 'rec-sticky.json'), 'utf8'))
+    assert.deepEqual(original.transcript, TRANSCRIPT, 'delivery does not rewrite the original transcript')
     assert.equal(original.room, undefined, 'the marker\'s recording is unchanged')
   } finally {
     await h.close()

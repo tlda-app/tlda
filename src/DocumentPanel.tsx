@@ -1058,7 +1058,8 @@ function VoiceNoteButtonInner() {
   const { recording, isPlacing, triggerFromElement } = useVoiceNoteController()
   const doc = useContext(ProjectContext)
   const lectureRecording = useSyncExternalStore(subscribeRecorder, () => getRecorderState().requested)
-  const stickyOpen = useSyncExternalStore(subscribeStickySession, () => getStickySession().status !== 'idle')
+  const stickyStatus = useSyncExternalStore(subscribeStickySession, () => getStickySession().status)
+  const stickyOpen = stickyStatus !== 'idle'
   const voiceConditionSeverity = useChromeConditionSeverity('voice')
   const btnRef = useRef<HTMLButtonElement>(null)
   const suppressClickRef = useRef(false)
@@ -1182,6 +1183,9 @@ function VoiceNoteButtonInner() {
 
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
     stopEventPropagation(e)
+    // A drag may end outside the button without producing a click. Only its
+    // own click is suppressed; the next intentional tap must always act.
+    suppressClickRef.current = false
     dragStartRef.current = { x: e.clientX, y: e.clientY }
     dragAnchorRef.current = e.currentTarget.getBoundingClientRect()
     dragSlotRef.current = null
@@ -1273,14 +1277,26 @@ function VoiceNoteButtonInner() {
         onPointerCancel={handlePointerCancel}
         onTouchStart={stopEventPropagation}
         onTouchEnd={stopEventPropagation}
-        title={selectedMode === 'toggle-recording'
+        aria-label={selectedMode === 'av-sticky' ? (stickyOpen ? 'Wrap AV sticky' : 'Start AV sticky') : undefined}
+        title={selectedMode === 'av-sticky'
+          ? (stickyOpen ? 'Wrap AV sticky' : 'AV sticky: record voice and writing. Drag left to choose a voice mode.')
+          : selectedMode === 'toggle-recording'
           ? (lectureRecording ? 'Stop recording' : 'Start recording')
           : _isTouchDevice
             ? (selectedMode === 'dictate-selection' ? 'Toggle transcription' : 'New voice note')
-            : (recording ? 'Stop recording' : isPlacing ? 'Cancel placement' : 'Voice note')}
+            : (recording ? 'Stop recording' : isPlacing ? 'Cancel placement' : 'Voice note. Drag left for AV sticky and other voice modes.')}
       >
         {voiceSlots[selectedSlot]?.render()}
+        {selectedMode === 'av-sticky' && !stickyOpen && <span className="voice-sticky-label">Start AV sticky</span>}
       </button>
+      {stickyOpen && (
+        <button className="voice-sticky-stop" type="button"
+          disabled={stickyStatus !== 'recording'} onClick={requestStickyWrap}
+          onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
+          aria-label={stickyStatus === 'recording' ? 'Stop and save sticky' : undefined}>
+          {stickyStatus === 'starting' ? 'Starting sticky…' : stickyStatus === 'wrapping' ? 'Saving sticky…' : 'Stop & save sticky'}
+        </button>
+      )}
     </>
   )
 }

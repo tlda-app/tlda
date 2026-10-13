@@ -56,7 +56,7 @@ interface StickyBarProps {
 
 export function StickyBar({ documentEditor, ...props }: StickyBarProps) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  if (session.status === 'idle' || !session.doc || !documentEditor) {
+  if (session.status === 'idle' || !session.doc) {
     if (!session.error) return null
     return (
       <div className="tlda-sticky-bar" role="alert" data-error="true">
@@ -119,7 +119,7 @@ function OpenSticky({
   mineRoomId,
   targetMine,
   readerRole,
-}: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor }) {
+}: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
   const { token, status, seed, inMine, marks, thread, seedFrom } = session
   // The sticky's own recording, beside any other that is running.
@@ -170,7 +170,7 @@ function OpenSticky({
     const missing = seed.filter(shape => !editor.getShape(shape.id))
     if (missing.length) {
       const from = seedFrom && !seedFrom.isDisposed ? seedFrom : documentEditor
-      editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
+      if (from) editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
     }
     return () => {
       unlisten()
@@ -296,7 +296,7 @@ function OpenSticky({
       >
         {recorder.paused ? 'Resume' : 'Pause'}
       </button>
-      <button type="button" disabled={status !== 'recording' || !editor} onClick={requestStickyWrap}>
+      <button type="button" disabled={status !== 'recording'} onClick={requestStickyWrap} title="Stop recording and save this sticky">
         Wrap
       </button>
       <button type="button" disabled={status === 'wrapping'} onClick={discard} aria-label="Discard sticky">

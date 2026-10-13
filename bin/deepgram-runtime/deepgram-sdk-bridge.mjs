@@ -14,6 +14,8 @@ import { createServer as createHttpsServer } from 'https'
 import { readFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
+import { randomUUID } from 'node:crypto'
+import { VoiceAudioClock } from '../../shared/voice-audio-clock.mjs'
 
 const PORT = process.argv.includes('--port')
   ? parseInt(process.argv[process.argv.indexOf('--port') + 1])
@@ -270,6 +272,8 @@ wss.on('connection', (browserWs) => {
   let interimOutstanding = false
   let droppedChunks = 0
   let flushedChunks = 0
+  const frameClocks = new WeakMap()
+  const audioClocks = new WeakMap()
 
   function closeConnection(connection, context) {
     try {
@@ -442,6 +446,7 @@ wss.on('connection', (browserWs) => {
   function sendDeepgramAudio(connection, data) {
     if (!isDeepgramOpen(connection)) return false
     connection.socket.send(data)
+    audioClocks.get(connection)?.append(data.length, frameClocks.get(data))
     lastUpstreamAudioAt = Date.now()
     return true
   }
@@ -456,6 +461,8 @@ wss.on('connection', (browserWs) => {
   }
 
   function attachDeepgramConnection(connection, epoch, attemptId) {
+    const audioClock = new VoiceAudioClock(randomUUID())
+    audioClocks.set(connection, audioClock)
     dg = connection
 
     connection.on('open', () => {
@@ -483,7 +490,7 @@ wss.on('connection', (browserWs) => {
         // which does NOT open the gate. This was silent.
         console.warn(`[deepgram-sdk-bridge] epoch_ready SUPPRESSED (stale transition) epoch=${epoch} activeEpoch=${activeEpoch} attemptId=${attemptId}/${connectionAttemptId}`)
       }
-      sendToBrowser(browserWs, { type: 'status', status: 'connected', implementation: 'sdk', epoch })
+      sendToBrowser(browserWs, { type: 'status', status: 'connected', implementation: 'sdk', epoch, recordingTranscript: 1 })
       // Clear before re-arming: without this, an `open` that fires twice on one socket
       // (the SDK carries its own reconnectAttempts) orphans the previous 3s interval,
       // which then keeps a dead session alive forever and defeats the idle cutoff.
@@ -533,7 +540,9 @@ wss.on('connection', (browserWs) => {
           from_finalize: msg.from_finalize || false,
           timestamp: Date.now(),
           epoch: stamped,
+          words: audioClock.words(alt.words),
         })
+        if (msg.is_final && Number.isFinite(msg.start)) audioClock.prune(msg.start * 1000)
         emitBridgeTelemetry()
         return
       }
@@ -693,9 +702,9 @@ wss.on('connection', (browserWs) => {
     }
   }
 
-  browserWs.on('message', (data, isBinary) => {
-    if (isBinary) {
+  function receiveAudio(data, clock) {
       const frame = Buffer.from(data)
+      if (clock) frameClocks.set(frame, clock)
       lastBrowserAudioAt = Date.now()
       if (epochTransition?.state === 'connecting') {
         const maxBytes = epochQueueMaxBytes()
@@ -760,10 +769,10 @@ wss.on('connection', (browserWs) => {
         return
       }
       if (isDeepgramOpen()) {
-        try { sendDeepgramAudio(dg, data) } catch (err) { console.warn('[deepgram-sdk-bridge] audio send failed:', err.message) }
+        try { sendDeepgramAudio(dg, frame) } catch (err) { console.warn('[deepgram-sdk-bridge] audio send failed:', err.message) }
         return
       }
-      const pending = Buffer.from(data)
+      const pending = frame
       connectDeepgram().then(connection => {
         if (!connection || browserWs.readyState !== WebSocket.OPEN) {
           // Was dropped without even incrementing droppedChunks, so it did not show
@@ -790,11 +799,20 @@ wss.on('connection', (browserWs) => {
         emitBridgeTelemetry()
       })
       return
-    }
+  }
+
+  browserWs.on('message', (data, isBinary) => {
+    if (isBinary) { receiveAudio(data); return }
 
     try {
       const msg = JSON.parse(data.toString())
-      if (msg.type === 'speech_epoch') {
+      if (msg.type === 'timed_audio') {
+        if (typeof msg.audio === 'string' && Number.isFinite(msg.endMs)) {
+          receiveAudio(Buffer.from(msg.audio, 'base64'), { endMs: msg.endMs })
+        }
+      } else if (msg.type === 'finalize') {
+        if (isDeepgramOpen()) sendDeepgramJson(dg, { type: 'Finalize' })
+      } else if (msg.type === 'speech_epoch') {
         if (!acceptsSpeechEpoch(activeEpoch, msg.epoch)) {
           // The client has no recovery for epoch_error other than epoch_loss, so this
           // leaves it PCM-paused with no way back short of a restart. Record it.

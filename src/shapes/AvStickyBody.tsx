@@ -158,6 +158,7 @@ function StickyActions({ shape }: { shape: AvStickyShape }) {
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const { w, h, doc, recordingId, originX, originY } = shape.props
   const inPlayer = useContext(InPlayer)
+  const [transcriptOpen, setTranscriptOpen] = useState(false)
   const inkH = Math.max(0, h - STICKY_TRANSPORT_H)
   // The recording's own coordinates are the page the ink was written on, so
   // the player looks at the region the sticky was cut from, wherever it is now.
@@ -219,6 +220,23 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         {!inPlayer && <StickyActions shape={shape} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
+      {meta?.transcript && (
+        <button className="tlda-av-sticky-transcript-toggle" type="button" aria-expanded={transcriptOpen}
+          onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
+          onDoubleClick={stopEventPropagation} onClick={() => setTranscriptOpen(!transcriptOpen)}>
+          Transcript
+        </button>
+      )}
+      {transcriptOpen && meta?.transcript && (
+        <div className="tlda-av-sticky-transcript" role="region" aria-label="Sticky transcript"
+          style={{ bottom: STICKY_TRANSPORT_H }}
+          onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
+          onDoubleClick={stopEventPropagation} onWheel={stopEventPropagation}>
+          {meta.transcript.segments.length > 0 && <p>{meta.transcript.segments.map(segment => segment.text).join(' ')}</p>}
+          {meta.transcript.error && <p role="status">{meta.transcript.error}</p>}
+          {meta.transcript.status === 'empty' && <p>No speech transcribed.</p>}
+        </div>
+      )}
     </HTMLContainer>
   )
 }

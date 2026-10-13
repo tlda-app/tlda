@@ -26,6 +26,7 @@ import { log } from '../logger'
 import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
 import { discardDraft, persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } from './draftOutbox'
 import { WarpRecorder } from '../../shared/annotation-thread.mjs'
+import type { RecordingTranscript, TranscriptCapture } from './recordingTranscript'
 
 export function isRecordable(rec: TLRecord | undefined): boolean {
   return !!rec && rec.typeName === 'shape' && !FLEET_SHAPE_TYPES.has(rec.type)
@@ -81,6 +82,8 @@ export interface RecordingMeta {
   created: string
   duration_ms: number
   audioMime: string
+  /** Final recognized words on this recording's clock, saved with its media. */
+  transcript?: RecordingTranscript
   events: RecordingEvent[]
   baseSnapshot: ReturnType<typeof getSnapshot> | null
   /** Set when this recording is a layer in an answer's thread. */
@@ -208,6 +211,8 @@ interface Capture {
   mediaRecorder: MediaRecorder | null
   mediaStream: MediaStream | null
   audioChunks: Blob[]
+  transcript: TranscriptCapture | null
+  transcriptError: string | null
   events: RecordingEvent[]
   t0: number
   unlistenStore: (() => void) | null
@@ -404,7 +409,10 @@ function release(capture: Capture): void {
 export async function startRecording(
   editor: Editor | null,
   doc: string,
-  { userInitiated = false, layer, alongside = false }: { userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean } = {},
+  { userInitiated = false, layer, alongside = false, transcribe }: {
+    userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean
+    transcribe?: (start: number) => TranscriptCapture
+  } = {},
 ): Promise<string | null> {
   if (!alongside && state.status !== 'idle') return null
   const token = crypto.randomUUID()
@@ -417,6 +425,8 @@ export async function startRecording(
     mediaRecorder: null,
     mediaStream: null,
     audioChunks: [],
+    transcript: null,
+    transcriptError: null,
     events: [],
     t0: 0,
     unlistenStore: null,
@@ -522,6 +532,10 @@ export async function startRecording(
   // share an origin.
   capture.t0 = performance.now()
   mediaRecorder.start(1000) // gather a chunk per second so a crash loses <=1s
+  if (transcribe) {
+    try { capture.transcript = transcribe(capture.t0) }
+    catch { capture.transcriptError = 'Transcription could not start; the recording is still available.' }
+  }
 
   // The warp shares that origin too: it is this layer's time on one axis, so a
   // reading taken before `t0` would be at a negative moment of a layer that had
@@ -574,6 +588,10 @@ function recordingMeta(capture: Capture, audioMime: string, duration: number): R
     created: new Date().toISOString(),
     duration_ms: Math.round(duration),
     audioMime,
+    ...(capture.transcript ? { transcript: capture.transcript.snapshot() } : {}),
+    ...(capture.transcriptError ? { transcript: {
+      source: 'deepgram' as const, status: 'unavailable' as const, segments: [], error: capture.transcriptError,
+    } } : {}),
     events: [...capture.events],
     baseSnapshot: capture.events.find((event): event is BaseEvent => event.kind === 'base')?.snapshot ?? null,
     // A lecture has neither, and stays the shape it has always been on disk.
@@ -931,6 +949,7 @@ export function pauseRecording(token?: string | null): void {
   if (!capture || stateOf(capture).status !== 'recording' || capture.paused || !capture.mediaRecorder) return
   capture.paused = true
   capture.pauseStart = performance.now()
+  capture.transcript?.pause(capture.pauseStart)
   if (capture.mediaRecorder.state === 'recording') capture.mediaRecorder.pause()
   setCaptureState(capture, { paused: true })
   log.info('recording', 'paused')
@@ -942,6 +961,7 @@ export function resumeRecording(token?: string | null): void {
   if (!capture || stateOf(capture).status !== 'recording' || !capture.paused || !capture.mediaRecorder) return
   capture.pausedAccum += performance.now() - capture.pauseStart
   capture.paused = false
+  capture.transcript?.resume(performance.now())
   if (capture.mediaRecorder.state === 'paused') capture.mediaRecorder.resume()
   // Pages can be turned while off the record, and the watch stays quiet through
   // it, so come back on the record by stating which page we are on. Without
@@ -975,6 +995,12 @@ export async function stopRecording(token: string): Promise<string | null> {
   // From here the draft belongs to delivery: no queued checkpoint may write it
   // back underneath us.
   capture.checkpointsClosed = true
+  // Stop accepting new speech now, but allow the recognizer's delayed finals
+  // to land while audio finalizes. A transcription failure cannot lose media.
+  const transcriptFinished = capture.transcript?.finish(performance.now()).catch(() => {
+    capture.transcript?.cancel()
+    capture.transcriptError = 'Transcription failed; the recording is still available.'
+  })
 
   // If stopped while off the record, settle the final paused stretch first so the
   // duration reflects only on-record time.
@@ -1002,6 +1028,7 @@ export async function stopRecording(token: string): Promise<string | null> {
   capture.mediaRecorder = null
 
   const { doc, recordingId: id } = capture
+  await transcriptFinished
   const meta = recordingMeta(capture, audioMime, duration)
 
   try {
@@ -1062,6 +1089,8 @@ export function discardRecording(token: string): boolean {
   if (!capture) return false
   const status = stateOf(capture).status
   if (status !== 'recording' && status !== 'starting') return false
+  capture.transcript?.cancel()
+  capture.checkpointsClosed = true
   stopWarpSampling(capture)
   detachListeners(capture)
   try {

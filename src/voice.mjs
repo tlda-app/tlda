@@ -19,6 +19,63 @@ import { getFleetAgents, getFleetEvents } from './fleet/fleet-data.ts'
 import { getHumanId } from './fleet/fleet-data.mjs'
 import { terminalGlyphNode } from './fleet/terminal-glyph.mjs'
 
+// A sticky observes recognized speech; it never becomes a textarea/accumulator
+// and never reads their edited contents. There is still one recognizer session.
+const _recordingTranscripts = new Set()
+const _pcmClocks = new WeakMap()
+let _timedAudioSupported = false
+let _transcriptOnly = false
+let _transcriptVoiceOwner = null
+
+export function subscribeRecordingTranscript(sink) {
+  if (_backend !== 'deepgram') {
+    sink.error('Sticky transcription needs Deepgram enabled in voice preferences.')
+    return { flush: () => false, release() {} }
+  }
+  _recordingTranscripts.add(sink)
+  if (!_recording) {
+    _transcriptOnly = true
+    _transcriptVoiceOwner = sink
+    startRecording()
+  }
+  return {
+    flush() {
+      if (!_recording || !_deepgramRelayConnected || !_timedAudioSupported) {
+        sink.error('Transcription was unavailable; the recording is still available.')
+        return false
+      }
+      _deepgramWs.send(JSON.stringify({ type: 'finalize' }))
+      return true
+    },
+    release() {
+      _recordingTranscripts.delete(sink)
+      if (_transcriptVoiceOwner === sink) {
+        _transcriptVoiceOwner = _recordingTranscripts.values().next().value ?? null
+        if (!_transcriptVoiceOwner) {
+          stopRecording()
+          _transcriptOnly = false
+        }
+      }
+    },
+  }
+}
+
+function recordingTranscriptError(reason) {
+  for (const sink of _recordingTranscripts) sink.error(reason)
+}
+
+function sendVoicePcm(relay, data) {
+  const endMs = _pcmClocks.get(data)
+  // Capability-gated: an older bridge still gets ordinary PCM and dictation
+  // keeps working. It cannot safely supply recording-scoped transcripts.
+  if (_timedAudioSupported && Number.isFinite(endMs)) {
+    const bytes = new Uint8Array(data)
+    let binary = ''
+    for (const byte of bytes) binary += String.fromCharCode(byte)
+    relay.send(JSON.stringify({ type: 'timed_audio', endMs, audio: btoa(binary) }))
+  } else relay.send(data)
+}
+
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
 const _isSafari = !navigator.userAgent.includes('Chrome') && navigator.userAgent.includes('Safari')
 // Touch-device test = has a touchscreen. Must use maxTouchPoints, NOT
@@ -1077,8 +1134,10 @@ function reconcileUpstream() {
   }
 }
 
-function sendDeepgramAudioChunk(data) {
+function sendDeepgramAudioChunk(data, capturedAt = performance.now()) {
   if (_backend !== 'deepgram' || !_recording) return false
+  if (_transcriptOnly && ![..._recordingTranscripts].some(sink => sink.active(capturedAt - data.byteLength / 32))) return false
+  if (_recordingTranscripts.size) _pcmClocks.set(data, capturedAt)
   if (!voiceHasRoute() || (typeof document !== 'undefined' && document.hidden)) return false
   if (_deepgramWs?.readyState === WebSocket.OPEN && _deepgramRelayConnected) reconcileUpstream()
   if (_dgUpstreamPaused) return false
@@ -1089,7 +1148,7 @@ function sendDeepgramAudioChunk(data) {
     return true
   }
   try {
-    _deepgramWs.send(data)
+    sendVoicePcm(_deepgramWs, data)
   } catch (err) {
     console.warn('voice: deepgram audio send failed', err)
     _deepgramAudioBacklog.push(_speechEpoch, data)
@@ -1112,7 +1171,7 @@ function flushDeepgramAudioBacklog() {
   const relay = _deepgramWs
   const drained = _deepgramAudioBacklog.drain(_speechEpoch, chunk => {
     if (relay !== _deepgramWs || relay.readyState !== WebSocket.OPEN) return false
-    try { relay.send(chunk); return true } catch { return false }
+    try { sendVoicePcm(relay, chunk); return true } catch { return false }
   })
   if (drained) {
     const now = Date.now()
@@ -1752,7 +1811,7 @@ export function dumpVoiceTarget() {
 // to nowhere. Streaming to Deepgram is
 // gated on this so "recording to nowhere" / dumb mode never bills.
 function voiceHasRoute() {
-  return !_voiceDumping && (_activeTextarea?.isConnected === true || !!_accumulator)
+  return _recordingTranscripts.size > 0 || (!_voiceDumping && (_activeTextarea?.isConnected === true || !!_accumulator))
 }
 
 export function getVoiceRuntimeSummary(now = Date.now()) {
@@ -2424,6 +2483,7 @@ function onWhisperMessage(event) {
   _lastWhisperMessageTime = Date.now()
   try {
     const msg = JSON.parse(event.data)
+
     if (msg.type !== 'transcript' || !msg.text) return
     const text = cleanWhisperText(msg.text)
     if (!text) return
@@ -2876,6 +2936,23 @@ function onDeepgramMessage(event, relay = _deepgramWs) {
   }
   try {
     const msg = JSON.parse(event.data)
+
+    // Before composer epoch/content guards: these words belong to captured
+    // audio, including a late final after Wrap, not to the current text field.
+    if (relay === _deepgramWs) {
+      if (msg.type === 'status' && msg.status === 'connected') _timedAudioSupported = msg.recordingTranscript === 1
+      if (msg.type === 'transcript' && msg.text && _recordingTranscripts.size) {
+        if (!Array.isArray(msg.words)) {
+          recordingTranscriptError('This voice bridge cannot attach speech timing to a sticky yet.')
+        } else {
+          for (const sink of _recordingTranscripts) sink.result({ final: !!msg.is_final, words: msg.words })
+        }
+        if (_transcriptOnly) return
+      }
+      if (msg.type === 'epoch_error' || msg.type === 'epoch_loss' || (msg.type === 'status' && msg.status === 'error')) {
+        recordingTranscriptError('The voice service interrupted transcription; the recording is still available.')
+      }
+    }
 
     if (msg.type === 'proxy_status') {
       if (relay !== _deepgramWs) return
@@ -3431,6 +3508,7 @@ function connectDeepgramBridge(generation) {
     _voiceHealthLabel = 'holding speech; not sending'
     if (_recording) showRecordingHud()
     const relay = new WebSocket(deepgramBridgeUrl())
+    _timedAudioSupported = false
     _deepgramWs = relay
     relay.onopen = () => {
       if (_deepgramWs !== relay || !deepgramRelayAuthorityIsCurrent(generation)) {
@@ -3452,6 +3530,7 @@ function connectDeepgramBridge(generation) {
       if (_deepgramWs !== relay) return
       _deepgramRelayConnected = false
       _deepgramWs = null
+      recordingTranscriptError('The voice connection interrupted transcription; the recording is still available.')
       vlog('bridge WS closed', { recording: _recording })
       showDontSpeak('holding speech; not sending')
       if (deepgramRelayAuthorityIsCurrent(generation)) {
@@ -3505,15 +3584,21 @@ async function startDeepgramMic() {
 
   try {
     micStartPhase('get-user-media-request')
-    _deepgramStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true }
     })
+    if (micAttempt !== _deepgramMicAttempt || !_recording) {
+      stream.getTracks().forEach(track => track.stop())
+      return
+    }
+    _deepgramStream = stream
     micStartPhase('get-user-media-resolved', {
       audioTrackCount: _deepgramStream.getAudioTracks().length,
     })
     _deepgramHardFailure = null
   } catch (err) {
     micStartPhase('get-user-media-rejected', { error: err?.name || 'UnknownError' })
+    recordingTranscriptError('Transcription could not access the microphone; the recording is still available.')
     console.error('voice: deepgram mic access failed', err)
     const failure = await classifyMicFailure(err)
     if (micAttempt !== _deepgramMicAttempt) return
@@ -3562,6 +3647,7 @@ async function startDeepgramMic() {
     micStartPhase('audio-worklet-module-loaded')
   } catch (err) {
     micStartPhase('audio-worklet-module-rejected', { error: err?.name || 'UnknownError' })
+    recordingTranscriptError('Transcription could not start audio capture; the recording is still available.')
     vlog('audioWorklet.addModule failed', { err: err?.message })
     _deepgramHardFailure = 'mic unavailable; tap to retry'
     _voiceHealthLabel = _deepgramHardFailure
@@ -3579,13 +3665,18 @@ async function startDeepgramMic() {
 
   micStartPhase('audio-worklet-node-create')
   _deepgramWorklet = new AudioWorkletNode(_deepgramContext, 'deepgram-capture')
+  _deepgramWorklet.port.postMessage({ type: 'capture-clock' })
   micStartPhase('audio-worklet-node-created')
   _deepgramWorklet.port.onmessage = (e) => {
     const now = Date.now()
     _micFrameCadenceMs = _lastMicFrameTime ? now - _lastMicFrameTime : null
     _lastMicFrameTime = now   // raw mic delivery — stamped BEFORE the route/idle gate so a paused-but-live mic still reads as live
-    setMicInputLevel(pcmInputLevel(e.data))
-    sendDeepgramAudioChunk(e.data)
+    const pcm = e.data?.pcm ?? e.data
+    const capturedAt = Number.isFinite(e.data?.endTime) && _deepgramContext
+      ? performance.now() - Math.max(0, _deepgramContext.currentTime - e.data.endTime) * 1000
+      : performance.now()
+    setMicInputLevel(pcmInputLevel(pcm))
+    sendDeepgramAudioChunk(pcm, capturedAt)
   }
   micStartPhase('audio-worklet-source-connect')
   source.connect(_deepgramWorklet)
@@ -3958,6 +4049,9 @@ function startRecording() {
 }
 
 function stopRecording() {
+  if (_recordingTranscripts.size) recordingTranscriptError('Voice transcription stopped before the sticky was wrapped.')
+  _transcriptVoiceOwner = null
+  _transcriptOnly = false
   if (!_recording) {
     if (_backend === 'deepgram') disconnectDeepgramBridge()
     return
