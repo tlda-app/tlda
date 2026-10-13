@@ -303,7 +303,7 @@ export function stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath
     const filesMatch = cleanReference.match(/^([^/]+_files)(\/.*)?$/)
     if (!filesMatch) return match
 
-    const sourceAssets = path.join(sourceDir, filesMatch[1])
+    const sourceAssets = path.join(bookDir, path.relative(fixtureDir, sourceDir), filesMatch[1])
     if (!fs.existsSync(sourceAssets)) return match
     let destinationName = copied.get(filesMatch[1])
     if (!destinationName) {
