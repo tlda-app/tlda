@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import WebSocket from 'ws'
+import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
 import { createCloudFleetClient } from '../../scripts/cloud-fleet.mjs'
 
@@ -52,7 +52,7 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
   }
   store.close()
   if (oldConfig === undefined) delete process.env.TLDA_CONFIG_DIR; else process.env.TLDA_CONFIG_DIR = oldConfig
-  let pid, ws
+  let pid, wire
   try {
     const start = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},reclaimPort:false}));`
     pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', start], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
@@ -68,15 +68,32 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     assert.equal((await fetch(base + '/mcp/hosted', { method: 'POST', headers: { ...hostedHeaders, authorization: 'Bearer ' + operator }, body: hostedBody })).status, 401)
     const malformed = await fetch(base + '/mcp/hosted', { method: 'POST', headers: hostedHeaders, body: '{' })
     assert.equal(malformed.status, 400); assert.equal((await malformed.json()).error.code, -32700)
-    ws = new WebSocket(base.replace('http:', 'ws:') + '/ws/fleet')
-    await new Promise((done, reject) => { ws.once('open', done); ws.once('error', reject) })
+    const pending = new Map()
+    let resolveOpen, rejectOpen
+    const opened = new Promise((done, reject) => { resolveOpen = done; rejectOpen = reject })
+    wire = new ResilientWS({
+      url: () => base.replace('http:', 'ws:') + '/ws/fleet',
+      label: 'hosted-wire-test',
+      connectAttemptTimeoutMs: 5000,
+      onOpen: () => resolveOpen(),
+      onMessage: message => {
+        const request = pending.get(message.id)
+        if (!request) return
+        if (message.error) request.reject(new Error(JSON.stringify(message.error)))
+        else request.resolve(message.result)
+      },
+      onClose: reason => {
+        rejectOpen(new Error(`Fleet wire closed: ${reason}`))
+        rejectWsRequests(pending, request => new Error(`Fleet wire closed during ${request.type}: ${reason}`))
+      },
+    })
+    wire.connect()
+    await opened
     let serial = 0
-    function rpc(type, payload) { return new Promise((done, reject) => {
+    function rpc(type, payload) {
       const id = `hosted-wire-${++serial}`
-      const timer = setTimeout(() => { ws.off('message', onMessage); reject(new Error(`${type} deadline`)) }, 10000)
-      const onMessage = raw => { const message = JSON.parse(String(raw)); if (message.id !== id) return; clearTimeout(timer); ws.off('message', onMessage); if (message.error) reject(new Error(JSON.stringify(message.error))); else done(message.result) }
-      ws.on('message', onMessage); ws.send(JSON.stringify({ id, type, ...payload }))
-    }) }
+      return startWsRequest({ pending, id, type, deadlineMs: 10000, send: () => wire.send({ id, type, ...payload }) })
+    }
     const send = (name, priority = 'normal') => rpc('chat', { from: 'fleet:test-sender', to: `fleet:hosted-${name}`, message: `local ${name} ${priority} probe`, metadata: { priority }, _tempId: `hosted-${name}-${priority}` })
     const traces = async result => (await get('/api/diagnostics/control-plane-traces?trace_id=' + encodeURIComponent(result.trace_id))).trace.events
     const immediate = await send('immediate')
@@ -131,7 +148,7 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     error.message += '\nDisposable unified-server log:\n' + readFileSync(join(state, 'server.log'), 'utf8')
     throw error
   } finally {
-    ws?.terminate()
+    wire?.close()
     if (pid) {
       try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
       let alive = true
