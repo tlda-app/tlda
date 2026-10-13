@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, unzipSync } from 'fflate'
@@ -114,13 +115,152 @@ function within(root, candidate) {
   return candidate === root || candidate.startsWith(`${root}${sep}`)
 }
 
+const FRONT_MATTER_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---/
+const HEADER_BLOCK = /^[ \t]*include-in-header\s*:\s*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m
+const HEADER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
+const R_SOURCE_CALL = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"]+)\1/g
+const R_CHUNK_OPEN = /^```\{r[^}]*\}\s*$/
+const R_CHUNK_CLOSE = /^```\s*$/
+const EVAL_FALSE = /^#\|\s*eval\s*:\s*false/i
+
+// File paths a document's front matter names for the render header. An item
+// carrying a key names inline content, not a file, and is skipped.
+function frontMatterHeaderFiles(text) {
+  const block = text.match(FRONT_MATTER_BLOCK)?.[1]?.match(HEADER_BLOCK)?.[1]
+  if (!block) return []
+  const files = []
+  for (const line of block.split('\n')) {
+    const item = line.match(HEADER_ITEM)?.[2]?.trim()
+    if (item && !item.includes(':') && !item.startsWith('{')) files.push(item)
+  }
+  return files
+}
+
+// The selection one list.files call declares, or null when it declares
+// anything beyond the named literals this loader models: only the directory
+// itself may be positional, and pattern/recursive/all.files/ignore.case
+// must be literal when present. A sourced directory loads through its full
+// paths, so full.names must be literal TRUE; any other value resolves the
+// listing's names beside the document instead. include.dirs and no.. do
+// not change which files are selected and are accepted as declared.
+function listFilesSelection(args) {
+  const tokens = []
+  let depth = 0
+  let quoted = null
+  let token = ''
+  for (const ch of args) {
+    if (quoted) { token += ch; if (ch === quoted) quoted = null; continue }
+    if (ch === '"' || ch === "'") { quoted = ch; token += ch; continue }
+    if (ch === '(') depth += 1
+    if (ch === ')') depth -= 1
+    if (ch === ',' && depth === 0) { tokens.push(token); token = ''; continue }
+    token += ch
+  }
+  if (token.trim()) tokens.push(token)
+  let patternText = null
+  let ignoreCase = false
+  let recursive = false
+  let allFiles = false
+  let fullNames = false
+  for (const raw of tokens) {
+    const named = raw.match(/^\s*([A-Za-z_.][\w.]*)\s*=\s*([\s\S]*?)\s*$/)
+    if (!named) return null
+    const [, name, value] = named
+    if (name === 'include.dirs' || name === 'no..') continue
+    if (name === 'full.names') {
+      if (!/^(?:TRUE|T)$/.test(value)) return null
+      fullNames = true
+      continue
+    }
+    if (name === 'pattern') {
+      const literal = value.match(/^(['"])(.*)\1$/)?.[2]
+      if (literal === undefined) return null
+      patternText = literal
+      continue
+    }
+    if (name === 'recursive' || name === 'all.files' || name === 'ignore.case') {
+      if (!/^(?:TRUE|T|FALSE|F)$/.test(value)) return null
+      const flag = value === 'TRUE' || value === 'T'
+      if (name === 'recursive') recursive = flag
+      else if (name === 'all.files') allFiles = flag
+      else ignoreCase = flag
+      continue
+    }
+    return null
+  }
+  if (!fullNames) return null
+  let pattern = null
+  if (patternText !== null) {
+    try { pattern = new RegExp(patternText, ignoreCase ? 'i' : '') } catch { return null }
+  }
+  return { pattern, recursive, allFiles }
+}
+
+// Literal paths R chunks load: sourced files, and list.files directories
+// whose listing actually flows into source() — assigned (optionally through
+// sort()) and later sourced directly or element-wise in a for loop, or
+// listed inline in such a loop. An unsourced listing carries nothing, and a
+// listing declaring a selection this loader does not model is skipped
+// rather than read as the defaults. Literals only, like the sourced-file
+// following elsewhere; computed paths are not resolved.
+function rLiteralReferences(text) {
+  const files = []
+  const listings = []
+  const sourced = []
+  let inChunk = false
+  let suppressed = false
+  let at = 0
+  for (const line of text.split('\n')) {
+    at += 1
+    if (!inChunk) {
+      if (R_CHUNK_OPEN.test(line)) { inChunk = true; suppressed = false }
+      continue
+    }
+    if (R_CHUNK_CLOSE.test(line)) { inChunk = false; continue }
+    if (EVAL_FALSE.test(line)) { suppressed = true; continue }
+    if (suppressed) continue
+    if (line.trimStart().startsWith('#')) continue
+    for (const [, , ref] of line.matchAll(R_SOURCE_CALL)) files.push(ref)
+    const loop = line.match(/\bfor\s*\(\s*([A-Za-z_.][\w.]*)\s+in\s+([A-Za-z_.][\w.]*)\s*\)/)
+    for (const match of line.matchAll(/\bsource\s*\(\s*([A-Za-z_.][\w.]*)\s*\)/g)) {
+      sourced.push({ variable: loop && match[1] === loop[1] ? loop[2] : match[1], at })
+    }
+    const assignment = line.match(/^\s*([A-Za-z_.][\w.]*)\s*(?:=|<-)\s*(?:sort\s*\(\s*)?list\.files\s*\(\s*(['"])([^'"]+)\2\s*(?:,([^)]*))?\)/)
+    if (assignment) listings.push({ variable: assignment[1], dir: assignment[3], args: assignment[4] || '', at })
+    const inline = line.match(/\bfor\s*\(\s*([A-Za-z_.][\w.]*)\s+in\s+list\.files\s*\(\s*(['"])([^'"]+)\2\s*(?:,([^)]*))?\)\s*\)\s*source\s*\(\s*\1\s*\)/)
+    if (inline) listings.push({ variable: null, dir: inline[3], args: inline[4] || '', at })
+  }
+  const directories = []
+  for (const listing of listings) {
+    if (listing.variable !== null && !sourced.some(event => event.variable === listing.variable && event.at >= listing.at)) continue
+    const selection = listFilesSelection(listing.args)
+    if (!selection) continue
+    directories.push({ dir: listing.dir, ...selection })
+  }
+  return { files, directories }
+}
+
 async function copyHandoutReferences({ source, output, checkout, handoutRoot }) {
   const pending = [{ source, output }]
   const copied = new Set()
+  const carryFile = async (sourceDependency, outputDependency, ref, { allowStaged = false } = {}) => {
+    if (!within(checkout, sourceDependency) || !within(handoutRoot, outputDependency)) {
+      throw new Error(`handout dependency escapes the assignment source: ${ref}`)
+    }
+    if (!existsSync(sourceDependency)) {
+      if (allowStaged && existsSync(outputDependency)) return
+      throw new Error(`handout dependency is absent from the assignment source: ${ref}`)
+    }
+    const key = `${sourceDependency}\0${outputDependency}`
+    if (copied.has(key)) return
+    copied.add(key)
+    await mkdir(dirname(outputDependency), { recursive: true })
+    await copyFile(sourceDependency, outputDependency)
+  }
   while (pending.length) {
     const current = pending.shift()
     const text = await readFile(current.output, 'utf8')
-    const { images, includes } = parseQmdReferences(text)
+    const { images, includes, filters } = parseQmdReferences(text)
     for (const ref of [...new Set([...images, ...includes])]) {
       const sourceDependency = resolve(dirname(current.source), ref)
       const outputDependency = resolve(dirname(current.output), ref)
@@ -136,11 +276,77 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
         pending.push({ source: sourceDependency, output: outputDependency })
       }
     }
+    // Header files resolve against the project root, which the archive's
+    // handout directory stands in for. Filters resolve beside the document;
+    // one the generator already staged beside the handout needs no carry.
+    for (const ref of [...new Set(frontMatterHeaderFiles(text))]) {
+      await carryFile(resolve(checkout, ref), resolve(handoutRoot, ref), ref)
+    }
+    for (const ref of [...new Set(filters)]) {
+      await carryFile(resolve(dirname(current.source), ref), resolve(dirname(current.output), ref), ref, { allowStaged: true })
+    }
+    const rRefs = rLiteralReferences(text)
+    for (const ref of [...new Set(rRefs.files)]) {
+      await carryFile(resolve(dirname(current.source), ref), resolve(dirname(current.output), ref), ref)
+    }
+    for (const selection of rRefs.directories) {
+      const sourceDir = resolve(dirname(current.source), selection.dir)
+      const outputDir = resolve(dirname(current.output), selection.dir)
+      if (!within(checkout, sourceDir) || !within(handoutRoot, outputDir)) {
+        throw new Error(`handout dependency escapes the assignment source: ${selection.dir}`)
+      }
+      // An absent directory selects nothing here; the chunk's own guard
+      // reports the empty selection when the handout renders.
+      if (!existsSync(sourceDir)) continue
+      const carries = name => (selection.allFiles || !name.startsWith('.')) && (!selection.pattern || selection.pattern.test(name))
+      const walk = async (from, to) => {
+        for (const entry of await readdir(from, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            if (selection.recursive && (selection.allFiles || !entry.name.startsWith('.'))) {
+              await walk(join(from, entry.name), join(to, entry.name))
+            }
+            continue
+          }
+          if (!carries(entry.name)) continue
+          await carryFile(join(from, entry.name), join(to, entry.name), `${selection.dir}/${entry.name}`)
+        }
+      }
+      await walk(sourceDir, outputDir)
+    }
+  }
+}
+
+// Bind the portable routing the generated handout declares to the
+// assignment this archive is generated for. The baseline the document
+// names stays byte-identical to the handout it mirrors.
+function bindRoutingKeys(text, { server, assignmentId }) {
+  const front = text.match(FRONT_MATTER_BLOCK)?.[0]
+  if (!front) return text
+  const bound = front
+    .replace(/^tlda-classroom-server[ \t]*:.*$/m, `tlda-classroom-server: "${server}"`)
+    .replace(/^tlda-classroom-assignment[ \t]*:.*$/m, `tlda-classroom-assignment: "${assignmentId}"`)
+  return bound === front ? text : bound + text.slice(front.length)
+}
+
+async function bindHandoutRouting({ output, handoutRoot, server, assignmentId }) {
+  const text = await readFile(output, 'utf8')
+  const bound = bindRoutingKeys(text, { server, assignmentId })
+  if (bound === text) return
+  await writeFile(output, bound)
+  const declared = text.match(FRONT_MATTER_BLOCK)?.[1]
+    ?.match(/^[ \t]*tlda-answer-baseline[ \t]*:[ \t]*(['"]?)([^'"\n]+)\1[ \t]*$/m)?.[2]?.trim()
+  if (!declared) return
+  const baseline = resolve(dirname(output), declared)
+  if (!within(handoutRoot, baseline)) {
+    throw new Error(`handout baseline escapes the handout directory: ${declared}`)
+  }
+  if (existsSync(baseline) && (await readFile(baseline, 'utf8')) !== bound) {
+    await writeFile(baseline, bound)
   }
 }
 
 export async function deriveClassroomHandout(
-  { sourceDocKey, sourceVersion, handoutFilter, templateSourceFile },
+  { sourceDocKey, sourceVersion, handoutFilter, templateSourceFile, assignmentId = null },
   { loadLifecycle = sourceLifecycleStore, assemble = materializeBuildInstance } = {},
 ) {
   if (!sourceDocKey || !sourceVersion || !handoutFilter) throw new Error('assignment source, frozen revision, and handout filter are required')
@@ -165,6 +371,13 @@ export async function deriveClassroomHandout(
     await mkdir(handoutRoot, { recursive: true })
     await execFileAsync('python3', [generator, source, output], { cwd: checkout, timeout: 30000, maxBuffer: 10 * 1024 * 1024 })
     await copyHandoutReferences({ source, output, checkout, handoutRoot })
+    if (assignmentId) {
+      await bindHandoutRouting({
+        output, handoutRoot,
+        server: getServerUrl().replace(/\/+$/, ''),
+        assignmentId: String(assignmentId),
+      })
+    }
     return Buffer.from(zipSync(await filesUnder(handoutRoot)))
   } finally {
     await Promise.all([
