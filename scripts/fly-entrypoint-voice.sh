@@ -63,4 +63,4 @@ fi
 # the bridge because the NEW path failed would take away the path that already
 # works. These are two configured routes, not a silent fallback: the client uses
 # whichever one config names.
-exec node deepgram-runtime/deepgram-sdk-bridge.mjs
+exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs
