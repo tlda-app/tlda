@@ -62,6 +62,35 @@ test('comparison and archive remain on the frozen tree after current source and 
   assert.equal(await frozenClassroomTemplate('assignment-source', laterRevision, TEMPLATE, loadLifecycle), 'Changed comparison')
 })
 
+test('archive carries the frozen source project declared echo default, and only that', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const master = '---\ntitle: Frozen\n---\nSOLUTION\n'
+  const declared = 'project:\n  type: book\nexecute:\n  echo: false\n  warning: false\n'
+  const tree = await commit({ [MASTER]: master, [GENERATOR]: generator, '_quarto.yml': declared })
+  const revision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  const archive = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  // Only the declared echo travels; the other declared execute keys do not.
+  assert.equal(strFromU8(archive['master/_quarto.yml']), 'execute:\n  echo: false\n')
+
+  const plainTree = await commit({ [MASTER]: master, [GENERATOR]: generator })
+  const plainRevision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${plainTree}`)
+  const plain = unzipSync(await deriveClassroomHandout({ ...input, sourceVersion: plainRevision }, { loadLifecycle }))
+  assert.equal(plain['master/_quarto.yml'], undefined)
+
+  // A generator-provided local config keeps its own file and echo spelling.
+  const localGenerator = `import pathlib, sys
+source, output = map(pathlib.Path, sys.argv[1:])
+output.write_text(source.read_text().replace('SOLUTION', 'ANSWER'))
+output.with_name('_quarto.yaml').write_text('format:\\n  html: {}\\nexecute:\\n  echo: fenced\\n')
+`
+  const localTree = await commit({ [MASTER]: master, [GENERATOR]: localGenerator, '_quarto.yml': declared })
+  const localRevision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${localTree}`)
+  const local = unzipSync(await deriveClassroomHandout({ ...input, sourceVersion: localRevision }, { loadLifecycle }))
+  assert.equal(local['master/_quarto.yml'], undefined)
+  assert.match(strFromU8(local['master/_quarto.yaml']), /echo: fenced/)
+})
+
 test('issued archive member stays frozen after source advance, with missing-member and digest controls', async t => {
   const { git, commit, loadLifecycle } = await sourceStore(t)
   const archiveFile = 'homework/handouts/master-handout.zip'

@@ -5,8 +5,10 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { zipSync, unzipSync } from 'fflate'
+import YAML from 'yaml'
 import { createHash } from 'node:crypto'
 import { getServerUrl } from '../../shared/config.mjs'
+import { findQuartoProjectConfigSync, QUARTO_NAMES, BOOK_NAMES } from '../../shared/quarto-project-config.mjs'
 import { promotionExportHeaders, validatePromotionSourceOrigin } from './promotion-source.mjs'
 import { sourceLifecycleStore } from './project-store.mjs'
 import { materializeBuildInstance } from './build-instance.mjs'
@@ -355,6 +357,40 @@ async function bindHandoutRouting({ output, handoutRoot, server, assignmentId })
   }
 }
 
+// The generated handout is its own Quarto project, rendered by the student
+// outside the source project's configuration. Carry the frozen source
+// project's declared `execute.echo` default into its local config, so the
+// chunks render with the code visibility they were authored against.
+// Document and cell settings still override a project default. An existing
+// local config keeps its own file and settings: it is edited in place only
+// when it declares no echo of its own (an echo declared in any form the
+// cell-code schema accepts, not only a boolean), and an unparseable config
+// is reported by the shared discovery rather than silently replaced. No
+// declaration in the source carries nothing — no policy is invented here.
+async function carryDeclaredEchoDefault({ checkout, handoutRoot }) {
+  const sourceConfig = findQuartoProjectConfigSync(checkout, { fallback: true })
+  const declared = sourceConfig?.parsed?.execute?.echo
+  if (typeof declared !== 'boolean') return
+  const existingName = [...QUARTO_NAMES, ...BOOK_NAMES].find(name => existsSync(join(handoutRoot, name)))
+  if (!existingName) {
+    await writeFile(join(handoutRoot, '_quarto.yml'), YAML.stringify({ execute: { echo: declared } }))
+    return
+  }
+  const configPath = join(handoutRoot, existingName)
+  let config
+  try {
+    config = YAML.parse(await readFile(configPath, 'utf8')) || {}
+  } catch (error) {
+    throw new Error(`${configPath}: unparseable YAML: ${error.message}`, { cause: error })
+  }
+  const execute = config.execute && typeof config.execute === 'object' && !Array.isArray(config.execute)
+    ? config.execute
+    : {}
+  if (Object.hasOwn(execute, 'echo')) return
+  config.execute = { ...execute, echo: declared }
+  await writeFile(configPath, YAML.stringify(config))
+}
+
 export async function deriveClassroomHandout(
   { sourceDocKey, sourceVersion, handoutFilter, templateSourceFile, assignmentId = null },
   { loadLifecycle = sourceLifecycleStore, assemble = materializeBuildInstance } = {},
@@ -381,6 +417,7 @@ export async function deriveClassroomHandout(
     await mkdir(handoutRoot, { recursive: true })
     await execFileAsync('python3', [generator, source, output], { cwd: checkout, timeout: 30000, maxBuffer: 10 * 1024 * 1024 })
     await copyHandoutReferences({ source, output, checkout, handoutRoot })
+    await carryDeclaredEchoDefault({ checkout, handoutRoot })
     if (assignmentId) {
       await bindHandoutRouting({
         output, handoutRoot,
