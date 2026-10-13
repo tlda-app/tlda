@@ -112,6 +112,13 @@ const MINIFIED = /\.min\.js$/
 // a product site that has not been looked at yet.
 
 const ALLOWED = {
+  'tests/deepgram-recording-clock.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Connects to the real loopback Deepgram SDK bridge with speech_epoch, timed_audio and Finalize '
+      + 'messages to measure returned word capture clocks against a mocked SDK. This is the voice PCM/transcript '
+      + 'protocol, not the fleet envelope/acknowledgment protocol; the raw client is the wire under test.',
+  },
   'bin/windows-classroom/positron-drive.mjs': {
     count: 1,
     category: 'tooling',

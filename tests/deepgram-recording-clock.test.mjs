@@ -54,6 +54,7 @@ test('the real voice bridge reuses one mocked SDK connection and returns recordi
     registerHooks({resolve(s,c,next){return s==='@deepgram/sdk'
       ? {url:${JSON.stringify('data:text/javascript,' + encodeURIComponent(sdk))},shortCircuit:true} : next(s,c)}});`)
   const child = spawn(process.execPath, ['--import', hook, 'bin/deepgram-runtime/deepgram-sdk-bridge.mjs', '--host', '127.0.0.1', '--port', String(port), '--key', 'synthetic-test-key'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const exited = once(child, 'exit')
   let log = '', ws
   child.stdout.on('data', b => { log += b })
   child.stderr.on('data', b => { log += b })
@@ -82,7 +83,7 @@ test('the real voice bridge reuses one mocked SDK connection and returns recordi
     assert.equal((log.match(/MOCK_RECOGNIZER_CREATED/g) || []).length, 1)
   } finally {
     ws?.close()
-    child.kill('SIGTERM'); await once(child, 'exit')
+    child.kill('SIGTERM'); await exited
     await rm(dir, { recursive: true, force: true })
   }
 })
