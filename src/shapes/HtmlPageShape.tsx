@@ -429,6 +429,55 @@ function isShapeRecord(record: unknown): record is TLShape {
   )
 }
 
+function quartoColumnLayoutWidth(doc: Document): number | null {
+  const grid = doc.querySelector<HTMLElement>('#quarto-content.page-columns')
+  const view = doc.defaultView
+  if (!grid || !view) return null
+
+  // Quarto contracts its body column to fit the iframe. Recover the page's
+  // native column and gutters from its loaded stylesheet, rather than use a
+  // fixed iframe width that can select a narrower responsive layout.
+  let columns = ''
+  const readRules = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if (rule.type === CSSRule.MEDIA_RULE && !view.matchMedia((rule as CSSMediaRule).conditionText).matches) continue
+      if (rule.type === CSSRule.SUPPORTS_RULE && !CSS.supports((rule as CSSSupportsRule).conditionText)) continue
+      if (rule.type === CSSRule.STYLE_RULE) {
+        const styleRule = rule as CSSStyleRule
+        const template = styleRule.style.getPropertyValue('grid-template-columns')
+        if (template && grid.matches(styleRule.selectorText)) columns = template
+      }
+      const children = (rule as CSSGroupingRule).cssRules
+      if (children) readRules(children)
+    }
+  }
+  for (const sheet of Array.from(doc.styleSheets)) {
+    // Cross-origin stylesheets cannot be inspected; Quarto's layout bundle
+    // is served alongside the chapter, unlike optional external resources.
+    if (sheet.href && new URL(sheet.href, doc.baseURI).origin !== doc.location.origin) continue
+    try { readRules(sheet.cssRules) } catch (error) {
+      console.warn('[html-page] could not read Quarto column layout', error)
+      return null
+    }
+  }
+  columns = grid.style.gridTemplateColumns || columns
+  if (!columns.includes('[body-content-start]') || !columns.includes('[body-content-end]')) return null
+
+  const originalStyle = grid.getAttribute('style')
+  try {
+    // Only the flexible outside whitespace is removed for this synchronous
+    // measurement. Native minmax tracks reach their authored column/gutter
+    // sizes. Restore the exact style before any paint or bridge report.
+    grid.style.setProperty('grid-template-columns', columns.replace(/\b(?:\d*\.)?\d+fr\b/g, '0px'), 'important')
+    grid.style.setProperty('width', 'max-content', 'important')
+    const width = grid.getBoundingClientRect().width
+    return Number.isFinite(width) && width > 0 ? Math.ceil(width) : null
+  } finally {
+    if (originalStyle === null) grid.removeAttribute('style')
+    else grid.setAttribute('style', originalStyle)
+  }
+}
+
 function htmlPageDocumentWidth(iframe: HTMLIFrameElement | null): number | null {
   const doc = iframe?.contentDocument
   if (!doc) return null
@@ -437,6 +486,7 @@ function htmlPageDocumentWidth(iframe: HTMLIFrameElement | null): number | null 
     doc.body?.offsetWidth || 0,
     doc.documentElement?.scrollWidth || 0,
     doc.documentElement?.offsetWidth || 0,
+    quartoColumnLayoutWidth(doc) || 0,
   )
   return Number.isFinite(width) && width > 0 ? Math.ceil(width) : null
 }
