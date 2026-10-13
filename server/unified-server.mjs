@@ -5720,7 +5720,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
     } catch { return [] }
   }
   const isAllowedPage = file => handoutPages.includes(file) || assignments.some(assignment =>
-    assignment.bookPageFile?.replace(/^_book\//, '') === file)
+    assignment.bookPageFile?.replace(/^_book\//, '') === file.replace(/^(?:app|_book)\//, ''))
   const page = filePath.replace(/^app\//, '')
   const isPage = isAllowedPage(page)
   const isMetadata = filePath === 'document-manifest.json' || filePath === 'page-info.json'
@@ -5736,7 +5736,9 @@ async function classroomSolutionOutputPages(req, name, filePath) {
       const pages = Array.isArray(metadata) ? metadata : metadata.pages
       if (!Array.isArray(pages) || !pages.length) return []
       const files = pages.map(page => page?.file)
-      if (!files.every(file => typeof file === 'string' && isAllowedPage(file.replace(/^app\//, '')))) return []
+      if (!files.every(file => typeof file === 'string' && file.endsWith('.html'))) return []
+      const instructorIndex = assignments.length && classroomStore.isInstructorOf(principal, principal.courseId)
+      if (!instructorIndex && !files.every(isAllowedPage)) return []
       req.classroomSolutionMetadata = { filePath, bytes }
       return files
     }
@@ -5750,11 +5752,15 @@ async function classroomSolutionOutputPages(req, name, filePath) {
         && await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })) return []
       return [filePath]
     }
+    const pageInfo = JSON.parse(await fs.promises.readFile(join(outputRoot, 'page-info.json'), 'utf8'))
     const mainPages = [...handoutPages, ...assignments.map(assignment => assignment.bookPageFile?.replace(/^_book\//, ''))]
     for (const mainPage of mainPages) {
       if (!mainPage) continue
-      for (const mainFile of [mainPage, `app/${mainPage}`]) {
-        const { paths } = collectHtmlArtifactPaths(outputRoot, { mainFiles: [mainFile], followHtmlLinks: false })
+      for (const mainFile of [mainPage, `app/${mainPage}`, `_book/${mainPage}`]) {
+        const solutionsFile = solutionsVariantFileFor({ store: classroomStore, principal, pageInfo, servedFilePath: mainFile })
+        const { paths } = collectHtmlArtifactPaths(outputRoot, {
+          mainFiles: solutionsFile ? [mainFile, solutionsFile] : [mainFile], followHtmlLinks: false,
+        })
         if (paths.includes(path.relative(outputRoot, assetPath).split(path.sep).join('/'))) return [mainFile]
       }
     }
@@ -5909,6 +5915,7 @@ app.use('/docs', async (req, res, next) => {
   const name = docsProjectName(parts[0])
   requireClassroomDocumentReader(req, res, next, name, {
     solutionPages: await classroomSolutionOutputPages(req, name, parts.slice(1).join('/')),
+    metadata: Boolean(req.classroomSolutionMetadata),
   })
 }, async (req, res, next) => {
   // Skip manifest (handled above)

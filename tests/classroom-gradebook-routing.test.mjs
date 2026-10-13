@@ -4,7 +4,6 @@ import test from 'node:test'
 
 const gradebook = readFileSync(new URL('../src/classroom/GradebookWorkspace.tsx', import.meta.url), 'utf8')
 const lifecycle = readFileSync(new URL('../src/classroom/MarkingLifecycle.tsx', import.meta.url), 'utf8')
-const comparison = readFileSync(new URL('../src/classroom/HomeworkComparisonWorkspace.tsx', import.meta.url), 'utf8')
 const toc = readFileSync(new URL('../src/panels/TocTab.tsx', import.meta.url), 'utf8')
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 
@@ -27,19 +26,6 @@ test('the gradebook opens the solution chapter, not the mode Skip rejected', () 
   assert.match(gradebook, /next\.set\('student', studentId\)/)
   assert.doesNotMatch(gradebook, /next\.set\('doc', contentRef\)/)
   assert.match(lifecycle, /\['project', 'compareDoc', 'markingCourse', 'markingAssignment', 'markingStudent'\]/)
-})
-
-test('gradebook exposes one assignment comparison containing the official solution and every submitted roster row', () => {
-  assert.match(gradebook, /workspace=classroom-comparison/)
-  assert.match(comparison, /data-homework-comparison=/)
-  assert.match(comparison, /className="classroomComparisonSolution"/)
-  assert.match(comparison, /className="classroomComparisonSubmissions"/)
-  assert.match(comparison, /data-student-id=/)
-  // The comparison cards carried an "Open marking canvas" link into the
-  // submission-as-project view. That route is deleted — the gradebook cell
-  // into the solution chapter pane is the only submission entry — so the
-  // link is gone with it. tests/classroom-submission-route-removed.test.mjs
-  // pins the absence and the remaining entry.
 })
 
 test('no standalone grading link pairs a submission with a comparison document', () => {

@@ -24,7 +24,6 @@ import { ClassroomInstructorHandoff } from './classroom/ClassroomInstructorHando
 import { useClassroomManifest } from './classroom/useClassroomManifest'
 import { classroomApi, type ClassroomIdentity } from './classroom/api'
 import { StudentWork } from './classroom/StudentWork'
-import { HomeworkComparisonWorkspace } from './classroom/HomeworkComparisonWorkspace'
 import { isSubmissionRef } from './classroom/submissionRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { fetchBookCollections, fetchDocConfig, fetchManifest, joinServedBase, type BookCollection, type BookCollectionError, type DocConfig } from './pageSource'
@@ -67,7 +66,7 @@ function isStandaloneWorkspaceRoute() {
   // surface, where the handoff redeems and marking happens on the homework page
   // itself. The param is inert rather than an error, so nothing minted earlier
   // dead-ends.
-  return workspace === 'classroom-gradebook' || workspace === 'classroom-work' || workspace === 'classroom-comparison' || workspace === 'classroom-register' || workspace === 'classroom-transfer'
+  return workspace === 'classroom-gradebook' || workspace === 'classroom-work' || workspace === 'classroom-register' || workspace === 'classroom-transfer'
 }
 // Fetch auth level (presenter permission) — fire and forget, UI updates reactively.
 // The standalone gradebook uses its classroom API request instead of viewer auth state.
@@ -1819,9 +1818,7 @@ function App() {
         {standaloneWorkspace() === 'classroom-register' ? <ClassroomRegistration />
           : standaloneWorkspace() === 'classroom-transfer' ? <ClassroomDeviceTransferRedeem />
           : <ClassroomInstructorHandoff>
-              {standaloneWorkspace() === 'classroom-work' ? <StudentWork />
-                : standaloneWorkspace() === 'classroom-comparison' ? <HomeworkComparisonWorkspace />
-                : <GradebookWorkspace />}
+              {standaloneWorkspace() === 'classroom-work' ? <StudentWork /> : <GradebookWorkspace />}
             </ClassroomInstructorHandoff>}
       </ErrorBoundary>
     )

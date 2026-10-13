@@ -13,8 +13,8 @@ import test from 'node:test'
 // build-failure screen where the student's page should have been, and the
 // gradebook-cell proof burned half an hour on it. It is removed, not
 // redirected: the `?project=` route refuses submission refs, the compareDoc
-// marking-canvas pair builder is gone from both document loaders, the canvas
-// entry link is gone from the comparison view, and the gradebook cell into
+// marking-canvas pair builder is gone from both document loaders, the
+// full-homework comparison workspace is gone, and the gradebook cell into
 // the solution chapter pane is the only submission entry left.
 
 // The component imports its stylesheet the way the bundler expects. Node has
@@ -50,7 +50,6 @@ test('ordinary projects are not submission refs', async () => {
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 const bookViewer = readFileSync(new URL('../src/BookViewer.tsx', import.meta.url), 'utf8')
 const alignment = readFileSync(new URL('../src/classroom/useMarkedExerciseHtmlAlignment.ts', import.meta.url), 'utf8')
-const comparison = readFileSync(new URL('../src/classroom/HomeworkComparisonWorkspace.tsx', import.meta.url), 'utf8')
 
 test('the document route refuses a submission ref before reading any build record', () => {
   // These assertions read the SOURCE TEXT. They pin the wiring — the refusal
@@ -68,11 +67,6 @@ test('no document loader pairs a submission with a comparison document', () => {
   assert.doesNotMatch(app, /get\('compareDoc'\)/)
   assert.doesNotMatch(bookViewer, /get\('compareDoc'\)/)
   assert.doesNotMatch(alignment, /'compare'/)
-})
-
-test('the comparison view offers no marking-canvas route into a submission', () => {
-  assert.doesNotMatch(comparison, /Open marking canvas/)
-  assert.doesNotMatch(comparison, /project=\$\{encodeURIComponent\(item\.contentRef\)\}/)
 })
 
 const COURSE = 'qtm285'
@@ -156,6 +150,7 @@ test('every gradebook submission entry opens the solution chapter, never the sub
       const href = anchor.getAttribute('href')
       assert.doesNotMatch(href, /submission-/, `no entry addresses a submission as a project: ${href}`)
       assert.doesNotMatch(href, /compareDoc/, `no entry carries the deleted canvas param: ${href}`)
+      assert.doesNotMatch(href, /classroom-comparison/, `no entry opens the rejected full-homework comparison: ${href}`)
       assert.doesNotMatch(href, /markingCourse/, `no entry carries the deleted canvas param: ${href}`)
       assert.doesNotMatch(href, /markingAssignment/, `no entry carries the deleted canvas param: ${href}`)
     }

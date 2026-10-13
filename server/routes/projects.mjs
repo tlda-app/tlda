@@ -590,7 +590,7 @@ router.use('/:name', async (req, res, next) => {
       ? [...(project?.pageFiles || []), ...(project?.pageInfo || []).map(page => page?.file),
         ...((includePageInfo || needsPageWitness) && Array.isArray(pageInfo) ? pageInfo.map(page => page?.file) : [])]
       : []
-    return requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages })
+    return requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages, metadata: true })
   }
   return requireRead(req, res, admitted)
 })

@@ -19,15 +19,13 @@ test('the fleet guide is suppressed on every classroom document route', () => {
     true,
   )
   assert.equal(shouldSuppressFleetGuide('?project=hw1-ada&markingCourse=qtm285'), true)
-  // The comparison workspace mounts no editor; it rides the same workspace set.
-  assert.equal(shouldSuppressFleetGuide('?workspace=classroom-comparison&course=qtm285&assignment=hw1'), true)
 })
 
 test('the fleet guide still runs on workshop routes', () => {
   assert.equal(shouldSuppressFleetGuide('?project=some-paper'), false)
   assert.equal(shouldSuppressFleetGuide(''), false)
   // Non-document classroom workspaces are outside the set. No editor mounts
-  // there, so no guide either way; the set stays the document-bearing three.
+  // there, so no guide either way; the set stays the document-bearing workspaces.
   assert.equal(shouldSuppressFleetGuide('?workspace=classroom-gradebook'), false)
   assert.equal(shouldSuppressFleetGuide('?workspace=classroom-register'), false)
 })

@@ -47,11 +47,11 @@ const { createMeasuredGeometryWriter } = await import('../src/measuredGeometryWr
  * the boundary test. The other two describe the world the boundary exists in.
  */
 
-test('the boundary is the three document-bearing classroom workspaces', () => {
-  for (const workspace of ['classroom-problems', 'classroom-work', 'classroom-comparison']) {
+test('the boundary is the document-bearing classroom workspaces', () => {
+  for (const workspace of ['classroom-problems', 'classroom-work']) {
     assert.equal(isClassroomDocumentWorkspace(`?workspace=${workspace}`), true, `${workspace} mounts a document`)
   }
-  for (const workspace of ['classroom-gradebook', 'classroom-register', 'classroom-transfer']) {
+  for (const workspace of ['classroom-gradebook', 'classroom-register', 'classroom-transfer', 'classroom-comparison']) {
     assert.equal(isClassroomDocumentWorkspace(`?workspace=${workspace}`), false, `${workspace} mounts no document`)
   }
   assert.equal(isClassroomDocumentWorkspace('?project=anything'), false, 'an ordinary route is outside it')

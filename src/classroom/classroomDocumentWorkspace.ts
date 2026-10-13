@@ -3,9 +3,8 @@
  *
  * `App.tsx` skips `fetchAuthLevel()` for every standalone classroom workspace,
  * because the gradebook derives its authority from its own classroom API request
- * rather than from viewer auth. Three of those six mount a document —
- * `ProblemMarking`, `StudentWork` and `HomeworkComparisonWorkspace` — and they
- * inherited that exclusion when they were added to the predicate.
+ * rather than from viewer auth. Student work mounts a document and inherited
+ * that exclusion when it was added to the predicate.
  *
  * The consequence is specific: viewer auth is never initialized on these routes,
  * so the present permission is never *known*, so a page shape's measured-height
@@ -17,13 +16,13 @@
  * geometry is applied to the local client only. Every other context keeps its
  * existing behaviour, including the deferral and its authorized resolution.
  *
- * The three are listed rather than derived from `isStandaloneWorkspaceRoute`
+ * The workspaces are listed rather than derived from `isStandaloneWorkspaceRoute`
  * because that predicate's membership is about which routes skip the auth fetch,
  * and this one is about which of them render a document. They coincide today for
  * a reason that could stop being true — a new classroom workspace without a
  * document should not silently acquire local geometry.
  */
-const CLASSROOM_DOCUMENT_WORKSPACES = ['classroom-problems', 'classroom-work', 'classroom-comparison']
+const CLASSROOM_DOCUMENT_WORKSPACES = ['classroom-problems', 'classroom-work']
 
 export function isClassroomDocumentWorkspace(search = window.location.search): boolean {
   const workspace = new URLSearchParams(search).get('workspace')

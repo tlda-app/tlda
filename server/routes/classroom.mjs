@@ -294,7 +294,7 @@ export function requireClassroomDocumentAccess(req, res, next) {
 // Rendered classroom work and its page metadata are read as the entitled
 // person. Source, history and mutation routes retain their operator boundary.
 // Callers still run requireClassroomDocumentAccess after this admission gate.
-export function requireClassroomDocumentReader(req, res, next, name = req.params?.name, { solutionPages = [] } = {}) {
+export function requireClassroomDocumentReader(req, res, next, name = req.params?.name, { solutionPages = [], metadata = false } = {}) {
   const store = req.app?.locals?.classroomStore
   const resolvePrincipal = req.app?.locals?.resolveClassroomPrincipal || classroomPrincipal
   const principal = store && resolvePrincipal(req, store)
@@ -312,8 +312,13 @@ export function requireClassroomDocumentReader(req, res, next, name = req.params
     if (isHandout && solutionPages.every(page => typeof page === 'string' && page.endsWith('.html'))) return next()
     const assignments = store.listAssignments(principal.courseId)
       .filter(assignment => assignment.solutionsDocKey === name && store.maySeeSolutionsFor(assignment, principal))
+    // A course book's index also contains chapters. Its own instructor needs
+    // that current index to locate an assignment; this grants no page body,
+    // source, history or mutation access. Those callers keep their own gates.
+    if (metadata && assignments.length && store.isInstructorOf(principal, principal.courseId)
+      && solutionPages.every(page => typeof page === 'string' && page.endsWith('.html'))) return next()
     if (solutionPages.every(page => typeof page === 'string' && assignments.some(assignment =>
-      assignment.bookPageFile?.replace(/^_book\//, '') === page.replace(/^app\//, '')))) return next()
+      assignment.bookPageFile?.replace(/^_book\//, '') === page.replace(/^(?:app|_book)\//, '')))) return next()
   }
   return requireRead(req, res, next)
 }
