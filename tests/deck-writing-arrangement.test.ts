@@ -43,6 +43,7 @@ function setup() {
     },
     getViewportPageBounds: () => viewport,
     getIsReadonly: () => readonly,
+    run: (fn: () => void) => fn(),
     sendToBack: () => {},
     createShapes: (shapes: typeof primary[]) => shapes.forEach(s => records.set(s.id, s)),
     store: {
