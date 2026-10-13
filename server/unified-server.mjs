@@ -6539,6 +6539,12 @@ app.get('/{*path}', async (req, res) => {
   if (req.path.startsWith('/assets/')) {
     return res.status(404).json({ error: 'Not found' })
   }
+  // These MCP discovery URLs have no metadata here. HTML is not discovery;
+  // earlier implemented routes retain their response instead of this fallback.
+  if (req.path === '/.well-known/oauth-protected-resource'
+    || req.path === '/.well-known/oauth-protected-resource/mcp/hosted') {
+    return res.status(404).json({ error: 'Not found' })
+  }
 
   const indexPath = join(distDir, 'index.html')
   if (existsSync(indexPath)) {
