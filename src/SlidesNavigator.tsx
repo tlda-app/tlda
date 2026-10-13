@@ -243,10 +243,19 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // on screen, so every rebuild re-overlaps them. Null until the first
   // navigation, so the first refit always proceeds.
   const lastNavTargetRef = useRef<{ x: number; y: number; z: number } | null>(null)
+  const controlBoxes = useCallback(() => {
+    const viewed: unknown = spatialDeckStripInView(editor)?.shape
+    if (isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId) {
+      return (writingRectsRef.current || writingLayoutForDocument(document)?.rects || []).map(rect => ({
+        ...rect, x: viewed.x + rect.x, y: viewed.y + rect.y, shapeId: viewed.id,
+      }))
+    }
+    return slideBoxes(document)
+  }, [editor, document])
   useEffect(() => {
-    const here = slideBoxes(document)[currentSlide]
+    const here = controlBoxes()[currentSlide]
     currentKeyRef.current = here ? fragmentKeyForBox(here) : null
-  }, [document, currentSlide])
+  }, [controlBoxes, currentSlide, writingInView])
 
   // Panning and source-editor scrolling also select a slide. Keep Next and
   // the counter on the slide in view without refitting the reader's camera.
@@ -277,11 +286,12 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
               return best < 0 || distance(box) < distance(boxes[best]) ? i : best
             }, -1)
           : boxes.findIndex(b => x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)
-        if (index < 0 || index === currentSlide) return
+        if (index < 0) return
         const box = boxes[index]
+        setFragmentInfo(fragmentState.get(fragmentKeyForBox(box)) ?? null)
+        if (index === currentSlide) return
         setCurrentSlide(index)
         storeSlide(deckPositionKey(document.name), index)
-        setFragmentInfo(fragmentState.get(fragmentKeyForBox(box)) ?? null)
         if (box.indexh !== undefined) {
           slideIframe(box.shapeId)?.contentWindow?.postMessage(
             { type: 'tlda-slide-goto', indexh: box.indexh, indexv: box.indexv ?? 0 }, '*',
@@ -322,6 +332,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         if (!Array.isArray(e.data.slides) || !(e.data.width > 0) || !(e.data.height > 0)) return
         const layout = deckLayout(withMeasuredHeights(e.data.slides), { width: e.data.width, height: e.data.height, mode: 'vertical', gap: 1 })
         writingRectsRef.current = layout.rects
+        setDeckLoads(n => n + 1)
         const pending = pendingWritingFragmentRef.current
         const at = pending && layout.rects[pending.index]
         if (pending && at) {
@@ -420,7 +431,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const handler = (e: MessageEvent) => {
       if (e.data?.type === 'tlda-fragment-state') {
         const { shapeId, current, total } = e.data
-        const boxes = slideBoxes(document)
+        const boxes = controlBoxes()
         const key = fragmentKeyForReport(e.data, boxes.some(b => b.indexh !== undefined))
         fragmentState.set(key, { total, current })
         const pending = pendingRemoteFragmentsRef.current.get(key)
@@ -439,7 +450,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
     window.addEventListener('message', handler)
     return () => window.removeEventListener('message', handler)
-  }, [currentSlide, document])
+  }, [currentSlide, controlBoxes])
 
   useEffect(() => {
     return onSlideFragment((signal) => {
@@ -531,23 +542,32 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     }
   }, [editor, document, totalSlides, embedded])
 
-  const goToSlide = useCallback((index: number, animate = true) => {
+  const goToSlide = useCallback((index: number, animate = true, forcePreview = false) => {
     const clamped = Math.max(0, Math.min(index, totalSlides - 1))
-    const boxes = slideBoxes(document)
+    const boxes = forcePreview ? slideBoxes(document) : controlBoxes()
     if (clamped !== currentSlide && boxes[currentSlide]) {
       resetSlideFragmentsToStart(boxes[currentSlide])
     }
     setCurrentSlide(clamped)
     storeSlide(deckPositionKey(document.name), clamped)
-    const navTarget = navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
-    if (navTarget) lastNavTargetRef.current = navTarget
     const page = boxes[clamped]
+    const writing = page && page.shapeId !== document.pages[0]?.shapeId && document.deckLayout?.rects.length
+    const navTarget = writing && boxes[currentSlide]
+      ? { ...editor.getCamera(), y: editor.getCamera().y + boxes[currentSlide].y - page.y }
+      : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
+    if (writing && navTarget) {
+      editor.setCamera(navTarget, animate ? { animation: { duration: 350 } } : undefined)
+      slideIframe(page.shapeId)?.contentWindow?.postMessage(
+        { type: 'tlda-slide-goto', indexh: page.indexh, indexv: page.indexv ?? 0 }, '*',
+      )
+    }
+    if (navTarget) lastNavTargetRef.current = navTarget
     setFragmentInfo(page ? fragmentState.get(fragmentKeyForBox(page)) ?? null : null)
     const shapeId = getDeckSyncShapeId(document)
     if (!applyingRemoteSlideRef.current && shapeId && getRole() === 'presenter') {
       broadcastSlideIndex(shapeId, clamped)
     }
-  }, [editor, document, totalSlides, currentSlide])
+  }, [editor, document, totalSlides, currentSlide, controlBoxes])
 
   useEffect(() => {
     const activate = (event: MessageEvent) => {
@@ -578,7 +598,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // Fragment-first advance: this slide's unstepped fragments step before
   // the camera moves. The advance button and keyboard share this path.
   const handleNext = useCallback(() => {
-    const box = slideBoxes(document)[currentSlide]
+    const box = controlBoxes()[currentSlide]
     if (!box) return
     // Fragments first, but only this slide's own: another slide's unstepped
     // fragments must never hold the camera back.
@@ -591,12 +611,12 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (action === 'advance-slide') {
       goToSlide(currentSlide + 1)
     }
-  }, [currentSlide, totalSlides, document, goToSlide])
+  }, [currentSlide, totalSlides, controlBoxes, goToSlide])
 
   // The previous control steps this slide's fragments back before retreating
   // to the prior slide.
   const handlePrev = useCallback(() => {
-    const box = slideBoxes(document)[currentSlide]
+    const box = controlBoxes()[currentSlide]
     if (!box) return
     // Try going back a fragment first — this slide's own only
     const action = prevSlideAction(fragmentState, fragmentKeyForBox(box), currentSlide)
@@ -608,14 +628,12 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (action === 'retreat-slide') {
       goToSlide(currentSlide - 1)
     }
-  }, [currentSlide, document, goToSlide])
+  }, [currentSlide, controlBoxes, goToSlide])
 
   // Keyboard navigation
   useEffect(() => {
-    // The writing column is a canvas for scrolling and editing. Presentation
-    // keys continue to drive the untouched preview when the reader returns.
-    if (writingInView) return
     const handler = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable="true"], .cm-editor')) return
       if (e.key === 'ArrowRight' || e.key === ' ') {
         e.preventDefault()
         handleNext()
@@ -626,7 +644,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         // A deck's address is 2D: horizontals across, verticals down under
         // their own column. Left/right walks the deck in reading order; up/down
         // moves within the column, which is the axis his 21-deep section needs.
-        const boxes = slideBoxes(document)
+        const boxes = controlBoxes()
         const here = boxes[currentSlide]
         if (!here || here.indexh === undefined) return
         e.preventDefault()
@@ -659,13 +677,13 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     // extent is emitted once per frame load, so `deckLoads` changes exactly
     // when the document this needs to hold does — no slide-change gesture
     // required to pick it up, and no polling.
-    const deckDocument = slideIframe(slideBoxes(document)[currentSlide]?.shapeId ?? '')?.contentDocument ?? null
+    const deckDocument = slideIframe(controlBoxes()[currentSlide]?.shapeId ?? '')?.contentDocument ?? null
     deckDocument?.addEventListener('keydown', handler)
     return () => {
       window.removeEventListener('keydown', handler)
       deckDocument?.removeEventListener('keydown', handler)
     }
-  }, [handleNext, handlePrev, document, currentSlide, goToSlide, deckLoads, writingInView])
+  }, [handleNext, handlePrev, controlBoxes, currentSlide, goToSlide, deckLoads, writingInView])
 
   const showWriting = () => {
     const previewBox = slideBoxes(document)[currentSlide]
@@ -696,7 +714,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const writing = spatialDeckStripInView(editor)?.shape
     const previewBox = slideBoxes(document)[currentSlide]
     const fragment = writing && previewBox && fragmentState.get(fragmentKeyForBox({ ...previewBox, shapeId: writing.id }))
-    goToSlide(currentSlide)
+    goToSlide(currentSlide, true, true)
     if (previewBox && fragment) {
       slideIframe(previewBox.shapeId)?.contentWindow?.postMessage({
         type: 'tlda-fragment-goto', indexh: previewBox.indexh, indexv: previewBox.indexv, current: fragment.current,
@@ -773,7 +791,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           {writingInView ? 'Preview' : 'Writing'}
         </button>
       )}
-      {!writingInView && <>
       <button
         className="slides-nav-button slides-nav-button--prev"
         style={{ ...(isFirst ? disabledBtnStyle : btnStyle), left: 'max(72px, calc(env(safe-area-inset-left) + 72px))' }}
@@ -829,7 +846,6 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
           </svg>
         </button>
       )}
-      </>}
     </div>
   )
 

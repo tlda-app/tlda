@@ -40,6 +40,94 @@ function resetTestDeck() {
   return doc
 }
 
+test('existing controls target writing fragments and keep slide navigation in the vertical column', async (t) => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, location: dom.window.location,
+    Event: dom.window.Event, Blob: dom.window.Blob, MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id), IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true } })
+  const React = await import('react')
+  ;(globalThis as any).React = React
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { SlidesNavigator } = await import('../src/SlidesNavigator.tsx')
+  const primary = { id: 'shape:writing-controls', type: 'html-page', x: 0, y: 0,
+    props: { url: '/deck.html?_tldaDeck=1', w: 3000, h: 640 }, meta: {} }
+  const writing = { ...primary, id: `${primary.id}-writing`, x: -3000,
+    props: { ...primary.props, h: 3200, w: 960 },
+    meta: { managedKind: 'deck-writing', canonicalDeckShapeId: primary.id } }
+  const doc = { ...deckDocument(), name: 'writing-controls',
+    pages: [{ shapeId: primary.id, bounds: { x: 0, y: 0 } }],
+    slideInfo: [{ width: 960, height: 640, slides: [0, 1, 2].map(index => ({ index, indexh: index, indexv: 0, id: `slide-${index}` })) }] }
+  const messages: Array<{ target: string; type: string; indexh?: number }> = []
+  const frames = new Map<string, HTMLIFrameElement>()
+  for (const record of [primary, writing]) {
+    const holder = document.createElement('div'), frame = document.createElement('iframe')
+    holder.dataset.shapeId = record.id; holder.append(frame); document.body.append(holder)
+    frames.set(record.id, frame)
+    Object.defineProperty(frame.contentWindow!, 'postMessage', { configurable: true,
+      value: (message: { type: string; indexh?: number }) => messages.push({ target: record.id, ...message }) })
+  }
+  let camera = { x: 3000, y: 0, z: 1 }
+  const cameraCalls: typeof camera[] = []
+  const listeners = new Set<() => void>()
+  const editor = {
+    getCurrentPageShapes: () => [primary, writing], getIsReadonly: () => false,
+    getShapePageBounds: (id: string) => { const s = id === primary.id ? primary : writing; return { x: s.x, y: s.y, w: s.props.w, h: s.props.h } },
+    getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
+    getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
+    getCamera: () => camera,
+    setCamera: (target: typeof camera) => { camera = target; cameraCalls.push(target); for (const listen of listeners) listen() },
+    store: { get: () => null, listen: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) } },
+  }
+  const root = createRoot(document.getElementById('root')!)
+  t.after(async () => { await act(async () => root.unmount()); dom.window.close() })
+  const button = (label: string) => document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null
+  const click = async (label: string) => { const control = button(label); assert.ok(control, `${label} stays visible`); await act(async () => control.click()) }
+  const report = async (current: number) => act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', { data: {
+      type: 'tlda-fragment-state', shapeId: writing.id, indexh: 0, indexv: 0, current, total: 2,
+    } }))
+  })
+  await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
+  assert.ok(button('Advance'), 'writing view retains Advance')
+  assert.ok(button('Previous'), 'writing view retains Previous')
+  assert.ok(document.querySelector('.slides-nav-counter'), 'writing view retains the counter')
+  await report(0)
+  assert.ok(button('Next slide'), 'the existing skip control remains available')
+  messages.length = 0
+  await click('Advance')
+  assert.deepEqual(messages, [{ target: writing.id, type: 'tlda-fragment-next', indexh: 0, indexv: 0 }])
+  assert.equal(cameraCalls.length, 0, 'stepping a fragment does not move the camera')
+  await report(1)
+  messages.length = 0
+  await click('Previous')
+  assert.deepEqual(messages, [{ target: writing.id, type: 'tlda-fragment-prev', indexh: 0, indexv: 0 }])
+  messages.length = 0
+  await act(async () => frames.get(writing.id)!.contentDocument!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+  assert.equal(messages.at(-1)?.target, writing.id)
+  assert.equal(messages.at(-1)?.type, 'tlda-fragment-next')
+  const input = document.createElement('textarea'); document.body.append(input)
+  messages.length = 0
+  await act(async () => input.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true })))
+  assert.equal(messages.length, 0, 'typing in a writer input does not advance the deck')
+  await click('Next slide')
+  assert.deepEqual(camera, { x: 3000, y: -1280, z: 1 }, 'slide navigation preserves the writing column and zoom')
+  assert.match(document.querySelector('.slides-nav-counter')!.textContent!, /2 \/ 3/)
+  await click('Previous')
+  assert.deepEqual(camera, { x: 3000, y: 0, z: 1 })
+  await click('Return to deck preview')
+  assert.ok(camera.x < 500, 'only Preview returns to the preview arrangement')
+  assert.equal(messages.at(-1)?.target, primary.id)
+})
+
 test('equal-content document prop keeps deck position and camera', async (t) => {
   const { JSDOM } = await import('jsdom')
   // No url: opaque origin, sessionStorage throws — the resume mask is off.
