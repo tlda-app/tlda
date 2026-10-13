@@ -1,5 +1,6 @@
 import { unzipSync, strFromU8 } from 'fflate'
 import path from 'node:path'
+import { parse as parseYaml } from 'yaml'
 
 import { isGeneratedSupportFilter } from './qmd-support-filters.mjs'
 import { QUARTO_NAMES } from '../../shared/quarto-project-config.mjs'
@@ -135,6 +136,43 @@ function missingFrom(template, pattern, present) {
   return [...new Set(expected)].filter(id => !held.has(id))
 }
 
+/**
+ * The local files a document's front matter names for its render header.
+ *
+ * A missing one is not fatal at render the way a missing filter is — Quarto
+ * drops it and renders on — which is worse: the page builds, and the math the
+ * header exists to define renders as red literal commands. So declared
+ * headers are checked here, where the student can still re-zip, like the
+ * filters below.
+ *
+ * The forms Quarto admits: a scalar, a list of paths, and list entries
+ * carrying `file:` (a path) or `text:` (inline content, no file to carry).
+ * Remote entries name no local file. Read from the parsed front matter
+ * rather than the prose, which is where they are declared.
+ */
+export function declaredHeaderFiles(source) {
+  const block = source.match(FRONT_MATTER)?.[1]
+  if (!block) return []
+  let meta
+  try { meta = parseYaml(block) } catch { return [] }
+  if (!meta || typeof meta !== 'object') return []
+  const declared = []
+  const collect = value => { if (value !== undefined) declared.push(value) }
+  collect(meta['include-in-header'])
+  const format = meta.format
+  if (format && typeof format === 'object' && !Array.isArray(format)) {
+    collect(format.html?.['include-in-header'])
+  }
+  const files = []
+  for (const value of declared) {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === 'string' && item && !REMOTE.test(item)) files.push(item)
+      else if (item && typeof item === 'object' && typeof item.file === 'string' && item.file && !REMOTE.test(item.file)) files.push(item.file)
+    }
+  }
+  return files
+}
+
 export function parseQmdReferences(source) {
   const images = []
   const includes = []
@@ -157,7 +195,7 @@ export function parseQmdReferences(source) {
   }
   const answerIds = [...source.matchAll(ANSWER_ID)].map(match => match[1])
   const exerciseIds = [...source.matchAll(EXERCISE_ID)].map(match => match[1])
-  return { images, includes, filters, answerIds, exerciseIds }
+  return { images, includes, filters, headers: declaredHeaderFiles(source), answerIds, exerciseIds }
 }
 
 /**
@@ -208,6 +246,7 @@ export function inspectSubmissionArchive(bytes, { template = null } = {}) {
   // sees them in their own editor.
   const present = new Set(names)
   const missing = []
+  const missingHeaders = []
   const pending = [qmdPath]
   const checked = new Set()
   // The Quarto project root for the answer document: the nearest ancestor dir
@@ -233,7 +272,24 @@ export function inspectSubmissionArchive(bytes, { template = null } = {}) {
     if (checked.has(current)) continue
     checked.add(current)
     const base = path.posix.dirname(current)
-    const { images, includes, filters } = parseQmdReferences(strFromU8(unpacked[current]))
+    const { images, includes, filters, headers } = parseQmdReferences(strFromU8(unpacked[current]))
+    // Declared header files resolve exactly as the references below do —
+    // beside the declaring document, or from the project root when rooted —
+    // but a missing one is reported separately: it names its declaring
+    // document, because that is who has to re-zip with it included.
+    for (const target of [...new Set(headers)]) {
+      const rooted = target.startsWith('/')
+      const joined = rooted
+        ? (configRoot === null ? null : `${configRoot === '' ? '' : `${configRoot}/`}${target.replace(/^\/+/, '')}`)
+        : (base === '.' ? target : `${base}/${target}`)
+      const resolved = joined === null ? null : path.posix.normalize(joined)
+      const escapes = rooted && (resolved === null || resolved === '.' || resolved.startsWith('../') || path.posix.isAbsolute(resolved) || (configRoot !== '' && resolved !== configRoot && !resolved.startsWith(`${configRoot}/`)))
+      if (escapes || resolved === null || !present.has(resolved)) {
+        if (!missingHeaders.some(entry => entry.from === current && entry.target === target)) {
+          missingHeaders.push({ from: current, target })
+        }
+      }
+    }
     // Filters join the walk but are never followed: a `.lua` has no references
     // of its own that this reads, and only a `.qmd` include recurses below.
     for (const target of [...new Set([...images, ...includes, ...filters])]) {
@@ -269,6 +325,9 @@ export function inspectSubmissionArchive(bytes, { template = null } = {}) {
 
   if (missing.length) {
     errors.push(`${qmdPath} references ${missing.length === 1 ? 'a file that is not' : 'files that are not'} in the archive: ${[...new Set(missing)].join(', ')}. Add ${missing.length === 1 ? 'it' : 'them'} next to the .qmd and zip it again.`)
+  }
+  for (const { from, target } of missingHeaders) {
+    errors.push(`${from} declares ${target} in include-in-header, but the archive does not contain that file. This upload was not accepted, and any submission already accepted for this assignment is unchanged.`)
   }
   for (const stray of strayAnswers(strFromU8(unpacked[qmdPath]), template)) {
     errors.push(`Your answer to ${stray.id.replace(/^ans-/, '')} is underneath the answer box rather than inside it, so it would not be marked — "${stray.firstLine}…". Move it between the \`:::\` lines.`)

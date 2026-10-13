@@ -174,6 +174,73 @@ test('a filter is resolved beside the qmd, so a zipped folder still passes', () 
   assert.equal(result.ok, true, result.errors.join(' '))
 })
 
+// A declared header file the archive does not carry is dropped by the
+// render rather than refused by it, so the page builds with the math the
+// header defines rendering as red literal commands. Intake is where that
+// is still the student's to fix.
+
+const HEADERED = `---
+title: "Homework"
+format:
+  html:
+    include-in-header:
+      - "katex-assets/macros.js"
+      - "shared/shim.html"
+---
+
+${ANSWERED}`
+
+const HEADER_JS = strToU8('window.__headers = {}\n')
+
+test('an archive carrying the header files its front matter names is accepted', () => {
+  const result = inspectSubmissionArchive(zip({
+    'hw5.qmd': strToU8(HEADERED),
+    'markov.jpg': PNG,
+    'katex-assets/macros.js': HEADER_JS,
+    'shared/shim.html': HEADER_JS,
+  }))
+  assert.equal(result.ok, true, result.errors.join(' '))
+  assert.deepEqual(result.answerIds, ['ans-exr-bias'])
+})
+
+test('a missing declared header file is refused and named with its declaring document', () => {
+  const result = inspectSubmissionArchive(zip({
+    'hw5.qmd': strToU8(HEADERED),
+    'markov.jpg': PNG,
+    'katex-assets/macros.js': HEADER_JS,
+  }))
+  assert.equal(result.ok, false, 'a missing shim.html renders the page with its macros raw')
+  assert.match(result.errors.join(' '), /hw5\.qmd declares shared\/shim\.html in include-in-header/)
+  assert.match(result.errors.join(' '), /was not accepted/)
+  // And it must not blame the header file that is present.
+  assert.doesNotMatch(result.errors.join(' '), /macros\.js/)
+})
+
+test('inline header text is not demanded of the archive, and a file entry is', () => {
+  const forms = `---
+title: "Homework"
+format:
+  html:
+    include-in-header:
+      - text: "<style>.x { color: red; }</style>"
+      - file: "shared/only.html"
+---
+
+${ANSWERED}`
+  const carried = inspectSubmissionArchive(zip({
+    'hw5.qmd': strToU8(forms),
+    'markov.jpg': PNG,
+    'shared/only.html': HEADER_JS,
+  }))
+  assert.equal(carried.ok, true, carried.errors.join(' '))
+  const missing = inspectSubmissionArchive(zip({
+    'hw5.qmd': strToU8(forms),
+    'markov.jpg': PNG,
+  }))
+  assert.equal(missing.ok, false)
+  assert.match(missing.errors.join(' '), /shared\/only\.html/)
+})
+
 test('a remote filter is not demanded of the archive', () => {
   const remote = `---
 filters:

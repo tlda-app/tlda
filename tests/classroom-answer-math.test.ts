@@ -2,7 +2,8 @@
  * Student-answer math must arrive typeset, not raw.
  *
  * A submission page is Quarto/MathJax-rendered, so an answer's math arrives as
- * `span.math` carrying raw `\(...\)` / `\[...\]` TeX. The answer pane is a
+ * `span.math` carrying raw TeX — `\(...\)` / `\[...\]` delimited on some
+ * renders, bare on the current one. The answer pane is a
  * script-free document and runs no MathJax, so whatever is not typeset at
  * import stays raw beside the typeset solution. These pins assert the import
  * typesets it with the app's KaTeX — whose CSS the pane already carries from
@@ -45,6 +46,34 @@ test('display math typesets in display mode', () => {
   const out = answerMarkup(element, 'Skipper', doc)
   assert.match(out, /katex-display/)
   assert.doesNotMatch(out, /\\\[|\\\]/)
+})
+
+// One Quarto katex render form emits its TeX bare, with no delimiters; a
+// delimiter-only read leaves those answer spans entirely raw.
+test('bare inline math typesets instead of arriving raw', () => {
+  const { element, doc } = answer(String.raw`By linearity of expectation, <span class="math inline">\mathop{\mathrm{E}}[aX+bY]=a\mathop{\mathrm{E}}X+b\mathop{\mathrm{E}}Y</span>; done.`)
+  const out = answerMarkup(element, 'Skipper', doc)
+  assert.match(out, /class="katex"/)
+})
+
+test('bare display math typesets in display mode', () => {
+  const { element, doc } = answer(String.raw`Claim: <span class="math display">\frac{n^{\text{prior}}}{n^{\text{prior}} + n}</span>`)
+  const out = answerMarkup(element, 'Skipper', doc)
+  assert.match(out, /katex-display/)
+})
+
+test('already-typeset math is markup and is not re-read as TeX', () => {
+  const { element, doc } = answer(String.raw`Done: <span class="math inline"><span class="katex"><span class="katex-html">E[X]</span></span></span>`)
+  const out = answerMarkup(element, 'Skipper', doc)
+  assert.match(out, /E\[X\]/)
+  assert.equal(out.match(/class="katex"/g)?.length, 1)
+})
+
+test('rendered math markup of another renderer is preserved, not flattened to its text', () => {
+  const { element, doc } = answer(String.raw`Done: <span class="math inline"><math><msub><mi>x</mi><mi>i</mi></msub></math></span>`)
+  const out = answerMarkup(element, 'Skipper', doc)
+  assert.match(out, /<math>/)
+  assert.doesNotMatch(out, /class="katex"/)
 })
 
 test('plain text passes through with no KaTeX and the element unmodified', () => {

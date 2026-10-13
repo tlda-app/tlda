@@ -485,7 +485,8 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
   // MATH ARRIVES RAW AND NOTHING IN THE PANE TYPESETS IT.
   //
   // The submission is Quarto/MathJax-rendered, so the answer's math arrives as
-  // `span.math` carrying raw `\(...\)` / `\[...\]` TeX — and the pane is a
+  // `span.math` carrying raw TeX — delimited `\(...\)` / `\[...\]` on some
+  // renders, bare on the current one — and the pane is a
   // script-free document that runs no MathJax, so it stayed raw beside the
   // typeset solution. Typeset here, at the import, with the app's own KaTeX;
   // the pane already carries the book chapter's stylesheets, which is where
@@ -497,9 +498,18 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
     const open = displayMode ? '\\[' : '\\('
     const close = displayMode ? '\\]' : '\\)'
     const raw = span.textContent ?? ''
-    if (!raw.startsWith(open) || !raw.endsWith(close)) continue
+    // A span carrying element markup is already rendered math, not TeX:
+    // re-reading its text would flatten it into the commands it was built
+    // from. Only a genuinely raw span — text and nothing else — converts.
+    if (span.firstElementChild) continue
+    // Delimited where the render wraps its TeX, bare where it does not:
+    // either way the TeX itself is what renders.
+    const tex = raw.startsWith(open) && raw.endsWith(close) && raw.length > open.length + close.length
+      ? raw.slice(open.length, raw.length - close.length)
+      : raw
+    if (!tex.trim()) continue
     try {
-      span.innerHTML = katex.renderToString(raw.slice(open.length, raw.length - close.length), {
+      span.innerHTML = katex.renderToString(tex, {
         displayMode,
         macros: getActiveMacros(),
       })
