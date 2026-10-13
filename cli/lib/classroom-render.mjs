@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import YAML from 'yaml'
+import { metadataChainFor } from '../../shared/quarto-project-config.mjs'
 
 function readText(file) {
   return fs.readFileSync(file, 'utf8')
@@ -62,9 +63,90 @@ function includeClosure(root, start) {
   return [...copied].sort()
 }
 
+const MATH_HEADER_KEYS = ['html-math-method', 'include-in-header', 'header-includes']
+const HEADER_BLOCK = /^[ \t]*include-in-header\s*:\s*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m
+const HEADER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
+
+function hasMathHeader(metadata) {
+  return Boolean(metadata) && MATH_HEADER_KEYS.some(key => Object.hasOwn(metadata, key))
+}
+
+function frontMatterOf(text) {
+  const block = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1]
+  if (!block) return null
+  try { return YAML.parse(block) } catch { return null }
+}
+
+function sourceMetadataChain(sourceRoot, homeworkPath) {
+  return metadataChainFor(sourceRoot, homeworkPath).map(relativePath => {
+    try { return YAML.parse(readText(path.join(sourceRoot, relativePath))) } catch { return null }
+  })
+}
+
+// The repository's existing HTML/live-html selection: when the only inherited
+// format is live-html carrying both math keys, the input declares only html,
+// and no input or project metadata declares a math header of its own, the
+// live-html pair is mirrored into html. Anything else selects nothing here.
+function declaredMathHeader(sourceRoot, sourceQuarto, homeworkPath) {
+  const inheritedFormats = sourceQuarto?.format
+  if (!inheritedFormats || typeof inheritedFormats !== 'object' || Array.isArray(inheritedFormats)) return null
+  const liveHtml = inheritedFormats['live-html']
+  if (!liveHtml || Object.keys(inheritedFormats).length !== 1) return null
+  if (!Object.hasOwn(liveHtml, 'html-math-method') || !Object.hasOwn(liveHtml, 'include-in-header')) return null
+  const masterFile = path.join(sourceRoot, homeworkPath)
+  const frontMatter = fs.existsSync(masterFile) ? frontMatterOf(readText(masterFile)) : null
+  const inputMetadata = [...sourceMetadataChain(sourceRoot, homeworkPath), frontMatter].filter(Boolean)
+  const inputFormats = new Set(inputMetadata.flatMap(metadata => {
+    if (metadata.format === undefined) return []
+    if (typeof metadata.format === 'string') return [metadata.format]
+    if (metadata.format && typeof metadata.format === 'object' && !Array.isArray(metadata.format)) return Object.keys(metadata.format)
+    return [null]
+  }))
+  const explicitMathHeader = [sourceQuarto, ...inputMetadata].some(metadata =>
+    hasMathHeader(metadata) || hasMathHeader(metadata?.format?.html))
+  if (inputFormats.size !== 1 || !inputFormats.has('html') || explicitMathHeader) return null
+  return {
+    'html-math-method': structuredClone(liveHtml['html-math-method']),
+    'include-in-header': structuredClone(liveHtml['include-in-header']),
+  }
+}
+
+// File paths a document's front matter names for the render header. An item
+// carrying a key names inline content, not a file, and is skipped.
+function frontMatterHeaderFiles(text) {
+  const block = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1]?.match(HEADER_BLOCK)?.[1]
+  if (!block) return []
+  const files = []
+  for (const line of block.split('\n')) {
+    const item = line.match(HEADER_ITEM)?.[2]?.trim()
+    if (item && !item.includes(':') && !item.startsWith('{')) files.push(item)
+  }
+  return files
+}
+
+function scriptWrappedJavaScript(relativePath, content) {
+  if (!/\.js$/i.test(relativePath) || content.trimStart().startsWith('<')) return content
+  return `<script>\n${content}${content.endsWith('\n') ? '' : '\n'}</script>\n`
+}
+
 function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixture.homeworkPath } = {}) {
   const filters = [...fixture.extensions]
   if (filter) filters.push(filter)
+  const html = {
+    filters,
+    'callout-appearance': 'simple',
+    'callout-icon': false,
+    'embed-resources': false,
+  }
+  // A document declaring its own math header (the generated handout does)
+  // keeps it; the carried course pair applies only where the document is silent.
+  const chapterFile = path.join(outDir, chapterPath)
+  const chapterMatter = fs.existsSync(chapterFile) ? frontMatterOf(readText(chapterFile)) : null
+  const chapterExplicit = hasMathHeader(chapterMatter) || hasMathHeader(chapterMatter?.format?.html)
+  if (fixture.carriedMathHeader && !chapterExplicit) {
+    html['html-math-method'] = structuredClone(fixture.carriedMathHeader['html-math-method'])
+    html['include-in-header'] = structuredClone(fixture.carriedMathHeader['include-in-header'])
+  }
   const config = {
     project: {
       type: 'book',
@@ -74,14 +156,7 @@ function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixtu
       title: fixture.title,
       chapters: ['index.qmd', chapterPath],
     },
-    format: {
-      html: {
-        filters,
-        'callout-appearance': 'simple',
-        'callout-icon': false,
-        'embed-resources': false,
-      },
-    },
+    format: { html },
     execute: {
       echo: false,
       message: false,
@@ -164,6 +239,18 @@ export function generateClassroomFixture({
     throw new Error(`--extension not found under ${sourceRoot}/_extensions: ${missingExtensions.join(', ')}`)
   }
 
+  // The declared local math asset directory (the carried method's URL) is
+  // staged with the fixture's copy tracking, so the setup pipeline retains it
+  // both in the source project and, through the book output, in each variant.
+  const carriedMathHeader = declaredMathHeader(sourceRoot, sourceQuarto, selectedHomework)
+  const mathUrl = carriedMathHeader?.['html-math-method']?.url
+  if (typeof mathUrl === 'string' && mathUrl && !/^[a-z][a-z0-9+.-]*:/i.test(mathUrl) && !mathUrl.startsWith('/')) {
+    const assetPath = mathUrl.replace(/\/+$/, '')
+    if (assetPath && !assetPath.split('/').includes('..')) {
+      copyTree(sourceRoot, outDir, assetPath, copiedFiles)
+    }
+  }
+
   const fixture = {
     sourceRoot,
     outDir,
@@ -176,6 +263,7 @@ export function generateClassroomFixture({
     solutionFilter,
     supportFiles: [...supportFiles],
     extensions: copiedExtensions,
+    carriedMathHeader,
     copiedFiles: [...copiedFiles].sort(),
   }
   writeRenderConfig(outDir, fixture, { filter: fixture.solutionFilter })
@@ -284,22 +372,54 @@ async function renderVariant({ fixtureDir, inputFile, fixture, filter = null, ou
   if (!fs.existsSync(renderedPath)) {
     throw new Error(`Quarto did not produce ${renderedPath}`)
   }
-  stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath, outputFile })
+  stageRenderedVariantAssets({
+    fixtureDir, inputFile, renderedPath, outputFile,
+    mathAssetDir: fixture.carriedMathHeader?.['html-math-method']?.url ?? null,
+  })
   return renderedPath
 }
 
-export function stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath, outputFile }) {
+export function stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath, outputFile, mathAssetDir = null }) {
   let html = readText(renderedPath)
   const variantStem = path.basename(outputFile, path.extname(outputFile))
   const sourceDir = path.join(fixtureDir, path.dirname(inputFile))
   const bookDir = path.dirname(renderedPath)
   const copied = new Map()
 
+  // The one declared local math asset directory (the carried method's URL):
+  // the render names it chapter-relative, which escapes the variant project
+  // this page is staged into. Carry that directory, fonts included, into the
+  // book output at the path the page names once the prefix is stripped, with
+  // both resolved paths contained. No other reference is followed.
+  const declaredMathDir = typeof mathAssetDir === 'string'
+    && mathAssetDir && !/^[a-z][a-z0-9+.-]*:/i.test(mathAssetDir) && !mathAssetDir.startsWith('/')
+    ? mathAssetDir.replace(/\/+$/, '') : null
+  const mathSource = declaredMathDir && !declaredMathDir.split('/').includes('..')
+    ? path.resolve(fixtureDir, declaredMathDir) : null
+  const mathDestination = declaredMathDir && mathSource ? path.resolve(bookDir, declaredMathDir) : null
+  const mathContained = Boolean(mathSource && mathDestination
+    && mathSource.startsWith(`${path.resolve(fixtureDir)}${path.sep}`)
+    && mathDestination.startsWith(`${path.resolve(bookDir)}${path.sep}`))
+  let mathCopied = false
+  const stageMathAssets = () => {
+    if (mathCopied) return true
+    if (!mathContained || !fs.existsSync(mathSource)) return false
+    fs.cpSync(mathSource, mathDestination, { recursive: true })
+    mathCopied = true
+    return true
+  }
+
   html = html.replace(/((?:src|href)=["'])([^"']+)(["'])/g, (match, before, reference, after) => {
     if (/^(?:\.\.\/)+site_libs\//.test(reference)) {
       return `${before}${reference.replace(/^(?:\.\.\/)+/, '')}${after}`
     }
     const cleanReference = reference.split(/[?#]/, 1)[0]
+    if (declaredMathDir && /^(?:\.\.\/)+/.test(cleanReference)) {
+      const stripped = cleanReference.replace(/^(?:\.\.\/)+/, '')
+      if ((stripped === declaredMathDir || stripped.startsWith(`${declaredMathDir}/`)) && stageMathAssets()) {
+        return `${before}${stripped}${reference.slice(cleanReference.length)}${after}`
+      }
+    }
     const filesMatch = cleanReference.match(/^([^/]+_files)(\/.*)?$/)
     if (!filesMatch) return match
 
@@ -410,6 +530,24 @@ export async function renderHomeworkVariants({
     env: process.env,
     onOutput,
   })
+
+  // Header files the generated handout declares resolve beside that document,
+  // at the paths its front matter names, from the copies staged at the fixture
+  // root. A declared JavaScript file is wrapped in script tags in this derived
+  // copy only, so its definitions execute instead of printing as page text;
+  // an already-wrapped header travels byte-identical.
+  const handoutText = readText(path.join(outDir, handoutSource))
+  const fixtureRoot = path.resolve(outDir)
+  const handoutRoot = path.resolve(outDir, handoutDir)
+  for (const ref of [...new Set(frontMatterHeaderFiles(handoutText))]) {
+    const staged = path.resolve(fixtureRoot, ref)
+    const destination = path.resolve(handoutRoot, ref)
+    if (staged !== fixtureRoot && !staged.startsWith(`${fixtureRoot}${path.sep}`)) continue
+    if (destination !== handoutRoot && !destination.startsWith(`${handoutRoot}${path.sep}`)) continue
+    if (!fs.existsSync(staged)) continue
+    fs.mkdirSync(path.dirname(destination), { recursive: true })
+    fs.writeFileSync(destination, scriptWrappedJavaScript(ref, readText(staged)))
+  }
 
   onProgress({ step: 'handout', message: `Rendering handout: ${handoutSource} → ${handoutOutput}` })
   const handoutHtml = await renderVariant({

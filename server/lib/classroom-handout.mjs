@@ -243,7 +243,7 @@ function rLiteralReferences(text) {
 async function copyHandoutReferences({ source, output, checkout, handoutRoot }) {
   const pending = [{ source, output }]
   const copied = new Set()
-  const carryFile = async (sourceDependency, outputDependency, ref, { allowStaged = false } = {}) => {
+  const carryFile = async (sourceDependency, outputDependency, ref, { allowStaged = false, wrapJavaScript = false } = {}) => {
     if (!within(checkout, sourceDependency) || !within(handoutRoot, outputDependency)) {
       throw new Error(`handout dependency escapes the assignment source: ${ref}`)
     }
@@ -255,6 +255,16 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
     if (copied.has(key)) return
     copied.add(key)
     await mkdir(dirname(outputDependency), { recursive: true })
+    if (wrapJavaScript && /\.js$/i.test(ref)) {
+      // A declared JavaScript header is wrapped in script tags in this derived
+      // archive copy only, so its definitions execute instead of printing as
+      // page text. An already-wrapped file stays byte-identical.
+      const content = await readFile(sourceDependency, 'utf8')
+      await writeFile(outputDependency, content.trimStart().startsWith('<')
+        ? content
+        : `<script>\n${content}${content.endsWith('\n') ? '' : '\n'}</script>\n`)
+      return
+    }
     await copyFile(sourceDependency, outputDependency)
   }
   while (pending.length) {
@@ -280,7 +290,7 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
     // handout directory stands in for. Filters resolve beside the document;
     // one the generator already staged beside the handout needs no carry.
     for (const ref of [...new Set(frontMatterHeaderFiles(text))]) {
-      await carryFile(resolve(checkout, ref), resolve(handoutRoot, ref), ref)
+      await carryFile(resolve(checkout, ref), resolve(handoutRoot, ref), ref, { wrapJavaScript: true })
     }
     for (const ref of [...new Set(filters)]) {
       await carryFile(resolve(dirname(current.source), ref), resolve(dirname(current.output), ref), ref, { allowStaged: true })
