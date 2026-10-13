@@ -5708,7 +5708,11 @@ app.get('/docs/:project/app{/*coursePath}', requireRead, async (req, res, next) 
 
   const indexPath = join(__dirname, '..', 'dist', 'index.html')
   if (!existsSync(indexPath)) return res.status(404).send('Viewer not built. Run: npm run build')
-  const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(configForRequest(req))}</script>`
+  // A course-marked project entry reads the store's own document APIs.
+  // Bare entries retain the deployment's document mode and presentation.
+  const cfg = configForRequest(req)
+  if (typeof req.query?.course === 'string' && req.query.course) cfg.pages = 'store'
+  const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(cfg)}</script>`
   const rawHtml = readFileSync(indexPath, 'utf8').replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
   const html = rawHtml.includes('<script type="module"')
     ? rawHtml.replace('<script type="module"', `${cfgScript}\n    <script type="module"`)

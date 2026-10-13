@@ -25,7 +25,8 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024 * 1024
 const STREAM_HEADER_KEYS = new Set(['version', 'sourceEnvironment', 'name', 'revision', 'tree', 'metadata', 'lifecycle', 'members', 'sha256'])
 
 export function validatePromotionName(name) {
-  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name === '.' || name === '..') {
+  // Existing classroom submission keys include the student's course:login id.
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(name) || name === '.' || name === '..') {
     throw new Error('invalid project promotion name')
   }
   return name
