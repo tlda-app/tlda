@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { classroomDocViewPlaybackSelection } from '../src/overlays/classroom-doc-view-playback-selection.ts'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID, classroomDocViewPlaybackSelection } from '../src/overlays/classroom-doc-view-playback-selection.ts'
 
 const owner = { userId: 'student', deviceId: 'browser' }
 const shape = (type, id, extra = {}) => ({
@@ -47,4 +49,31 @@ test('app-local doc-view wins over a shared slot for the same owner', () => {
     classroomDocViewPlaybackSelection([shared, local], owner).map(item => item.id),
     ['shape:student-browser-app-local'],
   )
+})
+
+test('parked local doc-view does not leave a fixed panel or reveal a shared slot', () => {
+  const shared = shape('fleet-docview', 'shape:shared', { y: 0 })
+  const local = shape('fleet-docview', 'shape:student-browser-app-local', { y: 1120 })
+  const shapes = [shared, local]
+  const before = structuredClone(shapes)
+  assert.deepEqual(classroomDocViewPlaybackSelection(shapes, owner, true, { maxBottom: 1000 }), [])
+  assert.deepEqual(shapes, before)
+  const shown = { ...local, y: 0 }
+  assert.deepEqual(classroomDocViewPlaybackSelection([shared, shown], owner, true, { maxBottom: 1000 }).map(item => item.id), [local.id])
+  assert.deepEqual(classroomDocViewPlaybackSelection([shared, { ...local, y: -340 }], owner, true, { maxBottom: 1000 }).map(item => item.id), [local.id])
+})
+
+test('classroom playback mounts its doc-view without admitting fleet panels into document viewports', async () => {
+  const { FleetHudRenderGate, VisibilityViewportProvider } = await import('../src/shapes/useIsInViewport.ts')
+  const render = (viewportId, shapeType) => renderToStaticMarkup(
+    createElement(VisibilityViewportProvider, { viewportId },
+      createElement(FleetHudRenderGate, { shapeType }, createElement('span', null, 'doc-view body'))),
+  )
+  assert.equal(render(CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID, 'fleet-docview'), '<span>doc-view body</span>')
+  assert.equal(render(CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID, 'fleet-chat'), '')
+  assert.equal(render(CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID), '')
+  assert.equal(render('nested-document', 'fleet-docview'), '')
+  assert.equal(render('wm:fleet-hud', 'fleet-docview'), '<span>doc-view body</span>')
+  assert.equal(render('wm:fleet-hud', 'fleet-chat'), '<span>doc-view body</span>')
+  assert.equal(render(undefined, 'fleet-docview'), '<span>doc-view body</span>')
 })

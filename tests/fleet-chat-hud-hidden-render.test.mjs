@@ -15,7 +15,7 @@ test('shared fleet HUD render gate skips only the hidden main-canvas copy', () =
 
   assert.match(
     viewportSource,
-    /function FleetHudRenderGate\(\{ children \}: \{ children: ReactNode \}\)[\s\S]*useMainCanvasFleetShapeHiddenByHud\(\) \? null/,
+    /function FleetHudRenderGate\([\s\S]*const hidden = useMainCanvasFleetShapeHiddenByHud\(\)[\s\S]*return hidden && !classroomDocView \? null/,
     'the render gate must be a plain conditional render, so effects clean up on unmount',
   )
 

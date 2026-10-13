@@ -9,6 +9,7 @@ import { Fragment, createContext, createElement, useContext, useSyncExternalStor
 import { useEditor, useValue } from 'tldraw'
 import type { Editor, TLShapeId, TLViewportId } from 'tldraw'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
+import { CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID } from '../overlays/classroom-doc-view-playback-selection'
 
 const MARGIN_PX = 400  // screen pixels of hysteresis on each side
 
@@ -49,8 +50,13 @@ export function useMainCanvasFleetShapeHiddenByHud(): boolean {
   return hudOpen
 }
 
-export function FleetHudRenderGate({ children }: { children: ReactNode }) {
-  return useMainCanvasFleetShapeHiddenByHud() ? null : createElement(Fragment, null, children)
+export function FleetHudRenderGate({ children, shapeType }: { children: ReactNode; shapeType?: string }) {
+  const hidden = useMainCanvasFleetShapeHiddenByHud()
+  const viewportId = useVisibilityViewportId()
+  // This viewport is the classroom's owned doc-view surface. Its host already
+  // filters ownership; other fleet panels remain excluded from nested views.
+  const classroomDocView = shapeType === 'fleet-docview' && viewportId === CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID
+  return hidden && !classroomDocView ? null : createElement(Fragment, null, children)
 }
 
 export function VisibilityViewportProvider({

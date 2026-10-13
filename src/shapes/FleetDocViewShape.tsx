@@ -101,7 +101,7 @@ export class FleetDocViewShapeUtil extends BaseBoxShapeUtil<any> {
 
   component(shape: any) {
     return (
-      <FleetHudRenderGate>
+      <FleetHudRenderGate shapeType="fleet-docview">
         <HTMLContainer style={{ pointerEvents: 'all' }}>
           <FleetDocViewComponent shape={shape} />
         </HTMLContainer>

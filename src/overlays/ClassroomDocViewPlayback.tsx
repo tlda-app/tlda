@@ -3,7 +3,8 @@ import { useValue, type Editor, type TLShape } from 'tldraw'
 import { CanvasClipPanel, type ClipBounds } from '../CanvasClipPanel'
 import { useFleetIdentity } from '../fleet-data-adapter'
 import { getDeviceId, isDeviceReady, whenDeviceReady } from '../fleet/fleet-data.mjs'
-import { classroomDocViewPlaybackSelection } from './classroom-doc-view-playback-selection'
+import { getDocumentPageBounds } from '../shapes/fleet-layout-context'
+import { CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID, classroomDocViewPlaybackSelection } from './classroom-doc-view-playback-selection'
 import './ClassroomDocViewPlayback.css'
 
 function selectionBounds(editor: Editor, shapes: readonly TLShape[]): ClipBounds | null {
@@ -27,7 +28,7 @@ export function ClassroomDocViewPlayback({ mainEditor }: { mainEditor: Editor })
   }, [])
   const deviceId = deviceReady ? getDeviceId() : ''
   const shapes = useValue('classroom-doc-view-playback', () => (
-    classroomDocViewPlaybackSelection(mainEditor.getCurrentPageShapes(), { userId: userId ?? '', deviceId }, deviceReady)
+    classroomDocViewPlaybackSelection(mainEditor.getCurrentPageShapes(), { userId: userId ?? '', deviceId }, deviceReady, getDocumentPageBounds(mainEditor))
   ), [mainEditor, userId, deviceId, deviceReady])
   const bounds = useValue('classroom-doc-view-playback-bounds', () => selectionBounds(mainEditor, shapes), [mainEditor, shapes])
   const ids = useMemo(() => new Set(shapes.map(shape => shape.id)), [shapes])
@@ -36,6 +37,7 @@ export function ClassroomDocViewPlayback({ mainEditor }: { mainEditor: Editor })
   return (
     <div className="classroom-docview-playback">
       <CanvasClipPanel
+        viewportId={CLASSROOM_DOCVIEW_PLAYBACK_VIEWPORT_ID}
         mainEditor={mainEditor}
         bounds={bounds}
         panelWidth={bounds.w}
