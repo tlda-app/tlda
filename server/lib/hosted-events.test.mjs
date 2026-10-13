@@ -146,7 +146,10 @@ test('authenticated discovery precedes callback approval; rejection reveals only
     assert.equal(response.status, 400); assert.equal(response.body.error.data, undefined)
   }
   assert.equal(posts, 0)
-  assert.equal(errors.mock.callCount(), 0)
+  assert.equal(errors.mock.callCount(), 1)
+  const logged = errors.mock.calls.flatMap(call => call.arguments).join(' ')
+  assert.match(logged, /callback origin not authorized: https:\/\/callback\.example/)
+  for (const privateValue of [secret, token, 'private-callback-path', 'private-query-token']) assert.equal(logged.includes(privateValue), false)
   assert.equal(await discoveryOnly.hasRoute(recipient), false)
   assert.equal(f.store.db.prepare('SELECT count(*) AS count FROM hosted_event_subscriptions').get().count, 0)
   // A separately configured service represents operator approval and restart.

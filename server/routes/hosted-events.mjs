@@ -65,6 +65,9 @@ export function createHostedEventsRouter(service) {
     } catch (error) {
       const known = error instanceof HostedRpcError
       if (!known) console.error('[hosted-events] request failed')
+      // Only the origin is safe to log: it is what the operator must approve.
+      // The callback path, query, and signing secret never enter diagnostics.
+      else if (typeof error.data?.callback_origin === 'string') console.error(`[hosted-events] callback origin not authorized: ${error.data.callback_origin}`)
       return res.status(known ? error.status : 500).json({ jsonrpc: '2.0', id, error: { code: known ? error.code : -32603, message: known ? error.message : 'Hosted event request failed', ...(known && error.data ? { data: error.data } : {}) } })
     }
   })

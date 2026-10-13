@@ -249,6 +249,7 @@ test('real server distinguishes default fallback, unbound exposure and authentic
           if (credential === scoped) assert.deepEqual((await response.json()).error.data, { callback_origin: 'https://callback.example', required_configuration: 'hostedEvents.callbackOrigins' })
         }
         const log = readFileSync(join(state, 'server.log'), 'utf8')
+        assert.match(log, /callback origin not authorized: https:\/\/callback\.example/)
         for (const privateValue of [scoped, secret, 'private-path', 'private-token']) assert.equal(log.includes(privateValue), false)
       }
       if (exposed) {

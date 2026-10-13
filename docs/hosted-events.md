@@ -101,8 +101,10 @@ After authenticated discovery works, explicitly request event monitoring. The
 first subscription attempt is rejected before any callback request, verification
 or database write. For a structurally valid HTTPS callback, the authenticated
 JSON-RPC error includes only `data.callback_origin` and the configuration field
-requiring approval. It does not return or log the callback path, query or signing
-secret. No pending subscription or approval record is created.
+requiring approval. The server also logs that rejected origin alone, so the
+operator can approve it even when the connector presents only a generic error.
+It never returns or logs the callback path, query or signing secret. No pending
+subscription or approval record is created.
 
 The operator must verify that the reported origin belongs to the intended
 platform request; a bearer holder's proposed URL is not approval. Add that exact
