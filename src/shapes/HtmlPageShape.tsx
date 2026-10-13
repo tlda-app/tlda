@@ -13,6 +13,7 @@ import type { Editor, TLPageId, TLShape, TLShapeId } from 'tldraw'
 import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
+import { isClassroomSurface } from '../classroom/classroomSurface'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
@@ -1853,6 +1854,61 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
         const newW = markingDocumentWidthRef.current
           ?? (documentW ? Math.max(current.props.w, documentW) : current.props.w)
         if (Math.abs(newH - current.props.h) > 5 || Math.abs(newW - current.props.w) > 5) {
+          const updateCameraBounds = () => {
+            if (isSlideShape) {
+              const slideShapes = editor.getCurrentPageShapes()
+                .filter((s: any) => s.type === 'html-page' && (s.props?.url?.includes('_tldaDeck=1') || s.props?.url?.includes('_tldaH=')))
+              const bounds = slideShapes.reduce((acc: Box | null, s: any) => {
+                const h = s.id === shape.id ? newH : s.props.h
+                const box = new Box(s.x, s.y, s.props.w, h)
+                return acc ? acc.union(box) : box
+              }, null)
+              if (bounds) {
+                editor.setCameraOptions({
+                  constraints: {
+                    bounds,
+                    padding: { x: 16, y: 16 },
+                    origin: { x: 0, y: 0 },
+                    initialZoom: 'default',
+                    baseZoom: 'default',
+                    behavior: 'free',
+                  },
+                })
+              }
+            } else {
+              const bounds = htmlPageBoundsOnCurrentPage(editor, shape.id, newW, newH)
+              if (bounds) {
+                const cam = editor.getCamera()
+                editor.setCameraOptions({
+                  constraints: {
+                    bounds,
+                    padding: { x: 100, y: 50 },
+                    origin: { x: 0.5, y: 0 },
+                    initialZoom: 'fit-x-100',
+                    baseZoom: 'default',
+                    behavior: 'free',
+                  },
+                })
+                editor.setCamera({ x: cam.x, y: cam.y, z: cam.z })
+              }
+            }
+          }
+          // Keep the measurement itself, not the shared-write callback, for a
+          // classroom reader whose operator permission resolves denied later.
+          // mergeRemoteChanges applies geometry locally without a shared push.
+          let appliedLocally = false
+          const applyLocalMeasurement = () => {
+            const latest = editor.store.get(shape.id)
+            if (!isHtmlPageShapeRecord(latest)) return
+            editor.store.mergeRemoteChanges(() => {
+              editor.store.update(shape.id, (s: any) => ({
+                ...s,
+                props: { ...s.props, w: newW, h: newH },
+              }))
+            })
+            updateCameraBounds()
+            appliedLocally = true
+          }
           const wrote = measuredGeometryWriterRef.current.report({
             permissionKnown: isPresentPermissionKnown(),
             mayWrite: canPresent(),
@@ -1866,64 +1922,13 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
               ...s,
               props: { ...s.props, w: newW, h: newH },
             }))
-          })
-          // Only where viewer auth is deliberately never initialized and a
-          // document is on screen. There the permission can never become known,
-          // so the write above is parked forever and the page would be cropped
-          // to whatever height the build declared.
-          //
-          // Everywhere else this does not run at all: the deferral and its
-          // authorized resolution keep working exactly as they do today, which
-          // is why there is nothing here to re-publish later.
-          //
-          // `mergeRemoteChanges` is how this codebase keeps a record off the
-          // wire, so the room is left holding the declared height and each
-          // client measures its own.
-          if (!wrote && (isClassroomDocumentWorkspace() || PAGES_FROM === 'files')) {
-            editor.store.mergeRemoteChanges(() => {
-              editor.store.update(shape.id, (s: any) => ({
-                ...s,
-                props: { ...s.props, w: newW, h: newH },
-              }))
-            })
+          }, isClassroomSurface() ? applyLocalMeasurement : undefined)
+          // These existing local views never initialize viewer auth, so their
+          // unknown permission must not wait for resolution.
+          if (!wrote && !appliedLocally && (isClassroomDocumentWorkspace() || PAGES_FROM === 'files')) {
+            applyLocalMeasurement()
           }
-          if (isSlideShape) {
-            const slideShapes = editor.getCurrentPageShapes()
-              .filter((s: any) => s.type === 'html-page' && (s.props?.url?.includes('_tldaDeck=1') || s.props?.url?.includes('_tldaH=')))
-            const bounds = slideShapes.reduce((acc: Box | null, s: any) => {
-              const h = s.id === shape.id ? newH : s.props.h
-              const box = new Box(s.x, s.y, s.props.w, h)
-              return acc ? acc.union(box) : box
-            }, null)
-            if (bounds) {
-              editor.setCameraOptions({
-                constraints: {
-                  bounds,
-                  padding: { x: 16, y: 16 },
-                  origin: { x: 0, y: 0 },
-                  initialZoom: 'default',
-                  baseZoom: 'default',
-                  behavior: 'free',
-                },
-              })
-            }
-          } else {
-            const bounds = htmlPageBoundsOnCurrentPage(editor, shape.id, newW, newH)
-            if (bounds) {
-              const cam = editor.getCamera()
-              editor.setCameraOptions({
-                constraints: {
-                  bounds,
-                  padding: { x: 100, y: 50 },
-                  origin: { x: 0.5, y: 0 },
-                  initialZoom: 'fit-x-100',
-                  baseZoom: 'default',
-                  behavior: 'free',
-                },
-              })
-              editor.setCamera({ x: cam.x, y: cam.y, z: cam.z })
-            }
-          }
+          if (!appliedLocally) updateCameraBounds()
         }
       }
     }

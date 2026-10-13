@@ -4,25 +4,32 @@ export interface MeasuredGeometryWritePermission {
 }
 
 export function createMeasuredGeometryWriter() {
-  let pendingWrite: (() => void) | null = null
+  let pendingWrite: { write: () => void; onDenied?: () => void } | null = null
 
   const resolve = (permission: MeasuredGeometryWritePermission): boolean => {
     if (!permission.permissionKnown) return false
-    const write = pendingWrite
+    const pending = pendingWrite
     pendingWrite = null
-    if (!permission.mayWrite || !write) return false
-    write()
+    if (!pending) return false
+    if (!permission.mayWrite) {
+      pending.onDenied?.()
+      return false
+    }
+    pending.write()
     return true
   }
 
   return {
-    report(permission: MeasuredGeometryWritePermission, write: () => void): boolean {
+    report(permission: MeasuredGeometryWritePermission, write: () => void, onDenied?: () => void): boolean {
       if (!permission.permissionKnown) {
-        pendingWrite = write
+        pendingWrite = { write, onDenied }
         return false
       }
       pendingWrite = null
-      if (!permission.mayWrite) return false
+      if (!permission.mayWrite) {
+        onDenied?.()
+        return false
+      }
       write()
       return true
     },

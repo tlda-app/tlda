@@ -60,6 +60,13 @@ test('a root App route selects the copied page beneath its project segment', () 
   ), true)
 })
 
+test('a stored HTML output without source metadata matches only its own routed page', () => {
+  const route = presentationRoute('/docs/course-solutions/app/homework.html')!
+  assert.equal(presentationLocationMatchesPage(route, undefined, '/docs/course-solutions/homework.html'), true)
+  assert.equal(presentationLocationMatchesPage(route, undefined, '/docs/another-course/homework.html'), false)
+  assert.equal(presentationLocationMatchesPage(route, undefined, '/docs/course-solutions/another-homework.html'), false)
+})
+
 test('camera source paths still match outside App routes', () => {
   assert.equal(presentationLocationMatchesPage(
     'chapters/chapter-sampling.qmd',

@@ -105,6 +105,44 @@ test('ORDINARY: unknown permission parks the write, and resolution publishes it'
   assert.equal(pageName(store), 'measured')
 })
 
+test('course reader: early measurements then denied permission apply the latest locally without a shared write', async () => {
+  const store = storeWithPage('h1000')
+  const writer = createMeasuredGeometryWriter()
+  let sharedWrites = 0
+  for (const height of [11000, 11489]) {
+    writer.report({ permissionKnown: false, mayWrite: true }, () => {
+      sharedWrites++
+      store.update(PAGE, page => ({ ...page, name: `h${height}` }))
+    }, () => {
+      store.mergeRemoteChanges(() => {
+        store.update(PAGE, page => ({ ...page, name: `h${height}` }))
+      })
+    })
+  }
+  assert.equal(pageName(store), 'h1000', 'unknown permission does not move the local store')
+  const published = await publishedChanges(store, () => {
+    writer.resolve({ permissionKnown: true, mayWrite: false })
+  })
+  assert.equal(pageName(store), 'h11489', 'denial applies the latest height without another resize')
+  assert.equal(sharedWrites, 0, 'the shared callback is never replayed on denial')
+  assert.equal(published, 0, 'the measured update never reaches the sync user channel')
+})
+
+test('course presenter: early measurement then authorized permission publishes instead of applying locally', async () => {
+  const store = storeWithPage('h1000')
+  const writer = createMeasuredGeometryWriter()
+  let localWrites = 0
+  writer.report({ permissionKnown: false, mayWrite: true }, () => {
+    store.update(PAGE, page => ({ ...page, name: 'h11489' }))
+  }, () => { localWrites++ })
+  const published = await publishedChanges(store, () => {
+    writer.resolve({ permissionKnown: true, mayWrite: true })
+  })
+  assert.equal(pageName(store), 'h11489')
+  assert.ok(published > 0, 'positive control: the authorized change reaches the sync user channel')
+  assert.equal(localWrites, 0, 'authorization does not take the denied local path')
+})
+
 test('and it would NOT publish if a local write had moved the store first', async () => {
   const store = storeWithPage('declared')
   const writer = createMeasuredGeometryWriter()

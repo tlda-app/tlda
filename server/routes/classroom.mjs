@@ -304,6 +304,12 @@ export function requireClassroomDocumentReader(req, res, next, name = req.params
   // unrelated project is not a solution destination just because it is open.
   if ((req.method === 'GET' || req.method === 'HEAD') && principal && access && !access.restricted
     && Array.isArray(solutionPages) && solutionPages.length) {
+    // The assignment's handout is current rendered class material too. This
+    // admission is used only by rendered-output and page-metadata callers;
+    // source, history and mutations still pass through their operator gate.
+    const isHandout = store.listAssignments(principal.courseId)
+      .some(assignment => assignment.handoutDocKey === name)
+    if (isHandout && solutionPages.every(page => typeof page === 'string' && page.endsWith('.html'))) return next()
     const assignments = store.listAssignments(principal.courseId)
       .filter(assignment => assignment.solutionsDocKey === name && store.maySeeSolutionsFor(assignment, principal))
     if (solutionPages.every(page => typeof page === 'string' && assignments.some(assignment =>

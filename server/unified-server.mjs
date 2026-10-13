@@ -5705,11 +5705,24 @@ async function classroomSolutionOutputPages(req, name, filePath) {
     || /^([^/]+)-page-(\d+)\.svg$/.test(filePath)) return []
   const principal = classroomPrincipal(req, classroomStore)
   if (!principal) return []
-  const assignments = classroomStore.listAssignments(principal.courseId)
+  const courseAssignments = classroomStore.listAssignments(principal.courseId)
+  const isHandout = courseAssignments.some(assignment => assignment.handoutDocKey === name)
+  const assignments = courseAssignments
     .filter(assignment => assignment.solutionsDocKey === name && classroomStore.maySeeSolutionsFor(assignment, principal))
-  if (!assignments.length) return []
+  if (!assignments.length && !isHandout) return []
+  let handoutPages = []
+  if (isHandout) {
+    try {
+      const pages = JSON.parse(await fs.promises.readFile(join(PROJECTS_DIR, name, 'output', 'page-info.json'), 'utf8'))
+      if (!Array.isArray(pages) || !pages.length || !pages.every(page =>
+        typeof page?.file === 'string' && page.file.endsWith('.html'))) return []
+      handoutPages = pages.map(page => page.file)
+    } catch { return [] }
+  }
+  const isAllowedPage = file => handoutPages.includes(file) || assignments.some(assignment =>
+    assignment.bookPageFile?.replace(/^_book\//, '') === file)
   const page = filePath.replace(/^app\//, '')
-  const isPage = assignments.some(assignment => assignment.bookPageFile?.replace(/^_book\//, '') === page)
+  const isPage = isAllowedPage(page)
   const isMetadata = filePath === 'document-manifest.json' || filePath === 'page-info.json'
   const isAsset = /\.(?:css|js|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|svg|ico)$/i.test(filePath)
   if (!isPage && !isMetadata && !isAsset) return []
@@ -5723,8 +5736,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
       const pages = Array.isArray(metadata) ? metadata : metadata.pages
       if (!Array.isArray(pages) || !pages.length) return []
       const files = pages.map(page => page?.file)
-      if (!files.every(file => typeof file === 'string' && assignments.some(assignment =>
-        assignment.bookPageFile?.replace(/^_book\//, '') === file.replace(/^app\//, '')))) return []
+      if (!files.every(file => typeof file === 'string' && isAllowedPage(file.replace(/^app\//, '')))) return []
       req.classroomSolutionMetadata = { filePath, bytes }
       return files
     }
@@ -5738,8 +5750,8 @@ async function classroomSolutionOutputPages(req, name, filePath) {
         && await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })) return []
       return [filePath]
     }
-    for (const assignment of assignments) {
-      const mainPage = assignment.bookPageFile?.replace(/^_book\//, '')
+    const mainPages = [...handoutPages, ...assignments.map(assignment => assignment.bookPageFile?.replace(/^_book\//, ''))]
+    for (const mainPage of mainPages) {
       if (!mainPage) continue
       for (const mainFile of [mainPage, `app/${mainPage}`]) {
         const { paths } = collectHtmlArtifactPaths(outputRoot, { mainFiles: [mainFile], followHtmlLinks: false })
@@ -6556,6 +6568,13 @@ app.get('/{*path}', async (req, res) => {
     // so this can't throw here; if server.yaml were edited to something invalid
     // while running, the page erroring loud is the correct, predictable behavior.
     const cfg = configForRequest(req)
+    // A course entry names a stored handout project after the normal transfer
+    // redemption. Its pages come from that store, not the published file index.
+    // Bare publication entries retain the deployment's existing document mode.
+    if (typeof req.query?.course === 'string' && req.query.course
+      && typeof req.query?.project === 'string' && req.query.project
+      && classroomStore.listAssignments(req.query.course).some(assignment =>
+        assignment.handoutDocKey === req.query.project)) cfg.pages = 'store'
     const cfgScript = `<script>window.__TLDA_CONFIG__=${JSON.stringify(cfg)}</script>`
     const rawHtml = (appTitle
       ? readFileSync(indexPath, 'utf8').replace(/<title>[^<]*<\/title>/, `<title>${escapeHtmlText(appTitle)}</title>`)

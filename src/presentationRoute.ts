@@ -88,5 +88,7 @@ export function presentationLocationMatchesPage(routeOrLocation: PresentationRou
   return pathname === (routeOrLocation.prefix === 'files'
     ? `${routeOrLocation.basePath}app/${routeOrLocation.location.split('/').map(encodeURIComponent).join('/')}`
     : presentationPath('app', routeOrLocation.project, routeOrLocation.location, routeOrLocation.prefix))
+    || (routeOrLocation.prefix === 'docs' && pathname ===
+      `/docs/${encodeURIComponent(routeOrLocation.project)}/${routeOrLocation.location.split('/').map(encodeURIComponent).join('/')}`)
     || pathname.endsWith(`/_book/${legacyLocation}`)
 }

@@ -37,6 +37,7 @@ import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripT
 import { computeRealLevelFolded } from './tocFoldPolicy'
 import { viewFormat, hasSourceMapping } from '../../shared/document-formats.mjs'
 import { classroomApi } from '../classroom/api'
+import { isClassroomSurface } from '../classroom/classroomSurface'
 import { returnedHomeworkHref } from '../classroom/returnedHomeworkLink'
 import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } from '../airplaneMode'
 import type { AirplaneState } from '../BookContext'
@@ -460,7 +461,7 @@ export function TocTab({ query = '' }: { query?: string }) {
           return
         }
 
-        if (doc.projectPageNumber) {
+        if (doc.projectPageNumber || (isClassroomSurface() && doc.format === 'html' && doc.pages.length === 1)) {
           const outline = getHtmlHeadingOutline(doc.pages[0]?.shapeId)
           if (outline) {
             const levels = ['chapter', 'chapter', 'section', 'subsection', 'subsubsection'] as const
