@@ -392,6 +392,18 @@ export async function renderHomeworkVariants({
     fs.copyFileSync(path.join(outDir, member), destination)
   }
 
+  // Support files the master resolves relative to its own directory travel
+  // into the handout's directory at the same relative path, the way includes
+  // do: the nested handout resolves them against its own directory. Files
+  // outside the master's directory stay where the fixture put them.
+  for (const supportFile of fixture.supportFiles) {
+    const relativeToMaster = path.relative(masterDir, supportFile)
+    if (relativeToMaster.startsWith('..') || path.isAbsolute(relativeToMaster)) continue
+    const destination = path.join(outDir, handoutDir, relativeToMaster)
+    fs.mkdirSync(path.dirname(destination), { recursive: true })
+    fs.copyFileSync(path.join(outDir, supportFile), destination)
+  }
+
   onProgress({ step: 'handout-source', message: `Generating handout source with ${handoutGenerator}` })
   await runChild('python3', [fixture.handoutGenerator, fixture.homeworkPath, handoutSource], {
     cwd: outDir,
