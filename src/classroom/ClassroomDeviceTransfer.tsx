@@ -155,7 +155,7 @@ export function ClassroomDeviceTransferSettings() {
     <div className="classroomDeviceTransferSettings">
       <label>
         Homework to mark
-        <select value={assignmentId} disabled={busy} onChange={event => { chooseAssignment(event.target.value); setHandoff(null) }}>
+        <select className="prefs-select" value={assignmentId} disabled={busy} onChange={event => { chooseAssignment(event.target.value); setHandoff(null) }}>
           <option value="">Choose homework…</option>
           {sentAssignments.map(assignment => <option key={assignment.id} value={assignment.id}>{assignment.title}</option>)}
         </select>
