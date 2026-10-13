@@ -37,7 +37,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   })
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `HTTP ${response.status}`)
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    // An archive refusal carries its reasons as `problems` — the declaring
+    // document, the missing file, that nothing was accepted. The summary
+    // alone ("This archive cannot be marked yet.") hides exactly what the
+    // student has to fix, so the server's own strings ride along. Every
+    // other failure keeps its single current message.
+    const problems = Array.isArray(body.problems)
+      ? body.problems.filter((problem: unknown) => typeof problem === 'string')
+      : []
+    throw new Error([body.error || `HTTP ${response.status}`, ...problems].join(' '))
+  }
   return response.json()
 }
 

@@ -214,6 +214,18 @@ export function StudentWork() {
       <span className="statusChip">{submissionLabel(submission.gradingStatus)}</span>
       {assignment?.solutionsLocked && <span>solutions unlock when you submit</span>}
       {returned.length > 0 && <span>{returned.length} comment{returned.length === 1 ? '' : 's'}</span>}
+      {!publicStudentId && <>
+        <button type="button" disabled={uploading} onClick={() => fileInput.current?.click()}>
+          {uploading ? 'Uploading…' : 'Replace submission ZIP'}
+        </button>
+        <input
+          ref={fileInput}
+          className="classroomFileInput"
+          type="file"
+          accept=".zip,application/zip"
+          onChange={event => void upload(event.target.files?.[0])}
+        />
+      </>}
       {error && <span className="classroomError">{error}</span>}
     </aside>
   </>
