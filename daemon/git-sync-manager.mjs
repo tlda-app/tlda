@@ -556,7 +556,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const item = record(project)
     if (!item) return { skipped: true, reason: 'not-bound' }
     if (item.sourceOwner) return { skipped: true, reason: 'projection-owned', sourceOwner: item.sourceOwner }
-    const runtime = await start(item)
+    // A cold source room must observe this head before publishing its retained
+    // checkout. The room owner reconciles text after this mirror operation.
+    const runtime = await start(item, { prepareOnly: preserveAcceptedBuildTree })
     const result = await runtime.cluster.serializeMirror(
       () => runtime.sync.headChanged(revision),
       async () => Boolean((await execFile('git', ['status', '--porcelain', '-z'], { cwd: item.sourceDir, encoding: 'utf8' })).stdout),

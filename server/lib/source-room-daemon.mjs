@@ -398,7 +398,9 @@ export function createSourceRoomDaemon({
     // list. The branch decides a room's roots.
     gitSync.bindSource(project, join(paths.root, 'working'), { mainFile: projectRecord?.mainFile || null, documentRoots: [] })
       sharedGitStarted = true
-      await gitSync.sync(projectRecord ? [projectRecord] : [])
+      // Hydrate and reconcile retained room text before it can publish. Startup
+      // recovery/settle would otherwise submit the old checkout first.
+      await gitSync.sync(projectRecord ? [projectRecord] : [], { prepareOnly: true })
       const stood = await standRoomOnProjectBranch(project, join(paths.root, 'working'))
       if (!stood?.ok) throw new Error(`${project}: ${stood?.reason || stood?.status || 'could not stand on project branch'}`)
       const lifecycle = await sourceLifecycleStore(project)
