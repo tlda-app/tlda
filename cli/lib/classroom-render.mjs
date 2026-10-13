@@ -129,8 +129,99 @@ function scriptWrappedJavaScript(relativePath, content) {
   return `<script>\n${content}${content.endsWith('\n') ? '' : '\n'}</script>\n`
 }
 
+// The filters the source declares for this document's html render, in the
+// layering Quarto applies them: the project's own list, the declared html
+// format's list, then the `_metadata.yml` files above the document from the
+// project root down to the document's directory. A path entry is carried as
+// the fixture-relative file it names, resolved against the directory that
+// declares it. A shortname keeps its declared spelling — Quarto resolves it
+// through the extension manifest of the directory staged for it, searched
+// upward from the document in the direct and organization-scoped layouts,
+// the same scopes the document closure searches. One filter declared at two
+// layers, or once by shortname and once by path into the same extension,
+// runs once. Returns the written entries plus what to stage.
+function declaredBookFilters(sourceRoot, sourceQuarto, homeworkPath) {
+  const declared = []
+  const push = (filters, baseDir) => {
+    if (!Array.isArray(filters)) return
+    for (const entry of filters) {
+      if (typeof entry === 'string' && entry) declared.push({ entry, baseDir })
+    }
+  }
+  push(sourceQuarto?.filters, '')
+  const formats = sourceQuarto?.format
+  const declaredHtml = formats && typeof formats === 'object' && !Array.isArray(formats)
+    ? formats.html ?? (Object.keys(formats).length === 1 && formats['live-html'] ? formats['live-html'] : null)
+    : null
+  push(declaredHtml?.filters, '')
+  const chain = metadataChainFor(sourceRoot, homeworkPath).reverse()
+  for (const relativePath of chain) {
+    let metadata = null
+    try { metadata = YAML.parse(readText(path.join(sourceRoot, relativePath))) } catch { metadata = null }
+    push(metadata?.format?.html?.filters, path.dirname(relativePath))
+  }
+  const extensionDirFor = short => {
+    let dir = path.dirname(homeworkPath)
+    for (;;) {
+      const scope = dir === '.' ? '_extensions' : path.join(dir, '_extensions')
+      const direct = path.join(scope, short)
+      if (fs.existsSync(path.join(sourceRoot, direct))) return direct
+      const scopePath = path.join(sourceRoot, scope)
+      if (fs.existsSync(scopePath)) {
+        for (const org of fs.readdirSync(scopePath)) {
+          const scoped = path.join(scope, org, short)
+          if (fs.existsSync(path.join(sourceRoot, scoped))) return scoped
+        }
+      }
+      if (!dir || dir === '.') return null
+      dir = path.dirname(dir)
+    }
+  }
+  const written = []
+  const stageFiles = []
+  const stageTrees = []
+  const seenFiles = new Set()
+  const seenTrees = new Set()
+  for (const { entry, baseDir } of declared) {
+    if (!entry.includes('/') && !entry.endsWith('.lua')) {
+      const extensionDir = extensionDirFor(entry)
+      if (extensionDir) {
+        if (seenTrees.has(extensionDir)) continue
+        seenTrees.add(extensionDir)
+        stageTrees.push(extensionDir)
+      }
+      if (!written.includes(entry)) written.push(entry)
+      continue
+    }
+    const named = path.normalize(path.join(baseDir, entry))
+    if (named.startsWith('..') || path.isAbsolute(named)) continue
+    if (seenFiles.has(named)) continue
+    if ([...seenTrees].some(tree => named === tree || named.startsWith(`${tree}/`))) continue
+    seenFiles.add(named)
+    if (fs.existsSync(path.join(sourceRoot, named))) {
+      stageFiles.push(named)
+      written.push(named)
+    }
+  }
+  return { written, stageFiles, stageTrees }
+}
+
+// Bind the portable routing a derived document declares to the assignment
+// being set up, in that document's front matter only, replacing the two
+// existing top-level keys. The same replace-when-present discipline the
+// student archive derivation applies; a document declaring neither key
+// gains none.
+function bindRoutingKeys(text, { server, assignmentId }) {
+  const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[0]
+  if (!front) return text
+  const bound = front
+    .replace(/^tlda-classroom-server[ \t]*:.*$/m, `tlda-classroom-server: "${server}"`)
+    .replace(/^tlda-classroom-assignment[ \t]*:.*$/m, `tlda-classroom-assignment: "${assignmentId}"`)
+  return bound === front ? text : bound + text.slice(front.length)
+}
+
 function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixture.homeworkPath } = {}) {
-  const filters = [...fixture.extensions]
+  const filters = [...fixture.extensions, ...(fixture.carriedFilters || [])]
   if (filter) filters.push(filter)
   const html = {
     filters,
@@ -184,6 +275,7 @@ export function generateClassroomFixture({
   solutionFilter = null,
   supportFiles = [],
   extensions = [],
+  routing = null,
 } = {}) {
   if (!sourceRoot) throw new Error('sourceRoot is required')
   if (!outDir) throw new Error('outDir is required')
@@ -231,6 +323,32 @@ export function generateClassroomFixture({
     copyFile(sourceRoot, outDir, relativePath)
     copiedFiles.add(relativePath)
   }
+  // The filters the book and the document's metadata chain declare for the
+  // html render travel with the fixture: the generated render config below
+  // replaces the book's config, so a declared filter named only there would
+  // never fire. An extension filter carries its whole extension directory,
+  // whose scripts and styles resolve beside the filter file.
+  const carriedFilters = declaredBookFilters(sourceRoot, sourceQuarto, selectedHomework)
+  for (const relativePath of carriedFilters.stageTrees) {
+    copyTree(sourceRoot, outDir, relativePath, copiedFiles)
+  }
+  for (const relativePath of carriedFilters.stageFiles) {
+    if (copiedFiles.has(relativePath)) continue
+    copyFile(sourceRoot, outDir, relativePath)
+    copiedFiles.add(relativePath)
+  }
+
+  // The fixture's master is a derived copy: bind the routing keys it
+  // declares to the assignment being set up before anything renders from
+  // it, so neither a variant page nor the staged source project points at
+  // the assignment the master was authored for. The source stays untouched.
+  if (routing?.server && routing?.assignmentId) {
+    const masterPath = path.join(outDir, selectedHomework)
+    const masterText = readText(masterPath)
+    const bound = bindRoutingKeys(masterText, routing)
+    if (bound !== masterText) fs.writeFileSync(masterPath, bound)
+  }
+
   const copiedExtensions = extensions.filter(name =>
     copyTree(sourceRoot, outDir, path.join('_extensions', name), copiedFiles)
   )
@@ -263,6 +381,7 @@ export function generateClassroomFixture({
     solutionFilter,
     supportFiles: [...supportFiles],
     extensions: copiedExtensions,
+    carriedFilters: carriedFilters.written,
     carriedMathHeader,
     copiedFiles: [...copiedFiles].sort(),
   }
@@ -361,9 +480,10 @@ function quartoEnv(outDir) {
   return { ...process.env, HOME: home }
 }
 
-async function renderVariant({ fixtureDir, inputFile, fixture, filter = null, outputFile, quartoBin, onOutput }) {
+async function renderVariant({ fixtureDir, inputFile, fixture, filter = null, metadata = [], outputFile, quartoBin, onOutput }) {
   writeRenderConfig(fixtureDir, fixture, { filter, chapterPath: inputFile })
-  await runChild(quartoBin, ['render', inputFile, '--to', 'html', '--output', outputFile], {
+  const metadataArgs = metadata.flatMap(entry => ['--metadata', entry])
+  await runChild(quartoBin, ['render', inputFile, '--to', 'html', '--output', outputFile, ...metadataArgs], {
     cwd: fixtureDir,
     env: quartoEnv(fixtureDir),
     onOutput,
@@ -459,6 +579,7 @@ export async function renderHomeworkVariants({
   solutionFilter = null,
   supportFiles = [],
   extensions = [],
+  routing = null,
   onProgress = () => {},
 } = {}) {
   if (!handoutGenerator) {
@@ -466,7 +587,7 @@ export async function renderHomeworkVariants({
   }
   onProgress({ step: 'fixture', message: `Collecting ${homeworkPath || 'the first homework chapter'} from ${sourceRoot}` })
   const fixture = generateClassroomFixture({
-    sourceRoot, outDir, homeworkPath, title, handoutGenerator, solutionFilter, supportFiles, extensions,
+    sourceRoot, outDir, homeworkPath, title, handoutGenerator, solutionFilter, supportFiles, extensions, routing,
   })
   onProgress({ step: 'fixture', message: `${fixture.copiedFiles.length} files collected into ${outDir}` })
 
@@ -476,11 +597,16 @@ export async function renderHomeworkVariants({
   const onOutput = text => onProgress({ step: 'child', message: text, raw: true })
 
   onProgress({ step: 'solution', message: `Rendering solutions: ${fixture.homeworkPath} → ${solutionOutput}` })
+  // The solutions variant is the master rendered with its solutions shown:
+  // the same `--metadata withhold-solutions:false` override the server's
+  // master-as-solutions build applies, so a carried filter that honors the
+  // author's withholding declaration cannot empty this variant.
   const solutionHtml = await renderVariant({
     fixtureDir: outDir,
     inputFile: fixture.homeworkPath,
     fixture,
     filter: fixture.solutionFilter,
+    metadata: ['withhold-solutions:false'],
     outputFile: solutionOutput,
     quartoBin,
     onOutput,
@@ -531,6 +657,19 @@ export async function renderHomeworkVariants({
     onOutput,
   })
 
+  // The student page is a different generated document from the portable
+  // handout above: the generator's page-mode companion, written beside the
+  // master at the normal homework path — the input the course's own book
+  // filters are written for. Page mode writes no dependency copies beside
+  // its output, so it can sit beside the master; the portable handout and
+  // the pins taken from it stay exactly as they were.
+  const webCompanion = path.join(masterDir, `${path.basename(masterName, path.extname(masterName))}.handout.qmd`)
+  await runChild('python3', [fixture.handoutGenerator, '--web', fixture.homeworkPath, webCompanion], {
+    cwd: outDir,
+    env: process.env,
+    onOutput,
+  })
+
   // Header files the generated handout declares resolve beside that document,
   // at the paths its front matter names, from the copies staged at the fixture
   // root. A declared JavaScript file is wrapped in script tags in this derived
@@ -549,10 +688,10 @@ export async function renderHomeworkVariants({
     fs.writeFileSync(destination, scriptWrappedJavaScript(ref, readText(staged)))
   }
 
-  onProgress({ step: 'handout', message: `Rendering handout: ${handoutSource} → ${handoutOutput}` })
+  onProgress({ step: 'handout', message: `Rendering handout: ${webCompanion} → ${handoutOutput}` })
   const handoutHtml = await renderVariant({
     fixtureDir: outDir,
-    inputFile: handoutSource,
+    inputFile: webCompanion,
     fixture,
     filter: null,
     outputFile: handoutOutput,

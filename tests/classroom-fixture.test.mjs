@@ -85,6 +85,73 @@ test('a course with no tooling at all still produces a fixture', () => {
   }
 })
 
+test('declared book filters carry into the generated config and routing is rebound', () => {
+  const source = tempDir('tlda-classroom-carry-source-')
+  const dir = tempDir('tlda-classroom-carry-')
+  try {
+    fs.mkdirSync(path.join(source, 'homework'), { recursive: true })
+    fs.mkdirSync(path.join(source, '_extensions', 'image-toggle'), { recursive: true })
+    fs.writeFileSync(path.join(source, '_quarto.yml'), [
+      'project:',
+      '  type: book',
+      'book:',
+      '  title: Carry Course',
+      '  chapters:',
+      '    - index.qmd',
+      '    - homework/hw1.qmd',
+      'format:',
+      '  live-html:',
+      '    filters:',
+      '      - image-toggle',
+      '      - homework/handout-download.lua',
+      '',
+    ].join('\n'))
+    fs.writeFileSync(path.join(source, 'index.qmd'), '---\ntitle: Carry Course\n---\n')
+    fs.writeFileSync(path.join(source, 'homework', '_metadata.yml'), [
+      'format:',
+      '  html:',
+      '    filters:',
+      '      - ../_extensions/image-toggle/image-toggle.lua',
+      '      - handout-download.lua',
+      '      - solution-callout.lua',
+      '',
+    ].join('\n'))
+    const master = '---\ntitle: HW1\ntlda-classroom-server: "https://old.example"\ntlda-classroom-assignment: "old-assignment"\n---\n\nBody\n'
+    fs.writeFileSync(path.join(source, 'homework', 'hw1.qmd'), master)
+    fs.writeFileSync(path.join(source, 'homework', 'handout-download.lua'), '-- download\n')
+    fs.writeFileSync(path.join(source, 'homework', 'solution-callout.lua'), '-- callout\n')
+    fs.writeFileSync(path.join(source, '_extensions', 'image-toggle', 'image-toggle.lua'), '-- toggle\n')
+
+    const fixture = generateClassroomFixture({
+      sourceRoot: source,
+      outDir: dir,
+      routing: { server: 'https://new.example', assignmentId: 'new-assignment' },
+    })
+    // One filter declared at two layers runs once: the shortname keeps its
+    // declared spelling and its extension directory is staged for Quarto's
+    // own resolver; the path entries carry as fixture-relative files.
+    assert.deepEqual(fixture.carriedFilters, [
+      'image-toggle',
+      'homework/handout-download.lua',
+      'homework/solution-callout.lua',
+    ])
+    assert.equal(fs.existsSync(path.join(dir, '_extensions', 'image-toggle', 'image-toggle.lua')), true)
+    assert.equal(fs.existsSync(path.join(dir, 'homework', 'handout-download.lua')), true)
+    assert.equal(fs.existsSync(path.join(dir, 'homework', 'solution-callout.lua')), true)
+    const quarto = YAML.parse(fs.readFileSync(path.join(dir, '_quarto.yml'), 'utf8'))
+    assert.deepEqual(quarto.format.html.filters, fixture.carriedFilters)
+
+    // The derived master names the new recipient; the source keeps its own.
+    const derived = fs.readFileSync(path.join(dir, 'homework', 'hw1.qmd'), 'utf8')
+    assert.match(derived, /tlda-classroom-server: "https:\/\/new\.example"/)
+    assert.match(derived, /tlda-classroom-assignment: "new-assignment"/)
+    assert.equal(fs.readFileSync(path.join(source, 'homework', 'hw1.qmd'), 'utf8'), master)
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('named tooling that is not there is named in the error, not copied silently', () => {
   const dir = tempDir('tlda-classroom-missing-')
   try {

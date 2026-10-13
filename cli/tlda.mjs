@@ -3996,6 +3996,7 @@ async function cmdClassroomSetup() {
     solutionFilter: getFlag('solution-filter'),
     supportFiles: getFlagAll('support-file'),
     extensions: getFlagAll('extension'),
+    routing: { server: getServer(), assignmentId },
     onProgress,
   })
   const handoutFilter = getFlag('handout-filter') || rendered.handoutGenerator
