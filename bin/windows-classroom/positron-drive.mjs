@@ -21,8 +21,8 @@ const get = p => new Promise((res, rej) =>
   http.get(p, r => { let b = ''; r.on('data', d => b += d); r.on('end', () => res(b)) }).on('error', rej))
 
 const version = JSON.parse(await get(`http://127.0.0.1:${port}/json/version`))
-const WS = globalThis.WebSocket || (await import('ws')).WebSocket
-const ws = new WS(version.webSocketDebuggerUrl)
+const WebSocket = globalThis.WebSocket || (await import('ws')).WebSocket
+const ws = new WebSocket(version.webSocketDebuggerUrl)
 let id = 0
 const pending = new Map()
 ws.onmessage = m => {

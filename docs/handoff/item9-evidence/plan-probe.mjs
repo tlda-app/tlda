@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { once } from 'node:events'
-import { WebSocket } from 'ws'
+import { ResilientWS } from '../../../shared/fleet-transport.mjs'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const evidence = process.env.TLDA_ITEM9_EVIDENCE || '/tmp/tlda-item9-evidence'
@@ -16,7 +16,9 @@ const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const project = 'item9-moments-deck'
 const server = 'http://127.0.0.1:5189'
 const agent = 'fleet:item9-plan-agent'
-const ws = new WebSocket('ws://127.0.0.1:5189/ws/fleet')
+const wire = new ResilientWS({ url: () => 'ws://127.0.0.1:5189/ws/fleet', label: 'item9-plan-probe', onMessage: () => {} })
+wire.connect()
+const ws = wire.ws
 await once(ws, 'open')
 async function request(type, args) {
   const id = crypto.randomUUID()
@@ -89,5 +91,5 @@ try {
   console.log('Native chat_mark + chat_plan: exact quotes, deck order, unplaced question, event id, unchanged chat/source passed')
 } finally {
   await client.close()
-  ws.close()
+  wire.close()
 }
