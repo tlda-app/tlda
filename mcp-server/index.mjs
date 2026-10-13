@@ -73,6 +73,7 @@ import {
   chapterViewIdMatches,
   chapterViewIdentity,
   chapterViewRecordPath,
+  chapterCaptureMismatches,
   extractMeasurementBridge,
   normalizeViewSelection,
   selectViewBlocks,
@@ -2349,7 +2350,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'view',
-      description: 'Agent-focused view of one tlda document, rendered content in reading order. Decks: the deck reader\'s output — per-fragment slide images plus pinned text (select with exactly one of range/title/slideId; optional fragments, resolution, file). Chapters and other served HTML documents: the selected section\'s measured text (headings, paragraphs, lists, captions, tables, display math) plus a screenshot of the section as rendered (select with exactly one of lines ("120" or "120-186", source lines) or heading (exact heading text); optional file). A chapter capture prepares on first use: that call returns a receipt, a completion message arrives, and repeating the same call returns the content.',
+      description: 'Agent-focused view of one tlda document, rendered content in reading order. Decks: per-fragment slide images plus pinned text (select with exactly one of range/title/slideId; optional fragments, resolution, file). Chapters: measured text and a section image (exactly one of lines or heading; optional file and state). Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids and hover indexes are returned with the view. Omit state for the initial view. A chapter capture prepares on first use: that call returns a receipt, a completion arrives, and repeating the same selection and state returns the content.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2363,6 +2364,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           // Chapter selection
           lines: { type: 'string', description: 'Chapters: source-line window, "120" or "120-186"; selects the overlapping rendered source blocks. Unmapped lines refuse explicitly.' },
           heading: { type: 'string', description: 'Chapters: exact heading text; selects that section.' },
+          state: {
+            type: 'object', additionalProperties: false,
+            description: 'Chapters only: explicit native controls within the selected section. Omit for the initial view. Missing or ambiguous controls refuse with available choices.',
+            properties: {
+              tab: { type: 'string', description: 'Exact visible tab label, e.g. Solution within You Give It a Shot.' },
+              button: { type: 'string', description: 'Exact visible figure-step button label, e.g. Barbells.' },
+              openCallouts: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' }, description: 'Existing collapse ids from this section\'s reader output; open those callouts.' },
+              hover: { type: 'integer', minimum: 1, description: '1-based visible explanation-marker index from this section\'s reader output; capture its visible tooltip.' },
+            },
+          },
           // Shared
           file: { type: 'string', description: 'The page to view when the project holds more than one (decks: the deck file; chapters: the HTML page file).' },
           deckFile: { type: 'string', description: 'Decks: deck file, when the project holds more than one eligible deck.' },
@@ -3986,6 +3997,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
     const deckStyle = ['range', 'title', 'slideId', 'fragments', 'resolution'].some(k => args?.[k] !== undefined);
     const chapterStyle = args?.lines !== undefined || args?.heading !== undefined;
+    if (deckStyle && args?.state !== undefined) {
+      return { content: [{ type: 'text', text: 'view: state is supported only for chapter lines/heading selections; deck requests cannot use chapter controls.' }], isError: true };
+    }
     if (deckStyle && chapterStyle) {
       return { content: [{ type: 'text', text: 'view: pass either deck selectors (range/title/slideId, optional fragments/resolution) or a chapter selection (lines/heading), not both.' }], isError: true };
     }
@@ -4110,6 +4124,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (existing) {
       try {
         const stored = JSON.parse(fs.readFileSync(path.join(existing.pngDir, 'result.json'), 'utf8'));
+        const mismatch = chapterCaptureMismatches(stored, identity);
+        if (mismatch.length) throw new Error(`stored chapter capture identity mismatch: ${JSON.stringify(mismatch)}`);
         const selected = selectViewBlocks(stored.blocks, selection);
         if (selected.error) throw new Error(selected.error);
         const pngBytes = fs.readFileSync(path.join(existing.pngDir, stored.png));
@@ -4117,6 +4133,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           project, pageFile: identity.pageFile, sourceFile: identity.sourceFile,
           sourceRevision: identity.sourceRevision, buildId: identity.buildId,
           artifactId, capturedAt: existing.capturedAt, selection, blocks: selected.blocks,
+          controls: stored.controls, observedState: stored.observedState,
         });
         // The capture record carries the uploaded URL (the upload store is
         // timestamped, not content-addressed), so one upload serves every
@@ -4169,6 +4186,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           '--source-revision', identity.sourceRevision,
           '--build-id', identity.buildId,
           ...selectionArgs,
+          ...(selection.state ? ['--state', JSON.stringify(selection.state)] : []),
+          '--candidates', identity.candidates,
           '--out', tmpDir,
         ];
         await new Promise((resolveRun, rejectRun) => {
@@ -4183,6 +4202,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         });
         const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
         if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        const mismatch = chapterCaptureMismatches(result, identity);
+        if (mismatch.length) throw new Error(`chapter MCP/driver identity mismatch before artifact publication: ${JSON.stringify(mismatch)}. Refresh this caller's tlda MCP connection through its normal harness reconnect, then retry the same view request.`);
         fs.mkdirSync(viewDir, { recursive: true });
         for (const f of [result.png || 'capture.png', 'result.json']) {
           fs.renameSync(path.join(tmpDir, f), path.join(viewDir, f));

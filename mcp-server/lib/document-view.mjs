@@ -32,17 +32,25 @@ import { canonicalIdentity, artifactIdFor } from './deck-capture.mjs'
  * carry per-row cell text (the bridge joins cells and rows) because a table's
  * textContent runs cells together with no separator.
  */
-export const CHAPTER_CANDIDATES = 'h1, h2, h3, h4, li, p, figcaption, table, .math.display'
+export const CHAPTER_CANDIDATES = 'h1, h2, h3, h4, h5, h6, li, p, figcaption, table, .math.display'
+// Temporary independent-MCP rollout: remove this default once old callers have
+// been refreshed and every sender explicitly supplies CHAPTER_CANDIDATES.
+export const LEGACY_CHAPTER_CANDIDATES = 'h1, h2, h3, h4, li, p, figcaption, table, .math.display'
 
-export const VIEW_HEADING_SELECTOR = 'h1, h2, h3, h4'
+export function normalizeChapterCandidates(candidates = LEGACY_CHAPTER_CANDIDATES) {
+  if (candidates !== CHAPTER_CANDIDATES && candidates !== LEGACY_CHAPTER_CANDIDATES) {
+    throw new Error('chapter candidates must be the supported h1–h4 or h1–h6 set')
+  }
+  return candidates
+}
 
 export function squashWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim()
 }
 
-/** Heading level 1-4 from a tag name, or null when the block is not a heading. */
+/** HTML heading level, or null when the block is not a heading. */
 export function headingLevel(tag) {
-  const m = /^h([1-4])$/.exec(String(tag || '').toLowerCase())
+  const m = /^h([1-6])$/.exec(String(tag || '').toLowerCase())
   return m ? Number(m[1]) : null
 }
 
@@ -139,7 +147,7 @@ function sameClosedCallout(a, b) {
  * + selected blocks) and the capture image. The image URL line that makes the
  * chat card show the capture is appended by the caller, after upload.
  */
-export function assembleChapterViewText({ project, pageFile, sourceFile, sourceRevision, buildId, artifactId, capturedAt, selection, blocks }) {
+export function assembleChapterViewText({ project, pageFile, sourceFile, sourceRevision, buildId, artifactId, capturedAt, selection, blocks, controls, observedState }) {
   const header = [
     `Chapter view: ${project} · ${pageFile}`,
     `source ${sourceFile || '(none)'} · ${selection.describe} · revision ${sourceRevision} · build ${buildId}`,
@@ -166,6 +174,13 @@ export function assembleChapterViewText({ project, pageFile, sourceFile, sourceR
     const title = String(closed.title || '').trim()
     body.push([`[closed callout${title ? `: ${title}` : ''}]`, ...group, '[end closed callout]'].join('\n'))
   }
+  if (controls) {
+    if (controls.tabs.length) body.push(`Tabs: ${controls.tabs.map(c => `${JSON.stringify(c.label)}${c.active ? ' (active)' : ''}${c.inScope ? '' : ' (pane outside selection)'}`).join(', ')}`)
+    if (controls.buttons.length) body.push(`Figure buttons: ${controls.buttons.map(c => `${JSON.stringify(c.label)}${c.active ? ' (active)' : ''}${c.inScope ? '' : ' (figure outside selection)'}`).join(', ')}`)
+    if (controls.callouts.length) body.push(`Callouts: ${controls.callouts.map(c => `${JSON.stringify(c.id)} ${JSON.stringify(c.title)} (${c.open ? 'open' : 'closed'})${c.inScope ? '' : ' (body outside selection)'}`).join(', ')}`)
+    if (controls.hovers.length) body.push(`Explanation hovers (visible document order): ${controls.hovers.map(c => `${c.index}: ${JSON.stringify(c.label)}`).join(', ')}`)
+  }
+  if (observedState) body.push(`Observed reader state: ${JSON.stringify(observedState)}`)
   return `${header}\n\n${body.join('\n\n')}`
 }
 
@@ -193,6 +208,25 @@ export function chapterViewIdMatches(storedIdentity, currentIdentity) {
   }
 }
 
+/** Reject a mixed MCP/driver rollout before pixels acquire a different pin. */
+export function chapterCaptureMismatches(result, requested) {
+  const produced = result?.identity || {}
+  const actual = { ...produced, pageSha: produced.pageBytes }
+  const mismatches = []
+  const compare = (field, expected, captured) => {
+    if (JSON.stringify(expected) !== JSON.stringify(captured)) {
+      mismatches.push({ field, expected: expected === undefined ? '(omitted)' : expected, captured: captured === undefined ? '(omitted)' : captured })
+    }
+  }
+  for (const field of ['project', 'pageFile', 'sourceFile', 'sourceRevision', 'buildId', 'pageSha', 'bridgeSha', 'runnerSha', 'candidates', 'selection', 'capture']) {
+    compare(field, requested[field], actual[field])
+  }
+  const { anchors, ...selection } = result?.selection || {}
+  compare('result.selection', requested.selection, selection)
+  compare('result.state', requested.selection.state, result?.state)
+  return mismatches
+}
+
 export function chapterViewRecordPath(configDir, env) {
   return join(configDir, `document-view.${env || 'testing'}.json`)
 }
@@ -218,8 +252,37 @@ export function extractMeasurementBridge(html) {
  * built it has already validated it.
  */
 export function describeSelection(selection) {
-  if (selection.heading !== undefined) return `heading ${JSON.stringify(squashWhitespace(selection.heading))}`
-  return `lines ${selection.startLine}-${selection.endLine}`
+  const section = selection.heading !== undefined
+    ? `heading ${JSON.stringify(squashWhitespace(selection.heading))}`
+    : `lines ${selection.startLine}-${selection.endLine}`
+  return selection.state ? `${section} · state ${JSON.stringify(selection.state)}` : section
+}
+
+/** Explicit reader controls only; omission keeps the original selection identity. */
+export function normalizeChapterState(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'chapter state must be an object with tab, button, openCallouts, or hover' }
+  const unknown = Object.keys(value).filter(key => !['tab', 'button', 'openCallouts', 'hover'].includes(key))
+  if (unknown.length) return { error: `unknown chapter state fields: ${unknown.join(', ')}; available: tab, button, openCallouts, hover` }
+  const state = {}
+  for (const key of ['tab', 'button']) {
+    if (value[key] === undefined) continue
+    if (typeof value[key] !== 'string' || !squashWhitespace(value[key])) return { error: `state.${key} must be an exact nonempty control label` }
+    state[key] = squashWhitespace(value[key])
+  }
+  if (value.openCallouts !== undefined) {
+    if (!Array.isArray(value.openCallouts) || !value.openCallouts.length
+      || value.openCallouts.some(id => typeof id !== 'string' || !id.trim())
+      || new Set(value.openCallouts.map(id => id.trim())).size !== value.openCallouts.length) {
+      return { error: 'state.openCallouts must be a nonempty array of distinct existing callout ids' }
+    }
+    state.openCallouts = value.openCallouts.map(id => id.trim())
+  }
+  if (value.hover !== undefined) {
+    if (!Number.isInteger(value.hover) || value.hover < 1) return { error: 'state.hover must be a positive 1-based visible explanation-marker index' }
+    state.hover = value.hover
+  }
+  if (!Object.keys(state).length) return { error: 'chapter state must request at least one of tab, button, openCallouts, hover; omit state for the initial view' }
+  return { state }
 }
 
 /**
@@ -232,6 +295,12 @@ export function normalizeViewSelection(args) {
   const hasHeading = args?.heading !== undefined
   const given = [hasLines, hasHeading].filter(Boolean).length
   if (given !== 1) return { error: 'view on a chapter takes exactly one of lines ("120" or "120-186") or heading (exact heading text)' }
+  let state
+  if (args.state !== undefined) {
+    const normalized = normalizeChapterState(args.state)
+    if (normalized.error) return normalized
+    state = normalized.state
+  }
   if (hasLines) {
     let window
     try {
@@ -239,9 +308,11 @@ export function normalizeViewSelection(args) {
     } catch (e) {
       return { error: e.message }
     }
-    return { selection: { ...window, describe: describeSelection(window) } }
+    const selection = { ...window, ...(state ? { state } : {}) }
+    return { selection: { ...selection, describe: describeSelection(selection) } }
   }
   const heading = squashWhitespace(args.heading)
   if (!heading) return { error: 'heading selection is empty' }
-  return { selection: { heading, describe: describeSelection({ heading }) } }
+  const selection = { heading, ...(state ? { state } : {}) }
+  return { selection: { ...selection, describe: describeSelection(selection) } }
 }
