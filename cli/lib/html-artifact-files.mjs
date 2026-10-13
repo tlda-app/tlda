@@ -106,7 +106,7 @@ export function htmlArtifactMainForSource(mainFile) {
   return mainFile?.replace(/\.(?:qmd|md|ipynb)$/i, '.html') || null
 }
 
-function walkArtifactGraph(root, entryFiles) {
+function walkArtifactGraph(root, entryFiles, { followHtmlLinks = true } = {}) {
   const queue = []
   const seen = new Set()
   const missing = new Set()
@@ -123,6 +123,7 @@ function walkArtifactGraph(root, entryFiles) {
     seen.add(rel)
     ordered.push(rel)
     for (const ref of collectRefs(root, rel)) {
+      if (!followHtmlLinks && /\.html?$/i.test(normalizeLocalRef(rel, ref) || '')) continue
       maybeQueue(root, queue, seen, missing, rel, ref)
     }
   }
@@ -132,11 +133,11 @@ function walkArtifactGraph(root, entryFiles) {
 // Path-only reference closure: the walk above without payload encoding.
 // mainFiles seeds ONE traversal with every entry, so cross-linking pages
 // share visited state instead of repeating whole-closure work per page.
-export function collectHtmlArtifactPaths(root, { mainFiles = null } = {}) {
+export function collectHtmlArtifactPaths(root, { mainFiles = null, followHtmlLinks = true } = {}) {
   const entryFiles = mainFiles
     ? [...mainFiles]
     : readdirSync(root).filter(f => /\.(?:html|htm)$/i.test(f) && !f.startsWith('_')).sort()
-  return walkArtifactGraph(root, entryFiles)
+  return walkArtifactGraph(root, entryFiles, { followHtmlLinks })
 }
 
 export function collectHtmlArtifactFiles(root, { mainFile = null } = {}) {

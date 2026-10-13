@@ -294,12 +294,21 @@ export function requireClassroomDocumentAccess(req, res, next) {
 // Rendered classroom work and its page metadata are read as the entitled
 // person. Source, history and mutation routes retain their operator boundary.
 // Callers still run requireClassroomDocumentAccess after this admission gate.
-export function requireClassroomDocumentReader(req, res, next, name = req.params?.name) {
+export function requireClassroomDocumentReader(req, res, next, name = req.params?.name, { solutionPages = [] } = {}) {
   const store = req.app?.locals?.classroomStore
   const resolvePrincipal = req.app?.locals?.resolveClassroomPrincipal || classroomPrincipal
   const principal = store && resolvePrincipal(req, store)
   const access = store && name && store.documentAccess(name, principal)
   if (principal && access?.restricted && access.allowed) return next()
+  // Only callers serving current rendered work opt in. A source project or
+  // unrelated project is not a solution destination just because it is open.
+  if ((req.method === 'GET' || req.method === 'HEAD') && principal && access && !access.restricted
+    && Array.isArray(solutionPages) && solutionPages.length) {
+    const assignments = store.listAssignments(principal.courseId)
+      .filter(assignment => assignment.solutionsDocKey === name && store.maySeeSolutionsFor(assignment, principal))
+    if (solutionPages.every(page => typeof page === 'string' && assignments.some(assignment =>
+      assignment.bookPageFile?.replace(/^_book\//, '') === page.replace(/^app\//, '')))) return next()
+  }
   return requireRead(req, res, next)
 }
 

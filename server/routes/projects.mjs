@@ -565,24 +565,35 @@ function decidesByRoom(req) {
   return false
 }
 
-router.use('/:name', (req, res, next) => (decidesByRoom(req)
-  ? next()
-  : ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/'
-    ? requireClassroomDocumentReader : requireRead)(req, res, () => requireClassroomDocumentAccess(req, res, next))))
+router.use('/:name', async (req, res, next) => {
+  if (decidesByRoom(req)) return next()
+  const admitted = () => requireClassroomDocumentAccess(req, res, next)
+  if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/') {
+    // Check the exact page lists this response will expose, not a different
+    // project read after admission. Existing submission admission is unchanged.
+    const project = await readProject(req.params.name)
+    let pageInfo
+    if (req.query.include === 'page-info' && FORMATS_WITH_OWN_PAGE_INFO.has(project?.format)) {
+      try {
+        pageInfo = JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8'))
+      } catch { /* Preserve the metadata handler's absent-page-info response. */ }
+    }
+    req.classroomReaderProject = project
+    req.classroomReaderPageInfo = pageInfo
+    const exposedPageInfo = pageInfo || project?.pageInfo
+    const solutionPages = [...(Array.isArray(project?.pageFiles) ? project.pageFiles : []),
+      ...(Array.isArray(exposedPageInfo) ? exposedPageInfo.map(page => page?.file) : [])]
+    return requireClassroomDocumentReader(req, res, admitted, req.params.name, { solutionPages })
+  }
+  return requireRead(req, res, admitted)
+})
 
 // Get project
 router.get('/:name', async (req, res) => {
-  const project = await readProject(req.params.name)
+  const project = req.classroomReaderProject
   if (!project) return res.status(404).json({ error: 'Project not found' })
 
-  let pageInfo
-  if (req.query.include === 'page-info' && FORMATS_WITH_OWN_PAGE_INFO.has(project.format)) {
-    try {
-      pageInfo = JSON.parse(await readFile(join(getOutputDir(req.params.name), 'page-info.json'), 'utf8'))
-    } catch {
-      pageInfo = undefined
-    }
-  }
+  const pageInfo = req.classroomReaderPageInfo
 
   const durableStatus = projectRevisionStatus((await sourceLifecycleStore(req.params.name)).listRevisionLifecycles(req.params.name))
   // The chat-reference seed of project membership. This is the payload the

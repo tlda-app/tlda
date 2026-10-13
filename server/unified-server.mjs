@@ -67,6 +67,7 @@ import { viewFormat, hasSourceMapping } from '../shared/document-formats.mjs'
 import { resolveContainedPath } from './lib/path-containment.mjs'
 import { resolvePublishedAssetPath } from './lib/site-lib-asset.mjs'
 import { servePublishRawApp } from './lib/publish-raw-app.mjs'
+import { collectHtmlArtifactPaths } from '../cli/lib/html-artifact-files.mjs'
 import { solutionsVariantFileFor } from './lib/classroom-solution-variant.mjs'
 import { serverOwnerUpsertRow } from './lib/server-owner-row.mjs'
 import { resolveLocalImage } from '../shared/local-image.mjs'
@@ -5695,16 +5696,103 @@ function configForRequest(req) {
   return cfg
 }
 
-app.get('/docs/:project/app{/*coursePath}', requireRead, async (req, res, next) => {
+// The solution reader loads current built pages and their output assets.
+// It must not gain historical reads, source files or on-demand source renders.
+async function classroomSolutionOutputPages(req, name, filePath) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return []
+  if (req.query?._tldaPublishRaw === '1' || filePath.startsWith('history/')
+    || filePath.startsWith('static/') || filePath === '_combined.html'
+    || /^([^/]+)-page-(\d+)\.svg$/.test(filePath)) return []
+  const principal = classroomPrincipal(req, classroomStore)
+  if (!principal) return []
+  const assignments = classroomStore.listAssignments(principal.courseId)
+    .filter(assignment => assignment.solutionsDocKey === name && classroomStore.maySeeSolutionsFor(assignment, principal))
+  if (!assignments.length) return []
+  const page = filePath.replace(/^app\//, '')
+  const isPage = assignments.some(assignment => assignment.bookPageFile?.replace(/^_book\//, '') === page)
+  const isMetadata = filePath === 'document-manifest.json' || filePath === 'page-info.json'
+  const isAsset = /\.(?:css|js|woff2?|ttf|otf|eot|png|jpe?g|gif|webp|svg|ico)$/i.test(filePath)
+  if (!isPage && !isMetadata && !isAsset) return []
+  try {
+    const outputRoot = join(PROJECTS_DIR, name, 'output')
+    const assetPath = await resolvePublishedAssetPath(outputRoot, filePath)
+    if (!assetPath) return []
+    if (isMetadata) {
+      const bytes = await fs.promises.readFile(assetPath)
+      const metadata = JSON.parse(bytes.toString('utf8'))
+      const pages = Array.isArray(metadata) ? metadata : metadata.pages
+      if (!Array.isArray(pages) || !pages.length) return []
+      const files = pages.map(page => page?.file)
+      if (!files.every(file => typeof file === 'string' && assignments.some(assignment =>
+        assignment.bookPageFile?.replace(/^_book\//, '') === file.replace(/^app\//, '')))) return []
+      req.classroomSolutionMetadata = { filePath, bytes }
+      return files
+    }
+    if (isPage) {
+      const project = await readProject(name)
+      const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
+      const srcDir = join(PROJECTS_DIR, name, 'source')
+      const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+      if (columns.some(column => column.file === filePath)) return []
+      if (project?.format === 'markdown'
+        && await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })) return []
+      return [filePath]
+    }
+    for (const assignment of assignments) {
+      const mainPage = assignment.bookPageFile?.replace(/^_book\//, '')
+      if (!mainPage) continue
+      for (const mainFile of [mainPage, `app/${mainPage}`]) {
+        const { paths } = collectHtmlArtifactPaths(outputRoot, { mainFiles: [mainFile], followHtmlLinks: false })
+        if (paths.includes(path.relative(outputRoot, assetPath).split(path.sep).join('/'))) return [mainFile]
+      }
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
+app.get('/docs/:project/app{/*coursePath}', async (req, res, next) => {
+  // Person admission is only for the assignment's actual solution door.
+  // A rendered iframe continues through the same person gate as its assets;
+  // raw publishing and unrelated project routes retain operator admission.
+  const course = typeof req.query?.course === 'string' ? req.query.course : ''
+  const name = docsProjectName(req.params.project)
+  const page = (req.params.coursePath || []).join('/')
+  const isShell = req.query?._tldaShape == null && req.query?._tldaPublishRaw !== '1'
+    && (!req.params.coursePath?.length || req.path.endsWith('/') || req.path.endsWith('.html'))
+  if (!isShell) {
+    const solutionPages = await classroomSolutionOutputPages(req, name, `app/${page}`)
+    if (solutionPages.length) {
+      return requireClassroomDocumentReader(req, res, next, name, { solutionPages })
+    }
+    return requireRead(req, res, next)
+  }
+  if (!course) return requireRead(req, res, next)
+  const assignment = classroomStore.listAssignments(course).find(row =>
+    row.solutionsDocKey === name && row.bookPageFile?.replace(/^_book\//, '') === page)
+  if (!assignment) return requireRead(req, res, next)
+  if (typeof req.query?.handoff === 'string' && req.query.handoff) {
+    // This admits only dist/index.html. The existing frontend redeems the
+    // course-bound, one-use code before mounting any document reader.
+    req.classroomHandoffShell = true
+    return next()
+  }
+  const principal = classroomPrincipal(req, classroomStore)
+  if (classroomStore.maySeeSolutionsFor(assignment, principal)) return next()
+  return requireRead(req, res, next)
+}, async (req, res, next) => {
   if (req.query?._tldaShape != null) return next()
   if (req.params.coursePath?.length && !req.path.endsWith('/') && !req.path.endsWith('.html')) return next()
   const name = docsProjectName(req.params.project)
-  const gated = await runDocsAccessCheck(req, res, name)
-  if (gated) return gated === 'sent' ? undefined : next(gated)
+  if (!req.classroomHandoffShell) {
+    const gated = await runDocsAccessCheck(req, res, name)
+    if (gated) return gated === 'sent' ? undefined : next(gated)
 
-  // Publish carries the canvas bytes themselves, so it asks for them raw;
-  // the shell below would stage the application in place of the page.
-  if (await servePublishRawApp(req, res, { outputRoot: join(PROJECTS_DIR, name, 'output') })) return
+    // Publish carries the canvas bytes themselves, so it asks for them raw;
+    // the shell below would stage the application in place of the page.
+    if (await servePublishRawApp(req, res, { outputRoot: join(PROJECTS_DIR, name, 'output') })) return
+  }
 
   const indexPath = join(__dirname, '..', 'dist', 'index.html')
   if (!existsSync(indexPath)) return res.status(404).send('Viewer not built. Run: npm run build')
@@ -5783,7 +5871,7 @@ app.use('/docs', async (req, res, next) => {
               return res.sendFile(resolve(assetPath), { dotfiles: 'allow' })
             }
             next()
-          }, name)
+          }, name, { solutionPages: await classroomSolutionOutputPages(req, name, filePath) })
         }
         let assetPath
         try {
@@ -5802,10 +5890,14 @@ app.use('/docs', async (req, res, next) => {
 })
 
 // Serve doc assets from projects output
-app.use('/docs', (req, res, next) => {
+app.use('/docs', async (req, res, next) => {
   // Exempt site_libs (Quarto static assets) from auth — loaded by iframes which can't inject Authorization headers
   if (req.path.includes('/site_libs/')) return next()
-  requireClassroomDocumentReader(req, res, next, docsProjectName(req.path.slice(1).split('/')[0]))
+  const parts = req.path.slice(1).split('/')
+  const name = docsProjectName(parts[0])
+  requireClassroomDocumentReader(req, res, next, name, {
+    solutionPages: await classroomSolutionOutputPages(req, name, parts.slice(1).join('/')),
+  })
 }, async (req, res, next) => {
   // Skip manifest (handled above)
   if (req.path === '/manifest.json') return next()
@@ -5819,6 +5911,10 @@ app.use('/docs', (req, res, next) => {
   if (gated) return gated === 'sent' ? undefined : next(gated)
   const solutionGated = await runSolutionPageAccessCheck(req, res, name, filePath)
   if (solutionGated) return undefined
+  if (req.classroomSolutionMetadata?.filePath === filePath) {
+    res.set('Cache-Control', 'no-cache')
+    return res.type('json').send(req.classroomSolutionMetadata.bytes)
+  }
 
   // Serve derived shadow render cache:
   // /docs/{name}/history/shadow-{hash7}/<texBase>-page-N.svg
