@@ -4019,6 +4019,27 @@ async function cmdClassroomSetup() {
   copyRenderedVariantProject(bookDir, handoutDir, rendered.handoutOutput, rendered.solutionOutput)
   copyRenderedVariantProject(bookDir, solutionDir, rendered.solutionOutput, rendered.handoutOutput)
 
+  // The source project's build renders a homework master as a pair: the
+  // master and the handout companion beside it, which the course's own
+  // build generates in pre-render. This staged tree carries no pre-render,
+  // so setup generates the companion with the course's generator in its
+  // page mode before linking. Matching the build's own pair predicate:
+  // only a master it would pair needs one.
+  const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(rendered.homeworkPath)
+    && !/\.(?:handout|solutions)\.qmd$/i.test(rendered.homeworkPath)
+  if (isHomeworkMaster) {
+    const companionPath = `${rendered.homeworkPath.replace(/\.qmd$/i, '')}.handout.qmd`
+    onProgress({ message: `Generating handout companion: ${companionPath}` })
+    try {
+      execFileSync('python3', [
+        join(sourceDir, rendered.handoutGenerator), '--web',
+        join(sourceDir, rendered.homeworkPath), join(sourceDir, companionPath),
+      ], { cwd: sourceDir, stdio: 'pipe' })
+    } catch (error) {
+      throw new Error(`classroom setup could not generate ${companionPath} with ${rendered.handoutGenerator}: ${error.stderr?.toString() || error.message}`)
+    }
+  }
+
   // Only the server and daemon calls are retried. Rendering is minutes of Quarto
   // per variant and depends on nothing that a retry would change, so a daemon
   // timeout on the last link used to re-render the whole assignment — which is
