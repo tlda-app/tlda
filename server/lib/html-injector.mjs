@@ -687,13 +687,16 @@ const BRIDGE_SCRIPT = `
   var tldaWheelViewportId = '';
 ${RENDERED_LINE_MEASUREMENT_BRIDGE}
 
-  // The embedded page renders exactly as its static twin: this bridge adds
-  // parent communication and instrumentation, never visual changes. Quarto
-  // navigation, title block, gutters, background, and footer stay as the
-  // build wrote them (app/static parity, docs/spec/spec.md §3); the drawing
-  // overlay and app chrome live outside this document. Link clicks below are
-  // intercepted and routed to the parent, so the kept navigation drives the
-  // canvas instead of the iframe.
+  // Keep the static content layout, including its named grid tracks. The app
+  // supplies navigation around the embedded chapter, so Quarto's duplicate
+  // book/sidebar TOCs and their mobile toggle stay hidden inside the frame.
+  // Hide with CSS rather than removing nodes Quarto's own scripts reference.
+  function hideEmbeddedTocs() {
+    if (window.parent === window) return;
+    var style = document.createElement('style');
+    style.textContent = '#quarto-sidebar, #quarto-sidebar-glass, #quarto-sidebar-toc-left, #TOC, #quarto-header .quarto-secondary-nav { display: none !important; }';
+    document.head.appendChild(style);
+  }
   // Let the canvas show through: the document's own background goes
   // transparent so the page paints the fog canvas instead of Quarto white.
   // The deck bridge already does the same for slides; this is the chapter
@@ -1263,12 +1266,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         }, '*');
       }
     }, true);
-    // The bridge ships no visual rules of its own: this document renders as
-    // its static twin. The only rules below are dark-mode states only the
-    // parent toggles (app/static parity, docs/spec/spec.md §3). Everything
-    // else the bridge used to restyle — Quarto controls, spinners, code
-    // editors, gutters, the exercise loading indicator — now shows as
-    // published.
+    // Keep authored content styling. Duplicate embedded TOCs are hidden
+    // separately above; these rules are dark-mode states the parent toggles.
     var style = document.createElement('style');
     style.textContent = [
       // Dark mode: CSS invert on html element, counter-rotate semantic color classes.
@@ -1653,6 +1652,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', function() {
       installCanvasListeners();
+      hideEmbeddedTocs();
       letCanvasShowThrough();
       // processWebRCells(); // Disabled — live-html includes WebR runtime
       // Early reports for fast anchor resolution, later reports for render accuracy
@@ -1676,6 +1676,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     });
   } else {
     installCanvasListeners();
+    hideEmbeddedTocs();
     letCanvasShowThrough();
     // processWebRCells(); // Disabled — live-html includes WebR runtime
     setTimeout(reportHeight, 100);

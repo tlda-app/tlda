@@ -1,10 +1,8 @@
 // App/static parity (docs/spec/spec.md §3): the app canvas shows the static
 // content embedded, looking identical, with only the drawing overlay and app
-// chrome on top. The bridge is therefore instrumentation only — it must add no
-// title card, no navigation footer, no element stripping, and no restyling.
-// Quarto's own header, sidebars, title block, and page navigation stay as the
-// build wrote them, and the bridge's link interception routes their clicks to
-// the parent canvas.
+// chrome on top. Preserve the content grid, title and page navigation. The
+// embedded frame hides Quarto's duplicate TOCs; standalone static pages keep
+// their navigation.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -44,7 +42,7 @@ test('bridged page keeps every Quarto chrome element', () => {
   }
 })
 
-test('bridge script performs no runtime visual mutation', () => {
+test('bridge preserves authored layout and controls', () => {
   const out = injectBridge(QUARTO_PAGE, '/docs/course/')
   // Element stripping.
   assert.doesNotMatch(out, /querySelector\(sel\)/, 'no selector-strip loop')
