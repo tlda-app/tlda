@@ -4,13 +4,11 @@ An AV sticky records voice and canvas writing. It does not record a camera.
 
 Drag the bottom-right voice-note control left to select **AV sticky**, release,
 then tap **Start AV sticky**. The selection gesture does not start recording.
-While recording, **Pause/Resume** affects that sticky only. **Wrap**, tapping the
-AV sticky control again, or **Stop & save sticky** finishes and saves it.
+While recording, **Pause/Resume** affects that sticky only. **Wrap** or tapping
+the AV sticky control again finishes and saves it.
 **Discard sticky** throws the take away. Navigating away is not a save action.
 
-The fixed **Stop & save sticky** button remains available if the top toolbar is
-outside the visible area or a different voice mode is selected. If the document
-editor has not mounted, the toolbar still offers Wrap; audio can be saved, but
+If the document editor has not mounted, the toolbar still offers Wrap; audio can be saved, but
 the app reports that it could not place the sticky. The ordinary transcription
 toggle is separate from the sticky recorder.
 

@@ -1071,8 +1071,7 @@ function VoiceNoteButtonInner() {
   const { recording, isPlacing, triggerFromElement } = useVoiceNoteController()
   const doc = useContext(ProjectContext)
   const lectureRecording = useSyncExternalStore(subscribeRecorder, () => getRecorderState().requested)
-  const stickyStatus = useSyncExternalStore(subscribeStickySession, () => getStickySession().status)
-  const stickyOpen = stickyStatus !== 'idle'
+  const stickyOpen = useSyncExternalStore(subscribeStickySession, () => getStickySession().status !== 'idle')
   const voiceConditionSeverity = useChromeConditionSeverity('voice')
   const btnRef = useRef<HTMLButtonElement>(null)
   const suppressClickRef = useRef(false)
@@ -1300,16 +1299,7 @@ function VoiceNoteButtonInner() {
             : (recording ? 'Stop recording' : isPlacing ? 'Cancel placement' : 'Voice note. Drag left for AV sticky and other voice modes.')}
       >
         {voiceSlots[selectedSlot]?.render()}
-        {selectedMode === 'av-sticky' && !stickyOpen && <span className="voice-sticky-label">Start AV sticky</span>}
       </button>
-      {stickyOpen && (
-        <button className="voice-sticky-stop" type="button"
-          disabled={stickyStatus !== 'recording'} onClick={requestStickyWrap}
-          onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
-          aria-label={stickyStatus === 'recording' ? 'Stop and save sticky' : undefined}>
-          {stickyStatus === 'starting' ? 'Starting sticky…' : stickyStatus === 'wrapping' ? 'Saving sticky…' : 'Stop & save sticky'}
-        </button>
-      )}
     </>
   )
 }
