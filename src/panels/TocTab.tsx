@@ -238,6 +238,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // assignment, so a flat Quarto book can join a TOC chapter to the student's
   // own submission without inferring either from a project name.
   const [homeworkPages, setHomeworkPages] = useState<ReadonlyMap<string, HomeworkEntry>>(EMPTY_HOMEWORK)
+  const [homeworkHandout, setHomeworkHandout] = useState<{ project: string; entry: HomeworkEntry } | null>(null)
   // The project whose table of contents this panel is showing. A book shows
   // the member actually being shown, so marks never come from the owner for
   // rows drawn from member versions; everything else shows the mounted
@@ -261,18 +262,31 @@ export function TocTab({ query = '' }: { query?: string }) {
         // is a link the student can follow, and that needs the assignment it
         // belongs to as well as the fact that it was returned.
         const pages = new Map<string, HomeworkEntry>()
+        let handout: { project: string; entry: HomeworkEntry } | null = null
         for (const assignment of assignments) {
-          if (assignment.bookPageFile) pages.set(assignment.bookPageFile, {
+          const entry: HomeworkEntry = {
             assignmentId: assignment.id,
             returned: assignment.submission?.gradingStatus === 'returned',
             returnedHref: returnedHomeworkHref(window.location.href, assignment, courseId),
-          })
+          }
+          if (assignment.bookPageFile) pages.set(assignment.bookPageFile, entry)
+          // A registered standalone handout is its own project; bookPageFile
+          // names the solutions page, not the handout's rendered filename.
+          if (tocProjectName && assignment.handoutDocKey === tocProjectName) {
+            handout = { project: tocProjectName, entry }
+          }
         }
         setHomeworkPages(pages)
+        setHomeworkHandout(handout)
       })
       // 401 for a reader with no classroom credential, which is most readers.
       // The book stays a book; the rows simply carry no homework mark.
-      .catch(() => { if (!cancelled) setHomeworkPages(EMPTY_HOMEWORK) })
+      .catch(() => {
+        if (!cancelled) {
+          setHomeworkPages(EMPTY_HOMEWORK)
+          setHomeworkHandout(null)
+        }
+      })
     return () => { cancelled = true }
   }, [tocProjectName])
 
@@ -760,7 +774,11 @@ export function TocTab({ query = '' }: { query?: string }) {
     // the offset, because reading it 0-based resolves a homework row to the
     // SOLUTIONS page beside it rather than to nothing.
     const homeworkKey = homeworkKeyForTocRow(h, pageFiles)
-    const homework = homeworkKey ? homeworkPages.get(homeworkKey) : undefined
+    // Only this explicitly bound handout's chapter rows use the project join.
+    // A delayed result cannot decorate a different mounted document.
+    const handoutHomework = !book && !h.targetFile && h.level === 'chapter'
+      && homeworkHandout && homeworkHandout.project === tocProjectName ? homeworkHandout.entry : undefined
+    const homework = (homeworkKey ? homeworkPages.get(homeworkKey) : undefined) ?? handoutHomework
     // The deck beside this row: the section row the build attached after it,
     // carrying `deckOf` naming this row's root. Production import — the same
     // predicate the focused counterexample proves.
