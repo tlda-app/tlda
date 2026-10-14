@@ -14,6 +14,7 @@ import { useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { appendToken, canPresent, isPresentPermissionKnown, subscribeCanPresent } from '../authToken'
 import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWorkspace'
 import { isClassroomSurface } from '../classroom/classroomSurface'
+import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
 import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
@@ -42,6 +43,9 @@ import { ProjectContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { clearHtmlHeadingOutline, setHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { DeckMidLevel } from './DeckMidLevel'
+
+/** The app route this window opened, when it names one page of a document. */
+const APP_ROUTE = (() => { const route = presentationRoute(window.location.pathname, window.location.search); return route?.mode === 'app' && route.location ? route : null })()
 
 /** How many pages either side of the viewport keep their iframe mounted, on
  *  each axis. Measured in pages rather than viewports so it means the same
@@ -999,6 +1003,16 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     return inX && inY
   }, [editor, shape.id, shape.x, shape.y, shape.props.w, shape.props.h])
   const isNearViewport = isTemporaryMarkdownColumn || isInActiveViewport || isNearMainViewport
+  // ONE PAGE WHEN THE ROUTE NAMES ONE. An app route to a page of a book
+  // (`/docs/<project>/app/<page>`) aims the camera at that page, and every
+  // other page of the document still sits beside it in the strip, so the
+  // neighbour renders in the margin. Skip, 2026-10-14, opening a homework to
+  // mark it: "why the fuck am i looking at two homeworks side by side". A page
+  // the route did not name renders nothing; it keeps its place in the room.
+  // The same matcher the document uses to find the routed page.
+  const routedElsewhere = APP_ROUTE?.location
+    ? !presentationLocationMatchesPage(APP_ROUTE, shape.props.source, shape.props.url)
+    : false
 
   // A draw tool puts the page at `pointer-events: none`, so a touch over it is
   // a canvas stroke and never reaches the document. A tap on a callout's fold
@@ -2103,7 +2117,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
           // change on its own: no offsets, no stacking change.
           position: 'relative',
         }}>
-          {isNearViewport && urlWithParams && !loadFailed ? (
+          {isNearViewport && !routedElsewhere && urlWithParams && !loadFailed ? (
             <iframe
               ref={iframeRef}
               title={iframeTitle}

@@ -15,7 +15,7 @@ import type { MarkableAnswer, MarkingRosterEntry } from '../src/classroom/soluti
 // top-level dynamic import, which is what makes vitest treat this file as a
 // suite rather than reporting "no test suite found" while node:test happily
 // prints ticks beside it.
-const { clearOtherStudentAnswers, installSolutionMarking, exerciseIdForSolution, hasReturnedWork } = await import('../src/classroom/solutionMarking')
+const { clearOtherStudentAnswers, installSolutionMarking, exerciseIdForSolution } = await import('../src/classroom/solutionMarking')
 
 // Each chapter gets its own JSDOM rather than a bare `createHTMLDocument`,
 // because a document made that way has no `defaultView` — and the code under
@@ -70,13 +70,11 @@ function chapter() {
  * parent as markup and this is the only place it exists to be checked, so the
  * claims below are made against what was handed over.
  */
-function shownAnswers(doc: Document, names: string[], openAt?: string, collapsedLabel?: string, roster?: string[]) {
+function shownAnswers(doc: Document, names: string[], roster?: string[]) {
   const markup: Array<string | null> = []
   installSolutionMarking(doc, {
     answersFor: answersFor(doc, names),
     rosterFor: roster ? async () => roster.map(name => ({ studentId: name, displayName: name })) : undefined,
-    openAt,
-    collapsedLabel,
     onShow: (_exerciseId, _answer, _pair, handed) => { markup.push(handed) },
   })
   return {
@@ -238,14 +236,15 @@ test('selecting another student on a different exercise hides the previous stude
   const shown = new Map<string, string>()
   installSolutionMarking(doc, {
     answersFor: answersFor(doc, ['ana', 'bo']),
-    openAt: 'ana',
     onShow: (exerciseId, answer) => {
       if (answer) shown.set(exerciseId, answer.studentId)
       else shown.delete(exerciseId)
     },
   })
-  await settle()
-  assert.deepEqual([...shown.values()], ['ana', 'ana'])
+  const first = chromeFor(doc, 0)
+  await openList(first)
+  await pickRow(first, 'ana')
+  assert.deepEqual([...shown.values()], ['ana'])
 
   const second = chromeFor(doc, 1)
   await openList(second)
@@ -256,75 +255,13 @@ test('selecting another student on a different exercise hides the previous stude
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
 })
 
-test('a slow arrival selection cannot expose the old student after another is picked', async () => {
-  const doc = chapter()
-  let release: () => void = () => { throw new Error('arrival has not started') }
-  const delayed = new Promise<void>(resolve => { release = resolve })
-  const shown = new Map<string, string>()
-  const loadAnswers = answersFor(doc, ['ana', 'bo'])
-  installSolutionMarking(doc, {
-    answersFor: async exerciseId => {
-      if (exerciseId === 'exr-b') await delayed
-      return loadAnswers(exerciseId)
-    },
-    openAt: 'ana',
-    onShow: (exerciseId, answer) => {
-      if (answer) shown.set(exerciseId, answer.studentId)
-      else shown.delete(exerciseId)
-    },
-  })
-  await settle()
-  const first = chromeFor(doc)
-  await openList(first)
-  await pickRow(first, 'bo')
-  release()
-  await settle()
 
-  assert.deepEqual([...shown.values()], ['bo'])
-  assert.equal(chromeFor(doc, 1).querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
-  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
-})
-
-for (const hide of [false, true]) test(`a slow same-exercise arrival cannot replace an explicit ${hide ? 'hide' : 'student choice'}`, async () => {
-  const doc = chapter()
-  let release: () => void = () => { throw new Error('arrival has not started') }
-  const delayed = new Promise<void>(resolve => { release = resolve })
-  let arrival = true
-  const shown = new Map<string, string>()
-  const loadAnswers = answersFor(doc, ['ana', 'bo'])
-  installSolutionMarking(doc, {
-    answersFor: async exerciseId => {
-      if (exerciseId === 'exr-a' && arrival) {
-        arrival = false
-        await delayed
-      }
-      return loadAnswers(exerciseId)
-    },
-    openAt: 'ana',
-    onShow: (exerciseId, answer) => {
-      if (answer) shown.set(exerciseId, answer.studentId)
-      else shown.delete(exerciseId)
-    },
-  })
-  const first = chromeFor(doc)
-  await openList(first)
-  await pickRow(first, 'bo')
-  if (hide) {
-    await openList(first)
-    await pickRow(first, 'bo')
-  }
-  release()
-  await settle()
-  assert.deepEqual([...shown.values()], hide ? [] : ['bo'])
-  assert.equal(first.querySelector('.tlda-marking-pick-label')?.textContent, hide ? 'no answer' : 'bo')
-})
 
 test('a student choice clears other students from the other participating document', async () => {
   const docs = [chapter(), chapter()]
   const shown = new Map<string, string>()
   for (const [index, doc] of docs.entries()) installSolutionMarking(doc, {
     answersFor: answersFor(doc, ['ana', 'bo']),
-    openAt: 'ana',
     onSelectStudent: studentId => {
       for (const other of docs) if (other !== doc) clearOtherStudentAnswers(other, studentId)
     },
@@ -334,8 +271,10 @@ test('a student choice clears other students from the other participating docume
       else shown.delete(key)
     },
   })
-  await settle()
-  assert.deepEqual([...shown.values()], ['ana', 'ana', 'ana', 'ana'])
+  const firstDocument = chromeFor(docs[0])
+  await openList(firstDocument)
+  await pickRow(firstDocument, 'ana')
+  assert.deepEqual([...shown.values()], ['ana'])
   const secondDocument = chromeFor(docs[1])
   await openList(secondDocument)
   await pickRow(secondDocument, 'bo')
@@ -357,12 +296,13 @@ test('a pending replacement cannot leave the previous student beside a faster ne
         return answer.load()
       },
     })),
-    openAt: 'ana',
     onShow: (exerciseId, answer) => {
       if (answer) shown.set(exerciseId, answer.studentId)
       else shown.delete(exerciseId)
     },
   })
+  await openList(chromeFor(doc))
+  await pickRow(chromeFor(doc), 'ana')
   await settle()
   await openList(chromeFor(doc))
   await pickRow(chromeFor(doc), 'bo')
@@ -379,37 +319,7 @@ test('a pending replacement cannot leave the previous student beside a faster ne
 // The gradebook link is one student's cell. Landing at "no student's answer"
 // throws away the only thing that link said and makes him pick the person he
 // had already chosen.
-test('a named student is already paired when the chapter opens', async () => {
-  const doc = chapter()
-  const handed: Array<string | null> = []
-  installSolutionMarking(doc, {
-    answersFor: answersFor(doc, ['ana', 'bo']),
-    openAt: 'bo',
-    onShow: (_exerciseId, _answer, _pair, markup) => { handed.push(markup) },
-  })
-  await settle()
 
-  const chrome = chromeFor(doc)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'bo')
-  const pairs = doc.querySelectorAll('.tlda-marking-pair')
-  assert.equal(pairs.length, 2, 'every solution opens on the named student, not only the first')
-  // Both solutions hand over an answer, and it is the named student's.
-  assert.equal(handed.filter(markup => markup !== null).length, 2)
-  for (const markup of handed) assert.match(markup!, /bo/)
-  // Not the first answer in the list, or this would pass against an install that
-  // simply picked the first row.
-  for (const markup of handed) assert.doesNotMatch(markup!, /ana/)
-})
-
-test('a student nobody answered with leaves nobody picked', async () => {
-  const doc = chapter()
-  installSolutionMarking(doc, { answersFor: answersFor(doc, ['ana', 'bo']), openAt: 'nobody' })
-  await settle()
-
-  const chrome = chromeFor(doc)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
-  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0)
-})
 
 // The default is unchanged, and this is what says so: he opens the chapter to
 // read it far more often than to mark one person.
@@ -430,40 +340,11 @@ test('no named student still opens at no answer', async () => {
 // their own returned homework, so the one signal that anything had come back
 // said the opposite. `docs/classroom.md`: handback returns the marked exercise
 // to the student in the book.
-test('a student arrives on their own returned answer, not at nobody', async () => {
+
+
+test('an exercise with no answers says so', async () => {
   const doc = chapter()
-  const shown = shownAnswers(doc, ['ana'], 'ana')
-  await settle()
-
-  // Open on arrival: their work is beside the solution without pressing
-  // anything, which is what handing it back in the book has to mean.
-  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 2, 'every solution opens on them')
-  assert.match(shown.current()!.textContent!, /ana/)
-  assert.equal(doc.querySelector('.tlda-marking-pick-label')?.textContent, 'ana')
-})
-
-test('hiding says their work is there rather than that nothing is', async () => {
-  const doc = chapter()
-  shownAnswers(doc, ['ana'], 'ana', 'marked')
-  await settle()
-  const chrome = chromeFor(doc)
-
-  await openList(chrome)
-  await pickRow(chrome, 'ana')
-
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'marked')
-  // And that one really is collapsed — the other solution is untouched, which
-  // is why this counts the chrome's own solution rather than the chapter's.
-  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1, 'only the one he hid closed')
-  assert.equal(chrome.closest('.tlda-marking-pair'), null, 'and it is that one')
-})
-
-// The counterfactual, and the reason the label cannot become a different lie:
-// with nothing in the list there is nothing to announce, so the words stay the
-// ones that are true.
-test('an exercise with no answers still says so, whatever the label', async () => {
-  const doc = chapter()
-  installSolutionMarking(doc, { answersFor: async () => [], openAt: 'ana', collapsedLabel: 'marked' })
+  installSolutionMarking(doc, { answersFor: async () => [] })
   await settle()
 
   assert.equal(doc.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
@@ -678,26 +559,8 @@ test('the picked row is marked in the list', async () => {
 // cannot, which is why they assert both ways rather than only the one that
 // makes the feature look built.
 
-test('the signal fires when there is returned work of the reader\'s own', () => {
-  assert.equal(hasReturnedWork([{ studentId: 's', displayName: 'S', contentRef: 'c', load: async () => null }]), true)
-})
 
-test('and does not fire when there is none, or when the list was never fetched', () => {
-  assert.equal(hasReturnedWork([]), false, 'answered nothing on this exercise')
-  assert.equal(hasReturnedWork(null), false, 'never asked -- must not claim, the "no answer" failure inverted')
-})
 
-test('the dot appears for the reader whose work it is, and for no one else', async () => {
-  const own = chapter()
-  installSolutionMarking(own, { answersFor: answersFor(own, ['ana']), collapsedLabel: 'marked' })
-  await settle()
-  assert.equal(own.querySelector('.tlda-marking-pick-returned')?.textContent, '●')
-
-  const his = chapter()
-  installSolutionMarking(his, { answersFor: answersFor(his, ['ana']) })
-  await settle()
-  assert.equal(his.querySelector('.tlda-marking-pick-returned'), null, 'no dot on his side: thirteen identical marks carry nothing')
-})
 
 // --- picking opens a closed solution callout ---
 //

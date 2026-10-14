@@ -496,7 +496,11 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     const label = doc.createElement('span')
     label.className = `${PICK_CLASS}-label`
     const list = doc.createElement('div')
-    list.className = `${PICK_CLASS}-list`
+    // `tlda-scroll`: the page's bridge hands every wheel to the canvas unless
+    // it lands inside an element with this class, so without it a class of
+    // forty-four names could never be scrolled through. Skip, 2026-10-14, on
+    // the list: "there is no way to select or scroll within it".
+    list.className = `${PICK_CLASS}-list tlda-scroll`
     list.setAttribute('role', 'listbox')
     list.setAttribute('aria-label', `Students' answers for ${exerciseId}`)
     list.hidden = true
