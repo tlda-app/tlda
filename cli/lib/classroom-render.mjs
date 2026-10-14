@@ -224,6 +224,7 @@ function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixtu
   const filters = [...fixture.extensions, ...(fixture.carriedFilters || [])]
   if (filter) filters.push(filter)
   const html = {
+    sidebar: false,
     filters,
     'callout-appearance': 'simple',
     'callout-icon': false,
@@ -246,6 +247,8 @@ function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixtu
     book: {
       title: fixture.title,
       chapters: ['index.qmd', chapterPath],
+      'page-navigation': false,
+      'bread-crumbs': false,
     },
     format: { html },
     execute: {
