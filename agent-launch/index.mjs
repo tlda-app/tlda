@@ -14,6 +14,7 @@ import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
 import {
+  agentConfigDirForSessionPath,
   claudeProjectsBaseForConfig,
   codexRolloutPath,
   findClaudeSession,
@@ -30,6 +31,7 @@ import * as goose from './harness/goose.mjs'
 import * as muse from './harness/muse.mjs'
 import * as bot from './harness/bot.mjs'
 import { liveIdentityResolverMap } from './live-identity-resolvers.mjs'
+import { resolveClaudeCenterLaunch, teamTokenForConfigDir } from './claude-center.mjs'
 import { randomUUID } from 'node:crypto'
 
 // Whether this launch must DISCOVER its session id after the process starts,
@@ -273,7 +275,7 @@ function directModelConfig(kind, model) {
   }
 }
 
-function spawnEnv(params = {}, config = {}, requestedKind = '') {
+function spawnEnv(params = {}, config = {}, requestedKind = '', { resume = false } = {}) {
   const env = { ...process.env }
   if (params.activeEnvName) env.TLDA_ENV = params.activeEnvName
   if (params.machineId) env.TLDA_MACHINE_ID = params.machineId
@@ -285,7 +287,25 @@ function spawnEnv(params = {}, config = {}, requestedKind = '') {
   // agentConfigDir; each harness reads its own variable off the launch call.
   const agentConfigDir = config.agentConfigDir
   if (agentConfigDir) {
-    const harnessConfigDir = path.join(agentConfigDir, requestedKind)
+    // Claude center (Max vs Team account) applies only to claude lanes: a
+    // fresh launch follows ~/.tlda/centers/current, a resume stays in the
+    // tree its session started in. Presence of CLAUDE_CODE_OAUTH_TOKEN in
+    // this env means "center-selected", so an inherited one is dropped.
+    let effectiveDir = agentConfigDir
+    if (requestedKind === 'claude') {
+      delete env.CLAUDE_CODE_OAUTH_TOKEN
+      const center = resolveClaudeCenterLaunch({ agentConfigDir, resume })
+      if (center) {
+        effectiveDir = center.agentConfigDir
+        env.CLAUDE_CODE_OAUTH_TOKEN = center.oauthToken
+      } else {
+        // A resume keeps its session's tree; when that tree is the Team
+        // tree, the launch still needs the Team token, not the shell's Max.
+        const teamToken = teamTokenForConfigDir(effectiveDir)
+        if (teamToken) env.CLAUDE_CODE_OAUTH_TOKEN = teamToken
+      }
+    }
+    const harnessConfigDir = path.join(effectiveDir, requestedKind)
     if (requestedKind === 'codex') {
       env.TLDA_AGENT_CONFIG_DIR = harnessConfigDir
       env.CODEX_HOME = harnessConfigDir
@@ -524,7 +544,7 @@ export async function launchMintProcess(params) {
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
     config: launchConfig,
-    env: spawnEnv(params, launchConfig, requestedKind),
+    env: spawnEnv(params, launchConfig, requestedKind, { resume: !!resumeId }),
     // Same rule as the wake path below: the caller wins field by field, and the
     // declaration supplies what it did not say. A fresh mint that passes a script
     // and no env used to reach the bot with neither.
@@ -1230,6 +1250,15 @@ async function spawnRespawn(params) {
     acknowledgeNoSecurity: !!params.acknowledgeNoSecurity,
     harnessOptions: modelResolved.spec?.harnessOptions || null,
   })
+  // A wake resumes where the session lives: when the found session sits in
+  // the other center's tree, the launch config follows it (same rule as the
+  // mint path's session-base override), so the resumed runtime reads the
+  // tree that holds its transcript and bills that center.
+  let wakeConfig = config
+  if (requestedKind === 'claude' && handle?.jsonlPath) {
+    const sessionConfigDir = agentConfigDirForSessionPath(handle.jsonlPath)
+    if (sessionConfigDir && sessionConfigDir !== config?.agentConfigDir) wakeConfig = { ...config, agentConfigDir: sessionConfigDir }
+  }
   const { cmd, sendKeys } = await buildCommand({
     requestedKind,
     adapter,
@@ -1249,8 +1278,8 @@ async function spawnRespawn(params) {
     leasePolicy: launchPolicy.leasePolicy,
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
-    config,
-    env: spawnEnv(params, config, requestedKind),
+    config: wakeConfig,
+    env: spawnEnv(params, wakeConfig, requestedKind, { resume: !!resumeId }),
     // From `bots.yaml`, not from the mint's stored recipe. These six were the
     // bot recipe: a copy of the declaration taken at mint time and replayed on
     // every wake afterwards, free to drift the moment the file was edited.
@@ -1865,7 +1894,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
     config,
-    env: spawnEnv(params, config, requestedKind),
+    env: spawnEnv(params, config, requestedKind, { resume: true }),
   })
   const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }

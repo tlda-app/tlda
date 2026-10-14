@@ -2,6 +2,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { extractLoginMarkerFromText } from '../agent-runtime/daemon-jsonl-hot-path.mjs'
+import { counterpartConfigDir } from './claude-center.mjs'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const UUID_SCAN_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
@@ -42,6 +43,18 @@ export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir =
       agentConfigDir: configuredDir,
       projectsBase: claudeProjectsBaseForConfig({ agentConfigDir: configuredDir }),
     })
+    // A session started under the other center (Max vs Team) lives in that
+    // center's copy of the same lane; the configured lane alone cannot see
+    // it. Presence of the exact session file decides, never a copy.
+    const counterpart = counterpartConfigDir(configuredDir)
+    if (counterpart && counterpart !== configuredDir) {
+      candidates.push({
+        kind: 'bundle',
+        name: path.basename(counterpart),
+        agentConfigDir: counterpart,
+        projectsBase: claudeProjectsBaseForConfig({ agentConfigDir: counterpart }),
+      })
+    }
   }
   candidates.push({
     kind: 'default',
@@ -204,8 +217,36 @@ export function scanClaudeSessionIdentity(sessionId, { projectsBase } = {}) {
   return { ...identity, jsonlPath, cwd: identity.cwd || jsonlPathToCwd(jsonlPath) }
 }
 
+// The lane config dir that owns a session file:
+// <agentConfigDir>/claude/projects/<project>/<session>.jsonl.
+export function agentConfigDirForSessionPath(jsonlPath) {
+  if (typeof jsonlPath !== 'string' || !jsonlPath) return null
+  const projectsBase = path.dirname(path.dirname(jsonlPath))
+  const claudeDir = path.dirname(projectsBase)
+  if (path.basename(projectsBase) !== 'projects' || path.basename(claudeDir) !== 'claude') return null
+  return path.dirname(claudeDir)
+}
+
+function counterpartProjectsBase(projectsBase) {
+  const agentConfigDir = projectsBase ? agentConfigDirForSessionPath(path.join(projectsBase, 'x', 'x.jsonl')) : null
+  const counterpart = agentConfigDir ? counterpartConfigDir(agentConfigDir) : null
+  return counterpart ? path.join(counterpart, 'claude', 'projects') : null
+}
+
+// The bases a session lookup searches, in order: the given base first (an
+// omitted base is carried through as undefined, which the downstream
+// lookups resolve to the default tree), then the other center's copy of
+// the same lane when the given base names one.
+function claudeSessionBases(projectsBase) {
+  const bases = [projectsBase]
+  const counterpart = counterpartProjectsBase(projectsBase)
+  if (counterpart && counterpart !== projectsBase) bases.push(counterpart)
+  return bases
+}
+
 export function findClaudeSession(agent, options = {}) {
   const { projectsBase, sessionOverride } = options
+  const bases = claudeSessionBases(projectsBase)
   const primary = sessionOverride || agent?.session_id
   if (primary) {
     const rec = indexedSessionRecord(primary, options)
@@ -219,11 +260,13 @@ export function findClaudeSession(agent, options = {}) {
         if (p) return { kind: 'claude', sessionId: primary, jsonlPath: p, cwd: rec.cwd || jsonlPathToCwd(p) }
       }
     }
-    const p = claudeJsonlPath(primary, { projectsBase })
-    if (p) {
-      const identity = scanClaudeJsonlIdentity(p)
-      if (sessionOverride || !identity.fleetId || !agent?.id || identity.fleetId === agent.id) {
-        return { kind: 'claude', sessionId: primary, jsonlPath: p, cwd: identity.cwd || jsonlPathToCwd(p) }
+    for (const base of bases) {
+      const p = claudeJsonlPath(primary, { projectsBase: base })
+      if (p) {
+        const identity = scanClaudeJsonlIdentity(p)
+        if (sessionOverride || !identity.fleetId || !agent?.id || identity.fleetId === agent.id) {
+          return { kind: 'claude', sessionId: primary, jsonlPath: p, cwd: identity.cwd || jsonlPathToCwd(p) }
+        }
       }
     }
   }
@@ -241,18 +284,22 @@ export function findClaudeSession(agent, options = {}) {
       ids = []
     }
   }
-  for (const sid of [...(Array.isArray(ids) ? ids : [])].reverse()) {
-    if (!sid || sid === primary) continue
-    const p = claudeJsonlPath(sid, { projectsBase })
-    if (p) {
-      const identity = scanClaudeJsonlIdentity(p)
-      if (!identity.fleetId || !agent?.id || identity.fleetId === agent.id) {
-        return { kind: 'claude', sessionId: sid, jsonlPath: p, cwd: identity.cwd || jsonlPathToCwd(p) }
+  for (const base of bases) {
+    for (const sid of [...(Array.isArray(ids) ? ids : [])].reverse()) {
+      if (!sid || sid === primary) continue
+      const p = claudeJsonlPath(sid, { projectsBase: base })
+      if (p) {
+        const identity = scanClaudeJsonlIdentity(p)
+        if (!identity.fleetId || !agent?.id || identity.fleetId === agent.id) {
+          return { kind: 'claude', sessionId: sid, jsonlPath: p, cwd: identity.cwd || jsonlPathToCwd(p) }
+        }
       }
     }
   }
-  const owned = findClaudeSessionByFleetId(agent, { projectsBase })
-  if (owned) return owned
+  for (const base of bases) {
+    const owned = findClaudeSessionByFleetId(agent, { projectsBase: base })
+    if (owned) return owned
+  }
   if (!isRespawnIdentityCaughtUp(options)) return null
   return null
 }

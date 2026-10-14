@@ -157,6 +157,12 @@ export function buildCmd({
   if (configName) parts.push(`TLDA_ENV=${sq(configName)}`)
   if (env.TLDA_MACHINE_ID && configName) parts.push(`FLEET_DAEMON_KEY=${sq(`${env.TLDA_MACHINE_ID}:${configName}`)}`)
   for (const [key, value] of passthroughConfigEnv(env)) parts.push(`${key}=${sq(value)}`)
+  // A center-selected token (Team account) must override the login shell's
+  // default fleet token; routed launches above already unset this variable
+  // and take their credential from their own provider key instead.
+  if (!metaRouted && !openRouterRouted && !deepSeekRouted && typeof env.CLAUDE_CODE_OAUTH_TOKEN === 'string' && env.CLAUDE_CODE_OAUTH_TOKEN) {
+    parts.push(`CLAUDE_CODE_OAUTH_TOKEN=${sq(env.CLAUDE_CODE_OAUTH_TOKEN)}`)
+  }
   const dnsAliasPreload = dnsAlias ? dnsAliasPreloadPath() : null
   if (dnsAlias && dnsAliasPreload) {
     parts.push(`NODE_OPTIONS=${sq(`--require=${dnsAliasPreload}`)}`)

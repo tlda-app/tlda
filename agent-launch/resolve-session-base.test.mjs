@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { resolveClaudeSessionBase } from './resume.mjs'
+import { findClaudeSession, resolveClaudeSessionBase } from './resume.mjs'
 
 function makeBase() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-base-resolve-'))
@@ -67,6 +67,57 @@ test('nowhere-found reports every base searched', () => {
   assert.equal(searched.length, 2)
   assert.ok(searched[0].endsWith(path.join('claude', 'projects')))
   assert.equal(searched[1], fallback.projects)
+})
+
+function centerTrees() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-center-trees-'))
+  const maxLane = path.join(home, '.tlda', 'configs', 'app')
+  const teamLane = path.join(home, '.tlda', 'configs-team', 'app')
+  for (const lane of [maxLane, teamLane]) fs.mkdirSync(path.join(lane, 'claude', 'projects', '-workspace-project'), { recursive: true })
+  return { home, maxLane, teamLane }
+}
+
+function writeCenterSession(lane, sessionId) {
+  const fpath = path.join(lane, 'claude', 'projects', '-workspace-project', `${sessionId}.jsonl`)
+  fs.writeFileSync(fpath, '{"type":"session","sessionId":"x"}\n')
+  return fpath
+}
+
+test('a session in the team counterpart tree is found from the max lane config', () => {
+  const { maxLane, teamLane } = centerTrees()
+  const sessionPath = writeCenterSession(teamLane, SID)
+  const { found, searched } = resolveClaudeSessionBase(SID, { configuredAgentConfigDir: maxLane, defaultBase: makeBase().projects })
+  assert.ok(found)
+  assert.equal(found.kind, 'bundle')
+  assert.equal(found.agentConfigDir, teamLane)
+  assert.equal(found.sessionPath, sessionPath)
+  assert.ok(searched.includes(path.join(teamLane, 'claude', 'projects')))
+})
+
+test('findClaudeSession finds a team-tree session from the max projects base', () => {
+  const { maxLane, teamLane } = centerTrees()
+  writeCenterSession(teamLane, SID)
+  const found = findClaudeSession(
+    { id: 'fleet:example', session_id: SID },
+    { projectsBase: path.join(maxLane, 'claude', 'projects') },
+  )
+  assert.ok(found)
+  assert.equal(found.sessionId, SID)
+  assert.ok(found.jsonlPath.startsWith(path.join(teamLane, 'claude', 'projects')))
+})
+
+test('findClaudeSession finds a default-tree session when projectsBase is omitted', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-default-session-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  t.mock.method(os, 'homedir', () => home)
+  const projectsBase = path.join(home, '.claude', 'projects')
+  fs.mkdirSync(path.join(projectsBase, '-workspace-project'), { recursive: true })
+  const sessionPath = path.join(projectsBase, '-workspace-project', `${SID}.jsonl`)
+  fs.writeFileSync(sessionPath, JSON.stringify({ type: 'session', sessionId: SID }) + '\n')
+  const found = findClaudeSession({ id: 'fleet:example', session_id: SID })
+  assert.ok(found)
+  assert.equal(found.sessionId, SID)
+  assert.equal(found.jsonlPath, sessionPath)
 })
 
 test('no configured dir searches only the default base', () => {
