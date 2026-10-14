@@ -49,7 +49,7 @@ export function AnswerPane({
   bounds,
   scale,
   onHeight,
-  onHeader,
+  onHeader = null,
   marked,
 }: {
   /** The answer, marked up for a document of its own. */
@@ -61,9 +61,9 @@ export function AnswerPane({
   /** The chapter's scale, so the answer is laid out at the width it is measured at. */
   scale: number
   /** The answer's height in the chapter's own units, once its documents have one. */
-  onHeight: (height: number) => void
+  onHeight?: (height: number) => void
   /** The header the controls portal into, once it exists. */
-  onHeader: (header: HTMLElement | null) => void
+  onHeader?: ((header: HTMLElement | null) => void) | null
   /** Whether this is the pair he is marking, which decides who wins a collision. */
   marked: boolean
 }) {
@@ -102,7 +102,7 @@ export function AnswerPane({
   const [headerHeight, setHeaderHeight] = useState(0)
   const [bodyHeight, setBodyHeight] = useState(0)
   useEffect(() => {
-    onHeight(headerHeight + bodyHeight)
+    onHeight?.(headerHeight + bodyHeight)
   }, [headerHeight, bodyHeight, onHeight])
 
   return (
@@ -229,6 +229,7 @@ function AnswerFrame({
         transformOrigin: '0 0',
         border: 'none',
         background: 'transparent',
+        pointerEvents: onHeader ? 'auto' : 'none',
         zIndex,
       }}
     />

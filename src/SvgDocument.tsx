@@ -160,6 +160,7 @@ import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
 import { MarkingSticky } from './classroom/MarkingSticky'
+import { SelectedAnswers } from './classroom/SelectedAnswers'
 import { MarkingLifecycle } from './classroom/MarkingLifecycle'
 import { ClassroomConnectorOverlay } from './classroom/ClassroomConnectorOverlay'
 
@@ -1494,7 +1495,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
             answer on it (classroom/MarkingSticky.tsx); the sticky is returned
             to the student from its own transport. */}
         {activeMarkingPairs.length > 0 && editorRef.current && (
-          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
+          <>
+            <SelectedAnswers pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
+            <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
+          </>
         )}
         {/* `position: fixed`. It self-nulls without marking params, so
             non-marking surfaces mounting this document see nothing. */}

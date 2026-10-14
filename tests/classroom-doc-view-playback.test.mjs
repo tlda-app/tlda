@@ -63,6 +63,18 @@ test('parked local doc-view does not leave a fixed panel or reveal a shared slot
   assert.deepEqual(classroomDocViewPlaybackSelection([shared, { ...local, y: -340 }], owner, true, { maxBottom: 1000 }).map(item => item.id), [local.id])
 })
 
+test('an explicit park survives chapter growth until the same doc-view is shown', () => {
+  const shared = shape('fleet-docview', 'shape:shared', { y: 0 })
+  const parked = shape('fleet-docview', 'shape:student-browser-app-local', {
+    y: 1120,
+    meta: { classroomPlaybackPlacement: 'away' },
+  })
+  assert.deepEqual(classroomDocViewPlaybackSelection([shared, parked], owner, true, { maxBottom: 1000 }), [])
+  assert.deepEqual(classroomDocViewPlaybackSelection([shared, parked], owner, true, { maxBottom: 2000 }), [])
+  const shown = { ...parked, y: 0, meta: { classroomPlaybackPlacement: 'here' } }
+  assert.deepEqual(classroomDocViewPlaybackSelection([shared, shown], owner, true, { maxBottom: 2000 }).map(item => item.id), [parked.id])
+})
+
 test('classroom playback mounts its doc-view without admitting fleet panels into document viewports', async () => {
   const { FleetHudRenderGate, VisibilityViewportProvider } = await import('../src/shapes/useIsInViewport.ts')
   const render = (viewportId, shapeType) => renderToStaticMarkup(

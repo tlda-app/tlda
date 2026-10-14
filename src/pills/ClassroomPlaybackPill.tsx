@@ -22,6 +22,7 @@ import { isFleetShapeForOwnerKey } from '../shapes/fleet-ownership'
 import { fleetPanelDefaultProps } from '../shapes/fleet-panel-registry'
 import { CornerButtonSlider, pickCornerSliderIndex } from '../CornerButtonSlider'
 import { chromeConditionClass, useChromeConditionSeverity } from '../chrome/useChromeConditions'
+import { classroomDocViewPlacement } from '../overlays/classroom-doc-view-playback-selection'
 import './ClassroomPlaybackPill.css'
 
 const DRAG_THRESHOLD = 6
@@ -81,6 +82,7 @@ function applyPlacement(editor: Editor, placement: DocViewPlacement, routeScoped
         type: existing.type,
         x: placement === 'above' ? bounds.minLeft : bounds.minLeft - 440,
         y: placement === 'above' ? bounds.minTop - 340 : placement === 'here' ? bounds.minTop : bounds.maxBottom + 120,
+        ...(routeScoped ? { meta: { ...existing.meta, classroomPlaybackPlacement: placement } } : {}),
         props: { ...existing.props, timeControls: 'pinned', userId, deviceId },
       } as any)
       return
@@ -94,6 +96,7 @@ function applyPlacement(editor: Editor, placement: DocViewPlacement, routeScoped
       x: placement === 'above' ? bounds.minLeft : bounds.minLeft - 440,
       y: placement === 'above' ? bounds.minTop - 340 : placement === 'here' ? bounds.minTop : bounds.maxBottom + 120,
       isLocked: false,
+      ...(routeScoped ? { meta: { classroomPlaybackPlacement: placement } } : {}),
       props: {
         ...fleetPanelDefaultProps('fleet-docview'),
         w: 400,
@@ -114,6 +117,8 @@ function currentPlacement(editor: Editor, routeScoped = false): DocViewPlacement
   if (!userId || !deviceId) return null
   const shape = ownedDocView(editor, userId, deviceId, routeScoped)
   if (!shape) return 'off'
+  const explicitPlacement = routeScoped ? classroomDocViewPlacement(shape) : null
+  if (explicitPlacement) return explicitPlacement
   const bounds = getDocumentPageBounds(editor)
   if (!bounds) return 'here'
   const pageBounds = editor.getShapePageBounds(shape.id)

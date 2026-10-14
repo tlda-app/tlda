@@ -15,7 +15,7 @@
  */
 import { useEffect, useState } from 'react'
 import { classroomApi, type Assignment, type ProblemAnswer } from './api'
-import { installSolutionMarking, type MarkableAnswer } from './solutionMarking'
+import { clearOtherStudentAnswers, installSolutionMarking, type MarkableAnswer } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
 import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
@@ -47,13 +47,13 @@ async function submissionPageUrl(contentRef: string, pagePath?: string | null): 
   // 2026-10-09: the flat `homework-bootstrap.html` hint shadowed the fresh
   // `homework-bootstrap/homework-bootstrap.html` the build had just linked and
   // the record called success, so marking extracted answers from a page two
-  // revisions old. `pageFiles` is derived from the current output, so it is
-  // asked first; the hint remains only for the submission that carries its own
-  // page and has no build record.
-  const response = await fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(contentRef)}`))
+  // revisions old. Explicit page-info reads the current output index; bare
+  // project metadata need not contain a page list. The hint remains for work
+  // that carries its own page and has no build record.
+  const response = await fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(contentRef)}?include=page-info`))
   if (response.ok) {
-    const project = await response.json() as { pageFiles?: string[] }
-    const page = project.pageFiles?.[0]
+    const project = await response.json() as { pageInfo?: Array<{ file: string }> }
+    const page = project.pageInfo?.[0]?.file
     if (page) return pageUrl(contentRef, page)
   }
   if (pagePath?.trim()) {
@@ -141,6 +141,9 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
         ? await classroomApi.mySubmission(assignment.id).catch(() => null)
         : null
       if (identity.role === 'student' && ownSubmission?.gradingStatus !== 'returned') return
+      let arrivalStudentId = identity.role === 'instructor'
+        ? new URLSearchParams(window.location.search).get('markingStudent')
+        : null
 
       // One factory per frame, so an answer is imported into the document that
       // actually holds the solution it will sit beside. Built per frame rather
@@ -258,9 +261,15 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
             // not a limitation this accepts, it is the state that obtains once
             // nothing opens unasked — the thirteen were an artifact of opening
             // thirteen things nobody asked for.
-            openAt: identity.role === 'instructor'
-              ? new URLSearchParams(window.location.search).get('markingStudent')
-              : null,
+            openAt: arrivalStudentId,
+            onSelectStudent: studentId => {
+              // A later frame must not reopen the student named by arrival.
+              arrivalStudentId = null
+              for (const otherFrame of window.document.querySelectorAll<HTMLIFrameElement>('iframe')) {
+                const otherDocument = otherFrame.contentDocument
+                if (otherDocument && otherDocument !== frameDocument) clearOtherStudentAnswers(otherDocument, studentId)
+              }
+            },
             // And if they hide back to the collapsed position, it still must
             // not tell them their own marked homework does not exist.
             collapsedLabel: identity.role === 'student' ? 'marked' : undefined,

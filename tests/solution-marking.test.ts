@@ -15,7 +15,7 @@ import type { MarkableAnswer, MarkingRosterEntry } from '../src/classroom/soluti
 // top-level dynamic import, which is what makes vitest treat this file as a
 // suite rather than reporting "no test suite found" while node:test happily
 // prints ticks beside it.
-const { installSolutionMarking, exerciseIdForSolution, hasReturnedWork } = await import('../src/classroom/solutionMarking')
+const { clearOtherStudentAnswers, installSolutionMarking, exerciseIdForSolution, hasReturnedWork } = await import('../src/classroom/solutionMarking')
 
 // Each chapter gets its own JSDOM rather than a bare `createHTMLDocument`,
 // because a document made that way has no `defaultView` — and the code under
@@ -231,6 +231,147 @@ test('picking a second student replaces the first: one answer on screen at a tim
   assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'bo')
   assert.match(shown.current()!.textContent!, /bo/)
   assert.doesNotMatch(shown.current()!.textContent!, /ana/)
+})
+
+test('selecting another student on a different exercise hides the previous student', async () => {
+  const doc = chapter()
+  const shown = new Map<string, string>()
+  installSolutionMarking(doc, {
+    answersFor: answersFor(doc, ['ana', 'bo']),
+    openAt: 'ana',
+    onShow: (exerciseId, answer) => {
+      if (answer) shown.set(exerciseId, answer.studentId)
+      else shown.delete(exerciseId)
+    },
+  })
+  await settle()
+  assert.deepEqual([...shown.values()], ['ana', 'ana'])
+
+  const second = chromeFor(doc, 1)
+  await openList(second)
+  await pickRow(second, 'bo')
+
+  assert.deepEqual([...shown.values()], ['bo'])
+  assert.equal(chromeFor(doc).querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
+})
+
+test('a slow arrival selection cannot expose the old student after another is picked', async () => {
+  const doc = chapter()
+  let release: () => void = () => { throw new Error('arrival has not started') }
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const shown = new Map<string, string>()
+  const loadAnswers = answersFor(doc, ['ana', 'bo'])
+  installSolutionMarking(doc, {
+    answersFor: async exerciseId => {
+      if (exerciseId === 'exr-b') await delayed
+      return loadAnswers(exerciseId)
+    },
+    openAt: 'ana',
+    onShow: (exerciseId, answer) => {
+      if (answer) shown.set(exerciseId, answer.studentId)
+      else shown.delete(exerciseId)
+    },
+  })
+  await settle()
+  const first = chromeFor(doc)
+  await openList(first)
+  await pickRow(first, 'bo')
+  release()
+  await settle()
+
+  assert.deepEqual([...shown.values()], ['bo'])
+  assert.equal(chromeFor(doc, 1).querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
+})
+
+for (const hide of [false, true]) test(`a slow same-exercise arrival cannot replace an explicit ${hide ? 'hide' : 'student choice'}`, async () => {
+  const doc = chapter()
+  let release: () => void = () => { throw new Error('arrival has not started') }
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let arrival = true
+  const shown = new Map<string, string>()
+  const loadAnswers = answersFor(doc, ['ana', 'bo'])
+  installSolutionMarking(doc, {
+    answersFor: async exerciseId => {
+      if (exerciseId === 'exr-a' && arrival) {
+        arrival = false
+        await delayed
+      }
+      return loadAnswers(exerciseId)
+    },
+    openAt: 'ana',
+    onShow: (exerciseId, answer) => {
+      if (answer) shown.set(exerciseId, answer.studentId)
+      else shown.delete(exerciseId)
+    },
+  })
+  const first = chromeFor(doc)
+  await openList(first)
+  await pickRow(first, 'bo')
+  if (hide) {
+    await openList(first)
+    await pickRow(first, 'bo')
+  }
+  release()
+  await settle()
+  assert.deepEqual([...shown.values()], hide ? [] : ['bo'])
+  assert.equal(first.querySelector('.tlda-marking-pick-label')?.textContent, hide ? 'no answer' : 'bo')
+})
+
+test('a student choice clears other students from the other participating document', async () => {
+  const docs = [chapter(), chapter()]
+  const shown = new Map<string, string>()
+  for (const [index, doc] of docs.entries()) installSolutionMarking(doc, {
+    answersFor: answersFor(doc, ['ana', 'bo']),
+    openAt: 'ana',
+    onSelectStudent: studentId => {
+      for (const other of docs) if (other !== doc) clearOtherStudentAnswers(other, studentId)
+    },
+    onShow: (exerciseId, answer) => {
+      const key = `${index}:${exerciseId}`
+      if (answer) shown.set(key, answer.studentId)
+      else shown.delete(key)
+    },
+  })
+  await settle()
+  assert.deepEqual([...shown.values()], ['ana', 'ana', 'ana', 'ana'])
+  const secondDocument = chromeFor(docs[1])
+  await openList(secondDocument)
+  await pickRow(secondDocument, 'bo')
+  assert.deepEqual([...shown.values()], ['bo'])
+  assert.equal(docs[0].querySelectorAll('.tlda-marking-pair').length, 0)
+})
+
+test('a pending replacement cannot leave the previous student beside a faster new answer', async () => {
+  const doc = chapter()
+  let release: () => void = () => { throw new Error('replacement has not started') }
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const shown = new Map<string, string>()
+  const loadAnswers = answersFor(doc, ['ana', 'bo'])
+  installSolutionMarking(doc, {
+    answersFor: async exerciseId => (await loadAnswers(exerciseId)).map(answer => ({
+      ...answer,
+      load: async () => {
+        if (exerciseId === 'exr-a' && answer.studentId === 'bo') await delayed
+        return answer.load()
+      },
+    })),
+    openAt: 'ana',
+    onShow: (exerciseId, answer) => {
+      if (answer) shown.set(exerciseId, answer.studentId)
+      else shown.delete(exerciseId)
+    },
+  })
+  await settle()
+  await openList(chromeFor(doc))
+  await pickRow(chromeFor(doc), 'bo')
+  await openList(chromeFor(doc, 1))
+  await pickRow(chromeFor(doc, 1), 'bo')
+  assert.deepEqual([...shown.values()], ['bo'], 'only the loaded new answer is visible while the replacement waits')
+  release()
+  await settle()
+  assert.deepEqual([...shown.values()], ['bo', 'bo'])
 })
 
 // OPENING ON THE STUDENT THE GRADEBOOK NAMED.

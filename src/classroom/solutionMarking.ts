@@ -152,6 +152,8 @@ export interface SolutionMarkingOptions {
    * exactly when there is nobody to show.
    */
   onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null, picked: boolean) => void
+  /** A deliberate student choice, so the owner can clear its other frames. */
+  onSelectStudent?: (studentId: string) => void
   /**
    * What the label says with nobody picked when there IS an answer to show.
    *
@@ -180,6 +182,15 @@ export interface SolutionMarkingOptions {
    * as his 4:18 spec.
    */
   openAt?: string | null
+}
+
+/** Keep every participating callout on the student the reader just chose. */
+export function clearOtherStudentAnswers(doc: Document, studentId: string): void {
+  for (const chrome of doc.querySelectorAll(`.${PICK_CLASS}`)) {
+    const selection = doc.createEvent('CustomEvent')
+    selection.initCustomEvent('tlda-marking-student', false, false, studentId)
+    chrome.dispatchEvent(selection)
+  }
 }
 
 function installStyle(doc: Document) {
@@ -558,6 +569,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // Nobody picked is "no student's answer", which is where every callout
     // starts and what picking the shown student again returns to.
     let selectedId: string | null = null
+    let initialSelectionAllowed = true
     let answers: MarkableAnswer[] | null = null
     let roster: MarkingRosterEntry[] | null = null
     let listOpen = false
@@ -710,7 +722,15 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             event.stopPropagation()
             // Picking the shown student again hides them: the way back to
             // nobody is the same row, not a second control.
+            initialSelectionAllowed = false
             selectedId = row.studentId === selectedId ? null : row.studentId
+            // The old answer stops being selected now, not when the next
+            // student's possibly slower fetch finishes.
+            options.onShow?.(exerciseId, null, null, null, true)
+            if (selectedId) {
+              clearOtherStudentAnswers(doc, selectedId)
+              options.onSelectStudent?.(selectedId)
+            }
             closeList()
             void renderSelection(true)
           })
@@ -723,6 +743,13 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // via an event rather than shared state, so teardown is just removing the
     // element that listens.
     chrome.addEventListener('tlda-marking-close', closeList)
+    chrome.addEventListener('tlda-marking-student', event => {
+      initialSelectionAllowed = false
+      if (!selectedId || selectedId === (event as CustomEvent<string>).detail) return
+      selectedId = null
+      closeList()
+      void renderSelection()
+    })
 
     const toggleList = async () => {
       if (listOpen) {
@@ -796,7 +823,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     void (async () => {
       if (!options.openAt && !options.collapsedLabel) return void renderSelection()
       answers ??= await options.answersFor(exerciseId)
-      if (options.openAt && answers.some(answer => answer.studentId === options.openAt)) {
+      if (initialSelectionAllowed && options.openAt && answers.some(answer => answer.studentId === options.openAt)) {
         selectedId = options.openAt
       }
       await renderSelection()
