@@ -135,11 +135,15 @@ callout carries a ✎ button that lists the class for that exercise
 (`src/classroom/solutionMarking.ts`). That list is the only control.
 
 Picking a student's answer from it opens a sticky in the marker's own layer,
-Mine, holding two locked `html-snapshot` shapes
-(`src/classroom/MarkingSticky.tsx`): a copy of the solution laid exactly over
-the solution in the chapter, and a copy of the answer beside it on the right,
-at the same scale. They are placed as the recording starts, so the sticky
-replays over them. This is the only rendering of a student's answer on the
+Mine. The recording starts inside the pick's own click, because that is when a
+browser lets the page ask for the microphone (Safari refuses the request made
+later). The answer is fetched meanwhile, and two locked `html-snapshot` shapes
+are then placed into the running sticky (`src/classroom/MarkingSticky.tsx`): a
+copy of the solution laid exactly over the solution in the chapter, and a copy
+of the answer beside it on the right, at the same scale, so the sticky replays
+over them. Wrapped, a marking sticky rests with its left edge where the answer
+copy was, just right of the solution column, so the column and its ✎ stay
+clear. This is the only rendering of a student's answer on the
 page; when the sticky is wrapped or discarded the pick clears. Everyone with
 an identity has a Mine; an instructor's is the same per-person room a
 student's is, keyed on their id, and nobody's page mounts anybody else's

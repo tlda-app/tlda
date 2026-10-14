@@ -111,17 +111,14 @@ function wrappedMeta({ marks, thread, readerRole, roomId }: {
 }
 
 /**
- * How far right of the solution copy the answer copy sits, in the layer's page
- * units: one column plus the gap. Zero when the sticky did not open holding
- * both, or either copy has already gone.
+ * Where the answer copy's left edge sits, in the layer's page units: just
+ * right of the solution column. Null when the sticky did not open holding
+ * both copies, or the answer copy has already gone.
  */
-function besideSolution(editor: Editor, seed: TLShapePartial[]): number {
+function besideSolution(editor: Editor, seed: TLShapePartial[]): number | null {
   const [solution, answer] = seed
-  if (!solution || !answer) return 0
-  const solutionBounds = editor.getShapePageBounds(solution.id as TLShapeId)
-  const answerBounds = editor.getShapePageBounds(answer.id as TLShapeId)
-  if (!solutionBounds || !answerBounds) return 0
-  return Math.max(0, answerBounds.x - solutionBounds.x)
+  if (!solution || !answer) return null
+  return editor.getShapePageBounds(answer.id as TLShapeId)?.x ?? null
 }
 
 function OpenSticky({
@@ -292,10 +289,13 @@ function OpenSticky({
       // its header — measured 2026-10-14: the press that should open the list
       // for the next student selected the sticky instead. The sticky is an
       // object that starts next to what it was written over
-      // (docs/layer-to-frame.md), so it is shifted right by one column: the
-      // distance from the solution copy to the answer copy. `originX` stays
-      // where the recording was made, so it shows exactly what was written.
-      const beside = marks ? besideSolution(editor, seed) : 0
+      // (docs/layer-to-frame.md), so its left edge goes where the answer copy
+      // was: just right of the solution column. Measured as the column's own
+      // edge rather than as a shift of the frame, because ink left of the
+      // solution widens the frame leftwards and a shifted frame still covered
+      // the ✎ of the exercises below. `originX` stays where the recording was
+      // made, so it shows exactly what was written.
+      const beside = marks ? besideSolution(editor, seed) : null
       editor.run(() => {
         editor.deleteShapes(written)
         editor.createShape({
@@ -303,7 +303,7 @@ function OpenSticky({
           // shape this app creates is named the same way.
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           type: 'av-sticky' as any,
-          x: frame.x + beside,
+          x: beside ?? frame.x,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
           meta: wrappedMeta({ marks, thread, readerRole, roomId }),
