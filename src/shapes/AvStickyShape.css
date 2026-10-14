@@ -42,8 +42,8 @@
   box-sizing: border-box;
   overflow: auto;
   padding: 22px 8px 6px;
-  background: var(--color-panel, #fff);
-  color: var(--text);
+  background: var(--tl-color-panel);
+  color: var(--tl-color-text);
   font-size: 13px;
   line-height: 1.4;
   user-select: text;
@@ -58,8 +58,8 @@
   right: 4px;
   z-index: 1;
   border: none;
-  background: var(--color-panel, #fff);
-  color: inherit;
+  background: var(--tl-color-panel);
+  color: var(--tl-color-text);
   font-size: 10px;
   padding: 2px 4px;
   cursor: pointer;
