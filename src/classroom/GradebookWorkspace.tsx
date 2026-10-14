@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { classroomApi, type Assignment, type CourseStatus, type RepairLink } from './api'
 import { cellLabel, countLabel } from './markingLabels'
 import { markingHomeworkHref, returnedHomeworkHref } from './returnedHomeworkLink'
@@ -130,51 +130,36 @@ export function GradebookWorkspace() {
     ? presentationRoute(window.location.pathname, window.location.search)?.basePath || documentBase('')
     : undefined
 
-  // An instructor opens a submission to mark it. A student opens their own work,
-  // which is a different surface and the only one they may reach.
-  const open = (assignmentId: string, studentId: string, state?: string) => {
+  // A student opens their own work, which is a different surface and the only
+  // one they may reach.
+  const openOwn = (assignmentId: string, state?: string) => {
     const next = new URLSearchParams(window.location.search)
     const assignment = data.assignments.find(candidate => candidate.id === assignmentId)
-    if (isStudent) {
-      const returnedHref = state === 'returned' && assignment
-        ? returnedHomeworkHref(window.location.href, assignment, courseId, publicationBase)
-        : null
-      if (returnedHref) return returnedHref
-      next.delete('course')
-      next.set('workspace', 'classroom-work')
-      next.set('assignment', assignmentId)
-      return `?${next}`
-    }
-    const markingHref = assignment
-      ? markingHomeworkHref(window.location.href, assignment, courseId, studentId, publicationBase)
+    const returnedHref = state === 'returned' && assignment
+      ? returnedHomeworkHref(window.location.href, assignment, courseId, publicationBase)
       : null
-    if (markingHref) return markingHref
+    if (returnedHref) return returnedHref
     next.delete('course')
-    // AN INSTRUCTOR OPENS THE SOLUTION CHAPTER, NOT A MODE.
-    //
-    // Skip: "It's just supposed to look like the ordinary solution chapter — it
-    // is the solution chapter — and it's not a mode." This sent him to
-    // `?workspace=classroom-problems`, which is that mode, so the one link he
-    // uses to reach a submission landed on the surface he rejected.
-    //
-    // `course` is KEPT. It was deleted here, and the marking layer cannot mount
-    // without it: the chapter asks `/api/classroom/me?course=…` before it
-    // installs, and with no course that answers 400, the identity comes back
-    // null, and the install returns early. So the link that opened marking was
-    // also the link that guaranteed there was none.
-    next.delete('compareDoc')
-    next.delete('markingCourse')
-    next.delete('markingAssignment')
-    next.delete('markingStudent')
-    next.delete('assignment')
-    next.delete('workspace')
-    next.set('course', courseId)
-    // The student whose cell he clicked. The chapter opens its arrows on that
-    // person rather than at "no student's answer", which is the only thing this
-    // link says that the chapter's own URL does not.
-    next.set('student', studentId)
-    if (assignment?.solutionsDocKey) next.set('project', assignment.solutionsDocKey)
+    next.set('workspace', 'classroom-work')
+    next.set('assignment', assignmentId)
     return `?${next}`
+  }
+
+  // AN INSTRUCTOR OPENS THE HOMEWORK PAGE, NOT A MODE AND NOT A STUDENT.
+  //
+  // Skip: "It's just supposed to look like the ordinary solution chapter — it
+  // is the solution chapter — and it's not a mode." And on a link that named
+  // the student: "THERE IS SUPPOSED TO BE A URL FOR A SINGLE HW WHERE I HAVE
+  // THE ABILITY TO MARK." Every cell of an assignment opens the same page;
+  // the student is picked there, on each solution callout. An assignment with
+  // no book page has nowhere to mark, and says so instead of linking.
+  const markingHref = (assignmentId: string) => {
+    const assignment = data.assignments.find(candidate => candidate.id === assignmentId)
+    return assignment ? markingHomeworkHref(window.location.href, assignment, courseId, publicationBase) : null
+  }
+  const markingLink = (assignmentId: string, label: ReactNode) => {
+    const href = markingHref(assignmentId)
+    return href ? <a href={href}>{label}</a> : <span title="This assignment has no homework page to mark on">{label}</span>
   }
 
   const counts = <div className="classroomCounts">
@@ -200,7 +185,7 @@ export function GradebookWorkspace() {
             <td>{cell?.submittedAt ? new Date(cell.submittedAt).toLocaleString() : '—'}</td>
             <td><span className="statusChip">{cellLabel(cell?.state || 'not-submitted')}</span></td>
             <td>{cell?.contentRef
-              ? <a href={open(assignment.id, mine.id, cell.state)}>Open your work</a>
+              ? <a href={openOwn(assignment.id, cell.state)}>Open your work</a>
               : <a href={`?workspace=classroom-work&assignment=${encodeURIComponent(assignment.id)}`}>Hand it in</a>}</td>
           </tr>
         })}</tbody>
@@ -239,12 +224,12 @@ export function GradebookWorkspace() {
         <td>{cell.submittedAt ? new Date(cell.submittedAt).toLocaleString() : 'Recorded'}</td>
         <td><span className="statusChip">{cellLabel(cell.state)}</span></td>
         <td><span className={`classroomBuildStatus build-${cell.buildStatus || 'unknown'}`}>{cell.buildStatus || 'unknown'}</span>{cell.buildAt && <><br/><small>{new Date(cell.buildAt).toLocaleString()}</small></>}</td>
-        <td><a href={open(cell.assignmentId, student.id)}>Open submitted work</a></td>
+        <td>{markingLink(cell.assignmentId, 'Open submitted work')}</td>
       </tr>)}</tbody>
     </table>
     <h2>Roster</h2>
     <table className="classroomTable"><thead><tr><th>Student</th>{data.assignments.map(a => <th key={a.id}>{a.title}<br/><small>Due {new Date(a.dueAt).toLocaleString()}</small></th>)}<th>File emailed work</th><th>Access<br/><small>Send when they cannot get in</small></th></tr></thead>
-      <tbody>{data.rows.map(row => <tr key={row.id}><th>{row.displayName}{row.universityLogin && <><br/><small>{row.universityLogin}</small></>}</th>{row.assignments.map(cell => <td key={cell.assignmentId} className={`state-${cell.state}`}>{cell.state === 'not-submitted' || !cell.contentRef ? cellLabel('not-submitted') : <a href={open(cell.assignmentId,row.id)}>{cellLabel(cell.state)}<br/><small>{cell.submittedAt && new Date(cell.submittedAt).toLocaleString()}</small></a>}</td>)}<SubmissionUploadCell courseId={courseId} studentId={row.id} assignments={data.assignments} onUploaded={refresh} /><RepairLinkCell courseId={courseId} studentId={row.id} project={classProject} /></tr>)}</tbody>
+      <tbody>{data.rows.map(row => <tr key={row.id}><th>{row.displayName}{row.universityLogin && <><br/><small>{row.universityLogin}</small></>}</th>{row.assignments.map(cell => <td key={cell.assignmentId} className={`state-${cell.state}`}>{cell.state === 'not-submitted' || !cell.contentRef ? cellLabel('not-submitted') : markingLink(cell.assignmentId, <>{cellLabel(cell.state)}<br/><small>{cell.submittedAt && new Date(cell.submittedAt).toLocaleString()}</small></>)}</td>)}<SubmissionUploadCell courseId={courseId} studentId={row.id} assignments={data.assignments} onUploaded={refresh} /><RepairLinkCell courseId={courseId} studentId={row.id} project={classProject} /></tr>)}</tbody>
     </table>
   </main>
 }

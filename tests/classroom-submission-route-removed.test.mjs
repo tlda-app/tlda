@@ -154,18 +154,21 @@ test('every gradebook submission entry opens the solution chapter, never the sub
       assert.doesNotMatch(href, /markingCourse/, `no entry carries the deleted canvas param: ${href}`)
       assert.doesNotMatch(href, /markingAssignment/, `no entry carries the deleted canvas param: ${href}`)
     }
-    // The assignment with a book page opens that page with the student named.
+    // The assignment with a book page opens that page, and names no student:
+    // the student is picked on the page. "THERE IS SUPPOSED TO BE A URL FOR A
+    // SINGLE HW WHERE I HAVE THE ABILITY TO MARK."
     const full = anchors.find(anchor => anchor.textContent.includes('Open submitted work')
       && anchor.closest('tr').textContent.includes('Full homework'))
     assert.ok(full, 'the submitted assignment has an entry link')
     assert.match(full.getAttribute('href'), new RegExp(`^/docs/${FULL.solutionsDocKey}/`))
-    assert.match(full.getAttribute('href'), /markingStudent=ada/)
-    // Without a book page the cell falls back to the solutions document itself.
-    const fallback = anchors.find(anchor => anchor.textContent.includes('Open submitted work')
-      && anchor.closest('tr').textContent.includes('Fallback homework'))
-    assert.ok(fallback, 'the fallback assignment has an entry link')
-    assert.match(fallback.getAttribute('href'), new RegExp(`project=${FALLBACK.solutionsDocKey}`))
-    assert.match(fallback.getAttribute('href'), /student=bo/)
+    assert.match(full.getAttribute('href'), /[?&]marking=1/)
+    assert.doesNotMatch(full.getAttribute('href'), /markingStudent|student=/)
+    // Without a book page there is nowhere to mark, and the cell says so
+    // instead of linking somewhere else.
+    const fallbackRow = [...document.querySelectorAll('tr')].find(row => row.textContent.includes('Fallback homework'))
+    assert.ok(fallbackRow, 'the fallback assignment is listed')
+    assert.equal(fallbackRow.querySelector('a[href]'), null, 'an assignment with no homework page linked somewhere')
+    assert.ok(fallbackRow.querySelector('[title*="no homework page"]'), 'the cell does not say why there is no link')
   } finally {
     cleanup()
   }

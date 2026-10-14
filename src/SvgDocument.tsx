@@ -160,9 +160,6 @@ import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
 import { MarkingSticky } from './classroom/MarkingSticky'
-import { SelectedAnswers } from './classroom/SelectedAnswers'
-import { MarkingLifecycle } from './classroom/MarkingLifecycle'
-import { ClassroomConnectorOverlay } from './classroom/ClassroomConnectorOverlay'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
 // config's licenseKey. Both come from the server-injected config (activeConfig).
@@ -364,7 +361,6 @@ interface SvgDocumentEditorProps {
   document: SvgDocument
   roomId: string
   initialCamera?: { x: number; y: number; z: number; page?: string; sourcePath?: string; hasPosition?: boolean }
-  classroomMarking?: boolean
   /** Hide this room's annotations, leaving the document. The book's layer, switched off. */
   annotationsHidden?: boolean
   onEditorMount?: (editor: Editor | null) => void
@@ -712,7 +708,7 @@ function EmergencyDumpRescue({ editor, documentName }: { editor: Editor; documen
   )
 }
 
-export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMarking = false, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
+export function SvgDocumentEditor({ document, roomId, initialCamera, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
   // Initialize signal connection (signals via HTTP POST + @tldraw/sync custom messages)
   useSignalInit(document.name)
   useRuntimeErrorProbe(document)
@@ -1494,22 +1490,9 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, classroomMa
         {/* Picking a student opens a marking sticky with the solution and the
             answer on it (classroom/MarkingSticky.tsx); the sticky is returned
             to the student from its own transport. */}
-        {activeMarkingPairs.length > 0 && editorRef.current && (
-          <>
-            <SelectedAnswers pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
-            <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
-          </>
+        {editorRef.current && (
+          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} projectName={projectName} />
         )}
-        {/* `position: fixed`. It self-nulls without marking params, so
-            non-marking surfaces mounting this document see nothing. */}
-        <MarkingLifecycle />
-        {classroomMarking && editorRef.current && document.pages[0]?.shapeId && document.pages[1]?.shapeId && (
-        <ClassroomConnectorOverlay
-          editor={editorRef.current}
-          submissionShapeId={document.pages[0].shapeId}
-          solutionShapeId={document.pages[1].shapeId}
-        />
-      )}
       {screenshotCapture && editorRef.current && (
         <ScreenshotCapture
           mainEditor={editorRef.current}

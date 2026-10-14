@@ -128,13 +128,22 @@ Limits of step 1, as built:
 
 ## Marking (built)
 
-Picking a student's answer from a solution's marking list opens a sticky in
-the marker's own layer, Mine, holding two locked `html-snapshot` shapes
+The marking page is the homework page itself, opened from the gradebook with
+`?course=<course>&marking=1` (`src/classroom/returnedHomeworkLink.ts`). The
+URL names the homework, never a student. As an instructor, each solution
+callout carries a ✎ button that lists the class for that exercise
+(`src/classroom/solutionMarking.ts`). That list is the only control.
+
+Picking a student's answer from it opens a sticky in the marker's own layer,
+Mine, holding two locked `html-snapshot` shapes
 (`src/classroom/MarkingSticky.tsx`): a copy of the solution laid exactly over
 the solution in the chapter, and a copy of the answer beside it on the right,
 at the same scale. They are placed as the recording starts, so the sticky
-replays over them. Everyone with an identity has a Mine; an instructor's is
-the same per-person room a student's is, keyed on their id.
+replays over them. This is the only rendering of a student's answer on the
+page; when the sticky is wrapped or discarded the pick clears. Everyone with
+an identity has a Mine; an instructor's is the same per-person room a
+student's is, keyed on their id, and nobody's page mounts anybody else's
+layer.
 
 A copy (`src/sticky/htmlSnapshot.ts`, shape in `src/shapes/HtmlSnapshotShape.tsx`)
 is real HTML: the callout unfolded, its stylesheets carried as text, its SVG

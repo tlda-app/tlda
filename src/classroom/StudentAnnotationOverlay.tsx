@@ -8,7 +8,6 @@ import { recordingElapsedMs } from '../recording/recorder'
 import { studentOverlayRoomId } from './studentOverlayRoom'
 import { markingLayerCaptures } from './markingCapture'
 import './StudentAnnotationOverlay.css'
-import { isStampedMarkingShapeType, markingTag, type MarkingIdentity } from './gradingWorkspace'
 
 // A student's own annotation layer, over the book.
 //
@@ -125,8 +124,6 @@ interface StudentAnnotationOverlayProps {
   camera?: { x: number; y: number; z: number }
   /** Limit the transparent canvas to one rectangle in its containing editor. */
   bounds?: { left: number; top: number; width: number; height: number }
-  /** Exact answer identity stamped on instructor-created marking shapes. */
-  markingIdentity?: MarkingIdentity
 }
 
 /**
@@ -166,7 +163,6 @@ export function AnnotationLayerCanvas({
   onEditorRelease,
   camera: explicitCamera,
   bounds,
-  markingIdentity,
 }: AnnotationLayerCanvasProps) {
   const overlayRootRef = useRef<HTMLDivElement>(null)
   // Whether the camera is owned outside this component. A boolean, not the
@@ -180,15 +176,16 @@ export function AnnotationLayerCanvas({
   // selection and scroll reach the surface underneath. And on the risk of
   // getting the boundary wrong: "if we sont like it we'll change it."
   //
+  // Over the book this used to capture whenever the layer was the write
+  // target, whatever the tool. Measured by Skip on his marking page,
+  // 2026-10-14, with Mine as the target: "i can scroll freely but clicking on
+  // stuff doesnt do shit" — the chapter's own controls (the solution pick
+  // lists among them) were under a sheet that took every click. The sheet
+  // takes the pointer only while a mark-making tool is up; with the select
+  // tool, the shapes on it (stickies, copies) still take their own pointer
+  // through `.tl-html-container`, see the stylesheet.
   const currentToolId = useValue('overlay tool', () => bookEditor?.getCurrentToolId() ?? 'select', [bookEditor])
-  const capturing = cameraIsExternal
-    // Composited over a pane: the pane is a live surface with its own pan, zoom,
-    // text selection and page interaction, and swallowing those would leave it
-    // frozen under a layer that only wanted the pen.
-    ? isWriteTarget && markingLayerCaptures(currentToolId)
-    // Over the book, unchanged: the write target captures, and the effect that
-    // carries gestures back to the book is what keeps the book usable.
-    : isWriteTarget
+  const capturing = isWriteTarget && markingLayerCaptures(currentToolId)
   const [overlayEditor, setOverlayEditor] = useState<Editor | null>(null)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
   const tools = useMemo(() => DOCUMENT_TOOLS, [])
@@ -334,6 +331,7 @@ export function AnnotationLayerCanvas({
       ref={overlayRootRef}
       className="studentAnnotationOverlay"
       data-capturing={capturing ? 'true' : 'false'}
+      data-write-target={isWriteTarget ? 'true' : 'false'}
       data-tool={currentToolId}
       data-visible={visible ? 'true' : 'false'}
       style={bounds ? ({
@@ -395,19 +393,9 @@ export function AnnotationLayerCanvas({
           // across time the recording does not contain.
           const stopStamping = editor.sideEffects.registerAfterCreateHandler('shape', (shape, source) => {
             if (source !== 'user') return
-            const tag = markingIdentity && isStampedMarkingShapeType(shape.type)
-              ? markingTag(markingIdentity)
-              : undefined
             const t = shape.meta?.t == null ? recordingElapsedMs() : null
-            if (!tag && t == null) return
-            editor.store.update(shape.id, s => ({
-              ...s,
-              meta: {
-                ...s.meta,
-                ...(tag ? { classroomMarking: { ...tag } } : {}),
-                ...(t == null ? {} : { t }),
-              },
-            }))
+            if (t == null) return
+            editor.store.update(shape.id, s => ({ ...s, meta: { ...s.meta, t } }))
           })
           return () => { stopStamping(); setOverlayEditor(null); onEditorRelease?.(editor) }
         }}

@@ -246,10 +246,11 @@ function DocumentApp() {
     if (!recordsByDefault({
       classroom: isClassroomSurface(),
       classroomRole,
-      // Marking has its own explicit recording session: `+` starts a take and
-      // Send returns that take with the marks. Starting the general classroom
-      // recorder first occupies the single recorder and makes `+` a no-op.
-      marking: new URLSearchParams(window.location.search).has('markingStudent'),
+      // Marking has its own recording: picking a student's answer opens a
+      // sticky that records alongside whatever else runs. A homework page
+      // opened from the gradebook to mark it (`marking` in its URL,
+      // `returnedHomeworkLink.ts`) must not also start a lecture recording.
+      marking: new URLSearchParams(window.location.search).has('marking'),
       permissionKnown: presenterPermissionKnown,
       canPublish: recordingPermission,
     })) return

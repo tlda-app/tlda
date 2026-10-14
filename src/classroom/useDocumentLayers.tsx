@@ -4,14 +4,13 @@ import type { Editor } from 'tldraw'
 import { StudentAnnotationOverlay } from './StudentAnnotationOverlay'
 import { studentOverlayRoomId } from './studentOverlayRoom'
 import { StickyBar } from '../sticky/StickyBar'
-import { classroomApi, type ClassroomIdentity, type StatusRow } from './api'
+import { classroomApi, type ClassroomIdentity } from './api'
 import {
   registerLayer,
   registeredLayers,
   unregisterLayer,
   readerLayers,
-  studentLayers,
-  teacherLayers,
+  memberLayers,
   setLayerVisible,
   setWriteTarget,
   type BookLayerState,
@@ -52,7 +51,6 @@ export function useDocumentLayers({
   // identity, and identity is asked for asynchronously, so this is the state
   // before the answer arrives rather than a guess at it.
   const [layers, setLayers] = useState<BookLayerState>(readerLayers)
-  const [classroomRoster, setClassroomRoster] = useState<StatusRow[]>([])
   const [overlayEditors, setOverlayEditors] = useState<Map<BookLayerId, Editor>>(new Map())
   const [trackedSelectionCount, setTrackedSelectionCount] = useState(0)
   const [moveError, setMoveError] = useState('')
@@ -69,31 +67,14 @@ export function useDocumentLayers({
     return () => { cancelled = true }
   }, [])
 
-  // Which course's roster a teacher composites. Read once: changing student
-  // rewrites the URL, and re-reading it here would fight that. No default —
-  // absent means absent, because a fallback here shows a teacher the wrong
-  // students' work with no error.
-  const courseId = useMemo(() => new URLSearchParams(window.location.search).get('course') || '', [])
-
-  useEffect(() => {
-    if (identity?.role !== 'instructor' || !courseId) return
-    let cancelled = false
-    classroomApi.status(courseId)
-      .then(status => { if (!cancelled) setClassroomRoster(status.rows) })
-      .catch(() => { if (!cancelled) setClassroomRoster([]) })
-    return () => { cancelled = true }
-  }, [identity?.role, courseId])
-
   // Which layers this reader has. Derived from what rooms they actually have,
-  // not from their role in the abstract. The set is derived; the two selections
-  // over it are the reader's and are held — so the held selections are dropped
-  // at the moment the base changes, during render rather than in an effect, so
-  // no frame is drawn offering choices from the previous reader's layers.
-  const baseLayers = useMemo(() => {
-    if (identity?.role === 'student') return studentLayers()
-    if (identity?.role === 'instructor') return teacherLayers(classroomRoster)
-    return readerLayers()
-  }, [identity?.role, classroomRoster])
+  // not from their role in the abstract: anyone with an identity has the book's
+  // layer and their own, and nobody has anybody else's. The set is derived; the
+  // two selections over it are the reader's and are held — so the held
+  // selections are dropped at the moment the base changes, during render rather
+  // than in an effect, so no frame is drawn offering choices from the previous
+  // reader's layers.
+  const baseLayers = useMemo(() => identity ? memberLayers() : readerLayers(), [identity])
 
   // WHO IS READING CHANGING IS NOT WHAT IS OPEN CHANGING, and this used to
   // treat them as one event.
@@ -115,9 +96,7 @@ export function useDocumentLayers({
   const mineLayer = layers.layers.find(l => l.id === 'mine')
   const commonVisible = layers.layers.find(l => l.id === 'common')?.visible ?? true
 
-  // Which canvas holds which layer. Named rather than derived by complement:
-  // "the other editor" is only right while there are exactly two layers, and a
-  // teacher's view already has three.
+  // Which canvas holds which layer.
   const editorForLayer = useCallback((id: BookLayerId) => (
     id === 'common' ? documentEditor : overlayEditors.get(id) ?? null
   ), [documentEditor, overlayEditors])
@@ -234,18 +213,15 @@ export function useDocumentLayers({
     : identity?.role === 'instructor' ? identity.instructorId
     : null
 
-  // Which sync room holds a layer: the book's own for `common`, a person's
-  // overlay room otherwise. A sticky's recording is filed in its layer's room.
+  // Which sync room holds a layer: the book's own for `common`, the reader's
+  // overlay room for `mine`. A sticky's recording is filed in its layer's room.
   const roomForLayer = (id: BookLayerId): string | null => {
     if (id === 'common') return roomId
-    if (id === 'mine') return mineOwnerId ? studentOverlayRoomId(roomId, mineOwnerId) : null
-    return studentOverlayRoomId(roomId, id.slice('student:'.length))
+    return mineOwnerId ? studentOverlayRoomId(roomId, mineOwnerId) : null
   }
 
-  // The overlay rooms. Each reader has their own; an instructor composites the
-  // readable student layers over the document, with visibility from the one
-  // layer menu rather than a serial tab to flick through. A reader with neither
-  // credential gets no overlay and no control, and the document is unchanged.
+  // The overlay room: the reader's own. A reader with no identity gets no
+  // overlay and no control, and the document is unchanged.
   const overlays = (
     <>
       {mineOwnerId && (
@@ -272,22 +248,6 @@ export function useDocumentLayers({
         targetMine={targetMine}
         readerRole={identity?.role ?? null}
       />
-      {identity?.role === 'instructor' && courseId && classroomRoster.map(student => {
-        const layerId = `student:${student.id}` as const
-        const layer = layers.layers.find(candidate => candidate.id === layerId)
-        return (
-          <StudentAnnotationOverlay
-            key={`${resetKey}:${student.id}`}
-            bookRoomId={roomId}
-            studentId={student.id}
-            bookEditor={documentEditor}
-            visible={layer?.visible ?? true}
-            isWriteTarget={false}
-            onEditorMount={editor => rememberOverlayEditor(layerId, editor)}
-            onEditorRelease={editor => releaseOverlayEditor(layerId, editor)}
-          />
-        )
-      })}
     </>
   )
 

@@ -35,9 +35,5 @@ export function useClassroomManifest() {
 }
 
 export function shouldLoadClassroomManifest(params: URLSearchParams, hasClassroomToken: boolean) {
-  return Boolean(
-    params.get('project')
-    && hasClassroomToken
-    && !params.get('markingCourse')
-  )
+  return Boolean(params.get('project') && hasClassroomToken)
 }

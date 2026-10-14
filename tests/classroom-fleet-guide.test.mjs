@@ -12,13 +12,8 @@ test('the fleet guide is suppressed on every classroom document route', () => {
   // raised on 2026-09-28.
   assert.equal(shouldSuppressFleetGuide('?workspace=classroom-work&assignment=hw1'), true)
   assert.equal(shouldSuppressFleetGuide('?workspace=classroom-work&assignment=hw1&student=ada'), true)
-  // Instructor marking surfaces.
-  assert.equal(shouldSuppressFleetGuide('?workspace=classroom-problems&assignment=hw1'), true)
-  assert.equal(
-    shouldSuppressFleetGuide('?project=hw1-ada&compareDoc=hw1-sol&markingCourse=qtm285&markingAssignment=hw1&markingStudent=ada'),
-    true,
-  )
-  assert.equal(shouldSuppressFleetGuide('?project=hw1-ada&markingCourse=qtm285'), true)
+  // The instructor's marking page is a course page.
+  assert.equal(shouldSuppressFleetGuide('?course=qtm285&marking=1'), true)
 })
 
 test('the fleet guide still runs on workshop routes', () => {

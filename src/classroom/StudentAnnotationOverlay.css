@@ -13,12 +13,23 @@
   background: transparent;
 }
 
-/* The write target takes pointer input. Exactly one layer does, and which one
- * is a selection the reader made — never inferred from the tool they picked. */
+/* The write target takes pointer input while a mark-making tool is up. Exactly
+ * one layer is the write target, and which one is a selection the reader made.
+ * Which tool is up decides whether the sheet or the page underneath gets the
+ * pointer (`markingLayerCaptures`). */
 .studentAnnotationOverlay[data-capturing='true'] {
   pointer-events: auto;
   /* Its controls must remain visible above copies in inactive layers. */
   z-index: 201;
+}
+
+/* The objects ON the write target keep their own pointer when the sheet does
+ * not: a sticky's transport and Return button, a copied callout. The sheet is
+ * transparent to the page between them, so the page's own controls still work
+ * with the select tool. Only the write target: another layer's objects are
+ * read, not operated. */
+.studentAnnotationOverlay[data-capturing='false'][data-write-target='true'] .tl-html-container {
+  pointer-events: all;
 }
 
 /* Hiding a layer hides it. It deletes nothing, and it changes nobody else's

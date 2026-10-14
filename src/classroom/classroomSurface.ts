@@ -32,18 +32,17 @@ export function isClassroomSurface(): boolean {
  * on this surface to target to.
  *
  * `?course=` alone does not name these routes. The standalone classroom
- * workspaces and the marking canvas mount a document editor without it — the
- * gradebook's "Open your work" link deletes `course`, TocTab's
- * returned-homework link never carries it, and the marking canvas carries
- * `markingCourse` instead — so the guide auto-starts there for every fresh
- * identity. This names all three shapes.
+ * workspaces mount a document editor without it — the gradebook's "Open your
+ * work" link deletes `course`, and TocTab's returned-homework link never
+ * carries it — so the guide auto-starts there for every fresh identity. This
+ * names both shapes.
  */
 export function shouldSuppressFleetGuide(search = window.location.search): boolean {
   const params = new URLSearchParams(search)
-  if (params.get('course') || params.get('markingCourse')) return true
+  if (params.get('course')) return true
   return isClassroomDocumentWorkspace(search)
 }
 
 export function shouldResolveDocumentLayerIdentity(params: URLSearchParams): boolean {
-  return Boolean(params.get('course') && !params.get('markingCourse'))
+  return Boolean(params.get('course'))
 }

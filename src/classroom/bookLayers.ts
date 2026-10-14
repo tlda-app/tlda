@@ -21,16 +21,14 @@
 // see the book can write its layer.
 
 /** `common` is the book's own room — the layer everyone in the class shares. */
-export type BookLayerId = 'common' | 'mine' | `student:${string}`
+export type BookLayerId = 'common' | 'mine'
 
 export interface BookLayer {
   id: BookLayerId
   /** Shown in the layer control. */
   label: string
   visible: boolean
-  /** Whose overlay room, for the layers that have one. `common` has none. */
-  studentId?: string
-  /** False for a layer you may look at but not write, e.g. a student's, to a teacher. */
+  /** False for a layer you may look at but not write. */
   targetable: boolean
   /**
    * False for a layer that may not receive a moved selection.
@@ -112,43 +110,23 @@ export function readerLayers(): BookLayerState {
 }
 
 /**
- * The layers an enrolled student has: the book's, and their own.
+ * The layers anyone with a classroom identity has: the book's, and their own.
+ *
+ * Everyone who has an identity has a Mine. A student's holds what they write
+ * and what is returned to them; an instructor's is where their stickies are
+ * written, marking among them. Nobody's page carries anybody else's layer:
+ * Skip, 2026-10-14, on an instructor page that mounted one layer per student
+ * on the roll, "i frankly dont need to have student layers at all for this;
+ * it's just packaging shit on a layer of mine and sending it".
  *
  * Default write target is the common layer, because that is the book's normal
  * layer and it is what a reader who never touches the control should get.
  */
-export function studentLayers(): BookLayerState {
+export function memberLayers(): BookLayerState {
   return {
     layers: [
       { id: 'common', label: 'Class', visible: true, targetable: true },
       { id: 'mine', label: 'Mine', visible: true, targetable: true },
-    ],
-    target: 'common',
-  }
-}
-
-/**
- * The layers a teacher has while reading one student: the book's, their own,
- * and the student's.
- *
- * Everyone who has an identity has a Mine; an instructor's is where their
- * stickies are written, marking among them. The student's layer is visible and
- * not targetable. Marking is returned to a
- * student deliberately and is written where marking already writes it; a teacher
- * who landed in a student's layer drawing live would be a different feature.
- */
-export function teacherLayers(students: readonly { id: string; displayName: string }[]): BookLayerState {
-  return {
-    layers: [
-      { id: 'common', label: 'Class', visible: true, targetable: true },
-      { id: 'mine', label: 'Mine', visible: true, targetable: true },
-      ...students.map(student => ({
-        id: `student:${student.id}` as const,
-        label: student.displayName,
-        visible: true,
-        studentId: student.id,
-        targetable: false,
-      })),
     ],
     target: 'common',
   }

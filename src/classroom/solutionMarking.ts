@@ -1,93 +1,53 @@
 /**
- * Marking a student's work on the solution chapter.
+ * Marking a student's work on the solution chapter: the pick list.
  *
  * The chapter is the surface. It renders exactly as it always does — this file
  * adds nothing to it for a reader, moves nothing, clones nothing, and hides
  * nothing. For an instructor, each solution callout gains a button that opens
  * a list of the class for that exercise: who handed in an answer and who did
- * not. Picking one student puts their answer beside that solution callout,
- * tops aligned, and picking them again takes it away and leaves the callout
- * exactly as it was found.
+ * not. Picking one student fetches their answer and hands its markup to
+ * `onShow`; `MarkingSticky.tsx` then copies the solution and that answer, side
+ * by side, into a sticky on the marker's own layer. Nothing is rendered here
+ * beyond the button, the list and the name of the picked student.
  *
- * ONE STUDENT VISIBLE AT A TIME. That is not a default, it is the requirement:
- * he shows a student their own work in class, on the projector, and nobody
- * else's answer may be on screen with it. There is deliberately no next or
- * previous — Skip rejected the pager by name — only the list and the pick.
+ * ONE STUDENT AT A TIME. That is not a default, it is the requirement: he shows
+ * a student their own work in class, on the projector, and nobody else's
+ * answer may be on screen with it. There is deliberately no next or previous —
+ * Skip rejected the pager by name — only the list and the pick.
  *
- * The pair's wrapper is the coordinate frame the instructor's handwriting
- * anchors in, which is why the wrapper exists at all rather than the answer
- * being dropped next to the callout: marks belong to a student and to a place
- * on that student's answer, and both have to survive the page reflowing around
- * them.
+ * The pair's wrapper marks which solution is picked; the sticky reads the
+ * solution's on-screen rectangle from it to place the copies.
  *
- * The solution keeps the full text column and the answer goes in the margin
- * beside it, so the chapter reads at exactly the width it always did while an
- * answer is up.
- *
- * THE ANSWER IS NOT PUT IN THIS DOCUMENT. It used to be, positioned at
- * `left: 100%`, and that is laid out correctly and clipped unreadable: the
- * chapter is rendered in an iframe and the margin is outside it — measured on
- * his chapter, the answer's right edge at x=1280 against a 624px iframe.
- * Widening the iframe reflows the chapter's own text (620 -> 1100), which is
- * the one thing this layout exists to prevent. So the wrapper is built here and
- * the answer's markup is handed to the parent document, which hosts it beside
- * the iframe where nothing can clip it. See `answerDocument.ts` for why it goes
- * as a document rather than as an element.
+ * THE ANSWER IS NOT PUT IN THIS DOCUMENT. The chapter is rendered in an iframe
+ * and its margin is outside it — measured on his chapter, an answer placed at
+ * `left: 100%` had its right edge at x=1280 against a 624px iframe. Widening
+ * the iframe reflows the chapter's own text, which is the one thing this
+ * design exists to prevent. The answer's markup goes out to the sticky, which
+ * lives on the canvas where nothing can clip it.
  */
 import katex from 'katex'
 import { getActiveMacros } from '../katexMacros'
 
 const PAIR_CLASS = 'tlda-marking-pair'
-/** The answer callout's class, shared with the pane that renders it as two documents. */
+/** The answer callout's class, shared with the sticky's copy of it. */
 export const ANSWER_CLASS = 'tlda-marking-answer'
 
-/**
- * Divide the handed-over answer at its name header.
- *
- * Returns `[header, body]`: the header div's own markup wrapped in the callout
- * class its rules match on, and the answer with it removed. A handover with no
- * header comes back as `[markup, null]` and the caller renders it whole where
- * the controls live — controls first, body swallowing — rather than failing
- * to show the work.
- */
-export function splitAnswerMarkup(markup: string): [string | null, string | null] {
-  const parsed = new DOMParser().parseFromString(markup, 'text/html')
-  const root = parsed.body.firstElementChild
-  const header = root ? [...root.children].find(child => child.classList.contains(ANSWER_HEADER_CLASS)) ?? null : null
-  if (!root || !header) return [markup, null]
-  const headerMarkup = header.outerHTML
-  header.remove()
-  return [`<div class="${ANSWER_CLASS}">${headerMarkup}</div>`, root.outerHTML]
-}
 const PICK_CLASS = 'tlda-marking-pick'
 const STYLE_ID = 'tlda-marking-style'
 
-/** Where the Return button portals, in the answer's own document. */
+/** The name strip at the top of the answer copy. */
 export const ANSWER_HEADER_CLASS = `${ANSWER_CLASS}-header`
 
 /**
- * The marking chrome's styling, for the answer's own document.
+ * The answer copy's own styling, carried into the sticky's snapshot.
  *
- * The header, the Return button and the photograph fitting travel with the
- * answer because the answer does: they are ours, not the chapter's, so
- * `answerStyleSources` cannot carry them — it deliberately leaves this
- * stylesheet behind. Kept here beside the markup that uses it rather than in
- * `answerDocument.ts`, which knows how to build a document and nothing about
- * what marking puts in one.
+ * The name header and the photograph fitting travel with the answer because
+ * the answer does: they are ours, not the chapter's, so `answerStyleSources`
+ * cannot carry them — it deliberately leaves this stylesheet behind.
  */
 export const ANSWER_DOCUMENT_CSS = `
   .${ANSWER_CLASS} { margin-block-start: 0; }
-  /*
-   * FULL CONTRAST, and the border alone does the separating.
-   *
-   * This header carried opacity 0.85 from the version that lived in the
-   * chapter, which dims the whole subtree — the student's name and the Return
-   * button with it. Beside the chapter's own bright "Solution" header that
-   * reads as a step down, and Return is the control he presses: it spent today
-   * reporting success while sending nothing, so it is the last thing that
-   * should be hard to see. A button he has to hunt for is in the header
-   * positionally and not in the sense he asked for.
-   */
+  /* Full contrast, and the border alone does the separating. */
   .${ANSWER_CLASS} > .${ANSWER_HEADER_CLASS} {
     display: flex;
     align-items: center;
@@ -145,52 +105,35 @@ export interface SolutionMarkingOptions {
    */
   rosterFor?: () => Promise<MarkingRosterEntry[]>
   /**
-   * Called whenever the shown student changes, including back to nobody.
+   * Called whenever the picked student changes, including back to nobody.
    *
-   * `markup` is the answer, ready to be a document of its own — the parent
-   * renders it, because this document's iframe would clip it. It is null
+   * `markup` is the answer, ready to be a document of its own — the sticky
+   * copies it, because this document's iframe would clip it. It is null
    * exactly when there is nobody to show.
    */
-  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null, picked: boolean) => void
+  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
   /** A deliberate student choice, so the owner can clear its other frames. */
   onSelectStudent?: (studentId: string) => void
-  /**
-   * What the label says with nobody picked when there IS an answer to show.
-   *
-   * Defaults to `no answer`, which is what it has always said and what is true
-   * for him: he picks from a list of students and the default is nobody
-   * selected. A student's list is one entry, their own returned work, so the
-   * same words tell them their marked homework does not exist.
-   * `docs/classroom.md` says handback returns the marked exercise to the
-   * student in the book — a mark they are told is not there has not been
-   * returned in any sense that means.
-   *
-   * Only reached when the list is non-empty, so it can never claim something is
-   * there when nothing is.
-   */
-  collapsedLabel?: string
-  /**
-   * Open on this student's answer rather than with nobody picked.
-   *
-   * The gradebook link is a particular student's cell, so arriving at "no
-   * student's answer" and making him pick the one he clicked loses the only
-   * thing that link said. An id nobody answered with is not an error — nobody
-   * is picked, which is where it would have been anyway.
-   *
-   * Nobody picked remains the default everywhere else: he opens the chapter to
-   * read it far more often than to mark one person, and `3a5141394` records that
-   * as his 4:18 spec.
-   */
-  openAt?: string | null
 }
 
-/** Keep every participating callout on the student the reader just chose. */
-export function clearOtherStudentAnswers(doc: Document, studentId: string): void {
+/**
+ * Keep every participating callout on the student the reader just chose.
+ *
+ * Sent as an event rather than through shared state, so each callout's own
+ * closure answers it and teardown is just removing the element that listens.
+ * A callout already on `studentId` keeps its pick; every other pick clears.
+ */
+export function clearOtherStudentAnswers(doc: Document, studentId: string | null): void {
   for (const chrome of doc.querySelectorAll(`.${PICK_CLASS}`)) {
     const selection = doc.createEvent('CustomEvent')
     selection.initCustomEvent('tlda-marking-student', false, false, studentId)
     chrome.dispatchEvent(selection)
   }
+}
+
+/** Nobody is picked on any callout: the sticky that showed a pick has closed. */
+export function clearStudentAnswers(doc: Document): void {
+  clearOtherStudentAnswers(doc, null)
 }
 
 function installStyle(doc: Document) {
@@ -207,16 +150,6 @@ function installStyle(doc: Document) {
   // the page at the width it has always had while he marks it.
   style.textContent = `
     .${PAIR_CLASS} { position: relative; }
-    /*
-     * The signal, on the collapsed header. Visible without opening anything,
-     * which is the whole requirement: it says there is something here and
-     * leaves the decision to look where it belongs.
-     */
-    .${PICK_CLASS}-returned {
-      color: #2f7d5a;
-      font-size: 0.7em;
-      line-height: 1;
-    }
     .${PICK_CLASS} {
       display: inline-flex;
       gap: 0.25rem;
@@ -307,29 +240,6 @@ function chromeHost(solution: HTMLElement): HTMLElement {
 }
 
 /**
- * Whether this exercise carries returned work of the reader's own.
- *
- * WHAT THIS DOES AND DOES NOT SAY. It says *your work on this exercise has been
- * returned to you*. It does NOT say *someone wrote on it*, and the difference is
- * reachable rather than theoretical: `returnFeedback` sets the status on the
- * SUBMISSION (`classroom-store.mjs:513`, `setStatus(assignmentId, studentId,
- * 'returned')`), so returning a single marked exercise makes every exercise in
- * that submission returned. Return is on a marking sticky, so he can only
- * return what he marked -- but that one return carries the others with it.
- *
- * Saying *feedback* here would be the `"no answer"` defect in the other
- * direction: a signal shipped under a description it does not meet.
- *
- * The truthful version costs nothing extra because `answers` is already
- * fetched. The version that could say *feedback* needs per-exercise ink, which
- * exists nowhere: `feedback_marks` carries no exercise id at all. Reading it live would mean thirteen returned
- * sync rooms on arrival, which is the cost this whole night removed.
- */
-export function hasReturnedWork(answers: MarkableAnswer[] | null): boolean {
-  return !!answers && answers.length > 0
-}
-
-/**
  * Take the collapse toggle for a solution header away from Bootstrap.
  *
  * The chrome sits inside the header Bootstrap toggles the collapse from, so a
@@ -410,9 +320,9 @@ function unpair(solution: HTMLElement) {
  * marking the real page.
  *
  * The wrapper is all this makes. Nothing is appended to it and nothing beside
- * it moves — it exists to be the origin a stroke is stored against and the box
- * the parent positions the answer from. An answer inserted here would be in the
- * chapter's iframe, which is the clipping this design removes.
+ * it moves — it marks the picked solution, which the sticky measures to place
+ * its copies. An answer inserted here would be in the chapter's iframe, which
+ * is the clipping this design removes.
  */
 function pair(solution: HTMLElement, doc: Document) {
   const existing = solution.closest<HTMLElement>(`.${PAIR_CLASS}`)
@@ -569,7 +479,6 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // Nobody picked is "no student's answer", which is where every callout
     // starts and what picking the shown student again returns to.
     let selectedId: string | null = null
-    let initialSelectionAllowed = true
     let answers: MarkableAnswer[] | null = null
     let roster: MarkingRosterEntry[] | null = null
     let listOpen = false
@@ -584,13 +493,6 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     button.setAttribute('aria-label', `List students' answers for ${exerciseId}`)
     button.setAttribute('aria-haspopup', 'listbox')
     button.setAttribute('aria-expanded', 'false')
-    // The signal. Skip: "it can show an arrow or whatever but like" -- it
-    // indicates and it opens nothing, because the whole point is that the
-    // decision to look stays theirs. Rendered beside the button on the COLLAPSED
-    // header, so it is visible without opening the callout.
-    const marker = doc.createElement('span')
-    marker.className = `${PICK_CLASS}-returned`
-    marker.textContent = '\u25CF'
     const label = doc.createElement('span')
     label.className = `${PICK_CLASS}-label`
     const list = doc.createElement('div')
@@ -600,40 +502,12 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.hidden = true
     chrome.append(button, label, list)
 
-    // `picked`: a person chose this answer from the list, as against it being
-    // opened for them (`openAt`, the gradebook's student).
-    const renderSelection = async (picked = false) => {
+    const renderSelection = async () => {
       const current = answers?.find(answer => answer.studentId === selectedId) ?? null
-      // NOBODY PICKED, "no answer" AND "not showing one" ARE DIFFERENT THINGS,
-      // and saying the first when the second is true is a lie to whoever is
-      // reading.
-      //
-      // For him they coincide: he picks from a list of students and the default
-      // is nobody selected. For a student the list is one entry — their own
-      // returned work — so the page was telling them there is no answer while
-      // their marked homework sat one click away. `collapsedLabel` is what to
-      // say when there IS something and it is not open; the default leaves his
-      // label exactly as it was.
-      label.textContent = current
-        ? current.displayName
-        : answers?.length ? options.collapsedLabel ?? 'no answer' : 'no answer'
-      // Only for the reader whose own work it is. For him the label already
-      // says whose answer he is on, and a dot on every exercise he can mark
-      // would be thirteen identical marks carrying nothing.
-      // PRESENT OR ABSENT, never present-and-hidden. `hidden` still puts the
-      // glyph in `textContent`, and the chrome's text is something an existing
-      // test asserts exactly -- a marker that reads as part of the label is a
-      // marker that has changed what the label says.
-      const signal = !!options.collapsedLabel && hasReturnedWork(answers)
-      if (signal) {
-        marker.title = 'Your returned work is here'
-        if (!marker.isConnected) chrome.prepend(marker)
-      } else {
-        marker.remove()
-      }
+      label.textContent = current ? current.displayName : 'no answer'
       if (!current) {
         unpair(solution)
-        options.onShow?.(exerciseId, null, null, null, picked)
+        options.onShow?.(exerciseId, null, null, null)
         return
       }
       // Showing a student opens the solution they are shown against, before
@@ -654,7 +528,6 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         current,
         solution.closest<HTMLElement>(`.${PAIR_CLASS}`),
         element ? answerMarkup(element, current.displayName, doc) : null,
-        picked,
       )
     }
 
@@ -722,17 +595,16 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             event.stopPropagation()
             // Picking the shown student again hides them: the way back to
             // nobody is the same row, not a second control.
-            initialSelectionAllowed = false
             selectedId = row.studentId === selectedId ? null : row.studentId
             // The old answer stops being selected now, not when the next
             // student's possibly slower fetch finishes.
-            options.onShow?.(exerciseId, null, null, null, true)
+            options.onShow?.(exerciseId, null, null, null)
             if (selectedId) {
               clearOtherStudentAnswers(doc, selectedId)
               options.onSelectStudent?.(selectedId)
             }
             closeList()
-            void renderSelection(true)
+            void renderSelection()
           })
         }
         list.append(item)
@@ -744,8 +616,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // element that listens.
     chrome.addEventListener('tlda-marking-close', closeList)
     chrome.addEventListener('tlda-marking-student', event => {
-      initialSelectionAllowed = false
-      if (!selectedId || selectedId === (event as CustomEvent<string>).detail) return
+      if (!selectedId || selectedId === (event as CustomEvent<string | null>).detail) return
       selectedId = null
       closeList()
       void renderSelection()
@@ -800,34 +671,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       if (event.key === 'Escape') closeList()
     })
     host.append(chrome)
-    // Opening on a named student asks for the answers up front, which is exactly
-    // what `toggleList` avoids doing for a chapter he is only reading — so it
-    // happens only when a student was actually named.
-    //
-    // KNOWING THERE IS SOMETHING TO OPEN IS NOT OPENING IT, and this block is
-    // where those two came apart.
-    //
-    // `collapsedLabel` exists to say *there is something here* — and
-    // `renderSelection` can only say it by reading `answers`, which is fetched
-    // lazily and, until now, only by this block or by opening the list.
-    // Removing the student's auto-open removed the only arrival fetch with it,
-    // so the label had nothing to read and fell through to "no answer": a
-    // student arriving on their returned work was told it did not exist. That
-    // is the thing the label was added to stop, reintroduced by deleting the
-    // thing it was parasitic on.
-    //
-    // So a caller that asked for a collapsed label gets the list fetched, and
-    // `selectedId` is NOT set. Opening stays an act a person performs — Skip:
-    // "it shouldnt autoopen shit" — while knowing there is something to open
-    // becomes eager, which is the only way the affordance can be truthful.
-    void (async () => {
-      if (!options.openAt && !options.collapsedLabel) return void renderSelection()
-      answers ??= await options.answersFor(exerciseId)
-      if (initialSelectionAllowed && options.openAt && answers.some(answer => answer.studentId === options.openAt)) {
-        selectedId = options.openAt
-      }
-      await renderSelection()
-    })()
+    // Nobody picked, and nothing fetched: a chapter he is only reading does not
+    // ask for the class. Skip: "it shouldnt autoopen shit".
+    void renderSelection()
 
     cleanups.push(() => {
       unpair(solution)

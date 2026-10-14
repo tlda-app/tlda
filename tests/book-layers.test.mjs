@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { studentLayers, teacherLayers, setLayerVisible, setWriteTarget } from '../src/classroom/bookLayers.ts'
+import { memberLayers, setLayerVisible, setWriteTarget } from '../src/classroom/bookLayers.ts'
 
 // The two cardinalities, from Skip 02:08 EDT: "you select any number of layers
 // to be visible and one to be the current write target."
@@ -10,13 +10,13 @@ import { studentLayers, teacherLayers, setLayerVisible, setWriteTarget } from '.
 // somewhere they are not looking.
 
 test('the default write target is the book layer, so an untouched control writes where it already did', () => {
-  const state = studentLayers()
+  const state = memberLayers()
   assert.equal(state.target, 'common')
   assert.ok(state.layers.every(l => l.visible), 'a layer started hidden')
 })
 
 test('visibility is many and independent of the write target', () => {
-  let state = studentLayers()
+  let state = memberLayers()
   state = setWriteTarget(state, 'mine')
   state = setLayerVisible(state, 'common', false)
 
@@ -27,7 +27,7 @@ test('visibility is many and independent of the write target', () => {
 })
 
 test('the write target cannot be hidden — it is what you are writing', () => {
-  let state = studentLayers()
+  let state = memberLayers()
   const hidden = setLayerVisible(state, 'common', false)
   assert.equal(hidden.layers.find(l => l.id === 'common').visible, true, 'the write target was hidden')
 
@@ -38,7 +38,7 @@ test('the write target cannot be hidden — it is what you are writing', () => {
 })
 
 test('targeting a hidden layer shows it rather than being refused', () => {
-  let state = studentLayers()
+  let state = memberLayers()
   state = setWriteTarget(state, 'mine')
   state = setLayerVisible(state, 'common', false)
   state = setWriteTarget(state, 'common')
@@ -48,7 +48,7 @@ test('targeting a hidden layer shows it rather than being refused', () => {
 })
 
 test('exactly one layer is the write target, always', () => {
-  let state = studentLayers()
+  let state = memberLayers()
   for (const id of ['mine', 'common', 'mine']) {
     state = setWriteTarget(state, id)
     assert.equal(state.target, id)
@@ -59,22 +59,13 @@ test('exactly one layer is the write target, always', () => {
   assert.ok(!('isTarget' in state.layers[0]), 'a per-layer target flag reappeared and can disagree with state.target')
 })
 
-test("a teacher sees every student layer together and cannot write them", () => {
-  let state = teacherLayers([
-    { id: 'ada', displayName: 'Ada' },
-    { id: 'grace', displayName: 'Grace' },
-  ])
+test("anyone with an identity has the book's layer and their own, and nobody else's", () => {
+  // Skip, 2026-10-14, on an instructor page that mounted a layer per student
+  // on the roll: "i frankly dont need to have student layers at all for this;
+  // it's just packaging shit on a layer of mine and sending it".
+  const state = memberLayers()
   assert.equal(state.target, 'common')
-
-  assert.deepEqual(state.layers.map(layer => layer.id), ['common', 'mine', 'student:ada', 'student:grace'])
-  assert.ok(state.layers.every(layer => layer.visible), 'a readable layer was not composed')
-  assert.ok(state.layers.slice(2).every(layer => !layer.targetable), 'a student layer became writable')
-
-  state = setWriteTarget(state, 'student:ada')
-  assert.equal(state.target, 'common', "a teacher took a student's layer as their write target")
-})
-
-test('a teacher can write on a layer of their own', () => {
-  const state = setWriteTarget(teacherLayers([{ id: 'ada', displayName: 'Ada' }]), 'mine')
-  assert.equal(state.target, 'mine')
+  assert.deepEqual(state.layers.map(layer => layer.id), ['common', 'mine'])
+  assert.ok(state.layers.every(layer => layer.targetable), 'a layer of their own is not writable')
+  assert.equal(setWriteTarget(state, 'mine').target, 'mine')
 })

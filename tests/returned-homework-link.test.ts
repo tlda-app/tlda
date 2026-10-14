@@ -30,8 +30,8 @@ test('book output prefixes are not repeated in app presentation routes', () => {
     bookPageFile: '_book/homework/homework-calibration-solutions.html',
   }
   assert.equal(
-    markingHomeworkHref('https://pic.example/?workspace=classroom-gradebook', assignment, 'qtm285', 'qtm285:student'),
-    '/docs/qtm285-course/app/homework/homework-calibration-solutions.html?course=qtm285&markingStudent=qtm285%3Astudent',
+    markingHomeworkHref('https://pic.example/?workspace=classroom-gradebook', assignment, 'qtm285'),
+    '/docs/qtm285-course/app/homework/homework-calibration-solutions.html?course=qtm285&marking=1',
   )
 })
 
@@ -54,7 +54,7 @@ test('publication marking and returned work use the same book page under the ser
   const current = 'https://pic.example/publication/app.html?workspace=classroom-gradebook&course=qtm285'
   const returned = returnedHomeworkHref(current, assignment, 'qtm285', '/publication/')
   assert.ok(returned)
-  const marked = markingHomeworkHref(current, assignment, 'qtm285', 'qtm285:student', '/publication/')
+  const marked = markingHomeworkHref(current, assignment, 'qtm285', '/publication/')
   assert.ok(marked)
   for (const href of [returned, marked]) {
     const destination = new URL(href, current)
@@ -62,8 +62,11 @@ test('publication marking and returned work use the same book page under the ser
     assert.equal(destination.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
     assert.equal(destination.searchParams.has('workspace'), false)
   }
-  assert.equal(new URL(marked, current).searchParams.get('markingStudent'), 'qtm285:student')
-  assert.equal(new URL(returned, current).searchParams.has('markingStudent'), false)
+  // The marking entry names the homework and what it is opened for, never a
+  // student; returned work is the same page without that.
+  assert.equal(new URL(marked, current).searchParams.has('marking'), true)
+  assert.equal(new URL(marked, current).searchParams.has('markingStudent'), false)
+  assert.equal(new URL(returned, current).searchParams.has('marking'), false)
   const rehearsal = new URL(returnedHomeworkHref(current, assignment, 'qtm285', '/pages-topology-test/')!, current)
   assert.equal(rehearsal.pathname, '/pages-topology-test/app.html')
   assert.equal(rehearsal.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
