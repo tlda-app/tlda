@@ -18,7 +18,7 @@
 // }
 
 import katex from 'katex'
-import { agentNameHtml } from './chat-render.mjs'
+import { agentNameHtml, resolveInlineAttachments } from './chat-render.mjs'
 import { normalizePrettyResult } from '../../shared/activity-pretty-result.mjs'
 import { normalizeChatDisplayMathDelimiters } from '../../shared/chat-math-normalize.mjs'
 import { formatShellCommand } from './format-shell-command.mjs'
@@ -195,7 +195,7 @@ function renderSemanticOperationResult(toolName, text, ctx, input, ts, arg = '',
   </div>`
 }
 
-function renderPrettyResult(toolName, text, ctx, input, ts, arg = '') {
+function renderPrettyResult(toolName, text, ctx, input, ts, arg = '', attachments) {
   text = normalizePrettyResult(text)
   const tool = normalizedToolName(toolName)
   if (tool.includes('screenshot')) {
@@ -205,7 +205,7 @@ function renderPrettyResult(toolName, text, ctx, input, ts, arg = '') {
     return renderScheduleResult(text, input, ts)
   }
   if (tool === 'view' || tool.endsWith('/view')) {
-    return renderViewResult(toolName, text, ctx)
+    return renderViewResult(toolName, text, ctx, attachments)
   }
   if (MARKDOWN_PRETTY_TOOLS.has(tool)) {
     return renderMarkdownPrettyResult(toolName, text, ctx)
@@ -325,12 +325,19 @@ function renderScheduleResult(text, input, ts) {
 // the text (the transport the screenshot card consumes). For a view result
 // that path is dead -- its images arrive as the uploaded URLs -- so exactly
 // that line is dropped, never other content.
-function renderViewResult(toolName, text, ctx) {
+function renderViewResult(toolName, text, ctx, attachments) {
   const cleaned = String(text || '')
     .split('\n')
     .filter(line => !/^image:\/tmp\/[^\s]+\.png\s*$/.test(line))
     .join('\n')
-  return renderMarkdownPrettyResult(toolName, cleaned, ctx)
+  const images = []
+  const body = cleaned.split('\n').filter(line => {
+    if (/^!\[[^\]]*\]\(image#\d+\)$/.test(line.trim())) { images.push(line); return false }
+    return true
+  }).join('\n')
+  const pixels = images.length ? resolveInlineAttachments(images.join('\n\n'), attachments,
+    ctx.renderMarkdown || (text => text)) : ''
+  return (pixels ? `<div class="view-captures">${pixels}</div>` : '') + renderMarkdownPrettyResult(toolName, body, ctx)
 }
 
 function renderScreenshotResult(text) {
@@ -966,7 +973,7 @@ export function dedupTools(toolItems) {
   const result = []
   for (let i = 0; i < toolItems.length; i++) {
     const t = toolItems[i]
-    const key = (t._toolName || '') + ':' + (t._toolArg || '')
+    const key = t._viewMailboxId ? `view:${t._viewMailboxId}` : (t._toolName || '') + ':' + (t._toolArg || '')
     const semanticKey = semanticOperationKey(t)
     const prev = result.length ? result[result.length - 1] : null
     const name = (t._toolName || '').toLowerCase()
@@ -1222,7 +1229,7 @@ export function renderActivityGroup(group, ctx) {
       const prettyHtml = semanticKind
         ? renderSemanticOperationResult(t._toolName, '', ctx, t._toolInput, t.timestamp, t._toolArg, t.from)
         : (t._prettyResult && !isPropose && !regionTransferInput)
-          ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg)
+          ? renderPrettyResult(t._toolName, t._prettyResult, ctx, t._toolInput, t.timestamp, t._toolArg, t._inlineAttachments)
           : ''
       return `<div class="tool-line${hasDiff}"${cmdAttr}${t._toolCallId ? ` data-tool-id="${esc(String(t._toolCallId))}"` : ''} data-line="${num}" data-tool-name="${esc(t._toolName || '')}" data-tool-arg="${esc(t._toolArg || '')}">`
         + `<span class="drag-handle" title="Drag tool call"></span>`

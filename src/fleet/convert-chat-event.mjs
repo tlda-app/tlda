@@ -122,6 +122,9 @@ export function convertChatEvent(e) {
   if (e.metadata?.inline_attachments) {
     msg._inlineAttachments = e.metadata.inline_attachments
   }
+  if (type === 'chat' && e.metadata?.type === 'mailbox_complete' && e.metadata?.mailbox_kind === 'document-view') {
+    msg._viewCompletion = { mailboxId: e.metadata.mailbox_id, status: e.metadata.status, detail: e.metadata.detail || {} }
+  }
   if (e.metadata?.attachments) {
     msg.attachments = e.metadata.attachments
   }

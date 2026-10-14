@@ -39,6 +39,7 @@ import { sortChatMessagesChronologically } from '../fleet/chat-ordering.mjs'
 import { activityPreambleDoc } from '../fleet/activity-preamble.mjs'
 // @ts-ignore — vanilla JS module
 import { renderActivityGroup, renderThreadRows, scheduleTimeLabel, waitingElapsedLabel } from '../fleet/activity-render.mjs'
+import { projectViewResults, activityRenderCacheIdentity } from '../fleet/view-result.mjs'
 // @ts-ignore — vanilla JS module
 import { highlightSyntax, langFromFilePath, renderMarkdown as renderMarkdownUtil } from '../fleet/utils.mjs'
 // @ts-ignore — vanilla JS module
@@ -3960,7 +3961,7 @@ function FleetChatInner({ shape }: { shape: any }) {
       filterKey,
       bufferKey: chatEventBufferKey,
     })
-    return sorted
+    return projectViewResults(sorted)
   }, [events, quietDmTraffic])
   const chatMessagesRef = useRef(chatMessages)
   chatMessagesRef.current = chatMessages
@@ -4113,7 +4114,7 @@ function FleetChatInner({ shape }: { shape: any }) {
         contentRenderKey,
         activityPreamble || '',
         Object.entries(activityMacros).sort(),
-        activityGroup.map((a: any) => a._dbId ?? a._tempId ?? `${a.from}:${a.timestamp}:${a.text || ''}`).join(','),
+        activityGroup.map(activityRenderCacheIdentity).join(','),
       ].join('::')
       let html = activityGroupCache.current.get(cacheKey)
       const cached = !!html

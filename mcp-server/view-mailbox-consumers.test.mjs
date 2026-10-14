@@ -25,6 +25,13 @@ const { __setFleetTransportForTest, startOperationMailbox, deliverOperationMailb
 const { FleetStore } = await import('../server/lib/fleet-store.mjs')
 const { convertChatEvent } = await import('../src/fleet/convert-chat-event.mjs')
 const { renderChatLine } = await import('../src/fleet/chat-render.mjs')
+const { renderActivityGroup } = await import('../src/fleet/activity-render.mjs')
+const { projectViewResults } = await import('../src/fleet/view-result.mjs')
+const { createFilterSubscriptions } = await import('../server/lib/filter-subscriptions.mjs')
+const { operationMailboxStartedResult } = await import('./fleet-tools.mjs')
+const { createActivityExtractor, parseSessionRecord } = await import('../agent-runtime/jsonl-event-extract.mjs')
+const { activityEventMessage } = await import('../agent-runtime/activity-send.mjs')
+const { buildDaemonActivityRecord } = await import('../server/lib/daemon-activity-ingest.mjs')
 
 test('completed view survives mailbox persistence and renders/consumes the exact uploaded PNG', async () => {
   const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64')
@@ -66,7 +73,8 @@ test('completed view survives mailbox persistence and renders/consumes the exact
       { type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }],
     provenance: { artifactId: 'fixture-artifact', identity: { sourceRevision: 'old', buildId: 'old' }, selection: { heading: 'Example' }, observedState: { tab: 'B' } } }
     const detail = await uploadViewResult(original, (buf, name) => uploadBufferToServer(buf, name, baseUrl))
-    deliverOperationMailboxCompletion(startOperationMailbox('document-view', { label: 'fixture' }), 'completed', detail)
+    const mailbox = startOperationMailbox('document-view', { label: 'fixture' })
+    deliverOperationMailboxCompletion(mailbox, 'completed', detail)
     const event = await delivered
     assert.equal(event.metadata.type, 'mailbox_complete')
     assert.equal(event.metadata.status, 'completed')
@@ -84,6 +92,35 @@ test('completed view survives mailbox persistence and renders/consumes the exact
     assert.ok(image, 'actual chat renderer must emit an image')
     assert.equal(image.src, attachment.url)
     assert.equal(sha256Buffer(Buffer.from(await (await fetch(image.src)).arrayBuffer())), sha256Buffer(bytes))
+
+    // Watch the calling agent's existing chat, including its self-addressed
+    // mailbox. No human-directed send or DM subscription is involved.
+    const agentId = 'fleet:view-fixture'
+    const subscriptions = createFilterSubscriptions({ getAgentsByIds: async () => [{ id: agentId, labels: [] }], loadMembershipSpans: async () => [] })
+    subscriptions.subscribe({}, 'watch-agent', [[['from', agentId]]])
+    const timestamp = new Date().toISOString()
+    const records = [parseSessionRecord({ type: 'assistant', timestamp, message: { content: [
+      { type: 'tool_use', id: 'view-call', name: 'mcp__tlda__view', input: { project: 'fixture' } },
+    ] } }), parseSessionRecord({ type: 'user', timestamp, message: { content: [
+      { type: 'tool_result', tool_use_id: 'view-call', content: operationMailboxStartedResult(mailbox).content },
+    ] } })]
+    const activityRows = []
+    for (const extracted of createActivityExtractor().extractActivityEvents(records)) {
+      const row = await store.share(buildDaemonActivityRecord(activityEventMessage(agentId, extracted)))
+      activityRows.push(store.getEventById(row.id))
+    }
+    const watched = [...activityRows, event]
+    for (const row of watched) assert.equal((await subscriptions.match(row)).length, 1)
+    const projected = projectViewResults(watched.map(convertChatEvent))
+    assert.equal(projected.length, 1, 'receipt, harness marker and completion render as one view')
+    const card = renderActivityGroup(projected, {
+      agentLabel: id => id, getNickClass: () => '', getAgents: () => [], getTasks: () => [],
+      renderMarkdown: text => marked.parse(text), langFromFilePath: () => '', highlightSyntax: text => text, preambleMacros: {},
+    })
+    const cardImage = new JSDOM(card).window.document.querySelector('img')
+    assert.ok(cardImage)
+    assert.equal(sha256Buffer(Buffer.from(await (await fetch(cardImage.src)).arrayBuffer())), attachment.sha256,
+      'watched-agent view card displays the same PNG delivered to the agent')
 
     const resolvers = { resolveChipTokens: async text => ({ text, images: [] }), resolveTheoremRefs: text => text,
       resolveImages: (text, opts) => resolveMarkdownImagesForMcp(text, { ...opts, tmpDir: root }) }
