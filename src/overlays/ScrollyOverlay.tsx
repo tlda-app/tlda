@@ -6,8 +6,10 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { react } from 'tldraw'
-import type { Editor } from 'tldraw'
+import type { Editor, TLShapeId } from 'tldraw'
 import { htmlScrollyRegions, type ScrollyRegion } from '../shapes/HtmlPageShape'
+import { isDocumentPageShape } from '../shapes/document-pages'
+import { currentSpatialDocument, spatialWorldDocuments } from '../spatialDocumentWorld'
 import './ScrollyOverlay.css'
 
 interface ScrollyOverlayProps {
@@ -29,9 +31,12 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
       const vb = mainEditor.getViewportScreenBounds()
       const viewportCenterY = -cam.y + (vb.y + vb.h / 2) / cam.z
 
-      const shapes = mainEditor.getCurrentPageShapes()
-      const htmlShape = shapes.find((s: any) => s.type === 'html-page') as any
-      if (!htmlShape) {
+      const shapes = mainEditor.getCurrentPageShapes() as { id: TLShapeId; type: string; y: number }[]
+      const document = currentSpatialDocument(mainEditor, spatialWorldDocuments(mainEditor))
+      const htmlShape: { id: TLShapeId; type: string; y: number } | undefined = document?.documentRef.kind === 'primary'
+        ? shapes.find(s => s.type === 'html-page' && isDocumentPageShape(s))
+        : document?.shape
+      if (htmlShape?.type !== 'html-page') {
         if (activeRegionRef.current) {
           activeRegionRef.current = null
           setActiveRegion(null)
@@ -79,16 +84,17 @@ export function ScrollyOverlay({ mainEditor }: ScrollyOverlayProps) {
         }
       }
 
-      const regionChanged = foundRegion.id !== activeRegionRef.current
+      const regionKey = `${htmlShape.id}:${foundRegion.id}`
+      const regionChanged = regionKey !== activeRegionRef.current
       const stepChanged = stepIdx !== activeStepRef.current
 
       if (regionChanged) {
-        activeRegionRef.current = foundRegion.id
+        activeRegionRef.current = regionKey
         activeStepRef.current = stepIdx
         setActiveRegion(foundRegion)
         setActiveStep(stepIdx)
         setVisible(true)
-        if (foundRegion.id !== dismissedRegionRef.current) {
+        if (regionKey !== dismissedRegionRef.current) {
           setDismissed(false)
           dismissedRegionRef.current = null
         }
