@@ -25,6 +25,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { createShapeId, type Editor, type TLShapePartial } from 'tldraw'
 import type { ActiveMarkingPair, MarkingPick } from './useSolutionChapterMarking'
 import { ANSWER_DOCUMENT_CSS, clearStudentAnswers } from './solutionMarking'
+import { hasWrappedMarking } from './markingSelection'
 import { buildHtmlSnapshot } from '../sticky/htmlSnapshot'
 import { discardSticky, getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks } from '../sticky/stickySession'
 
@@ -149,9 +150,11 @@ export function MarkingSticky({ pairs, editor }: {
     for (const pair of fresh) seen.current.add(pair)
     if (fresh.length !== 1) return
     const pair = fresh[0]
-    // The pick started the sticky; if it is not running, the microphone was
-    // refused (the bar says so) or another sticky was open, and the pick
-    // has nothing to show.
+    // A student who already has a wrapped sticky: the pick showed it, as is.
+    if (hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) return
+    // Otherwise the pick started the sticky; if it is not running, the
+    // microphone was refused (the bar says so) or another sticky was open,
+    // and the pick has nothing to show.
     if (!sessionIsFor(pair)) {
       clearStudentAnswers(pair.wrapper.ownerDocument)
       return
@@ -162,14 +165,18 @@ export function MarkingSticky({ pairs, editor }: {
     })
   }, [pairs, editor])
 
-  // Wrapped or discarded: the pick goes back to nobody. The sticky is now the
-  // only thing that shows that student, and a label still naming them beside
-  // an empty margin would say otherwise.
+  // The session ended. Wrapped, the sticky stays on screen under its pick.
+  // Discarded, there is nothing to show and the pick goes back to nobody.
+  // The wrapped shape lands in the layer a moment after the session ends,
+  // so the question is asked after that moment.
   useEffect(() => {
     if (session.status !== 'idle' || !open.current) return
     const pair = open.current
     open.current = null
-    clearStudentAnswers(pair.wrapper.ownerDocument)
+    const timer = window.setTimeout(() => {
+      if (!hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) clearStudentAnswers(pair.wrapper.ownerDocument)
+    }, 500)
+    return () => window.clearTimeout(timer)
   }, [session.status])
   return null
 }

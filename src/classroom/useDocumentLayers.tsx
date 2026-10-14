@@ -23,6 +23,7 @@ import { withOverlayEditor, withoutOverlayEditor } from './overlayEditorRegistry
 import type { BookLayer } from './bookLayers'
 import type { LayersValue } from './layersContext'
 import { shouldResolveDocumentLayerIdentity } from './classroomSurface'
+import { setMarkingLayerEditor } from './markingSelection'
 
 /**
  * A reader's layers over one document: the state, the overlay rooms that hold
@@ -105,10 +106,13 @@ export function useDocumentLayers({
   // carries why, because the reason is an ordering neither call site shows.
   const rememberOverlayEditor = useCallback((id: BookLayerId, editor: Editor) => {
     setOverlayEditors(current => withOverlayEditor(current, id, editor) as Map<BookLayerId, Editor>)
+    // The marker's stickies live on Mine; the pick list asks this layer which exist.
+    if (id === 'mine') setMarkingLayerEditor(editor)
   }, [])
 
   const releaseOverlayEditor = useCallback((id: BookLayerId, editor: Editor) => {
     setOverlayEditors(current => withoutOverlayEditor(current, id, editor) as Map<BookLayerId, Editor>)
+    if (id === 'mine') setMarkingLayerEditor(null)
   }, [])
 
   // Only the write target takes pointer input, so it is the only layer a

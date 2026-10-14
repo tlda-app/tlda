@@ -126,6 +126,8 @@ export interface SolutionMarkingOptions {
    * is no way to select". `onShow` still follows with the answer once loaded.
    */
   onPick?: (exerciseId: string, answer: MarkableAnswer) => void
+  /** The pick on this exercise went back to nobody: hidden by its reader, or cleared by a pick elsewhere. */
+  onHide?: (exerciseId: string) => void
 }
 
 /**
@@ -615,6 +617,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             // Still inside the press: the microphone is asked for here.
             const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
             if (picked) options.onPick?.(exerciseId, picked)
+            else options.onHide?.(exerciseId)
             // The old answer stops being selected now, not when the next
             // student's possibly slower fetch finishes.
             options.onShow?.(exerciseId, null, null, null)
@@ -637,6 +640,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     chrome.addEventListener('tlda-marking-student', event => {
       if (!selectedId || selectedId === (event as CustomEvent<string | null>).detail) return
       selectedId = null
+      options.onHide?.(exerciseId)
       closeList()
       void renderSelection()
     })

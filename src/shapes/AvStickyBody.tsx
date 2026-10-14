@@ -4,7 +4,8 @@
  * component.
  */
 
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
 import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
@@ -155,6 +156,20 @@ function StickyActions({ shape }: { shape: AvStickyShape }) {
       )}
     </>
   )
+}
+
+/**
+ * The shape's body, drawn only when the marking page shows this sticky's
+ * student for its exercise (`markingSelection.ts`). A sticky inside another
+ * sticky's player is part of what that player replays and always draws.
+ */
+export function AvStickyShapeBody({ shape }: { shape: AvStickyShape }) {
+  const inPlayer = useContext(InPlayer)
+  useSyncExternalStore(subscribeMarkingSelection, markingSelectionVersion)
+  const marks = (shape.meta as StickyMeta).marks
+  const hidden = !inPlayer && !!marks && isMarkingSelectionEnabled() && shownMarkingStudent(marks.problemId) !== marks.studentId
+  if (hidden) return null
+  return <AvStickyBody shape={shape} />
 }
 
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {

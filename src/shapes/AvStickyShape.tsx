@@ -9,7 +9,7 @@
 
 import { BaseBoxShapeUtil } from 'tldraw'
 import { avStickyProps } from '../../shared/shapes/av-sticky-schema.mjs'
-import { AvStickyBody } from './AvStickyBody'
+import { AvStickyShapeBody } from './AvStickyBody'
 
 export type AvStickyShape = {
   id: string
@@ -35,7 +35,7 @@ export class AvStickyShapeUtil extends BaseBoxShapeUtil<any> {
   override hideRotateHandle = () => true
 
   component(shape: AvStickyShape) {
-    return <AvStickyBody shape={shape} />
+    return <AvStickyShapeBody shape={shape} />
   }
 
   getIndicatorPath(shape: AvStickyShape) {

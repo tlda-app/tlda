@@ -22,6 +22,7 @@ import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
 import { STORE_HTTP } from '../activeConfig'
+import { enableMarkingSelection, hasWrappedMarking, showMarkingStudent } from './markingSelection'
 
 /** One student's answer to one exercise, picked on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -148,6 +149,8 @@ export function useSolutionChapterMarking(
       // A chapter no assignment claims is an ordinary chapter. No buttons, no
       // fetches, nothing said — he is reading, not marking.
       if (cancelled || !assignment) return
+      // From here the ✎ lists say which marking is on screen.
+      enableMarkingSelection(true)
 
       let problems: Awaited<ReturnType<typeof classroomApi.problems>> | null = null
       let roster: Array<{ studentId: string; displayName: string }> | null = null
@@ -198,12 +201,20 @@ export function useSolutionChapterMarking(
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForFrame(frameDocument),
-            onPick: (exerciseId, answer) => onPickRef.current?.({
-              exerciseId,
-              studentId: answer.studentId,
-              displayName: answer.displayName,
-              assignmentId: assignment.id,
-            }),
+            // A pick shows that student's wrapped sticky if there is one, as
+            // it is; otherwise it starts a new one, here, inside the press.
+            onPick: (exerciseId, answer) => {
+              const problemId = `ans-${exerciseId}`
+              showMarkingStudent(problemId, answer.studentId)
+              if (hasWrappedMarking(problemId, answer.studentId)) return
+              onPickRef.current?.({
+                exerciseId,
+                studentId: answer.studentId,
+                displayName: answer.displayName,
+                assignmentId: assignment.id,
+              })
+            },
+            onHide: exerciseId => showMarkingStudent(`ans-${exerciseId}`, null),
             onSelectStudent: studentId => {
               for (const otherFrame of window.document.querySelectorAll<HTMLIFrameElement>('iframe')) {
                 const otherDocument = otherFrame.contentDocument
@@ -261,6 +272,7 @@ export function useSolutionChapterMarking(
       setActivePairs([])
       stop?.()
       for (const remove of removers) remove()
+      enableMarkingSelection(false)
     }
   }, [document, editorMounted])
   return activePairs
