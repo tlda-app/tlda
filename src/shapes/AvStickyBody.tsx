@@ -8,7 +8,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
 import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { classroomApi } from '../classroom/api'
-import { getStickySession, setStickySession, startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
+import { getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
 import { useDocViewPlayback } from '../recording/useDocViewPlayback'
 import { documentShapeUtils } from '../recording/docViewPlayback'
@@ -135,8 +135,9 @@ function ReplyToSticky({ shape, thread }: { shape: AvStickyShape; thread: Sticky
  * old take to the cut and then the new one, ink and voice (`prelude.ts`),
  * with Return available again.
  *
- * The old sticky is deleted only once the new session is recording, so a
- * refused microphone or an already-open sticky leaves it as it was.
+ * The old sticky stays on the layer, hidden, until Wrap replaces it
+ * (`replaces` in the sticky session), so a refused microphone, a discarded
+ * session or a closed tab leaves it as it was.
  */
 function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; recording: LoadedRecording | null; atMs: number }) {
   const editor = useEditor()
@@ -171,9 +172,8 @@ function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; record
       inMine: true,
       marks: { assignmentId, studentId, problemId, studentName },
       prelude: { recordingId: shape.props.recordingId, untilMs },
+      replaces: shape.id,
     })
-    if (getStickySession().status === 'idle') return
-    editor.run(() => editor.deleteShape(shape.id as TLShapeId), { ignoreShapeLock: true })
   }
   return <button type="button" onClick={() => { void unwrap() }} title="Continue this sticky from the scrubber: what follows it is dropped; Wrap replaces it">Unwrap</button>
 }
@@ -227,7 +227,9 @@ export function AvStickyShapeBody({ shape }: { shape: AvStickyShape }) {
   useSyncExternalStore(subscribeMarkingSelection, markingSelectionVersion)
   const marks = (shape.meta as StickyMeta).marks
   const hidden = !inPlayer && !!marks && isMarkingSelectionEnabled() && shownMarkingStudent(marks.problemId) !== marks.studentId
-  if (hidden) return null
+  // Being continued: out of the way until Wrap replaces it.
+  const continued = useSyncExternalStore(subscribeStickySession, getStickySession).replaces === shape.id
+  if (hidden || continued) return null
   return <AvStickyBody shape={shape} />
 }
 

@@ -133,7 +133,7 @@ function OpenSticky({
   readerRole,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const { token, status, seed, inMine, marks, thread, seedFrom } = session
+  const { token, status, seed, inMine, marks, thread, seedFrom, replaces } = session
   // The sticky's own recording, beside any other that is running.
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
   const [elapsed, setElapsed] = useState(0)
@@ -299,6 +299,8 @@ function OpenSticky({
       const beside = marks ? besideSolution(editor, seed) : null
       editor.run(() => {
         editor.deleteShapes(written)
+        // An unwrapped sticky is replaced by the one that continues it.
+        if (replaces && editor.getShape(replaces as TLShapeId)) editor.deleteShape(replaces as TLShapeId)
         editor.createShape({
           // Custom shape types are not in tldraw's shape union; every custom
           // shape this app creates is named the same way.
@@ -312,7 +314,7 @@ function OpenSticky({
       }, { ignoreShapeLock: true })
       endStickySession()
     })()
-  }, [status, token, editor, doc, marks, thread, readerRole, roomId])
+  }, [status, token, editor, doc, marks, thread, readerRole, roomId, replaces])
 
   return (
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">

@@ -45,6 +45,12 @@ export interface StickySession {
   thread: StickyThread | null
   /** The canvas whose page coordinates `seed` is in, when not the document's. */
   seedFrom: Editor | null
+  /**
+   * The sticky this one continues (an unwrap). It stays on the layer, hidden,
+   * until Wrap replaces it, so a session that is discarded or lost leaves the
+   * sticky as it was.
+   */
+  replaces: string | null
 }
 
 /**
@@ -70,7 +76,7 @@ export interface StickyMarks {
   studentName: string
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -103,7 +109,7 @@ export function endStickySession(error: string | null = null): void {
  */
 export async function startSticky(
   doc: string,
-  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null }: {
+  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null, replaces = null }: {
     seed?: TLShapePartial[]
     inMine?: boolean
     marks?: StickyMarks | null
@@ -111,13 +117,15 @@ export async function startSticky(
     seedFrom?: Editor | null
     /** The take this sticky continues, from where it was cut (an unwrap). */
     prelude?: { recordingId: string; untilMs: number } | null
+    /** The sticky being continued, which Wrap replaces. */
+    replaces?: string | null
   } = {},
 ): Promise<void> {
   if (session.status !== 'idle') {
     setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
     return
   }
-  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom })
+  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom, replaces })
   let token: string | null = null
   try {
     token = await startRecording(null, doc, {
