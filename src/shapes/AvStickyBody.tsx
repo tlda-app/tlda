@@ -6,7 +6,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
-import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial, type TLStore } from 'tldraw'
+import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { getStickySession, setStickySession, startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
@@ -18,6 +18,8 @@ import type { AvStickyShape } from './AvStickyShape'
 import './AvStickyShape.css'
 import { noteStickyPlayback, subscribeRecorder, type RecordingEvent } from '../recording/recorder'
 import { nestedPlaybackAt } from '../recording/nestedPlayback'
+import { shapesAt } from '../recording/prelude'
+import type { LoadedRecording } from '../recording/useDocViewPlayback'
 
 /**
  * The document's utils with culling off.
@@ -121,23 +123,25 @@ function ReplyToSticky({ shape, thread }: { shape: AvStickyShape; thread: Sticky
 }
 
 /**
- * Unwrap: a marking sticky's ink comes back onto the marker's layer as strokes
- * that can be erased and redrawn, over its solution and answer copies, in a
- * fresh session; Wrap then replaces this sticky with the revised one, with
- * Return available again. Skip, 2026-10-14: "making sure im able to swap
- * between, unwrap, and revise students comments."
+ * Unwrap: continue a marking sticky from where the scrubber is.
  *
- * The strokes come from the player's store, which rests at the recording's
- * final state, moved by however far the sticky was dragged since it was cut.
- * The voice of the revised sticky is the new take; the old take is not
- * carried (a Reply, which nests the old sticky whole, is how that is kept).
+ * Skip, 2026-10-14: "making sure im able to swap between, unwrap, and revise
+ * students comments", then "it could discard the tail and continue from where
+ * you are in the scrubber." So: the strokes as they stood at the playhead come
+ * back onto the marker's layer as editable strokes over the locked solution
+ * and answer copies, under their recorded ids; a fresh take starts in the same
+ * press, naming this recording and the cut as its prelude; the tail after the
+ * cut is dropped. Wrap replaces this sticky with one whose playback runs the
+ * old take to the cut and then the new one, ink and voice (`prelude.ts`),
+ * with Return available again.
+ *
  * The old sticky is deleted only once the new session is recording, so a
- * refused microphone or an already-open sticky leaves it in place.
+ * refused microphone or an already-open sticky leaves it as it was.
  */
-function UnwrapSticky({ shape, playerStore }: { shape: AvStickyShape; playerStore: TLStore | null }) {
+function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; recording: LoadedRecording | null; atMs: number }) {
   const editor = useEditor()
   const marks = (shape.meta as StickyMeta).marks
-  if (!marks || !playerStore) return null
+  if (!marks || !recording) return null
   const unwrap = async () => {
     if (getStickySession().status !== 'idle') {
       setStickySession({ error: 'A sticky is already being written; wrap or discard it before unwrapping another.' })
@@ -148,29 +152,38 @@ function UnwrapSticky({ shape, playerStore }: { shape: AvStickyShape; playerStor
     if (!held) return
     const dx = held.x - shape.props.originX
     const dy = held.y - shape.props.originY
-    const seed: TLShapePartial[] = (playerStore.allRecords().filter(record => record.typeName === 'shape') as TLShape[]).map(record => {
+    const untilMs = Math.max(0, Math.min(recording.duration_ms, Math.round(atMs)))
+    const seed: TLShapePartial[] = [...shapesAt(recording.events, untilMs).values()].map(record => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { parentId, index, meta: recorded, ...rest } = record
+      const { parentId, index, meta: recorded, ...rest } = record as unknown as TLShape
       // `html-snapshot` is this app's own shape, outside tldraw's shape union.
       const copy = (rest as { type: string }).type === 'html-snapshot'
-      return { ...rest, id: createShapeId(), x: rest.x + dx, y: rest.y + dy, meta: {}, isLocked: copy } as TLShapePartial
+      // The recorded id is kept: the new take re-places the same shape, so
+      // the spliced playback carries it across the cut.
+      return { ...rest, x: rest.x + dx, y: rest.y + dy, meta: {}, isLocked: copy } as TLShapePartial
     })
     if (!seed.length) return
     const { assignmentId, studentId, problemId, studentName } = marks
     // Inside the press: the microphone is asked for here.
-    await startSticky(shape.props.doc, { seed, seedFrom: editor, inMine: true, marks: { assignmentId, studentId, problemId, studentName } })
+    await startSticky(shape.props.doc, {
+      seed,
+      seedFrom: editor,
+      inMine: true,
+      marks: { assignmentId, studentId, problemId, studentName },
+      prelude: { recordingId: shape.props.recordingId, untilMs },
+    })
     if (getStickySession().status === 'idle') return
     editor.run(() => editor.deleteShape(shape.id as TLShapeId), { ignoreShapeLock: true })
   }
-  return <button type="button" onClick={() => { void unwrap() }} title="Put this sticky's ink back on your layer to revise it; Wrap replaces it">Unwrap</button>
+  return <button type="button" onClick={() => { void unwrap() }} title="Continue this sticky from the scrubber: what follows it is dropped; Wrap replaces it">Unwrap</button>
 }
 
-function StickyActions({ shape, playerStore }: { shape: AvStickyShape; playerStore: TLStore | null }) {
+function StickyActions({ shape, recording, atMs }: { shape: AvStickyShape; recording: LoadedRecording | null; atMs: number }) {
   const meta = shape.meta as StickyMeta
   return (
     <>
       <ReplyToSticky shape={shape} thread={meta.thread ?? meta.sendTo ?? null} />
-      <UnwrapSticky shape={shape} playerStore={playerStore} />
+      <UnwrapSticky shape={shape} recording={recording} atMs={atMs} />
       {meta.marks && (
         <SendSticky
           shape={shape}
@@ -309,7 +322,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
-        {!inPlayer && <StickyActions shape={shape} playerStore={store} />}
+        {!inPlayer && <StickyActions shape={shape} recording={meta} atMs={currentMs} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
       {meta?.transcript && (

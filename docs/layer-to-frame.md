@@ -124,7 +124,7 @@ Limits of step 1, as built:
   `alongside`): its own microphone tap, clock and upload. A lecture goes on
   while a sticky is written, and neither recording holds the other's ink.
   The audio is the same voice in both while they overlap.
-- A marking sticky can be unwrapped: its ink returns to the layer as editable strokes over its copies, a fresh take starts, and Wrap replaces it (`UnwrapSticky` in `src/shapes/AvStickyBody.tsx`). The old voice is not carried; Reply is how a take is kept whole. Other stickies still cannot be reopened.
+- A marking sticky can be unwrapped at the scrubber: the strokes as they stood at the playhead return to the layer as editable strokes over its copies, under their recorded ids; a fresh take starts whose recording names the old one and the cut (`prelude` in `src/recording/recorder.ts`); the tail after the cut is dropped; Wrap replaces the sticky. The player splices the chain on load, events and audio, so the new sticky plays the old take to the cut and then the new one (`src/recording/prelude.ts`, `useDocViewPlayback`), and Return copies the chain (`copyStickyRecording` in `server/routes/classroom.mjs`). Nothing is spliced on disk. Other stickies still cannot be reopened.
 
 ## Marking (built)
 

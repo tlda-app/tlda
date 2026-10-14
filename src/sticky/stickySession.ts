@@ -103,12 +103,14 @@ export function endStickySession(error: string | null = null): void {
  */
 export async function startSticky(
   doc: string,
-  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null }: {
+  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null }: {
     seed?: TLShapePartial[]
     inMine?: boolean
     marks?: StickyMarks | null
     thread?: StickyThread | null
     seedFrom?: Editor | null
+    /** The take this sticky continues, from where it was cut (an unwrap). */
+    prelude?: { recordingId: string; untilMs: number } | null
   } = {},
 ): Promise<void> {
   if (session.status !== 'idle') {
@@ -119,7 +121,7 @@ export async function startSticky(
   let token: string | null = null
   try {
     token = await startRecording(null, doc, {
-      userInitiated: true, alongside: true,
+      userInitiated: true, alongside: true, prelude,
       transcribe: start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')),
     })
   } catch (error) {

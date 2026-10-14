@@ -104,6 +104,12 @@ export interface RecordingMeta {
    * sticky's. The recording is as visible as that room.
    */
   room?: string
+  /**
+   * The take this one continues, and where it was cut: an unwrapped sticky's
+   * new take. The player splices the two (`prelude.ts`); on disk each stays
+   * whole.
+   */
+  prelude?: { recordingId: string; untilMs: number }
 }
 
 /**
@@ -246,6 +252,8 @@ interface Capture {
   parentLayerId: string | null
   warpRecorder: WarpRecorder | null
   warpInterval: ReturnType<typeof setInterval> | null
+  /** The take this one continues, if it continues one. */
+  prelude: { recordingId: string; untilMs: number } | null
 }
 
 const captures = new Map<string, Capture>()
@@ -419,9 +427,11 @@ function release(capture: Capture): void {
 export async function startRecording(
   editor: Editor | null,
   doc: string,
-  { userInitiated = false, layer, alongside = false, transcribe }: {
+  { userInitiated = false, layer, alongside = false, transcribe, prelude = null }: {
     userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean
     transcribe?: (start: number) => TranscriptCapture
+    /** The take this recording continues, from where it was cut. */
+    prelude?: { recordingId: string; untilMs: number } | null
   } = {},
 ): Promise<string | null> {
   if (!alongside && state.status !== 'idle') return null
@@ -457,6 +467,7 @@ export async function startRecording(
     parentLayerId: layer?.parentLayerId ?? null,
     warpRecorder: null,
     warpInterval: null,
+    prelude,
   }
   captures.set(token, capture)
   if (capture.main) mainToken = token
@@ -609,6 +620,7 @@ function recordingMeta(capture: Capture, audioMime: string, duration: number): R
     // A lecture has neither, and stays the shape it has always been on disk.
     ...(capture.answer ? { answer: capture.answer } : {}),
     ...(capture.room ? { room: capture.room } : {}),
+    ...(capture.prelude ? { prelude: capture.prelude } : {}),
     ...(capture.parentLayerId && capture.warpRecorder
       ? { parent: { layerId: capture.parentLayerId, warp: capture.warpRecorder.warp } }
       : {}),

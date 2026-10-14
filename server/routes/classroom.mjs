@@ -53,10 +53,15 @@ function copyStickyRecording(doc, recordingId, room, copies = new Map()) {
   const events = (meta.events || []).map(event => event.kind === 'stroke' ? { ...event, put: event.put.map(nested) }
     : event.kind === 'base' ? { ...event, snapshot: nestedIn(event.snapshot) }
     : event)
+  // A take that continues an earlier one plays the earlier one first, so the
+  // earlier one travels too, copied under this room and renamed in the copy.
+  const prelude = meta.prelude && RECORDING_ID.test(String(meta.prelude.recordingId || ''))
+    ? { ...meta.prelude, recordingId: copyStickyRecording(doc, String(meta.prelude.recordingId), room, copies) }
+    : meta.prelude
   copyFileSync(sourceAudio, join(dir, `${id}.audio`))
   // The metadata last, and atomically: a reader that finds it finds the audio.
   const path = join(dir, `${id}.json`)
-  writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, room, events, baseSnapshot: nestedIn(meta.baseSnapshot) }))
+  writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, room, events, baseSnapshot: nestedIn(meta.baseSnapshot), ...(prelude ? { prelude } : {}) }))
   renameSync(`${path}.tmp`, path)
   return id
 }
