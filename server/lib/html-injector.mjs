@@ -951,6 +951,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
 
     document.addEventListener('pointerdown', function(e) {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'tlda-pointerdown', shapeId: shapeId }, '*');
+      }
       var docLink = e.target.closest && e.target.closest('.doc-link');
       postDocLinkClick(e, docLink);
     }, true);
@@ -2776,6 +2779,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         tldaWheelViewportId = tldaWheelOwner === 'clip' ? (e.data.viewportId || '') : '';
       }
     });
+
+    // Pointer presses stay native; report them so parent chrome can dismiss.
+    document.addEventListener('pointerdown', function() {
+      if (window.parent !== window) {
+        window.parent.postMessage({ type: 'tlda-pointerdown', shapeId: shapeId }, '*');
+      }
+    }, true);
 
     // Forward wheel events to parent (TLDraw handles scrolling)
     function tldaSlideAllowsInternalScroll(target) {

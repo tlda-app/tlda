@@ -154,7 +154,20 @@ export function DocumentPanel() {
       }
     }
     document.addEventListener('pointerdown', onPointerDown, true)
-    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+    // Pointer events inside a document iframe never reach the parent listener.
+    // Its bridge reports the press without consuming the document interaction.
+    function onFramePointerDown(e: MessageEvent) {
+      if (e.data?.type !== 'tlda-pointerdown' || !e.source) return
+      const frame = Array.from(document.querySelectorAll('iframe'))
+        .find(frame => frame.contentWindow === e.source)
+      if (!frame || !panelRef.current || panelRef.current.contains(frame)) return
+      window.dispatchEvent(new CustomEvent('toc-toggle', { detail: { open: false } }))
+    }
+    window.addEventListener('message', onFramePointerDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('message', onFramePointerDown)
+    }
   }, [open])
 
   // Auto-open panel when a fleet drag enters the window — close when drag stops
