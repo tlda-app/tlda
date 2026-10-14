@@ -33,12 +33,16 @@
   backdrop-filter: blur(2px);
 }
 
-/* Only in the layer that takes the pointer. A sticky in a layer you can see
- * but are not writing — a student's, to their instructor — would otherwise
- * take the press meant for the layer underneath, and nothing could be written
- * where it sits. */
-.studentAnnotationOverlay:not([data-capturing='true']) .tlda-av-sticky {
-  pointer-events: none;
+/* A sticky on the reader's own layer takes the pointer whatever tool is up,
+ * so its transport, Return, Reply and Unwrap work with the pointer tool. The
+ * layer itself only takes the pointer while a pen is up (`markingLayerCaptures`),
+ * so the page around the sticky keeps its clicks. This rule used to switch the
+ * sticky off whenever the layer was not capturing, from when a layer could be
+ * somebody else's; every overlay is now the reader's own, and with the
+ * tool-gated capture that left Return unreachable under the pointer tool
+ * (measured on preview, 2026-10-14). */
+.studentAnnotationOverlay .tlda-av-sticky {
+  pointer-events: all;
 }
 
 .tlda-av-sticky-ink {
