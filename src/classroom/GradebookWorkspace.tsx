@@ -3,7 +3,6 @@ import { classroomApi, type Assignment, type CourseStatus, type RepairLink } fro
 import { cellLabel, countLabel } from './markingLabels'
 import { markingHomeworkHref, returnedHomeworkHref } from './returnedHomeworkLink'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase } from '../pageSource'
 import { presentationRoute } from '../presentationRoute'
 import './ClassroomWorkspace.css'
 
@@ -126,8 +125,15 @@ export function GradebookWorkspace() {
   if (!data) return <main className="classroomWorkspace">Loading submissions…</main>
 
   const isStudent = data.viewer?.role === 'student'
+  // Where the published site is, when this gradebook is served from it
+  // (`<site>/app.html?workspace=classroom-gradebook`). A store that serves
+  // published files but hosts this gradebook on its own origin has no such
+  // base, and its links go to the documents it serves itself: the fallback
+  // to `documentBase('')` sent a student on the preview store to
+  // `/app.html?location=…`, a page that store does not have ("No documents
+  // found", measured 2026-10-14).
   const publicationBase = PAGES_FROM === 'files'
-    ? presentationRoute(window.location.pathname, window.location.search)?.basePath || documentBase('')
+    ? presentationRoute(window.location.pathname, window.location.search)?.basePath || undefined
     : undefined
 
   // A student opens their own work, which is a different surface and the only
