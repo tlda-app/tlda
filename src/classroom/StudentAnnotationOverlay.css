@@ -17,6 +17,8 @@
  * is a selection the reader made — never inferred from the tool they picked. */
 .studentAnnotationOverlay[data-capturing='true'] {
   pointer-events: auto;
+  /* Its controls must remain visible above copies in inactive layers. */
+  z-index: 201;
 }
 
 /* Hiding a layer hides it. It deletes nothing, and it changes nobody else's

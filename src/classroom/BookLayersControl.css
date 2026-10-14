@@ -43,6 +43,9 @@
   left: 0;
   width: max-content;
   max-width: min(280px, calc(100vw - 48px));
+  max-height: calc(100dvh - 100px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 0;
   border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 6px;
