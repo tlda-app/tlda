@@ -789,10 +789,15 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // But a page parked away from the reader -- a card's document, a chip's --
   // is culled on the canvas: still mounted, `display: none`, so its canvas
   // copy has no layout to report and the page would never get its height.
-  // While the canvas copy is culled, the copies shown in panels speak instead.
+  // At map zoom the canvas renders a placeholder, not an HTML frame, even
+  // when the shape is not culled. Panels speak while no live canvas copy can.
   const viewportId = useVisibilityViewportId()
-  const culledOnCanvas = useValue(`html-page-culled-${shape.id}`, () => editor.getCulledShapes().has(shape.id), [editor, shape.id])
-  const ownsPageLayout = viewportId ? culledOnCanvas : !culledOnCanvas
+  const canvasHasLivePage = useValue(
+    `html-page-canvas-layout-${shape.id}`,
+    () => !editor.getCulledShapes().has(shape.id) && spatialLodLevelForZoom(editor.getZoomLevel()) !== 'map',
+    [editor, shape.id],
+  )
+  const ownsPageLayout = viewportId ? !canvasHasLivePage : canvasHasLivePage
   const ownsPageLayoutRef = useRef(ownsPageLayout)
   ownsPageLayoutRef.current = ownsPageLayout
   // The frame that answers "where is line N" (htmlIframeElements) is the one
@@ -803,6 +808,8 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     const iframe = iframeRef.current
     if (ownsPageLayout && iframe?.contentDocument?.readyState && iframe.contentDocument.readyState !== 'loading') {
       htmlIframeElements.set(shape.id, iframe)
+      // Ownership can arrive after this frame's initial report timers finish.
+      iframe.contentWindow?.postMessage({ type: 'tlda-request-figures' }, '*')
     }
   }, [ownsPageLayout, shape.id])
   const docLinkHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)

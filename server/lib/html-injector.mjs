@@ -1177,6 +1177,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       // retire saw a partial store). Answers with the same keyed
       // tlda-figures post as the scheduled reports — not the keyless
       // serialize path, which serves deck export.
+      // A loaded frame also receives this request when it gains layout
+      // ownership; refresh the heading outline and anchor positions then.
+      reportHeadings();
       reportFigures();
     });
     // Intercept link clicks — route navigation through parent canvas
