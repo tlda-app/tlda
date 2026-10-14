@@ -193,7 +193,8 @@ function OpenSticky({
     const missing = seed.filter(shape => !editor.getShape(shape.id))
     if (!missing.length) return
     const from = seedFrom && !seedFrom.isDisposed ? seedFrom : documentEditor
-    if (from) editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
+    // Locked unless the seed says otherwise: an unwrapped sticky's ink is a seed meant to be revised.
+    if (from) editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: shape.isLocked ?? true })))
   }, [token, editor, seed, seedFrom, documentEditor])
 
   // A document that closes while its sticky is still being written takes the

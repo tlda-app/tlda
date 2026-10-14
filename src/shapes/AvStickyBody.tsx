@@ -6,9 +6,9 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
-import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShapeId } from 'tldraw'
+import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial, type TLStore } from 'tldraw'
 import { classroomApi } from '../classroom/api'
-import { startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
+import { getStickySession, setStickySession, startSticky, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
 import { useDocViewPlayback } from '../recording/useDocViewPlayback'
 import { documentShapeUtils } from '../recording/docViewPlayback'
@@ -120,11 +120,57 @@ function ReplyToSticky({ shape, thread }: { shape: AvStickyShape; thread: Sticky
   return <button type="button" onClick={reply}>Reply</button>
 }
 
-function StickyActions({ shape }: { shape: AvStickyShape }) {
+/**
+ * Unwrap: a marking sticky's ink comes back onto the marker's layer as strokes
+ * that can be erased and redrawn, over its solution and answer copies, in a
+ * fresh session; Wrap then replaces this sticky with the revised one, with
+ * Return available again. Skip, 2026-10-14: "making sure im able to swap
+ * between, unwrap, and revise students comments."
+ *
+ * The strokes come from the player's store, which rests at the recording's
+ * final state, moved by however far the sticky was dragged since it was cut.
+ * The voice of the revised sticky is the new take; the old take is not
+ * carried (a Reply, which nests the old sticky whole, is how that is kept).
+ * The old sticky is deleted only once the new session is recording, so a
+ * refused microphone or an already-open sticky leaves it in place.
+ */
+function UnwrapSticky({ shape, playerStore }: { shape: AvStickyShape; playerStore: TLStore | null }) {
+  const editor = useEditor()
+  const marks = (shape.meta as StickyMeta).marks
+  if (!marks || !playerStore) return null
+  const unwrap = async () => {
+    if (getStickySession().status !== 'idle') {
+      setStickySession({ error: 'A sticky is already being written; wrap or discard it before unwrapping another.' })
+      return
+    }
+    // Where the sticky sits now, against where its recording was made.
+    const held = editor.getShape(shape.id as TLShapeId)
+    if (!held) return
+    const dx = held.x - shape.props.originX
+    const dy = held.y - shape.props.originY
+    const seed: TLShapePartial[] = (playerStore.allRecords().filter(record => record.typeName === 'shape') as TLShape[]).map(record => {
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars
+      const { parentId, index, meta: recorded, ...rest } = record
+      // `html-snapshot` is this app's own shape, outside tldraw's shape union.
+      const copy = (rest as { type: string }).type === 'html-snapshot'
+      return { ...rest, id: createShapeId(), x: rest.x + dx, y: rest.y + dy, meta: {}, isLocked: copy } as TLShapePartial
+    })
+    if (!seed.length) return
+    const { assignmentId, studentId, problemId, studentName } = marks
+    // Inside the press: the microphone is asked for here.
+    await startSticky(shape.props.doc, { seed, seedFrom: editor, inMine: true, marks: { assignmentId, studentId, problemId, studentName } })
+    if (getStickySession().status === 'idle') return
+    editor.run(() => editor.deleteShape(shape.id as TLShapeId), { ignoreShapeLock: true })
+  }
+  return <button type="button" onClick={() => { void unwrap() }} title="Put this sticky's ink back on your layer to revise it; Wrap replaces it">Unwrap</button>
+}
+
+function StickyActions({ shape, playerStore }: { shape: AvStickyShape; playerStore: TLStore | null }) {
   const meta = shape.meta as StickyMeta
   return (
     <>
       <ReplyToSticky shape={shape} thread={meta.thread ?? meta.sendTo ?? null} />
+      <UnwrapSticky shape={shape} playerStore={playerStore} />
       {meta.marks && (
         <SendSticky
           shape={shape}
@@ -263,7 +309,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
-        {!inPlayer && <StickyActions shape={shape} />}
+        {!inPlayer && <StickyActions shape={shape} playerStore={store} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
       {meta?.transcript && (
