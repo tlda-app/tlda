@@ -21,6 +21,18 @@
   pointer-events: all;
 }
 
+/* A marking sticky is the package handed back: a framed object resting beside
+ * the solution it marks, not a sheet of ink the page shows through. Skip,
+ * 2026-10-14, on the near-invisible version: "there is no fucking sticky",
+ * then "maybe a slight frost". A quiet outline and a light frosted backing. */
+.tlda-av-sticky[data-marking='true'] {
+  outline: 1px solid rgba(128, 128, 128, 0.6);
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.12);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
 /* Only in the layer that takes the pointer. A sticky in a layer you can see
  * but are not writing — a student's, to their instructor — would otherwise
  * take the press meant for the layer underneath, and nothing could be written

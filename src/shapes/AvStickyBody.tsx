@@ -205,7 +205,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   }
 
   return (
-    <HTMLContainer className="tlda-av-sticky" style={{ width: w, height: h }}>
+    <HTMLContainer className="tlda-av-sticky" data-marking={(shape.meta as StickyMeta).marks ? 'true' : undefined} style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH }}>
         {store && shapeUtils ? (
           <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
