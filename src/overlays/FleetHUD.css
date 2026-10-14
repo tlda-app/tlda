@@ -111,6 +111,13 @@ body.fleet-hud-open .fleet-hud-wrap {
 .fleet-hud-wrap .clip-panel-fullvp .tl-shape .fleet-pen-mode * {
   pointer-events: none !important;
 }
+/* A docview with a stroke tool out keeps its panel hit-testable so the stroke
+   reaches the panel's own viewport — but its pan/wheel capture layer must
+   still step aside, as its inline style asks. The blanket auto above would
+   keep that layer on top and swallow the stroke. */
+.fleet-hud-wrap .clip-panel-fullvp .tl-shape[data-shape-type="fleet-docview"] .fleet-stroke-active .clip-panel-wheel-capture {
+  pointer-events: none !important;
+}
 /* In layout/drag mode (fleet-drag-mode on the shape), disable pointer-events
    on the fleet shape CONTENT so clicks reach the .tl-html-container, which
    TLDraw uses as the event target for shape hit-testing. The .tl-html-container

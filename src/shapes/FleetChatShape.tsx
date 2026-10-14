@@ -142,7 +142,7 @@ import './fleet-chat.css'
 import { installPenCorrectionConsumer } from '../tools/PenTool/penCorrectionConsumer'
 import { recognizeShapes } from '../handwritingRecognize'
 import { deckSlideInView } from '../loaders/bookDeckInView'
-import { applyChatMarks, cycleChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
+import { applyChatMarks, cycleChatMark, eraseChatMark, markChatSelection, reyankChatMark, yankChatSelection, yankMarkFor, type YankReport } from '../fleet/chat-marks-dom'
 
 const DEFAULT_W = 400
 const DEFAULT_H = 600
@@ -5658,6 +5658,13 @@ function FleetChatInner({ shape }: { shape: any }) {
 	      sendWithFailedRetry(to, text, tempId)
 	    }
 	    function onClick(e: Event) {
+      // With the eraser out, a tap on any mark — yank included — removes it.
+      const eraseTarget = (e.target as HTMLElement).closest('mark.chat-mark, [class*="chat-mark-"][class*="-atom"]') as HTMLElement | null
+      if (eraseTarget && editor.getCurrentToolId() === 'eraser') {
+        e.stopPropagation()
+        eraseChatMark(eraseTarget, fleetDurable, getHumanId())
+        return
+      }
       // A highlighter mark on a message: a tap moves it live → cut → question
       // → erased (src/fleet/chat-marks-dom.ts).
       // A yank mark copies again; it has no status to move through.
@@ -6061,26 +6068,15 @@ function FleetChatInner({ shape }: { shape: any }) {
         hit.click()
       }
     }
-    // Hovering a yank mark brings its toast back: what it holds, in full.
-    let hoveredYank: string | null = null
-    const onYankOver = (e: Event) => {
-      const found = yankMarkFor(e.target as Element)
-      const id = found?.mark.id ?? null
-      if (id === hoveredYank) return
-      hoveredYank = id
-      if (found) showYankToast(toastsRef.current, { text: found.mark.quote, exact: true })
-    }
     logEl.addEventListener('pointerdown', onTapDown)
     logEl.addEventListener('pointerup', onTapUp)
     logEl.addEventListener('click', onClickCapture, true)
     logEl.addEventListener('click', onClick)
-    logEl.addEventListener('mouseover', onYankOver)
     return () => {
       logEl.removeEventListener('pointerdown', onTapDown)
       logEl.removeEventListener('pointerup', onTapUp)
       logEl.removeEventListener('click', onClickCapture, true)
       logEl.removeEventListener('click', onClick)
-      logEl.removeEventListener('mouseover', onYankOver)
     }
 	  }, [chatLogEl, chatEventBufferKey, sendWithFailedRetry])
 
@@ -7113,10 +7109,6 @@ function FleetChatInner({ shape }: { shape: any }) {
       const target = e.target as HTMLElement
       if (!logEl!.contains(target)) return
 
-      // If this shape is selected for drag/resize (fleet-drag-mode), let
-      // TLDraw handle everything — don't intercept pointer events.
-      if (isSelectedRef.current) return
-
       // Only proceed with drag logic on draggable elements.
       // Large items (activity cards, code block headers, tool lines) require
       // clicking on their .drag-handle left-edge element. Small inline items
@@ -7124,6 +7116,14 @@ function FleetChatInner({ shape }: { shape: any }) {
       const isDraggable = target.closest(
         '.drag-handle, .chat-ts, .tool-ref, .md-file-card, .tlda-card, .build-result-card, .ref-chip-annotation, .ref-chip:not(.ref-chip-annotation), .pretty-search-ts, .agent-nick'
       )
+
+      // With the highlight tool, a drag over message text selects words for a
+      // mark (or a yank, in black). That selection must happen even when the
+      // panel is selected for layout; otherwise TLDraw starts a canvas
+      // highlight stroke over the panel and no chat mark is made.
+      const highlightSelectsText =
+        editor.getCurrentToolId() === 'highlight' && !isDraggable && !!target.closest('.message-body')
+      if (isSelectedRef.current && !highlightSelectsText) return
 
       if (!isDraggable) {
         // Non-drag click — mark handled so tldraw skips setPointerCapture,

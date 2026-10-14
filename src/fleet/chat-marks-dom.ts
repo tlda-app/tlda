@@ -100,17 +100,44 @@ function drawYank(body: HTMLElement, mark: ChatMark) {
   }
 }
 
+/** Draw a planning mark by where its source shows, like a yank. */
+function drawBySpan(body: HTMLElement, mark: ChatMark): boolean {
+  const source = messageSource(body)
+  if (source == null || mark.start == null) return false
+  const end = mark.end ?? mark.start + mark.quote.length
+  const { text, atoms } = renderedPiecesForSpan(body, source, mark.start, end)
+  if (text.length === 0 && atoms.length === 0) return false
+  for (const { node, from, to } of text) {
+    const range = body.ownerDocument.createRange()
+    range.setStart(node, from)
+    range.setEnd(node, to)
+    const el = body.ownerDocument.createElement('mark')
+    el.className = `chat-mark chat-mark-${mark.status}${mark.human ? ' chat-mark-human' : ''}`
+    el.dataset.markId = mark.id
+    el.dataset.markStatus = mark.status
+    range.surroundContents(el)
+  }
+  for (const atom of atoms as HTMLElement[]) {
+    atom.classList.add(`chat-mark-${mark.status}-atom`)
+    atom.dataset.markId = mark.id
+  }
+  return true
+}
+
 /** Draw every message's marks inside root. Safe to call on each render. */
 export function applyChatMarks(root: HTMLElement) {
   root.querySelectorAll<HTMLElement>('.message-body[data-chat-marks]').forEach(body => {
-    if (body.querySelector('mark.chat-mark, .chat-mark-yank-atom')) return
+    if (body.querySelector('mark.chat-mark, [class*="chat-mark-"][class*="-atom"]')) return
     const marks = readMarks(body)
     // Yanks first: they are placed by source offset, which the planning marks'
-    // wrapping does not change, and drawn into text nodes the planning marks
-    // then find by their words.
+    // wrapping does not change.
     for (const mark of marks) if (mark.status === 'yank') drawYank(body, mark)
     for (const mark of marks) {
       if (mark.status === 'yank') continue
+      // Marks placed by source offset draw where that source renders, so a
+      // mark over **bold** or math shows. Older marks, placed by their
+      // rendered words, fall back to finding those words.
+      if (drawBySpan(body, mark)) continue
       const text = body.textContent || ''
       const start = text.indexOf(mark.quote)
       if (start < 0 || !mark.quote) continue
@@ -120,6 +147,16 @@ export function applyChatMarks(root: HTMLElement) {
 }
 
 type Send = (type: string, body: Record<string, unknown>) => Promise<any>
+
+/** Erase a mark outright (the eraser tool over chat). Works for yanks too. */
+export function eraseChatMark(markEl: HTMLElement, send: Send, from: string) {
+  const eventId = markEl.closest('[data-msg-id]')?.getAttribute('data-msg-id')
+  const id = markEl.dataset.markId || (markEl as HTMLElement).dataset.yankMarkId
+  if (!eventId || !id) return
+  send('chat-mark', { from, event_id: Number(eventId), remove: id })
+    .then(r => { if (!r?.ok) console.warn('[chat-marks] erase refused:', r?.error) })
+    .catch(e => console.warn('[chat-marks] erase failed:', e?.message || e))
+}
 
 /** Tap on a mark: advance its status, erasing after question. */
 export function cycleChatMark(markEl: HTMLElement, send: Send, from: string) {
@@ -148,13 +185,22 @@ export function markChatSelection(color: string, send: Send, from: string, slide
   const selection = window.getSelection()
   const quote = selection?.toString() || ''
   if (!selection || !quote.trim() || selection.rangeCount === 0) return false
-  const anchor = selection.getRangeAt(0).commonAncestorContainer
+  const range = selection.getRangeAt(0)
+  const anchor = range.commonAncestorContainer
   const anchorEl = anchor.nodeType === Node.ELEMENT_NODE ? anchor as Element : anchor.parentElement
-  const body = anchorEl?.closest('.message-body')
+  const body = anchorEl?.closest<HTMLElement>('.message-body')
   const eventId = body?.closest('[data-msg-id]')?.getAttribute('data-msg-id')
   if (!body || !eventId) return false
+  // Quote the markdown behind the words, as a yank does. The rendered words
+  // alone often do not occur in the stored text — a drag across **bold**
+  // renders without the asterisks — and the server rightly refuses them.
+  const source = messageSource(body)
+  const span = source != null ? sourceSpanForRange(body, source, range) : null
   selection.removeAllRanges()
-  send('chat-mark', { from, event_id: Number(eventId), quote: quote.trim(), status, ...(slide ? { slide } : {}) })
+  const payload = span
+    ? { from, event_id: Number(eventId), quote: span.text, start: span.start, status, ...(slide ? { slide } : {}) }
+    : { from, event_id: Number(eventId), quote: quote.trim(), status, ...(slide ? { slide } : {}) }
+  send('chat-mark', payload)
     .then(r => { if (!r?.ok) console.warn('[chat-marks] mark refused:', r?.error) })
     .catch(e => console.warn('[chat-marks] mark failed:', e?.message || e))
   return true

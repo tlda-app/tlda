@@ -127,9 +127,19 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   const doc = useContext(ProjectContext)
   const isSelected = useValue('docview-selected', () => editor.getSelectedShapeIds().includes(shape.id), [editor, shape.id])
   const containerRef = useRef<HTMLDivElement>(null)
-  // With the draw tool active the pen writes through the docview, as it does
-  // through a chat (FleetChatShape's penActive; .fleet-pen-mode in fleet-chat.css).
-  const penActive = useValue('docview-pen-active', () => editor.getCurrentToolId() === 'draw', [editor])
+  // With a stroke tool active the pen/highlighter writes into the region the
+  // docview shows: the click must reach the panel's own viewport (which maps
+  // it onto the document), not the canvas behind the panel. Making the panel
+  // transparent instead would put the stroke in the outer viewport's
+  // coordinates, where the HUD — which draws only fleet panels — never shows
+  // it. So a stroke tool only lifts the handled-marking below; the panel
+  // itself stays hit-testable.
+  const strokeActive = useValue('docview-pen-active', () => {
+    const tool = editor.getCurrentToolId()
+    return tool === 'draw' || tool === 'highlight'
+  }, [editor])
+  const strokeActiveRef = useRef(false)
+  strokeActiveRef.current = strokeActive
   const isSelectedRef = useRef(false)
   isSelectedRef.current = isSelected
 
@@ -143,6 +153,9 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
       const target = e.target as HTMLElement
       if (!el!.contains(target)) return
       if (isSelectedRef.current) return
+      // A stroke belongs to the panel's viewport; marking it handled here
+      // would keep that viewport from ever starting it.
+      if (strokeActiveRef.current) return
       editor.markEventAsHandled(e)
     }
 
@@ -502,7 +515,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   return (
     <div
       ref={containerRef}
-      className={`fleet-docview fleet-shape${penActive ? ' fleet-pen-mode' : ''}`}
+      className={`fleet-docview fleet-shape${strokeActive ? ' fleet-stroke-active' : ''}`}
       style={{ width: w, height: h, position: 'relative' }}
       onPointerDown={stopEventPropagation}
     >
@@ -789,7 +802,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
             viewportId={docviewSurface.viewportId}
             wmSurface={{ wm: docviewSurface.wm, surfaceId: docviewSurface.surfaceId, layerId: docviewSurface.layerId }}
             requestedShapeIds={targetShapeId ? [targetShapeId] : undefined}
-            shapePredicate={targetShapeId ? shape => shape.id === targetShapeId : isFleetDocviewContentShape}
+            shapePredicate={targetShapeId ? shape => shape.id === targetShapeId || shape.type === 'highlight' || shape.type === 'draw' : isFleetDocviewContentShape}
             interactionMode={targetShapeId ? 'pinned' : 'preview'}
             unboundedPanning={!!targetShapeId}
           />
