@@ -148,11 +148,10 @@ function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; record
       setStickySession({ error: 'A sticky is already being written; wrap or discard it before unwrapping another.' })
       return
     }
-    // Where the sticky sits now, against where its recording was made.
-    const held = editor.getShape(shape.id as TLShapeId)
-    if (!held) return
-    const dx = held.x - shape.props.originX
-    const dy = held.y - shape.props.originY
+    // The ink goes back where it was written: the recording's own page
+    // coordinates. Where the sticky rests (beside the column, or wherever it
+    // was dragged) says nothing about that; shifting by it walked the ink
+    // sideways on every unwrap (measured on preview, 2026-10-14).
     const untilMs = Math.max(0, Math.min(recording.duration_ms, Math.round(atMs)))
     const seed: TLShapePartial[] = [...shapesAt(recording.events, untilMs).values()].map(record => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -161,7 +160,7 @@ function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; record
       const copy = (rest as { type: string }).type === 'html-snapshot'
       // The recorded id is kept: the new take re-places the same shape, so
       // the spliced playback carries it across the cut.
-      return { ...rest, x: rest.x + dx, y: rest.y + dy, meta: {}, isLocked: copy } as TLShapePartial
+      return { ...rest, meta: {}, isLocked: copy } as TLShapePartial
     })
     if (!seed.length) return
     const { assignmentId, studentId, problemId, studentName } = marks
