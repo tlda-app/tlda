@@ -170,8 +170,7 @@ export function getRecorderState(token?: string | null): RecorderState {
   if (!token) return state
   const capture = captures.get(token)
   if (capture) return stateOf(capture)
-  const error = endedAlongside.get(token)
-  return error ? { ...IDLE_STATE, error } : IDLE_STATE
+  return endedAlongside.get(token) ?? IDLE_STATE
 }
 
 export interface ActiveLayerRecording {
@@ -251,8 +250,8 @@ interface Capture {
 
 const captures = new Map<string, Capture>()
 let mainToken: string | null = null
-/** Why an alongside recording ended badly, for whoever holds its token. */
-const endedAlongside = new Map<string, string>()
+/** Terminal snapshots stay stable between changes for external-store readers. */
+const endedAlongside = new Map<string, RecorderState>()
 
 function mainCapture(): Capture | null {
   return mainToken ? captures.get(mainToken) ?? null : null
@@ -491,7 +490,7 @@ export async function startRecording(
         return null
       }
       if (capture.main) setState({ status: 'idle', doc: null, error: msg })
-      else endedAlongside.set(token, msg)
+      else endedAlongside.set(token, { ...IDLE_STATE, error: msg })
     }
     if (speculative) return null
     throw new Error(msg)
@@ -587,7 +586,7 @@ function captureLost(token: string, reason: string): void {
     .then(() => {
       if (capture.main) setState({ error: reason })
       else {
-        endedAlongside.set(token, reason)
+        endedAlongside.set(token, { ...IDLE_STATE, error: reason })
         notify()
       }
     })
@@ -1106,7 +1105,7 @@ export async function stopRecording(token: string): Promise<string | null> {
 
   } catch (e: any) {
     const error = `Save failed: ${e?.message ?? e}`
-    if (!capture.main) endedAlongside.set(token, error)
+    if (!capture.main) endedAlongside.set(token, { ...IDLE_STATE, error })
     setCaptureState(capture, { status: 'idle', error })
     log.error('recording', 'save-failed', { error: String(e) })
     return null

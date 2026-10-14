@@ -39,8 +39,12 @@ Object.defineProperty(globalThis, 'window', {
 })
 // A real MediaStream has getAudioTracks, and a real track has addEventListener —
 // the recorder uses both to notice the microphone going away.
-const micTrack = { kind: 'audio', stop() {}, addEventListener() {}, removeEventListener() {} }
-nav.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] }) }
+const micTracks: Array<EventTarget & { kind: string; stop(): void }> = []
+nav.mediaDevices = { getUserMedia: async () => {
+  const track = Object.assign(new EventTarget(), { kind: 'audio', stop() {} })
+  micTracks.push(track)
+  return { getTracks: () => [track], getAudioTracks: () => [track] }
+} }
 Object.defineProperty(globalThis, 'MediaRecorder', {
   configurable: true,
   value: class {
@@ -163,6 +167,23 @@ ok(!holds(stickyMeta, lectureInk), 'the sticky does not hold the lecture\'s ink'
 ok(!holds(lectureMeta, stickyInk), 'the lecture does not hold the sticky\'s ink')
 ok(holds(lectureMeta, lectureInk), 'the lecture holds its own ink')
 ok(!holds(stickyMeta, earlierInk), 'ink on the layer before the sticky started is not in it')
+
+// Losing the microphone while a sticky is paused saves its take and publishes
+// one stable error snapshot. A new object on every read makes OpenSticky's
+// useSyncExternalStore loop until React replaces the app with its error screen.
+const interrupted = await recorder.startRecording(null, 'course', { userInitiated: true, alongside: true })
+ok(!!interrupted, 'the interrupted sticky starts')
+recorder.pauseRecording(interrupted)
+ok(recorder.getRecorderState(interrupted).paused, 'the interrupted sticky is paused')
+const deliveredBeforeLoss = posted.length
+micTracks.at(-1)!.dispatchEvent(new Event('ended'))
+for (let n = 0; n < 40 && !recorder.getRecorderState(interrupted).error; n++) await settle()
+const ended = recorder.getRecorderState(interrupted)
+ok(ended.status === 'idle', 'microphone loss ends the capture')
+ok(ended.error === 'Recording stopped — the microphone became unavailable', 'the terminal state retains the capture-loss reason')
+ok(posted.length > deliveredBeforeLoss, 'the interrupted take is delivered before its terminal error')
+ok(recorder.getRecorderState(interrupted) === ended, 'unchanged terminal recorder snapshots keep their identity')
+ok(recorder.getRecorderState('unknown-capture') === recorder.getRecorderState('unknown-capture'), 'unknown captures keep the stable idle snapshot')
 
 console.log('recording alongside: PASS')
 ;(globalThis as any).process.exit(0)
