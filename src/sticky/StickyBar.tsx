@@ -179,20 +179,25 @@ function OpenSticky({
     // Starts from what this sticky has written — nothing, the first time — so
     // the layer's earlier ink is not in it.
     switchRecordingEditor(token, editor, { baseShapes: shape => writtenIds.current.has(shape.id), room: room ?? undefined })
-    // What it opens holding goes on now, recorded as written at its start.
-    // Locked: it is what is being marked, not ink to erase. By id, so a second
-    // attach does not place it twice.
-    const missing = seed.filter(shape => !editor.getShape(shape.id))
-    if (missing.length) {
-      const from = seedFrom && !seedFrom.isDisposed ? seedFrom : documentEditor
-      if (from) editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
-    }
     return () => {
       unlisten()
       if (stopListening.current === unlisten) stopListening.current = null
       detachRecordingEditor(token, editor)
     }
-  }, [token, editor, room, seed, seedFrom, documentEditor])
+  }, [token, editor, room])
+
+  // What the sticky opens holding goes on as soon as it is known, recorded as
+  // written. Locked: it is what is being marked, not ink to erase. By id, so a
+  // second pass does not place it twice. Its own effect, after the listener
+  // above: a marking sticky starts inside the pick, before the answer has
+  // loaded, and its copies arrive a moment later.
+  useEffect(() => {
+    if (!token || !editor) return
+    const missing = seed.filter(shape => !editor.getShape(shape.id))
+    if (!missing.length) return
+    const from = seedFrom && !seedFrom.isDisposed ? seedFrom : documentEditor
+    if (from) editor.createShapes(missing.map(shape => ({ ...intoLayer(shape, from, editor), isLocked: true })))
+  }, [token, editor, seed, seedFrom, documentEditor])
 
   // A document that closes while its sticky is still being written takes the
   // sticky with it, rather than leaving a recording running with nothing on

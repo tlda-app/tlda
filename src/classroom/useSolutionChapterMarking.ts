@@ -14,7 +14,7 @@
  * is homework because an assignment says so and for no other reason. That is
  * the same rule `assignmentForBookPage` follows on the server.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { classroomApi, type Assignment, type ProblemAnswer } from './api'
 import { clearOtherStudentAnswers, installSolutionMarking, type MarkableAnswer } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
@@ -35,6 +35,14 @@ export interface ActiveMarkingPair {
   wrapper: HTMLElement
   /** The answer, marked up to be rendered as a document of its own. */
   answerMarkup: string
+}
+
+/** A pick, as made: enough to start the sticky before the answer has loaded. */
+export interface MarkingPick {
+  exerciseId: string
+  studentId: string
+  displayName: string
+  assignmentId: string
 }
 
 /** The rendered page of one student's handed-in work. */
@@ -108,10 +116,19 @@ function answerOrder(answers: ProblemAnswer[]): ProblemAnswer[] {
  * put back exactly as it was found. A chapter must never be left holding
  * marking chrome.
  */
-export function useSolutionChapterMarking(document: SvgDocument | null, editorMounted: number) {
+export function useSolutionChapterMarking(
+  document: SvgDocument | null,
+  editorMounted: number,
+  /** Called inside the pick's own click, before the answer is fetched. */
+  onPick?: (pick: MarkingPick) => void,
+) {
   // Every picked pair, one per exercise at most. Picking replaces that
   // exercise's entry; picking the shown student again removes it.
   const [activePairs, setActivePairs] = useState<ActiveMarkingPair[]>([])
+  // The latest handler, read at pick time: the install below runs once per
+  // document and must not hold a stale one.
+  const onPickRef = useRef(onPick)
+  onPickRef.current = onPick
   useEffect(() => {
     if (!document || document.format !== 'html' || !editorMounted) return
     let cancelled = false
@@ -181,6 +198,12 @@ export function useSolutionChapterMarking(document: SvgDocument | null, editorMo
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForFrame(frameDocument),
+            onPick: (exerciseId, answer) => onPickRef.current?.({
+              exerciseId,
+              studentId: answer.studentId,
+              displayName: answer.displayName,
+              assignmentId: assignment.id,
+            }),
             onSelectStudent: studentId => {
               for (const otherFrame of window.document.querySelectorAll<HTMLIFrameElement>('iframe')) {
                 const otherDocument = otherFrame.contentDocument

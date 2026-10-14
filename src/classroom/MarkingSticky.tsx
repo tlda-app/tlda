@@ -9,22 +9,49 @@
  * so the frame is the bounding box of the two callouts and the ink together.
  * See docs/layer-to-frame.md.
  *
+ * TWO MOMENTS. The sticky's recording starts inside the pick's own click
+ * (`beginMarkingSticky`), because that is when the browser lets a page ask for
+ * the microphone: Safari refuses the request made after the answer has been
+ * fetched, with the same error a denial carries. The copies are placed when the
+ * answer arrives (`MarkingSticky`), into the sticky that is already running.
+ *
  * This is the whole of what a pick shows. There is no other rendering of a
  * student's answer on the page: when the sticky is wrapped or discarded, the
  * pick is cleared and the solution callout reads "no answer" again, so the
  * next pick on that exercise opens a fresh sticky.
  */
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { createShapeId, type Editor, type TLShapePartial } from 'tldraw'
-import type { ActiveMarkingPair } from './useSolutionChapterMarking'
+import type { ActiveMarkingPair, MarkingPick } from './useSolutionChapterMarking'
 import { ANSWER_DOCUMENT_CSS, clearStudentAnswers } from './solutionMarking'
 import { buildHtmlSnapshot } from '../sticky/htmlSnapshot'
-import { getStickySession, setStickySession, startSticky, subscribeStickySession } from '../sticky/stickySession'
-import { useSyncExternalStore } from 'react'
+import { discardSticky, getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks } from '../sticky/stickySession'
 
 /** Space between the solution and the answer, in the chapter's CSS pixels. */
 const GAP_CSS = 24
+
+function marksOf(pick: { assignmentId: string; studentId: string; exerciseId: string; displayName: string }): StickyMarks {
+  return { assignmentId: pick.assignmentId, studentId: pick.studentId, problemId: `ans-${pick.exerciseId}`, studentName: pick.displayName }
+}
+
+/**
+ * Start the marking sticky, inside the click that picked the student.
+ *
+ * Nothing is copied yet: the answer is still being fetched. The session
+ * carries whose answer this is, so the copies that follow can tell they belong
+ * to it, and so Return knows the student.
+ */
+export function beginMarkingSticky(projectName: string, pick: MarkingPick): void {
+  void startSticky(projectName, { seed: [], inMine: true, marks: marksOf(pick) })
+}
+
+/** Whether the running sticky is the one this pair's pick started. */
+function sessionIsFor(pair: ActiveMarkingPair): boolean {
+  const session = getStickySession()
+  if (session.status === 'idle' || !session.marks) return false
+  return session.marks.studentId === pair.studentId && session.marks.problemId === `ans-${pair.exerciseId}`
+}
 
 /** The solution callout a pair wraps, as rendered in the chapter. */
 function solutionOf(pair: ActiveMarkingPair): HTMLElement | null {
@@ -58,11 +85,16 @@ function pageRectOf(element: HTMLElement, editor: Editor) {
   return { x: topLeft.x, y: topLeft.y, w, cssW: rect.width, pagePerCss: w / rect.width }
 }
 
-/** Opens the sticky; false when nothing was opened, with the reason on the sticky bar. */
-async function openMarkingSticky(pair: ActiveMarkingPair, editor: Editor, projectName: string): Promise<boolean> {
+/**
+ * Place the copies into the running sticky. False when they could not be
+ * built, with the reason on the sticky bar; the sticky is then dropped, since
+ * a marking sticky with nothing to mark is not one.
+ */
+async function seedMarkingSticky(pair: ActiveMarkingPair, editor: Editor): Promise<boolean> {
   const solution = solutionOf(pair)
   const placed = solution ? pageRectOf(solution, editor) : null
   if (!solution || !placed) {
+    discardSticky()
     setStickySession({ error: `The solution to ${pair.exerciseId} is not on screen to copy, so no marking sticky was opened. Scroll it into view and pick ${pair.displayName} again.` })
     return false
   }
@@ -71,6 +103,8 @@ async function openMarkingSticky(pair: ActiveMarkingPair, editor: Editor, projec
     buildHtmlSnapshot({ markup: solutionMarkup(solution), baseUrl: chapter.baseURI, chapter, cssW: placed.cssW }),
     buildHtmlSnapshot({ markup: pair.answerMarkup, baseUrl: chapter.baseURI, chapter, cssW: placed.cssW, extraCss: [ANSWER_DOCUMENT_CSS] }),
   ])
+  // The pick may have been discarded, or another one started, while the copies were built.
+  if (!sessionIsFor(pair)) return false
   const { x, y, w, pagePerCss } = placed
   const seed: TLShapePartial[] = [
     {
@@ -90,45 +124,47 @@ async function openMarkingSticky(pair: ActiveMarkingPair, editor: Editor, projec
       props: { w, h: answerCopy.cssH * pagePerCss, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
     },
   ]
-  await startSticky(projectName, {
-    seed,
-    inMine: true,
-    marks: { assignmentId: pair.assignmentId, studentId: pair.studentId, problemId: `ans-${pair.exerciseId}`, studentName: pair.displayName },
-  })
+  // Page coordinates of the document's editor: the bar moves them into the layer.
+  setStickySession({ seed, seedFrom: editor })
   const linked = [...solutionCopy.linked, ...answerCopy.linked]
   if (linked.length) {
     setStickySession({ error: `Copied with ${linked.length} part(s) still linked to where they came from, because they could not be fetched: ${linked.slice(0, 3).join('; ')}${linked.length > 3 ? '; …' : ''}` })
   }
-  // `startSticky` refuses — a sticky already open, no microphone — by ending
-  // the session with the reason, so "did one open" is whether it is running.
-  return getStickySession().status !== 'idle'
+  return true
 }
 
-export function MarkingSticky({ pairs, editor, projectName }: {
+export function MarkingSticky({ pairs, editor }: {
   pairs: ActiveMarkingPair[]
   editor: Editor
-  projectName: string
 }) {
   // Pairs are rebuilt as objects when picked, so an object never seen before is
   // a pick — including picking the same student again.
   const seen = useRef(new WeakSet<ActiveMarkingPair>())
   // The pair whose sticky is open, so its pick can be cleared when it closes.
   const open = useRef<ActiveMarkingPair | null>(null)
+  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
+
   useEffect(() => {
     const fresh = pairs.filter(pair => !seen.current.has(pair))
     for (const pair of fresh) seen.current.add(pair)
     if (fresh.length !== 1) return
     const pair = fresh[0]
-    void openMarkingSticky(pair, editor, projectName).then(opened => {
-      if (opened) open.current = pair
+    // The pick started the sticky; if it is not running, the microphone was
+    // refused (the bar says so) or another sticky was open, and the pick
+    // has nothing to show.
+    if (!sessionIsFor(pair)) {
+      clearStudentAnswers(pair.wrapper.ownerDocument)
+      return
+    }
+    void seedMarkingSticky(pair, editor).then(seeded => {
+      if (seeded) open.current = pair
       else clearStudentAnswers(pair.wrapper.ownerDocument)
     })
-  }, [pairs, editor, projectName])
+  }, [pairs, editor])
 
   // Wrapped or discarded: the pick goes back to nobody. The sticky is now the
   // only thing that shows that student, and a label still naming them beside
   // an empty margin would say otherwise.
-  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
   useEffect(() => {
     if (session.status !== 'idle' || !open.current) return
     const pair = open.current

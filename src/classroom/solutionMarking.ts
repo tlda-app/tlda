@@ -114,6 +114,18 @@ export interface SolutionMarkingOptions {
   onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
   /** A deliberate student choice, so the owner can clear its other frames. */
   onSelectStudent?: (studentId: string) => void
+  /**
+   * The pick itself, called INSIDE the click, before anything is fetched.
+   *
+   * The marking sticky's recording has to ask for the microphone while the
+   * browser still counts the press as a user gesture. Safari refuses a request
+   * made later with the same error a real denial carries (`recorder.ts`,
+   * `refusedForWantOfGesture`), and measured in WebKit on 2026-10-14 the
+   * request made after the answer had been fetched was refused every time, so
+   * no sticky ever opened and the pick cleared itself: Skip, in Safari, "there
+   * is no way to select". `onShow` still follows with the answer once loaded.
+   */
+  onPick?: (exerciseId: string, answer: MarkableAnswer) => void
 }
 
 /**
@@ -600,6 +612,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             // Picking the shown student again hides them: the way back to
             // nobody is the same row, not a second control.
             selectedId = row.studentId === selectedId ? null : row.studentId
+            // Still inside the press: the microphone is asked for here.
+            const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
+            if (picked) options.onPick?.(exerciseId, picked)
             // The old answer stops being selected now, not when the next
             // student's possibly slower fetch finishes.
             options.onShow?.(exerciseId, null, null, null)
