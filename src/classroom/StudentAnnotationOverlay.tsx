@@ -7,6 +7,7 @@ import { createDocumentShapeUtils, INLINE_ASSETS, DOCUMENT_TOOLS } from '../SvgD
 import { recordingElapsedMs } from '../recording/recorder'
 import { studentOverlayRoomId } from './studentOverlayRoom'
 import { markingLayerCaptures } from './markingCapture'
+import { useAnchoredStickies } from './stickyAnchor'
 import './StudentAnnotationOverlay.css'
 
 // A student's own annotation layer, over the book.
@@ -187,6 +188,8 @@ export function AnnotationLayerCanvas({
   const currentToolId = useValue('overlay tool', () => bookEditor?.getCurrentToolId() ?? 'select', [bookEditor])
   const capturing = isWriteTarget && markingLayerCaptures(currentToolId)
   const [overlayEditor, setOverlayEditor] = useState<Editor | null>(null)
+  // A marking sticky sits beside its solution as THIS reader's page lays it out.
+  useAnchoredStickies(overlayEditor, bookEditor)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
   const tools = useMemo(() => DOCUMENT_TOOLS, [])
   const overlayUtils = useMemo(() => [LayerWithoutCollaboratorCursor], [])

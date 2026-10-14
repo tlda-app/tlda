@@ -121,6 +121,18 @@ function besideSolution(editor: Editor, seed: TLShapePartial[]): number | null {
   return editor.getShapePageBounds(answer.id as TLShapeId)?.x ?? null
 }
 
+/**
+ * The top edge of the solution copy the sticky opened holding, in the layer's
+ * page units, so the wrapped sticky can record its offset from the solution
+ * (`src/classroom/stickyAnchor.ts`). The copy is known by its label, since an
+ * unwrapped sticky's seeds come back in recording order.
+ */
+function solutionCopyTop(editor: Editor, seed: TLShapePartial[]): number | null {
+  const copy = seed.find(shape => String((shape.props as { label?: unknown } | undefined)?.label ?? '').startsWith('Solution '))
+  if (!copy) return null
+  return editor.getShapePageBounds(copy.id as TLShapeId)?.y ?? null
+}
+
 function OpenSticky({
   roomId,
   doc,
@@ -133,7 +145,7 @@ function OpenSticky({
   readerRole,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const { token, status, seed, inMine, marks, thread, seedFrom, replaces } = session
+  const { token, status, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom } = session
   // The sticky's own recording, beside any other that is running.
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
   const [elapsed, setElapsed] = useState(0)
@@ -297,6 +309,11 @@ function OpenSticky({
       // the ✎ of the exercises below. `originX` stays where the recording was
       // made, so it shows exactly what was written.
       const beside = marks ? besideSolution(editor, seed) : null
+      // Which solution it sits beside, and how far below that solution's top:
+      // a reply's from its parent, a marking sticky's from its solution copy.
+      const solutionTop = anchorFrom?.solutionTop ?? (marks ? solutionCopyTop(editor, seed) : null)
+      const exerciseId = anchorFrom?.exerciseId ?? (marks ? marks.problemId.replace(/^ans-/, '') : null)
+      const anchor = solutionTop !== null && exerciseId ? { exerciseId, dy: frame.y - solutionTop } : null
       editor.run(() => {
         editor.deleteShapes(written)
         // An unwrapped sticky is replaced by the one that continues it.
@@ -309,12 +326,12 @@ function OpenSticky({
           x: beside ?? frame.x,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
-          meta: wrappedMeta({ marks, thread, readerRole, roomId }),
+          meta: { ...wrappedMeta({ marks, thread, readerRole, roomId }), ...(anchor ? { anchor } : {}) },
         })
       }, { ignoreShapeLock: true })
       endStickySession()
     })()
-  }, [status, token, editor, doc, marks, thread, readerRole, roomId, replaces])
+  }, [status, token, editor, doc, marks, thread, readerRole, roomId, replaces, anchorFrom])
 
   return (
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">

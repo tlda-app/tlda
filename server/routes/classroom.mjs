@@ -1173,6 +1173,14 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
    * the one move behind Return and Send. Answers with what it placed, or with
    * the response it already sent when it could not.
    */
+  // Where a sticky sits beside its solution, carried with the copy: each
+  // layer places it against its own rendering of the page (`src/classroom/stickyAnchor.ts`).
+  const stickyAnchor = (sticky) => {
+    const anchor = sticky?.meta?.anchor
+    return anchor && typeof anchor.exerciseId === 'string' && Number.isFinite(anchor.dy)
+      ? { anchor: { exerciseId: anchor.exerciseId, dy: anchor.dy } }
+      : {}
+  }
   const sendSticky = async (req, res, { assignment, roomId, meta }) => {
     if (typeof putRoomRecords !== 'function') throw new Error('room writes are not configured')
     const sticky = req.body?.sticky
@@ -1205,7 +1213,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       id: shapeId,
       isLocked: false,
       props: { ...sticky.props, recordingId: copiedId },
-      meta,
+      meta: { ...meta, ...stickyAnchor(sticky) },
     }])
     if (!placed.includes(shapeId)) {
       res.status(500).json({ error: `The sticky's copy ${shapeId} was written to ${roomId} but is not there on reading it back` })

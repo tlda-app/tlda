@@ -112,11 +112,15 @@ function ReplyToSticky({ shape, thread }: { shape: AvStickyShape; thread: Sticky
   const reply = () => {
     const held = editor.getShape(shape.id as TLShapeId)
     if (!held) return
+    // The reply sits beside the same solution as the sticky it answers; where
+    // that solution's top is in this layer follows from where the parent sits.
+    const anchor = (held.meta as { anchor?: { exerciseId: string; dy: number } }).anchor
     void startSticky(shape.props.doc, {
       seed: [{ ...held, id: createShapeId(), meta: {} }],
       seedFrom: editor,
       inMine: !!thread,
       thread,
+      anchorFrom: anchor ? { exerciseId: anchor.exerciseId, solutionTop: held.y - anchor.dy } : null,
     })
   }
   return <button type="button" onClick={reply}>Reply</button>

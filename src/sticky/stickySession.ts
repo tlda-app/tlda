@@ -51,6 +51,13 @@ export interface StickySession {
    * sticky as it was.
    */
   replaces: string | null
+  /**
+   * The solution the sticky will sit beside, when the layer already knows it:
+   * a reply inherits its parent's exercise, with the parent's own position
+   * giving where that solution's top edge is in this layer. A marking sticky
+   * reads it from its solution copy at wrap instead (`src/classroom/stickyAnchor.ts`).
+   */
+  anchorFrom: { exerciseId: string; solutionTop: number } | null
 }
 
 /**
@@ -76,7 +83,7 @@ export interface StickyMarks {
   studentName: string
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null, anchorFrom: null }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -109,7 +116,7 @@ export function endStickySession(error: string | null = null): void {
  */
 export async function startSticky(
   doc: string,
-  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null, replaces = null }: {
+  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null, replaces = null, anchorFrom = null }: {
     seed?: TLShapePartial[]
     inMine?: boolean
     marks?: StickyMarks | null
@@ -119,13 +126,15 @@ export async function startSticky(
     prelude?: { recordingId: string; untilMs: number } | null
     /** The sticky being continued, which Wrap replaces. */
     replaces?: string | null
+    /** The solution this sticky sits beside, where the layer already knows it (a reply). */
+    anchorFrom?: { exerciseId: string; solutionTop: number } | null
   } = {},
 ): Promise<void> {
   if (session.status !== 'idle') {
     setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
     return
   }
-  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom, replaces })
+  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom })
   let token: string | null = null
   try {
     token = await startRecording(null, doc, {
