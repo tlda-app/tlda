@@ -110,6 +110,20 @@ function wrappedMeta({ marks, thread, readerRole, roomId }: {
   return { sendTo: { ...thread } }
 }
 
+/**
+ * How far right of the solution copy the answer copy sits, in the layer's page
+ * units: one column plus the gap. Zero when the sticky did not open holding
+ * both, or either copy has already gone.
+ */
+function besideSolution(editor: Editor, seed: TLShapePartial[]): number {
+  const [solution, answer] = seed
+  if (!solution || !answer) return 0
+  const solutionBounds = editor.getShapePageBounds(solution.id as TLShapeId)
+  const answerBounds = editor.getShapePageBounds(answer.id as TLShapeId)
+  if (!solutionBounds || !answerBounds) return 0
+  return Math.max(0, answerBounds.x - solutionBounds.x)
+}
+
 function OpenSticky({
   roomId,
   doc,
@@ -266,6 +280,17 @@ function OpenSticky({
       }
       const viewport = editor.getViewportPageBounds()
       const frame = stickyFrame(box, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
+      // A MARKING STICKY RESTS BESIDE THE SOLUTION, NOT OVER IT.
+      //
+      // Its copies were laid exactly over the solution callout, so the wrapped
+      // sticky's natural resting place covers that callout and the ✎ list on
+      // its header — measured 2026-10-14: the press that should open the list
+      // for the next student selected the sticky instead. The sticky is an
+      // object that starts next to what it was written over
+      // (docs/layer-to-frame.md), so it is shifted right by one column: the
+      // distance from the solution copy to the answer copy. `originX` stays
+      // where the recording was made, so it shows exactly what was written.
+      const beside = marks ? besideSolution(editor, seed) : 0
       editor.run(() => {
         editor.deleteShapes(written)
         editor.createShape({
@@ -273,7 +298,7 @@ function OpenSticky({
           // shape this app creates is named the same way.
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           type: 'av-sticky' as any,
-          x: frame.x,
+          x: frame.x + beside,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
           meta: wrappedMeta({ marks, thread, readerRole, roomId }),
