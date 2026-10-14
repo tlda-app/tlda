@@ -337,7 +337,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
     return title.replace(/\\s+/g, ' ').trim();
   }
 
-  function tldaMeasureRenderedLines(candidatesSelector, includePictureLayout) {
+  function tldaMeasureRenderedLines(candidatesSelector, includePictureLayout, includeLineBreaks) {
     // In a Reveal deck after a scroll-view goto, section.present stays on the
     // title slide while the address moves; getCurrentSlide() reads the
     // addressed slide. Measure that first (the hidden!==root guard below keeps
@@ -431,7 +431,10 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
       while ((node = walker.nextNode())) {
         var hidden = node.parentElement ? node.parentElement.closest('[aria-hidden="true"]') : null;
         if (hidden && hidden !== root) continue;
-        var pattern = /\\S+/g;
+        // Chapter views use readable block text, not wrapped word lines. One
+        // Range per text node establishes the same visibility without paying
+        // one layout query per word. Deck/export callers keep wrapped lines.
+        var pattern = includeLineBreaks === false ? /\\S[\\s\\S]*/g : /\\S+/g;
         var match;
         while ((match = pattern.exec(node.textContent || ''))) {
           var range = document.createRange();
@@ -562,6 +565,7 @@ const RENDERED_LINE_MEASUREMENT_BRIDGE = `
                 ? event.data.candidates
                 : null,
               event.data.includePictureLayout === true,
+              event.data.includeLineBreaks !== false,
             ),
           }, '*');
         });

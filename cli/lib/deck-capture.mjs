@@ -3,11 +3,10 @@
  * Headless capture driver for MCP deck reading — a DRIVER, not a walker.
  *
  * It loads the deck's app URL with ?linearize=1&captureHold=1, lets the
- * existing client walk (src/linearizeDeckExport.ts) enumerate every fragment
- * state in order, and natively screenshots each REQUESTED state as the walk
- * holds for release. States outside the request are released immediately
- * without a screenshot: capture pays walk time for the deck but ships
- * pixels only for what was asked.
+ * existing client walk (src/linearizeDeckExport.ts) visit only requested
+ * slides and measure requested fragment states, and natively screenshots
+ * each state as the walk holds for release. Native fragment stepping is
+ * preserved between requested states; other slides are never visited.
  *
  * The walk stays the single state enumerator: this file contains no Reveal
  * calls, no fragment counting, and no measurement. It observes the walk's
@@ -223,7 +222,7 @@ async function main() {
       localStorage.setItem('tlda-theme-family', '')
       localStorage.setItem('tlda-color-scheme', 'light')
     })
-    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1${token ? `&token=${encodeURIComponent(token)}` : ''}`
+    const appUrl = `${server.replace(/\/$/, '')}/?project=${encodeURIComponent(project)}&linearize=1&captureHold=1&captureSlides=${wanted.join(',')}${wantedFrames ? `&captureFrames=${wantedFrames.join(',')}` : ''}${token ? `&token=${encodeURIComponent(token)}` : ''}`
     // Pin pixels to the bytes that rendered them: record every response the
     // page loads. The deck HTML responses must all equal the pinned prefetch
     // hash (a rebuild between prefetch and load fails the run instead of

@@ -367,7 +367,8 @@ export function assembleDeckReadBlocks({ states, manifest, pngBytesFor }) {
     const header = [
       `Slide ${st.slideIndex} · frame ${st.frame}/${st.totalFrames} · ${st.title} · ref ${fragmentRef(st)}`,
       `slide id ${st.slideId} (h${st.indexh}v${st.indexv}) · source ${lineRef}`,
-      `artifact ${manifest.artifactId.slice(0, 12)} · captured ${manifest.capturedAt} · ${bytes.length} bytes png`,
+      `artifact ${manifest.artifactId.slice(0, 12)} · captured ${st.capturedAt || manifest.capturedAt} · ${bytes.length} bytes png`,
+      ...(manifest.identity ? [`revision ${manifest.identity.sourceRevision} · build ${manifest.identity.buildId}`] : []),
     ].join('\n')
     const body = st.text ? `\n\n${st.text}` : '\n\n(no measured text on this state)'
     const figures = st.figureCount ? `\n\n(${st.figureCount} figure PNG(s) embedded in the linear export for this state)` : ''

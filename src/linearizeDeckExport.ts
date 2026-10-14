@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 3
+export const WALK_VERSION = 4
 
 export interface LinearLayoutRect {
   top: number
@@ -331,7 +331,7 @@ async function waitForRelease(key: number): Promise<void> {
 
 export async function collectDeckLinear(
   deckSrc: string,
-  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean } = {},
+  opts: { onProgress?: (progress: LinearizeProgress) => void; onStage?: (stage: LinearizeStage) => void; signal?: AbortSignal; captureHold?: boolean; captureSlides?: number[]; captureFrames?: number[] } = {},
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
@@ -370,6 +370,10 @@ export async function collectDeckLinear(
     }), 60_000, 'deck extent (Reveal ready) from the linearize clone'))
     const slides = Array.isArray(extent.slides) ? extent.slides : []
     if (slides.length === 0) fail('clone reported no slides')
+    const wantedSlides = hold && opts.captureSlides ? new Set(opts.captureSlides) : null
+    const wantedFrames = hold && opts.captureFrames ? new Set(opts.captureFrames) : null
+    if (wantedSlides && [...wantedSlides].some(n => !Number.isInteger(n) || n < 1 || n > slides.length)) fail('requested slide is absent from clone extent')
+    if (wantedFrames && [...wantedFrames].some(n => !Number.isInteger(n) || n < 1)) fail('invalid requested capture frame')
     // Hold mode only: size the clone to the tallest slide so every captured
     // state fits the viewport whole. Widths never change here (the bridge
     // reflows on width), only the height grows, and only before any
@@ -386,6 +390,7 @@ export async function collectDeckLinear(
     let title = ''
     for (let s = 0; s < slides.length; s++) {
       checkAborted()
+      if (wantedSlides && !wantedSlides.has(s + 1)) continue
       const slide = slides[s]
       slideNumber = s + 1
       frameNumber = 0
@@ -404,50 +409,58 @@ export async function collectDeckLinear(
       const reset = await stage('fragment-reset', () => fragmentState(driver))
       let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
+      if (wantedFrames && [...wantedFrames].some(n => n > totalFrames)) fail(`requested frame absent from slide ${s + 1} (${totalFrames} frames)`)
       for (let f = 0; f < totalFrames; f++) {
         checkAborted()
         frameNumber = f + 1
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
-        const measured = await stage('measure', () => measureFrame(driver))
-        if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
-        const figures = await stage('figures', () => collectFigures(driver))
-        frames.push({
-          slideIndex: s + 1,
-          indexh: slide.indexh,
-          indexv: slide.indexv,
-          slideId: slide.id,
-          frame: f + 1,
-          totalFrames,
-          blocks: measured.blocks,
-          warnings: measured.warnings,
-          figures,
-          slideBox,
-        })
-        if (hold) {
-          const entry: LinearizeCaptureFrame = {
-            key: frames.length,
-            walkVersion: WALK_VERSION,
+        const selected = !wantedFrames || wantedFrames.has(f + 1)
+        if (selected) {
+          // A native screenshot already includes rendered Quarto/knitr figures.
+          // Export still serializes them; screenshot mode never rasterizes twice.
+          const measured = await stage('measure', () => measureFrame(driver))
+          if (!title && measured.blocks.length > 0) title = measured.blocks[0].text
+          const figures = hold ? [] : await stage('figures', () => collectFigures(driver))
+          frames.push({
             slideIndex: s + 1,
             indexh: slide.indexh,
             indexv: slide.indexv,
             slideId: slide.id,
             frame: f + 1,
             totalFrames,
+            blocks: measured.blocks,
+            warnings: measured.warnings,
+            figures,
             slideBox,
-            cloneW,
-            cloneH,
+          })
+          if (hold) {
+            const entry: LinearizeCaptureFrame = {
+              key: frames.length,
+              walkVersion: WALK_VERSION,
+              slideIndex: s + 1,
+              indexh: slide.indexh,
+              indexv: slide.indexv,
+              slideId: slide.id,
+              frame: f + 1,
+              totalFrames,
+              slideBox,
+              cloneW,
+              cloneH,
+            }
+            window.__tldaLinearizeFrames = [...(window.__tldaLinearizeFrames ?? []), entry]
+            await stage('capture-release', () => waitForRelease(entry.key))
+            // The invoker screenshotted during the hold: re-measure text now so
+            // the sidecar describes the screenshotted state. A caption commit
+            // landing between the pre-hold measure and the screenshot otherwise
+            // ships stale text with fresh pixels, one state behind.
+            const remeasured = await stage('capture-remeasure', () => measureFrame(driver))
+            frames[frames.length - 1].blocks = remeasured.blocks
+            frames[frames.length - 1].warnings = remeasured.warnings
+            if (!title && remeasured.blocks.length > 0) title = remeasured.blocks[0].text
+            entry.sample = { blocks: remeasured.blocks, warnings: remeasured.warnings, figureCount: figures.length }
           }
-          window.__tldaLinearizeFrames = [...(window.__tldaLinearizeFrames ?? []), entry]
-          await stage('capture-release', () => waitForRelease(entry.key))
-          // The invoker screenshotted during the hold: re-measure text now so
-          // the sidecar describes the screenshotted state. A caption commit
-          // landing between the pre-hold measure and the screenshot otherwise
-          // ships stale text with fresh pixels, one state behind.
-          const remeasured = await stage('capture-remeasure', () => measureFrame(driver))
-          frames[frames.length - 1].blocks = remeasured.blocks
-          frames[frames.length - 1].warnings = remeasured.warnings
-          entry.sample = { blocks: remeasured.blocks, warnings: remeasured.warnings, figureCount: figures.length }
         }
+        if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break
         if (f < totalFrames - 1) {
           postClone(driver, { type: 'tlda-fragment-next', indexh: slide.indexh, indexv: slide.indexv })
           slideBox = (await stage('fragment-next', () => fragmentState(driver))).slideBox
@@ -599,12 +612,16 @@ export async function runQueryTriggeredLinearize(deckSrc: string, deckName: stri
         console.info(`[linearize] slide ${progress.slide}/${progress.totalSlides} frame ${progress.frame}/${progress.totalFrames}`)
       },
       captureHold,
+      ...(captureHold ? {
+        captureSlides: new URLSearchParams(window.location.search).get('captureSlides')?.split(',').map(Number),
+        captureFrames: new URLSearchParams(window.location.search).get('captureFrames')?.split(',').map(Number),
+      } : {}),
     })
     const filename = linearizeFilename(deckName)
     const html = assembleLinearHtml(linear)
     const slideCount = new Set(linear.frames.map(frame => frame.slideIndex)).size
     const warningCount = linear.frames.reduce((total, frame) => total + frame.warnings.length, 0)
-    downloadLinearFile(filename, html)
+    if (!captureHold) downloadLinearFile(filename, html)
     window.__tldaLinearizeResult = {
       state: 'done', filename, html, slideCount,
       frameCount: linear.frames.length, finishedAt: new Date().toISOString(),

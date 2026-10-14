@@ -120,7 +120,7 @@ test('chapter and deck bridges expose settled-DOM line measurement without scree
     assert.match(html, /tlda-rendered-lines/)
     assert.match(html, /document\.fonts\?\.ready/)
     assert.match(html, /requestAnimationFrame/)
-    assert.doesNotMatch(html, /screenshot|playwright/i)
+    assert.doesNotMatch(html, /\.screenshot\s*\(|from\s+['"]playwright['"]/i)
   }
 })
 

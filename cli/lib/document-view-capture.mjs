@@ -346,7 +346,7 @@ async function main() {
             window.removeEventListener('message', handler)
             resolve(event.data.measurement || { error: 'measurement bridge answered without a measurement' })
           })
-          window.postMessage({ type: 'tlda-measure-rendered-lines', requestId, candidates }, '*')
+          window.postMessage({ type: 'tlda-measure-rendered-lines', requestId, candidates, includeLineBreaks: false }, '*')
         })
       }, { candidates })
       if (measurement.error) throw new Error(`measurement failed: ${measurement.error}`)

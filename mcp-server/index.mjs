@@ -83,6 +83,7 @@ import { CONFIG_DIR, getActiveEnvName, getFleetServerUrl, getServerUrl, DEFAULT_
 import { tldaFetch as _tldaFetch } from '../shared/http-client.mjs'
 import { uploadBufferToServer, uploadFileToServer } from '../shared/chat-file-processing.mjs'
 import { sha256Buffer } from '../shared/inbox-reference-materialization.mjs'
+import { startViewPreparation } from './lib/view-result.mjs'
 import { daemonLifecycleSocketPath } from '../shared/daemon-socket-path.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
@@ -2350,7 +2351,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'view',
-      description: 'Agent-focused view of one tlda document, rendered content in reading order. Decks: per-fragment slide images plus pinned text (select with exactly one of range/title/slideId; optional fragments, resolution, file). Chapters: measured text and a section image (exactly one of lines or heading; optional file and state). Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids and hover indexes are returned with the view. Omit state for the initial view. A chapter capture prepares on first use: that call returns a receipt, a completion arrives, and repeating the same selection and state returns the content.',
+      description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2567,10 +2568,10 @@ function formatStrokeResult(r, projectName, prefix, entry, agent) {
 // deckHtml, slides } or throws an honest Error. When the project holds more
 // than one eligible deck page the choice is ambiguous and errors naming the
 // candidates — never a silent first match — unless deckFile names one exactly.
-async function resolveDeckForRead(projectName, { deckFile } = {}) {
-  let info;
+async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo } = {}) {
+  let info = suppliedInfo;
   try {
-    info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
+    if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
   } catch (e) {
     throw new Error(`deck: unknown project "${projectName}" (${e.message}).`);
   }
@@ -2658,6 +2659,19 @@ const TOOLS_NEEDING_BUILD = new Set([
 ]);
 
 // Handle tool calls
+function viewUploadCache(recordPath, artifactId) {
+  return {
+    read: () => loadPointerRecord(recordPath).captures?.[artifactId]?.viewUploads || {},
+    write: urls => {
+      const record = loadPointerRecord(recordPath);
+      const entry = record.captures?.[artifactId];
+      if (!entry) return; // Eviction does not invalidate already uploaded results.
+      entry.viewUploads = { ...entry.viewUploads, ...urls };
+      savePointerRecord(recordPath, record);
+    },
+  };
+}
+
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // Proof the harness is running turns, which is what queued-mail announcement
   // waits on. Before any argument handling, so a tool that returns early still
@@ -2676,7 +2690,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   // Pre-check: tools that depend on built pages should fail fast with a diagnostic
-  if (TOOLS_NEEDING_BUILD.has(name)) {
+  if (name !== 'view' && TOOLS_NEEDING_BUILD.has(name)) {
     const projectName = args?.project;
     if (projectName) {
       const buildCheck = await checkProjectBuildStatus(projectName);
@@ -3736,14 +3750,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   // The deck reading flow, extracted so `view`'s deck case dispatches into
-  // the same path rather than a second implementation. deck_read's behavior
-  // is unchanged: same errors, same content; the ready path additionally
-  // returns `uploads` (the captured PNG buffers, in state order) for callers
-  // that render the result as a card.
-  async function runDeckRead(project, args) {
+  // the same path rather than a second implementation. It returns the
+  // captured bytes, plus provenance and content-keyed upload
+  // reuse for view's asynchronous completion.
+  async function runDeckRead(project, args, { forView = false, info } = {}) {
     let resolved;
     try {
-      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile });
+      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info });
     } catch (e) {
       return { content: [{ type: 'text', text: e.message }], isError: true };
     }
@@ -3826,16 +3839,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
         const { content } = assembleDeckReadBlocks({
           states,
-          manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt },
+          manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt, identity: reusable.identity },
           pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
         });
         process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
-        const uploads = states.map(st => ({
-          name: `slide-${st.slideIndex}-frame-${st.frame}.png`,
-          bytes: bytesByKey.get(`${st.slideIndex}:${st.frame}`),
-          artifactId: reusable.artifactId,
-        }));
-        return { content, uploads };
+        return { content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
+          provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } };
       } catch (e) {
         process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
       }
@@ -3848,20 +3857,20 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
     const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
     const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
-    const mailbox = startOperationMailbox('deck-capture', {
+    const mailbox = forView ? null : startOperationMailbox('deck-capture', {
       label: `${project} slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})`,
       project,
       slides: wantedSlides,
       frames: selection.frames,
       resolution,
     });
-    if (!mailbox) {
+    if (!forView && !mailbox) {
       return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
     }
     const startedAt = Date.now();
     const selectionSpec = wantedSlides.join(',');
     const fragmentsSpec = selection.frames ? selection.frames.join(',') : null;
-    (async () => {
+    const preparation = (async () => {
       let tmpDir = null;
       try {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-deck-capture-'));
@@ -3902,7 +3911,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const pngDir = path.join(captureArtifactsRoot(CONFIG_DIR, getActiveEnvName()), artifactId);
         fs.mkdirSync(pngDir, { recursive: true });
         for (const st of result.states) {
-          const pngFile = path.basename(st.png);
+          const pngFile = `${path.basename(st.png, '.png')}-${sha256Hex(fs.readFileSync(path.join(tmpDir, st.png)))}.png`;
           fs.renameSync(path.join(tmpDir, st.png), path.join(pngDir, pngFile));
           st.pngFile = pngFile;
           st.pngBytes = fs.statSync(path.join(pngDir, pngFile)).size;
@@ -3914,7 +3923,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // Same-key entries share one artifact identity (identity excludes
         // selection), so union prior states with the new capture: disjoint
         // ranges accumulate coverage instead of evicting each other. PNG
-        // filenames are deterministic per state, so merged states keep bytes.
+        // filenames include their content hash, so an overlapping capture
+        // cannot overwrite earlier pixels under the same filename.
         const prior = record.captures[artifactId];
         const newBytes = result.states.reduce((n, st) => n + (st.pngBytes || 0), 0);
         let states = result.states;
@@ -3931,8 +3941,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           capturedAt,
           savedAt: capturedAt,
           bytes: totalBytes,
+          viewUploads: prior?.viewUploads || {},
         };
         savePointerRecord(recordPath, record);
+        if (forView) {
+          const entry = record.captures[artifactId];
+          return { ...assembleDeckReadBlocks({ states: result.states,
+            manifest: { artifactId, capturedAt, identity: result.identity },
+            pngBytesFor: st => readDeckPngBytes(entry, st) }),
+            uploadCache: viewUploadCache(recordPath, artifactId),
+            provenance: { artifactId, identity: result.identity, selection, capturedAt } };
+        }
         const coldSec = Math.round((Date.now() - startedAt) / 1000);
         const kb = Math.round(newBytes / 1024);
         // Ready announcement, not pixels: the completion says what is ready
@@ -3950,6 +3969,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution) to receive the images.`,
         });
       } catch (e) {
+        if (forView) throw e;
         deliverOperationMailboxCompletion(mailbox, 'failed', {
           label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
           error: e.message || String(e),
@@ -3964,6 +3984,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
       }
     })();
+    if (forView) return preparation;
     return operationMailboxStartedResult(mailbox, {
       extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nRepeat this same deck_read call when the completion arrives.`,
     });
@@ -3973,26 +3994,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const project = args?.project;
     if (!project) return { content: [{ type: 'text', text: 'deck_read: `project` is required.' }], isError: true };
     const result = await runDeckRead(project, args);
-    // The uploads array exists for view's card; deck_read's result is exactly
-    // the shape it always was.
-    delete result.uploads;
+    delete result.uploadCache;
+    delete result.provenance;
     return result;
   }
 
   // ---- view: one agent-focused view over a document's rendered content ----
   //
-  // Deck case: dispatches into runDeckRead (same served bytes, selection,
-  // capture identity and box-local artifacts), then uploads each captured
-  // state's PNG and hangs its URL off that state's text block, so a chat card
-  // drawn from the result shows text and pixels together. The agent-facing
-  // content is unchanged.
-  //
-  // Chapter case (served HTML documents): the selected section's measured
-  // blocks plus a screenshot of the section's full DOM extent, from one
-  // box-local capture; first use prepares asynchronously (the deck path's
-  // mailbox pattern, for the same reason) and a completion message names the
-  // exact re-call.
-  if (name === 'view') {
+  // Resolution, capture and uploads all run behind the view receipt. Both
+  // paths return bytes and provenance from the completed capture itself;
+  // completion never resolves the current document a second time.
+  async function runView() {
     const project = args?.project;
     if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
     const deckStyle = ['range', 'title', 'slideId', 'fragments', 'resolution'].some(k => args?.[k] !== undefined);
@@ -4013,6 +4025,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return { content: [{ type: 'text', text: `view: unknown project "${project}" (${e.message}).` }], isError: true };
     }
     const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+    if (!info?.pages || info.pages === 0) {
+      return { content: [{ type: 'text', text: `view: document "${project}" has no built pages (build status: ${info?.buildStatus || 'unknown'}).` }], isError: true };
+    }
     const isDeckEntry = p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides));
     const deckEntries = pageInfo.filter(isDeckEntry);
     const htmlEntries = pageInfo.filter(p => typeof p?.file === 'string' && p.file.endsWith('.html') && !isDeckEntry(p));
@@ -4022,47 +4037,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const hint = htmlEntries.length ? '; it has served HTML pages — select those with lines or heading' : '';
         return { content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true };
       }
-      const deckResult = await runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile });
-      if (deckResult.isError || !Array.isArray(deckResult.uploads) || !deckResult.uploads.length) return deckResult;
-      // Card material: the capture record carries the uploaded URL per state
-      // (uploadStore entries are timestamped, so one upload per capture is
-      // reused across reads). An upload that fails fails the CALL -- a card
-      // missing one state's image is not the contract.
-      const deckRecordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
-      const deckRecord = loadPointerRecord(deckRecordPath);
-      const deckEntry = Object.values(deckRecord.captures || {}).find(c => c.artifactId === deckResult.uploads[0].artifactId);
-      if (!deckEntry) {
-        return { content: [{ type: 'text', text: `view: capture ${String(deckResult.uploads[0].artifactId).slice(0, 12)} has no record entry; retry the read.` }], isError: true };
-      }
-      const viewUploads = deckEntry.viewUploads && typeof deckEntry.viewUploads === 'object' ? { ...deckEntry.viewUploads } : {};
-      const uploaded = [];
-      let uploadsChanged = false;
-      for (const up of deckResult.uploads) {
-        let url = viewUploads[up.name];
-        if (!url) {
-          try {
-            ({ url } = await uploadBufferToServer(up.bytes, up.name, getFleetServerUrl()));
-          } catch (e) {
-            return { content: [{ type: 'text', text: `view: could not upload the ${up.name.replace(/\.png$/, '')} capture (${e.message}); the card would show no image for that state, so the call reports failure rather than partial content.` }], isError: true };
-          }
-          viewUploads[up.name] = url;
-          uploadsChanged = true;
-        }
-        uploaded.push({ url, label: up.name.replace(/\.png$/, '') });
-      }
-      if (uploadsChanged) {
-        deckEntry.viewUploads = viewUploads;
-        savePointerRecord(deckRecordPath, deckRecord);
-      }
-      const content = deckResult.content.map(block => ({ ...block }));
-      let textIndex = 0;
-      for (let i = 0; i < content.length && textIndex < uploaded.length; i++) {
-        if (content[i]?.type !== 'text') continue;
-        const up = uploaded[textIndex];
-        content[i] = { ...content[i], text: `${content[i].text}\n\n![${up.label}](${up.url})` };
-        textIndex++;
-      }
-      return { content };
+      return runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { forView: true, info });
     }
 
     // Chapter case.
@@ -4135,44 +4110,21 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           artifactId, capturedAt: existing.capturedAt, selection, blocks: selected.blocks,
           controls: stored.controls, observedState: stored.observedState,
         });
-        // The capture record carries the uploaded URL (the upload store is
-        // timestamped, not content-addressed), so one upload serves every
-        // read of this capture. A failed upload fails the call — a card
-        // missing its image is not the contract.
-        let url = existing.uploadUrl;
-        if (!url) {
-          try {
-            ({ url } = await uploadBufferToServer(pngBytes, `${project}-view.png`, getFleetServerUrl()));
-          } catch (e) {
-            return { content: [{ type: 'text', text: `view: could not upload the capture (${e.message}); the card would show no image, so the call reports failure rather than partial content.` }], isError: true };
-          }
-          const recordWithUrl = loadPointerRecord(viewRecordPath);
-          const entryWithUrl = Object.values(recordWithUrl.captures || {}).find(c => c.artifactId === artifactId);
-          if (entryWithUrl) {
-            entryWithUrl.uploadUrl = url;
-            savePointerRecord(viewRecordPath, recordWithUrl);
-          }
-        }
         process.stderr.write(`[mcp] view ready: ${project} ${identity.pageFile} ${selection.describe} (${selected.blocks.length} blocks) from ${artifactId.slice(0, 12)}\n`);
         return { content: [
-          { type: 'text', text: `${text}\n\n![${project} · ${identity.pageFile} · ${selection.describe}](${url})` },
+          { type: 'text', text },
           { type: 'image', data: pngBytes.toString('base64'), mimeType: 'image/png' },
-        ] };
+        ], uploadCache: viewUploadCache(viewRecordPath, artifactId),
+          provenance: { artifactId, identity, selection, capturedAt: existing.capturedAt,
+          controls: stored.controls, observedState: stored.observedState } };
       } catch (e) {
         process.stderr.write(`[mcp] view reusable chapter capture unusable, preparing: ${e.message}\n`);
       }
     }
-    const mailbox = startOperationMailbox('document-view', {
-      label: `${project} ${identity.pageFile} (${selection.describe})`,
-      project,
-    });
-    if (!mailbox) {
-      return { content: [{ type: 'text', text: 'view: no active agent; mailbox preparation unavailable.' }], isError: true };
-    }
     const selectionArgs = selection.heading !== undefined
       ? ['--heading', selection.heading]
       : ['--lines', `${selection.startLine}-${selection.endLine}`];
-    (async () => {
+    return (async () => {
       let tmpDir = null;
       try {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-document-view-'));
@@ -4220,18 +4172,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           bytes: fs.statSync(path.join(viewDir, result.png || 'capture.png')).size,
         };
         savePointerRecord(viewRecordPath, record);
-        const regionDesc = result.region ? `${result.region.w}×${result.region.h}px` : 'capture';
-        deliverOperationMailboxCompletion(mailbox, 'completed', {
-          label: `${project} ${identity.pageFile} (${selection.describe})`,
-          doc: project,
-          artifactId,
-          message: `View capture ready: ${project} ${identity.pageFile} ${selection.describe} — ${result.blocks.length} blocks, ${regionDesc}.\n\nRepeat the same view call (same selection) to receive the content.`,
-        });
-      } catch (e) {
-        deliverOperationMailboxCompletion(mailbox, 'failed', {
-          label: `${project} ${identity.pageFile} (${selection.describe})`,
-          error: e.message || String(e),
-        });
+        const selected = selectViewBlocks(result.blocks, selection);
+        if (selected.error) throw new Error(selected.error);
+        const pngBytes = fs.readFileSync(path.join(viewDir, result.png || 'capture.png'));
+        const text = assembleChapterViewText({ project, pageFile: identity.pageFile,
+          sourceFile: identity.sourceFile, sourceRevision: identity.sourceRevision,
+          buildId: identity.buildId, artifactId, capturedAt, selection, blocks: selected.blocks,
+          controls: result.controls, observedState: result.observedState });
+        return { content: [{ type: 'text', text },
+          { type: 'image', data: pngBytes.toString('base64'), mimeType: 'image/png' }],
+          uploadCache: viewUploadCache(viewRecordPath, artifactId),
+          provenance: { artifactId, identity, selection, capturedAt,
+            controls: result.controls, observedState: result.observedState } };
       } finally {
         if (tmpDir) {
           try {
@@ -4242,8 +4194,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         }
       }
     })();
-    return operationMailboxStartedResult(mailbox, {
-      extra: `project: ${project}\nfile: ${identity.pageFile}\nselection: ${selection.describe}\nRepeat this same view call when the completion arrives.`,
+  }
+
+  if (name === 'view') {
+    if (!args?.project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
+    return startViewPreparation({ args, scope: { threadId, env: getActiveEnvName() },
+      start: () => startOperationMailbox('document-view', { label: args.project, project: args.project }, { timeoutMs: 15 * 60_000 }),
+      receipt: mailbox => operationMailboxStartedResult(mailbox, {
+        extra: `selection: ${JSON.stringify(args)}\nPreparing the selected view and image uploads. Completion includes the captured images and document version; no repeat call is needed.`,
+      }),
+      prepare: runView,
+      upload: (bytes, filename) => uploadBufferToServer(bytes, filename, getFleetServerUrl()),
+      deliver: deliverOperationMailboxCompletion,
     });
   }
 
