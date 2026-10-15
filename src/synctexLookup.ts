@@ -201,12 +201,10 @@ export function clearLookupCache(projectName?: string) {
     lookupCache.delete(projectName)
     htmlTocCache.delete(projectName)
     htmlSearchCache.delete(projectName)
-    strictTocCache.delete(projectName)
   } else {
     lookupCache.clear()
     htmlTocCache.clear()
     htmlSearchCache.clear()
-    strictTocCache.clear()
   }
 }
 
@@ -300,82 +298,4 @@ export async function loadHtmlSearch(projectName: string): Promise<HtmlSearchEnt
     htmlSearchCache.set(projectName, null)
     return null
   }
-}
-
-// --- Derived book TOCs: strict reads that distinguish failure from absence ---
-//
-// The loaders above swallow every failure into cached null — right for the
-// legacy paths, which read absence as "unbuilt". A derived whole-book TOC
-// assembles member outputs, so a 500 or a network failure must NOT read as
-// missing sections: this strict variant throws `DocAssetReadError`, naming
-// project/asset/cause, and returns null ONLY for a genuinely absent output
-// (404). Only successes and absences are cached — a failure never poisons a
-// later load — and the reload signal clears them like the legacy caches. The
-// legacy loaders are untouched; only the derived path uses this. Manual
-// refresh shares the legacy `clearLookupCache`, which also drops the strict
-// entries, so a stale TOC or 404 cannot survive it.
-export class DocAssetReadError extends Error {
-  project: string
-  asset: string
-  causeText: string
-  constructor(project: string, asset: string, causeText: string) {
-    super(`${asset} for ${project}: ${causeText}`)
-    this.name = 'DocAssetReadError'
-    this.project = project
-    this.asset = asset
-    this.causeText = causeText
-  }
-}
-
-const strictTocCache = new Map<string, HtmlTocEntry[] | null>()
-
-onReloadSignal(() => {
-  strictTocCache.clear()
-})
-
-async function fetchDocAssetStrict(projectName: string, asset: string): Promise<unknown | null> {
-  let resp: Response
-  try {
-    resp = await fetch(`${documentBase(projectName)}${asset}`)
-  } catch (error) {
-    const cause = error instanceof Error ? error.message : String(error)
-    throw new DocAssetReadError(projectName, asset, `request failed: ${cause}`)
-  }
-  if (resp.status === 404) return null
-  if (!resp.ok) throw new DocAssetReadError(projectName, asset, `HTTP ${resp.status}`)
-  let data: unknown
-  try {
-    data = await resp.json()
-  } catch {
-    throw new DocAssetReadError(projectName, asset, 'invalid JSON')
-  }
-  // A 200 JSON null is a malformed body, never absence: null here must keep
-  // meaning 404-only so the caller cannot render a corrupt read as unbuilt.
-  if (data === null) throw new DocAssetReadError(projectName, asset, 'malformed: body is JSON null')
-  return data
-}
-
-function validateHtmlToc(projectName: string, data: unknown): HtmlTocEntry[] {
-  if (!Array.isArray(data)) throw new DocAssetReadError(projectName, 'toc.json', 'malformed: expected an array')
-  data.forEach((entry, i) => {
-    const rec = entry as Record<string, unknown>
-    if (typeof entry !== 'object' || entry === null || typeof rec.title !== 'string') {
-      throw new DocAssetReadError(projectName, 'toc.json', `malformed entry ${i}: expected an object with a string title`)
-    }
-    if (rec.page !== undefined && rec.page !== null && typeof rec.page !== 'number') {
-      throw new DocAssetReadError(projectName, 'toc.json', `malformed entry ${i}: page must be a number or null`)
-    }
-    if (rec.level !== undefined && typeof rec.level !== 'string') {
-      throw new DocAssetReadError(projectName, 'toc.json', `malformed entry ${i}: level must be a string`)
-    }
-  })
-  return data as HtmlTocEntry[]
-}
-
-export async function loadHtmlTocStrict(projectName: string): Promise<HtmlTocEntry[] | null> {
-  if (strictTocCache.has(projectName)) return strictTocCache.get(projectName)!
-  const data = await fetchDocAssetStrict(projectName, 'toc.json')
-  const toc = data === null ? null : validateHtmlToc(projectName, data)
-  strictTocCache.set(projectName, toc)
-  return toc
 }
