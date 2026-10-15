@@ -329,6 +329,9 @@ function reconcileCache(projectWorkspace, publishedHead) {
  * this executor believes it did.
  */
 function cacheFromInstance(projectWorkspace, instanceProject, revision) {
+  // Invalidate before replacing any bytes. A failed copy (for example ENOSPC)
+  // must not leave the previous revision's marker certifying a partial tree.
+  rmSync(join(projectWorkspace, SEED_MARKER), { force: true })
   // THE LEVEL. `output` sits at `<instanceProject>/output`, but Quarto writes
   // `_freeze` and `.quarto/*` under the PROJECT ROOT, which is
   // `<instanceProject>/source` — `_quarto.yml` lives there. So reading every
