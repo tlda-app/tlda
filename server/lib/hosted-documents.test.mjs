@@ -21,7 +21,8 @@ function setup(t, scopes = {}, options = {}) {
   const config = { namespace: 'unit', callbackOrigins: [], bindings: [{ recipientId, hostedThreadId: 'existing-thread', tokenEnv: 'DOC_TOKEN', ...scopes }] }
   const serverFetch = async (url, request) => {
     calls.push(url)
-    if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'unapproved-secret' }, { name: 'submission-private' }] }
+    if (url.includes('submission-private')) throw Object.assign(new Error('Existing document authorization refused this reader'), { status: 403 })
+    if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'another-project', archived: true }] }
     if (url.endsWith('/files')) return { files: ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
     if (url.includes('/source/')) {
       assert.equal(request.raw, true)
@@ -33,7 +34,7 @@ function setup(t, scopes = {}, options = {}) {
     ] }
   }
   const documents = createHostedDocuments({ serverUrl: 'https://app.example', configDir: root, environment: 'unit', uploadsDir: root,
-    serverFetch, collections: async () => ({ collections: [{ owner: 'teaching-book', members: [{ name: project, state: 'linked' }, { name: 'submission-private', state: 'linked' }] }], errors: [] }),
+    serverFetch,
     sendChat: async body => events.push(body), ...options })
   const fleetStore = { getAgent: async () => ({ id: recipientId }), getInboxDeliveriesLimited: async () => events,
     getInboxDeliveryCount: async () => events.length }
@@ -48,36 +49,36 @@ test('document access is absent by default and requests cannot grant it', async 
   await assert.rejects(f.service.tool(binding, 'documents', {}), /not configured/)
   await assert.rejects(f.service.tool(binding, 'ref', { project, documentProjects: [project] }), /Invalid document arguments/)
   assert.deepEqual(f.calls, [])
-  for (const bad of ['*', ['../private'], [null]]) assert.throws(() => validateHostedEventsConfig({ ...f.config, bindings: [{ ...f.config.bindings[0], documentProjects: bad }] }))
+  for (const bad of ['all', [], null]) assert.throws(() => validateHostedEventsConfig({ ...f.config, bindings: [{ ...f.config.bindings[0], documentRead: bad }] }))
 })
 
-test('discovery applies configured scope before returning names and filters restricted sources/pages', async t => {
-  const f = setup(t, { documentCollections: ['teaching-book'] })
+test("all-project discovery preserves the existing API's file inventory and document refusals", async t => {
+  const f = setup(t, { documentRead: true })
   const binding = await f.binding()
   const index = await f.service.tool(binding, 'documents', { limit: 1 })
   assert.deepEqual(index.projects.map(row => row.project), [project])
-  assert.equal(index.total, 1)
+  assert.equal(index.total, 2)
+  assert.equal(index.nextOffset, 1)
   const files = await f.service.tool(binding, 'documents', { project, limit: 1 })
   assert.deepEqual(files.documents.map(row => row.file), ['chapter.qmd'])
   assert.equal(files.nextOffset, 1)
   const page = await f.service.tool(binding, 'documents', { project, offset: 1 })
-  assert.deepEqual(page.documents.map(row => row.file), ['chapter.html'])
-  await assert.rejects(f.service.tool(binding, 'ref', { project: 'submission-private' }), /not authorized/)
-  await assert.rejects(f.service.tool(binding, 'ref', { project: 'unapproved-secret' }), /not authorized/)
-  for (const file of ['../private', '/etc/passwd', 'chapter.solutions.qmd', 'untracked.qmd']) {
+  assert.deepEqual(page.documents.map(row => row.file), ['chapter.solutions.qmd', 'chapter.html', 'chapter.solutions.html'])
+  await assert.rejects(f.service.tool(binding, 'ref', { project: 'submission-private' }), /HTTP 403/)
+  for (const file of ['../private', '/etc/passwd', 'untracked.qmd']) {
     await assert.rejects(f.service.tool(binding, 'ref', { project, file }))
   }
   assert.equal(f.calls.some(url => url.includes('/source/')), false)
 })
 
 test('source window returns exact response revision and complete line pagination', async t => {
-  const f = setup(t, { documentProjects: [project] })
+  const f = setup(t, { documentRead: true })
   const result = await f.service.toolResult(await f.binding(), 'ref', { project, startLine: 2, lines: 2 })
   assert.equal(result.structuredContent.sourceRevision, 'exact-response-revision')
   assert.equal(result.structuredContent.content, source.split('\n').slice(1, 3).join('\n'))
   assert.equal(result.structuredContent.endLine, 3)
   assert.equal(result.structuredContent.hasMore, true)
-  const long = setup(t, { documentProjects: [project] }, { source: ['a'.repeat(40000), 'b'.repeat(40000)].join('\n') })
+  const long = setup(t, { documentRead: true }, { source: ['a'.repeat(40000), 'b'.repeat(40000)].join('\n') })
   const page = await long.service.toolResult(await long.binding(), 'ref', { project })
   assert.equal(page.structuredContent.endLine, 1)
   assert.equal(page.structuredContent.content, 'a'.repeat(40000))
@@ -85,7 +86,7 @@ test('source window returns exact response revision and complete line pagination
 })
 
 test('HTTP inbox returns verified native image bytes and refuses changed or arbitrary-path uploads', async t => {
-  const f = setup(t, { documentProjects: [project] })
+  const f = setup(t, { documentRead: true })
   const bytes = readFileSync(new URL('../../docs/images/tlda-doc-view-ref.png', import.meta.url))
   const file = join(f.root, 'view.png'); writeFileSync(file, bytes)
   const attachment = { id: 0, type: 'file', name: 'view.png', mimeType: 'image/png', size: bytes.length,
@@ -115,7 +116,7 @@ test('HTTP inbox returns verified native image bytes and refuses changed or arbi
 })
 
 test('view returns a prompt receipt and addresses a failed completion only to its authenticated owner', async t => {
-  const f = setup(t, { documentProjects: [project] })
+  const f = setup(t, { documentRead: true })
   const binding = await f.binding()
   const receipt = await f.service.toolResult(binding, 'view', { project })
   assert.match(receipt.content[0].text, /mailbox_id:/)

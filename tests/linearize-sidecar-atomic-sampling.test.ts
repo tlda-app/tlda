@@ -23,7 +23,7 @@ const CAPTION_1 = 'n = 30 of 286. Contains green: 93%.'
 const CAPTION_2 = 'n = 60 of 286. Contains green: 89%.'
 const BOX = { x: 0, y: 0, w: 100, h: 100 }
 
-type CloneMessage = { type?: string; current?: number; requestId?: string }
+type CloneMessage = { type?: string; current?: number; requestId?: string; indexh?: number; indexv?: number }
 
 interface FakeParentWindow {
   location: { href: string; search: string }
@@ -36,6 +36,8 @@ interface FakeParentWindow {
 test('hold-mode sidecar text matches the screenshotted state per frame', async () => {
   const priorWindow = (globalThis as Record<string, unknown>).window
   const priorDocument = (globalThis as Record<string, unknown>).document
+  const priorRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
   try {
     // Scripted clone state: fragment 2's caption commit lands late — after
     // the walk's pre-hold measure reads the DOM, before the hold-time read.
@@ -48,7 +50,8 @@ test('hold-mode sidecar text matches the screenshotted state per frame', async (
     const cloneWindow = {
       postMessage(msg: CloneMessage) {
         queueMicrotask(() => {
-          const reply = (data: unknown) => queueMicrotask(() => dispatchToParent!(data))
+          const reply = (data: Record<string, unknown>) => queueMicrotask(() => dispatchToParent!({ ...data,
+            requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv }))
           switch (msg.type) {
             case 'tlda-slide-goto':
               reply({ type: 'tlda-fragment-state', current: 0, total: 1, slideBox: BOX })
@@ -156,6 +159,7 @@ test('hold-mode sidecar text matches the screenshotted state per frame', async (
         pixelsByFrame.get(frame.frame), 'each completed frame exposes its settled text before the whole walk ends')
     }
   } finally {
+    globalThis.requestAnimationFrame = priorRaf
     if (priorWindow === undefined) delete (globalThis as Record<string, unknown>).window
     else (globalThis as Record<string, unknown>).window = priorWindow
     if (priorDocument === undefined) delete (globalThis as Record<string, unknown>).document

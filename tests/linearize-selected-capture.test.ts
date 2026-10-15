@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { collectDeckLinear } from '../src/linearizeDeckExport'
 
-async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1) {
+async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1, staleReports = false) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
+  const priorRaf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = callback => { queueMicrotask(() => callback(0)); return 1 }
   const listeners = new Set<(e: unknown) => void>()
   const calls: Array<{ type: string; slide: number; frame: number }> = []
   let slide = 0
@@ -12,7 +14,7 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
   const emit = (data: unknown) => queueMicrotask(() => {
     for (const fn of [...listeners]) fn({ source: clone, data })
   })
-  const clone = { postMessage(msg: { type: string; indexh?: number; current?: number; requestId?: string }) {
+  const clone = { postMessage(msg: { type: string; indexh?: number; indexv?: number; current?: number; requestId?: string }) {
     if (msg.type === 'tlda-slide-goto') slide = msg.indexh!
     if (msg.type === 'tlda-fragment-goto') frame = msg.current!
     if (msg.type === 'tlda-fragment-next') frame++
@@ -21,7 +23,11 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
     if (msg.type === 'tlda-measure-rendered-lines') emit({ type: 'tlda-rendered-lines', requestId: msg.requestId,
       measurement: { blocks: [{ tag: 'p', id: null, text: `s${slide}f${frame}`, lines: [`s${slide}f${frame}`] }] } })
     else if (msg.type === 'tlda-serialize-figures') emit({ type: 'tlda-figures', requestId: msg.requestId, figures: [] })
-    else emit({ type: 'tlda-fragment-state', current: frame, total: 3, slideBox: { x: 0, y: 0, w: 100, h: 100 } })
+    else {
+      if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
+      emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
+        current: frame, total: 3, slideBox: { x: 0, y: 0, w: 100, h: 100 } })
+    }
   } }
   const parent = { location: { href: 'https://example.test/', search: '' }, __tldaLinearizeFrames: [] as Array<{ key: number }>, __tldaLinearizeRelease: 0,
     addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
@@ -35,7 +41,7 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
     return { linear: await job, calls }
   } finally {
     clearInterval(release)
-    Object.assign(globalThis, { window: priorWindow, document: priorDocument })
+    Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
   }
 }
 
@@ -52,6 +58,12 @@ test('selected states skip a stalled unrequested slide and all unrequested measu
 
 test('requested stalled slide stays an error (positive control)', async () => {
   await assert.rejects(run({ captureHold: true, captureSlides: [2] }), /slide-goto at slide 2.*timed out/)
+})
+
+test('unsolicited fragment reports cannot complete an addressed navigation command', async () => {
+  const { linear } = await run({ captureHold: true, captureSlides: [2], captureFrames: [1, 2] }, -1, true)
+  assert.deepEqual(linear.frames.map(f => [f.slideIndex, f.frame, f.totalFrames]), [[2, 1, 4], [2, 2, 4]])
+  assert.equal(linear.frames[1].blocks[0].text, 's1f1')
 })
 
 test('full export still measures and serializes every slide and fragment', async () => {

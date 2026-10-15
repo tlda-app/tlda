@@ -103,7 +103,7 @@ test('capture-only slide navigation centers the clone before reporting its box',
   )
   const captureBranchStart = bridgeSource.indexOf('if (e.data.scrollIntoView === true && !deckLayoutStyle)')
   assert.notEqual(captureBranchStart, -1, 'capture-only scroll branch must remain guarded')
-  const captureBranchEnd = bridgeSource.indexOf('setTimeout(reportFragmentState, 50);', captureBranchStart)
+  const captureBranchEnd = bridgeSource.indexOf('setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);', captureBranchStart)
   assert.notEqual(captureBranchEnd, -1, 'capture branch must report the measured slide after scrolling')
   const captureBranch = bridgeSource.slice(captureBranchStart, captureBranchEnd)
   assert.match(captureBranch, /scrolled\.scrollIntoView\(\{\s*behavior:\s*'instant',\s*block:\s*'center',\s*inline:\s*'center',?\s*\}\)/)

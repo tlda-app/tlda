@@ -122,7 +122,11 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (['documents', 'ref', 'view'].includes(name)) {
       if (!documents) throw rpcError(-32602, 'Document reader is unavailable')
       try { return await documents.tool(binding, name, args, { active: () => allowed(binding) }) }
-      catch (error) { if (error.code === -32602) throw rpcError(-32602, error.message); throw error }
+      catch (error) {
+        if (error.code === -32602) throw rpcError(-32602, error.message)
+        if ([403, 404].includes(error.status)) throw rpcError(-32602, `Document read refused (HTTP ${error.status}): ${error.message}`)
+        throw error
+      }
     }
     if (name === 'inbox') {
       exact(args, ['limit', 'view'])

@@ -99,14 +99,15 @@ those stored records.
 
 ### Optional document reading
 
-Document access is disabled unless the operator explicitly adds a nonempty
-`documentProjects` or `documentCollections` list to that recipient's binding.
-For example, `documentProjects: [teaching-chapter]` permits that project, while
-`documentCollections: [teaching-book]` resolves linked item projects from that
-book's accepted manifest on each request. No separate membership list is saved.
-Discovery uses the same scope as source and rendered reads. Student submission
-projects and solution renderings remain excluded. Do not grant a whole server
-or replace the scoped credential with an operator credential.
+Document access is disabled unless the operator explicitly sets
+`documentRead: true` on that recipient's binding. This grants read-only access
+to existing TLDA projects through the server's normal document APIs. It does
+not introduce another project registry, login, source copy, or editing tool.
+The existing document authorization checks and capture refusals still apply;
+an all-project grant does not bypass a refusal from those APIs or readers.
+Source remains on the live TLDA server, independent of cloud sandbox uploads.
+The scoped credential stays private and unchanged; the server performs only
+the bounded reads exposed by these tools.
 
 An enabled binding gains three tools:
 

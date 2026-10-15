@@ -17,12 +17,8 @@ export function validateHostedEventsConfig(config) {
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('hostedEvents.bindings must contain at least one explicit route')
   const recipients = new Set(), tokens = new Set(), threads = new Set()
   for (const binding of config.bindings) {
-    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentProjects', 'documentCollections'], 'binding')
-    for (const key of ['documentProjects', 'documentCollections']) {
-      if (binding[key] !== undefined && (!Array.isArray(binding[key]) || binding[key].some(name => typeof name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(name)))) {
-        throw new Error(`hostedEvents binding ${key} must be an explicit array of project names`)
-      }
-    }
+    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead'], 'binding')
+    if (binding.documentRead !== undefined && typeof binding.documentRead !== 'boolean') throw new Error('hostedEvents binding documentRead must be a boolean')
     if (typeof binding.recipientId !== 'string' || !/^fleet:[\w-]+$/.test(binding.recipientId)) throw new Error('hostedEvents binding requires a canonical fleet recipientId')
     if (typeof binding.hostedThreadId !== 'string' || !binding.hostedThreadId.trim() || binding.hostedThreadId.length > 200) throw new Error('hostedEvents binding requires the actual hostedThreadId')
     if (typeof binding.tokenEnv !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(binding.tokenEnv)) throw new Error('hostedEvents binding requires a tokenEnv name, never a token value')

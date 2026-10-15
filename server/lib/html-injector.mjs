@@ -1793,6 +1793,7 @@ const SLIDES_BRIDGE_SCRIPT = `
   var indexh = parseInt(params.get('_tldaH') || '0', 10);
   var indexv = parseInt(params.get('_tldaV') || '0', 10);
   var deckMode = params.get('_tldaDeck') === '1';
+  var captureHold = deckMode && params.get('_tldaCapture') === '1';
   // Legacy per-slide iframes lock to their slide; a standalone deck page
   // (no parent) navigates natively instead. The lock exists for book-viewer
   // iframes that each show one slide -- without it, keys inside one frame
@@ -2480,6 +2481,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       '.reveal, .reveal .slides, .reveal .slides section { overflow: visible !important; }',
       '.reveal { background: transparent !important; }',
     ];
+    // The capture clone uses Reveal's own scroll view. Keep its viewport as
+    // the scroller: the strip's overflow-visible rule otherwise scrolls the
+    // outer document while Reveal sees scrollTop=0 and reselects slide one.
+    if (captureHold) styleRules.push(
+      'html { height: 100%; overflow: hidden !important; }',
+      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; }'
+    );
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
     style.textContent = styleRules.join('\\n');
@@ -2536,7 +2544,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     }
 
     // Report fragment state to parent (for SlidesNavigator)
-    function reportFragmentState() {
+    function reportFragmentState(requestId) {
       if (window.parent === window) return;
       var slide = Reveal.getCurrentSlide();
       if (!slide) return;
@@ -2582,6 +2590,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       } catch (boxError) { slideBox = null; }
       window.parent.postMessage({
         type: 'tlda-fragment-state',
+        requestId: typeof requestId === 'string' ? requestId : null,
         shapeId: shapeId,
         indexh: at.h,
         indexv: at.v || 0,
@@ -2708,7 +2717,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         var avail = Reveal.availableFragments();
         if (avail && avail.next) {
           if (Reveal.nextFragment) Reveal.nextFragment(); else Reveal.next();
-          setTimeout(reportFragmentState, 50);
+          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
         }
       }
       if (e.data.type === 'tlda-fragment-prev') {
@@ -2716,13 +2725,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         var avail = Reveal.availableFragments();
         if (avail && avail.prev) {
           if (Reveal.prevFragment) Reveal.prevFragment(); else Reveal.prev();
-          setTimeout(reportFragmentState, 50);
+          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
         }
       }
       if (e.data.type === 'tlda-fragment-goto') {
         addressFragmentTarget(e.data);
         goToVisibleFragmentCount(parseInt(e.data.current || '0', 10) || 0);
-        setTimeout(reportFragmentState, 50);
+        setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
         setTimeout(reportSlideHeight, 50);
       }
       if (e.data.type === 'tlda-slide-goto') {
@@ -2770,7 +2779,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             });
           } catch (scrollError) { /* report still goes out; the box shows where we are */ }
         }
-        setTimeout(reportFragmentState, 50);
+        setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
         setTimeout(reportSlideHeight, 50);
       }
       if (e.data.type === 'tlda-deck-layout') {

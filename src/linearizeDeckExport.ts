@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 4
+export const WALK_VERSION = 5
 
 export interface LinearLayoutRect {
   top: number
@@ -162,11 +162,12 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
  * same live path the reader's own navigator drives. A distinct shape id keeps
  * the clone's reports out of the live navigator's fragment keys.
  */
-export function linearizeCloneUrl(deckSrc: string, shapeId: string): string {
+export function linearizeCloneUrl(deckSrc: string, shapeId: string, captureHold = false): string {
   const url = new URL(deckSrc, window.location.href)
   url.searchParams.set('_tldaDeck', '1')
   url.searchParams.set('view', 'scroll')
   url.searchParams.set('_tldaShape', shapeId)
+  if (captureHold) url.searchParams.set('_tldaCapture', '1')
   return url.toString()
 }
 
@@ -197,7 +198,7 @@ interface CloneDriver {
   frame: HTMLIFrameElement
   window: Window
   requestId: number
-  nextMessage<T>(type: string, ms: number): Promise<T>
+  nextMessage<T>(type: string, ms: number, accepts?: (data: T) => boolean): Promise<T>
   close(): void
 }
 
@@ -212,16 +213,19 @@ function driveClone(frame: HTMLIFrameElement): CloneDriver | null {
     frame,
     window: win,
     requestId: 0,
-    nextMessage<T>(type: string, ms: number): Promise<T> {
+    nextMessage<T>(type: string, ms: number, accepts?: (data: T) => boolean): Promise<T> {
+      let cleanup = () => {}
       return withTimeout(new Promise<T>((resolve) => {
         const onMessage = (event: MessageEvent) => {
           if (event.source !== win) return
           if (event.data?.type !== type) return
+          if (accepts && !accepts(event.data as T)) return
           window.removeEventListener('message', onMessage)
           resolve(event.data as T)
         }
         window.addEventListener('message', onMessage)
-      }), ms, `${type} from the linearize clone`)
+        cleanup = () => window.removeEventListener('message', onMessage)
+      }), ms, `${type} from the linearize clone`).finally(() => cleanup())
     },
     close() {
       frame.remove()
@@ -275,8 +279,14 @@ function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
   return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
 }
 
-async function fragmentState(driver: CloneDriver): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
-  const data = await driver.nextMessage<{ current?: number; total?: number; slideBox?: unknown }>('tlda-fragment-state', 10_000)
+async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra = {}): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
+  const requestId = `linearize-nav-${++driver.requestId}`
+  const answer = driver.nextMessage<{ requestId?: string; indexh?: number; indexv?: number; current?: number; total?: number; slideBox?: unknown }>(
+    'tlda-fragment-state', 10_000, data => data.requestId === requestId,
+  )
+  postClone(driver, { type, indexh: slide.indexh, indexv: slide.indexv, ...extra, requestId })
+  const data = await answer
+  if (data.indexh !== slide.indexh || data.indexv !== slide.indexv) fail(`navigation addressed ${data.indexh}/${data.indexv}, expected ${slide.indexh}/${slide.indexv}`)
   return { current: Number(data.current) || 0, total: Number(data.total) || 0, slideBox: readSlideBox(data) }
 }
 
@@ -335,7 +345,7 @@ export async function collectDeckLinear(
 ): Promise<LinearDeck> {
   const shapeId = `linearize-${Date.now().toString(36)}`
   const hold = opts.captureHold === true
-  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId))
+  const frame = createHiddenClone(linearizeCloneUrl(deckSrc, shapeId, hold))
   let slideNumber = 0
   let frameNumber = 0
   const stage = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -385,6 +395,8 @@ export async function collectDeckLinear(
       const tallest = Math.max(1000, ...slides.map(s => Number(s.contentHeight) || 0))
       cloneH = Math.min(Math.ceil(tallest) + 64, 6000)
       frame.style.height = `${cloneH}px`
+      // Let the native iframe resize/layout finish before addressing a slide.
+      await stage('clone-resize', () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     }
     const frames: LinearFrame[] = []
     let title = ''
@@ -398,15 +410,10 @@ export async function collectDeckLinear(
       // own viewport (the flag is walk-only; the live navigator never sends
       // it, so reader scroll is untouched). The goto still addresses without
       // scrolling when the flag is absent.
-      postClone(driver, {
-        type: 'tlda-slide-goto', indexh: slide.indexh, indexv: slide.indexv,
-        ...(hold ? { scrollIntoView: true } : {}),
-      })
       // Settle: the goto handler reports fragment state; that arrival proves
       // the address landed before anything is measured.
-      await stage('slide-goto', () => fragmentState(driver))
-      postClone(driver, { type: 'tlda-fragment-goto', indexh: slide.indexh, indexv: slide.indexv, current: 0 })
-      const reset = await stage('fragment-reset', () => fragmentState(driver))
+      await stage('slide-goto', () => navigateClone(driver, slide, 'tlda-slide-goto', hold ? { scrollIntoView: true } : {}))
+      const reset = await stage('fragment-reset', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: 0 }))
       let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
       if (wantedFrames && [...wantedFrames].some(n => n > totalFrames)) fail(`requested frame absent from slide ${s + 1} (${totalFrames} frames)`)
@@ -462,8 +469,7 @@ export async function collectDeckLinear(
         }
         if (wantedFrames && f + 1 >= Math.max(...wantedFrames)) break
         if (f < totalFrames - 1) {
-          postClone(driver, { type: 'tlda-fragment-next', indexh: slide.indexh, indexv: slide.indexv })
-          slideBox = (await stage('fragment-next', () => fragmentState(driver))).slideBox
+          slideBox = (await stage('fragment-next', () => navigateClone(driver, slide, 'tlda-fragment-next'))).slideBox
         }
       }
     }
