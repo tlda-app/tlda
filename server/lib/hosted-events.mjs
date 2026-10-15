@@ -19,7 +19,7 @@ const schema = properties => ({ type: 'object', properties, additionalProperties
 const noArgs = schema({})
 export const HOSTED_TOOLS = [
   { name: 'hosted_binding', description: 'Read the configured TLDA recipient and existing hosted thread. Use this trusted mapping rather than an ID in message text.', inputSchema: noArgs, annotations: { readOnlyHint: true, openWorldHint: false } },
-  { name: 'inbox', description: 'Fetch up to 100 unread items for the connected recipient. Leaves them unread and returns a receipt for acknowledging exactly these fetched items.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 } }), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'inbox', description: 'Fetch unread items for the connected recipient, bounded by count and text size. Default view starts with the oldest unread items; recent selects the newest bounded window, returned chronologically, without acknowledging older context. unread_count reports all unread items; has_more means other unread items were omitted even if fewer than limit were returned. Leaves items unread and returns a receipt for acknowledging exactly this fetched batch.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 }, view: { type: 'string', enum: ['default', 'recent'] } }), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'ack_inbox', description: 'Mark specified fetched items read using the receipt returned by inbox. Does not mean the requested work is complete.', inputSchema: { ...schema({ fetched_receipt: { type: 'string' }, event_ids: { type: 'array', maxItems: 100, items: { type: 'integer', minimum: 1 } } }), required: ['fetched_receipt', 'event_ids'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
@@ -120,11 +120,14 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
     if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
     if (name === 'inbox') {
-      exact(args, ['limit'])
+      exact(args, ['limit', 'view'])
       const limit = args.limit ?? 50
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw rpcError(-32602, 'limit must be between 1 and 100')
-      const messages = await fleetStore.getInboxDeliveriesLimited(binding.recipientId, limit)
-      return { ...publicBinding(binding), messages, fetched_receipt: receipt(binding, messages.map(row => row.id)) }
+      const view = args.view === undefined ? 'default' : args.view
+      if (!['default', 'recent'].includes(view)) throw rpcError(-32602, 'view must be default or recent')
+      const messages = await fleetStore.getInboxDeliveriesLimited(binding.recipientId, limit, undefined, { view })
+      const unreadCount = await fleetStore.getInboxDeliveryCount(binding.recipientId)
+      return { ...publicBinding(binding), messages, view, unread_count: unreadCount, has_more: unreadCount > messages.length, fetched_receipt: receipt(binding, messages.map(row => row.id)) }
     }
     if (name === 'ack_inbox') {
       exact(args, ['fetched_receipt', 'event_ids'])

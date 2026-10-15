@@ -170,12 +170,18 @@ code `-32603`, and a generic message without internal details.
 | `events/subscribe` | Accepts that name, `arguments: {recipient_id}`, and `delivery: {mode: "webhook", url, secret}`. Grants at most one hour, including for omitted/null `ttlMs`. Only one active callback per binding. Non-null replay cursors are rejected. |
 | `events/unsubscribe` | Uses the same name, arguments, and delivery mode/URL, without the secret. Scoped and idempotent. |
 | `hosted_binding` | Takes `{}` and returns `recipient_id` and `hosted_thread_id`. |
-| `inbox` | Takes optional `limit` (1–100; default 50). Returns unread messages and `fetched_receipt`; leaves mail unread. |
+| `inbox` | Takes optional `limit` (1–100; default 50) and `view` (`default` or `recent`). Default selects the oldest unread page; recent selects the newest bounded window, returned chronologically. Returns messages, selected `view`, `unread_count`, `has_more`, and `fetched_receipt`; leaves mail unread. The 24,000-character text budget can return fewer than `limit` while `has_more` is true. |
 | `ack_inbox` | Takes `fetched_receipt` and `event_ids`. Marks only IDs from that fetched batch read. Returns IDs newly marked read; repeating an acknowledgment can return an empty list. |
 | `reply` | Takes `event_id`, `message`, and stable `request_id`. Sends canonical fleet chat from the bound worker to the canonical sender of an event addressed to it. Accepts no sender/destination override. Maximum 64,000 UTF-8 bytes and characters. |
 
 Call tools through `tools/call`; tool definitions come from `tools/list`. Fetch
-and acknowledge successive batches until no unread messages remain. A receipt
+and acknowledge successive batches until no unread messages remain. `has_more`
+reports omitted unread messages even when the fetched batch is below `limit`.
+Acknowledging a batch after reading it lets the next default fetch advance;
+leaving a batch unread can make subsequent fetches return the same page.
+Use `view: "recent"` to inspect new messages without acknowledging older context.
+Both views share canonical read state, and each receipt authorizes only its own
+fetched batch. A receipt
 lasts 15 minutes and is bound to one recipient/thread/credential configuration.
 Its HMAC key is held only by the server, so a bearer holder cannot mint receipts
 for unfetched mail. Restarting the server invalidates outstanding receipts:

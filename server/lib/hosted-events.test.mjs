@@ -217,6 +217,85 @@ test('acknowledgment cannot consume an unfetched, another recipient’s, or late
   assert.deepEqual(f.reads, [{ id: recipient, ids: [first] }])
 })
 
+test('hosted inbox reports a text-limited page and advances only after fetched mail is acknowledged', async t => {
+  const f = await fixture(t)
+  const insert = async (text, minute, to = recipient) => Number((await f.store.insertEventRecord({
+    type: 'chat', from: 'fleet:sender', to, text,
+    timestamp: `2026-10-12T00:0${minute}:00.000Z`, unread: true,
+  }, { notify: false })).id)
+  const oldest = await insert('old handoff '.repeat(1800), 0)
+  const second = await insert('another handoff '.repeat(1300), 1)
+  const newest = await insert('The writer has a new question.', 2)
+  await insert('Private to a different recipient.', 3, 'fleet:other')
+
+  const backlog = await f.service.tool(f.binding, 'inbox', { limit: 100 })
+  assert.deepEqual(backlog.messages.map(row => row.id), [oldest])
+  assert.equal(backlog.unread_count, 3)
+  assert.equal(backlog.has_more, true)
+
+  for (const id of [oldest, second, newest]) assert.equal(await f.store.isUnreadPending(id, recipient), true)
+
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', {
+    fetched_receipt: backlog.fetched_receipt, event_ids: [newest],
+  }), /only items/)
+  assert.deepEqual(await f.service.tool(f.binding, 'ack_inbox', {
+    fetched_receipt: backlog.fetched_receipt, event_ids: [oldest],
+  }), { event_ids: [oldest] })
+  const next = await f.service.tool(f.binding, 'inbox', { limit: 100 })
+  assert.deepEqual(next.messages.map(row => row.id), [second, newest])
+  assert.equal(next.unread_count, 2)
+  assert.equal(next.has_more, false)
+  assert.equal(next.recipient_id, recipient)
+  assert.equal(next.hosted_thread_id, config.bindings[0].hostedThreadId)
+  assert.equal(await f.store.isUnreadPending(second, recipient), true)
+  assert.equal(await f.store.isUnreadPending(newest, recipient), true)
+})
+
+test('hosted inbox reports row-limited and empty pages', async t => {
+  const f = await fixture(t)
+  const first = await f.insert('first')
+  const second = await f.insert('second')
+  const page = await f.service.tool(f.binding, 'inbox', { limit: 1 })
+  assert.equal(page.messages.length, 1)
+  assert.equal(page.unread_count, 2)
+  assert.equal(page.has_more, true)
+  await f.store.markEventsRead(recipient, [first, second])
+  const empty = await f.service.tool(f.binding, 'inbox', {})
+  assert.deepEqual(empty.messages, [])
+  assert.equal(empty.unread_count, 0)
+  assert.equal(empty.has_more, false)
+})
+
+test('hosted inbox recent view reaches a newer question without consuming older context', async t => {
+  const f = await fixture(t)
+  const insert = async (text, minute) => Number((await f.store.insertEventRecord({
+    type: 'chat', from: 'fleet:sender', to: recipient, text,
+    timestamp: `2026-10-12T00:0${minute}:00.000Z`, unread: true,
+  }, { notify: false })).id)
+  const oldest = await insert('old handoff '.repeat(1800), 0)
+  const second = await insert('another handoff '.repeat(1300), 1)
+  const newest = await insert('The writer has a new question.', 2)
+  const { HOSTED_TOOLS } = await import('./hosted-events.mjs')
+  assert.deepEqual(HOSTED_TOOLS.find(tool => tool.name === 'inbox').inputSchema.properties.view.enum, ['default', 'recent'])
+  for (const view of ['all', '', null, false]) {
+    await assert.rejects(f.service.tool(f.binding, 'inbox', { view }), /view must be/)
+  }
+  const recent = await f.service.tool(f.binding, 'inbox', { limit: 100, view: 'recent' })
+  assert.deepEqual(recent.messages.map(row => row.id), [second, newest])
+  assert.equal(recent.view, 'recent')
+  assert.equal(recent.unread_count, 3)
+  assert.equal(recent.has_more, true)
+  for (const id of [oldest, second, newest]) assert.equal(await f.store.isUnreadPending(id, recipient), true)
+  await assert.rejects(f.service.tool(f.binding, 'ack_inbox', {
+    fetched_receipt: recent.fetched_receipt, event_ids: [oldest],
+  }), /only items/)
+  assert.deepEqual(await f.service.tool(f.binding, 'ack_inbox', {
+    fetched_receipt: recent.fetched_receipt, event_ids: [newest],
+  }), { event_ids: [newest] })
+  assert.equal(await f.store.isUnreadPending(oldest, recipient), true)
+  assert.equal(await f.store.isUnreadPending(second, recipient), true)
+})
+
 test('expired receipts and receipts from another server lifetime require a new fetch', async t => {
   let clock = 1000000
   const f = await fixture(t, { now: () => clock })
@@ -414,6 +493,13 @@ test('real HTTP MCP requests and callback bytes work with a disposable local rec
   assert.equal((await f.service.notify(recipient, { sourceEventId: id })).ok, true)
   const inbox = (await rpc('tools/call', { name: 'inbox', arguments: {} })).body.result.structuredContent
   assert.equal(inbox.messages[0].id, id)
+  assert.equal(inbox.view, 'default')
+  assert.equal(inbox.unread_count, 1)
+  assert.equal(inbox.has_more, false)
+  const recent = await rpc('tools/call', { name: 'inbox', arguments: { view: 'recent' } })
+  assert.equal(recent.status, 200)
+  assert.equal(recent.body.result.structuredContent.view, 'recent')
+  assert.deepEqual(recent.body.result.structuredContent.messages.map(row => row.id), [id])
   assert.equal(await f.store.isUnreadPending(id, recipient), true)
   const ack = await rpc('tools/call', { name: 'ack_inbox', arguments: { fetched_receipt: inbox.fetched_receipt, event_ids: [id] } })
   assert.deepEqual(ack.body.result.structuredContent.event_ids, [id])
