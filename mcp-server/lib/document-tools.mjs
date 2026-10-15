@@ -51,4 +51,3 @@ export const VIEW_TOOL = {
         required: ['project'],
       },
     };
-
