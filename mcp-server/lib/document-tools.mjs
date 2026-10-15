@@ -18,7 +18,6 @@ export const SOURCE_TOOL = {
         required: ['project'],
       },
     };
-
 export const VIEW_TOOL = {
       name: 'view',
       description: 'Agent-focused view of one tlda document. Returns a preparation receipt promptly; the completion in chat carries the exact captured images, text, artifact identity and document revision/build. No repeat call is needed. Decks: select exactly one of range/title/slideId; optional fragments, resolution, file. Chapters: select exactly one of lines or heading; optional file and state. Chapter state selects existing tab, figure button, callout or explanation-hover controls inside that section; available labels, callout ids, hover indexes and observed state accompany the completed view. Omit state for the initial view.',

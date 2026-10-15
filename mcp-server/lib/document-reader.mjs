@@ -680,4 +680,3 @@ function viewUploadCache(recordPath, artifactId) {
 
   return { readSource, resolveDeckForRead, runDeckRead, runView };
 }
-
