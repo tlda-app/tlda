@@ -5546,6 +5546,57 @@ export class FleetStore {
 
   // ---- Task state management ----
 
+  // Cloud dispatch receipts belong to the canonical notification event. They
+  // survive transport-operation pruning and do not form another queue/store.
+  claimHostedDispatch({ recipientId, eventId, routeKey, mode }) {
+    return this.db.transaction(() => {
+      const agent = this.getAgent(recipientId);
+      const event = this.getEventById(eventId);
+      if (!agent || agent.dead || agent.human || !event?.recipients?.includes(recipientId)) throw new Error('Cloud dispatch requires a live nonhuman addressee');
+      const metadata = event.metadata || {};
+      const prior = metadata.hosted_dispatch?.[recipientId];
+      if (prior && prior.routeKey !== routeKey) throw new Error('Cloud event was already dispatched through another configured route');
+      if (prior) return { claimed: false, dispatch: prior.state === 'dispatching' ? { ...prior, state: 'unknown', reason: 'Prior dispatch may have reached the provider; no automatic retry' } : prior };
+      if (!this.isUnreadPending(eventId, recipientId)) throw new Error('Cloud event is no longer unread');
+      const dispatch = { id: crypto.randomUUID(), routeKey, mode, state: 'dispatching', createdAt: new Date().toISOString() };
+      this._updateEventMetadata.run(JSON.stringify({ hosted_dispatch: { [recipientId]: dispatch } }), eventId);
+      return { claimed: true, dispatch };
+    })();
+  }
+
+  finishHostedDispatch({ recipientId, eventId, dispatchId, result }) {
+    return this.db.transaction(() => {
+      const event = this.getEventById(eventId);
+      const prior = event?.metadata?.hosted_dispatch?.[recipientId];
+      if (!prior || prior.id !== dispatchId || prior.state !== 'dispatching') throw new Error('Cloud dispatch claim changed');
+      if (!['queued', 'started', 'refused', 'unknown'].includes(result?.state)) throw new Error('Invalid cloud dispatch result');
+      const dispatch = { ...prior, ...result, id: prior.id, routeKey: prior.routeKey, mode: prior.mode, executionVerified: false, updatedAt: new Date().toISOString() };
+      this._updateEventMetadata.run(JSON.stringify({ hosted_dispatch: { [recipientId]: dispatch } }), eventId);
+      return dispatch;
+    })();
+  }
+
+  checkpointHostedTask({ recipientId, taskId, eventId, dispatchId, checkpoint, result }) {
+    let inserted;
+    const task = this.db.transaction(() => {
+      const current = this.getTask(taskId);
+      const event = this.getEventById(eventId);
+      const dispatch = event?.metadata?.hosted_dispatch?.[recipientId];
+      if (!current || current.agent !== recipientId || ['done', 'retracted'].includes(current.status)) throw new Error('Cloud task is not open and owned by this collaborator');
+      if (event?.task_id !== taskId) throw new Error('Cloud event does not identify this task');
+      if (!dispatch || dispatch.id !== dispatchId || !['queued', 'started'].includes(dispatch.state)) throw new Error('Cloud task requires an accepted dispatch');
+      if (typeof checkpoint !== 'string' || !checkpoint.trim() || checkpoint.length > 16000 || (result !== undefined && (typeof result !== 'string' || result.length > 32000))) throw new Error('Cloud checkpoint/result must be bounded text');
+      const existing = current.metadata?.hosted_work;
+      if (existing && existing.dispatchId !== dispatchId && existing.result === undefined) throw new Error('Cloud task is already claimed by another run');
+      const work = { eventId, dispatchId, sessionId: dispatch.sessionId, sessionUrl: dispatch.sessionUrl, checkpoint, ...(result === undefined ? {} : { result }), updatedAt: new Date().toISOString() };
+      this.upsertTask({ ...current, status: 'working', metadata: { ...current.metadata, hosted_work: work } });
+      inserted = this._insertTaskStateEvent({ taskId, agentId: recipientId, actorId: recipientId, status: 'working', detail: { hosted_work: work }, timestamp: work.updatedAt });
+      return this.getTask(taskId);
+    })();
+    this._notifyEvent(inserted);
+    return task;
+  }
+
   // Normalize the agent key at the single point where tasks enter the store, so a
   // task keyed by a friendly name cannot exist rather than being compensated for on
   // every read. getTaskByAgent used to carry a read-time fallback that re-queried by

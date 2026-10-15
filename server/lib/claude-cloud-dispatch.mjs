@@ -1,0 +1,73 @@
+import { createHash } from 'node:crypto'
+
+// Provider dispatch only. This module never logs in, starts a subscription,
+// installs a runtime or decides which notifications the user should receive.
+const sessionId = value => typeof value === 'string' && /^(?:session|cse)_[A-Za-z0-9]+$/.test(value)
+const canonicalSession = id => id.replace(/^cse_/, 'session_')
+const sessionUrl = id => `https://claude.ai/code/${id.replace(/^cse_/, 'session_')}`
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const unknown = reason => ({ state: 'unknown', reason, executionVerified: false })
+
+export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fireRoutine }) {
+  const routes = new Map()
+  const accounts = new Set(), routines = new Set(), tokenRefs = new Set()
+  for (const binding of bindings) {
+    if (!/^fleet:[\w-]+$/.test(binding.recipientId) || routes.has(binding.recipientId)) throw new Error('Distinct canonical collaborator identities are required')
+    if (binding.mode === 'cli') {
+      if (!sessionId(binding.sessionId) || !binding.accountContext || typeof queueCli !== 'function') throw new Error('CLI route requires a configured session and isolated account context')
+      if (accounts.has(binding.accountContext)) throw new Error('Collaborators require distinct isolated account contexts')
+      accounts.add(binding.accountContext)
+    } else if (binding.mode === 'routine') {
+      if (!/^trig_[A-Za-z0-9]+$/.test(binding.routineId) || !binding.tokenRef || typeof fireRoutine !== 'function') throw new Error('Routine route requires its configured trigger and secret reference')
+      if (routines.has(binding.routineId) || tokenRefs.has(binding.tokenRef)) throw new Error('Collaborators require distinct routines and secret references')
+      routines.add(binding.routineId); tokenRefs.add(binding.tokenRef)
+    } else throw new Error('Choose cli continuation or a fresh routine run explicitly')
+    const key = hash([binding.recipientId, binding.mode, binding.sessionId || binding.routineId, binding.accountContext || binding.tokenRef])
+    routes.set(binding.recipientId, { ...binding, key })
+  }
+
+  async function notify(recipientId, eventId) {
+    const route = routes.get(recipientId)
+    if (!route || !Number.isSafeInteger(eventId) || eventId < 1) throw new Error('Configured recipient and canonical event are required')
+    // The store claims before any external I/O. A process loss at any later
+    // point leaves an uncertain dispatch that a duplicate must never re-fire.
+    const claim = await fleetStore.claimHostedDispatch({ recipientId, eventId, routeKey: route.key, mode: route.mode })
+    if (!claim.claimed) return { ...claim.dispatch, duplicate: true, executionVerified: false }
+    const notice = JSON.stringify({ recipient_id: recipientId, event_id: eventId, dispatch_id: claim.dispatch.id })
+    let result
+    try {
+      if (route.mode === 'cli') {
+        // The executor owns the account context, credentials and process
+        // environment. No shell interpolation and no message in argv.
+        const response = await queueCli({ accountContext: route.accountContext,
+          argv: ['-p', '--cloud', route.sessionId, '--output-format', 'json'], stdin: notice })
+        let body
+        try { body = JSON.parse(response.stdout) } catch { /* uncertain acceptance */ }
+        if (body?.ok === true && sessionId(body.session_id) && canonicalSession(body.session_id) === canonicalSession(route.sessionId) && response.exitCode === 0) {
+          result = { state: 'queued', sessionId: route.sessionId, sessionUrl: sessionUrl(route.sessionId), executionVerified: false }
+        } else if (body?.ok === false && body.session_id === route.sessionId) {
+          result = { state: 'refused', reason: 'CLI refused the configured session; inspect the account-owned session', executionVerified: false }
+        } else result = unknown('CLI did not prove whether the message was queued; no automatic retry')
+      } else {
+        const response = await fireRoutine({ tokenRef: route.tokenRef,
+          url: `https://api.anthropic.com/v1/claude_code/routines/${route.routineId}/fire`,
+          headers: { 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: notice }) })
+        let body
+        try { body = JSON.parse(response.body) } catch { /* uncertain acceptance */ }
+        if (response.status === 200 && body?.type === 'routine_fire' && sessionId(body.claude_code_session_id)) {
+          result = { state: 'started', sessionId: body.claude_code_session_id, sessionUrl: sessionUrl(body.claude_code_session_id), executionVerified: false }
+        } else if ([400, 401, 403, 404, 429].includes(response.status)) {
+          result = { state: 'refused', status: response.status, reason: 'Routine endpoint refused this fire',
+            ...(response.status === 429 ? { retryAfter: response.retryAfter ?? null } : {}), executionVerified: false }
+        } else result = unknown('Routine acceptance is uncertain; re-firing may create another session')
+      }
+    } catch {
+      // Provider errors can contain credentials or submitted context. Persist
+      // only the fact we know: the request may have reached the provider.
+      result = unknown('Provider dispatch interrupted; acceptance is uncertain and no automatic retry was made')
+    }
+    return await fleetStore.finishHostedDispatch({ recipientId, eventId, dispatchId: claim.dispatch.id, result })
+  }
+  return { notify }
+}

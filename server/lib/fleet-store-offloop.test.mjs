@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { get as httpsGet } from 'node:https'
+import { get as httpGet } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +36,7 @@ async function waitForServer(child) {
 }
 
 async function fleetSearchOverWebSocket(port) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet`, { rejectUnauthorized: false })
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/fleet`)
   await new Promise((resolve, reject) => {
     ws.once('open', resolve)
     ws.once('error', reject)
@@ -61,11 +61,10 @@ async function fleetSearchOverWebSocket(port) {
 
 async function fetchHealth(port) {
   return new Promise((resolve, reject) => {
-    const request = httpsGet({
+    const request = httpGet({
       hostname: '127.0.0.1',
       port,
       path: '/health',
-      rejectUnauthorized: false,
     }, response => {
       response.resume()
       response.once('end', () => resolve(response.statusCode))
@@ -179,6 +178,10 @@ test('a deliberately slow FTS query does not block the server event loop', async
       PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
+      // The isolated listener and both clients use HTTP, independently of
+      // whether this machine has readable production/developer TLS files.
+      TLDA_TLS_CERT: join(dir, 'unused-test-cert.pem'),
+      TLDA_TLS_KEY: join(dir, 'unused-test-key.pem'),
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
