@@ -6,7 +6,6 @@ import { frameFromHudPresence } from '../wm/fleet-interaction-frame'
 import { getHudEditor } from '../wm/editor-host-bridge'
 import { FLEET_HUD_VIEWPORT_ID } from '../wm/fleet-hud-layer'
 import { loadLookup, clearLookupCache, loadHtmlToc, loadPageInfo, type LookupEntry, type HtmlTocEntry } from '../synctexLookup'
-import { assembleDerivedBookToc } from '../bookCollection'
 import { deckNavIndex, enrichTocWithPageInfo } from '../routedAppPageNumber'
 import { homeworkKeyForTocRow } from '../homeworkTocKey'
 import { pdfToCanvas } from '../synctexAnchor'
@@ -16,7 +15,7 @@ import { PAGES_FROM } from '../activeConfig'
 import { documentBase } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
-import { rowState, markForRow, tocMarksProjects, tocMarksKeyForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
+import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
 import { appendToken } from '../authToken'
 import { getVimMode, toggleVimMode, subscribeVimMode } from '../vimMode'
 import {
@@ -35,7 +34,7 @@ import { FLEET_TOOL_DIMS, placeFleetShapeAtScreenPoint } from '../shapes/fleet-u
 import { getPref, setPref, subscribePref } from '../preferences'
 import { navigateToPage, navigateToAnchor, parseHeadings, renderTocTitle, stripTex, type TocLevel, type TocEntry } from './helpers'
 import { computeRealLevelFolded } from './tocFoldPolicy'
-import { viewFormat, hasSourceMapping } from '../../shared/document-formats.mjs'
+import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { classroomApi } from '../classroom/api'
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { returnedHomeworkHref } from '../classroom/returnedHomeworkLink'
@@ -43,16 +42,14 @@ import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } fr
 import type { AirplaneState } from '../BookContext'
 
 /** The small graphical cue on a chapter row. Each comes from a fact we hold. */
-type CourseItemType = 'homework' | 'deck'
+type CourseItemType = 'homework'
 
 const COURSE_ITEM_LABEL: Record<CourseItemType, string> = {
   homework: 'Homework',
-  deck: 'Slides',
 }
 
 const COURSE_ITEM_BADGE: Record<CourseItemType, string> = {
   homework: 'HW',
-  deck: 'DECK',
 }
 
 /**
@@ -105,7 +102,6 @@ export function TocTab({ query = '' }: { query?: string }) {
   const [collapsed, setCollapsed] = useState<Set<number> | null>(null)
   const [reloadCount, setReloadCount] = useState(0)
   const [tocLoaded, setTocLoaded] = useState(false)
-  const [derivedTocError, setDerivedTocError] = useState<string | null>(null)
   const [localAirplaneState, setLocalAirplaneState] = useState<AirplaneState>('off')
   const [localAirplaneProgress, setLocalAirplaneProgress] = useState<OfflineProgress>({ complete: 0, total: 0 })
   const [localAirplaneError, setLocalAirplaneError] = useState('')
@@ -113,16 +109,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   const [pdfBusy, setPdfBusy] = useState('')
   const [pdfError, setPdfError] = useState('')
 
-  // Hot session: most recently pushed book member (must be before any early returns)
   const book = useBook()
-  const hotKey = useMemo(() => {
-    if (!book) return null
-    let best: string | null = null, bestAt = 0
-    for (const m of book.members) {
-      if (m.sessionAt && m.sessionAt > bestAt) { bestAt = m.sessionAt; best = m.key }
-    }
-    return best
-  }, [book])
 
   // Re-fetch TOC when reload signal arrives (partial or full — lookup.json is always regenerated)
   useEffect(() => {
@@ -138,9 +125,6 @@ export function TocTab({ query = '' }: { query?: string }) {
     if (shapeId === doc?.pages[0]?.shapeId) setOutlineVersion(version => version + 1)
   }), [doc?.pages])
 
-  // Which member is being read. The book's table of contents does not change
-  // when it changes; which chapter is open does.
-  const activeMemberKey = book?.members[book.activeIndex]?.key
   const airplaneState = book?.airplaneState ?? localAirplaneState
   const airplaneProgress = book?.airplaneProgress ?? localAirplaneProgress
   const airplaneError = book?.airplaneError ?? localAirplaneError
@@ -239,13 +223,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // own submission without inferring either from a project name.
   const [homeworkPages, setHomeworkPages] = useState<ReadonlyMap<string, HomeworkEntry>>(EMPTY_HOMEWORK)
   const [homeworkHandout, setHomeworkHandout] = useState<{ project: string; entry: HomeworkEntry } | null>(null)
-  // The project whose table of contents this panel is showing. A book shows
-  // the member actually being shown, so marks never come from the owner for
-  // rows drawn from member versions; everything else shows the mounted
-  // document's project.
-  const tocProjectName = book
-    ? (activeMemberKey ?? '')
-    : doc?.projectName
+  const tocProjectName = doc?.projectName
   useEffect(() => {
     // Deliberately NOT gated on `book`. It was, and that made the homework mark
     // reachable only inside the book scaffold — which is the dead one. The
@@ -290,16 +268,14 @@ export function TocTab({ query = '' }: { query?: string }) {
     return () => { cancelled = true }
   }, [tocProjectName])
 
-  // A course TOC row carries no filename — only `level`, `page`, `title` — so
-  // the page it names has to be resolved through the project's own ordered
-  // `pageFiles`. A book row carries `targetFile` and needs none of this.
+  // Resolve document page rows through the project's ordered pageFiles.
   // Carries the project it was fetched for, so a list is never read against a
   // different project than it came from. That matters more here than it looks:
   // a row resolved against the wrong project's `pageFiles` does not fail, it
   // names some other document.
   const [fetchedPageFiles, setFetchedPageFiles] = useState<{ project: string; files: readonly string[] } | null>(null)
   useEffect(() => {
-    if (book || !tocProjectName) return
+    if (!tocProjectName) return
     let cancelled = false
     const project = tocProjectName
     fetch(`/api/projects/${encodeURIComponent(project)}`)
@@ -309,8 +285,8 @@ export function TocTab({ query = '' }: { query?: string }) {
       })
       .catch(() => { if (!cancelled) setFetchedPageFiles({ project, files: EMPTY_PAGE_FILES }) })
     return () => { cancelled = true }
-  }, [book, tocProjectName])
-  const pageFiles = !book && fetchedPageFiles && fetchedPageFiles.project === tocProjectName
+  }, [tocProjectName])
+  const pageFiles = fetchedPageFiles && fetchedPageFiles.project === tocProjectName
     ? fetchedPageFiles.files
     : EMPTY_PAGE_FILES
 
@@ -323,14 +299,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // Carries the project it was fetched for, like `pageFiles` above and for the
   // same reason: marks read against another project's pages do not fail, they
   // colour the wrong rows.
-  // Which projects' marks this panel needs, as one string for the effect
-  // below: every member in a book, the one project otherwise. Every book is
-  // a derived book, so book presence is the derived flag.
-  const markProjectsKey = tocMarksProjects({
-    derived: book != null,
-    memberKeys: book != null ? book.members.map(member => member.key) : [],
-    tocProjectName,
-  }).join('\n')
+  const markProjectsKey = tocProjectName ?? ''
   const [marksByProject, setMarksByProject] = useState<{ key: string; byProject: Record<string, { marks: TocMarks; build: TocBuildState }> }>({ key: '', byProject: {} })
   // A build starting, ending, or failing is the moment these answers change, and
   // it is the moment he is watching them. The reload signal alone arrives only
@@ -338,24 +307,10 @@ export function TocTab({ query = '' }: { query?: string }) {
   // the run in between.
   const [buildTick, setBuildTick] = useState(0)
   useEffect(() => onBuildProgressSignal(() => setBuildTick(tick => tick + 1)), [])
-  // Full or fast: a changed member set and the reload signal refetch every
-  // project, while a bare build-progress tick refetches only the chapter
-  // being shown — refetching all twenty-odd members per tick would spend
-  // the whole comparison on every progress event of one member's build.
-  const lastFullMarksFetch = useRef('')
   useEffect(() => {
-    const fullKey = `${markProjectsKey}\n\n${reloadCount}`
-    const full = lastFullMarksFetch.current !== fullKey
-    lastFullMarksFetch.current = fullKey
-    // A changed member set drops every mark rather than showing another
-    // project's rows under these names — the per-project version of the old
-    // `fetchedMarks.project === tocProjectName` gate. A refetch over an
-    // unchanged set keeps the old answers until the new ones land.
+    // Drop marks from a previously mounted document while this one loads.
     setMarksByProject(prev => (prev.key === markProjectsKey ? prev : { key: markProjectsKey, byProject: {} }))
-    const activeKey = tocMarksKeyForRow({ derived: book != null, targetFile: activeMemberKey, tocProjectName })
-    const wanted = full
-      ? (markProjectsKey ? markProjectsKey.split('\n') : [])
-      : (activeKey ? [activeKey] : [])
+    const wanted = tocProjectName ? [tocProjectName] : []
     let cancelled = false
     for (const project of wanted) {
       fetch(`/api/projects/${encodeURIComponent(project)}/toc-marks`)
@@ -387,75 +342,11 @@ export function TocTab({ query = '' }: { query?: string }) {
         .catch(() => { if (!cancelled) setMarksByProject(prev => prev.key !== markProjectsKey ? prev : { key: prev.key, byProject: { ...prev.byProject, [project]: { marks: EMPTY_MARKS, build: NO_BUILD } } }) })
     }
     return () => { cancelled = true }
-  }, [markProjectsKey, reloadCount, buildTick, book != null, activeMemberKey, tocProjectName])
-  // The fetched answers one row reads: its own member in a derived book,
-  // the one fetched project otherwise. A row whose project has no answers
-  // yet — its fetch still in flight — reads nothing and stays unmarked.
-  const entryForRow = (h: { targetFile?: string }) => {
-    const key = tocMarksKeyForRow({ derived: book != null, targetFile: h.targetFile, tocProjectName })
-    return key ? marksByProject.byProject[key] : undefined
-  }
-
-  const memberItemType = useMemo(() => {
-    const types = new Map<string, CourseItemType>()
-    for (const member of book?.members ?? []) if (viewFormat(member) === 'slides') types.set(member.key, 'deck')
-    return types
-  }, [book?.members])
+  }, [markProjectsKey, reloadCount, buildTick, tocProjectName])
+  const entryForRow = (_h: { targetFile?: string }) => tocProjectName ? marksByProject.byProject[tocProjectName] : undefined
 
   useEffect(() => {
-    // A book's table of contents is the BOOK's, at every chapter.
-    //
-    // The assembled collection TOC is exactly this file, rebuilt whenever the
-    // collection is read: one chapter per member carrying its key as
-    // `targetFile`, with that member's own headings demoted underneath. Nothing
-    // read it. The panel loaded the TOC of `doc.projectName`, which in a book is
-    // whichever chapter happens to be mounted, so a reader got one document's
-    // heading list — the project/document hierarchy rather than the course — and
-    // saw the other chapters only when the mounted one had no headings at all.
-    //
-    // Turning a page remounts this panel — `BookViewer` keys the editor on the
-    // active member — so this runs again per chapter, and `loadHtmlToc` caches
-    // per project, which is what keeps that from being a fetch each time.
-    if (!book) return
-    let cancelled = false
-    setTocLoaded(false)
-    setHeadings([])
-    setHtmlToc(null)
-    setCollapsed(null)
-    // A book's TOC assembles its members' own outputs in collection order,
-    // with unlinked members as unbuilt rows. A failed assembly names
-    // owner/revision/cause in the panel and never resolves as loaded-blank.
-    const collection = book.collection ?? []
-    const rev = book.manifestRev ? `@${book.manifestRev.slice(0, 8)}` : ''
-    setDerivedTocError(null)
-    void (async () => {
-      try {
-        const toc = await assembleDerivedBookToc(collection)
-        if (cancelled) return
-        setHtmlToc(toc)
-        setTocLoaded(true)
-      } catch (error) {
-        if (cancelled) return
-        const cause = error instanceof Error ? error.message : String(error)
-        setDerivedTocError(`Whole-book contents unavailable for ${book.bookName}${rev}: ${cause}`)
-      }
-    })()
-    return () => { cancelled = true }
-  }, [book?.bookName, reloadCount])
-
-  // The book sidebar follows the same two-real-level default as every other
-  // path — Skip, 2026-10-02: part->chapter. Separate from the load so that
-  // recomputing the fold does not go back to `loadHtmlToc`, and so it stays
-  // right if the members change under a mounted panel.
-  useEffect(() => {
-    if (!book || !htmlToc) return
-    // One real level on the book path: parts open, chapters folded until
-    // opened. Two would show every section of every chapter (2026-10-06).
-    setCollapsed(computeRealLevelFolded(htmlToc, 1))
-  }, [book, htmlToc, activeMemberKey])
-
-  useEffect(() => {
-    if (book || !doc) return
+    if (!doc) return
     let cancelled = false
     setTocLoaded(false)
     setHeadings([])
@@ -554,7 +445,7 @@ export function TocTab({ query = '' }: { query?: string }) {
       }
     })()
     return () => { cancelled = true }
-  }, [book, doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount])
+  }, [doc?.projectName, doc?.format, doc?.targets, doc?.projectPageNumber, doc?.pages, outlineVersion, reloadCount])
 
   const handleNav = useCallback((entry: LookupEntry) => {
     if (!doc) return
@@ -577,21 +468,8 @@ export function TocTab({ query = '' }: { query?: string }) {
   const handleHtmlNav = useCallback((pageNum: number, anchor?: string, targetFile?: string, variant?: 'slides') => {
     if (!doc) return
     if (targetFile) {
-      // A member page carries the book without the viewer: cross-member rows
-      // navigate to their project, and same-member rows navigate in place
-      // exactly as untargeted rows do — there is no viewer to route a message
-      // through. The viewer provides no override, so its postMessage path
-      // runs exactly as before.
-      if (book?.navigateCrossMember) {
-        if (targetFile !== doc.projectName) {
-          book.navigateCrossMember(targetFile, anchor || null, variant)
-          return
-        }
-      } else {
-        // Book cross-member navigation: post tlda-navigate, BookViewer handles the switch
-        window.postMessage({ type: 'tlda-navigate', targetFile, anchor: anchor || null, variant, shapeId: null }, '*')
-        return
-      }
+      window.postMessage({ type: 'tlda-navigate', targetFile, anchor: anchor || null, variant, shapeId: null }, '*')
+      return
     }
     if (variant === 'slides') {
       const location = doc.pages[pageNum - 1]?.presentationLocation
@@ -606,7 +484,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     } else {
       navigateToPage(editor, doc, pageNum)
     }
-  }, [editor, doc, book])
+  }, [editor, doc])
 
   const toggleSection = useCallback((idx: number) => {
     setCollapsed(prev => {
@@ -626,13 +504,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   let items: TocItem[] = useHtml
     ? tocItems!.map((h, index) => ({
         level: h.level,
-        // The assembly titles a chapter after the manifest member title, which
-        // can equal the member's KEY — a project name, the hierarchy this
-        // panel is not supposed to show. The book already carries the member's
-        // display name, so use it when the title is just the key.
-        title: h.level === 'chapter' && h.targetFile && h.title === h.targetFile
-          ? (book?.members.find(m => m.key === h.targetFile)?.name || h.title)
-          : h.title,
+        title: h.title,
         nav: () => doc?.format === 'slides'
           ? window.postMessage({ type: 'tlda-slide-activate', projectName: doc.projectName, index }, '*')
           : handleHtmlNav(h.page, h.anchor, h.targetFile, h.variant),
@@ -657,17 +529,6 @@ export function TocTab({ query = '' }: { query?: string }) {
         nav: () => handleNav(h.entry),
         center: () => handleCenterEntry(h.entry),
       }))
-
-  // Book: if no TOC from active member, show book members as chapters
-  if (items.length === 0 && book) {
-    items = book.members.map((m, i) => ({
-      level: 'chapter' as TocLevel,
-      title: m.name || m.key,
-      nav: () => book.switchTo(i),
-      center: () => book.switchTo(i),
-      targetFile: m.key,
-    }))
-  }
 
   const normalizedQuery = stripTex(query).trim().toLowerCase()
   if (normalizedQuery) {
@@ -766,9 +627,6 @@ export function TocTab({ query = '' }: { query?: string }) {
     const next = items[i + 1]
     const childLevels = Array.isArray(nextLevel) ? nextLevel : [nextLevel]
     const hasChildren = next && childLevels.includes(next.level)
-    const isHot = h.level === 'chapter' && h.targetFile != null && h.targetFile === hotKey
-    const isCurrent = h.level === 'chapter' && h.targetFile != null && h.targetFile === activeMemberKey
-    const itemType = h.level === 'chapter' && h.targetFile ? memberItemType.get(h.targetFile) : undefined
     // A book row keys on its member; a course row keys on the page file its
     // 1-based `page` names. `homeworkKeyForTocRow` holds that distinction and
     // the offset, because reading it 0-based resolves a homework row to the
@@ -776,7 +634,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     const homeworkKey = homeworkKeyForTocRow(h, pageFiles)
     // Only this explicitly bound handout's chapter rows use the project join.
     // A delayed result cannot decorate a different mounted document.
-    const handoutHomework = !book && !h.targetFile && h.level === 'chapter'
+    const handoutHomework = !h.targetFile && h.level === 'chapter'
       && homeworkHandout && homeworkHandout.project === tocProjectName ? homeworkHandout.entry : undefined
     const homework = (homeworkKey ? homeworkPages.get(homeworkKey) : undefined) ?? handoutHomework
     // The deck beside this row: the section row the build attached after it,
@@ -791,7 +649,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     const deckEntry = deckRow ? entryForRow(deckRow) : undefined
     const deckState = deckRow && deckEntry ? rowState(markForRow(deckEntry.marks, deckRow), deckEntry.build) : null
     return (
-      <div key={i} className={`toc-item ${h.level}${isCurrent ? ' toc-item-current' : ''}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}>
+      <div key={i} className={`toc-item ${h.level}${h.unbuilt ? ' toc-item-unbuilt' : ''}`}>
         {hasChildren ? (
           <span
             className={`toc-fold ${isCollapsed ? 'collapsed' : ''}`}
@@ -808,12 +666,12 @@ export function TocTab({ query = '' }: { query?: string }) {
           href={homework.returnedHref ?? `?workspace=classroom-work&assignment=${encodeURIComponent(homework.assignmentId)}`}
           title="Open your returned homework"
           aria-label="Open your returned homework"
-        >{COURSE_ITEM_BADGE.homework}</a> : (homework || itemType) && (
+        >{COURSE_ITEM_BADGE.homework}</a> : homework && (
           <span
-            className={`toc-item-type toc-item-type--${homework ? 'homework' : itemType}`}
-            title={COURSE_ITEM_LABEL[homework ? 'homework' : itemType!]}
-            aria-label={COURSE_ITEM_LABEL[homework ? 'homework' : itemType!]}
-          >{COURSE_ITEM_BADGE[homework ? 'homework' : itemType!]}</span>
+            className="toc-item-type toc-item-type--homework"
+            title={COURSE_ITEM_LABEL.homework}
+            aria-label={COURSE_ITEM_LABEL.homework}
+          >{COURSE_ITEM_BADGE.homework}</span>
         )}
         {deckNav && (
           <button
@@ -824,7 +682,6 @@ export function TocTab({ query = '' }: { query?: string }) {
             aria-label="Open the slide deck for this chapter"
           ><DeckIcon /></button>
         )}
-        {isHot && <span className="book-tab-hot-dot" title="Active session" />}
       </div>
     )
   }
@@ -836,9 +693,6 @@ export function TocTab({ query = '' }: { query?: string }) {
       )}
       {tocLoaded && !normalizedQuery && items.length === 0 && (
         <div className="panel-empty">No headings found</div>
-      )}
-      {derivedTocError && !normalizedQuery && items.length === 0 && (
-        <div className="panel-empty">{derivedTocError}</div>
       )}
       {/* TOC */}
       {items.map((h, i) => {

@@ -10,7 +10,7 @@ import { getRecorderState, isAppRecordingOn, setAppRecording, subscribeRecorder 
 import { endStickySession, getStickySession, requestStickyWrap, startSticky, subscribeStickySession } from './sticky/stickySession'
 import { isSignalConnected, writeSignal, onAgentHeartbeat } from './useYjsSync'
 import type { AgentHeartbeatSignal } from './useYjsSync'
-import { MemberBookToc } from './panels/MemberBookToc'
+import { TocTab } from './panels/TocTab'
 import { ProjectTab } from './panels/ProjectTab'
 import { PrefsTab } from './panels/PrefsTab'
 import { CornerButtonSlider } from './CornerButtonSlider'
@@ -270,7 +270,7 @@ export function DocumentPanel() {
           </button>
         </div>
         <PanelSearch query={query} setQuery={setQuery} />
-        {tab === 'document' && <MemberBookToc query={query} />}
+        {tab === 'document' && <TocTab query={query} />}
         {tab === 'project' && <ProjectTab query={query} />}
         {tab === 'prefs' && <PrefsTab query={query} />}
       </div>

@@ -19,9 +19,8 @@ export interface TocRowForHomework {
  * is how a chapter row reaches a submission without either side inferring the
  * other from a project name. The two kinds of row get there differently.
  *
- * A BOOK row carries `targetFile`, written by the collection assembly
- * (`assembleDerivedBookToc`) as the member key. That is the pre-existing path
- * and is returned unchanged.
+ * A targeted row carries its destination in `targetFile`, which is returned
+ * unchanged.
  *
  * A COURSE row — the multi-page project, which is the model in use — carries
  * only `level`, `page` and `title`. There is no file on it, so the join runs

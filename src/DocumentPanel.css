@@ -809,12 +809,6 @@ body.touch-toc-mode select {
   font-size: 10px;
 }
 
-/* Which chapter of the book is open, marked the way a book sidebar marks it. */
-.toc-item.toc-item-current > .toc-title {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 /* What kind of course item a chapter is: homework, a lecture deck. Sits at the
    end of the row so the titles stay aligned down the column, and is monochrome
    so it reads as a mark on the row rather than competing with it. */
