@@ -97,6 +97,50 @@ discovery, catalog reads and the bound worker's existing tools work, but disable
 all callbacks, including previously stored subscriptions. It does not remove
 those stored records.
 
+### Optional document reading
+
+Document access is disabled unless the operator explicitly adds a nonempty
+`documentProjects` or `documentCollections` list to that recipient's binding.
+For example, `documentProjects: [teaching-chapter]` permits that project, while
+`documentCollections: [teaching-book]` resolves linked item projects from that
+book's accepted manifest on each request. No separate membership list is saved.
+Discovery uses the same scope as source and rendered reads. Student submission
+projects and solution renderings remain excluded. Do not grant a whole server
+or replace the scoped credential with an operator credential.
+
+An enabled binding gains three tools:
+
+- `documents`: list/search permitted projects, or pass `project` to list its
+  source files and rendered pages. `offset` and `limit` page the results;
+  `nextOffset` is null at the end.
+- `ref`: read current synchronized source with `project`, optional `file`,
+  and a source window (`startLine`, `lines` or `endLine`, at most 400 lines).
+  The result reports the revision returned with those source bytes, the exact
+  returned line window, total lines and whether more remain. A source response
+  without a revision refuses rather than guessing from project metadata.
+- `view`: use the local reader's chapter heading/line or deck slide/fragment
+  selectors and chapter controls. A receipt returns promptly; the canonical
+  operation-mailbox completion reaches the bound recipient's existing inbox.
+  It carries the captured text, artifact identity, rendered revision/build,
+  and the separately observed current accepted-source revision. These revisions
+  may differ when source advanced before a newer page was rendered.
+
+Hosted `inbox` delivers verified view completion images as native MCP image
+content blocks, alongside its structured message batch and acknowledgment
+receipt. It verifies the upload path and image hash; it never treats an
+arbitrary URL or local path in message text as a file-reading request. Inline
+delivery is bounded to the existing image count/byte limits. Omitted or failed
+images are reported explicitly; a textual image URL is not proof of delivery.
+Disabling a binding's document scope stops further image hydration without
+deleting its ordinary mailbox messages or changing its event subscription.
+
+Capture uses the existing local document/deck drivers against served app pages.
+The serving machine needs Playwright's matching Chromium binary. Provision it
+through the approved deployment process; the adapter never installs browsers.
+After enabling these tools, refresh the hosted client's stored tool definitions
+and verify source and image delivery in that client. A receipt or webhook
+acknowledgment alone does not prove an image was inspected or a new turn began.
+
 After authenticated discovery works, explicitly request event monitoring. The
 first subscription attempt is rejected before any callback request, verification
 or database write. For a structurally valid HTTPS callback, the authenticated

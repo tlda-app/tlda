@@ -54,6 +54,7 @@ export function startViewPreparation({ args, scope, start, receipt, prepare, upl
   void Promise.resolve().then(prepare).then(result => uploadViewResult(result, upload))
     .then(detail => deliver(mailbox, 'completed', detail))
     .catch(error => deliver(mailbox, 'failed', { error: error.message || String(error) }))
+    .catch(error => process.stderr.write(`[view] completion delivery failed for ${mailbox.id}: ${error.message || String(error)}\n`))
     .finally(() => pending.delete(key))
   return receipt(mailbox)
 }

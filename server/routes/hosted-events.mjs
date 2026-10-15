@@ -1,5 +1,5 @@
 import express from 'express'
-import { HOSTED_EVENT_NAME, HOSTED_TOOLS, HostedRpcError, MCP_VERSION, rpcError } from '../lib/hosted-events.mjs'
+import { HOSTED_EVENT_NAME, HostedRpcError, MCP_VERSION, rpcError } from '../lib/hosted-events.mjs'
 
 const META = 'io.modelcontextprotocol/'
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -54,10 +54,9 @@ export function createHostedEventsRouter(service) {
         case 'events/unsubscribe': result = await service.unsubscribe(binding, params); break
         case 'tools/list':
           if (params.cursor != null) throw rpcError(-32602, 'Invalid cursor')
-          result = { tools: HOSTED_TOOLS }; break
+          result = { tools: service.tools(binding) }; break
         case 'tools/call': {
-          const value = await service.tool(binding, params.name, params.arguments)
-          result = { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: false }; break
+          result = await service.toolResult(binding, params.name, params.arguments); break
         }
         default: throw rpcError(-32601, 'Method not found; supported protocol is 2026-07-28', undefined, 404)
       }

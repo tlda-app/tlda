@@ -1,0 +1,683 @@
+// Shared document readers. Local and hosted MCPs use the same selection,
+// capture drivers and artifact identity; transports own admission and delivery.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
+import {
+  artifactIdFor,
+  assembleDeckReadBlocks,
+  captureArtifactsRoot,
+  captureRefusal,
+  deckDocPath,
+  extractSlidesBridge,
+  findReusableCapture,
+  loadPointerRecord,
+  mergeCaptureStates,
+  pointerRecordPath,
+  readRunnerSha,
+  readWalkVersion,
+  resolveCaptureOpts,
+  RESOLUTION_PRESETS,
+  resolveSelection,
+  savePointerRecord,
+  sha256Hex,
+  unsupportedIdentity,
+} from './deck-capture.mjs';
+import {
+  CHAPTER_CANDIDATES,
+  assembleChapterViewText,
+  chapterViewArtifactId,
+  chapterViewArtifactsRoot,
+  chapterViewIdMatches,
+  chapterViewIdentity,
+  chapterViewRecordPath,
+  chapterCaptureMismatches,
+  extractMeasurementBridge,
+  normalizeViewSelection,
+  selectViewBlocks,
+} from './document-view.mjs';
+
+
+export function createDocumentReader({ serverFetch, serverUrl: TLDA_SERVER,
+  configDir: CONFIG_DIR, environment, projectRoot: PROJECT_ROOT,
+  startOperationMailbox, operationMailboxStartedResult, deliverOperationMailboxCompletion,
+  pinRenderedRevision = false }) {
+  const getActiveEnvName = () => typeof environment === 'function' ? environment() : environment;
+async function resolveDeckForRead(projectName, { deckFile, info: suppliedInfo } = {}) {
+  let info = suppliedInfo;
+  try {
+    if (!info) info = await serverFetch(`/api/projects/${projectName}?include=page-info`);
+  } catch (e) {
+    throw new Error(`deck: unknown project "${projectName}" (${e.message}).`);
+  }
+  const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+  const eligible = pageInfo.filter(p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides)));
+  if (eligible.length === 0) {
+    throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
+  }
+  let entry;
+  if (deckFile !== undefined) {
+    entry = eligible.find(p => p?.file === deckFile);
+    if (!entry) {
+      throw new Error(`deck: project "${projectName}" has no eligible deck file ${JSON.stringify(deckFile)} (eligible: ${eligible.map(p => JSON.stringify(p?.file)).join(', ')}).`);
+    }
+  } else if (eligible.length > 1) {
+    throw new Error(`deck: project "${projectName}" holds ${eligible.length} eligible decks; pass deckFile to select one: ${eligible.map(p => JSON.stringify(p?.file)).join(', ')}.`);
+  } else {
+    entry = eligible[0];
+  }
+  if (!entry?.file) {
+    throw new Error(`deck: project "${projectName}" has no slides deck page (format: ${info?.format || 'unknown'}).`);
+  }
+  let deckHtml;
+  try {
+    deckHtml = await serverFetch(deckDocPath(projectName, entry.file));
+  } catch (e) {
+    throw new Error(`deck: cannot fetch built deck "${entry.file}" (${e.message}).`);
+  }
+  if (typeof deckHtml !== 'string' || !deckHtml.includes('<section')) {
+    throw new Error(`deck: built file "${entry.file}" is not deck HTML.`);
+  }
+  const { slides } = parseRevealSlides(deckHtml);
+  if (!slides.length) {
+    throw new Error(`deck: "${entry.file}" contains no reveal slides.`);
+  }
+  return {
+    deckFile: entry.file,
+    sourceFile: entry?.source?.file || null,
+    sourceRevision: (pinRenderedRevision ? entry?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
+    buildId: entry?.build?.buildId || 'unknown',
+    pageEntry: entry,
+    deckHtml,
+    slides,
+  };
+}
+
+function readDeckPngBytes(entry, state) {
+  const file = entry?.pngDir ? path.join(entry.pngDir, state.pngFile) : null;
+  if (!file || !fs.existsSync(file)) throw new Error('captured PNG bytes missing from local store');
+  const buf = fs.readFileSync(file);
+  if (!buf.length) throw new Error('captured PNG file is empty');
+  return buf;
+}
+
+function viewUploadCache(recordPath, artifactId) {
+  return {
+    read: () => loadPointerRecord(recordPath).captures?.[artifactId]?.viewUploads || {},
+    write: urls => {
+      const record = loadPointerRecord(recordPath);
+      const entry = record.captures?.[artifactId];
+      if (!entry) return; // Eviction does not invalidate already uploaded results.
+      entry.viewUploads = { ...entry.viewUploads, ...urls };
+      savePointerRecord(recordPath, record);
+    },
+  };
+}
+
+  async function readSource(args, { withIdentity = false } = {}) {
+    // Project- and version-aware source read. The store server owns both the
+    // current source and the per-project Git history; the MCP process may be
+    // running on another machine and must not look for a local server checkout.
+    const doc = args?.project;
+    if (!doc) return { content: [{ type: 'text', text: 'ref: `project` is required.' }], isError: true };
+    let cfg;
+    try { cfg = await serverFetch(`/api/projects/${encodeURIComponent(doc)}`); }
+    catch (e) { return { content: [{ type: 'text', text: `ref: unknown project "${doc}" (${e.message}).` }], isError: true }; }
+    const mainFile = cfg.mainFile || cfg.main;
+    const file = args.file || mainFile;
+    if (!file) return { content: [{ type: 'text', text: `read_project: no file given and project "${doc}" has no mainFile.` }], isError: true };
+    let relFile = String(file).replaceAll('\\', '/').replace(/^\.\/+/, '');
+    if (path.posix.isAbsolute(relFile) || relFile.split('/').includes('..')) {
+      return { content: [{ type: 'text', text: `read_project: file must be project-relative: ${file}` }], isError: true };
+    }
+
+    let sourceRevision = null;
+    const fetchSource = async (sourceFile) => {
+      if (args.version) {
+        const result = await serverFetch(
+          `/api/projects/${encodeURIComponent(doc)}/history/shadow/source?version=${encodeURIComponent(args.version)}&file=${encodeURIComponent(sourceFile)}`,
+        );
+        return result.content;
+      }
+      const url = `/api/projects/${encodeURIComponent(doc)}/source/${encodeURIComponent(sourceFile)}`;
+      if (!withIdentity) return serverFetch(url);
+      const response = await serverFetch(url, { raw: true });
+      if (!response.ok) throw new Error(`HTTP ${response.status} reading ${sourceFile}`);
+      sourceRevision = response.headers.get('X-TLDA-Source-Revision');
+      if (!sourceRevision) throw new Error('source response has no revision identity');
+      return response.text();
+    };
+
+    // ref/label shorthand → anchor line. The source map's labels come from the
+    // .aux file, which records page/number/title but NOT the source line — so we
+    // resolve the line from the actual `\label{...}` location in source.
+    let anchorLine = 0;
+    let resolvedRef = null;
+    let refNote = '';
+    if (args.ref && !(args.startLine > 0)) {
+      const texBase = String(mainFile || 'main').replace(/\.tex$/, '');
+      let sm;
+      try { sm = await serverFetch(`/docs/${encodeURIComponent(doc)}/${encodeURIComponent(texBase)}-source-map.json`); }
+      catch (e) { return { content: [{ type: 'text', text: `read_project: ref lookup unavailable for ${doc} (${e.message} — build the project first).` }], isError: true }; }
+      const q = String(args.ref).trim();
+      const e = (sm.labels || []).find(x => x.label === q || x.number === q)
+            || (sm.labels || []).find(x => x.label?.includes(q) || x.number?.includes(q));
+      if (!e) return { content: [{ type: 'text', text: `read_project: ref "${q}" not found in ${doc}'s source map.` }], isError: true };
+      let found = null;
+      try {
+        const { files = [] } = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/files`);
+        const candidates = [mainFile, ...files]
+          .filter((candidate, index, all) => candidate?.endsWith('.tex') && all.indexOf(candidate) === index);
+        const escapedLabel = String(e.label).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const labelPattern = new RegExp(String.raw`\\label\s*\{\s*${escapedLabel}\s*\}`);
+        for (const candidate of candidates) {
+          let candidateSource;
+          try {
+            candidateSource = await fetchSource(candidate);
+          } catch (sourceError) {
+            if (sourceError.status === 404) continue;
+            throw sourceError;
+          }
+          const sourceLines = candidateSource.split('\n');
+          const index = sourceLines.findIndex(line => labelPattern.test(line));
+          if (index >= 0) {
+            found = { file: candidate, line: index + 1 };
+            break;
+          }
+        }
+      } catch (e) {
+        return { content: [{ type: 'text', text: `read_project: failed to resolve ref "${q}" in ${doc}: ${e.message}` }], isError: true };
+      }
+      if (!found) return { content: [{ type: 'text', text: `read_project: ref "${q}" matched label ${e.label} (p.${e.page}) but its \\label{} line wasn't found in the source files — the project may need a rebuild.` }], isError: true };
+      anchorLine = found.line;
+      relFile = found.file;   // read the file the label actually lives in
+      resolvedRef = { query: q, label: e.label, number: e.number || null, page: e.page || null, file: found.file, line: found.line };
+      refNote = ` (ref "${q}" → ${e.number || e.label} @ ${found.file}:${found.line})`;
+    }
+    if (args.include === 'location' && resolvedRef) {
+      return { content: [{ type: 'text', text: JSON.stringify({ project: doc, version: args.version || null, ...resolvedRef }, null, 2) }] };
+    }
+
+    // Read current source or a past source directly from the store server.
+    let data, versionNote = '';
+    try {
+      data = await fetchSource(relFile);
+      if (args.version) versionNote = ` @${args.version}`;
+    } catch (e) {
+      return { content: [{ type: 'text', text: `read_project: couldn't read ${relFile}${args.version ? ` @${args.version}` : ''}: ${e.message}` }], isError: true };
+    }
+
+    const allLines = data.split('\n');
+    const total = allLines.length;
+    // Window: a ref anchors a focused window (a few lines above + ~80 tall); a
+    // plain read uses startLine + a 400-line page. `before`/`lines` override.
+    let off, count;
+    if (anchorLine > 0) {
+      const before = args.before >= 0 ? args.before : 3;
+      off = Math.max(0, anchorLine - 1 - before);
+      count = args.lines > 0 ? args.lines : 80;
+    } else {
+      off = args.startLine > 0 ? args.startLine - 1 : 0;
+      count = args.lines > 0 ? args.lines : 400;
+    }
+    if (withIdentity && off >= total) return { isError: true, content: [{ type: 'text', text: `Requested line ${off + 1} is beyond the source's ${total} lines.` }] };
+    let end = args.endLine > 0 ? Math.min(args.endLine, total) : Math.min(off + count, total);
+    let body = allLines.slice(off, end).join('\n');
+    let capNote = '';
+    const MAX = 60000;
+    if (body.length > MAX && withIdentity) {
+      const selected = [];
+      let used = 0;
+      for (let index = off; index < end; index++) {
+        const size = allLines[index].length + (selected.length ? 1 : 0);
+        if (used + size > MAX) break;
+        selected.push(allLines[index]); used += size;
+      }
+      if (!selected.length) return { isError: true, content: [{ type: 'text', text: `Source line ${off + 1} exceeds the ${MAX}-character response budget.` }] };
+      end = off + selected.length;
+      body = selected.join('\n');
+    } else if (body.length > MAX) { body = body.slice(0, MAX); capNote = `\n→ output capped at ${MAX} chars — narrow the range with endLine.`; }
+    const pageNote = end < total ? `\n→ ${total - end} more lines — call again with startLine=${end + 1}.` : '';
+    const header = `${doc}/${relFile}${versionNote}${refNote} — lines ${off + 1}–${end} of ${total}:`;
+    return { content: [{ type: 'text', text: `${header}${withIdentity ? ` revision ${sourceRevision}` : ''}\n${body}${capNote}${pageNote}` }],
+      ...(withIdentity && { structuredContent: { project: doc, file: relFile, sourceRevision, startLine: off + 1, endLine: end, totalLines: total, hasMore: end < total || Boolean(capNote), content: body } }) };
+  }
+
+  async function runDeckRead(project, args, { forView = false, info } = {}) {
+    let resolved;
+    try {
+      resolved = await resolveDeckForRead(project, { deckFile: args?.deckFile, info });
+    } catch (e) {
+      return { content: [{ type: 'text', text: e.message }], isError: true };
+    }
+    const selection = resolveSelection(resolved.slides, { range: args?.range, title: args?.title, slideId: args?.slideId, fragments: args?.fragments });
+    if (selection.error) {
+      const extra = selection.candidates
+        ? `\nCandidates:\n${selection.candidates.map(c => `- slide ${c.slideIndex}${c.title !== undefined ? ` ${JSON.stringify(c.title)}` : ''}${c.slideId !== undefined ? ` id "${c.slideId}"` : ''} (h${c.indexh}v${c.indexv})`).join('\n')}`
+        : '';
+      return { content: [{ type: 'text', text: `deck_read: ${selection.error}${extra}` }], isError: true };
+    }
+    const wantedSlides = selection.slides.map(s => s.index + 1);
+    // Artifact identity: served bytes + bridge + walk + runner + capture
+    // opts. Any unknown refuses: reuse must never serve states it cannot pin.
+    // The capture opts come from the request's resolution (default full, which
+    // is byte-identical to captures from before the parameter existed).
+    let captureOpts;
+    try {
+      captureOpts = resolveCaptureOpts(args?.resolution);
+    } catch (e) {
+      return { content: [{ type: 'text', text: `deck_read: ${e.message}` }], isError: true };
+    }
+    const resolution = args?.resolution ?? 'full';
+    const bridge = extractSlidesBridge(resolved.deckHtml);
+    if (!bridge) {
+      return { content: [{ type: 'text', text: `deck_read: served deck "${resolved.deckFile}" carries no recognizable slides bridge; refusing unpinned capture.` }], isError: true };
+    }
+    const walkVersion = readWalkVersion(PROJECT_ROOT);
+    if (walkVersion == null) {
+      return { content: [{ type: 'text', text: 'deck_read: walk source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const runnerSha = readRunnerSha(PROJECT_ROOT);
+    if (runnerSha == null) {
+      return { content: [{ type: 'text', text: 'deck_read: runner source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const identity = {
+      project,
+      deckFile: resolved.deckFile,
+      sourceFile: resolved.sourceFile,
+      sourceRevision: resolved.sourceRevision,
+      buildId: resolved.buildId,
+      deckBytes: sha256Hex(resolved.deckHtml),
+      bridgeSha: sha256Hex(bridge),
+      walkVersion,
+      runnerSha,
+      capture: captureOpts,
+    };
+    // Freshness boundary before either path: untracked decks error upfront
+    // here, never preparing endlessly nor reusing blindly as current.
+    const unsupported = unsupportedIdentity(identity);
+    if (unsupported) {
+      return { content: [{ type: 'text', text: `deck_read: cannot capture deck "${resolved.deckFile}" in project "${project}": ${unsupported}` }], isError: true };
+    }
+    const recordPath = pointerRecordPath(CONFIG_DIR, getActiveEnvName());
+    // Ready path: one manifest covering every requested (slide, frame),
+    // served pinned to the artifact walked — never merged with live
+    // overview metadata. Any gap falls through to preparation.
+    const reusable = findReusableCapture(loadPointerRecord(recordPath), identity);
+    if (reusable) {
+      try {
+        const bySlide = new Map();
+        for (const st of reusable.manifest.states) {
+          if (!bySlide.has(st.slideIndex)) bySlide.set(st.slideIndex, []);
+          bySlide.get(st.slideIndex).push(st);
+        }
+        const states = [];
+        for (const slide of selection.slides) {
+          const n = slide.index + 1;
+          const have = (bySlide.get(n) || []).sort((a, b) => a.frame - b.frame);
+          const total = have.length ? have[0].totalFrames : slide.frames;
+          const want = selection.frames || Array.from({ length: total }, (_, i) => i + 1);
+          const haveFrames = new Set(have.map(st => st.frame));
+          if (!want.every(f => haveFrames.has(f))) throw new Error('incomplete');
+          const wantSet = new Set(want);
+          states.push(...have.filter(st => wantSet.has(st.frame)));
+        }
+        const t0 = Date.now();
+        const bytesByKey = new Map();
+        for (const st of states) {
+          bytesByKey.set(`${st.slideIndex}:${st.frame}`, readDeckPngBytes(reusable, st));
+        }
+        const { content } = assembleDeckReadBlocks({
+          states,
+          manifest: { artifactId: reusable.artifactId, capturedAt: reusable.capturedAt, identity: reusable.identity },
+          pngBytesFor: (st) => bytesByKey.get(`${st.slideIndex}:${st.frame}`),
+        });
+        process.stderr.write(`[mcp] deck_read ready: ${project} slides ${wantedSlides.join(',')} (${states.length} states) in ${Date.now() - t0}ms\n`);
+        return { content, uploadCache: viewUploadCache(recordPath, reusable.artifactId),
+          provenance: { artifactId: reusable.artifactId, identity: reusable.identity, selection, capturedAt: reusable.capturedAt } };
+      } catch (e) {
+        process.stderr.write(`[mcp] deck_read reusable artifact unusable, preparing: ${e.message}\n`);
+      }
+    }
+    // Miss path: restricted classes refuse (captures persist box-locally,
+    // never to network storage); everything else prepares asynchronously.
+    // The 30s Codex tool ceiling rules out a synchronous capture here, so
+    // preparation always takes the mailbox.
+    const refused = captureRefusal({ projectName: project, pageEntry: resolved.pageEntry });
+    if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
+    const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
+    const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
+    const mailbox = forView ? null : startOperationMailbox('deck-capture', {
+      label: `${project} slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})`,
+      project,
+      slides: wantedSlides,
+      frames: selection.frames,
+      resolution,
+    });
+    if (!forView && !mailbox) {
+      return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
+    }
+    const startedAt = Date.now();
+    const selectionSpec = wantedSlides.join(',');
+    const fragmentsSpec = selection.frames ? selection.frames.join(',') : null;
+    const preparation = (async () => {
+      let tmpDir = null;
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-deck-capture-'));
+        const runnerArgs = [
+          path.join(PROJECT_ROOT, 'cli', 'lib', 'deck-capture.mjs'),
+          '--server', TLDA_SERVER,
+          '--project', project,
+          '--deck-file', identity.deckFile,
+          ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
+          '--deck-sha', identity.deckBytes,
+          '--bridge-sha', identity.bridgeSha,
+          '--walk-version', String(identity.walkVersion),
+          '--source-revision', identity.sourceRevision,
+          '--build-id', identity.buildId,
+          '--slides', selectionSpec,
+          ...(fragmentsSpec ? ['--fragments', fragmentsSpec] : []),
+          '--viewport-w', String(identity.capture.viewportW),
+          '--viewport-h', String(identity.capture.viewportH),
+          '--dsf', String(identity.capture.dsf),
+          '--out', tmpDir,
+        ];
+        await new Promise((resolveRun, rejectRun) => {
+          const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
+          let stderr = '';
+          child.stderr.on('data', (d) => { stderr += d.toString(); });
+          child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
+          child.on('close', (code) => {
+            if (code === 0) resolveRun();
+            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+          });
+        });
+        const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+        if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        const artifactId = artifactIdFor(result.identity);
+        const capturedAt = new Date().toISOString();
+        // Box-local retention: move PNGs into the capped artifact dir.
+        // Nothing is published to network storage.
+        const pngDir = path.join(captureArtifactsRoot(CONFIG_DIR, getActiveEnvName()), artifactId);
+        fs.mkdirSync(pngDir, { recursive: true });
+        for (const st of result.states) {
+          const pngFile = `${path.basename(st.png, '.png')}-${sha256Hex(fs.readFileSync(path.join(tmpDir, st.png)))}.png`;
+          fs.renameSync(path.join(tmpDir, st.png), path.join(pngDir, pngFile));
+          st.pngFile = pngFile;
+          st.pngBytes = fs.statSync(path.join(pngDir, pngFile)).size;
+          st.capturedAt = capturedAt;
+          delete st.png;
+        }
+        const record = loadPointerRecord(recordPath);
+        record.captures = record.captures || {};
+        // Same-key entries share one artifact identity (identity excludes
+        // selection), so union prior states with the new capture: disjoint
+        // ranges accumulate coverage instead of evicting each other. PNG
+        // filenames include their content hash, so an overlapping capture
+        // cannot overwrite earlier pixels under the same filename.
+        const prior = record.captures[artifactId];
+        const newBytes = result.states.reduce((n, st) => n + (st.pngBytes || 0), 0);
+        let states = result.states;
+        if (prior) {
+          for (const st of prior.manifest?.states || []) st.capturedAt = st.capturedAt || prior.capturedAt;
+          states = mergeCaptureStates(prior.manifest?.states, result.states);
+        }
+        const totalBytes = states.reduce((n, st) => n + (st.pngBytes || 0), 0);
+        record.captures[artifactId] = {
+          identity: result.identity,
+          artifactId,
+          manifest: { states, walkSummary: result.walkSummary, assetBytes: result.assetBytes },
+          pngDir,
+          capturedAt,
+          savedAt: capturedAt,
+          bytes: totalBytes,
+          viewUploads: prior?.viewUploads || {},
+        };
+        savePointerRecord(recordPath, record);
+        if (forView) {
+          const entry = record.captures[artifactId];
+          return { ...assembleDeckReadBlocks({ states: result.states,
+            manifest: { artifactId, capturedAt, identity: result.identity },
+            pngBytesFor: st => readDeckPngBytes(entry, st) }),
+            uploadCache: viewUploadCache(recordPath, artifactId),
+            provenance: { artifactId, identity: result.identity, selection, capturedAt } };
+        }
+        const coldSec = Math.round((Date.now() - startedAt) / 1000);
+        const kb = Math.round(newBytes / 1024);
+        // Ready announcement, not pixels: the completion says what is ready
+        // and names the exact re-call; the images arrive via that deck_read
+        // as direct blocks, which keeps range completeness independent of
+        // thread hydration caps. No thumbnail substitute for full states.
+        // Counts describe this preparation, not the merged artifact total.
+        deliverOperationMailboxCompletion(mailbox, 'completed', {
+          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
+          doc: project,
+          artifactId,
+          states: result.states.length,
+          bytes: newBytes,
+          coldMs: Date.now() - startedAt,
+          message: `Deck capture ready: ${project} slides ${selectionSpec} (${framesDesc}, ${resDesc}) — ${result.states.length} states, ${kb}KB PNG, cold ${coldSec}s.\n\nRepeat the same deck_read call (same resolution) to receive the images.`,
+        });
+      } catch (e) {
+        if (forView) throw e;
+        deliverOperationMailboxCompletion(mailbox, 'failed', {
+          label: `${project} slides ${selectionSpec} (${framesDesc}, ${resDesc})`,
+          error: e.message || String(e),
+        });
+      } finally {
+        if (tmpDir) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch (cleanupError) {
+            process.stderr.write(`[mcp] deck capture cleanup failed: ${cleanupError.message}\n`);
+          }
+        }
+      }
+    })();
+    if (forView) return preparation;
+    return operationMailboxStartedResult(mailbox, {
+      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nRepeat this same deck_read call when the completion arrives.`,
+    });
+  }
+
+  async function runView(args) {
+    const project = args?.project;
+    if (!project) return { content: [{ type: 'text', text: 'view: `project` is required.' }], isError: true };
+    const deckStyle = ['range', 'title', 'slideId', 'fragments', 'resolution'].some(k => args?.[k] !== undefined);
+    const chapterStyle = args?.lines !== undefined || args?.heading !== undefined;
+    if (deckStyle && args?.state !== undefined) {
+      return { content: [{ type: 'text', text: 'view: state is supported only for chapter lines/heading selections; deck requests cannot use chapter controls.' }], isError: true };
+    }
+    if (deckStyle && chapterStyle) {
+      return { content: [{ type: 'text', text: 'view: pass either deck selectors (range/title/slideId, optional fragments/resolution) or a chapter selection (lines/heading), not both.' }], isError: true };
+    }
+    if (!deckStyle && !chapterStyle) {
+      return { content: [{ type: 'text', text: 'view: select what to view — decks: exactly one of range, title or slideId (optional fragments, resolution); chapters and other served HTML documents: exactly one of lines ("120" or "120-186") or heading (exact heading text).' }], isError: true };
+    }
+    let info;
+    try {
+      info = await serverFetch(`/api/projects/${project}?include=page-info`);
+    } catch (e) {
+      return { content: [{ type: 'text', text: `view: unknown project "${project}" (${e.message}).` }], isError: true };
+    }
+    const pageInfo = Array.isArray(info?.pageInfo) ? info.pageInfo : [];
+    if (!info?.pages || info.pages === 0) {
+      return { content: [{ type: 'text', text: `view: document "${project}" has no built pages (build status: ${info?.buildStatus || 'unknown'}).` }], isError: true };
+    }
+    const isDeckEntry = p => p?.variant === 'slides' || (typeof p?.file === 'string' && p.file.endsWith('.html') && Array.isArray(p?.slides));
+    const deckEntries = pageInfo.filter(isDeckEntry);
+    const htmlEntries = pageInfo.filter(p => typeof p?.file === 'string' && p.file.endsWith('.html') && !isDeckEntry(p));
+
+    if (deckStyle) {
+      if (!deckEntries.length) {
+        const hint = htmlEntries.length ? '; it has served HTML pages — select those with lines or heading' : '';
+        return { content: [{ type: 'text', text: `view: project "${project}" has no slides deck page${hint}.` }], isError: true };
+      }
+      return runDeckRead(project, { ...args, deckFile: args?.file ?? args?.deckFile }, { forView: true, info });
+    }
+
+    // Chapter case.
+    const normalized = normalizeViewSelection(args);
+    if (normalized.error) return { content: [{ type: 'text', text: `view: ${normalized.error}` }], isError: true };
+    const selection = normalized.selection;
+    let page;
+    if (args?.file !== undefined) {
+      page = htmlEntries.find(p => p.file === args.file);
+      if (!page) {
+        const listing = htmlEntries.length ? htmlEntries.map(p => JSON.stringify(p.file)).join(', ') : 'none';
+        return { content: [{ type: 'text', text: `view: project "${project}" has no served HTML page ${JSON.stringify(args.file)} (HTML pages: ${listing}).` }], isError: true };
+      }
+    } else if (htmlEntries.length === 1) {
+      page = htmlEntries[0];
+    } else if (htmlEntries.length === 0) {
+      const what = deckEntries.length ? 'its deck page uses deck selectors (range/title/slideId)' : 'paged (SVG/PDF) documents are not viewable yet';
+      return { content: [{ type: 'text', text: `view: project "${project}" has no served HTML page for a chapter selection — ${what}.` }], isError: true };
+    } else {
+      return { content: [{ type: 'text', text: `view: project "${project}" holds ${htmlEntries.length} HTML pages; pass file to select one: ${htmlEntries.map(p => JSON.stringify(p.file)).join(', ')}.` }], isError: true };
+    }
+    let pageHtml;
+    try {
+      pageHtml = await serverFetch(deckDocPath(project, page.file));
+    } catch (e) {
+      return { content: [{ type: 'text', text: `view: cannot fetch served page "${page.file}" (${e.message}).` }], isError: true };
+    }
+    const pageSha = sha256Hex(pageHtml);
+    const bridge = extractMeasurementBridge(pageHtml);
+    if (!bridge) {
+      return { content: [{ type: 'text', text: `view: served page "${page.file}" carries no measurement bridge (published static pages serve raw build output); it cannot be viewed.` }], isError: true };
+    }
+    const bridgeSha = sha256Hex(bridge);
+    let viewRunnerSha;
+    try {
+      viewRunnerSha = sha256Hex(fs.readFileSync(path.join(PROJECT_ROOT, 'cli', 'lib', 'document-view-capture.mjs'), 'utf8'));
+    } catch {
+      return { content: [{ type: 'text', text: 'view: capture driver source unreadable in this checkout; refusing unpinned capture.' }], isError: true };
+    }
+    const identity = chapterViewIdentity({
+      project,
+      pageFile: page.file,
+      sourceFile: page?.source?.file || null,
+      sourceRevision: (pinRenderedRevision ? page?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
+      buildId: page?.build?.buildId || 'unknown',
+      pageSha,
+      bridgeSha,
+      runnerSha: viewRunnerSha,
+      candidates: CHAPTER_CANDIDATES,
+      selection,
+      capture: { ...RESOLUTION_PRESETS.full },
+    });
+    const artifactId = chapterViewArtifactId(identity);
+    if (pinRenderedRevision && (identity.sourceRevision === 'unknown' || identity.buildId === 'unknown')) {
+      return { isError: true, content: [{ type: 'text', text: 'view: rendered page has no provable source revision/build identity.' }] };
+    }
+    const viewRecordPath = chapterViewRecordPath(CONFIG_DIR, getActiveEnvName());
+    const viewArtifactsRoot = chapterViewArtifactsRoot(CONFIG_DIR, getActiveEnvName());
+    const viewDir = path.join(viewArtifactsRoot, artifactId);
+    const existing = Object.values(loadPointerRecord(viewRecordPath).captures || {})
+      .find(entry => chapterViewIdMatches(entry.identity, identity));
+    if (existing) {
+      try {
+        const stored = JSON.parse(fs.readFileSync(path.join(existing.pngDir, 'result.json'), 'utf8'));
+        const mismatch = chapterCaptureMismatches(stored, identity);
+        if (mismatch.length) throw new Error(`stored chapter capture identity mismatch: ${JSON.stringify(mismatch)}`);
+        const selected = selectViewBlocks(stored.blocks, selection);
+        if (selected.error) throw new Error(selected.error);
+        const pngBytes = fs.readFileSync(path.join(existing.pngDir, stored.png));
+        const text = assembleChapterViewText({
+          project, pageFile: identity.pageFile, sourceFile: identity.sourceFile,
+          sourceRevision: identity.sourceRevision, buildId: identity.buildId,
+          artifactId, capturedAt: existing.capturedAt, selection, blocks: selected.blocks,
+          controls: stored.controls, observedState: stored.observedState,
+        });
+        process.stderr.write(`[mcp] view ready: ${project} ${identity.pageFile} ${selection.describe} (${selected.blocks.length} blocks) from ${artifactId.slice(0, 12)}\n`);
+        return { content: [
+          { type: 'text', text },
+          { type: 'image', data: pngBytes.toString('base64'), mimeType: 'image/png' },
+        ], uploadCache: viewUploadCache(viewRecordPath, artifactId),
+          provenance: { artifactId, identity, selection, capturedAt: existing.capturedAt,
+          controls: stored.controls, observedState: stored.observedState } };
+      } catch (e) {
+        process.stderr.write(`[mcp] view reusable chapter capture unusable, preparing: ${e.message}\n`);
+      }
+    }
+    const selectionArgs = selection.heading !== undefined
+      ? ['--heading', selection.heading]
+      : ['--lines', `${selection.startLine}-${selection.endLine}`];
+    return (async () => {
+      let tmpDir = null;
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-document-view-'));
+        const runnerArgs = [
+          path.join(PROJECT_ROOT, 'cli', 'lib', 'document-view-capture.mjs'),
+          '--server', TLDA_SERVER,
+          '--project', project,
+          '--page-file', identity.pageFile,
+          ...(identity.sourceFile ? ['--source-file', identity.sourceFile] : []),
+          '--page-sha', identity.pageSha,
+          '--source-revision', identity.sourceRevision,
+          '--build-id', identity.buildId,
+          ...selectionArgs,
+          ...(selection.state ? ['--state', JSON.stringify(selection.state)] : []),
+          '--candidates', identity.candidates,
+          '--out', tmpDir,
+        ];
+        await new Promise((resolveRun, rejectRun) => {
+          const child = spawn(process.execPath, runnerArgs, { timeout: 600000 });
+          let stderr = '';
+          child.stderr.on('data', (d) => { stderr += d.toString(); });
+          child.on('error', (e) => rejectRun(new Error(`capture spawn failed: ${e.message}`)));
+          child.on('close', (code) => {
+            if (code === 0) resolveRun();
+            else rejectRun(new Error(`capture exited ${code}${stderr ? `: ${stderr.trim().split('\n').pop()}` : ''}`));
+          });
+        });
+        const result = JSON.parse(fs.readFileSync(path.join(tmpDir, 'result.json'), 'utf8'));
+        if (!result?.ok) throw new Error(result?.error || 'capture reported failure');
+        const mismatch = chapterCaptureMismatches(result, identity);
+        if (mismatch.length) throw new Error(`chapter MCP/driver identity mismatch before artifact publication: ${JSON.stringify(mismatch)}. Refresh this caller's tlda MCP connection through its normal harness reconnect, then retry the same view request.`);
+        fs.mkdirSync(viewDir, { recursive: true });
+        for (const f of [result.png || 'capture.png', 'result.json']) {
+          fs.renameSync(path.join(tmpDir, f), path.join(viewDir, f));
+        }
+        const capturedAt = new Date().toISOString();
+        const record = loadPointerRecord(viewRecordPath);
+        record.captures = record.captures || {};
+        record.captures[artifactId] = {
+          identity,
+          artifactId,
+          pngDir: viewDir,
+          capturedAt,
+          savedAt: capturedAt,
+          bytes: fs.statSync(path.join(viewDir, result.png || 'capture.png')).size,
+        };
+        savePointerRecord(viewRecordPath, record);
+        const selected = selectViewBlocks(result.blocks, selection);
+        if (selected.error) throw new Error(selected.error);
+        const pngBytes = fs.readFileSync(path.join(viewDir, result.png || 'capture.png'));
+        const text = assembleChapterViewText({ project, pageFile: identity.pageFile,
+          sourceFile: identity.sourceFile, sourceRevision: identity.sourceRevision,
+          buildId: identity.buildId, artifactId, capturedAt, selection, blocks: selected.blocks,
+          controls: result.controls, observedState: result.observedState });
+        return { content: [{ type: 'text', text },
+          { type: 'image', data: pngBytes.toString('base64'), mimeType: 'image/png' }],
+          uploadCache: viewUploadCache(viewRecordPath, artifactId),
+          provenance: { artifactId, identity, selection, capturedAt,
+            controls: result.controls, observedState: result.observedState } };
+      } finally {
+        if (tmpDir) {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch (cleanupError) {
+            process.stderr.write(`[mcp] view capture cleanup failed: ${cleanupError.message}\n`);
+          }
+        }
+      }
+    })();
+  }
+
+
+  return { readSource, resolveDeckForRead, runDeckRead, runView };
+}
+

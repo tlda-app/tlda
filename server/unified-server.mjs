@@ -107,6 +107,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
+import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { createHostedEventsRouter } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
@@ -4034,6 +4035,9 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   sendChat: payload => dispatchInternalChat(payload),
+  documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
+    environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
+    sendChat: payload => dispatchInternalChat(payload) }),
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents))

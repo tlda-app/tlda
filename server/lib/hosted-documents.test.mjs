@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import express from 'express'
+import { createHostedDocuments } from './hosted-documents.mjs'
+import { createHostedEvents, MCP_VERSION } from './hosted-events.mjs'
+import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
+import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+
+const source = ['---', 'title: Source identity check', '---', 'Current source bytes.', 'Last line.'].join('\n')
+const project = 'teaching-chapter'
+const recipientId = 'fleet:document-reader-test'
+const token = 'a'.repeat(64)
+function setup(t, scopes = {}, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-documents-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const calls = [], events = []
+  const config = { namespace: 'unit', callbackOrigins: [], bindings: [{ recipientId, hostedThreadId: 'existing-thread', tokenEnv: 'DOC_TOKEN', ...scopes }] }
+  const serverFetch = async (url, request) => {
+    calls.push(url)
+    if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'unapproved-secret' }, { name: 'submission-private' }] }
+    if (url.endsWith('/files')) return { files: ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
+    if (url.includes('/source/')) {
+      assert.equal(request.raw, true)
+      return new Response(options.source ?? source, { headers: { 'X-TLDA-Source-Revision': 'exact-response-revision' } })
+    }
+    return { mainFile: 'chapter.qmd', sourceRevision: 'earlier-info-revision', buildStatus: 'success', pageInfo: [
+      { file: 'chapter.html', source: { file: 'chapter.qmd' }, build: { sourceRevision: 'rendered-revision', buildId: 'build-1' } },
+      { file: 'chapter.solutions.html', variant: 'solutions' },
+    ] }
+  }
+  const documents = createHostedDocuments({ serverUrl: 'https://app.example', configDir: root, environment: 'unit', uploadsDir: root,
+    serverFetch, collections: async () => ({ collections: [{ owner: 'teaching-book', members: [{ name: project, state: 'linked' }, { name: 'submission-private', state: 'linked' }] }], errors: [] }),
+    sendChat: async body => events.push(body), ...options })
+  const fleetStore = { getAgent: async () => ({ id: recipientId }), getInboxDeliveriesLimited: async () => events,
+    getInboxDeliveryCount: async () => events.length }
+  const service = createHostedEvents(config, { fleetStore, environment: { DOC_TOKEN: token }, documents })
+  return { root, calls, events, config, documents, service, binding: () => service.authenticate('Bearer ' + token) }
+}
+
+test('document access is absent by default and requests cannot grant it', async t => {
+  const f = setup(t)
+  const binding = await f.binding()
+  assert.deepEqual(f.service.tools(binding).map(tool => tool.name), ['hosted_binding', 'inbox', 'ack_inbox', 'reply'])
+  await assert.rejects(f.service.tool(binding, 'documents', {}), /not configured/)
+  await assert.rejects(f.service.tool(binding, 'ref', { project, documentProjects: [project] }), /Invalid document arguments/)
+  assert.deepEqual(f.calls, [])
+  for (const bad of ['*', ['../private'], [null]]) assert.throws(() => validateHostedEventsConfig({ ...f.config, bindings: [{ ...f.config.bindings[0], documentProjects: bad }] }))
+})
+
+test('discovery applies configured scope before returning names and filters restricted sources/pages', async t => {
+  const f = setup(t, { documentCollections: ['teaching-book'] })
+  const binding = await f.binding()
+  const index = await f.service.tool(binding, 'documents', { limit: 1 })
+  assert.deepEqual(index.projects.map(row => row.project), [project])
+  assert.equal(index.total, 1)
+  const files = await f.service.tool(binding, 'documents', { project, limit: 1 })
+  assert.deepEqual(files.documents.map(row => row.file), ['chapter.qmd'])
+  assert.equal(files.nextOffset, 1)
+  const page = await f.service.tool(binding, 'documents', { project, offset: 1 })
+  assert.deepEqual(page.documents.map(row => row.file), ['chapter.html'])
+  await assert.rejects(f.service.tool(binding, 'ref', { project: 'submission-private' }), /not authorized/)
+  await assert.rejects(f.service.tool(binding, 'ref', { project: 'unapproved-secret' }), /not authorized/)
+  for (const file of ['../private', '/etc/passwd', 'chapter.solutions.qmd', 'untracked.qmd']) {
+    await assert.rejects(f.service.tool(binding, 'ref', { project, file }))
+  }
+  assert.equal(f.calls.some(url => url.includes('/source/')), false)
+})
+
+test('source window returns exact response revision and complete line pagination', async t => {
+  const f = setup(t, { documentProjects: [project] })
+  const result = await f.service.toolResult(await f.binding(), 'ref', { project, startLine: 2, lines: 2 })
+  assert.equal(result.structuredContent.sourceRevision, 'exact-response-revision')
+  assert.equal(result.structuredContent.content, source.split('\n').slice(1, 3).join('\n'))
+  assert.equal(result.structuredContent.endLine, 3)
+  assert.equal(result.structuredContent.hasMore, true)
+  const long = setup(t, { documentProjects: [project] }, { source: ['a'.repeat(40000), 'b'.repeat(40000)].join('\n') })
+  const page = await long.service.toolResult(await long.binding(), 'ref', { project })
+  assert.equal(page.structuredContent.endLine, 1)
+  assert.equal(page.structuredContent.content, 'a'.repeat(40000))
+  assert.equal(page.structuredContent.hasMore, true)
+})
+
+test('HTTP inbox returns verified native image bytes and refuses changed or arbitrary-path uploads', async t => {
+  const f = setup(t, { documentProjects: [project] })
+  const bytes = readFileSync(new URL('../../docs/images/tlda-doc-view-ref.png', import.meta.url))
+  const file = join(f.root, 'view.png'); writeFileSync(file, bytes)
+  const attachment = { id: 0, type: 'file', name: 'view.png', mimeType: 'image/png', size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'), url: 'https://app.example/api/file?path=' + encodeURIComponent(file) }
+  const completion = { id: 1, from: recipientId, text: '![Captured chapter](image#0)', metadata: { type: 'mailbox_complete',
+    detail: { origin: 'hosted-document-view', project }, inline_attachments: [attachment] } }
+  f.events.push(completion)
+  const app = express(); app.use(createHostedEventsRouter(f.service))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': 'inbox' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'inbox', arguments: {}, _meta: {
+      'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'source-check', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
+  })
+  assert.equal(response.status, 200)
+  const result = (await response.json()).result
+  assert.equal(result.content[1].type, 'image')
+  assert.deepEqual(Buffer.from(result.content[1].data, 'base64'), bytes)
+  writeFileSync(file, 'changed bytes')
+  const changed = await f.service.toolResult(await f.binding(), 'inbox', {})
+  assert.equal(changed.content.some(block => block.type === 'image'), false)
+  assert.match(JSON.stringify(changed.content), /sha256/i)
+  attachment.url = 'https://app.example/api/file?path=' + encodeURIComponent('/etc/passwd')
+  const denied = await f.service.toolResult(await f.binding(), 'inbox', {})
+  assert.equal(denied.content.some(block => block.type === 'image'), false)
+  assert.match(JSON.stringify(denied.content), /not a verified view upload/)
+})
+
+test('view returns a prompt receipt and addresses a failed completion only to its authenticated owner', async t => {
+  const f = setup(t, { documentProjects: [project] })
+  const binding = await f.binding()
+  const receipt = await f.service.toolResult(binding, 'view', { project })
+  assert.match(receipt.content[0].text, /mailbox_id:/)
+  for (let attempt = 0; attempt < 100 && !f.events.length; attempt++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(f.events.length, 1)
+  assert.equal(f.events[0].to, recipientId)
+  assert.equal(f.events[0].from, recipientId)
+  assert.equal(f.events[0].metadata.status, 'failed')
+  assert.equal(f.events[0].metadata.detail.project, project)
+  assert.equal(f.events[0].metadata.detail.origin, 'hosted-document-view')
+  assert.match(f.events[0].message, /select what to view/)
+  await assert.rejects(f.service.tool(binding, 'view', { project, recipient_id: 'fleet:other' }), /Invalid document arguments/)
+})

@@ -78,6 +78,7 @@ import {
   validateInboxStatus,
   validateDeliveryChannel,
 } from '../shared/inbox-attention.mjs';
+import { createOperationMailbox, operationMailboxStartedResult, operationMailboxCompletion } from '../shared/operation-mailbox.mjs';
 import {
   PENDING_ATTACHMENT_FOOTNOTE,
   formatRecipientAttachmentRef,
@@ -1471,53 +1472,16 @@ function postMessage(to, from, text, metadata) {
 }
 
 export function startOperationMailbox(kind, meta = {}, options = {}) {
-  if (!activeAgentId()) return null;
-  const id = `mailbox:mcp-${kind}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
-  const now = Date.now();
-  return {
-    id,
-    kind,
-    ownerId: activeAgentId(),
-    startedAt: now,
-    deadlineAt: now + (options.timeoutMs || 5 * 60_000),
-    meta,
-  };
+  return createOperationMailbox(activeAgentId(), kind, meta, options);
 }
 
-export function operationMailboxStartedResult(mailbox, { extra = '' } = {}) {
-  const label = mailbox?.meta?.label ? ` for ${mailbox.meta.label}` : '';
-  const suffix = extra ? `\n${extra}` : '';
-  return {
-    content: [{
-      type: 'text',
-      text: `Started ${mailbox.kind}${label}.\nmailbox_id: ${mailbox.id}${suffix}\nCompletion will arrive in fleet chat.`,
-    }],
-  };
-}
+export { operationMailboxStartedResult };
 
 export function deliverOperationMailboxCompletion(mailbox, status, detail = {}) {
-  if (!mailbox?.ownerId) return;
-  const label = detail.label || mailbox.meta?.label || mailbox.kind;
-  // Silence on success unless there's a real payload to deliver (a result URL or
-  // message the caller asked for). A bare "it completed" is noise. (Skip 7/22)
-  if (status === 'completed' && !detail.message && !detail.url) return;
-  const text = status === 'completed'
-    ? `**${mailbox.kind} mailbox ${mailbox.id} complete**: ${label}\n\n${detail.message || detail.url}`
-    : `**${mailbox.kind} mailbox ${mailbox.id} failed**: ${label} — ${detail.error || detail.reason || 'failed'}`;
-  postMessage(mailbox.ownerId, activeAgentId(), text, {
-    metadata: {
-      type: 'mailbox_complete',
-      mailbox_id: mailbox.id,
-      mailbox_kind: mailbox.kind,
-      status,
-      detail,
-    },
-    // Typed attachments ride top-level, where the server files them into
-    // event metadata — the same `inline_attachments` chat carries, so a
-    // mailbox completion with pixels is one photo-slot object, not prose
-    // plus a sidecar. Readers dedupe the markdown URL against it.
-    ...(detail.attachments?.length ? { inline_attachments: detail.attachments } : {}),
-  });
+  const result = operationMailboxCompletion(mailbox, status, detail);
+  if (!result) return;
+  const { to, message, ...metadata } = result;
+  postMessage(to, activeAgentId(), message, metadata);
 }
 
 // ---- tmux helpers ----

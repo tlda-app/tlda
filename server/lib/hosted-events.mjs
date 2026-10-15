@@ -24,7 +24,7 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat, documents }) {
   validateHostedEventsConfig(config)
   const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
   // A bearer holder must not be able to mint proof of fetching an item. This
@@ -119,6 +119,11 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function tool(binding, name, args = {}) {
     if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
     if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
+    if (['documents', 'ref', 'view'].includes(name)) {
+      if (!documents) throw rpcError(-32602, 'Document reader is unavailable')
+      try { return await documents.tool(binding, name, args, { active: () => allowed(binding) }) }
+      catch (error) { if (error.code === -32602) throw rpcError(-32602, error.message); throw error }
+    }
     if (name === 'inbox') {
       exact(args, ['limit', 'view'])
       const limit = args.limit ?? 50
@@ -206,5 +211,12 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     }
     return { ok: deliveries.length > 0 && deliveries.every(item => item.accepted), delivered: false, channel: 'mcp-events', status: 'callback-receipt-only', reason: deliveries.find(item => !item.accepted)?.reason || null, deliveries }
   }
-  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, notify, publicBinding }
+  async function toolResult(binding, name, args) {
+    const value = await tool(binding, name, args)
+    if (['ref', 'view'].includes(name)) return value
+    const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
+    return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
+  }
+  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, toolResult,
+    tools: binding => [...HOSTED_TOOLS, ...(documents?.tools(binding) || [])], notify, publicBinding }
 }
