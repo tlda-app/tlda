@@ -6391,7 +6391,7 @@ app.use('/docs', async (req, res, next) => {
               catch (error) { if (error.code !== 'ENOENT') throw error }
               capturePolicy = privatePageCapturePolicy({ store: classroomStore, principal: capturePrincipal,
                 parentOrigins, documentKey: name, file: servedFilePath,
-                resolvedFile: relative(outputRoot, solutionsPath || projectPath).split(sep).join('/'), bytes: rawPage, pages })
+                resolvedFile: relative(await fs.promises.realpath(outputRoot), solutionsPath || projectPath).split(sep).join('/'), bytes: rawPage, pages })
             }
             if (capturePolicy) res.set('Cache-Control', 'private, no-store')
             const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })

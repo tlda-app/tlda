@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, relative, sep } from 'node:path'
 import { ClassroomStore } from './classroom-store.mjs'
 import { privatePageCapturePolicy } from './private-page-policy.mjs'
+import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
+import { sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
 
 test('capture admission requires the actual submission owner despite ordinary peer access', t => {
   const store = new ClassroomStore(':memory:')
@@ -25,5 +30,55 @@ test('capture admission requires the actual submission owner despite ordinary pe
     { principal: { ...owner, courseId: 'other' } }, { parentOrigins: [] }, { documentKey: 'other-document' },
     { pages: null }, { pages: [] }, { file: 'not-declared.html' }, { file: 'answer.svg', pages: [{ file: 'answer.svg' }] }]) {
     assert.equal(privatePageCapturePolicy({ ...args, ...patch }), null, JSON.stringify(patch))
+  }
+})
+
+// Execute the actual caller expression without importing unified-server, which
+// starts the application. This checks path/identity calculation, not PDF delivery.
+test('HTML capture caller preserves logical page and native build through output symlinks', async t => {
+  const source = await fs.promises.readFile(new URL('../unified-server.mjs', import.meta.url), 'utf8')
+  const calls = [...source.matchAll(/capturePolicy = (privatePageCapturePolicy\(\{[\s\S]*?\}\))/g)]
+  assert.equal(calls.length, 1, 'must exercise the single HTML capture admission call')
+  const evaluateCaller = new (async function () {}).constructor(
+    'privatePageCapturePolicy', 'fs', 'relative', 'sep', 'classroomStore', 'capturePrincipal',
+    'parentOrigins', 'name', 'servedFilePath', 'outputRoot', 'solutionsPath', 'projectPath', 'rawPage', 'pages',
+    `return ${calls[0][1]}`)
+  const store = new ClassroomStore(':memory:')
+  t.after(() => store.db.close())
+  store.upsertCourse({ id: 'course', title: 'Course', preferredName: 'Teacher' })
+  store.upsertStudent({ id: 'student', courseId: 'course', displayName: 'Student', enrollmentToken: 'token', layerScope: 'common' })
+  store.upsertAssignment({ id: 'homework', courseId: 'course', title: 'Homework', dueAt: '2026-10-01T00:00:00Z' })
+  store.submit({ assignmentId: 'homework', studentId: 'student', contentRef: 'submitted' })
+  const principal = { role: 'student', studentId: 'student', courseId: 'course' }
+  const root = await fs.promises.realpath(await fs.promises.mkdtemp(join(tmpdir(), 'capture-output-')))
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }))
+  const canonicalOutput = join(root, 'persist', 'output')
+  const linkedOutput = join(root, 'output')
+  await fs.promises.mkdir(join(canonicalOutput, 'homework'), { recursive: true })
+  await fs.promises.symlink(canonicalOutput, linkedOutput, 'dir')
+  const file = 'homework/answer.html'
+  const variant = 'homework/answer-solutions.html'
+  const bytes = Buffer.from('<p>Submitted answer</p>')
+  const build = { buildId: 'native-build', sourceRevision: 'source-revision', retainedAt: '2026-10-01T00:00:00Z' }
+  const pages = [{ file, build }, { file: variant, build: { ...build, buildId: 'native-solutions-build' } }]
+  await fs.promises.writeFile(join(canonicalOutput, file), bytes)
+  await fs.promises.writeFile(join(canonicalOutput, variant), bytes)
+  for (const [kind, outputRoot] of [['direct', canonicalOutput], ['symlink', linkedOutput]]) {
+    for (const solutions of [false, true]) {
+      await t.test(`${kind} output, ${solutions ? 'solutions variant' : 'submitted page'}`, async () => {
+        const projectPath = await resolvePublishedAssetPath(outputRoot, file)
+        const solutionsPath = solutions ? await resolvePublishedAssetPath(outputRoot, variant) : null
+        const policy = await evaluateCaller(privatePageCapturePolicy, fs, relative, sep, store, principal,
+          ['https://reader.example.test'], 'submitted', file, outputRoot, solutionsPath, projectPath, bytes, pages)
+        const resolvedFile = solutions ? variant : file
+        const expected = { documentKey: 'submitted', file, resolvedFile,
+          pageSha256: createHash('sha256').update(bytes).digest('hex'),
+          build: pages.find(page => page.file === resolvedFile).build }
+        assert.deepEqual(policy.identity, expected)
+        assert.equal(sameCaptureIdentity(policy.identity, expected), true)
+        assert.equal(sameCaptureIdentity(policy.identity, { ...expected, pageSha256: '0'.repeat(64) }), false)
+        assert.equal(sameCaptureIdentity(policy.identity, { ...expected, build: { ...expected.build, buildId: 'wrong-build' } }), false)
+      })
+    }
   }
 })
