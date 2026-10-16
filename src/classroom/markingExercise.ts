@@ -79,3 +79,36 @@ export function legacyMarkingAnswer(doc: Document, exerciseId: string): HTMLElem
   }
   return answer
 }
+
+/** Keep work written into the submitted question accessible beside its answer.
+ * The render does not distinguish added prose/plots from the issued question,
+ * so retain that context whole rather than guessing which nodes are answers.
+ * Only clones are changed; source anchors and the original document stay put.
+ */
+export function submittedMarkingAnswer(doc: Document, exerciseId: string): HTMLElement | null {
+  const original = doc.getElementById(`ans-${exerciseId}`) ?? legacyMarkingAnswer(doc, exerciseId)
+  if (!original) return null
+  const answer = original.cloneNode(true) as HTMLElement
+  const exercise = markingExerciseForId(doc, exerciseId)
+  if (!exercise || original.contains(exercise)) return answer
+
+  const context = exercise.cloneNode(true) as HTMLElement
+  // If the answer is inside the question, retain its body at that position in
+  // the context. The returned answer keeps the existing anchor exactly once.
+  if (exercise.contains(original)) {
+    for (const nested of context.querySelectorAll('[id]')) {
+      if (nested.id !== original.id) continue
+      nested.querySelector(':scope > .callout-header')?.remove()
+      nested.replaceWith(...(nested.querySelector('.callout-body') ?? nested).childNodes)
+    }
+  }
+  const section = doc.createElement('section')
+  section.setAttribute('aria-label', 'Submitted exercise context')
+  const label = doc.createElement('p')
+  label.textContent = 'Submitted exercise context'
+  section.append(label, context)
+  const body = answer.querySelector('.callout-body') ?? answer
+  if (exercise.contains(original)) body.replaceChildren(section)
+  else body.prepend(section)
+  return answer
+}
