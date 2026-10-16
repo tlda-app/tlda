@@ -46,6 +46,7 @@ export interface MarkingPick {
   studentId: string
   displayName: string
   assignmentId: string
+  solutionsDocKey: string
 }
 
 /** The rendered page of one student's handed-in work. */
@@ -165,6 +166,10 @@ export function useSolutionChapterMarking(
         }
         return
       }
+      const solutionsDocKey = assignment.solutionsDocKey
+      if (!solutionsDocKey?.trim()) {
+        throw new Error(`The assignment ${assignment.id} has no solutions document for recording marked work. No student work was selected.`)
+      }
       // From here the ✎ lists say which marking is on screen.
       enableMarkingSelection(true)
 
@@ -233,6 +238,7 @@ export function useSolutionChapterMarking(
                 studentId: answer.studentId,
                 displayName: answer.displayName,
                 assignmentId: assignment.id,
+                solutionsDocKey,
               })
             },
             onHide: exerciseId => showMarkingStudent(`ans-${exerciseId}`, null),

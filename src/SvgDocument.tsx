@@ -872,7 +872,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   // The solution chapter's own marking affordance: arrows for an instructor,
   // nothing at all for anybody else.
   const { pairs: activeMarkingPairs, error: markingError, waiting: markingWaiting, retry: retryMarking } =
-    useSolutionChapterMarking(document, editorMounted, pick => beginMarkingSticky(projectName, pick))
+    useSolutionChapterMarking(document, editorMounted, beginMarkingSticky)
 
   // Divider diff: draw on the gap between columns to trigger word-level diff
   useDividerDiff(editorRef, projectName, shadowActiveVersion?.hash ?? null, shadowColumnX, shadowYOffset)

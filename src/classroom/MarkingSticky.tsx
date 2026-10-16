@@ -43,8 +43,8 @@ function marksOf(pick: { assignmentId: string; studentId: string; exerciseId: st
  * carries whose answer this is, so the copies that follow can tell they belong
  * to it, and so Return knows the student.
  */
-export function beginMarkingSticky(projectName: string, pick: MarkingPick): void {
-  void startSticky(projectName, { seed: [], inMine: true, marks: marksOf(pick) })
+export function beginMarkingSticky(pick: MarkingPick): void {
+  void startSticky(pick.solutionsDocKey, { seed: [], inMine: true, marks: marksOf(pick) })
 }
 
 /** Whether the running sticky is the one this pair's pick started. */
