@@ -89,6 +89,7 @@ import { mergeAbort, mergeContinue, mergeReplay, mergeStatus } from '../server/l
 import { resolveMainDaemonScript } from '../shared/daemon-identity.mjs'
 import { callLocalDaemonRpc } from '../shared/local-daemon-rpc.mjs'
 import { rebuildAcceptedRevisionAndWait } from '../shared/accepted-revision-rebuild.mjs'
+import { bookSourceBindings, resolveBookProject, bookMainDirectory } from './lib/book-path.mjs'
 
 // --- Argument parsing ---
 
@@ -106,7 +107,7 @@ const REMOVED_PROJECT_SUBS = new Set(['create', 'preview', 'init', 'book'])
 const CONFIG_SUBS = new Set(['setup', 'mcp-setup', 'auth'])  // config subs that map to existing handlers
 const TOP_LEVEL_COMMANDS = [
   ['project', 'work on a project'],
-  ['book', 'link a Quarto book: one project per manifest item'],
+  ['book', 'link a Quarto book or locate an item source directory'],
   ['classroom', 'set up classroom courses and assignments'],
   ['server', 'run/manage the tlda server'],
   ['daemon', 'fleet daemon (source watch + activity)'],
@@ -223,9 +224,9 @@ const command = args[0]
   // book project format.
   if (!_nounUsed && command === 'book') {
     const sub = args[1]
-    if (sub === 'link') { _nounUsed = 'book' }
+    if (sub === 'link' || sub === 'path') { _nounUsed = 'book' }
     else {
-      console.error(sub ? `Unknown tlda book subcommand: ${sub}` : 'Usage: tlda book link [dir]')
+      console.error(sub ? `Unknown tlda book subcommand: ${sub}` : 'Usage: tlda book link [dir] | path <project>')
       process.exit(1)
     }
   }
@@ -239,7 +240,7 @@ const command = args[0]
 // Per-command help (shown with --help)
 const COMMAND_HELP = {
   scratch: 'tlda project scratch <file.md> [--title "Title"]\n\n  Publish a scratch markdown file as a standalone page.\n  Creates a markdown project and pushes the file.\n  Subsequent edits are auto-pushed by watch-all.\n\n  --title    Display title (default: first heading or filename)',
-  book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.',
+  book:    'tlda book link [dir]\n\n  Reads the Quarto book manifest in [dir] and creates one project per manifest item,\n  each on its own Git worktree under [dir]/_projects, with that item as its live root.\n  Append-only: an item whose project exists is left alone, an item whose branch exists\n  attaches to it, and a project is never removed when its item leaves the manifest.\n\n  A book is not a project. The manifest names the items; the items are the projects.\n  Nothing here creates or needs a project standing for the book itself.\n\ntlda book path <project>\n\n  Print only the directory containing the project\'s main QMD, using its existing\n  source binding and any already-mounted NFS export. Exact names or unique prefixes\n  are accepted; ambiguous names or checkouts fail. --list lists bound QMD projects\n  for shell completion. To enable bookcd in zsh, source cli/bookcd.zsh from the\n  installed tlda checkout in ~/.zshrc.',
   link:    'tlda project link <name> <root> [root ...] [--source-owner <project>] [--version <branch>@<commit>] [--github] [--title "Title"] [--format slides|html|markdown|qmd]\n\n  Create a project from the current existing Git repository. Positional paths are document roots; each root and its include graph seed project history. --source-owner creates a declared-root projection of an existing project bound to this checkout; the owner remains the only branch and watcher. --version selects the branch and endpoint (default: the checked-out branch at HEAD). --github creates a private repository with the authenticated gh account and adds it through the ordinary Git remote path.\n  An existing different binding is refused until it is explicitly unlinked.',
   unlink:  'tlda project unlink <name> <source>\n\n  Detach exactly the local checkout currently linked to the project. The source must match the existing binding.',
   add:     'tlda project add <file> [file ...] [--project <name>] [--from <branch>]\n\n  Put files into the project this checkout is linked to, by putting them on its\n  tlda branch. The existing branch and history are preserved: this never\n  unlinks or reseeds. Running it twice adds nothing the second time.\n\n  A file that is present but untracked is staged with `git add` first, so the\n  settle includes it in the project branch.\n  --from  Take a file that is not in this working tree from another branch\n          (`git checkout <branch> -- <file>`), which is how you pull a file\n          that only exists on main into the project.',
@@ -1027,6 +1028,24 @@ async function cmdPublish() {
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }
+}
+
+async function cmdBookPath() {
+  const positionals = getPositionals()
+  const query = positionals[1]
+  if (hasFlag('list') ? positionals.length !== 1 : positionals.length !== 2 || !query) {
+    throw new Error('Usage: tlda book path <project> | --list')
+  }
+  const bindings = bookSourceBindings(CONFIG_DIR, DAEMON_WORLD_SUFFIX)
+  if (hasFlag('list')) {
+    const names = bindings.filter(row => row.documentRoots.some(root => /\.qmd$/i.test(typeof root === 'string' ? root : root?.path || '')))
+      .map(row => row.name)
+    for (const name of [...new Set(names)].sort()) console.log(name)
+    return
+  }
+  const name = resolveBookProject(query, bindings)
+  const project = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
+  console.log(bookMainDirectory(name, project.mainFile, bindings))
 }
 
 /**
@@ -8308,7 +8327,10 @@ async function main() {
         break
       case 'classroom': await cmdClassroom(); break
       case 'scratch': await finishCliOperation('project scratch', cmdScratch); break
-      case 'book':   await finishCliOperation('book link', cmdBookLinkManifest); break
+      case 'book':
+        if (args[1] === 'path') await cmdBookPath()
+        else await finishCliOperation('book link', cmdBookLinkManifest)
+        break
       case 'push':   await finishCliOperation('project push', cmdPush); break
       case 'promote': await finishCliOperation('project promote', cmdPromote); break
       // NOT retried: publishing commits and pushes the class site, and a retry
