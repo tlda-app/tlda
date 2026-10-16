@@ -87,16 +87,19 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
   const [playback, setPlayback] = useState<ContextType<typeof ExportPlayback>>(null)
   const failure = useRef<string | null>(null)
   const cancelled = useRef(false)
+  const archiveRequest = useRef<AbortController | null>(null)
   const rejectSection = useRef<((error: Error) => void) | null>(null)
   useEffect(() => {
     cancelled.current = false
-    return () => { cancelled.current = true; rejectSection.current?.(new Error('The PDF download was cancelled because the work view closed.')) }
+    return () => { cancelled.current = true; archiveRequest.current?.abort(); rejectSection.current?.(new Error('The PDF download was cancelled because the work view closed.')) }
   }, [])
   const download = async () => {
     if (busy || !editor) return
     setBusy(true); setError(''); failure.current = null
+    const controller = new AbortController()
+    archiveRequest.current = controller
     try {
-      const archive = await ownPdfInput(assignmentId, contentRef)
+      const archive = await ownPdfInput(assignmentId, contentRef, controller.signal)
       const pages = await submittedPdfPages(contentRef, archive.row.pages)
       const [{ PDFDocument }, { appendMarkedPages, saveMarkedPdf }] = await Promise.all([import('pdf-lib'), import('../sticky/markedPdf')])
       setPlayback({ load: archive.load, fail: message => { failure.current = message; rejectSection.current?.(new Error(message)) } })
@@ -170,7 +173,7 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
       if (cancelled.current) throw new Error('The PDF download was cancelled because the work view closed.')
       await saveMarkedPdf(pdf, `${assignmentId}-${archive.row.studentId}-work-and-returned-marks.pdf`)
     } catch (problem) { setError((problem as Error).message) }
-    finally { rejectSection.current = null; setSection(null); setPlayback(null); setBusy(false) }
+    finally { controller.abort(); archiveRequest.current = null; rejectSection.current = null; setSection(null); setPlayback(null); setBusy(false) }
   }
   return <>
     <button type="button" disabled={busy || !editor} onClick={() => void download()}>{busy ? 'Preparing complete PDF…' : 'Download your work and returned marks PDF'}</button>

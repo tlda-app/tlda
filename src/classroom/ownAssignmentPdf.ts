@@ -18,10 +18,10 @@ interface OwnExportRow {
   feedback: { id: string; title: string; text: string; visibility: string }[]
 }
 
-async function ownFetch(url: string) {
+async function ownFetch(url: string, signal?: AbortSignal) {
   const token = readClassroomToken()
   if (!isPrivateTransportUrl(url)) throw new Error('The own-work request is outside the configured private service.')
-  const response = await fetch(url, { credentials: privateCredentials(url), headers: token ? { 'x-tlda-student-token': token } : {}, signal: AbortSignal.timeout(30000) })
+  const response = await fetch(url, { credentials: privateCredentials(url), headers: token ? { 'x-tlda-student-token': token } : {}, signal })
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     throw new Error(`${body.error || `Your work could not be loaded (HTTP ${response.status}).`} No PDF was produced.`)
@@ -29,8 +29,8 @@ async function ownFetch(url: string) {
   return response
 }
 
-export async function ownPdfInput(assignmentId: string, contentRef: string) {
-  const response = await ownFetch(`${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/export`)
+export async function ownPdfInput(assignmentId: string, contentRef: string, signal?: AbortSignal) {
+  const response = await ownFetch(`${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/export`, signal)
   if (!response.headers.get('content-type')?.includes('application/zip')) throw new Error('The server did not return your work archive.')
   const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
   const json = <T,>(path: string): T => {
