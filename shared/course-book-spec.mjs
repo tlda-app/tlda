@@ -42,11 +42,19 @@ export function boundCourseSources(bindings) {
  * Selection below must therefore match pages by their source, never assume
  * one page per source.
  */
-export async function deriveCourseBookSpec(courseDir, { sourceBindings = null } = {}) {
+export async function deriveCourseBookSpec(courseDir, { sourceBindings = null, sourceFiles = null } = {}) {
+  if (sourceBindings !== null && sourceFiles !== null) throw new Error('Course preparation takes source bindings or accepted source bytes, not both')
   const root = resolve(courseDir)
   const generator = join(root, 'bin', 'generate-index.py')
   if (existsSync(generator)) {
-    const sourceFiles = sourceBindings === null ? null : boundCourseSources(sourceBindings)
+    sourceFiles = sourceBindings === null ? sourceFiles : boundCourseSources(sourceBindings)
+    if (sourceFiles !== null && (!sourceFiles || typeof sourceFiles !== 'object' || Array.isArray(sourceFiles)
+      || Object.entries(sourceFiles).some(([path, text]) => !/\.qmd$/i.test(path) || !(text === null || typeof text === 'string')))) {
+      throw new Error('Course preparation requires QMD source paths mapped to text or null')
+    }
+    if (sourceFiles !== null && sourceFiles['index.qmd'] !== readFileSync(join(root, 'index.qmd'), 'utf8')) {
+      throw new Error('Course index differs from the supplied current source bytes; nothing was prepared')
+    }
     const running = execFileAsync('python3', [generator, '--book-spec',
       ...(sourceFiles ? ['--source-files-stdin'] : []), join(root, 'index.qmd')], {
       cwd: root,
@@ -55,6 +63,9 @@ export async function deriveCourseBookSpec(courseDir, { sourceBindings = null } 
     })
     if (sourceFiles) running.child.stdin.end(JSON.stringify(sourceFiles))
     const { stdout } = await running
+    if (sourceFiles !== null && sourceFiles['index.qmd'] !== readFileSync(join(root, 'index.qmd'), 'utf8')) {
+      throw new Error('Course index changed during preparation; nothing was prepared')
+    }
     const spec = JSON.parse(stdout)
     if (sourceFiles && typeof spec.indexText !== 'string') {
       throw new Error(`${generator}: bound-source selection returned no prepared indexText; cannot assemble the schedule from the same input`)
@@ -64,7 +75,7 @@ export async function deriveCourseBookSpec(courseDir, { sourceBindings = null } 
     }
     return spec
   }
-  if (sourceBindings !== null) throw new Error('Bound course selection requires bin/generate-index.py')
+  if (sourceBindings !== null || sourceFiles !== null) throw new Error('Bound course selection requires bin/generate-index.py')
   const documents = bookRootsFrom(findQuartoProjectConfigSync(root, { eligible: isAnyProjectConfig, fallback: true })?.parsed)
   if (!documents.includes('index.qmd') && existsSync(join(root, 'index.qmd'))) {
     documents.unshift('index.qmd')

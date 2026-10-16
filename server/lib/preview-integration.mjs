@@ -29,6 +29,7 @@ import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
 import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { readAcceptedCourseSources } from './course-preview-sources.mjs'
 
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
 
@@ -340,17 +341,36 @@ export async function installPreparedPreview({ spec, items, outputs, contentTime
   }
 }
 
-/** Explicit role inputs name existing bindings/files, never a receiver fallback. */
+/** Explicit destinations select current-source preparation, never a receiver fallback. */
 export function boundPreviewIntegrationOptions(env = process.env) {
   if (!env.TLDA_PREVIEW_SOURCE_BINDINGS && !env.TLDA_PREVIEW_PUBLICATION_DESTINATION) return {}
-  const required = ['TLDA_PREVIEW_SOURCE_BINDINGS', 'TLDA_PREVIEW_PUBLICATION_DESTINATION', 'TLDA_PREVIEW_DESTINATION', 'TLDA_STATIC_DIR']
+  const required = ['TLDA_PREVIEW_PUBLICATION_DESTINATION', 'TLDA_PREVIEW_DESTINATION', 'TLDA_STATIC_DIR']
   const absent = required.filter(key => !env[key])
   if (absent.length) throw new Error(`Bound file preview is missing ${absent.join(', ')}`)
   return {
-    getSourceBindings: async () => JSON.parse(readFileSync(env.TLDA_PREVIEW_SOURCE_BINDINGS, 'utf8')),
+    ...(env.TLDA_PREVIEW_SOURCE_BINDINGS
+      ? { getSourceBindings: async () => JSON.parse(readFileSync(env.TLDA_PREVIEW_SOURCE_BINDINGS, 'utf8')) }
+      : { getSourceFiles: readAcceptedCourseSources }),
     publishPrepared: prepared => installPreparedPreview({ ...prepared, staticDir: env.TLDA_STATIC_DIR,
       configDir: env.TLDA_PREVIEW_DESTINATION, publicationConfigDir: env.TLDA_PREVIEW_PUBLICATION_DESTINATION }),
   }
+}
+
+/** Both refresh triggers consume one generator result from the same current inputs. */
+export async function readPreviewSelection({ courseDir, courseProject = 'index', getSourceBindings = null, getSourceFiles = null }) {
+  if (getSourceBindings && getSourceFiles) throw new Error('Preview preparation takes one current source reader, not both')
+  const sourceBindings = getSourceBindings ? await getSourceBindings() : null
+  if (getSourceBindings && (!sourceBindings || typeof sourceBindings !== 'object' || Array.isArray(sourceBindings))) {
+    throw new Error('Current source bindings must be an object; refusing a local-source fallback')
+  }
+  if (getSourceBindings) courseDir = sourceBindings?.[courseProject]?.sourceDir
+  if (!courseDir) throw new Error(`Current sources contain no sourceDir for course project ${courseProject}`)
+  const sourceFiles = getSourceFiles ? await getSourceFiles() : null
+  if (getSourceFiles && (!sourceFiles || typeof sourceFiles !== 'object' || Array.isArray(sourceFiles))) {
+    throw new Error('Current accepted source bytes must be an object; refusing a local-source fallback')
+  }
+  const spec = await deriveCourseBookSpec(courseDir, { sourceBindings, sourceFiles })
+  return { courseDir, spec }
 }
 
 /**
@@ -479,12 +499,12 @@ function previewEnv() {
  * current integration. Non-fatal — logs and returns, never throws into the
  * publish path.
  */
-export async function refreshPreviewFromIntegration(name, { distDir, getProjectsDir, getSourceBindings = null, publishPrepared = null, log = console.log } = {}) {
+export async function refreshPreviewFromIntegration(name, { distDir, getProjectsDir, getSourceBindings = null, getSourceFiles = null, publishPrepared = null, log = console.log } = {}) {
   const env = previewEnv()
   if (!env.enabled) return { triggered: false, reason: 'TLDA_PREVIEW_INTEGRATION is not set' }
-  const bound = typeof getSourceBindings === 'function'
-  if ((getSourceBindings !== null || publishPrepared !== null) && (!bound || typeof publishPrepared !== 'function')) {
-    return { triggered: false, reason: 'Bound preview requires both the current source bindings and an explicit prepared-publication installer; the receiver is not a fallback' }
+  const bound = typeof getSourceBindings === 'function' || typeof getSourceFiles === 'function'
+  if ((getSourceBindings !== null || getSourceFiles !== null || publishPrepared !== null) && (!bound || typeof publishPrepared !== 'function')) {
+    return { triggered: false, reason: 'Bound preview requires both a current source reader and an explicit prepared-publication installer; the receiver is not a fallback' }
   }
   // Name the missing variable rather than letting it surface as a node internal.
   // Switching the flag on with an incomplete environment used to fail with
@@ -506,11 +526,8 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
   }
   try {
     const projectsDir = projectsDirValue
-    const sourceBindings = bound ? await getSourceBindings() : null
-    if (bound && (!sourceBindings || typeof sourceBindings !== 'object' || Array.isArray(sourceBindings))) throw new Error('Current source bindings must be an object; refusing a local-source fallback')
-    const courseDir = bound ? sourceBindings?.[env.courseProject]?.sourceDir : join(projectsDir, env.courseProject, 'source')
-    if (!courseDir) throw new Error(`Current source bindings contain no sourceDir for course project ${env.courseProject}`)
-    const spec = await deriveCourseBookSpec(courseDir, { sourceBindings })
+    const { courseDir, spec } = await readPreviewSelection({ courseDir: join(projectsDir, env.courseProject, 'source'),
+      courseProject: env.courseProject, getSourceBindings, getSourceFiles })
     // A ready→unready change still refreshes the full schedule. These are the
     // generator's consulted QMD inputs, never another publication selector.
     const memberNames = new Set((bound ? spec.sourceDependencies : [...(spec.documents || []), ...(spec.decks || [])]).map(bookItemProjectName))
