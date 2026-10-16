@@ -18,6 +18,8 @@
 // Probes are three-valued. `absent` must never collapse into `ok`, or a page
 // with no maths reads as a page whose maths works.
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
+import { privatePageCaptureScript } from './private-page-capture.mjs'
+
 const FAULT_BEACON_SCRIPT = `
 <script>
 (function () {
@@ -3221,7 +3223,7 @@ function ownWorkScript(ownWorkUrl) {
 </script>`
 }
 
-export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication = false } = {}) {
+export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication = false, privatePageCapture = null } = {}) {
   // Quarto's relative asset references (site_libs, ../figs/) already resolve
   // against the chapter file's own /docs URL, which is where the request for
   // the chapter goes. Rewriting them against the project root breaks them: a
@@ -3246,6 +3248,7 @@ export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication
   // Markdown-format documents still get a title through injectChapterTitle,
   // which has no static twin to match.
   const trailing = publicationScript(BRIDGE_SCRIPT, publication) + (ownWorkUrl ? publicationScript(ownWorkScript(ownWorkUrl), publication) : '')
+    + (publication ? '' : privatePageCaptureScript(privatePageCapture))
 
   const bodyCloseIdx = patched.lastIndexOf('</body>')
   if (bodyCloseIdx !== -1) {

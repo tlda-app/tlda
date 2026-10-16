@@ -46,7 +46,7 @@ import { monitorEventLoopDelay, performance } from 'node:perf_hooks'
 // Runtime guard: warn on execSync in server process (tmux commands still use it)
 // TODO: migrate tmux commands to async exec, then ban execSync entirely
 import path from 'path'
-const { basename, dirname, join, resolve } = path
+const { basename, dirname, join, resolve, relative, sep } = path
 import { fileURLToPath } from 'url'
 import fs from 'fs'
 const { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync, openSync, statSync } = fs
@@ -126,7 +126,8 @@ import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
-import { classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed } from './lib/classroom-reader-session.mjs'
+import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed } from './lib/classroom-reader-session.mjs'
+import { privatePageCapturePolicy } from './lib/private-page-policy.mjs'
 import { copyAttachmentsToUploadDir } from './lib/chat-attachment-store.mjs'
 import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpTransport, startImapReceiver } from './lib/email-notification-transport.mjs'
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
@@ -6373,14 +6374,27 @@ app.use('/docs', async (req, res, next) => {
             // for — same title, same neighbours, same URL — because this is one
             // chapter with two renderings rather than two chapters.
             const solutionsPath = await solutionsVariantPathFor(req, servedFilePath, outputRoot)
-            const html = await fs.promises.readFile(solutionsPath || projectPath, 'utf8')
+            const rawPage = await fs.promises.readFile(solutionsPath || projectPath)
+            const html = rawPage.toString('utf8')
             if (isPublishedStaticPage(servedFilePath)) {
               return sendPublishedStaticPage(req, res, solutionsPath || projectPath, name, servedFilePath)
             }
             // The bridge is instrumentation only: the page keeps Quarto's own
             // title and navigation, identical to its static twin (app/static
             // parity, docs/spec/spec.md §3).
-            const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath))
+            let capturePolicy = null
+            const parentOrigins = approvedReaderOrigins(req)
+            const capturePrincipal = parentOrigins.length ? classroomPrincipal(req, classroomStore) : null
+            if (capturePrincipal?.role === 'student' && Buffer.from(html).equals(rawPage)) {
+              let pages = null
+              try { pages = JSON.parse(await fs.promises.readFile(join(outputRoot, 'page-info.json'), 'utf8')) }
+              catch (error) { if (error.code !== 'ENOENT') throw error }
+              capturePolicy = privatePageCapturePolicy({ store: classroomStore, principal: capturePrincipal,
+                parentOrigins, documentKey: name, file: servedFilePath,
+                resolvedFile: relative(outputRoot, solutionsPath || projectPath).split(sep).join('/'), bytes: rawPage, pages })
+            }
+            if (capturePolicy) res.set('Cache-Control', 'private, no-store')
+            const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })
             res.type('html').send(injected)
             return
           }
