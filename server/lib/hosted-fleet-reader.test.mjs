@@ -5,12 +5,34 @@ import { join } from 'node:path'
 import test from 'node:test'
 import express from 'express'
 import { FleetStoreClient } from './fleet-store-client.mjs'
+import { FleetStore } from './fleet-store.mjs'
 import { createHostedEvents, MCP_VERSION } from './hosted-events.mjs'
 import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 
 const recipientId = 'fleet:cloud-reader', peer = 'fleet:worker', token = 'a'.repeat(64)
 const stamp = '2026-01-01T12:00:00.000Z'
+
+test('empty typed history stays on identity indexes instead of scanning global activity', t => {
+  const store = new FleetStore(':memory:', { taskDoc: false })
+  t.after(() => store.close())
+  const prepare = store.db.prepare.bind(store.db), plans = []
+  store.db.prepare = sql => {
+    const statement = prepare(sql), all = statement.all.bind(statement)
+    if (sql.trimStart().startsWith('SELECT')) statement.all = (...args) => {
+      plans.push(...prepare('EXPLAIN QUERY PLAN ' + sql).all(...args).map(row => row.detail))
+      return all(...args)
+    }
+    return statement
+  }
+  assert.deepEqual(store.getFleetEventsPage({ agent: peer, types: ['activity'], limit: 4 }), [])
+  assert.deepEqual(store.getFleetEventsPage({ taskId: 'empty-task', types: ['activity'], limit: 4 }), [])
+  for (const index of ['idx_events_from', 'idx_events_agent', 'idx_recipients_agent_ts', 'idx_events_task']) {
+    assert.ok(plans.some(plan => plan.includes(index)), `Missing identity-index plan: ${index}`)
+  }
+  assert.equal(plans.some(plan => /idx_events_type|SCAN events/.test(plan)), false, plans.join('\n'))
+})
+
 async function setup(t, fleetRead = true) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-fleet-read-'))
   const store = new FleetStoreClient(join(root, 'fleet.db'), { taskDoc: false })

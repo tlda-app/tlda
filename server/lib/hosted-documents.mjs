@@ -52,8 +52,10 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
         await admit(binding, args.project, active)
         const base = `/api/projects/${encodeURIComponent(args.project)}`
         const [info, inventory] = await Promise.all([serverFetch(base + '?include=page-info'), serverFetch(base + '/files')])
+        const sources = new Set([...(inventory.files || []), info.mainFile,
+          ...(info.pageInfo || []).map(page => page.source?.file)].filter(Boolean))
         rows = [
-          ...(inventory.files || []).map(file => ({ kind: 'source', file })),
+          ...[...sources].map(file => ({ kind: 'source', file })),
           ...(info.pageInfo || []).map(page => ({ kind: 'rendered', file: page.file, source: page.source, build: page.build, variant: page.variant })),
         ]
         rows = rows.filter(row => !args.query || row.file.toLowerCase().includes(args.query.toLowerCase()))
@@ -81,9 +83,12 @@ export function createHostedDocuments({ serverUrl, configDir, environment,
       for (const key of ['startLine', 'endLine', 'lines']) if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] < 1)) invalid(`Invalid ${key}`)
       if ((args.lines ?? 400) > 400 || (args.endLine !== undefined && (args.endLine < (args.startLine ?? 1) || args.endLine - (args.startLine ?? 1) >= 400))) invalid('Source window must contain at most 400 lines')
       const base = `/api/projects/${encodeURIComponent(args.project)}`
-      const [info, inventory] = await Promise.all([checkedFetch(base), checkedFetch(base + '/files')])
+      const info = await checkedFetch(base)
       const file = args.file || info.mainFile || info.main
-      if (!relative(file) || !inventory.files.includes(file)) invalid('Source file is not part of this project')
+      if (!relative(file)) invalid('File must name a project-relative source file')
+      // The normal source endpoint reads accepted revision bytes and enforces
+      // its own refusals. /files enumerates a checkout and can be empty for a
+      // project whose current source is held by the revision store.
       return reader.readSource({ ...args, file }, { withIdentity: true })
     }
     return startViewPreparation({ args, scope: { binding: binding.key, environment },

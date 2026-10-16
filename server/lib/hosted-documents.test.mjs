@@ -23,9 +23,10 @@ function setup(t, scopes = {}, options = {}) {
     calls.push(url)
     if (url.includes('submission-private')) throw Object.assign(new Error('Existing document authorization refused this reader'), { status: 403 })
     if (url === '/api/projects') return { projects: [{ name: project, title: 'Teaching chapter' }, { name: 'another-project', archived: true }] }
-    if (url.endsWith('/files')) return { files: ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
+    if (url.endsWith('/files')) return { files: options.files ?? ['chapter.qmd', 'chapter.solutions.qmd'], documents: [] }
     if (url.includes('/source/')) {
       assert.equal(request.raw, true)
+      if (url.endsWith('/untracked.qmd')) throw Object.assign(new Error('File not found'), { status: 404 })
       return new Response(options.source ?? source, { headers: { 'X-TLDA-Source-Revision': 'exact-response-revision' } })
     }
     return { mainFile: 'chapter.qmd', sourceRevision: 'earlier-info-revision', buildStatus: 'success', pageInfo: [
@@ -65,10 +66,23 @@ test("all-project discovery preserves the existing API's file inventory and docu
   const page = await f.service.tool(binding, 'documents', { project, offset: 1 })
   assert.deepEqual(page.documents.map(row => row.file), ['chapter.solutions.qmd', 'chapter.html', 'chapter.solutions.html'])
   await assert.rejects(f.service.tool(binding, 'ref', { project: 'submission-private' }), /HTTP 403/)
-  for (const file of ['../private', '/etc/passwd', 'untracked.qmd']) {
+  for (const file of ['../private', '/etc/passwd']) {
     await assert.rejects(f.service.tool(binding, 'ref', { project, file }))
   }
   assert.equal(f.calls.some(url => url.includes('/source/')), false)
+  const refused = await f.service.tool(binding, 'ref', { project, file: 'untracked.qmd' })
+  assert.equal(refused.isError, true)
+  assert.match(refused.content[0].text, /File not found/)
+})
+
+test('accepted source remains discoverable and readable when checkout inventory is empty', async t => {
+  const f = setup(t, { documentRead: true }, { files: [] })
+  const binding = await f.binding()
+  const inventory = await f.service.tool(binding, 'documents', { project })
+  assert.ok(inventory.documents.some(row => row.kind === 'source' && row.file === 'chapter.qmd'))
+  const result = await f.service.toolResult(binding, 'ref', { project, file: 'chapter.qmd', lines: 2 })
+  assert.equal(result.structuredContent.sourceRevision, 'exact-response-revision')
+  assert.equal(result.structuredContent.content, source.split('\n').slice(0, 2).join('\n'))
 })
 
 test('source window returns exact response revision and complete line pagination', async t => {

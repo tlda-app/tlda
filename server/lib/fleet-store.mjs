@@ -5713,18 +5713,26 @@ export class FleetStore {
   getFleetEventsPage({ agent = null, taskId = null, beforeId = Number.MAX_SAFE_INTEGER, limit = 51, types = null } = {}) {
     const size = Math.max(1, Math.min(Number(limit) || 51, 101));
     if ((!agent && !taskId) || (agent && taskId) || !Number.isSafeInteger(beforeId) || beforeId < 1) throw new Error('Invalid fleet event page');
-    const typeSql = types?.length ? ` AND type IN (${types.map(() => '?').join(',')})` : '';
-    if (agent) {
-      const addressed = this._queryAgentEventsForSearch({ agent, beforeId, limit: size, types });
-      // Task transitions may have an actor but no sender or recipients.
-      const owned = FleetStore.hydrateEvents(this.db.prepare(
-        `SELECT ${this._EVT} FROM events WHERE agent_id = ? AND id < ?${typeSql} ORDER BY id DESC LIMIT ?`
-      ).all(agent, beforeId, ...(types || []), size));
-      return [...new Map([...addressed, ...owned].map(event => [event.id, event])).values()].sort((a, b) => b.id - a.id).slice(0, size);
-    }
+    const typeSql = types?.length ? ` AND events.type IN (${types.map(() => '?').join(',')})` : '';
+    // Select IDs within the requested identity before hydrating text/recipients.
+    // On the live store, SQLite chose the global (type,id) index for an owner
+    // with no activity, spending 95 seconds proving that there were zero rows.
+    // Pin existing identity indexes; CROSS JOIN keeps the received branch
+    // driven by that recipient rather than by every event of the selected type.
+    const branches = agent ? [
+      ['SELECT id FROM events INDEXED BY idx_events_from WHERE from_id = ? AND id < ?', agent],
+      ['SELECT events.id FROM recipients r INDEXED BY idx_recipients_agent_ts CROSS JOIN events ON events.id = r.event_id WHERE r.agent_id = ? AND events.id < ?', agent],
+      ['SELECT id FROM events INDEXED BY idx_events_agent WHERE agent_id = ? AND id < ?', agent],
+    ] : [
+      ['SELECT id FROM events INDEXED BY idx_events_task WHERE task_id = ? AND id < ?', taskId],
+    ];
+    const ids = [...new Set(branches.flatMap(([sql, identity]) => this.db.prepare(
+      `${sql}${typeSql} ORDER BY events.id DESC LIMIT ?`
+    ).all(identity, beforeId, ...(types || []), size).map(row => row.id)))].sort((a, b) => b - a).slice(0, size);
+    if (!ids.length) return [];
     return FleetStore.hydrateEvents(this.db.prepare(
-      `SELECT ${this._EVT} FROM events WHERE task_id = ? AND id < ?${typeSql} ORDER BY id DESC LIMIT ?`
-    ).all(taskId, beforeId, ...(types || []), size));
+      `SELECT ${this._EVT} FROM events WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id DESC`
+    ).all(...ids));
   }
 
   /**
