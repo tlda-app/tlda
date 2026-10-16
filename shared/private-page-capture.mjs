@@ -1,0 +1,193 @@
+/** Compare only the settled page-byte/provenance identity, never live HEAD. */
+export function sameCaptureIdentity(a, b) {
+  if (!a || !b) return false
+  for (const key of ['documentKey', 'file', 'resolvedFile', 'pageSha256']) if (typeof a[key] !== 'string' || a[key] !== b[key]) return false
+  if (!Object.hasOwn(a, 'build') || !Object.hasOwn(b, 'build')) return false
+  const stable = value => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)
+  return stable(a.build) === stable(b.build)
+}
+
+/** Document-local complete capture; called only inside an admitted private frame. */
+export async function serializePrivatePage(doc, signal, resourcesFactory) {
+  const host = doc.defaultView
+  if (!host || host.document !== doc) throw new Error('The submitted page is no longer available.')
+  const check = () => { if (signal.aborted) throw new Error('Submitted page capture was cancelled.') }
+  const deadline = Date.now() + 30000
+  const pause = () => new Promise(resolve => host.setTimeout(resolve, 40))
+  while (doc.readyState !== 'complete' || doc.fonts?.status === 'loading') {
+    check(); if (Date.now() > deadline) throw new Error('Submitted page readiness timed out.'); await pause()
+  }
+  for (const font of doc.fonts || []) if (font.status === 'error') throw new Error('A submitted page font failed to load.')
+  if (doc.querySelector('mjx-merror,.mjx-merror,.katex-error')) throw new Error('Submitted page mathematics did not render.')
+  while ([...doc.querySelectorAll('.math')].some(math => math.textContent?.trim() && !math.querySelector('mjx-container,.MathJax,.katex,svg'))) {
+    check(); if (Date.now() > deadline) throw new Error('Submitted page mathematics timed out.'); await pause()
+  }
+  if (doc.querySelector('canvas,iframe,object,embed,video,audio,foreignObject,animate,animateMotion,animateTransform,set,.tlda-mermaid-placeholder')) throw new Error('The submitted page contains unsupported embedded content.')
+  for (const image of doc.images) {
+    image.loading = 'eager' // This frame is isolated for export, never the active reader.
+    while (!image.complete) { check(); if (Date.now() > deadline) throw new Error('A submitted page image timed out.'); await pause() }
+    if (!image.naturalWidth) throw new Error('A submitted page image failed to render.')
+  }
+  check()
+  const base = doc.baseURI
+  const loadBlob = async ref => {
+    check()
+    const url = new URL(ref, base)
+    if (!['http:', 'https:', 'data:'].includes(url.protocol)) throw new Error('A submitted resource uses an unsupported URL.')
+    // Resources use the admitted frame's ordinary authenticated context. Never
+    // carry credentials to another origin or include a transport URL in errors.
+    const response = await host.fetch(url.href, { credentials: url.origin === host.location.origin ? 'same-origin' : 'omit', signal })
+    if (!response.ok) throw new Error(`A submitted page resource returned HTTP ${response.status}.`)
+    return response.blob()
+  }
+  const tools = resourcesFactory(host, loadBlob)
+  const clone = doc.documentElement.cloneNode(true)
+  // Pin correspondence before removing any subtree. A hidden button/template
+  // image must never shift which original source belongs to a retained plot.
+  const originalImages = [...doc.querySelectorAll('img')]
+  const imageSources = new Map([...clone.querySelectorAll('img')].map((copy, i) => [copy, originalImages[i].currentSrc || originalImages[i].src]))
+  const originalLinks = [...doc.querySelectorAll('link[rel~="stylesheet"]')]
+  const stylesheetSources = new Map([...clone.querySelectorAll('link[rel~="stylesheet"]')].map((link, i) => [link, {
+    href: new URL(link.getAttribute('href'), base).href, media: originalLinks[i].media, disabled: originalLinks[i].disabled || originalLinks[i].sheet?.disabled,
+  }]))
+  const originalStyles = [...doc.querySelectorAll('style')]
+  ;[...clone.querySelectorAll('style')].forEach((style, i) => { if (originalStyles[i].sheet?.disabled) style.remove() })
+  for (const body of clone.querySelectorAll('.callout-collapse')) body.classList.add('show')
+  for (const header of clone.querySelectorAll('.callout-header.collapsed')) { header.classList.remove('collapsed'); header.setAttribute('aria-expanded', 'true') }
+  // Retain the submitted form's visible answer content, without controls or
+  // submission behavior. No form or executable child enters the reply.
+  for (const field of clone.querySelectorAll('input,textarea,select')) {
+    const text = doc.createElement('span')
+    if (field.tagName === 'SELECT') text.textContent = [...field.querySelectorAll('option:checked')].map(option => option.textContent).join(', ')
+    else if (field.tagName === 'INPUT' && ['checkbox', 'radio'].includes(field.type)) text.textContent = field.checked ? '☑' : '☐'
+    else if (field.type === 'password' || field.type === 'hidden') { field.remove(); continue }
+    else text.textContent = field.value
+    field.replaceWith(text)
+  }
+  for (const form of clone.querySelectorAll('form')) form.replaceWith(...form.childNodes)
+  clone.querySelectorAll('script,base,meta,link:not([rel~="stylesheet"]),button,template').forEach(element => element.remove())
+  // Use the actual chosen responsive image, not a later network candidate.
+  const copies = [...clone.querySelectorAll('img')]
+  for (let i = 0; i < copies.length; i++) {
+    copies[i].setAttribute('src', imageSources.get(copies[i]) || '')
+    copies[i].removeAttribute('srcset'); copies[i].removeAttribute('sizes'); copies[i].removeAttribute('loading')
+  }
+  clone.querySelectorAll('source').forEach(source => source.remove())
+  const linked = []
+  await Promise.all(copies.map((image, i) => tools.inlineImage(image, base, linked, `pdf${i}`)))
+  if (linked.length) throw new Error(`${linked.length} submitted page images could not be carried.`)
+  const copiedLinks = [...clone.querySelectorAll('link[rel~="stylesheet"]')]
+  const styleBases = new Map()
+  for (let i = 0; i < copiedLinks.length; i++) {
+    const original = stylesheetSources.get(copiedLinks[i])
+    if (original.disabled) { copiedLinks[i].remove(); continue }
+    const sheetUrl = original.href
+    const styles = await tools.carriedStyles({ stylesheets: [sheetUrl], inline: [] }, base, linked)
+    if (linked.length) throw new Error('A submitted page stylesheet could not be carried.')
+    const style = doc.createElement('style'); style.textContent = styles.inline.join('\n')
+    if (original.media) style.setAttribute('media', original.media)
+    styleBases.set(style, sheetUrl)
+    copiedLinks[i].replaceWith(style)
+  }
+  // Parsing through the browser's CSS engine normalizes case and escaped URL
+  // function names. It is detached; no stylesheet executes or fetches here.
+  async function cssResources(text, cssBase, declaration = false) {
+    const decoded = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\\([0-9a-f]{1,6}\s?|.)/gi, (_, escape) => {
+      const code = parseInt(escape.trim(), 16)
+      return /^[0-9a-f]{1,6}\s?$/i.test(escape) ? String.fromCodePoint(code > 0 && code <= 0x10ffff ? code : 0xfffd) : escape
+    })
+    if (/@import\b/i.test(decoded)) throw new Error('A submitted stylesheet has an unresolved import.')
+    const sheet = new host.CSSStyleSheet()
+    sheet.replaceSync(declaration ? `a{${text}}` : text)
+    const canonical = declaration ? sheet.cssRules[0]?.style.cssText || '' : [...sheet.cssRules].map(rule => rule.cssText).join('\n')
+    let result = '', end = 0
+    for (const match of canonical.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
+      result += canonical.slice(end, match.index)
+      const ref = match[2]
+      result += /^(data:|#)/i.test(ref) ? match[0] : `url("${await tools.dataUri(await loadBlob(new URL(ref, cssBase).href))}")`
+      end = match.index + match[0].length
+    }
+    return result + canonical.slice(end)
+  }
+  for (const style of clone.querySelectorAll('style')) {
+    const cssBase = styleBases.get(style) || base
+    style.textContent = await cssResources(tools.absoluteCssUrls(style.textContent || '', cssBase), cssBase)
+  }
+  for (const element of clone.querySelectorAll('[style]')) element.setAttribute('style', await cssResources(element.getAttribute('style'), base, true))
+  for (const image of clone.querySelectorAll('svg image')) {
+    const ref = image.getAttribute('href') || image.getAttribute('xlink:href')
+    if (!ref) throw new Error('A submitted SVG image has no source.')
+    if (!/^(data:|#)/i.test(ref)) {
+      image.removeAttribute('xlink:href')
+      image.setAttribute('href', await tools.dataUri(await loadBlob(new URL(ref, base).href)))
+    }
+  }
+  for (const use of clone.querySelectorAll('svg use')) {
+    if (!(use.getAttribute('href') || use.getAttribute('xlink:href') || '').startsWith('#')) throw new Error('A submitted SVG references an uncarried external figure.')
+  }
+  // An image expanded to inline SVG can itself contain active elements.
+  if (clone.querySelector('iframe,object,embed,foreignObject,animate,animateMotion,animateTransform,set')) throw new Error('A submitted figure contains unsupported embedded or animated content.')
+  clone.querySelectorAll('script,meta,base').forEach(element => element.remove())
+  // Drop all transport attributes after resource resolution, including unknown
+  // data-* attributes which can contain the original credential-bearing URL.
+  const allowed = new Set(['id','class','title','role','lang','dir','style','alt','width','height','src','href','xlink:href','xmlns','xmlns:xlink','media'])
+  for (const element of [clone, ...clone.querySelectorAll('*')]) {
+    for (const attr of [...element.attributes]) {
+      const name = attr.name.toLowerCase()
+      const svg = element.namespaceURI === 'http://www.w3.org/2000/svg'
+      if (name.startsWith('on') || name.startsWith('data-') || ['srcdoc','action','formaction','nonce','integrity','ping'].includes(name)) { element.removeAttribute(attr.name); continue }
+      if (name === 'href' || name === 'xlink:href' || name === 'src') {
+        if (!/^(data:|#)/i.test(attr.value)) element.removeAttribute(attr.name)
+      } else if (!svg && !allowed.has(name) && !name.startsWith('aria-') && !['colspan','rowspan','scope','start','type','value','reversed','open','datetime'].includes(name)) element.removeAttribute(attr.name)
+      else if (svg && /url\(/i.test(attr.value) && !/^url\(\s*['"]?#/i.test(attr.value)) throw new Error('A submitted SVG still references an external resource.')
+    }
+  }
+  // A credential printed as submitted text is student work; transport values
+  // must never be transmitted. Refuse instead of deleting submitted prose.
+  const html = '<!doctype html>' + clone.outerHTML
+  for (const key of ['token','classroomToken','access_token']) {
+    const secret = new URL(host.location.href).searchParams.get(key)
+    if (secret && (html.includes(secret) || html.includes(encodeURIComponent(secret)))) throw new Error('A submitted snapshot still contains a transport credential.')
+  }
+  check()
+  const cssW = Math.ceil(doc.documentElement.clientWidth || host.innerWidth)
+  if (!Number.isFinite(cssW) || cssW <= 0) throw new Error('The submitted page has no measurable width.')
+  const cssH = await tools.measuredHeight(doc, html, cssW, signal)
+  check()
+  if (!Number.isFinite(cssH) || cssH <= 0) throw new Error('The submitted page has no measurable height.')
+  return { html, cssW, cssH, linked: [], answerIds: [...clone.querySelectorAll('[id^="ans-"]')].map(element => element.id) }
+}
+
+/** One admitted request per isolated frame; no persistent message registry. */
+export function installPrivatePageCapture(policy, serialize, resourcesFactory, sameIdentity) {
+  const controller = new AbortController()
+  let used = false
+  const stop = () => { controller.abort(); window.removeEventListener('message', receive) }
+  window.addEventListener('pagehide', stop, { once: true })
+  async function receive(event) {
+    const message = event.data
+    if (event.source !== window.parent || !policy.parentOrigins.includes(event.origin)
+      || !message || message.type !== 'tlda-private-page-capture' || message.version !== 1
+      || typeof message.requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(message.requestId)) return
+    if (used) return
+    used = true
+    window.removeEventListener('message', receive)
+    const reply = value => { if (!controller.signal.aborted) event.source.postMessage({ type: 'tlda-private-page-captured', version: 1, requestId: message.requestId, identity: policy.identity, ...value }, event.origin) }
+    try {
+      if (!sameIdentity(message.identity, policy.identity)) throw new Error('The submitted page changed after the export was prepared.')
+      const snapshot = await serialize(document, controller.signal, resourcesFactory)
+      reply({ ok: true, snapshot })
+    } catch (error) {
+      let detail = typeof error?.message === 'string' ? error.message : 'The submitted page could not be captured completely.'
+      // Report the failed stage without transporting credential query values.
+      detail = detail.replace(/https?:\/\/[^\s"'<>]+/gi, ref => { try { const url = new URL(ref); return url.origin + url.pathname } catch { return '[resource]' } })
+      for (const key of ['token', 'classroomToken', 'access_token']) {
+        const secret = new URL(window.location.href).searchParams.get(key)
+        if (secret && (detail.includes(secret) || detail.includes(encodeURIComponent(secret)))) detail = 'The submitted page could not be captured without transport credentials.'
+      }
+      reply({ ok: false, error: detail.slice(0, 1000) })
+    }
+    finally { stop(); window.removeEventListener('pagehide', stop) }
+  }
+  window.addEventListener('message', receive)
+}

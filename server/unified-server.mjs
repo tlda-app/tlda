@@ -6412,6 +6412,28 @@ app.use('/api/classroom', createClassroomRouter({
   store: classroomStore,
   readerUrls: app.locals.classroomReaderUrls,
   submitSubmissionSource: (project, payload) => sourceRoomDaemon.submitFiles(project, payload),
+  readRoomRecords: async roomId => {
+    const name = roomId.startsWith('doc-') ? roomId.slice(4) : roomId
+    const snapshotFile = resolveContainedPath(PROJECTS_DIR, `${name}/sync-snapshot.json`)
+    if (!listActiveRooms().includes(roomId)) {
+      // The normal room loader can recover an unreadable snapshot as an empty
+      // room. An export must report that loss instead of calling it complete.
+      JSON.parse(await fs.promises.readFile(snapshotFile, 'utf8'))
+    }
+    return getRoomRecords(roomId, null)
+  },
+  listFeedbackRooms: async studentId => {
+    const suffix = `::student::${studentId}`
+    const held = new Set(listActiveRooms().filter(room => room.endsWith(suffix)))
+    for (const entry of await fs.promises.readdir(PROJECTS_DIR, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.endsWith(suffix)) continue
+      try { await fs.promises.access(resolveContainedPath(PROJECTS_DIR, `${entry.name}/sync-snapshot.json`)) }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error }
+      // sync-rooms strips doc- for its on-disk directory (projectFilePath).
+      held.add(`doc-${entry.name}`)
+    }
+    return [...held]
+  },
   // Puts shapes into a room as its other writers would, through the live room,
   // so whoever has it open sees them arrive. A shape whose page the room does
   // not have yet (a layer nobody has opened) gets that page with it. Answers

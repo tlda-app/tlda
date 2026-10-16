@@ -6,7 +6,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
-import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial } from 'tldraw'
+import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type Editor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
@@ -22,6 +22,7 @@ import { shapesAt } from '../recording/prelude'
 import type { LoadedRecording } from '../recording/useDocViewPlayback'
 import { isMarkingSolutionSnapshot, solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
 import type { StickyAnchor } from '../classroom/stickyAnchor'
+import { registerStickyPlayer } from '../sticky/playerEditors'
 import { ExportPlayback } from '../recording/exportPlayback'
 
 /**
@@ -229,13 +230,14 @@ function StickyActions({ shape, recording, atMs }: { shape: AvStickyShape; recor
  * sticky's player is part of what that player replays and always draws.
  */
 export function AvStickyShapeBody({ shape }: { shape: AvStickyShape }) {
+  const exporting = useContext(ExportPlayback)
   const inPlayer = useContext(InPlayer)
   useSyncExternalStore(subscribeMarkingSelection, markingSelectionVersion)
   const marks = (shape.meta as StickyMeta).marks
   const hidden = !inPlayer && !!marks && isMarkingSelectionEnabled() && shownMarkingStudent(marks.problemId) !== marks.studentId
   // Being continued: out of the way until Wrap replaces it.
   const continued = useSyncExternalStore(subscribeStickySession, getStickySession).replaces === shape.id
-  if (hidden || continued) return null
+  if (!exporting && (hidden || continued)) return null
   return <AvStickyBody shape={shape} />
 }
 
@@ -246,6 +248,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const inPlayer = useContext(InPlayer)
   const nested = !!inPlayer
   const [transcriptOpen, setTranscriptOpen] = useState(false)
+  const [playerEditor, setPlayerEditor] = useState<Editor | null>(null)
   const inkH = Math.max(0, h - STICKY_TRANSPORT_H)
   // The recording's own coordinates are the page the ink was written on, so
   // the player looks at the region the sticky was cut from, wherever it is now.
@@ -278,22 +281,25 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
       }))
     })
   }, [exporting, nested, marked, anchor, meta, editor, shape.id, originX])
+  const expectedMs = inPlayer ? Math.min(duration, nestedPlaybackAt(inPlayer.events, shape.id, inPlayer.currentMs, inPlayer.playing).timeMs) : duration
+  const ready = !!meta && !playing && currentMs === expectedMs
+  useEffect(() => playerEditor ? registerStickyPlayer(editor, shape.id, playerEditor, ready) : undefined, [editor, shape.id, playerEditor, ready])
   const transportRef = useRef({ currentMs, playing, muted: playback.muted })
   useEffect(() => {
     transportRef.current = { currentMs, playing, muted: playback.muted }
     // Keep actual media time, including startup/buffering delays, on the outer
     // clock. The recorder throttles these samples; button actions stay exact.
-    if (!nested && playing) noteStickyPlayback(editor, shape.id, currentMs, playing, playback.muted, true)
-  }, [currentMs, playing, playback.muted, editor, shape.id, nested])
+    if (!exporting && !nested && playing) noteStickyPlayback(editor, shape.id, currentMs, playing, playback.muted, true)
+  }, [currentMs, playing, playback.muted, editor, shape.id, nested, exporting])
   useEffect(() => {
-    if (nested) return
+    if (nested || exporting) return
     // Starting or resuming the outer recorder also samples already-playing
     // children. Off-record inner seeks therefore become a jump on resume.
     return subscribeRecorder(() => {
       const state = transportRef.current
       noteStickyPlayback(editor, shape.id, state.currentMs, state.playing, state.muted)
     })
-  }, [editor, shape.id, nested])
+  }, [editor, shape.id, nested, exporting])
 
   const togglePlay = () => {
     const next = playing ? currentMs : currentMs >= duration ? 0 : currentMs
@@ -318,7 +324,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
               hideUi
               components={PLAYER_COMPONENTS}
               getShapeVisibility={record => nativeMarking && isMarkingSolutionSnapshot(record) ? 'hidden' : 'inherit'}
-              onMount={playback.onEditorMount}
+              onMount={player => { playback.onEditorMount(player); setPlayerEditor(player) }}
             />
           </InPlayer.Provider>
         ) : (
@@ -355,7 +361,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
         {loadError && <button type="button" onClick={reload}>Retry loading feedback</button>}
-        {!inPlayer && <StickyActions shape={shape} recording={meta} atMs={currentMs} />}
+        {!inPlayer && !exporting && <StickyActions shape={shape} recording={meta} atMs={currentMs} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
       {meta?.transcript && (

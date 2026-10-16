@@ -8,6 +8,8 @@ import { classroomApi, type Assignment, type Submission } from './api'
 import { submissionLabel } from './markingLabels'
 import { readClassroomToken } from './classroomToken'
 import { STORE_HTTP } from '../activeConfig'
+import { ExportArchiveButton } from './ExportArchiveButton'
+import { OwnAssignmentPdfButton } from './OwnAssignmentPdfButton'
 import './ClassroomWorkspace.css'
 
 // What a student sees of their own work.
@@ -215,6 +217,8 @@ export function StudentWork() {
       {assignment?.solutionsLocked && <span>solutions unlock when you submit</span>}
       {returned.length > 0 && <span>{returned.length} comment{returned.length === 1 ? '' : 's'}</span>}
       {!publicStudentId && <>
+        <ExportArchiveButton assignmentId={assignmentId} />
+        <OwnAssignmentPdfButton assignmentId={assignmentId} contentRef={submission.contentRef} editor={workEditor} />
         <button type="button" disabled={uploading} onClick={() => fileInput.current?.click()}>
           {uploading ? 'Uploading…' : 'Replace submission ZIP'}
         </button>

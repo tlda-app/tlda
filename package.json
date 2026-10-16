@@ -73,6 +73,7 @@
     "markdown-it-footnote": "^4.0.0",
     "mime-types": "^3.0.2",
     "node-pty": "^1.1.0",
+    "pdf-lib": "^1.17.1",
     "pino": "^10.3.1",
     "playwright": "^1.58.2",
     "proper-lockfile": "^4.1.2",

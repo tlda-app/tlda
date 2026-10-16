@@ -1,0 +1,137 @@
+import { strFromU8, unzipSync } from 'fflate'
+import type { Editor } from 'tldraw'
+import { DATABASE_HTTP, STORE_HTTP } from '../activeConfig'
+import type { RecordingMeta } from '../recording/recorder'
+import type { AvStickyShape } from '../shapes/AvStickyShape'
+import type { HtmlSnapshot } from '../sticky/htmlSnapshot'
+import { assertRecordedPdfResources } from '../sticky/pdfAssets'
+import { readClassroomToken } from './classroomToken'
+import { whenHtmlIframeLoaded } from '../htmlIframeRegistry'
+import { capturePrivatePage } from './privatePageCapture'
+import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
+
+interface StickyRoot { shapePath: string; shapeId: string; recordingId: string; documentKey: string; problemId: string }
+interface OwnExportRow {
+  assignmentId: string; studentId: string; contentRef: string; feedbackDirectory: string
+  issues: string[]; recordings: string[]; stickyRoots: StickyRoot[]
+  pages: { documentKey: string; file: string; resolvedFile: string; pageSha256: string; build: Record<string, unknown> | null; width: number; height: number; title: string }[]
+  feedback: { id: string; title: string; text: string; visibility: string }[]
+}
+
+async function ownFetch(url: string) {
+  const token = readClassroomToken()
+  if (!isPrivateTransportUrl(url)) throw new Error('The own-work request is outside the configured private service.')
+  const response = await fetch(url, { credentials: privateCredentials(url), headers: token ? { 'x-tlda-student-token': token } : {}, signal: AbortSignal.timeout(30000) })
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}))
+    throw new Error(`${body.error || `Your work could not be loaded (HTTP ${response.status}).`} No PDF was produced.`)
+  }
+  return response
+}
+
+export async function ownPdfInput(assignmentId: string, contentRef: string) {
+  const response = await ownFetch(`${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/export`)
+  if (!response.headers.get('content-type')?.includes('application/zip')) throw new Error('The server did not return your work archive.')
+  const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
+  const json = <T,>(path: string): T => {
+    if (!files[path]) throw new Error(`Your export is missing ${path}. No complete PDF was produced.`)
+    return JSON.parse(strFromU8(files[path])) as T
+  }
+  const manifest = json<{ scope: string; submissions: OwnExportRow[] }>('export.json')
+  if (manifest.scope !== 'own work and returned feedback' || !Array.isArray(manifest.submissions) || manifest.submissions.length !== 1) throw new Error('The archive is not an own-assignment export.')
+  const row = manifest.submissions[0]
+  if (row.assignmentId !== assignmentId || row.contentRef !== contentRef) throw new Error('The submission changed while preparing the download. No PDF was produced.')
+  if (![row.issues, row.stickyRoots, row.recordings, row.feedback].every(Array.isArray)) throw new Error('Your archive has no complete page/returned-feedback inventory.')
+  if (row.issues.length) throw new Error(`A complete PDF cannot be produced: ${row.issues.join(' ')}`)
+  if (!Array.isArray(row.stickyRoots) || row.feedback.some(item => item.visibility !== 'returned')) throw new Error('The archive does not identify only returned feedback.')
+  const roots = row.stickyRoots.map(root => {
+    const shape = json<AvStickyShape>(root.shapePath)
+    if (shape.type !== 'av-sticky' || shape.id !== root.shapeId || shape.props.doc !== root.documentKey || shape.props.recordingId !== root.recordingId) throw new Error(`Returned item ${root.shapeId} does not match its archive record.`)
+    return { ...root, shape }
+  })
+  const recordings = new Map(row.recordings.map(id => [id, json<RecordingMeta>(`${row.feedbackDirectory}/recordings/${id}.json`)]))
+  // The normal player tolerates a missing prelude for ordinary playback. A
+  // complete export must refuse it before asking that same player to render.
+  function check(id: string, visiting: Set<string>, preludeDepth = 0) {
+    if (visiting.has(id)) throw new Error(`Returned recording ${id} contains a cycle.`)
+    const meta = recordings.get(id)
+    if (!meta || meta.id !== id || !Array.isArray(meta.events) || !Number.isFinite(meta.duration_ms) || meta.duration_ms < 0) throw new Error(`Returned recording ${id} is missing or invalid.`)
+    if (preludeDepth > 20) throw new Error(`Returned recording ${id} exceeds the player's supported prelude depth.`)
+    visiting.add(id)
+    if (meta.prelude) check(meta.prelude.recordingId, visiting, preludeDepth + 1)
+    const records = [
+      ...Object.values(meta.baseSnapshot?.document?.store ?? {}),
+      ...meta.events.flatMap(event => event.kind === 'base' ? Object.values(event.snapshot?.document?.store ?? {}) : event.kind === 'stroke' ? event.put : []),
+    ]
+    for (const record of records) {
+      const shape = record as unknown as AvStickyShape
+      if ((record as { type?: string }).type === 'html-snapshot') {
+        const html = (record as { props?: { html?: string } }).props?.html
+        if (typeof html !== 'string') throw new Error(`Returned recording ${id} has an invalid background.`)
+        assertRecordedPdfResources(html)
+      }
+      if (shape.type === 'av-sticky') {
+        if (!roots.some(root => root.documentKey === shape.props.doc)) throw new Error(`Nested recording ${shape.props.recordingId} names a different document.`)
+        check(shape.props.recordingId, visiting)
+      }
+    }
+    visiting.delete(id)
+  }
+  for (const root of roots) check(root.recordingId, new Set())
+  return {
+    row, roots,
+    async load(documentKey: string, id: string) {
+      if (!roots.some(root => root.documentKey === documentKey) || !recordings.has(id)) throw new Error(`Returned recording ${id} is absent from your archive.`)
+      return recordings.get(id)!
+    },
+  }
+}
+
+export interface SubmittedPdfPage {
+  file: string; url: string; width: number; height: number; title: string; answerIds: string[]
+  identity: OwnExportRow['pages'][number]
+}
+
+export class PdfPageLoading extends Error {}
+
+/** All page entries, not just the work view's first entry. */
+export async function submittedPdfPages(contentRef: string, info: OwnExportRow['pages']): Promise<SubmittedPdfPage[]> {
+  const base = `${STORE_HTTP}/docs/${encodeURIComponent(contentRef)}/`
+  const baseUrl = new URL(base, window.location.href)
+  if (!Array.isArray(info) || !info.length) throw new Error('Your submission has no rendered pages. No complete PDF was produced.')
+  const pages = []
+  for (const page of info) {
+    if (page.documentKey !== contentRef || !/^[0-9a-f]{64}$/.test(page.pageSha256) || !page.resolvedFile || !('build' in page)) throw new Error(`Submitted page ${page.file} has no pinned output byte identity.`)
+    const url = new URL(page.file, baseUrl)
+    if (url.origin !== baseUrl.origin || !url.pathname.startsWith(baseUrl.pathname)) throw new Error(`Submitted page ${page.file} is outside your submission's reader path.`)
+    // HtmlPageShape adds its existing document identity carrier when mounted.
+    // The descriptor stays internal; it is never a shared download link.
+    pages.push({ file: page.file, url: url.href, width: page.width || 1041, height: page.height || 1000,
+      identity: page, title: page.title, answerIds: [] })
+  }
+  return pages
+}
+
+/** Capture only a ready instance of the existing private HtmlPageShape reader. */
+export async function snapshotSubmittedPage(editor: Editor, page: SubmittedPdfPage, signal: AbortSignal): Promise<HtmlSnapshot> {
+  const expected = new URL(page.url)
+  const frame = [...editor.getContainer().querySelectorAll<HTMLIFrameElement>('iframe')].find(candidate => {
+    const url = new URL(candidate.src, window.location.href)
+    return url.origin === expected.origin && url.pathname === expected.pathname
+  })
+  if (!frame) throw new PdfPageLoading(`Submitted page ${page.file} is still loading in the private reader.`)
+  const shape = editor.getCurrentPageShapes().find(shape => (shape.type as string) === 'html-page')
+  if (!shape) throw new Error(`Submitted page ${page.file} has no isolated reader shape.`)
+  const waiter = whenHtmlIframeLoaded(shape.id, frame.src)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cancelled = () => waiter.dispose()
+  signal.addEventListener('abort', cancelled, { once: true })
+  try {
+    if (signal.aborted) throw new Error('The PDF download was cancelled.')
+    const loaded = await Promise.race([waiter.loaded, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Submitted page ${page.file} did not finish loading.`)), 30000) })])
+    if (!loaded || signal.aborted) throw new Error('The PDF download was cancelled because the reader closed.')
+  } finally { clearTimeout(timer); waiter.dispose(); signal.removeEventListener('abort', cancelled) }
+  const snapshot = await capturePrivatePage(frame, page.identity, signal)
+  page.answerIds = snapshot.answerIds
+  return snapshot
+}

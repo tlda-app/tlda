@@ -1,0 +1,168 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { randomUUID } from 'node:crypto'
+import ts from 'typescript'
+import { privatePageCaptureScript } from '../server/lib/private-page-capture.mjs'
+import { installPrivatePageCapture, sameCaptureIdentity, serializePrivatePage } from '../shared/private-page-capture.mjs'
+import { snapshotResources } from '../shared/html-snapshot-resources.mjs'
+
+const identity = { documentKey: 'submitted-control', file: 'homework.html', resolvedFile: 'homework.html', pageSha256: 'a'.repeat(64), build: null }
+const requestId = '01234567-89ab-4cde-8fab-0123456789ab'
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('normal snapshots carry stylesheet font bytes and report missing resources', async () => {
+  const host = new JSDOM('', { url: 'https://reader.example/' }).window
+  const css = '@font-face{font-family:proof;src:URL("fonts/proof.woff2")} .plot{background:url(../plot.png)}'
+  const calls = []
+  // jsdom's Blob lacks text(); the stylesheet is the ordinary fetch Blob.
+  const load = fail => snapshotResources(host, async url => {
+    calls.push(url)
+    if (url.endsWith('sheet.css')) return { text: async () => css }
+    if (fail && url.endsWith('.woff2')) throw new Error('missing font control')
+    return new host.Blob(['carried bytes'])
+  })
+  try {
+    const linked = []
+    const result = await load(false).carriedStyles({ stylesheets: ['https://reader.example/css/sheet.css'], inline: [] }, host.location.href, linked)
+    assert.deepEqual(linked, [])
+    assert.equal((result.inline[0].match(/data:application\/octet-stream;base64/g) || []).length, 2)
+    assert.ok(calls.includes('https://reader.example/css/fonts/proof.woff2'))
+    assert.ok(calls.includes('https://reader.example/plot.png'))
+    const missing = []
+    const refused = await load(true).carriedStyles({ stylesheets: ['https://reader.example/css/sheet.css'], inline: [] }, host.location.href, missing)
+    assert.match(missing.join(' '), /missing font control/)
+    assert.match(refused.inline[0], /https:\/\/reader.example\/css\/fonts\/proof.woff2/)
+  } finally { host.close() }
+})
+
+test('private capture script is absent without policy and cannot embed a wildcard policy', () => {
+  assert.equal(privatePageCaptureScript(null), '')
+  assert.throws(() => privatePageCaptureScript({ parentOrigins: ['*'], identity }))
+  const source = privatePageCaptureScript({ parentOrigins: ['https://reader.example'], identity })
+  assert.match(source, /^<script>/)
+  assert.match(source, /snapshotResources/)
+  assert.doesNotThrow(() => new Function(source.slice('<script>'.length, -'</script>'.length)))
+  assert.equal(sameCaptureIdentity(identity, { ...identity, build: { buildId: 'new' } }), false)
+  assert.equal(sameCaptureIdentity(identity, { ...identity }), true)
+})
+
+test('snapshot resource credentials use the shared exact-origin transport predicate', async () => {
+  const host = new JSDOM('', { url: 'https://qtm285.github.io/static/' }).window
+  const compile = file => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const transport = {}
+  runInNewContext(compile('../src/classroom/privateTransport.ts'), { exports: transport, window: host, URL,
+    require: () => ({ ACTIVE_CONFIG: { publicationUrl: 'https://qtm285.github.io/static/', database: { http: 'https://database.example', ws: 'wss://database.example' }, store: { http: 'https://private.example', ws: 'wss://private.example' } } }) })
+  for (const url of ['https://private.example/resource.css', 'https://database.example/api', 'wss://private.example/room']) assert.equal(transport.isPrivateTransportUrl(url), true)
+  for (const url of ['https://qtm285.github.io/static/figure.svg', '/static/figure.svg', 'https://private.example.attacker.example/file', 'https://private.example@attacker.example/file', 'https://private.example:444/file']) assert.equal(transport.isPrivateTransportUrl(url), false)
+  const calls = [], appended = [], snapshot = {}
+  let load
+  runInNewContext(compile('../src/sticky/htmlSnapshot.ts'), { exports: snapshot, window: host, URL,
+    fetch: async (url, init) => { calls.push({ url, init }); return { ok: true, blob: async () => new Blob(['carried']) } },
+    require: name => name.endsWith('authToken') ? { appendToken: url => { appended.push(url); return url + '?token=control' } }
+      : name.endsWith('privateTransport') ? transport
+        : name.includes('html-snapshot-resources') ? { snapshotResources: (_, loader) => { load = loader; return { absoluteCssUrls: () => '' } } } : {},
+  })
+  try {
+    snapshot.absoluteCssUrls('', '')
+    await load('https://qtm285.github.io/static/figure.svg')
+    await load('https://private.example/figure.svg')
+    await load('https://private.example.attacker.example/figure.svg')
+    assert.deepEqual(appended, ['https://private.example/figure.svg'])
+    assert.deepEqual(calls.map(call => call.init.credentials), ['omit', 'include', 'omit'])
+    assert.equal(calls[0].url, 'https://qtm285.github.io/static/figure.svg')
+  } finally { host.close() }
+})
+
+test('parent accepts only its frame/request identity and retires navigation/cancellation', async () => {
+  const host = new JSDOM('<iframe src="https://private.example/docs/control/homework.html"></iframe>', { url: 'https://reader.example/' }).window
+  await tick()
+  const frame = host.document.querySelector('iframe'), sent = []
+  frame.contentWindow.postMessage = (data, origin) => sent.push({ data, origin })
+  const compile = file => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const environment = { window: host, document: host.document, DOMParser: host.DOMParser, URL, atob, AbortSignal, crypto: { randomUUID }, MutationObserver: host.MutationObserver, setTimeout, clearTimeout }
+  const assets = {}
+  runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : { readClassroomToken: () => null } })
+  const exported = {}
+  runInNewContext(compile('../src/classroom/privatePageCapture.ts'), { ...environment, exports: exported,
+    require: name => name.includes('shared/private-page-capture') ? { sameCaptureIdentity } : name.endsWith('pdfAssets') ? assets : { readClassroomToken: () => null } })
+  const snapshot = { html: '<html><head></head><body><p id="ans-exr">Submitted work</p></body></html>', cssW: 800, cssH: 1200, linked: [], answerIds: ['ans-exr'] }
+  const reply = (request, overrides = {}, origin = 'https://private.example', source = frame.contentWindow) => host.dispatchEvent(new host.MessageEvent('message', {
+    source, origin, data: { type: 'tlda-private-page-captured', version: 1, requestId: request.requestId, identity, ok: true, snapshot, ...overrides },
+  }))
+  try {
+    const controller = new host.AbortController()
+    let settled = false
+    const result = exported.capturePrivatePage(frame, identity, controller.signal).then(value => { settled = true; return value })
+    const request = sent.at(-1).data
+    assert.equal(sent.at(-1).origin, 'https://private.example')
+    reply(request, {}, 'https://wrong.example'); reply(request, {}, 'https://private.example', {}); reply(request, { requestId: randomUUID() })
+    await tick(); assert.equal(settled, false)
+    reply(request); assert.equal((await result).html, snapshot.html)
+    reply(request); await tick(); assert.equal(settled, true)
+    const moved = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
+    reply(sent.at(-1).data, { identity: { ...identity, pageSha256: 'b'.repeat(64) } })
+    await assert.rejects(moved, /no longer matches/)
+    const cancelled = new host.AbortController()
+    const cancelledResult = exported.capturePrivatePage(frame, identity, cancelled.signal)
+    cancelled.abort(); await assert.rejects(cancelledResult, /cancelled/)
+    const navigating = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
+    frame.dispatchEvent(new host.Event('load')); await assert.rejects(navigating, /navigated/)
+  } finally { host.close() }
+})
+
+test('child binds origin, direct parent, one request and pinned byte/native provenance', async () => {
+  const dom = new JSDOM('', { url: 'https://private.example/docs/submitted-control/homework.html', runScripts: 'outside-only' })
+  const host = dom.window, replies = []
+  const parent = { postMessage: (data, origin) => replies.push({ data, origin }) }
+  Object.defineProperty(host, 'parent', { value: parent })
+  let captures = 0
+  const install = host.eval(`(${installPrivatePageCapture.toString()})`)
+  install({ parentOrigins: ['https://reader.example'], identity }, async () => { captures++; return { html: 'inert-control' } }, null, sameCaptureIdentity)
+  const send = (overrides = {}, origin = 'https://reader.example', source = parent) => host.dispatchEvent(new host.MessageEvent('message', {
+    origin, source, data: { type: 'tlda-private-page-capture', version: 1, requestId, identity, ...overrides },
+  }))
+  try {
+    send({}, 'https://wrong.example'); send({}, 'https://reader.example', {}); send({ requestId: 'bad' }); await tick()
+    assert.equal(captures, 0); assert.equal(replies.length, 0)
+    send(); await tick(); send(); await tick()
+    assert.equal(captures, 1); assert.equal(replies.length, 1)
+    assert.equal(replies[0].origin, 'https://reader.example'); assert.equal(replies[0].data.ok, true)
+  } finally { host.close() }
+
+  for (const changed of [{ pageSha256: 'b'.repeat(64) }, { file: 'sibling.html' }, { build: { buildId: 'moved' } }]) {
+    const window = new JSDOM('', { url: 'https://private.example/', runScripts: 'outside-only' }).window
+    const messages = [], parent = { postMessage: data => messages.push(data) }
+    Object.defineProperty(window, 'parent', { value: parent })
+    window.eval(`(${installPrivatePageCapture.toString()})`)({ parentOrigins: ['https://reader.example'], identity }, () => { throw new Error('Must not capture a mismatched page') }, null, sameCaptureIdentity)
+    window.dispatchEvent(new window.MessageEvent('message', { source: parent, origin: 'https://reader.example', data: { type: 'tlda-private-page-capture', version: 1, requestId, identity: { ...identity, ...changed } } }))
+    await tick(); assert.equal(messages.length, 1); assert.equal(messages[0].ok, false); assert.equal(messages[0].snapshot, undefined); window.close()
+  }
+})
+
+test('pruned image nodes cannot change a retained plot source', async () => {
+  // Focused clone/source diagnostic. Resource conversion and layout are spies,
+  // so this does not claim rendered-page or PDF acceptance.
+  const window = new JSDOM('<button><img src="button.png"></button><img id="plot" src="plot.png"><p id="ans-exr" onclick="alert(1)">Unchanged submitted answer</p><form><textarea>Written answer</textarea><input type="password" value="credential-control"></form><script>credential-control</script><a href="/docs/control?classroomToken=credential-control">A link</a>', { url: 'https://private.example/docs/control/homework.html?classroomToken=credential-control' }).window
+  await tick()
+  for (const image of window.document.images) {
+    Object.defineProperty(image, 'complete', { value: true })
+    Object.defineProperty(image, 'naturalWidth', { value: 20 })
+  }
+  const observed = []
+  const factory = () => ({
+    inlineImage: async image => { observed.push(image.src); image.setAttribute('src', 'data:image/png;base64,AA==') },
+    measuredHeight: async () => 100,
+  })
+  try {
+    const captured = await serializePrivatePage(window.document, new window.AbortController().signal, factory)
+    assert.deepEqual(observed, ['https://private.example/docs/control/plot.png'])
+    assert.match(captured.html, /Unchanged submitted answer/)
+    assert.match(captured.html, /Written answer/)
+    assert.doesNotMatch(captured.html, /credential-control|onclick|<script|<form|<textarea|<input/)
+    assert.deepEqual(captured.answerIds, ['ans-exr'])
+    assert.equal(window.document.querySelectorAll('button img').length, 1)
+  } finally { window.close() }
+})

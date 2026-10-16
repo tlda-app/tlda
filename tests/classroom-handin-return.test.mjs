@@ -4,6 +4,7 @@ import express from 'express'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { strFromU8, unzipSync, zipSync } from 'fflate'
 import { ClassroomStore } from '../server/lib/classroom-store.mjs'
 import { closeProjectStore, initProjectStore, projectDir, readProject, sourceDir, updateProject, writeSourceFileAsync } from '../server/lib/project-store.mjs'
@@ -60,6 +61,9 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
       roomPuts.push({ roomId, records })
       return records.map(record => record.id)
     },
+    readRoomRecords: async roomId => roomPuts.filter(put => put.roomId === roomId).flatMap(put => put.records),
+    listFeedbackRooms: async () => [...new Set(roomPuts.map(put => put.roomId))],
+    resolveSubmissionBuild: async () => ({ buildStatus: 'success' }),
   }))
   const server = await new Promise(resolve => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
@@ -185,7 +189,7 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
     // the student's own layer there.
     const stickyRecordings = path.join(projectDir('hw1-solutions'), 'recordings')
     fs.mkdirSync(stickyRecordings, { recursive: true })
-    fs.writeFileSync(path.join(stickyRecordings, 'rec-mark.json'), JSON.stringify({ id: 'rec-mark', doc: 'hw1-solutions', duration_ms: 1000, events: [] }))
+    fs.writeFileSync(path.join(stickyRecordings, 'rec-mark.json'), JSON.stringify({ id: 'rec-mark', doc: 'hw1-solutions', room: 'doc-hw1-solutions::student::qtm285:instructor', audioMime: 'audio/webm', duration_ms: 1000, events: [] }))
     fs.writeFileSync(path.join(stickyRecordings, 'rec-mark.audio'), 'audio')
     const returned = await request('/assignments/hw1/submissions/ada/return-sticky', 'instructor', {
       method: 'POST',
@@ -226,6 +230,94 @@ test('a common-layer student uses the real hand-in, gradebook, marking, return, 
     assert.equal(files['hw1/ada/written-work.jpg'], undefined)
     assert.equal(files['hw1/ada/superseded-000.bin'], undefined)
     assert.deepEqual(Buffer.from(files['hw1/ada/retained.dat']), Buffer.from(retained))
+
+    // Export the actual copy made by Return, rather than manufacturing a second
+    // interpretation of which recording the recipient should receive.
+    const returnedId = returnedBody.returnedSticky.recordingId
+    const ownExport = await request('/assignments/hw1/mine/export', 'ada')
+    assert.equal(ownExport.status, 200)
+    const ownFiles = unzipSync(new Uint8Array(await ownExport.arrayBuffer()))
+    const manifest = JSON.parse(strFromU8(ownFiles['export.json']))
+    assert.deepEqual(manifest.submissions.map(row => row.studentId), ['ada'])
+    assert.deepEqual(manifest.submissions[0].recordings, [returnedId])
+    assert.equal(manifest.submissions[0].stickyRoots.length, 1)
+    assert.equal(manifest.submissions[0].stickyRoots[0].problemId, 'ans-exr-one')
+    assert.equal(manifest.submissions[0].feedback[0].text, 'Show the last step.')
+    assert.equal(strFromU8(ownFiles[`hw1/ada/_tlda-export/recordings/${returnedId}.audio`]), 'audio')
+    // Wire diagnostics only: absent output is explicit, while native build
+    // absence must not prevent pinning actual legacy output bytes.
+    assert.deepEqual(manifest.submissions[0].pages, [])
+    assert.match(manifest.submissions[0].issues.join(' '), /no rendered page inventory/)
+    const output = path.join(projectDir(submission.contentRef), 'output')
+    fs.mkdirSync(output, { recursive: true })
+    const pageBytes = Buffer.from('<html><head><title>Actual byte pin control</title></head><body>Submitted work</body></html>')
+    fs.writeFileSync(path.join(output, 'homework.html'), pageBytes)
+    fs.writeFileSync(path.join(output, 'page-info.json'), JSON.stringify([{ file: 'homework.html', width: 800, height: 1200 }]))
+    const pinnedExport = await request('/assignments/hw1/mine/export', 'ada')
+    const pinnedFiles = unzipSync(new Uint8Array(await pinnedExport.arrayBuffer()))
+    const pinnedRow = JSON.parse(strFromU8(pinnedFiles['export.json'])).submissions[0]
+    assert.deepEqual(pinnedRow.issues, [])
+    assert.equal(pinnedRow.pages[0].documentKey, submission.contentRef)
+    assert.equal(pinnedRow.pages[0].resolvedFile, 'homework.html')
+    assert.equal(pinnedRow.pages[0].build, null)
+    assert.equal(pinnedRow.pages[0].pageSha256, createHash('sha256').update(pageBytes).digest('hex'))
+    // Changing bytes changes the pin; an absent page cannot keep the old pin.
+    fs.writeFileSync(path.join(output, 'homework.html'), Buffer.concat([pageBytes, Buffer.from('changed')]))
+    const movedExport = await request('/assignments/hw1/mine/export', 'ada')
+    const movedFiles = unzipSync(new Uint8Array(await movedExport.arrayBuffer()))
+    assert.notEqual(JSON.parse(strFromU8(movedFiles['export.json'])).submissions[0].pages[0].pageSha256, pinnedRow.pages[0].pageSha256)
+    fs.unlinkSync(path.join(output, 'homework.html'))
+    const missingPage = await request('/assignments/hw1/mine/export', 'ada')
+    const missingPageFiles = unzipSync(new Uint8Array(await missingPage.arrayBuffer()))
+    const missingPageRow = JSON.parse(strFromU8(missingPageFiles['export.json'])).submissions[0]
+    assert.deepEqual(missingPageRow.pages, [])
+    assert.match(missingPageRow.issues.join(' '), /no rendered output bytes/)
+    fs.writeFileSync(path.join(output, 'homework.html'), pageBytes)
+    assert.ok(!Object.keys(ownFiles).some(name => name.includes('rec-mark.json')))
+    assert.equal((await request('/assignments/hw1/mine/export', 'grace')).status, 404)
+    assert.equal((await request('/assignments/hw1/mine/export', 'instructor')).status, 403)
+    assert.equal((await request('/courses/qtm285/export', 'ada')).status, 403)
+
+    // Two returned roots for one exercise remain two items, even when they
+    // share the same recording graph. Missing metadata must not silently turn
+    // either root into an apparently complete text-only export.
+    roomPuts[0].records.push({ ...roomPuts[0].records[0], id: 'shape:second-return' })
+    const twoRoots = await request('/assignments/hw1/mine/export', 'ada')
+    const twoRootFiles = unzipSync(new Uint8Array(await twoRoots.arrayBuffer()))
+    const twoRootRow = JSON.parse(strFromU8(twoRootFiles['export.json'])).submissions[0]
+    assert.equal(twoRootRow.stickyRoots.length, 2)
+    assert.deepEqual(twoRootRow.stickyRoots.map(root => root.problemId), ['ans-exr-one', 'ans-exr-one'])
+    assert.equal(new Set(twoRootRow.stickyRoots.map(root => root.shapePath)).size, 2)
+    const originalReturnedMetadata = fs.readFileSync(path.join(stickyRecordings, `${returnedId}.json`))
+    fs.unlinkSync(path.join(stickyRecordings, `${returnedId}.json`))
+    const missingMetadata = await request('/assignments/hw1/mine/export', 'ada')
+    const missingMetadataFiles = unzipSync(new Uint8Array(await missingMetadata.arrayBuffer()))
+    const missingMetadataRow = JSON.parse(strFromU8(missingMetadataFiles['export.json'])).submissions[0]
+    assert.equal(missingMetadataRow.feedback.length, 1)
+    assert.equal(missingMetadataRow.stickyRoots.length, 0)
+    assert.match(missingMetadataRow.issues.join(' '), /Feedback recording .* is missing/)
+    fs.writeFileSync(path.join(stickyRecordings, `${returnedId}.json`), originalReturnedMetadata)
+
+    store.addFeedback({ assignmentId: 'hw1', studentId: 'ada', title: 'Still private', text: 'PRIVATE-DRAFT-CONTROL' })
+    await writeSourceFileAsync(submission.contentRef, 'feedback.md', 'STUDENT-ORIGINAL-CONTROL')
+    const afterDraft = await request('/assignments/hw1/mine/export', 'ada')
+    const afterDraftFiles = unzipSync(new Uint8Array(await afterDraft.arrayBuffer()))
+    assert.equal(strFromU8(afterDraftFiles['hw1/ada/feedback.md']), 'STUDENT-ORIGINAL-CONTROL')
+    assert.ok(!Object.values(afterDraftFiles).some(bytes => strFromU8(bytes).includes('PRIVATE-DRAFT-CONTROL')))
+
+    // A nested/prelude edge must not turn a returned root into access to a
+    // sibling student's private layer. Refuse that whole root, visibly.
+    fs.writeFileSync(path.join(stickyRecordings, 'sibling-private.json'), JSON.stringify({ id: 'sibling-private', room: 'doc-hw1-solutions::student::grace', events: [], privateText: 'SIBLING-PRIVATE-CONTROL' }))
+    const returnedPath = path.join(stickyRecordings, `${returnedId}.json`)
+    const returnedMeta = JSON.parse(fs.readFileSync(returnedPath, 'utf8'))
+    fs.writeFileSync(returnedPath, JSON.stringify({ ...returnedMeta, prelude: { recordingId: 'sibling-private', untilMs: 1000 } }))
+    const refusedGraph = await request('/assignments/hw1/mine/export', 'ada')
+    const refusedFiles = unzipSync(new Uint8Array(await refusedGraph.arrayBuffer()))
+    const refusedManifest = JSON.parse(strFromU8(refusedFiles['export.json']))
+    assert.deepEqual(refusedManifest.submissions[0].recordings, [])
+    assert.match(refusedManifest.submissions[0].issues.join(' '), /outside the returned layer/)
+    assert.ok(!Object.values(refusedFiles).some(bytes => strFromU8(bytes).includes('SIBLING-PRIVATE-CONTROL')))
+    assert.ok(!Object.keys(refusedFiles).some(name => name.includes('/recordings/')))
 
     store.upsertAssignment({ id: 'hw2', courseId: 'qtm285', title: 'Homework 2', dueAt: '2026-09-08T20:00:00Z' })
     buildError = new Error('R package missing')

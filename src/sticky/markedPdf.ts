@@ -1,0 +1,39 @@
+import { Box, type Editor } from 'tldraw'
+import { PDFDocument } from 'pdf-lib'
+import { requireReadyPlayers } from './playerEditors'
+
+export type PdfBounds = { x: number; y: number; w: number; h: number }
+
+/** Download the actual player's final work and ink, using its shape renderer. */
+export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds: PdfBounds): Promise<number> {
+  if (![bounds.x, bounds.y, bounds.w, bounds.h].every(Number.isFinite) || bounds.w <= 0 || bounds.h <= 0) throw new Error('The PDF section has invalid page dimensions.')
+  const shapes = editor.getCurrentPageShapes()
+  requireReadyPlayers(editor)
+  const before = pdf.getPageCount()
+  // Keep the marked layout at its recorded size; reflowing the answer would
+  // detach ink from the words it marks. Long answers continue on later pages.
+  const pointsPerPixel = 0.75, margin = 18, pageHeight = 792
+  const tileHeight = (pageHeight - 2 * margin) / pointsPerPixel
+  for (let top = 0; top < bounds.h; top += tileHeight) {
+    const height = Math.min(tileHeight, bounds.h - top)
+    const image = await editor.toImage(shapes, {
+      bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
+      format: 'png', background: true, padding: 0, scale: 1, pixelRatio: 2,
+    })
+    const png = await pdf.embedPng(await image.blob.arrayBuffer())
+    const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
+    page.drawImage(png, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel })
+  }
+  return pdf.getPageCount() - before
+}
+
+export async function saveMarkedPdf(pdf: PDFDocument, filename: string): Promise<void> {
+  if (!pdf.getPageCount()) throw new Error('The PDF has no rendered pages.')
+  const bytes = await pdf.save()
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename.replace(/[^A-Za-z0-9_.-]/g, '_')
+  link.click()
+  requestAnimationFrame(() => URL.revokeObjectURL(url))
+}

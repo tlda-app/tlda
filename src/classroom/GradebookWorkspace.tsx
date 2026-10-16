@@ -6,6 +6,7 @@ import { PAGES_FROM } from '../activeConfig'
 import { FILES_BASE } from '../pageSource'
 import { usePublicationPageInfo } from './usePublicationPageInfo'
 import { CLASSROOM_SESSION_READY } from './privateTransport'
+import { ExportArchiveButton } from './ExportArchiveButton'
 import './ClassroomWorkspace.css'
 
 /**
@@ -210,7 +211,8 @@ export function GradebookWorkspace() {
             <td>{cell?.submittedAt ? new Date(cell.submittedAt).toLocaleString() : '—'}</td>
             <td><span className="statusChip">{cellLabel(cell?.state || 'not-submitted')}</span></td>
             <td>{cell?.contentRef
-              ? ownHref ? <a href={ownHref}>Open your work</a> : <span>{unavailable}</span>
+              ? <>{ownHref ? <a href={ownHref}>Open your work</a> : <span>{unavailable}</span>} <ExportArchiveButton assignmentId={assignment.id} />
+                {cell.state === 'returned' && <a href={openOwn(assignment.id)!}>View submission and download</a>}</>
               : <a href={`?workspace=classroom-work&assignment=${encodeURIComponent(assignment.id)}`}>Hand it in</a>}</td>
           </tr>
         })}</tbody>
@@ -241,6 +243,7 @@ export function GradebookWorkspace() {
   return <main className="classroomWorkspace">
     <header><div><h1>{data.course.title}</h1><div>Submissions and marking</div></div>{counts}</header>
     {publicationNotice}
+    <ExportArchiveButton courseId={courseId} />
     <h2>Submitted homework</h2>
     <table className="classroomTable classroomSubmissionTable">
       <thead><tr><th>Assignment</th><th>Student</th><th>Accepted</th><th>Status</th><th>Build</th><th>Work</th></tr></thead>

@@ -41,6 +41,7 @@ import { PAGES_FROM } from '../activeConfig'
 import { documentBase, FILES_BASE } from '../pageSource'
 import { resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext } from '../PanelContext'
+import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
 import { clearHtmlHeadingOutline, setHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { DeckMidLevel } from './DeckMidLevel'
@@ -682,6 +683,7 @@ export class HtmlPageShapeUtil extends BaseBoxShapeUtil<any> {
 }
 
 function SpatialLodHtmlPage({ shape }: { shape: any }) {
+  const exporting = useContext(ExportPlayback)
   const editor = useEditor()
   const viewportId = useVisibilityViewportId()
   const level = useValue(
@@ -694,7 +696,7 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
     },
     [editor, shape.id, viewportId],
   )
-  if (level === 'map') {
+  if (!exporting && level === 'map') {
     return <HTMLContainer><MapPagePlaceholder shape={shape} /></HTMLContainer>
   }
   // A deck at mid zoom keeps its live page, drawn as a sketch, with the
@@ -779,6 +781,7 @@ function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
 }
 
 function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: boolean }) {
+  const exporting = useContext(ExportPlayback)
   const editor = useEditor()
   const [isDark, setIsDark] = useState(
     () => document.documentElement.dataset.theme === 'dark'
@@ -1009,7 +1012,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // mark it: "why the fuck am i looking at two homeworks side by side". A page
   // the route did not name renders nothing; it keeps its place in the room.
   // The same matcher the document uses to find the routed page.
-  const routedElsewhere = APP_ROUTE?.location
+  const routedElsewhere = !exporting && APP_ROUTE?.location
     ? !presentationLocationMatchesPage(APP_ROUTE, shape.props.source, shape.props.url)
     : false
 
@@ -1940,7 +1943,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // authored under the live root 404s on a project-pages subpath, where the
   // same bytes answer under this copy's base. Re-root render-locally — the
   // room keeps whatever each author wrote, and each reader reads its own.
-  const shapeSrcUrl = PAGES_FROM === 'files' && shape.props.url
+  const shapeSrcUrl = !exporting && PAGES_FROM === 'files' && shape.props.url
     ? resolveShapeUrlForServeBase(shape.props.url, FILES_BASE, window.location.origin)
     : (shape.props.url ?? '')
   // Pass shape ID and auth token to iframe

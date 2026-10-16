@@ -7,9 +7,11 @@
  * edits anything in this document's store. See docs/layer-to-frame.md.
  */
 
-import { BaseBoxShapeUtil } from 'tldraw'
+import { BaseBoxShapeUtil, Box } from 'tldraw'
 import { avStickyProps } from '../../shared/shapes/av-sticky-schema.mjs'
 import { AvStickyShapeBody } from './AvStickyBody'
+import { stickyPlayer, requireSvgShapes } from '../sticky/playerEditors'
+import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 
 export type AvStickyShape = {
   id: string
@@ -36,6 +38,17 @@ export class AvStickyShapeUtil extends BaseBoxShapeUtil<any> {
 
   component(shape: AvStickyShape) {
     return <AvStickyShapeBody shape={shape} />
+  }
+
+  async toSvg(shape: AvStickyShape) {
+    const player = stickyPlayer(this.editor, shape.id)
+    requireSvgShapes(player)
+    const { originX, originY, w, h } = shape.props
+    const exported = await player.getSvgElement(player.getCurrentPageShapes(), {
+      bounds: new Box(originX, originY, w, Math.max(1, h - STICKY_TRANSPORT_H)), padding: 0, background: false,
+    })
+    if (!exported) throw new Error('A nested marked recording could not be rendered; no PDF was produced.')
+    return <g dangerouslySetInnerHTML={{ __html: exported.svg.outerHTML }} />
   }
 
   getIndicatorPath(shape: AvStickyShape) {

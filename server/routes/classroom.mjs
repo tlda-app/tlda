@@ -2,9 +2,9 @@ import { Router, urlencoded } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
 import { embeddedClassroomToken, installClassroomReaderSessionRoutes, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
-import { readdir, readFile } from 'node:fs/promises'
-import { join, relative } from 'node:path'
-import { zipSync, strToU8 } from 'fflate'
+import { join } from 'node:path'
+import { zipSync } from 'fflate'
+import { buildClassroomExport } from '../lib/classroom-export.mjs'
 import { createProject, readProject, projectDir, replaceSourceFilesAsync, sourceDir, sourceLifecycleStore } from '../lib/project-store.mjs'
 import { projectRevisionStatus } from '../lib/source-lifecycle.mjs'
 import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
@@ -159,25 +159,6 @@ function deviceTransferUrl(req, courseId, transferCode, { returnPath = '', proje
   url.searchParams.set('transfer', transferCode)
   if (project) url.searchParams.set('project', project)
   return url.toString()
-}
-
-// Everything the student uploaded, in the shape they uploaded it. Deliberately
-// not listSourceFiles, which filters by client-source ownership rules — an
-// export that quietly omitted a file would defeat its own purpose.
-async function walkSubmissionFiles(dir, base = dir) {
-  const found = []
-  let entries
-  try {
-    entries = await readdir(dir, { withFileTypes: true })
-  } catch {
-    return found  // a submission recorded but never materialised — the index still lists it
-  }
-  for (const entry of entries) {
-    const full = join(dir, entry.name)
-    if (entry.isDirectory()) found.push(...await walkSubmissionFiles(full, base))
-    else found.push(relative(base, full))
-  }
-  return found
 }
 
 /**
@@ -436,7 +417,7 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, readerUrls = [], resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, readRoomRecords = null, listFeedbackRooms = null, readerUrls = [], resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
   router.use((req, res, next) => {
     // Confirmation uses a normal top-level form, not a script-driven bounce.
@@ -856,59 +837,39 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     res.json({ ...status, viewer: { role: p.role } })
   })
 
-  // The safety net: everything students submitted, plus whatever has been said
-  // back to them, as one archive that opens without tlda. It exists so the
-  // interface can be trusted before anyone has reason to trust it, which means
-  // the export must not depend on the app being up, the database being
-  // readable, or this code being present later. Plain files and plain text.
-  router.get('/courses/:courseId/export', instructor, async (req, res) => {
-    const { courseId } = req.params
-    const course = store.getCourse(courseId)
-    if (!course) return res.status(404).json({ error: 'Course not found' })
-
+  const sendExport = async (req, res, course, students, assignments, filename) => {
     try {
-      const students = store.listStudents(courseId)
-      const assignments = store.listAssignments(courseId)
-      const files = {}
-      const index = [`# ${course.title}`, '', `Exported ${new Date().toISOString()}.`, '',
-        'Every folder below is one student\'s submitted work for one assignment,',
-        'exactly as they uploaded it. `feedback.md` is what was written back to',
-        'them. Nothing here needs tlda to read.', '']
-
-      for (const assignment of assignments) {
-        index.push(`## ${assignment.title} (${assignment.id}) — due ${assignment.dueAt}`, '')
-        for (const student of students) {
-          const submission = store.getSubmission(assignment.id, student.id, { includeDrafts: true })
-          if (!submission) {
-            index.push(`- ${student.displayName} (${student.id}) — **not submitted**`)
-            continue
-          }
-          index.push(`- ${student.displayName} (${student.id}) — ${submission.gradingStatus}, submitted ${submission.submittedAt}`)
-
-          const root = `${assignment.id}/${student.id}`
-          const dir = sourceDir(submission.contentRef)
-          for (const relativePath of await walkSubmissionFiles(dir)) {
-            files[`${root}/${relativePath}`] = new Uint8Array(await readFile(join(dir, relativePath)))
-          }
-          if (submission.feedback.length) {
-            const notes = submission.feedback.map(mark =>
-              `## ${mark.title}\n\n_${mark.visibility === 'returned' ? 'Returned to the student' : 'Draft, not yet returned'}_\n\n${mark.text}\n`)
-            files[`${root}/feedback.md`] = strToU8(`# Feedback for ${student.displayName} — ${assignment.title}\n\n${notes.join('\n')}`)
-          }
-        }
-        index.push('')
-      }
-
-      files['README.md'] = strToU8(index.join('\n'))
+      if (typeof readRoomRecords !== 'function' || typeof listFeedbackRooms !== 'function') throw new Error('Feedback layer reads are not configured; no export was produced.')
+      const { files } = await buildClassroomExport({ store, principal: req.classroomPrincipal, course, students, assignments,
+        sourceDir, projectDir, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild })
       const archive = Buffer.from(zipSync(files))
+      res.setHeader('Cache-Control', 'private, no-store')
       res.setHeader('Content-Type', 'application/zip')
-      res.setHeader('Content-Disposition', `attachment; filename="${courseId}-submissions.zip"`)
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
       res.setHeader('Content-Length', archive.length)
       res.end(archive)
     } catch (error) {
-      console.error(`[classroom] export failed for ${courseId}:`, error)
+      console.error(`[classroom] export failed for ${course.id}:`, error)
       res.status(500).json({ error: `The export could not be built: ${error.message}` })
     }
+  }
+
+  router.get('/courses/:courseId/export', instructor, async (req, res) => {
+    const course = store.getCourse(req.params.courseId)
+    if (!course) return res.status(404).json({ error: 'Course not found' })
+    return sendExport(req, res, course, store.listStudents(course.id), store.listAssignments(course.id), `${course.id}-submissions.zip`)
+  })
+
+  // The recipient is resolved from their identity, never a caller-supplied
+  // student id. The builder sees only their row and returned feedback.
+  router.get('/assignments/:assignmentId/mine/export', async (req, res) => {
+    const principal = req.classroomPrincipal
+    const assignment = store.getAssignment(req.params.assignmentId)
+    if (!assignment) return res.status(404).json({ error: 'Assignment not found' })
+    if (principal.role !== 'student' || principal.courseId !== assignment.courseId) return res.status(403).json({ error: 'Only the student may download their own work here' })
+    const student = store.getStudent(principal.studentId)
+    if (!store.getSubmission(assignment.id, student.id)) return res.status(404).json({ error: 'Submission not found' })
+    return sendExport(req, res, store.getCourse(assignment.courseId), [student], [assignment], `${assignment.id}-my-work.zip`)
   })
 
   // The assignment as he marks it: each problem, and every student's answer to

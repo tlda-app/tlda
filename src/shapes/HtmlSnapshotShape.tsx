@@ -10,6 +10,7 @@
 import { BaseBoxShapeUtil } from 'tldraw'
 import { htmlSnapshotProps } from '../../shared/shapes/html-snapshot-schema.mjs'
 import { HtmlSnapshotBody } from './HtmlSnapshotBody'
+import { htmlForPdf } from '../sticky/pdfAssets'
 
 export type HtmlSnapshotShape = {
   id: string
@@ -34,6 +35,19 @@ export class HtmlSnapshotShapeUtil extends BaseBoxShapeUtil<any> {
 
   component(shape: HtmlSnapshotShape) {
     return <HtmlSnapshotBody shape={shape} />
+  }
+
+  async toSvg(shape: HtmlSnapshotShape) {
+    const { w, h, cssW, cssH, html } = shape.props
+    const parsed = new DOMParser().parseFromString(await htmlForPdf(html, true), 'text/html')
+    parsed.querySelectorAll('script').forEach(script => script.remove())
+    // SVG foreignObject contains the same complete XHTML document, including
+    // body/html rules and carried images; a bare text fragment loses its CSS.
+    parsed.documentElement.style.width = `${cssW}px`
+    parsed.documentElement.style.height = `${cssH}px`
+    parsed.documentElement.style.transform = `scale(${cssW > 0 ? w / cssW : 1})`
+    parsed.documentElement.style.transformOrigin = '0 0'
+    return <foreignObject width={w} height={h} dangerouslySetInnerHTML={{ __html: new XMLSerializer().serializeToString(parsed.documentElement) }} />
   }
 
   getIndicatorPath(shape: HtmlSnapshotShape) {
