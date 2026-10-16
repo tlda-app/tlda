@@ -257,6 +257,9 @@ COPY server/unified-server.mjs ./server/
 COPY server/qualifications-default.json ./server/qualifications-default.json
 COPY server/build-info.json ./server/build-info.json
 COPY shared/ ./shared/
+# Hosted readers reuse these document and history modules at server boot.
+COPY mcp-server/lib/document-reader.mjs mcp-server/lib/document-tools.mjs mcp-server/lib/view-result.mjs mcp-server/lib/deck-capture.mjs mcp-server/lib/document-view.mjs ./mcp-server/lib/
+COPY src/fleet/thread-markdown.mjs src/fleet/chat-card-markdown.mjs src/fleet/build-failure-retention.mjs ./src/fleet/
 # Build pipeline shells out to /app/scripts/*.mjs (extract-synctex-lookup,
 # compute-proof-pairing, patch-svg-images, …). Without these the synctex lookup
 # never generates → highlights don't resolve to source lines.
