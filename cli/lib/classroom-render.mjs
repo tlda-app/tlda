@@ -57,7 +57,7 @@ function includeClosure(root, start) {
     const source = readText(path.join(root, relativePath))
     const base = path.dirname(relativePath)
     for (const include of qmdIncludes(source)) {
-      pending.push(path.normalize(path.join(base, include)))
+      pending.push(path.normalize(include.startsWith('/') ? include.slice(1) : path.join(base, include)))
     }
   }
   return [...copied].sort()
