@@ -65,13 +65,19 @@ test('confirmation GET does not consume; POST is course/Origin bound, atomic and
   request.query = { code: 'code', returnTo }
   const get = response(); routes.get(`GET ${path}`)(request, get)
   assert.equal(get.code, 200)
+  assert.equal(get.headers['Referrer-Policy'], 'same-origin')
+  assert.equal(get.headers['Cache-Control'], 'private, no-store')
+  assert.match(get.headers['Content-Security-Policy'], /form-action 'self'/)
   assert.equal(store.db.prepare('SELECT redeemed_at FROM instructor_browser_handoffs').get().redeemed_at, null)
   request.method = 'POST'; request.body = { code: 'code', returnTo }
   request.headers.origin = 'https://attacker.example.test'
   const denied = response(); routes.get(`POST ${path}`)(request, denied); assert.equal(denied.code, 403)
+  request.headers.origin = 'null'
+  const nullOrigin = response(); routes.get(`POST ${path}`)(request, nullOrigin); assert.equal(nullOrigin.code, 403)
   request.headers.origin = 'https://backend.example.test'
   const post = response(); routes.get(`POST ${path}`)(request, post)
   assert.equal(post.code, 303); assert.equal(post.location, returnTo)
+  assert.equal(post.headers['Referrer-Policy'], 'no-referrer')
   assert.equal(post.headers['Set-Cookie'].length, 2)
   assert.match(post.headers['Set-Cookie'][1], /HttpOnly; Secure; SameSite=None; Path=\//)
   assert.ok(store.instructorForToken('first-party'))
@@ -81,6 +87,9 @@ test('confirmation GET does not consume; POST is course/Origin bound, atomic and
   assert.throws(() => validatedReaderReturn(`${reader}app.html?classroomToken=secret`, [reader]))
   const identity = response(); request.query = { course: 'other' }; request.headers.cookie = `${EMBEDDED_CLASSROOM_COOKIE}=embedded`
   routes.get('GET /identity-session')(request, identity); assert.equal(identity.code, 401)
+  request.query = { parentOrigin: new URL(reader).origin, course: 'course' }
+  const frame = response(); routes.get('GET /identity-frame')(request, frame)
+  assert.equal(frame.headers['Referrer-Policy'], 'no-referrer')
 })
 
 test('dual-session creation rolls back if either insert fails', t => {
@@ -101,5 +110,11 @@ test('credentialed CORS is exact and cookie writes/socket origins are independen
   const denied = response(); middleware(request, denied, () => assert.fail('unapproved cookie write passed'))
   assert.equal(denied.code, 403); assert.equal(denied.headers['Access-Control-Allow-Credentials'], undefined)
   assert.equal(classroomSocketOriginAllowed(request), false)
+  request.headers.origin = 'null'
+  const nullOrigin = response(); middleware(request, nullOrigin, () => assert.fail('null-Origin cookie write passed'))
+  assert.equal(nullOrigin.code, 403)
+  request.headers.origin = 'https://backend.example.test'
+  const sameOrigin = response(); let sameOriginNext = false; middleware(request, sameOrigin, () => { sameOriginNext = true })
+  assert.ok(sameOriginNext)
   request.headers.origin = new URL(reader).origin; assert.equal(classroomSocketOriginAllowed(request), true)
 })
