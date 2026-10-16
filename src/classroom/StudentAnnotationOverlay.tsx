@@ -1,5 +1,5 @@
-import { useMemo, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
-import { CollaboratorCursorOverlayUtil, Tldraw, Vec, react, useValue, type Editor, type TLStore, type TLStoreWithStatus } from 'tldraw'
+import { useCallback, useMemo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { CollaboratorCursorOverlayUtil, Tldraw, Vec, atom, react, useValue, type Editor, type TLShape, type TLStore, type TLStoreWithStatus } from 'tldraw'
 import { useSync } from '@tldraw/sync'
 import { STORE_WS, LICENSE_KEY } from '../activeConfig'
 import { appendToken } from '../authToken'
@@ -82,6 +82,13 @@ function mirror(name: string, observe: () => unknown, write: () => void): () => 
 
 class LayerWithoutCollaboratorCursor extends CollaboratorCursorOverlayUtil {
   override isActive() { return false }
+}
+
+function nativeSolutionCopyIds(): ReadonlySet<string | undefined> {
+  const sticky = getStickySession()
+  return new Set(sticky.marks
+    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape)).map(shape => shape.id)
+    : [])
 }
 
 
@@ -190,10 +197,17 @@ export function AnnotationLayerCanvas({
   const currentToolId = useValue('overlay tool', () => bookEditor?.getCurrentToolId() ?? 'select', [bookEditor])
   const capturing = isWriteTarget && markingLayerCaptures(currentToolId)
   const [overlayEditor, setOverlayEditor] = useState<Editor | null>(null)
-  const sticky = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const nativeSolutionCopies = new Set(sticky.marks
-    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape)).map(shape => shape.id)
-    : [])
+  // tldraw recreates the editor when getShapeVisibility changes identity.
+  // Keep that function stable while its computed visibility cache observes
+  // the current sticky's solution-copy IDs through an atom.
+  const nativeSolutionCopies = useMemo(() => atom('native marking solution copies', nativeSolutionCopyIds()), [])
+  useEffect(() => {
+    const update = () => { nativeSolutionCopies.set(nativeSolutionCopyIds()) }
+    update()
+    return subscribeStickySession(update)
+  }, [nativeSolutionCopies])
+  const getShapeVisibility = useCallback((shape: TLShape) =>
+    nativeSolutionCopies.get().has(shape.id) ? 'hidden' : 'inherit', [nativeSolutionCopies])
   // A marking sticky sits beside its solution as THIS reader's page lays it out.
   useAnchoredStickies(overlayEditor, bookEditor)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
@@ -368,7 +382,7 @@ export function AnnotationLayerCanvas({
         licenseKey={LICENSE_KEY}
         tools={tools}
         overlayUtils={overlayUtils}
-        getShapeVisibility={shape => nativeSolutionCopies.has(shape.id) ? 'hidden' : 'inherit'}
+        getShapeVisibility={getShapeVisibility}
         hideUi
         // tldraw runs what `onMount` returns when the editor goes, so the
         // teardown is where the reference is dropped. Nothing may hold a
