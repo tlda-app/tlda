@@ -35,5 +35,7 @@ test('no bindings supplies no sources and a root cannot escape its binding', () 
 test('bound selection cannot silently fall back to local declarations without its generator', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-bound-selection-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  await assert.rejects(deriveCourseBookSpec(root, { sourceBindings: {} }), /requires bin\/generate-index\.py/)
+  await assert.rejects(async () => {
+    await deriveCourseBookSpec(root, { sourceBindings: {} })
+  }, /requires bin\/generate-index\.py/)
 })
