@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { setTimeout as delay } from 'node:timers/promises'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
+import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -26,6 +27,7 @@ export const HOSTED_TOOLS = [
 
 export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat, documents }) {
   validateHostedEventsConfig(config)
+  const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
   // A bearer holder must not be able to mint proof of fetching an item. This
   // server-only key intentionally expires all outstanding receipts on restart.
@@ -119,6 +121,10 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function tool(binding, name, args = {}) {
     if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
     if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
+    if (['tasks', 'thread'].includes(name)) {
+      try { return await fleetReader.tool(binding, name, args) }
+      catch (error) { if (error.code === -32602) throw rpcError(-32602, error.message); throw error }
+    }
     if (['documents', 'ref', 'view'].includes(name)) {
       if (!documents) throw rpcError(-32602, 'Document reader is unavailable')
       try { return await documents.tool(binding, name, args, { active: () => allowed(binding) }) }
@@ -222,5 +228,5 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
   return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, toolResult,
-    tools: binding => [...HOSTED_TOOLS, ...(documents?.tools(binding) || [])], notify, publicBinding }
+    tools: binding => [...HOSTED_TOOLS, ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

@@ -5708,6 +5708,25 @@ export class FleetStore {
     return FleetStore.hydrateEvents(this._getEventsForTask.all(taskId, Math.min(Math.max(limit, 1), 500)));
   }
 
+  // Read the same canonical events as local history, using IDs so equal
+  // timestamps cannot lose rows between pages. No receipt or heartbeat writes.
+  getFleetEventsPage({ agent = null, taskId = null, beforeId = Number.MAX_SAFE_INTEGER, limit = 51, types = null } = {}) {
+    const size = Math.max(1, Math.min(Number(limit) || 51, 101));
+    if ((!agent && !taskId) || (agent && taskId) || !Number.isSafeInteger(beforeId) || beforeId < 1) throw new Error('Invalid fleet event page');
+    const typeSql = types?.length ? ` AND type IN (${types.map(() => '?').join(',')})` : '';
+    if (agent) {
+      const addressed = this._queryAgentEventsForSearch({ agent, beforeId, limit: size, types });
+      // Task transitions may have an actor but no sender or recipients.
+      const owned = FleetStore.hydrateEvents(this.db.prepare(
+        `SELECT ${this._EVT} FROM events WHERE agent_id = ? AND id < ?${typeSql} ORDER BY id DESC LIMIT ?`
+      ).all(agent, beforeId, ...(types || []), size));
+      return [...new Map([...addressed, ...owned].map(event => [event.id, event])).values()].sort((a, b) => b.id - a.id).slice(0, size);
+    }
+    return FleetStore.hydrateEvents(this.db.prepare(
+      `SELECT ${this._EVT} FROM events WHERE task_id = ? AND id < ?${typeSql} ORDER BY id DESC LIMIT ?`
+    ).all(taskId, beforeId, ...(types || []), size));
+  }
+
   /**
    * Source-file edits recorded for one project in a time window, oldest first.
    *

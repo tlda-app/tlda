@@ -180,6 +180,55 @@ broaden the allowlist to make a failed destination work. Resolve and approve the
 exact target before activating callbacks. A Mac role uses [guarded role deployment](../scripts/imac-role/README.md);
 [Fly deployment](live-deploy.md) does not update that role.
 
+## Optional read-only fleet inspection
+
+The source candidate adds `fleetRead: true` on an existing hosted binding. Omitted
+or false leaves its catalog and access unchanged. This is fleet-wide task/event
+visibility, matching local agents; it requires explicit scope approval before
+activation. It does not change document authorization (`documentRead`), message
+subscriptions, credentials, task ownership, heartbeat or canonical read state.
+
+| Tool | Bounded read contract |
+| --- | --- |
+| `tasks` | `{limit?, cursor?}` lists active tasks with canonical owner, delegator, status, timestamps and task-detail reference; maximum 50, default 20. Returns `total`, `has_more`, `next_cursor`, and `observed_at`. `{task_id, offset?}` reads the complete current task record, including brief, blockers, criteria and recorded checkpoints/reports. |
+| `thread` | Select exactly one of `{agent_id}`, `{task_id}`, `{message_id}`. An agent ID reads all traffic involving that canonical identity, including owned task transitions; it is not the local tool's two-party `agent` shorthand. Task selection reads events explicitly attached to that task. Lists accept `limit?` (1–50, default 20), `before_id?`, and `types?`; use `types: ["activity"]` for recorded tool calls. Pages select newest IDs, display ascending IDs, and return `has_more`/`next_before_id`. ID order is insertion order; backfilled timestamps can differ. |
+
+Task descriptions and history bodies are previews capped at 1,600 characters;
+`text_truncated` reports that cap. History uses the same tool/card Markdown
+emitter as local thread reads, with explicit argument/result preview limits.
+Recipient previews cap at 20 and report their total/omission. Read full records
+using `tasks({task_id})` or `thread({message_id})`: `content` is a JSON text window
+of at most 24,000 UTF-16 characters, with `offset`, `total_chars`, `next_offset`,
+and a SHA-256 `revision`. Continuation must send that `revision` with the next
+offset; a changed record refuses rather than mixing versions. Restart at offset
+zero after a change. Concatenate windows before parsing. This preserves exact stored metadata and
+recorded tool inputs/results; a missing recorded result remains missing evidence.
+Task status alone is not verification of the work it describes. Reads never
+acknowledge inbox messages or claim a task.
+
+The intended cloud interaction is an ordinary request to inspect progress: the
+assistant lists tasks, follows the owner/task/event references, and reads complete
+records where needed. For documents it uses the existing `documents` → `ref` →
+`view` → completion-inbox/native-image path. Users need no file uploads or new
+frontend controls. Tool installation, stored-catalog refresh and actual hosted
+image inspection remain acceptance requirements.
+
+Source checks use the real fleet store worker and hosted HTTP router with isolated
+test state; they do not certify a deployed connector or actual hosted model turn:
+
+```sh
+node --test server/lib/hosted-fleet-reader.test.mjs server/lib/hosted-documents.test.mjs server/lib/hosted-events.test.mjs
+```
+
+Activation requires review and integration of this source and the existing reader
+candidate, approval of `fleetRead: true` for the intended existing binding, the
+reader's previously specified document configuration/browser provisioning, an
+authorized canonical deployment/restart, and a catalog refresh. Keep identity,
+thread, credential and event subscriptions unchanged. In the actual hosted chat,
+verify current ownership against TLDA, read a real agent's recorded tool activity,
+follow continuation on a long record, and inspect chapter/deck native images.
+These live operations are not performed by the source tests.
+
 ## Protocol and tools
 
 The endpoint implements the small MCP `2026-07-28` HTTP surface required by
