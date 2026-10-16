@@ -121,7 +121,10 @@ function frontPort(port, upstreamPort = null) {
     client.on('error', () => server_.destroy())
     server_.on('error', () => client.destroy())
     client.on('close', () => server_.destroy())
-    server_.on('close', () => client.destroy())
+    // pipe() ends the client after a clean upstream EOF, flushing queued bytes.
+    // Destroy only an interrupted upstream; destroying on every close truncates
+    // the final buffered response bytes when the downstream is slower.
+    server_.on('close', () => { if (!server_.readableEnded) client.destroy() })
     client.resume()
   }).catch((err) => {
     console.error(`[edge] gave up after ${Date.now() - startedAt}ms: ${err.message}`)
