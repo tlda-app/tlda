@@ -48,7 +48,12 @@ export class AvStickyShapeUtil extends BaseBoxShapeUtil<any> {
       bounds: new Box(originX, originY, w, Math.max(1, h - STICKY_TRANSPORT_H)), padding: 0, background: false,
     })
     if (!exported) throw new Error('A nested marked recording could not be rendered; no PDF was produced.')
-    return <g dangerouslySetInnerHTML={{ __html: exported.svg.outerHTML }} />
+    // Preserve the nested snapshot document roots without reparsing them as
+    // HTML fragments. Clone before the nested export's React root unmounts.
+    const svg = exported.svg.cloneNode(true)
+    return <g ref={element => {
+      if (element) element.replaceChildren(svg)
+    }} />
   }
 
   getIndicatorPath(shape: AvStickyShape) {

@@ -47,7 +47,11 @@ export class HtmlSnapshotShapeUtil extends BaseBoxShapeUtil<any> {
     parsed.documentElement.style.height = `${cssH}px`
     parsed.documentElement.style.transform = `scale(${cssW > 0 ? w / cssW : 1})`
     parsed.documentElement.style.transformOrigin = '0 0'
-    return <foreignObject width={w} height={h} dangerouslySetInnerHTML={{ __html: new XMLSerializer().serializeToString(parsed.documentElement) }} />
+    // HTML fragment parsing drops html/head/body, including the recorded theme
+    // and background. Keep the document nodes intact through SVG serialization.
+    return <foreignObject width={w} height={h} ref={element => {
+      if (element) element.replaceChildren(parsed.documentElement)
+    }} />
   }
 
   getIndicatorPath(shape: HtmlSnapshotShape) {

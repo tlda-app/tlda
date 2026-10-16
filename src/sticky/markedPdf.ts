@@ -18,7 +18,7 @@ export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds
     const height = Math.min(tileHeight, bounds.h - top)
     const image = await editor.toImage(shapes, {
       bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
-      format: 'png', background: true, padding: 0, scale: 1, pixelRatio: 2,
+      format: 'png', background: true, darkMode: false, padding: 0, scale: 1, pixelRatio: 2,
     })
     const png = await pdf.embedPng(await image.blob.arrayBuffer())
     const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
