@@ -221,6 +221,51 @@ test('unrelated touch cancellation preserves the active browse Pencil hold and t
   } finally { detach(); surface.remove(); editor.dispose() }
 })
 
+test('entering the browse iframe preserves the first tap and hold, while leaving the app cancels', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  let appFocused = true
+  t.mock.method(document, 'hasFocus', () => appFocused)
+  const { editor } = setup()
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } })
+  frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 }) as DOMRect
+  const body = frame.contentDocument!.body
+  let captured = false
+  body.setPointerCapture = () => { captured = true }
+  body.hasPointerCapture = () => captured
+  body.releasePointerCapture = () => { captured = false }
+  editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+  togglePencilBrowse(editor)
+  const detach = attachBrowsePencilGestures(editor, frame.contentDocument!, frame)
+  try {
+    penEvent(body, 'pointerdown', 100, 100)
+    // Native focus enters the iframe after the first pointerdown. The parent
+    // window blurs while its document still has focus within the application.
+    window.dispatchEvent(new dom.window.Event('blur'))
+    penEvent(body, 'pointerup', 100, 100)
+    t.mock.timers.tick(100)
+    penEvent(body, 'pointerdown', 102, 102)
+    penEvent(body, 'pointerup', 102, 102)
+    assert.equal(editor.getCurrentToolId(), 'draw', 'the first pair entering the iframe restores drawing')
+    assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
+    togglePencilBrowse(editor)
+    penEvent(body, 'pointerdown', 100, 100)
+    window.dispatchEvent(new dom.window.Event('blur'))
+    t.mock.timers.tick(1000)
+    assert.equal(editor.getCurrentToolId(), 'eraser', 'iframe focus does not cancel the pending hold')
+    appFocused = false
+    window.dispatchEvent(new dom.window.Event('blur'))
+    assert.equal(editor.getCurrentToolId(), 'select', 'leaving the app cancels the temporary eraser')
+    assert.equal(captured, false)
+    penEvent(body, 'pointerdown', 100, 100)
+    window.dispatchEvent(new dom.window.Event('blur'))
+    t.mock.timers.tick(1000)
+    assert.equal(editor.getCurrentToolId(), 'select', 'leaving the app also cancels a pending hold')
+    assert.equal(editor.getCurrentPageShapes().length, 0)
+  } finally { detach(); frame.remove(); editor.dispose() }
+})
+
 test('moving ink cancels hold; a later tap pair removes only its own dots and toggles browse', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor, pointer } = setup()

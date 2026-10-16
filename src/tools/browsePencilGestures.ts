@@ -100,17 +100,19 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
   }
   const click = (e: Event) => { if (suppressClick) consume(e) }
   const context = (e: Event) => { if (active && !active.moved) consume(e) }
+  // Entering an iframe blurs the parent window while the app still has focus.
+  const blur = () => { if (!document.hasFocus()) cancel() }
   const visibility = () => { if (document.hidden) cancel() }
   const cancelPointer = (event: Event) => { if (active?.down.pointerId === (event as PointerEvent).pointerId) cancel() }
   const listeners = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: cancelPointer, lostpointercapture: cancelPointer, click, dblclick: click, contextmenu: context }
   for (const [name, handler] of Object.entries(listeners)) surface.addEventListener(name, handler, true)
-  window.addEventListener('blur', cancel)
+  window.addEventListener('blur', blur)
   document.addEventListener('visibilitychange', visibility)
   return () => {
     cancel()
     clearTimeout(clickTimer)
     for (const [name, handler] of Object.entries(listeners)) surface.removeEventListener(name, handler, true)
-    window.removeEventListener('blur', cancel)
+    window.removeEventListener('blur', blur)
     document.removeEventListener('visibilitychange', visibility)
   }
 }
