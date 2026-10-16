@@ -107,7 +107,8 @@ checkout. No app runs from a candidate or prior-checkout path.
 Service logs are checked before each child starts or restarts, when no service
 child holds the log descriptor. At `TLDA_LOG_MAX_BYTES` (default 128 MiB), the existing
 file is archived under a unique name, preserving all generations; `TLDA_LOG_KEEP`
-does not discard role logs. A failed archive retries before starting the child.
+does not discard role logs. An archive failure is reported in the log; the child
+still starts and appends without discarding the existing bytes.
 This limits growth across service opens, not during an uninterrupted run, and
 does not cap total archived bytes. Log deletion or export requires a separate
 retention decision.

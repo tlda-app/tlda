@@ -115,3 +115,55 @@ wait "$(cat "$ROLE/run/probe.pid")"
   assert.ok(bytes.some(buffer => buffer.includes(Buffer.from(`stdout ${firstPid} `)) && buffer.includes(Buffer.from(`stderr ${firstPid}\n`))))
   assert.ok(fs.readFileSync(file, 'utf8').includes(`stdout ${secondPid} `))
 })
+
+test('actual launcher still starts its real writer when the archive helper is missing', { timeout: 10000 }, async t => {
+  const root = fs.mkdtempSync(join(tmpdir(), 'role-log-failure-'))
+  let shell
+  t.after(async () => {
+    if (shell) {
+      try { process.kill(-shell.pid, 'SIGTERM') } catch (error) {
+        if (error.code !== 'ESRCH') throw error
+      }
+      if (shell.exitCode === null && shell.signalCode === null) await once(shell, 'exit')
+    }
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  for (const dir of ['log', 'run', 'bin']) fs.mkdirSync(join(root, dir))
+  fs.writeFileSync(join(root, 'bin/role-ports.sh'), 'wait_for_ports_free() { return 0; }\n')
+  const file = join(root, 'log/probe.log')
+  const old = 'existing evidence\n'.repeat(40)
+  fs.writeFileSync(file, old)
+  const producer = join(root, 'producer.mjs')
+  fs.writeFileSync(producer, "process.stdout.write('real writer '+process.pid+'\\n'); setInterval(()=>{},1000);\n")
+  const source = fs.readFileSync(join(checkout, 'scripts/imac-role/role-start.sh'), 'utf8')
+  const launch = source.match(/^launch\(\) \{[\s\S]*?^\}/m)?.[0]
+  assert.ok(launch)
+  shell = spawn('sh', ['-c', `
+ROLE='${root}'
+CHECKOUT='${root}/missing-checkout'
+${launch}
+launch probe probe "exec '${process.execPath}' '${producer}'" 0
+wait "$(cat "$ROLE/run/probe.pid")"
+`], {
+    detached: true,
+    env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, TLDA_LOG_MAX_BYTES: '128' },
+    stdio: 'ignore',
+  })
+  const deadline = Date.now() + 3000
+  let pid = 0
+  while (Date.now() < deadline) {
+    const pidFile = join(root, 'run/probe.child.pid')
+    if (fs.existsSync(pidFile)) {
+      pid = Number(fs.readFileSync(pidFile, 'utf8'))
+      if (pid && fs.readFileSync(file, 'utf8').includes(`real writer ${pid}\n`)) break
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.ok(pid, 'rotation failure must not block the service child')
+  const text = fs.readFileSync(file, 'utf8')
+  assert.ok(text.startsWith(old), 'all prior bytes remain at the writable current path')
+  assert.ok(text.includes(`real writer ${pid}\n`), 'PID file names the real child')
+  assert.match(text, /Cannot find module.*rotate-role-log/)
+  assert.match(text, /log archive failed; starting child with existing log/)
+  assert.deepEqual(fs.readdirSync(join(root, 'log')), ['probe.log'])
+})
