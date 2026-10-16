@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, relative, resolve } from 'node:path'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { renderPublishedShell } from './publish-copy.mjs'
+import { hasDocumentBridge, injectBridge, injectSlidesBridge } from './html-injector.mjs'
 
 // serve-static-dir.mjs — the pic-static box is a file server, not a tlda server.
 // Serves one directory of prebuilt static files (an rsynced copy of the built
@@ -97,6 +98,30 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
       return res.redirect(302, `${base}/app.html?${params}`)
     }
     return sendShell(req, res)
+  })
+
+  // Previously published HTML may predate the build-time bridge. Attach the
+  // same instrumentation only to canvas responses, leaving native bytes alone.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.query?._tldaShape == null) return next()
+    let path
+    try { path = decodeURIComponent(req.path) } catch { return next() }
+    if (!/\.html?$/i.test(path) || path.split('/').some(part => part.startsWith('.'))) return next()
+    const file = resolve(dir, `.${path}`)
+    const inside = relative(resolve(dir), file)
+    if (inside.startsWith('..')) return next()
+    try {
+      if (!statSync(file).isFile()) return next()
+      const html = readFileSync(file, 'utf8')
+      if (hasDocumentBridge(html)) return next()
+      const isDeck = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
+      res.set('Cache-Control', 'no-cache')
+      return res.type('html').send(isDeck
+        ? injectSlidesBridge(html, { publication: true })
+        : injectBridge(html, '', '', { publication: true }))
+    } catch (error) {
+      return error.code === 'ENOENT' || error.code === 'ENOTDIR' ? next() : next(error)
+    }
   })
 
   // Directory → index.html, extensionless → .html, everything else by filename.

@@ -2974,6 +2974,12 @@ function publicationScript(script, publication) {
     .replace(/<\/script>\s*$/, '}\n</script>')
 }
 
+/** A normal publication already carries these scripts; do not attach them twice. */
+export function hasDocumentBridge(html) {
+  return [BRIDGE_SCRIPT, SLIDES_BRIDGE_SCRIPT].some(script =>
+    html.includes(script) || html.includes(publicationScript(script, true)))
+}
+
 export function injectSlidesBridge(html, { publication = false } = {}) {
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.
