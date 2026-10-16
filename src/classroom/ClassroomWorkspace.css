@@ -21,6 +21,8 @@
 .markingLifecycle a { color: inherit; }
 .markingLifecycle button { min-height: 32px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); border-radius: 6px; background: transparent; color: inherit; padding: 4px 9px; }
 .classroomError { color: #9a3c32; }
+/* Offscreen PDF stages need layout even when the active canvas can skip it. */
+.ownAssignmentPdfSection .tl-canvas { content-visibility: visible; }
 .classroomDropTarget { width: min(680px, 100%); min-height: 180px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 2px dashed #aaa59a; border-radius: 10px; background: white; color: inherit; font: inherit; }
 .classroomDropTarget:not(:disabled) { cursor: pointer; }
 .classroomDropTarget strong { font-size: 18px; }

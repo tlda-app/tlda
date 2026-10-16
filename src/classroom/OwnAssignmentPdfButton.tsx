@@ -45,7 +45,7 @@ function PdfSection({ section }: { section: Section }) {
     return () => { cancelled = true; controller.abort(); clearTimeout(timer) }
   }, [editor, section, store, utils])
   if (!store || !utils) return null
-  return <div aria-hidden="true" style={{ position: 'fixed', left: -100000, top: 0, width: section.bounds.w, height: Math.min(1008, section.bounds.h), pointerEvents: 'none' }}>
+  return <div className="ownAssignmentPdfSection" aria-hidden="true" style={{ position: 'fixed', left: -100000, top: 0, width: section.bounds.w, height: Math.min(1008, section.bounds.h), pointerEvents: 'none' }}>
     <Tldraw store={store} shapeUtils={utils} licenseKey={LICENSE_KEY} hideUi components={{ Background: null, Grid: null }}
       onMount={mounted => {
         try {
