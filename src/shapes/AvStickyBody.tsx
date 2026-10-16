@@ -6,7 +6,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
-import { HTMLContainer, Tldraw, createShapeId, stopEventPropagation, useEditor, type Editor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial } from 'tldraw'
+import { HTMLContainer, Tldraw, atom, createShapeId, createTLCurrentUser, stopEventPropagation, useEditor, type Editor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial, type TLUserPreferences } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks, type StickyThread } from '../sticky/stickySession'
 import { LICENSE_KEY } from '../activeConfig'
@@ -44,6 +44,26 @@ function uncullable(utils: TLAnyShapeUtilConstructor[]): TLAnyShapeUtilConstruct
 }
 
 const PLAYER_COMPONENTS = { Background: null, Grid: null }
+
+/** Match the ink palette to the appearance already carried by its backgrounds. */
+function capturedPlayerScheme(recording: LoadedRecording): 'dark' | 'light' | undefined {
+  const records = [
+    ...Object.values(recording.baseSnapshot?.document.store ?? {}),
+    ...recording.events.flatMap(event => event.kind === 'base'
+      ? Object.values(event.snapshot.document.store)
+      : event.kind === 'stroke' ? event.put : []),
+  ]
+  const schemes = new Set<'dark' | 'light'>()
+  for (const record of records) {
+    const snapshot = record as unknown as { type?: string; props?: { html?: string } }
+    const html = snapshot.type === 'html-snapshot' ? snapshot.props?.html : undefined
+    if (!html || !/<html[\s>]/i.test(html)) continue
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    schemes.add(doc.documentElement.classList.contains('tlda-dark') ? 'dark' : 'light')
+  }
+  // Without one consistent captured appearance, leave existing playback alone.
+  return schemes.size === 1 ? schemes.values().next().value : undefined
+}
 
 interface Sent {
   sent?: { recordingId: string; at: string }
@@ -263,6 +283,17 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
     return utils ? uncullable(utils) : null
   }, [])
   const { store, meta, currentMs, duration, playing, play, pause, scrub, attachAudio, audioSrc, hasAudio, noteAudioMissing, loadError, reload } = playback
+  const capturedScheme = useMemo(() => meta ? capturedPlayerScheme(meta) : undefined, [meta])
+  const playerUser = useMemo(() => {
+    if (!capturedScheme) return undefined
+    // The default tldraw user writes shared browser preferences. This player
+    // has its own preferences so the reader's theme and identity stay intact.
+    const preferences = atom<TLUserPreferences>('recorded player preferences', { ...editor.user.getUserPreferences(), colorScheme: capturedScheme })
+    return createTLCurrentUser({
+      userPreferences: preferences,
+      setUserPreferences: next => preferences.set({ ...next, colorScheme: capturedScheme }),
+    })
+  }, [editor, capturedScheme])
   const anchor = (shape.meta as { anchor?: StickyAnchor }).anchor
   const marked = !!((shape.meta as StickyMeta).marks || (shape.meta as StickyMeta).thread)
   const nativeMarking = !exporting && !nested && marked && typeof anchor?.dx === 'number'
@@ -323,6 +354,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
           <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
             <Tldraw
               store={store}
+              user={playerUser}
               shapeUtils={shapeUtils}
               licenseKey={LICENSE_KEY}
               hideUi
