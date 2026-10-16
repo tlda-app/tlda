@@ -166,3 +166,34 @@ test('pruned image nodes cannot change a retained plot source', async () => {
     assert.equal(window.document.querySelectorAll('button img').length, 1)
   } finally { window.close() }
 })
+
+test('capture retains inert mathematical layout and prepares the complete unmarked print before measuring', async () => {
+  const window = new JSDOM('<html class="tlda-dark" style="background:transparent"><body style="background:transparent"><p id="ans-exr" jax="CHTML">Exact answer</p><mjx-container jax="CHTML" display="true" onclick="credential-control" data-transport="credential-control" unknown-transport="opaque-control"><mjx-mfrac bevelled="true"><mjx-c size="s" space="2">x</mjx-c></mjx-mfrac></mjx-container><math xmlns="http://www.w3.org/1998/Math/MathML" display="block" definitionURL="https://private.example/opaque-control"><mi mathvariant="bold" href="https://private.example/credential-control">x</mi><mo stretchy="false" separator="true">,</mo></math><pre>unaltered long code line</pre></body></html>', { url: 'https://private.example/docs/control/homework.html?classroomToken=credential-control' }).window
+  await tick()
+  let measured
+  const factory = () => ({
+    measuredHeight: async (_doc, html) => { measured = html; return 200 },
+  })
+  try {
+    const captured = await serializePrivatePage(window.document, new window.AbortController().signal, factory)
+    assert.equal(captured.html, measured)
+    const parsed = new window.DOMParser().parseFromString(captured.html, 'text/html')
+    assert.equal(parsed.querySelector('mjx-container').getAttribute('jax'), 'CHTML')
+    assert.equal(parsed.querySelector('mjx-container').getAttribute('display'), 'true')
+    assert.equal(parsed.querySelector('mjx-mfrac').getAttribute('bevelled'), 'true')
+    assert.equal(parsed.querySelector('mjx-c').getAttribute('size'), 's')
+    assert.equal(parsed.querySelector('mjx-c').getAttribute('space'), '2')
+    assert.equal(parsed.querySelector('mi').getAttribute('mathvariant'), 'bold')
+    assert.equal(parsed.querySelector('mo').getAttribute('stretchy'), 'false')
+    assert.equal(parsed.querySelector('mo').getAttribute('separator'), 'true')
+    assert.equal(parsed.querySelector('mi').hasAttribute('href'), false)
+    assert.equal(parsed.querySelector('p').hasAttribute('jax'), false)
+    assert.doesNotMatch(captured.html, /credential-control|opaque-control|onclick|data-transport|unknown-transport|definitionurl/i)
+    assert.equal(parsed.documentElement.className, 'tlda-dark')
+    assert.equal(parsed.documentElement.style.background, 'rgb(255, 255, 255)')
+    assert.equal(parsed.documentElement.style.getPropertyPriority('background'), 'important')
+    assert.equal(parsed.querySelector('pre').textContent, 'unaltered long code line')
+    assert.equal(window.document.documentElement.style.background, 'transparent')
+    assert.equal(window.document.querySelector('mjx-container').getAttribute('data-transport'), 'credential-control')
+  } finally { window.close() }
+})

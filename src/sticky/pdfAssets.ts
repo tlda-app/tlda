@@ -118,5 +118,7 @@ export async function htmlForPdf(html: string, recorded = false): Promise<string
     try { await probe.decode() } catch { throw new Error('A PDF snapshot image could not be decoded.') }
     if (!probe.naturalWidth || !probe.naturalHeight) throw new Error('A PDF snapshot image has no rendered dimensions.')
   }
-  return new XMLSerializer().serializeToString(doc.documentElement)
+  // This is still HTML: callers parse it as text/html before the final SVG
+  // serialization. XML escaping here corrupts raw stylesheet child selectors.
+  return doc.documentElement.outerHTML
 }

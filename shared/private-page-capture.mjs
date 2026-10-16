@@ -131,17 +131,30 @@ export async function serializePrivatePage(doc, signal, resourcesFactory) {
   // Drop all transport attributes after resource resolution, including unknown
   // data-* attributes which can contain the original credential-bearing URL.
   const allowed = new Set(['id','class','title','role','lang','dir','style','alt','width','height','src','href','xlink:href','xmlns','xmlns:xlink','media'])
+  // Finite layout attributes used by the carried MathJax CSS and MathML.
+  // Mathematical elements do not receive SVG's general attribute exemption.
+  const mathLayout = new Set(['jax','display','space','rspace','size','justify','side','align','rowalign','extra','limits','delims','atop','bevelled','stretchy','mathvariant','separator'])
   for (const element of [clone, ...clone.querySelectorAll('*')]) {
     for (const attr of [...element.attributes]) {
       const name = attr.name.toLowerCase()
       const svg = element.namespaceURI === 'http://www.w3.org/2000/svg'
+      const math = element.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
+        || element.localName.startsWith('mjx-')
       if (name.startsWith('on') || name.startsWith('data-') || ['srcdoc','action','formaction','nonce','integrity','ping'].includes(name)) { element.removeAttribute(attr.name); continue }
       if (name === 'href' || name === 'xlink:href' || name === 'src') {
         if (!/^(data:|#)/i.test(attr.value)) element.removeAttribute(attr.name)
-      } else if (!svg && !allowed.has(name) && !name.startsWith('aria-') && !['colspan','rowspan','scope','start','type','value','reversed','open','datetime'].includes(name)) element.removeAttribute(attr.name)
+      } else if (!svg && !allowed.has(name) && !(math && mathLayout.has(name)) && !name.startsWith('aria-') && !['colspan','rowspan','scope','start','type','value','reversed','open','datetime'].includes(name)) element.removeAttribute(attr.name)
       else if (svg && /url\(/i.test(attr.value) && !/^url\(\s*['"]?#/i.test(attr.value)) throw new Error('A submitted SVG still references an external resource.')
     }
   }
+  // The reader deliberately paints through to its canvas. A disconnected PDF
+  // needs its own base beneath the same reading filter, as answer snapshots do.
+  clone.style.setProperty('background', '#fff', 'important')
+  // Only the unmarked submission reflows. Saved backgrounds keep their layout
+  // so ink stays in place; this section carries every original code character.
+  const printStyle = doc.createElement('style')
+  printStyle.textContent = 'pre, pre code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }'
+  clone.querySelector('head').appendChild(printStyle)
   // A credential printed as submitted text is student work; transport values
   // must never be transmitted. Refuse instead of deleting submitted prose.
   const html = '<!doctype html>' + clone.outerHTML

@@ -31,6 +31,17 @@ test('recorded PDF backgrounds refuse linked CSS resources regardless of URL cas
       await assert.rejects(helpers.htmlForPdf(html, true), /without its recorded bytes/)
     }
     assert.match(await helpers.htmlForPdf('<style>p{color:red}</style><p>Carried answer</p>', true), /Carried answer/)
+    // Both PDF preparation and the shape renderer pass through this helper.
+    // HTML raw-text CSS must survive both passes, especially KaTeX's lists
+    // and the first/last-child spacing that determined the recorded bounds.
+    const css = '.katex .vlist > span{position:relative;height:0}body > :first-child{margin-top:0}body > :last-child{margin-bottom:0}.label::after{content:"a < b & c > d"}'
+    let html = `<style>${css}</style><p>Unchanged answer</p>`
+    for (let pass = 0; pass < 2; pass++) {
+      html = await helpers.htmlForPdf(html, true)
+      const parsed = new window.DOMParser().parseFromString(html, 'text/html')
+      assert.equal(parsed.querySelector('style').textContent, css)
+      assert.equal(parsed.body.textContent, 'Unchanged answer')
+    }
     assert.deepEqual(requests, [])
   } finally { window.close() }
 })
