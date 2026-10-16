@@ -54,8 +54,25 @@ export function snapshotResources(host, loadBlob) {
     const inline = [], stylesheets = []
     // A stylesheet's text alone does not carry its fonts or background images.
     // Embed them while capturing, while these are the resources on the page.
-    async function carry(css, cssBase) {
-      const absolute = absoluteCssUrls(css, cssBase)
+    async function carry(css, cssBase, ancestors = new Set()) {
+      let expanded = '', importedEnd = 0
+      const text = css.replace(/\/\*[\s\S]*?\*\//g, '')
+      for (const match of text.matchAll(/@import\s*(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])(.*?)\3)\s*([^;]*);/gi)) {
+        expanded += text.slice(importedEnd, match.index)
+        let replacement = match[0]
+        try {
+          const href = new URL(match[2] || match[4], cssBase).href
+          const media = match[5].trim()
+          if (/\b(?:layer|supports)\b/i.test(media)) throw new Error('A stylesheet import has unsupported layer or supports conditions.')
+          if (ancestors.has(href)) throw new Error('A stylesheet import is cyclic.')
+          const carried = await carry(await (await loadBlob(href)).text(), href, new Set([...ancestors, cssBase, href]))
+          replacement = media ? `@media ${media}{${carried}}` : carried
+        } catch (error) { linked.push(`A stylesheet import could not be carried: ${error.message}`) }
+        expanded += replacement
+        importedEnd = match.index + match[0].length
+      }
+      expanded += text.slice(importedEnd)
+      const absolute = absoluteCssUrls(expanded, cssBase)
       if (/@import\b/i.test(absolute)) linked.push('A stylesheet still contains an uncarried import.')
       let result = '', end = 0
       for (const match of absolute.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)) {
