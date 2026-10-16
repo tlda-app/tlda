@@ -47,7 +47,7 @@ function qmdIncludes(source) {
     .map(match => match[1].replace(/^['"]|['"]$/g, ''))
 }
 
-function includeClosure(root, start) {
+function includeClosure(root, start, { relativeOnly = false } = {}) {
   const pending = [start]
   const copied = new Set()
   while (pending.length) {
@@ -57,6 +57,7 @@ function includeClosure(root, start) {
     const source = readText(path.join(root, relativePath))
     const base = path.dirname(relativePath)
     for (const include of qmdIncludes(source)) {
+      if (relativeOnly && include.startsWith('/')) continue
       pending.push(path.normalize(include.startsWith('/') ? include.slice(1) : path.join(base, include)))
     }
   }
@@ -627,10 +628,9 @@ export async function renderHomeworkVariants({
   const handoutSource = path.join(handoutDir, masterName)
   fs.mkdirSync(path.join(outDir, handoutDir), { recursive: true })
 
-  // The handout keeps whatever `{{< include >}}` directives the master had, and
-  // Quarto resolves those against the including file. They have to travel into
-  // the handout's directory at the path the include names it by.
-  for (const member of fixture.includeClosure) {
+  // Relative includes travel beside the handout. Project-root includes and
+  // their dependencies already occupy their original paths in the staged book.
+  for (const member of includeClosure(outDir, fixture.homeworkPath, { relativeOnly: true })) {
     if (member === fixture.homeworkPath) continue
     const relativeToMaster = path.relative(masterDir, member)
     if (relativeToMaster.startsWith('..')) {
