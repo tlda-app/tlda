@@ -7,11 +7,43 @@ import test from 'node:test'
 import express from 'express'
 import { hasDocumentBridge, injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { createStaticPublicationRouter } from './static-publication-router.mjs'
+import { previewManifest } from './publish-copy.mjs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 
 const htmlInput = process.env.TLDA_PUBLICATION_HTML_INPUT
 const slidesInput = process.env.TLDA_PUBLICATION_SLIDES_INPUT
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+
+test('real prepared publication exposes its complete inventory and raw files without reader rewriting', {
+  skip: !process.env.TLDA_PUBLICATION_TREE ? 'requires a real prepared publication tree' : false,
+}, async () => {
+  const dir = process.env.TLDA_PUBLICATION_TREE
+  const expected = await previewManifest(dir)
+  assert.ok(expected.files.length > 0)
+  const app = express()
+  app.use(createStaticPublicationRouter({ dir }))
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    const response = await fetch(`${base}/.tlda-preview-manifest.json`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), expected)
+    for (const path of ['app.html', 'document-manifest.json', '.nojekyll',
+      ...expected.files.filter(file => file.path.startsWith('app/') && file.path.endsWith('.html')).slice(0, 2).map(file => file.path)]) {
+      const file = expected.files.find(file => file.path === path)
+      assert.ok(file, `real publication must carry ${path}`)
+      const raw = await fetch(`${base}/${path}?_tldaPublishRaw=1`, { redirect: 'error' })
+      assert.equal(raw.status, 200, path)
+      assert.equal(digest(Buffer.from(await raw.arrayBuffer())), file.sha256, path)
+    }
+    const missing = await fetch(`${base}/app/not-in-the-publication.html?_tldaPublishRaw=1`)
+    assert.equal(missing.status, 404)
+    assert.equal((await fetch(`${base}/.git/config?_tldaPublishRaw=1`)).status, 404)
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  }
+})
 
 test('real publication responses attach the existing bridge only where absent', {
   skip: !htmlInput || !slidesInput ? 'requires real publication HTML and Reveal inputs' : false,
