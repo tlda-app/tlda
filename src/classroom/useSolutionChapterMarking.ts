@@ -15,14 +15,16 @@
  * the same rule `assignmentForBookPage` follows on the server.
  */
 import { useEffect, useRef, useState } from 'react'
-import { classroomApi, type Assignment, type ProblemAnswer } from './api'
+import { classroomApi, type ProblemAnswer } from './api'
 import { clearOtherStudentAnswers, installSolutionMarking, type MarkableAnswer } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
 import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
-import { STORE_HTTP } from '../activeConfig'
+import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { enableMarkingSelection, hasWrappedMarking, showMarkingStudent } from './markingSelection'
+import { legacyMarkingAnswer, legacyMarkingAnswerId } from './markingExercise'
+import { CLASSROOM_SESSION_READY, privateCredentials } from './privateTransport'
 
 /** One student's answer to one exercise, picked on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -57,11 +59,14 @@ async function submissionPageUrl(contentRef: string, pagePath?: string | null): 
   // revisions old. Explicit page-info reads the current output index; bare
   // project metadata need not contain a page list. The hint remains for work
   // that carries its own page and has no build record.
-  const response = await fetch(appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(contentRef)}?include=page-info`))
+  const url = appendToken(`${STORE_HTTP}/api/projects/${encodeURIComponent(contentRef)}?include=page-info`)
+  const response = await fetch(url, { credentials: privateCredentials(url) })
   if (response.ok) {
     const project = await response.json() as { pageInfo?: Array<{ file: string }> }
     const page = project.pageInfo?.[0]?.file
     if (page) return pageUrl(contentRef, page)
+  } else if (response.status !== 404 || !pagePath?.trim()) {
+    throw new Error(`The submitted document could not be read (HTTP ${response.status}).`)
   }
   if (pagePath?.trim()) {
     return pageUrl(contentRef, pagePath.trim())
@@ -83,11 +88,11 @@ function pageUrl(contentRef: string, page: string): string {
  */
 async function loadAnswer(contentRef: string, exerciseId: string, into: Document, pagePath?: string | null): Promise<HTMLElement | null> {
   const url = await submissionPageUrl(contentRef, pagePath)
-  if (!url) return null
-  const response = await fetch(url)
-  if (!response.ok) return null
+  if (!url) throw new Error('The submitted work has no rendered page yet.')
+  const response = await fetch(url, { credentials: privateCredentials(url) })
+  if (!response.ok) throw new Error(`The submitted answer page could not be read (HTTP ${response.status}).`)
   const parsed = new DOMParser().parseFromString(await response.text(), 'text/html')
-  const answer = parsed.getElementById(`ans-${exerciseId}`)
+  const answer = parsed.getElementById(`ans-${exerciseId}`) ?? legacyMarkingAnswer(parsed, exerciseId)
   if (!answer) return null
   // Resources in somebody else's document are relative to their page, not ours.
   for (const element of answer.querySelectorAll<HTMLElement>('[src], [href]')) {
@@ -126,6 +131,9 @@ export function useSolutionChapterMarking(
   // Every picked pair, one per exercise at most. Picking replaces that
   // exercise's entry; picking the shown student again removes it.
   const [activePairs, setActivePairs] = useState<ActiveMarkingPair[]>([])
+  const [error, setError] = useState('')
+  const [waiting, setWaiting] = useState(false)
+  const retryRef = useRef<() => void>(() => {})
   // The latest handler, read at pick time: the install below runs once per
   // document and must not hold a stale one.
   const onPickRef = useRef(onPick)
@@ -134,21 +142,29 @@ export function useSolutionChapterMarking(
     if (!document || document.format !== 'html' || !editorMounted) return
     let cancelled = false
     let stop: (() => void) | null = null
+    let initializing = false
+    let retryAfterInitialize = false
     const removers: Array<() => void> = []
 
-    void (async () => {
-      const identity = await classroomApi.me().catch(() => null)
+    const installMarking = async () => {
+      const identity = await classroomApi.me()
       // ONLY AN INSTRUCTOR MARKS. A student's returned marking is a sticky in
       // their own layer on this same page (`return-sticky` copies it there),
       // so the page offers them nothing extra and no list.
       if (cancelled || identity?.role !== 'instructor') return
 
-      const { assignments } = await classroomApi.assignments(identity.courseId).catch(() => ({ assignments: [] as Assignment[] }))
+      const { assignments } = await classroomApi.assignments(identity.courseId)
       const routedLocation = presentationRoute(window.location.pathname, window.location.search)?.location ?? null
-      const assignment = assignmentForOpenedPage(assignments, document, routedLocation || null)
+      const assignment = assignmentForOpenedPage(assignments, document, routedLocation || null, PAGES_FROM === 'files')
       // A chapter no assignment claims is an ordinary chapter. No buttons, no
       // fetches, nothing said — he is reading, not marking.
-      if (cancelled || !assignment) return
+      if (cancelled) return
+      if (!assignment) {
+        if (new URLSearchParams(window.location.search).get('marking') === '1') {
+          throw new Error('This published page does not identify one assignment to mark. No student work was selected.')
+        }
+        return
+      }
       // From here the ✎ lists say which marking is on screen.
       enableMarkingSelection(true)
 
@@ -161,8 +177,13 @@ export function useSolutionChapterMarking(
       // at install time and guessing it later is how the wrong page gets edited.
       const answersForFrame = (frameDocument: Document) => async (exerciseId: string): Promise<MarkableAnswer[]> => {
         problems ??= await classroomApi.problems(assignment.id)
-        const problem = problems.problems.find(candidate => candidate.problemId === `ans-${exerciseId}`)
-        if (!problem) return []
+        const legacyId = legacyMarkingAnswerId(exerciseId)
+        const matchingProblems = problems.problems.filter(candidate =>
+          candidate.problemId === `ans-${exerciseId}` || candidate.problemId === legacyId)
+        const candidates = new Map<string, ProblemAnswer>()
+        for (const problem of matchingProblems) for (const answer of problem.answers) {
+          if (answer.anchor && answer.contentRef) candidates.set(answer.studentId, answer)
+        }
         // ONLY THE EXERCISES THEY ACTUALLY ANSWERED. The problems view is
         // roster-driven: every enrolled student appears under every problem,
         // and `anchor` is the per-exercise answered signal — the id when their
@@ -171,7 +192,7 @@ export function useSolutionChapterMarking(
         // anything (`loadAnswer` finds no `ans-<id>` and returns null), and the
         // list matches the roll against these entries to say who did NOT
         // answer — so leaving them in would mark the whole class as answered.
-        return answerOrder(problem.answers.filter(answer => answer.anchor && answer.contentRef)).map(answer => ({
+        return answerOrder([...candidates.values()]).map(answer => ({
           studentId: answer.studentId,
           displayName: answer.displayName,
           contentRef: answer.contentRef,
@@ -227,9 +248,9 @@ export function useSolutionChapterMarking(
             // gradebook reads — no new API, just the answers matched against
             // the roll.
             rosterFor: async () => {
-              roster ??= await classroomApi.status(identity.courseId)
-                .then(view => view.rows.map(row => ({ studentId: row.id, displayName: row.displayName })))
-                .catch(() => [])
+              if (roster) return roster
+              const view = await classroomApi.status(identity.courseId)
+              roster = view.rows.map(row => ({ studentId: row.id, displayName: row.displayName }))
               return roster
             },
             onShow: (exerciseId, answer, wrapper, markup) => {
@@ -265,15 +286,44 @@ export function useSolutionChapterMarking(
       observer.observe(window.document.body, { childList: true, subtree: true })
       const interval = window.setInterval(install, 250)
       stop = () => { observer.disconnect(); window.clearInterval(interval) }
-    })()
+    }
+    const initialize = async () => {
+      // A session grant retries the initial read without tearing down an
+      // already-open marking selection, document or recording.
+      if (cancelled || initializing || stop) return
+      initializing = true
+      setError('')
+      setWaiting(true)
+      try {
+        await installMarking()
+      } catch (failure) {
+        if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure))
+      } finally {
+        initializing = false
+        if (!cancelled) setWaiting(false)
+        if (retryAfterInitialize && !cancelled && !stop) {
+          retryAfterInitialize = false
+          void initialize()
+        }
+      }
+    }
+    const refresh = () => {
+      if (initializing) { retryAfterInitialize = true; return }
+      void initialize()
+    }
+    retryRef.current = refresh
+    refresh()
+    window.addEventListener(CLASSROOM_SESSION_READY, refresh)
 
     return () => {
       cancelled = true
+      retryRef.current = () => {}
+      window.removeEventListener(CLASSROOM_SESSION_READY, refresh)
       setActivePairs([])
       stop?.()
       for (const remove of removers) remove()
       enableMarkingSelection(false)
     }
   }, [document, editorMounted])
-  return activePairs
+  return { pairs: activePairs, error, waiting, retry: () => retryRef.current() }
 }

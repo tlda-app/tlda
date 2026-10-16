@@ -18,6 +18,7 @@ export interface ActiveConfig {
   // so it is always one of the two words rather than absent.
   pages: 'store' | 'files'
   basePath: string // normalized path where this destination serves its copy
+  publicationUrl?: string // exact declared base selected by a portable publication shell
 }
 
 const injected = (typeof window !== 'undefined'

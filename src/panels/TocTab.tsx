@@ -12,7 +12,7 @@ import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase } from '../pageSource'
+import { documentBase, FILES_BASE } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
@@ -38,6 +38,9 @@ import { hasSourceMapping } from '../../shared/document-formats.mjs'
 import { classroomApi } from '../classroom/api'
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { returnedHomeworkHref } from '../classroom/returnedHomeworkLink'
+import { publishedSolutionForAssignment } from '../classroom/assignmentMatch'
+import { usePublicationPageInfo } from '../classroom/usePublicationPageInfo'
+import { CLASSROOM_SESSION_READY } from '../classroom/privateTransport'
 import { cacheProjectsForOffline, type OfflineProgress, type OfflineProject } from '../airplaneMode'
 import type { AirplaneState } from '../BookContext'
 
@@ -224,6 +227,10 @@ export function TocTab({ query = '' }: { query?: string }) {
   const [homeworkPages, setHomeworkPages] = useState<ReadonlyMap<string, HomeworkEntry>>(EMPTY_HOMEWORK)
   const [homeworkHandout, setHomeworkHandout] = useState<{ project: string; entry: HomeworkEntry } | null>(null)
   const tocProjectName = doc?.projectName
+  const publicationEnabled = PAGES_FROM === 'files' && isClassroomSurface()
+  const publication = usePublicationPageInfo(publicationEnabled)
+  const unavailableReturnedLink = publication.loading ? 'Loading returned homework link…'
+    : publication.error || 'No unique published solution is recorded for this returned homework.'
   useEffect(() => {
     // Deliberately NOT gated on `book`. It was, and that made the homework mark
     // reachable only inside the book scaffold — which is the dead one. The
@@ -233,7 +240,7 @@ export function TocTab({ query = '' }: { query?: string }) {
     const courseId = new URLSearchParams(window.location.search).get('course')
     if (!courseId) return
     let cancelled = false
-    classroomApi.assignments(courseId)
+    const refresh = () => { void classroomApi.assignments(courseId)
       .then(({ assignments }) => {
         if (cancelled) return
         // The entry, not just membership: a row whose homework has come back
@@ -245,9 +252,11 @@ export function TocTab({ query = '' }: { query?: string }) {
           const entry: HomeworkEntry = {
             assignmentId: assignment.id,
             returned: assignment.submission?.gradingStatus === 'returned',
-            returnedHref: returnedHomeworkHref(window.location.href, assignment, courseId),
+            returnedHref: returnedHomeworkHref(window.location.href, assignment, courseId, publicationEnabled ? FILES_BASE : undefined, publication.pages),
           }
           if (assignment.bookPageFile) pages.set(assignment.bookPageFile, entry)
+          const published = publishedSolutionForAssignment(publication.pages, assignment)
+          if (published?.file) pages.set(published.file, entry)
           // A registered standalone handout is its own project; bookPageFile
           // names the solutions page, not the handout's rendered filename.
           if (tocProjectName && assignment.handoutDocKey === tocProjectName) {
@@ -265,8 +274,11 @@ export function TocTab({ query = '' }: { query?: string }) {
           setHomeworkHandout(null)
         }
       })
-    return () => { cancelled = true }
-  }, [tocProjectName])
+    }
+    refresh()
+    window.addEventListener(CLASSROOM_SESSION_READY, refresh)
+    return () => { cancelled = true; window.removeEventListener(CLASSROOM_SESSION_READY, refresh) }
+  }, [tocProjectName, publicationEnabled, publication.pages])
 
   // Resolve document page rows through the project's ordered pageFiles.
   // Carries the project it was fetched for, so a list is never read against a
@@ -275,7 +287,7 @@ export function TocTab({ query = '' }: { query?: string }) {
   // names some other document.
   const [fetchedPageFiles, setFetchedPageFiles] = useState<{ project: string; files: readonly string[] } | null>(null)
   useEffect(() => {
-    if (!tocProjectName) return
+    if (!tocProjectName || publicationEnabled) return
     let cancelled = false
     const project = tocProjectName
     fetch(`/api/projects/${encodeURIComponent(project)}`)
@@ -285,8 +297,9 @@ export function TocTab({ query = '' }: { query?: string }) {
       })
       .catch(() => { if (!cancelled) setFetchedPageFiles({ project, files: EMPTY_PAGE_FILES }) })
     return () => { cancelled = true }
-  }, [tocProjectName])
-  const pageFiles = fetchedPageFiles && fetchedPageFiles.project === tocProjectName
+  }, [tocProjectName, publicationEnabled])
+  const publicationFiles = useMemo(() => publication.pages?.map(page => page.file ?? '') ?? EMPTY_PAGE_FILES, [publication.pages])
+  const pageFiles = publicationEnabled ? publicationFiles : fetchedPageFiles && fetchedPageFiles.project === tocProjectName
     ? fetchedPageFiles.files
     : EMPTY_PAGE_FILES
 
@@ -661,7 +674,7 @@ export function TocTab({ query = '' }: { query?: string }) {
         {renderCenterButton(h)}
         <span className="toc-title" onClick={h.unbuilt ? undefined : h.nav} dangerouslySetInnerHTML={{ __html: h.title }} />
         {renderRowTiming(h)}
-        {homework?.returned ? <a
+        {homework?.returned && !(publicationEnabled && !homework.returnedHref) ? <a
           className="toc-item-type toc-item-type--homework"
           href={homework.returnedHref ?? `?workspace=classroom-work&assignment=${encodeURIComponent(homework.assignmentId)}`}
           title="Open your returned homework"
@@ -669,9 +682,9 @@ export function TocTab({ query = '' }: { query?: string }) {
         >{COURSE_ITEM_BADGE.homework}</a> : homework && (
           <span
             className="toc-item-type toc-item-type--homework"
-            title={COURSE_ITEM_LABEL.homework}
+            title={homework.returned && publicationEnabled ? unavailableReturnedLink : COURSE_ITEM_LABEL.homework}
             aria-label={COURSE_ITEM_LABEL.homework}
-          >{COURSE_ITEM_BADGE.homework}</span>
+          >{COURSE_ITEM_BADGE.homework}{homework.returned && publicationEnabled ? publication.loading ? ' — loading returned link…' : ' — returned link unavailable' : ''}</span>
         )}
         {deckNav && (
           <button
@@ -688,6 +701,8 @@ export function TocTab({ query = '' }: { query?: string }) {
 
   return (
     <div className="doc-panel-content">
+      {publication.loading && <div role="status">Loading returned homework links…</div>}
+      {publication.error && <div role="alert">{publication.error} <button type="button" onClick={publication.retry}>Retry loading homework links</button></div>}
       {normalizedQuery && items.length === 0 && (
         <div className="panel-empty">No results</div>
       )}

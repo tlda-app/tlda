@@ -8,8 +8,9 @@
  * on same-origin requests, so no other viewer code needs changes.
  */
 
-import { STORE_HTTP, DATABASE_HTTP } from './activeConfig.ts'
+import { DATABASE_HTTP } from './activeConfig.ts'
 import { readClassroomToken } from './classroom/classroomToken'
+import { isPrivateTransportUrl, privateCredentials } from './classroom/privateTransport'
 
 let _token: string | null = null
 
@@ -19,9 +20,9 @@ export function initToken() {
 
   // Persist token in localStorage so Safari doesn't depend on cookies
   if (_token) {
-    try { localStorage.setItem('tlda_token', _token) } catch {}
+    try { localStorage.setItem('tlda_token', _token) } catch { /* Storage may be unavailable. */ }
   } else {
-    try { _token = localStorage.getItem('tlda_token') } catch {}
+    try { _token = localStorage.getItem('tlda_token') } catch { /* Storage may be unavailable. */ }
   }
 
   // WHO THE READER IS, on every request rather than on the few that remembered.
@@ -47,12 +48,8 @@ export function initToken() {
   window.fetch = function (input: RequestInfo | URL, init?: RequestInit) {
     // Inject auth for same-origin AND the active config's database/store servers.
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
-    const isRelative = url.startsWith('/') || url.startsWith('./') || url.startsWith('../')
-    const isSameOrigin = isRelative || url.startsWith(window.location.origin)
-    const isConfigServer = url.startsWith(STORE_HTTP) || url.startsWith(DATABASE_HTTP)
-
-    if (isSameOrigin || isConfigServer) {
-      const headers = new Headers(init?.headers)
+    if (isPrivateTransportUrl(url)) {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
       if (_token && !headers.has('Authorization')) {
         headers.set('Authorization', `Bearer ${_token}`)
       }
@@ -60,7 +57,8 @@ export function initToken() {
         const classroomToken = readClassroomToken()
         if (classroomToken) headers.set('x-tlda-student-token', classroomToken)
       }
-      return originalFetch.call(window, input, { ...init, headers })
+      return originalFetch.call(window, input, { ...init,
+        credentials: init?.credentials ?? (input instanceof Request ? input.credentials : privateCredentials(url)), headers })
     }
 
     return originalFetch.call(window, input, init)
@@ -81,7 +79,7 @@ const presentListeners = new Set<() => void>()
 /** Fetch auth level from server. Call after initToken(). */
 export async function fetchAuthLevel(): Promise<void> {
   try {
-    const res = await fetch('/api/auth/me')
+    const res = await fetch(`${DATABASE_HTTP}/api/auth/me`)
     if (res.ok) {
       const data = await res.json()
       _canPresent = data.presenter ?? true
@@ -128,11 +126,15 @@ export function subscribeCanPresent(fn: () => void): () => void {
  * whose token came from storage rather than the URL still reaches their layer.
  */
 export function appendToken(url: string): string {
+  if (!isPrivateTransportUrl(url)) return url
   const classroomToken = readClassroomToken()
   const parts: string[] = []
-  if (_token) parts.push(`token=${_token}`)
+  if (_token) parts.push(`token=${encodeURIComponent(_token)}`)
   if (classroomToken) parts.push(`classroomToken=${encodeURIComponent(classroomToken)}`)
   if (parts.length === 0) return url
-  const sep = url.includes('?') ? '&' : '?'
-  return `${url}${sep}${parts.join('&')}`
+  const hashAt = url.indexOf('#')
+  const base = hashAt < 0 ? url : url.slice(0, hashAt)
+  const hash = hashAt < 0 ? '' : url.slice(hashAt)
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}${parts.join('&')}${hash}`
 }

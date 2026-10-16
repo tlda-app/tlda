@@ -1,4 +1,5 @@
-import { DATABASE_HTTP } from '../activeConfig'
+import { ACTIVE_CONFIG, DATABASE_HTTP } from '../activeConfig'
+import { privateCredentials } from './privateTransport'
 import { readClassroomToken } from './classroomToken'
 
 export type GradingStatus = 'ungraded' | 'graded' | 'returned'
@@ -31,7 +32,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     // host the request is cross-origin and carries the student token header
     // only; the instructor cookie needs credentialed CORS (a named origin and
     // Allow-Credentials on the server), which is not built.
-    credentials: 'same-origin',
+    credentials: privateCredentials(`${DATABASE_HTTP}/api/classroom${path}`),
     ...init,
     headers: {
       ...(classroomToken ? { 'x-tlda-student-token': classroomToken } : {}),
@@ -86,7 +87,7 @@ export const classroomApi = {
   // browser-session cookie after a first handoff); the response carries only
   // the opaque single-use handoff URL, never a token value.
   createInstructorHandoff: (courseId: string, assignmentId: string) => request<InstructorHandoff>(`/courses/${encodeURIComponent(courseId)}/instructor-handoff`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignment: assignmentId }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignment: assignmentId, ...(ACTIVE_CONFIG.publicationUrl ? { reader: ACTIVE_CONFIG.publicationUrl } : {}) }),
   }),
   // A link the instructor sends to a student who cannot get back in on their own.
   // It resolves to that student's existing row, so it repairs rather than enrols.

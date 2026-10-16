@@ -23,4 +23,24 @@ describe('the solution a marking sticky sits beside', () => {
     assert.equal(solutionCalloutFor(doc, 'exr-none'), null)
     assert.equal(solutionCalloutFor(doc, 'exr-missing'), null)
   })
+
+  it('keeps the selected solution when marking has wrapped it', () => {
+    const selected = new JSDOM(`<main>
+      <div id="exr-one"></div>
+      <div class="tlda-marking-pair"><div class="callout-solution">selected solution</div></div>
+      <div id="exr-two"></div><div class="callout-solution">another solution</div>
+    </main>`)
+    assert.equal(solutionCalloutFor(selected.window.document, 'exr-one')?.textContent, 'selected solution')
+    selected.window.close()
+  })
+
+  it('does not borrow the next exercise solution when this one is missing', () => {
+    const missing = new JSDOM(`<main>
+      <div id="exr-one"></div><p>No solution for this question</p>
+      <div id="exr-two"></div><div class="callout-solution">another solution</div>
+    </main>`)
+    assert.equal(solutionCalloutFor(missing.window.document, 'exr-one'), null)
+    assert.equal(solutionCalloutFor(missing.window.document, 'exr-two')?.textContent, 'another solution')
+    missing.window.close()
+  })
 })

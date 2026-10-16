@@ -7,7 +7,7 @@
  * own copy of.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import type { Editor, TLStore } from 'tldraw'
 import { PlaybackEngine } from './playbackEngine'
 import { noteParentJump, type RecordingMeta } from './recorder'
@@ -16,6 +16,8 @@ import { FLEET_SHAPE_TYPES } from '../shapes/fleet-utils'
 import { documentShapeUtils, frozenPlaybackStore, parseRecordingRef } from './docViewPlayback'
 import { syncNestedAudio, type PlaybackClock } from './nestedPlayback'
 import { segmentAt, splicePrelude, type AudioSegment } from './prelude'
+import { privateCredentials } from '../classroom/privateTransport'
+import { ExportPlayback } from './exportPlayback'
 
 /**
  * `HTMLMediaElement.HAVE_METADATA` — enough of the track has loaded for
@@ -30,6 +32,8 @@ export type LoadedRecording = RecordingMeta & {
 }
 
 export interface DocViewPlayback {
+  loadError: string | null
+  reload: () => void
   meta: LoadedRecording | null
   store: TLStore | null
   currentMs: number
@@ -75,6 +79,7 @@ export interface PlaybackView {
  * being absent, muted, or refused by autoplay.
  */
 export function useDocViewPlayback(projectName: string, ref: string | undefined, view: PlaybackView = {}): DocViewPlayback {
+  const exporting = useContext(ExportPlayback)
   const selection = parseRecordingRef(ref)
   const recordingId = selection?.id ?? null
   const privateDraft = !!selection?.privateDraft
@@ -85,6 +90,8 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const [playing, setPlaying] = useState(false)
   const [muted, setMutedState] = useState(false)
   const [hasAudio, setHasAudio] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
 
   const engineRef = useRef<PlaybackEngine | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -102,24 +109,31 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const duration = meta?.duration_ms ?? 0
 
   useEffect(() => {
+    setLoadError(null)
+    setMeta(null)
+    setStore(null)
     if (!recordingId) {
-      setMeta(null)
-      setStore(null)
       return
     }
     let cancelled = false
     const shapeUtils = documentShapeUtils()
-    void getRecording(projectName, recordingId, privateDraft)
-      .then(recording => recording
-        ? splicePrelude(recording, id => getRecording(projectName, id, privateDraft), id => recordingAudioUrl(projectName, id, privateDraft))
-        : null)
+    const load = (id: string) => exporting ? exporting.load(projectName, id) : getRecording(projectName, id, privateDraft)
+    void load(recordingId)
+      .then(recording => {
+        if (!recording) throw new Error('The requested recording is missing (HTTP 404).')
+        return splicePrelude(recording, load, id => exporting ? '' : recordingAudioUrl(projectName, id, privateDraft))
+      })
       .then((spliced) => {
-        if (cancelled || !spliced || !shapeUtils) return
+        if (cancelled) return
+        if (!spliced) throw new Error('The recording could not be assembled for playback.')
+        if (!shapeUtils) throw new Error('The document renderer is not ready to display this recording.')
         const recording = spliced.recording
         for (const el of preludeAudioRef.current) el.pause()
         segmentsRef.current = spliced.audio
-        preludeAudioRef.current = spliced.audio.slice(0, -1).map(segment => {
-          const el = new Audio(segment.src)
+        preludeAudioRef.current = (exporting ? [] : spliced.audio.slice(0, -1)).map(segment => {
+          const el = new Audio()
+          el.crossOrigin = privateCredentials(segment.src) === 'include' ? 'use-credentials' : null
+          el.src = segment.src
           el.preload = 'metadata'
           return el
         })
@@ -128,6 +142,11 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
         setCurrentMs(0)
         setPlaying(false)
         setHasAudio(!!recording.audioMime)
+      })
+      .catch(error => {
+        if (cancelled) return
+        if (exporting) exporting.fail(`Recording ${recordingId}: ${(error as Error).message}`)
+        else setLoadError((error as Error).message)
       })
     return () => {
       cancelled = true
@@ -139,7 +158,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
       preludeAudioRef.current = []
       segmentsRef.current = []
     }
-  }, [projectName, recordingId, privateDraft])
+  }, [projectName, recordingId, privateDraft, loadAttempt, exporting])
 
   /**
    * Put every audio element where the timeline is: the segment under `t`
@@ -272,6 +291,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
     if (!el) audioRef.current?.pause()
     audioRef.current = el
     if (el) {
+      el.crossOrigin = privateCredentials(el.src) === 'include' ? 'use-credentials' : null
       el.muted = muted
       if (controlledRef.current) syncNestedAudio(el, controlledRef.current, duration)
     }
@@ -304,6 +324,8 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   }, [meta, viewCamera?.x, viewCamera?.y, viewCamera?.z, restAtEnd])
 
   return {
+    loadError,
+    reload: () => setLoadAttempt(attempt => attempt + 1),
     meta,
     store,
     currentMs: controlledTime === undefined ? currentMs : Math.max(0, Math.min(duration, controlledTime)),
@@ -312,7 +334,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
     muted,
     hasAudio,
     attachAudio,
-    audioSrc: recordingId ? recordingAudioUrl(projectName, recordingId, privateDraft) : null,
+    audioSrc: recordingId && !exporting ? recordingAudioUrl(projectName, recordingId, privateDraft) : null,
     play,
     pause,
     scrub,

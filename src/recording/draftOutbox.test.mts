@@ -1,4 +1,16 @@
-import { persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts, type DraftEnvelope, type DraftOutboxStore } from './draftOutbox'
+import type { DraftEnvelope, DraftOutboxStore } from './draftOutbox'
+
+Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+  location: { origin: 'https://published.invalid', href: 'https://published.invalid/site/app.html' },
+  __tlda_server: 'https://obsolete-override.invalid',
+  __TLDA_CONFIG__: {
+    name: 'draft-outbox-test', pages: 'files', basePath: '/site/', licenseKey: '',
+    publicationUrl: 'https://published.invalid/site/',
+    database: { http: 'https://private-database.invalid', ws: 'wss://private-database.invalid' },
+    store: { http: 'https://private-store.invalid', ws: 'wss://private-store.invalid' },
+  },
+} })
+const { persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } = await import('./draftOutbox')
 
 function equal(actual: unknown, expected: unknown) {
   if (actual !== expected) throw new Error(`Expected ${String(expected)}, got ${String(actual)}`)
@@ -18,8 +30,17 @@ const meta = {
 await persistDraftCheckpoint('course', 'pre-exit', { ...meta, id: 'pre-exit' }, new Blob(['completed-timeslice']), store)
 equal(rows.size, 1)
 const recoveryRequests: string[] = []
-await retryPendingDrafts(store, async (url) => { recoveryRequests.push(url); return { ok: true, status: 200 } })
+const recoveryOptions: RequestInit[] = []
+await retryPendingDrafts(store, async (url, init) => { recoveryRequests.push(url); recoveryOptions.push(init); return { ok: true, status: 200 } })
 equal(recoveryRequests.length, 2)
+equal(recoveryRequests[0], 'https://private-store.invalid/api/projects/course/recording')
+equal(recoveryRequests[1], 'https://private-store.invalid/api/projects/course/recording/pre-exit/audio')
+equal(recoveryOptions[0].credentials, 'include')
+equal(recoveryOptions[1].credentials, 'include')
+equal(recoveryOptions[0].method, 'POST')
+equal(recoveryOptions[0].body, JSON.stringify({ ...meta, id: 'pre-exit' }))
+equal((recoveryOptions[0].headers as Record<string, string>)['Content-Type'], 'application/json')
+equal((recoveryOptions[1].headers as Record<string, string>)['Content-Type'], 'audio/webm')
 equal(rows.size, 0)
 
 let calls = 0
@@ -87,5 +108,16 @@ await retryPendingDrafts(store, async (url) => {
 equal(staleUrls.length, 1)
 equal(staleUrls[0].endsWith('/recording'), true)
 equal(rows.has('course:stale'), false)
+
+// A non-portable reader keeps its existing same-origin credential behavior.
+const { ACTIVE_CONFIG } = await import('../activeConfig')
+ACTIVE_CONFIG.publicationUrl = undefined
+const ordinaryCredentials: Array<RequestCredentials | undefined> = []
+await persistAndDeliverDraft('course', 'ordinary', meta, new Blob(['audio']), store, async (_url, init) => {
+  ordinaryCredentials.push(init.credentials)
+  return { ok: true, status: 200 }
+})
+equal(ordinaryCredentials.length, 2)
+equal(ordinaryCredentials.every(value => value === 'same-origin'), true)
 
 console.log('durable draft outbox retry: PASS')

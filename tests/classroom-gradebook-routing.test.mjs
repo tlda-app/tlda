@@ -22,7 +22,7 @@ test('the gradebook opens the homework page, not a mode and not a student', () =
   // picked on the page, exercise by exercise.
   assert.doesNotMatch(gradebook, /markingStudent/)
   assert.doesNotMatch(gradebook, /next\.set\('student', studentId\)/)
-  assert.match(gradebook, /markingHomeworkHref\(window\.location\.href, assignment, courseId, publicationBase\)/)
+  assert.match(gradebook, /markingHomeworkHref\(window\.location\.href, assignment, courseId, publicationBase, publication.pages\)/)
   assert.doesNotMatch(gradebook, /next\.set\('doc', contentRef\)/)
 })
 

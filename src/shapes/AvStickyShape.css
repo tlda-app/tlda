@@ -45,6 +45,26 @@
   pointer-events: all;
 }
 
+/* The native solution and its pencil remain visible and clickable beneath
+ * recorded ink. Only the extra answer callout and transport are painted here. */
+.tlda-av-sticky[data-native-marking='true'] {
+  outline: none;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.tlda-av-sticky[data-native-marking='true'],
+.studentAnnotationOverlay .tlda-av-sticky[data-native-marking='true'] {
+  pointer-events: none;
+}
+
+.tlda-av-sticky[data-native-marking='true'] .tlda-av-sticky-transport,
+.tlda-av-sticky[data-native-marking='true'] .tlda-av-sticky-transcript-toggle,
+.tlda-av-sticky[data-native-marking='true'] .tlda-av-sticky-transcript {
+  pointer-events: all;
+}
+
 .tlda-av-sticky-ink {
   position: relative;
   flex-shrink: 0;

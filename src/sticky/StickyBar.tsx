@@ -111,14 +111,12 @@ function wrappedMeta({ marks, thread, readerRole, roomId }: {
 }
 
 /**
- * Where the answer copy's left edge sits, in the layer's page units: just
- * right of the solution column. Null when the sticky did not open holding
- * both copies, or the answer copy has already gone.
+ * The solution copy's left edge in the layer, used to anchor the recording
+ * over the native solution rather than move both columns into the margin.
  */
-function besideSolution(editor: Editor, seed: TLShapePartial[]): number | null {
-  const [solution, answer] = seed
-  if (!solution || !answer) return null
-  return editor.getShapePageBounds(answer.id as TLShapeId)?.x ?? null
+function solutionCopyLeft(editor: Editor, seed: TLShapePartial[]): number | null {
+  const copy = seed.find(shape => String((shape.props as { label?: unknown } | undefined)?.label ?? '').startsWith('Solution '))
+  return copy ? editor.getShapePageBounds(copy.id as TLShapeId)?.x ?? null : null
 }
 
 /**
@@ -295,25 +293,16 @@ function OpenSticky({
       }
       const viewport = editor.getViewportPageBounds()
       const frame = stickyFrame(box, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
-      // A MARKING STICKY RESTS BESIDE THE SOLUTION, NOT OVER IT.
-      //
-      // Its copies were laid exactly over the solution callout, so the wrapped
-      // sticky's natural resting place covers that callout and the ✎ list on
-      // its header — measured 2026-10-14: the press that should open the list
-      // for the next student selected the sticky instead. The sticky is an
-      // object that starts next to what it was written over
-      // (docs/layer-to-frame.md), so its left edge goes where the answer copy
-      // was: just right of the solution column. Measured as the column's own
-      // edge rather than as a shift of the frame, because ink left of the
-      // solution widens the frame leftwards and a shifted frame still covered
-      // the ✎ of the exercises below. `originX` stays where the recording was
-      // made, so it shows exactly what was written.
-      const beside = marks ? besideSolution(editor, seed) : null
+      // Keep both columns where they were marked. The player suppresses only
+      // the duplicate solution snapshot and passes clicks to the native pencil.
+      const solutionLeft = marks ? solutionCopyLeft(editor, seed) : null
       // Which solution it sits beside, and how far below that solution's top:
       // a reply's from its parent, a marking sticky's from its solution copy.
       const solutionTop = anchorFrom?.solutionTop ?? (marks ? solutionCopyTop(editor, seed) : null)
       const exerciseId = anchorFrom?.exerciseId ?? (marks ? marks.problemId.replace(/^ans-/, '') : null)
-      const anchor = solutionTop !== null && exerciseId ? { exerciseId, dy: frame.y - solutionTop } : null
+      const anchor = solutionTop !== null && exerciseId
+        ? { exerciseId, dy: frame.y - solutionTop, ...(solutionLeft !== null ? { dx: frame.x - solutionLeft } : {}) }
+        : null
       editor.run(() => {
         editor.deleteShapes(written)
         // An unwrapped sticky is replaced by the one that continues it.
@@ -323,7 +312,7 @@ function OpenSticky({
           // shape this app creates is named the same way.
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           type: 'av-sticky' as any,
-          x: beside ?? frame.x,
+          x: frame.x,
           y: frame.y,
           props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
           meta: { ...wrappedMeta({ marks, thread, readerRole, roomId }), ...(anchor ? { anchor } : {}) },
@@ -337,8 +326,9 @@ function OpenSticky({
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">
       <span className="tlda-sticky-dot" data-paused={recorder.paused ? 'true' : 'false'} />
       <span className="tlda-sticky-label">
-        {status === 'starting' || !editor ? 'Starting sticky…'
-          : status === 'wrapping' ? 'Wrapping…'
+        {!editor ? 'Waiting for your annotation layer…'
+          : status === 'starting' ? 'Starting marking recording…'
+          : status === 'wrapping' ? 'Saving recording and marked work…'
           : `Sticky ${formatTimecode(elapsed)}`}
       </span>
       <button

@@ -22,6 +22,9 @@ export function setCurrentDocumentInfo(info: typeof currentDocumentInfo) {
 
 export interface SvgPage {
   src: string
+  /** The existing publication page-info identity; never inferred from a URL. */
+  file?: string
+  variant?: 'chapter' | 'slides' | 'solutions'
   bounds: Box
   assetId: TLAssetId
   shapeId: TLShapeId

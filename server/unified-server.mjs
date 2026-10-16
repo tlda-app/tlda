@@ -125,6 +125,7 @@ import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
+import { classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed } from './lib/classroom-reader-session.mjs'
 import { copyAttachmentsToUploadDir } from './lib/chat-attachment-store.mjs'
 import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpTransport, startImapReceiver } from './lib/email-notification-transport.mjs'
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
@@ -4028,6 +4029,7 @@ initAuth()
 // Express app
 const app = express()
 const serverRuntimeConfig = loadServerConfig()
+app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classroomReaderUrls)
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
@@ -4056,13 +4058,7 @@ if (hasTls) {
 }
 
 // CORS — allow cross-origin requests (needed when SPA is on a different domain, e.g. GitHub Pages)
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*')
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-tlda-student-token')
-  if (req.method === 'OPTIONS') return res.sendStatus(204)
-  next()
-})
+app.use(classroomReaderCors(app.locals.classroomReaderUrls))
 
 app.use((req, res, next) => {
   inFlightRequestTracker.start(req, res)
@@ -6410,6 +6406,7 @@ app.use('/api/projects', projectRoutes)
 // the module open one too — including several at once, which SQLite refuses.
 app.use('/api/classroom', createClassroomRouter({
   store: classroomStore,
+  readerUrls: app.locals.classroomReaderUrls,
   submitSubmissionSource: (project, payload) => sourceRoomDaemon.submitFiles(project, payload),
   // Puts shapes into a room as its other writers would, through the live room,
   // so whoever has it open sees them arrive. A shape whose page the room does
@@ -6799,6 +6796,12 @@ function fanOutTerminalDead(agentId) {
 
 server.on('upgrade', async (req, socket, head) => {
   const url = new URL(req.url, `http://${req.headers.host}`)
+  req.app = app
+  if (url.pathname.startsWith('/sync/') && !url.searchParams.get('classroomToken') && !classroomSocketOriginAllowed(req)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n')
+    socket.destroy()
+    return
+  }
 
   // Auth check: token from ?token= query param, Authorization header, or cookie
   // Exempt /ws/fleet — fleet server handles its own access; this proxy
@@ -6850,7 +6853,7 @@ server.on('upgrade', async (req, socket, head) => {
     // Identity, never a bearer level: a browser WebSocket cannot set headers,
     // so the per-person token arrives on the URL as `classroomToken`. The
     // resolver reads it off `query`, alongside the header and cookie carriers.
-    const principalReq = { headers: req.headers, query: { classroomToken: url.searchParams.get('classroomToken') } }
+    const principalReq = { headers: req.headers, app, query: { classroomToken: url.searchParams.get('classroomToken') } }
     const principal = classroomStore
       ? (app?.locals?.resolveClassroomPrincipal || classroomPrincipal)(principalReq, classroomStore)
       : null

@@ -49,6 +49,21 @@ test('a chapter and its deck are independent docs on one map', () => {
   assert.equal(document.pages[1].meta?.spatialWorldDocument, true)
 })
 
+test('loaded solutions retain the exact existing publication identity and master relationship', () => {
+  const info: HtmlPageEntry = { file: 'static/book/render-17.html', variant: 'solutions', source: { file: 'homework/homework-bootstrap.qmd' }, width: 1041, height: 1000 }
+  const document = createHtmlDocumentFromPageInfo('course', '/site/', [info])
+  assert.equal(document.pages[0].file, info.file)
+  assert.equal(document.pages[0].variant, 'solutions')
+  assert.equal(document.pages[0].source, info.source)
+  assert.equal(document.pages[0].src, '/site/static/book/render-17.html')
+})
+
+test('an explicit solutions page does not become a fallback slide deck', async () => {
+  const { createSlidesDocumentFromPageInfo } = await import('../src/loaders/slidesLoader')
+  const document = createSlidesDocumentFromPageInfo('course', '/site/', [{ file: 'static/book/render-17.html', variant: 'solutions', width: 1041, height: 1000 }])
+  assert.equal(document.pages.length, 0)
+})
+
 test('a book deck loads whole: one page, one iframe, slides on slideInfo', () => {
   const document = createHtmlDocumentFromPageInfo('course', '/docs/course/', [
     chapter('one', 'one.qmd', { variant: 'chapter' }),

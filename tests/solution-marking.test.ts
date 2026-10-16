@@ -136,6 +136,35 @@ test('a solution callout is matched to the exercise above it', () => {
   assert.equal(exerciseIdForSolution(second, doc), 'exr-b')
 })
 
+test('an unnamed exercise never borrows the previous exercise id', () => {
+  const doc = chapter()
+  const exercise = doc.createElement('div')
+  exercise.className = 'callout callout-exercise'
+  exercise.textContent = 'A different question with no id'
+  const solution = doc.createElement('div')
+  solution.className = 'callout callout-solution'
+  doc.body.append(exercise, solution)
+  assert.equal(exerciseIdForSolution(solution, doc), null)
+})
+
+test('an unresolved published question explains the missing mapping without fetching another answer', async () => {
+  const doc = chapter()
+  const exercise = doc.createElement('div')
+  exercise.className = 'callout callout-exercise'
+  exercise.textContent = 'An unmatched question'
+  const solution = doc.createElement('div')
+  solution.className = 'callout callout-solution'
+  doc.body.append(exercise, solution)
+  let calls = 0
+  installSolutionMarking(doc, { answersFor: async () => { calls++; return [] } })
+  const chrome = solution.querySelector('.tlda-marking-pick')!
+  assert.equal(chrome.querySelector<HTMLElement>('[role=alert]')!.hidden, true)
+  chrome.querySelector<HTMLButtonElement>('button')!.click()
+  await settle()
+  assert.match(chrome.querySelector('[role=alert]')!.textContent!, /no unique exercise mapping/)
+  assert.equal(calls, 0)
+})
+
 test('chrome arrives on every solution, and starts at no answer with no pair', () => {
   const doc = chapter()
   const { installed } = installSolutionMarking(doc, { answersFor: answersFor(doc, ['ana']) })
@@ -144,7 +173,7 @@ test('chrome arrives on every solution, and starts at no answer with no pair', (
   assert.equal(doc.querySelectorAll('.tlda-marking-pick').length, 2)
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0, 'nobody picked forms no pair')
   const chrome = chromeFor(doc)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, '')
   assert.equal(chrome.querySelector('.tlda-marking-pick-button')?.textContent, '✎')
   assert.equal(chrome.querySelector('.tlda-marking-pick-list')?.hasAttribute('hidden'), true, 'the list starts shut')
 })
@@ -182,7 +211,8 @@ test('Quarto callout body markup does not acquire a second button', () => {
 
   assert.equal(result.installed, 1)
   assert.equal(doc.querySelectorAll('.tlda-marking-pick').length, 1)
-  assert.equal(doc.querySelector('.callout-header .tlda-marking-pick')?.textContent, '✎no answer')
+  assert.equal(doc.querySelector('.callout-header .tlda-marking-pick-button')?.textContent, '✎')
+  assert.equal(doc.querySelector<HTMLElement>('.tlda-marking-pick-label')?.hidden, true)
 })
 
 test('picking a student pairs their answer with its own solution, and picking them again removes it', async () => {
@@ -210,7 +240,7 @@ test('picking a student pairs their answer with its own solution, and picking th
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0, 'picking them again leaves no wrapper behind')
   assert.equal(shown.handed.at(-1), null, 'and the parent is told there is nothing to show')
   assert.equal(doc.querySelectorAll('.callout-solution').length, 2)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, '')
 })
 
 test('picking a second student replaces the first: one answer on screen at a time', async () => {
@@ -251,7 +281,7 @@ test('selecting another student on a different exercise hides the previous stude
   await pickRow(second, 'bo')
 
   assert.deepEqual([...shown.values()], ['bo'])
-  assert.equal(chromeFor(doc).querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chromeFor(doc).querySelector('.tlda-marking-pick-label')?.textContent, '')
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
 })
 
@@ -329,7 +359,7 @@ test('no named student still opens at no answer', async () => {
   await settle()
 
   const chrome = chromeFor(doc)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, '')
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0)
 })
 
@@ -347,7 +377,7 @@ test('an exercise with no answers says so', async () => {
   installSolutionMarking(doc, { answersFor: async () => [] })
   await settle()
 
-  assert.equal(doc.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(doc.querySelector('.tlda-marking-pick-label')?.textContent, '')
 })
 
 test('removing the marking leaves the chapter as it was found', async () => {
@@ -374,11 +404,92 @@ test('an exercise nobody answered offers an empty list rather than failing', asy
   await openList(chrome)
 
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, '')
   const listRows = rows(chrome)
   assert.equal(listRows.length, 1)
   assert.equal(listRows[0].disabled, true)
   assert.equal(listRows[0].textContent, 'no answer')
+})
+
+test('the list names its pending dependency and offers retry after a failed request', async () => {
+  const doc = chapter()
+  let fail!: (error: Error) => void
+  let calls = 0
+  installSolutionMarking(doc, {
+    answersFor: async () => {
+      if (++calls === 1) return new Promise((_resolve, reject) => { fail = reject })
+      return answersFor(doc, ['ana'])('exr-a')
+    },
+  })
+  const chrome = chromeFor(doc)
+  await openList(chrome)
+  assert.match(chrome.querySelector('.tlda-marking-pick-list')!.textContent!, /Loading submitted answers and class roll/)
+  fail(new Error('HTTP 503'))
+  await settle()
+  assert.match(chrome.querySelector('[role=alert]')!.textContent!, /Could not load.*HTTP 503/)
+  rows(chrome)[0].click()
+  await settle()
+  assert.equal(rows(chrome)[0].dataset.tldaStudent, 'ana')
+})
+
+test('class-roll failure is reported instead of hiding students from the list', async () => {
+  const doc = chapter()
+  installSolutionMarking(doc, {
+    answersFor: answersFor(doc, ['ana']),
+    rosterFor: async () => { throw new Error('Class roll unavailable') },
+  })
+  const chrome = chromeFor(doc)
+  await openList(chrome)
+  assert.match(chrome.querySelector('[role=alert]')!.textContent!, /Class roll unavailable/)
+  assert.equal(chrome.querySelector('[data-tlda-student]'), null)
+})
+
+test('loading and missing answer are distinct, and retry keeps the same student', async () => {
+  const doc = chapter()
+  let resolve!: (answer: HTMLElement | null) => void
+  let attempts = 0
+  let picks = 0
+  const shown: Array<string | null> = []
+  installSolutionMarking(doc, {
+    answersFor: async () => [{ studentId: 'ana', displayName: 'Ana', contentRef: 'submission-ana',
+      load: async () => {
+        if (++attempts === 1) return new Promise(done => { resolve = done })
+        const answer = doc.createElement('div')
+        answer.textContent = 'Ana complete answer'
+        return answer
+      },
+    }],
+    onPick: () => { picks++ },
+    onShow: (_exercise, _answer, _wrapper, markup) => { shown.push(markup) },
+  })
+  const chrome = chromeFor(doc)
+  await openList(chrome)
+  await pickRow(chrome, 'ana')
+  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — Loading answer/)
+  resolve(null)
+  await settle()
+  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — No rendered answer for exr-a/)
+  const retry = [...chrome.querySelectorAll('button')].find(button => button.textContent === 'Retry answer')!
+  assert.equal(retry.hidden, false)
+  retry.click()
+  await settle()
+  assert.equal(chrome.querySelector('[role=status]')!.textContent, 'Ana')
+  assert.match(shown.at(-1)!, /Ana complete answer/)
+  assert.equal(picks, 1, 'retry must not start another marking recording')
+})
+
+test('an answer fetch failure names the failure instead of claiming an absent answer', async () => {
+  const doc = chapter()
+  installSolutionMarking(doc, {
+    answersFor: async () => [{ studentId: 'ana', displayName: 'Ana', contentRef: 'submission-ana',
+      load: async () => { throw new Error('Answer page refused (HTTP 403)') },
+    }],
+  })
+  const chrome = chromeFor(doc)
+  await openList(chrome)
+  await pickRow(chrome, 'ana')
+  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — Answer page refused \(HTTP 403\)/)
+  assert.equal(chrome.querySelector('.tlda-marking-pair'), null)
 })
 
 test('a slow answer that lands after he has picked on does not appear', async () => {
@@ -534,7 +645,7 @@ test('Escape closes the list and changes nothing', async () => {
   await settle()
 
   assert.equal(chrome.querySelector('.tlda-marking-pick-list')?.hasAttribute('hidden'), true)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, '')
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0)
 })
 
@@ -627,7 +738,7 @@ test('hiding leaves the callout as it stands', async () => {
   await pickRow(chrome, 'ana')
 
   assert.equal(solution.querySelector('.callout-collapse')!.classList.contains('show'), true, 'still open')
-  assert.equal(solution.querySelector('.tlda-marking-pick-label')?.textContent, 'no answer')
+  assert.equal(solution.querySelector('.tlda-marking-pick-label')?.textContent, '')
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 0, 'and unpaired')
 })
 

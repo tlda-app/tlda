@@ -27,6 +27,7 @@
  */
 import katex from 'katex'
 import { getActiveMacros } from '../katexMacros'
+import { markingExerciseId, precedingMarkingExercise } from './markingExercise'
 
 const PAIR_CLASS = 'tlda-marking-pair'
 /** The answer callout's class, shared with the sticky's copy of it. */
@@ -183,6 +184,10 @@ function installStyle(doc: Document) {
       padding: 0.1rem 0.35rem;
     }
     .${PICK_CLASS} .${PICK_CLASS}-label { opacity: 0.8; }
+    /* Quarto dims the whole header, including an otherwise opaque open list. */
+    .callout-solution > .callout-header:has(.${PICK_CLASS}-list:not([hidden])) {
+      opacity: 1;
+    }
     /*
      * The per-exercise roll. Absolute against the chrome so it hangs below the
      * header without moving the chapter; scrolls because a class is forty-odd
@@ -233,13 +238,8 @@ function installStyle(doc: Document) {
  * position in the document is the only thing that relates them.
  */
 export function exerciseIdForSolution(solution: HTMLElement, doc: Document): string | null {
-  const NodeCtor = doc.defaultView?.Node
-  if (!NodeCtor) return null
-  let found: string | null = null
-  for (const exercise of doc.querySelectorAll<HTMLElement>('[id^="exr-"]')) {
-    if (exercise.compareDocumentPosition(solution) & NodeCtor.DOCUMENT_POSITION_FOLLOWING) found = exercise.id
-  }
-  return found
+  const exercise = precedingMarkingExercise(solution, doc)
+  return exercise ? markingExerciseId(exercise, doc) : null
 }
 
 /**
@@ -486,7 +486,25 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // returned is discarded when the chrome is already there.
     if (solution.querySelector(`.${PICK_CLASS}`)) continue
     const exerciseId = exerciseIdForSolution(solution, doc)
-    if (!exerciseId) continue
+    if (!exerciseId) {
+      if (!precedingMarkingExercise(solution, doc)) continue
+      const chrome = doc.createElement('span')
+      chrome.className = PICK_CLASS
+      const button = doc.createElement('button')
+      button.type = 'button'
+      button.className = `${PICK_CLASS}-button`
+      button.textContent = '\u270E'
+      button.setAttribute('aria-label', 'Explain missing exercise mapping')
+      const message = doc.createElement('span')
+      message.hidden = true
+      message.setAttribute('role', 'alert')
+      message.textContent = 'Cannot mark: the published question has no unique exercise mapping. No student answer was selected.'
+      button.addEventListener('click', event => { event.stopPropagation(); message.hidden = !message.hidden })
+      chrome.append(button, message)
+      chromeHost(solution).append(chrome)
+      cleanups.push(() => chrome.remove())
+      continue
+    }
     const host = chromeHost(solution)
     const headerToggle = takeHeaderToggle(solution)
 
@@ -496,6 +514,8 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     let answers: MarkableAnswer[] | null = null
     let roster: MarkingRosterEntry[] | null = null
     let listOpen = false
+    let listError = ''
+    let selectionRequest = 0
 
     const chrome = doc.createElement('span')
     chrome.className = PICK_CLASS
@@ -509,6 +529,11 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     button.setAttribute('aria-expanded', 'false')
     const label = doc.createElement('span')
     label.className = `${PICK_CLASS}-label`
+    label.setAttribute('role', 'status')
+    const retryAnswer = doc.createElement('button')
+    retryAnswer.type = 'button'
+    retryAnswer.textContent = 'Retry answer'
+    retryAnswer.hidden = true
     const list = doc.createElement('div')
     // `tlda-scroll`: the page's bridge hands every wheel to the canvas unless
     // it lands inside an element with this class, so without it a class of
@@ -518,11 +543,14 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.setAttribute('role', 'listbox')
     list.setAttribute('aria-label', `Students' answers for ${exerciseId}`)
     list.hidden = true
-    chrome.append(button, label, list)
+    chrome.append(button, label, retryAnswer, list)
 
     const renderSelection = async () => {
+      const request = ++selectionRequest
       const current = answers?.find(answer => answer.studentId === selectedId) ?? null
-      label.textContent = current ? current.displayName : 'no answer'
+      retryAnswer.hidden = true
+      label.textContent = current ? `${current.displayName} — Loading answer…` : ''
+      label.hidden = !current
       if (!current) {
         unpair(solution)
         options.onShow?.(exerciseId, null, null, null)
@@ -533,12 +561,23 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       // the work either way, and the open direction does not depend on the
       // fetch.
       openSolution(solution)
-      const shown = selectedId
-      const element = await current.load()
+      let element: HTMLElement | null
+      try {
+        element = await current.load()
+      } catch (error) {
+        if (request !== selectionRequest) return
+        label.textContent = `${current.displayName} — ${error instanceof Error ? error.message : String(error)}`
+        retryAnswer.hidden = false
+        unpair(solution)
+        options.onShow?.(exerciseId, null, null, null)
+        return
+      }
       // He can pick again while a fetch is in flight. Only the answer that is
       // still the current one is allowed to land, or a slow student's work
       // appears beside the solution after he has already moved past them.
-      if (shown !== selectedId) return
+      if (request !== selectionRequest) return
+      label.textContent = element ? current.displayName : `${current.displayName} — No rendered answer for ${exerciseId} in this submission.`
+      retryAnswer.hidden = !!element
       if (element) pair(solution, doc)
       else unpair(solution)
       options.onShow?.(
@@ -548,6 +587,10 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         element ? answerMarkup(element, current.displayName, doc) : null,
       )
     }
+    retryAnswer.addEventListener('click', event => {
+      event.stopPropagation()
+      void renderSelection()
+    })
 
     const closeList = () => {
       if (!listOpen) return
@@ -561,9 +604,25 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       button.setAttribute('aria-expanded', String(listOpen))
       if (!listOpen) return
       list.replaceChildren()
-      if (answers === null) {
+      if (listError) {
+        const failure = doc.createElement('div')
+        failure.setAttribute('role', 'alert')
+        failure.textContent = listError
+        const retry = doc.createElement('button')
+        retry.type = 'button'
+        retry.textContent = 'Retry loading answers'
+        retry.addEventListener('click', event => {
+          event.stopPropagation()
+          closeList()
+          void toggleList()
+        })
+        list.append(failure, retry)
+        return
+      }
+      if (answers === null || (options.rosterFor && roster === null)) {
         const waiting = doc.createElement('div')
-        waiting.textContent = '…'
+        waiting.setAttribute('role', 'status')
+        waiting.textContent = 'Loading submitted answers and class roll…'
         list.append(waiting)
         return
       }
@@ -651,6 +710,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         return
       }
       listOpen = true
+      listError = ''
       renderList()
       for (const other of doc.querySelectorAll(`.${PICK_CLASS}`)) {
         if (other === chrome) continue
@@ -661,13 +721,13 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         close.initEvent('tlda-marking-close', false, false)
         other.dispatchEvent(close)
       }
-      if (answers === null) {
-        // Asked for only when he first opens a list: a chapter he is reading
-        // should not fetch the whole class.
-        answers = await options.answersFor(exerciseId)
-      }
-      if (roster === null && options.rosterFor) {
-        roster = await options.rosterFor().catch(() => [])
+      try {
+        if (answers === null) answers = await options.answersFor(exerciseId)
+        if (roster === null && options.rosterFor) {
+          roster = await options.rosterFor()
+        }
+      } catch (error) {
+        listError = `Could not load answers and class roll: ${error instanceof Error ? error.message : String(error)}`
       }
       // He can close the list while a fetch is in flight. The rows land only
       // if it is still open; the fetched answers stay cached either way.
@@ -699,6 +759,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     void renderSelection()
 
     cleanups.push(() => {
+      selectionRequest++
       unpair(solution)
       doc.removeEventListener('click', onDocumentClick)
       chrome.remove()

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import { createReadStream, existsSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { constants, createReadStream, existsSync } from 'node:fs'
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
+import { createCourseDocumentManifest } from './course-document-manifest.mjs'
+import { writeDocumentManifest } from './document-manifest.mjs'
+import { extractHtmlToc } from './html-toc-extractor.mjs'
 
 
 /**
@@ -152,8 +156,70 @@ export async function assemblePreviewCopy({ outputDir, into, distDir, configDir,
   // Dereferenced, because the preview manifest below skips symlinks: a
   // staged link would vanish from the manifest while its bytes serve. A
   // tree with no links copies identically either way.
-  await cp(outputDir, into, { recursive: true, dereference: true })
+  await cp(outputDir, into, { recursive: true, dereference: true, mode: constants.COPYFILE_FICLONE })
   return patchStagedTreeForDestination({ staging: into, distDir, configDir, document })
+}
+
+/** Prepare already-published bytes through the ordinary file-copy pipeline. */
+export async function assemblePublishedSitePreview({ siteDir, into, distDir, configDir, document, requiredPages = [] }) {
+  const site = resolve(siteDir), target = resolve(into)
+  if (target === site || target.startsWith(`${site}${sep}`) || site.startsWith(`${target}${sep}`)) {
+    throw new Error('Published-site preparation requires a separate output directory')
+  }
+  await mkdir(dirname(target), { recursive: true })
+  const work = await mkdtemp(join(dirname(target), '.published-site-'))
+  try {
+    // Copy the existing publication's tracked paths, including the explicitly
+    // reviewed working manifest. Never carry .git or unrelated local files.
+    const { stdout } = await promisify(execFile)('git', ['-C', site, 'ls-files', '-z'], { maxBuffer: 16 * 1024 * 1024 })
+    const baseline = new Map()
+    for (const file of stdout.split('\0').filter(Boolean)) {
+      const source = join(site, file)
+      if (!(await lstat(source)).isFile()) throw new Error(`Published input is not an ordinary file: ${file}`)
+      await mkdir(dirname(join(work, file)), { recursive: true })
+      await cp(source, join(work, file), { mode: constants.COPYFILE_FICLONE })
+      baseline.set(file, createHash('sha256').update(await readFile(join(work, file))).digest('hex'))
+    }
+    const manifest = JSON.parse(await readFile(join(work, 'static/book/tlda-manifest.json'), 'utf8'))
+    if (manifest.version !== 1 || manifest.kind !== 'tlda' || !Array.isArray(manifest.pages) || !manifest.pages.length) {
+      throw new Error('The published site has no existing version-1 book page manifest')
+    }
+    const pages = manifest.pages.map(page => {
+      if (typeof page.file !== 'string' || page.file.startsWith('/') || /[\\\0]/.test(page.file)
+        || page.file.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Published page escapes its book directory')
+      // Same initial HTML dimensions as format-builders/book-link; the reader
+      // measures the actual page. These are not historical build provenance.
+      return { width: 1041, height: 1000, ...page, file: `static/book/${page.file}` }
+    })
+    if (new Set(pages.map(page => page.file)).size !== pages.length) throw new Error('The published page manifest has duplicate file identities')
+    const available = [], skipped = []
+    for (const page of pages) {
+      try {
+        if (!(await lstat(join(work, page.file))).isFile()) throw new Error(`Published page is not an ordinary file: ${page.file}`)
+        available.push(page)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        skipped.push({ file: page.file, reason: 'existing publication manifest names an absent file' })
+      }
+    }
+    for (const required of requiredPages) {
+      if (!available.some(page => page.file === required.file)) throw new Error(`Required published page has no available metadata: ${required.file}`)
+      if (required.sha256 && baseline.get(required.file) !== required.sha256) throw new Error(`Required published page differs from its accepted SHA256: ${required.file}`)
+    }
+    await writeFile(join(work, 'page-info.json'), `${JSON.stringify(available, null, 2)}\n`)
+    writeDocumentManifest(work, createCourseDocumentManifest(available, ''))
+    await writeFile(join(work, 'toc.json'), `${JSON.stringify(extractHtmlToc(work, available), null, 2)}\n`)
+    if (!document?.name || !document.record) throw new Error('Published-site preview requires the existing reader document record')
+    const result = await assemblePreviewCopy({ outputDir: work, into: target, distDir, configDir,
+      document: { name: document.name, record: { ...document.record, pages: available.length, pageFiles: available.map(page => page.file) } } })
+    const generated = new Set(['app.html', 'page-info.json', 'document-manifest.json', 'toc.json', 'manifest.json'])
+    for (const [file, expected] of baseline) {
+      if (generated.has(file)) continue
+      const actual = createHash('sha256').update(await readFile(join(target, file))).digest('hex')
+      if (actual !== expected) throw new Error(`Client assembly changed an accepted publication file: ${file}`)
+    }
+    return { ...result, pages: available.length, skipped, inventory: await previewManifest(target) }
+  } finally { await rm(work, { recursive: true, force: true }) }
 }
 
 /**

@@ -17,28 +17,38 @@ import { useEffect } from 'react'
 import type { Editor, TLShape, TLShapeId } from 'tldraw'
 import { htmlIframeElements } from '../htmlIframeRegistry'
 import { anchorContexts, anchorKey, anchorPageY } from './contentAnchor'
+import { markingExerciseForId } from './markingExercise'
 
 export interface StickyAnchor {
   /** The exercise whose solution the sticky sits beside: the callout's element id. */
   exerciseId: string
   /** The sticky's top edge, below the solution callout's top edge, in the layer's page units. */
   dy: number
+  /** Horizontal offset from the native solution, where the recording supplies it. */
+  dx?: number
 }
 
 /** The solution callout answering `exerciseId`: the first solution after the exercise's callout. */
 export function solutionCalloutFor(doc: Document, exerciseId: string): Element | null {
-  const exercise = doc.getElementById(exerciseId)
+  const exercise = markingExerciseForId(doc, exerciseId)
   if (!exercise) return null
   let next = exercise.nextElementSibling
-  while (next && !next.classList.contains('callout-solution')) next = next.nextElementSibling
-  return next
+  while (next) {
+    if (next.id.startsWith('exr-') || next.classList.contains('callout-exercise')) return null
+    if (next.classList.contains('callout-solution')) return next
+    if (next.classList.contains('tlda-marking-pair')) {
+      return next.querySelector(':scope > .callout-solution')
+    }
+    next = next.nextElementSibling
+  }
+  return null
 }
 
 /**
  * The top edge of the solution to `exerciseId`, in `layer`'s page units, read
  * from the book's mounted page documents. Null while no mounted page shows it.
  */
-export function solutionTopInLayer(bookEditor: Editor, layer: Editor, exerciseId: string): number | null {
+function solutionPositionInLayer(bookEditor: Editor, layer: Editor, exerciseId: string): { x: number; y: number } | null {
   for (const shapeId of htmlIframeElements.keys()) {
     const page = bookEditor.getShape(shapeId as TLShapeId) as (TLShape & { props: { w: number } }) | undefined
     if (!page) continue
@@ -49,9 +59,21 @@ export function solutionTopInLayer(bookEditor: Editor, layer: Editor, exerciseId
     const top = anchorPageY(governing, { key: anchorKey(solution, governing.doc), frac: 0 })
     if (top === null) continue
     // Layers can sit offset from the book; the move goes through the screen.
-    return layer.screenToPage(bookEditor.pageToScreen({ x: page.x, y: top })).y
+    const frame = governing.doc.defaultView?.frameElement as HTMLIFrameElement | null
+    if (!frame?.offsetWidth) continue
+    const frameRect = frame.getBoundingClientRect()
+    const rect = solution.getBoundingClientRect()
+    const screenX = frameRect.left + (frame.clientLeft + rect.left) * frameRect.width / frame.offsetWidth
+    return {
+      x: layer.screenToPage({ x: screenX, y: 0 }).x,
+      y: layer.screenToPage(bookEditor.pageToScreen({ x: page.x, y: top })).y,
+    }
   }
   return null
+}
+
+export function solutionTopInLayer(bookEditor: Editor, layer: Editor, exerciseId: string): number | null {
+  return solutionPositionInLayer(bookEditor, layer, exerciseId)?.y ?? null
 }
 
 // Custom shape types sit outside tldraw's shape union.
@@ -60,7 +82,7 @@ const isSticky = (record: { typeName?: string; type?: string }): boolean => reco
 const anchorOf = (shape: TLShape): StickyAnchor | null => {
   const anchor = (shape.meta as { anchor?: unknown }).anchor as Partial<StickyAnchor> | undefined
   return anchor && typeof anchor.exerciseId === 'string' && typeof anchor.dy === 'number' && Number.isFinite(anchor.dy)
-    ? { exerciseId: anchor.exerciseId, dy: anchor.dy }
+    ? { exerciseId: anchor.exerciseId, dy: anchor.dy, ...(typeof anchor.dx === 'number' && Number.isFinite(anchor.dx) ? { dx: anchor.dx } : {}) }
     : null
 }
 
@@ -105,10 +127,11 @@ export function useAnchoredStickies(layer: Editor | null, bookEditor: Editor | n
         if (!isSticky(shape)) continue
         const anchor = anchorOf(shape)
         if (!anchor) continue
-        const top = solutionTopInLayer(bookEditor, layer, anchor.exerciseId)
-        if (top === null) continue
-        const y = top + anchor.dy
-        if (Math.abs(y - shape.y) > 0.5) updates.push({ ...shape, y })
+        const position = solutionPositionInLayer(bookEditor, layer, anchor.exerciseId)
+        if (!position) continue
+        const y = position.y + anchor.dy
+        const x = anchor.dx === undefined ? shape.x : position.x + anchor.dx
+        if (Math.abs(y - shape.y) > 0.5 || Math.abs(x - shape.x) > 0.5) updates.push({ ...shape, x, y })
       }
       // Local only: where this reader's page lays the callout out.
       if (updates.length) layer.store.mergeRemoteChanges(() => { layer.store.put(updates) })
@@ -120,19 +143,23 @@ export function useAnchoredStickies(layer: Editor | null, bookEditor: Editor | n
       for (const record of Object.values(changes.added)) {
         if (isSticky(record as { typeName?: string; type?: string })) arrived = true
       }
+      for (const [, record] of Object.values(changes.updated)) {
+        if (isSticky(record as { typeName?: string; type?: string })) arrived = true
+      }
       if (source === 'user') {
         // Dragged by hand: the offset follows, so the sticky stays where it was put.
         for (const pair of Object.values(changes.updated)) {
           const [before, after] = pair as unknown as [TLShape, TLShape]
           if (!isSticky(after as { typeName?: string; type?: string })) continue
-          if (before.y === after.y) continue
+          if (before.y === after.y && before.x === after.x) continue
           const anchor = anchorOf(after)
           if (!anchor) continue
-          const top = solutionTopInLayer(bookEditor, layer, anchor.exerciseId)
-          if (top === null) continue
-          const dy = after.y - top
-          if (Math.abs(dy - anchor.dy) <= 0.5) continue
-          layer.updateShape({ id: after.id, type: after.type, meta: { ...after.meta, anchor: { ...anchor, dy } } })
+          const position = solutionPositionInLayer(bookEditor, layer, anchor.exerciseId)
+          if (!position) continue
+          const dy = after.y - position.y
+          const dx = anchor.dx === undefined ? undefined : after.x - position.x
+          if (Math.abs(dy - anchor.dy) <= 0.5 && (dx === undefined || Math.abs(dx - anchor.dx!) <= 0.5)) continue
+          layer.updateShape({ id: after.id, type: after.type, meta: { ...after.meta, anchor: { ...anchor, dy, ...(dx !== undefined ? { dx } : {}) } } })
         }
       }
       if (arrived) schedule()

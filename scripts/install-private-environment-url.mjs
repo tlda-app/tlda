@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parse as parseYaml } from 'yaml'
 import { validatePromotionSourceOrigin } from '../server/lib/promotion-source.mjs'
+import { classroomReaderUrls } from '../server/lib/classroom-reader-session.mjs'
 
 const SENTINEL = '__TLDA_PROMOTION_SOURCE_URL__'
 const [daemonPath, serverPath] = process.argv.slice(2)
@@ -8,7 +9,27 @@ const [daemonPath, serverPath] = process.argv.slice(2)
 if (!daemonPath) throw new Error('daemon config path is required')
 
 installPromotionSourceUrl(daemonPath)
-if (serverPath) installPreviewDelivery(serverPath)
+if (serverPath) {
+  installPreviewDelivery(serverPath)
+  installClassroomReaders(serverPath)
+}
+
+/** Keep the opt-in reader policy in deployment-owned configuration on boot. */
+function installClassroomReaders(path) {
+  const raw = process.env.TLDA_CLASSROOM_READER_URLS
+  if (raw === undefined || raw === '') return
+  let parsed
+  try { parsed = JSON.parse(raw) }
+  catch { throw new Error('TLDA_CLASSROOM_READER_URLS must be a JSON array of HTTPS reader bases') }
+  const bases = classroomReaderUrls(parsed)
+  const source = readFileSync(path, 'utf8')
+  const existing = parseYaml(source) || {}
+  if (Object.prototype.hasOwnProperty.call(existing, 'classroomReaderUrls')) {
+    throw new Error('server.yaml already declares classroomReaderUrls; the deployment cannot also supply it')
+  }
+  const separator = source.endsWith('\n') ? '' : '\n'
+  writeFileSync(path, `${source}${separator}\nclassroomReaderUrls: ${JSON.stringify(bases)}\n`)
+}
 
 function installPromotionSourceUrl(path) {
   const source = readFileSync(path, 'utf8')

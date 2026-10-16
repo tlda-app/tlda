@@ -3,7 +3,9 @@ import { classroomApi, type Assignment, type CourseStatus, type RepairLink } fro
 import { cellLabel, countLabel } from './markingLabels'
 import { markingHomeworkHref, returnedHomeworkHref } from './returnedHomeworkLink'
 import { PAGES_FROM } from '../activeConfig'
-import { presentationRoute } from '../presentationRoute'
+import { FILES_BASE } from '../pageSource'
+import { usePublicationPageInfo } from './usePublicationPageInfo'
+import { CLASSROOM_SESSION_READY } from './privateTransport'
 import './ClassroomWorkspace.css'
 
 /**
@@ -119,9 +121,16 @@ export function GradebookWorkspace() {
   const courseId = params.get('course') || 'qtm285'
   const [data, setData] = useState<CourseStatus | null>(null)
   const [error, setError] = useState('')
-  const refresh = useCallback(() => { classroomApi.status(courseId).then(setData).catch(e => setError(e.message)) }, [courseId])
-  useEffect(refresh, [refresh])
-  if (error) return <main className="classroomWorkspace"><p className="classroomError">{error}</p></main>
+  const publication = usePublicationPageInfo(PAGES_FROM === 'files')
+  const refresh = useCallback(() => {
+    classroomApi.status(courseId).then(result => { setData(result); setError('') }).catch(e => setError(e.message))
+  }, [courseId])
+  useEffect(() => {
+    refresh()
+    window.addEventListener(CLASSROOM_SESSION_READY, refresh)
+    return () => window.removeEventListener(CLASSROOM_SESSION_READY, refresh)
+  }, [refresh])
+  if (error && !data) return <main className="classroomWorkspace"><p className="classroomError" role="alert">{error}</p><button type="button" onClick={refresh}>Retry loading submissions</button></main>
   if (!data) return <main className="classroomWorkspace">Loading submissions…</main>
 
   const isStudent = data.viewer?.role === 'student'
@@ -133,8 +142,15 @@ export function GradebookWorkspace() {
   // `/app.html?location=…`, a page that store does not have ("No documents
   // found", measured 2026-10-14).
   const publicationBase = PAGES_FROM === 'files'
-    ? presentationRoute(window.location.pathname, window.location.search)?.basePath || undefined
+    ? FILES_BASE
     : undefined
+  const unavailable = publication.loading ? 'Loading the published solution…'
+    : publication.error || 'No unique published solution is recorded for this assignment.'
+  const publicationNotice = <>
+    {error && <p className="classroomError" role="alert">{error} <button type="button" onClick={refresh}>Retry loading submissions</button></p>}
+    {publication.loading && <p role="status">Loading published solution links…</p>}
+    {publication.error && <p className="classroomError" role="alert">{publication.error} <button type="button" onClick={publication.retry}>Retry loading solution links</button></p>}
+  </>
 
   // A student opens their own work, which is a different surface and the only
   // one they may reach.
@@ -142,9 +158,10 @@ export function GradebookWorkspace() {
     const next = new URLSearchParams(window.location.search)
     const assignment = data.assignments.find(candidate => candidate.id === assignmentId)
     const returnedHref = state === 'returned' && assignment
-      ? returnedHomeworkHref(window.location.href, assignment, courseId, publicationBase)
+      ? returnedHomeworkHref(window.location.href, assignment, courseId, publicationBase, publication.pages)
       : null
     if (returnedHref) return returnedHref
+    if (state === 'returned' && publicationBase) return null
     next.delete('course')
     next.set('workspace', 'classroom-work')
     next.set('assignment', assignmentId)
@@ -161,11 +178,11 @@ export function GradebookWorkspace() {
   // no book page has nowhere to mark, and says so instead of linking.
   const markingHref = (assignmentId: string) => {
     const assignment = data.assignments.find(candidate => candidate.id === assignmentId)
-    return assignment ? markingHomeworkHref(window.location.href, assignment, courseId, publicationBase) : null
+    return assignment ? markingHomeworkHref(window.location.href, assignment, courseId, publicationBase, publication.pages) : null
   }
   const markingLink = (assignmentId: string, label: ReactNode) => {
     const href = markingHref(assignmentId)
-    return href ? <a href={href}>{label}</a> : <span title="This assignment has no homework page to mark on">{label}</span>
+    return href ? <a href={href}>{label}</a> : <span>{label} — {publicationBase ? unavailable : 'This assignment has no homework page to mark on.'}</span>
   }
 
   const counts = <div className="classroomCounts">
@@ -181,17 +198,19 @@ export function GradebookWorkspace() {
     const cells = new Map((mine?.assignments || []).map(cell => [cell.assignmentId, cell]))
     return <main className="classroomWorkspace">
       <header><div><h1>{data.course.title}</h1><div>Your submissions</div></div>{counts}</header>
+      {publicationNotice}
       <table className="classroomTable classroomSubmissionTable">
         <thead><tr><th>Assignment</th><th>Due</th><th>Handed in</th><th>Status</th><th>Work</th></tr></thead>
         <tbody>{data.assignments.map(assignment => {
           const cell = cells.get(assignment.id)
+          const ownHref = openOwn(assignment.id, cell?.state)
           return <tr key={assignment.id} className={`state-${cell?.state || 'not-submitted'}`}>
             <td>{assignment.title}</td>
             <td><small>{new Date(assignment.dueAt).toLocaleString()}</small></td>
             <td>{cell?.submittedAt ? new Date(cell.submittedAt).toLocaleString() : '—'}</td>
             <td><span className="statusChip">{cellLabel(cell?.state || 'not-submitted')}</span></td>
             <td>{cell?.contentRef
-              ? <a href={openOwn(assignment.id, cell.state)}>Open your work</a>
+              ? ownHref ? <a href={ownHref}>Open your work</a> : <span>{unavailable}</span>
               : <a href={`?workspace=classroom-work&assignment=${encodeURIComponent(assignment.id)}`}>Hand it in</a>}</td>
           </tr>
         })}</tbody>
@@ -221,6 +240,7 @@ export function GradebookWorkspace() {
     .map(cell => ({ student, cell, assignment: assignments.get(cell.assignmentId) })))
   return <main className="classroomWorkspace">
     <header><div><h1>{data.course.title}</h1><div>Submissions and marking</div></div>{counts}</header>
+    {publicationNotice}
     <h2>Submitted homework</h2>
     <table className="classroomTable classroomSubmissionTable">
       <thead><tr><th>Assignment</th><th>Student</th><th>Accepted</th><th>Status</th><th>Build</th><th>Work</th></tr></thead>

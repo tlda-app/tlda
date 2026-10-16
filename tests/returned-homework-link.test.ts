@@ -52,14 +52,15 @@ test('publication marking and returned work use the same book page under the ser
     solutionsDocKey: 'qtm285-course', bookPageFile: '_book/homework/homework-calibration-solutions.html',
   }
   const current = 'https://pic.example/publication/app.html?workspace=classroom-gradebook&course=qtm285'
-  const returned = returnedHomeworkHref(current, assignment, 'qtm285', '/publication/')
+  const pages = [{ file: 'static/book/homework/homework-calibration-solutions.html', source: { file: 'homework/homework-calibration.qmd' }, variant: 'solutions' }]
+  const returned = returnedHomeworkHref(current, assignment, 'qtm285', '/publication/', pages)
   assert.ok(returned)
-  const marked = markingHomeworkHref(current, assignment, 'qtm285', '/publication/')
+  const marked = markingHomeworkHref(current, assignment, 'qtm285', '/publication/', pages)
   assert.ok(marked)
   for (const href of [returned, marked]) {
     const destination = new URL(href, current)
     assert.equal(destination.pathname, '/publication/app.html')
-    assert.equal(destination.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
+    assert.equal(destination.searchParams.get('location'), 'static/book/homework/homework-calibration-solutions.html')
     assert.equal(destination.searchParams.has('workspace'), false)
   }
   // The marking entry names the homework and what it is opened for, never a
@@ -67,7 +68,19 @@ test('publication marking and returned work use the same book page under the ser
   assert.equal(new URL(marked, current).searchParams.has('marking'), true)
   assert.equal(new URL(marked, current).searchParams.has('markingStudent'), false)
   assert.equal(new URL(returned, current).searchParams.has('marking'), false)
-  const rehearsal = new URL(returnedHomeworkHref(current, assignment, 'qtm285', '/pages-topology-test/')!, current)
+  const rehearsal = new URL(returnedHomeworkHref(current, assignment, 'qtm285', '/pages-topology-test/', pages)!, current)
   assert.equal(rehearsal.pathname, '/pages-topology-test/app.html')
-  assert.equal(rehearsal.searchParams.get('location'), 'book/homework/homework-calibration-solutions.html')
+  assert.equal(rehearsal.searchParams.get('location'), 'static/book/homework/homework-calibration-solutions.html')
+})
+
+test('publication links refuse absent or ambiguous metadata and never rename the assignment', () => {
+  const assignment = { id: 'homework', courseId: 'course', title: 'Homework', dueAt: '', solutionsDocKey: 'course-book', bookPageFile: 'homework/original.html' }
+  const pages = [{ file: 'static/book/render-17.html', source: { file: 'homework/original.qmd' }, variant: 'solutions' }]
+  const current = 'https://example.com/site/app.html?workspace=classroom-gradebook'
+  const before = JSON.stringify(assignment)
+  assert.equal(returnedHomeworkHref(current, assignment, 'course', '/site/'), null)
+  assert.equal(returnedHomeworkHref(current, assignment, 'course', '/site/', [pages[0], pages[0]]), null)
+  const href = markingHomeworkHref(current, assignment, 'course', '/site/', pages)!
+  assert.equal(new URL(href, current).searchParams.get('location'), pages[0].file)
+  assert.equal(JSON.stringify(assignment), before)
 })

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { classroomCourseId, forgetClassroomToken } from './classroomToken'
 import './ClassroomWorkspace.css'
+import { ClassroomReaderConnection } from './ClassroomReaderConnection'
 
 /**
  * The instructor's first login, redeemed from the setup-printed handoff URL.
@@ -60,5 +61,5 @@ export function ClassroomInstructorHandoff({ children }: { children: ReactNode }
     <header><div><h1>Instructor login</h1></div></header>
     <section className="classroomTokenResult"><p>Logging you in…</p></section>
   </main>
-  return <>{children}</>
+  return <ClassroomReaderConnection>{children}</ClassroomReaderConnection>
 }

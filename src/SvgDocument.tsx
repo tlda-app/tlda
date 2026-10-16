@@ -871,7 +871,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   useMarkedExerciseHtmlAlignment(editorRef, document, editorMounted)
   // The solution chapter's own marking affordance: arrows for an instructor,
   // nothing at all for anybody else.
-  const activeMarkingPairs = useSolutionChapterMarking(document, editorMounted, pick => beginMarkingSticky(projectName, pick))
+  const { pairs: activeMarkingPairs, error: markingError, waiting: markingWaiting, retry: retryMarking } =
+    useSolutionChapterMarking(document, editorMounted, pick => beginMarkingSticky(projectName, pick))
 
   // Divider diff: draw on the gap between columns to trigger word-level diff
   useDividerDiff(editorRef, projectName, shadowActiveVersion?.hash ?? null, shadowColumnX, shadowYOffset)
@@ -1488,6 +1489,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   const bottomPanelsContent = (
     <>
       <div className="bottom-panels">
+        {new URLSearchParams(window.location.search).get('marking') === '1' && <>
+          {markingWaiting && <div role="status">Checking the instructor session and assignment…</div>}
+          {markingError && <div role="alert">{markingError} <button type="button" onClick={retryMarking}>Retry loading marking</button></div>}
+        </>}
         {/* Picking a student opens a marking sticky with the solution and the
             answer on it (classroom/MarkingSticky.tsx); the sticky is returned
             to the student from its own transport. */}

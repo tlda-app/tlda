@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import {
   assignmentForOpenedPage,
   documentIsAssignmentPage,
+  publishedSolutionForAssignment,
   type BookPageHolder,
   type PagedDocument,
 } from '../src/classroom/assignmentMatch'
@@ -84,4 +85,33 @@ test('a chapter no assignment claims binds nothing either way', () => {
   const other: PagedDocument = { pages: [{ src: 'https://example.com/_book/chapters/other.html' }] }
   assert.equal(assignmentForOpenedPage(ASSIGNMENTS, other, 'chapters/other.html'), undefined)
   assert.equal(assignmentForOpenedPage(ASSIGNMENTS, other, null), undefined)
+})
+
+test('an exact published solution binds through its recorded master, not its output name', () => {
+  const page = { file: 'static/book/render-17.html', variant: 'solutions', source: { file: 'homework/homework-bootstrap.qmd' }, src: 'https://example.com/site/static/book/render-17.html' }
+  const document = { pages: [page] }
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, document, page.file, true)?.id, 'week3-homework')
+  assert.equal(publishedSolutionForAssignment(document.pages, ASSIGNMENTS[2]), page)
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, document, 'static/book/render-18.html', true), undefined)
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, document, 'book/homework/homework-bootstrap.html', true), undefined)
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, document, null, true), undefined)
+})
+
+test('missing, ambiguous and unrelated published relationships refuse', () => {
+  const page = { file: 'static/book/render-17.html', variant: 'solutions', source: { file: 'homework/homework-bootstrap.qmd' }, src: 'https://example.com/site/static/book/render-17.html' }
+  for (const changed of [{ ...page, variant: undefined }, { ...page, source: undefined }, { ...page, source: { file: 'homework/unknown.qmd' } }]) {
+    assert.equal(assignmentForOpenedPage(ASSIGNMENTS, { pages: [changed] }, page.file, true), undefined)
+    assert.equal(publishedSolutionForAssignment([changed], ASSIGNMENTS[2]), null)
+  }
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, { pages: [page, page] }, page.file, true), undefined)
+  assert.equal(publishedSolutionForAssignment([page, page], ASSIGNMENTS[2]), null)
+  assert.equal(publishedSolutionForAssignment([page, { ...page, file: 'static/book/render-18.html' }], ASSIGNMENTS[2]), null)
+  assert.equal(assignmentForOpenedPage([...ASSIGNMENTS, assignment('other', 'homework/homework-bootstrap.html')], { pages: [page] }, page.file, true), undefined)
+})
+
+test('a separately declared solutions source uses the existing master relationship', () => {
+  const page = { file: 'static/book/render-22.html', variant: 'solutions', source: { file: 'homework/homework-bootstrap.solutions.qmd' }, src: 'https://example.com/site/static/book/render-22.html' }
+  assert.equal(assignmentForOpenedPage(ASSIGNMENTS, { pages: [page] }, page.file, true)?.id, 'week3-homework')
+  assert.equal(publishedSolutionForAssignment([page], ASSIGNMENTS[2]), page)
+  assert.equal(publishedSolutionForAssignment([{ ...page, variant: undefined }], ASSIGNMENTS[2]), null)
 })

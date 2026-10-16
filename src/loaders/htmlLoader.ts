@@ -20,7 +20,7 @@ export interface HtmlPageEntry {
   indexh?: number
   indexv?: number
   tabLabel?: string
-  variant?: 'chapter' | 'slides'
+  variant?: 'chapter' | 'slides' | 'solutions'
   slides?: DeckSlide[]
   source?: {
     type?: string
@@ -198,6 +198,8 @@ export function createHtmlDocumentFromPageInfo(
     // the deck extent, so the loader sizes the authored slide, not the strip.
     pages.push({
       src: pageUrl(info, basePath),
+      file: info.file,
+      variant: info.variant,
       bounds: new Box(
         placement.left,
         0,

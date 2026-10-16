@@ -4,9 +4,11 @@
  */
 
 import type { RecordingMeta } from './recorder'
+import { STORE_HTTP } from '../activeConfig'
+import { privateCredentials } from '../classroom/privateTransport'
 
 export function getServerHttpBase(): string {
-  return (window as any).__tlda_server || window.location.origin
+  return STORE_HTTP
 }
 
 export interface RecordingSummary {
@@ -20,7 +22,8 @@ export interface RecordingSummary {
 
 /** List recordings for a doc, newest first. */
 export async function listRecordings(doc: string): Promise<RecordingSummary[]> {
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/recordings`)
+  const url = `${getServerHttpBase()}/api/projects/${doc}/recordings`
+  const resp = await fetch(url, { credentials: privateCredentials(url) })
   if (!resp.ok) return []
   const data = await resp.json()
   return data.recordings ?? []
@@ -33,7 +36,8 @@ export async function listRecordings(doc: string): Promise<RecordingSummary[]> {
  * a caller that wants them. See `annotationThread.ts`.
  */
 export async function listRecordingDraftsIncludingLayers(doc: string): Promise<RecordingSummary[]> {
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/recording-drafts`)
+  const url = `${getServerHttpBase()}/api/projects/${doc}/recording-drafts`
+  const resp = await fetch(url, { credentials: privateCredentials(url) })
   if (!resp.ok) return []
   const data = await resp.json()
   return (data.recordings ?? []).map((recording: RecordingSummary) => ({ ...recording, privateDraft: true }))
@@ -56,8 +60,13 @@ export async function listRecordingDrafts(doc: string): Promise<RecordingSummary
 /** Fetch a recording's full metadata + events. */
 export async function getRecording(doc: string, id: string, privateDraft = false): Promise<(RecordingMeta & { privateDraft?: boolean; publication?: RecordingSummary['publication'] }) | null> {
   const path = privateDraft ? `recording-draft/${id}` : `recording/${id}`
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/${path}`)
-  if (!resp.ok) return null
+  const url = `${getServerHttpBase()}/api/projects/${doc}/${path}`
+  const resp = await fetch(url, { credentials: privateCredentials(url) })
+  if (resp.status === 404) return null
+  if (!resp.ok) {
+    const detail = await resp.json().catch(() => ({}))
+    throw new Error(`The recording could not be read (HTTP ${resp.status})${detail.error ? `: ${detail.error}` : '.'}`)
+  }
   return resp.json()
 }
 
@@ -76,7 +85,9 @@ export function recordingAudioUrl(doc: string, id: string, privateDraft = false)
  * as the actor.
  */
 export async function proposeClassInterval(doc: string, id: string, startMs: number, endMs: number) {
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/recording/${id}/propose-interval`, {
+  const url = `${getServerHttpBase()}/api/projects/${doc}/recording/${id}/propose-interval`
+  const resp = await fetch(url, {
+    credentials: privateCredentials(url),
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ startMs, endMs }),
   })
   if (!resp.ok) throw new Error((await resp.json()).error || `Interval proposal failed (${resp.status})`)
@@ -84,7 +95,9 @@ export async function proposeClassInterval(doc: string, id: string, startMs: num
 }
 
 export async function editOwnerClassInterval(doc: string, id: string, startMs: number, endMs: number) {
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/recording/${id}/owner-interval`, {
+  const url = `${getServerHttpBase()}/api/projects/${doc}/recording/${id}/owner-interval`
+  const resp = await fetch(url, {
+    credentials: privateCredentials(url),
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ startMs, endMs }),
   })
   if (!resp.ok) throw new Error((await resp.json()).error || `Boundary edit failed (${resp.status})`)
@@ -92,7 +105,8 @@ export async function editOwnerClassInterval(doc: string, id: string, startMs: n
 }
 
 export async function publishClassInterval(doc: string, id: string) {
-  const resp = await fetch(`${getServerHttpBase()}/api/projects/${doc}/recording/${id}/publish`, { method: 'POST' })
+  const url = `${getServerHttpBase()}/api/projects/${doc}/recording/${id}/publish`
+  const resp = await fetch(url, { method: 'POST', credentials: privateCredentials(url) })
   if (!resp.ok) throw new Error((await resp.json()).error || `Publication failed (${resp.status})`)
   return resp.json()
 }

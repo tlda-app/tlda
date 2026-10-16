@@ -494,7 +494,7 @@ export function initConfig() {
  */
 export function resolveConfig(envName = null) {
   const { name, raw } = resolveStrictEnvironmentAuthority(loadDaemonYaml(), envName)
-  const { database, store, licenseKey, pages, basePath } = raw
+  const { database, store, licenseKey, pages, basePath, publicationUrl } = raw
   return {
     name,
     database: { http: _httpForm(database), ws: _wsForm(database) },
@@ -506,6 +506,7 @@ export function resolveConfig(envName = null) {
     // This is where the destination serves its tree, independently of the
     // base the client build used for its asset URLs.
     basePath: _basePathForm(basePath),
+    ...(publicationUrl ? { publicationUrl: new URL(publicationUrl).href } : {}),
   }
 }
 

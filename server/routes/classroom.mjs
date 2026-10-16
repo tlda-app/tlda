@@ -1,6 +1,7 @@
-import { Router } from 'express'
+import { Router, urlencoded } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
+import { embeddedClassroomToken, installClassroomReaderSessionRoutes, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
@@ -214,10 +215,16 @@ function rememberStudentToken(req, res, token) {
  * (`store.isInstructorOf`), never here.
  */
 export function classroomPrincipal(req, store) {
+  const embedded = !req.headers?.['x-tlda-student-token'] && !req.query?.classroomToken ? embeddedClassroomToken(req) : null
+  if (embedded && req.headers?.origin) {
+    const instructor = store.instructorForBrowserSession?.(embedded)
+    if (instructor) return { role: 'instructor', instructorId: instructor.id, courseId: instructor.courseId, displayName: instructor.displayName, preferredName: instructor.preferredName, pronouns: instructor.pronouns }
+  }
   const token = studentToken(req)
   const student = store.studentForToken(token)
   if (student) return { role: 'student', studentId: student.id, courseId: student.courseId, displayName: student.displayName, preferredName: student.preferredName, pronouns: student.pronouns, layerScope: student.layerScope }
-  const instructor = store.instructorForToken ? store.instructorForToken(token) : null
+  const instructor = (store.instructorForToken ? store.instructorForToken(token) : null)
+    || (embedded ? store.instructorForBrowserSession?.(embedded) : null)
   if (instructor) return { role: 'instructor', instructorId: instructor.id, courseId: instructor.courseId, displayName: instructor.displayName, preferredName: instructor.preferredName, pronouns: instructor.pronouns }
   return null
 }
@@ -429,8 +436,14 @@ async function submissionBuild(contentRef) {
   return { buildStatus: lifecycle.status, buildAt: project.lastBuildSuccess || project.lastBuild || null }
 }
 
-export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
+export function createClassroomRouter({ store = new ClassroomStore(), resolvePrincipal = classroomPrincipal, resolveRegistrationAccess = null, resolveManifestAccess = null, resolveLinkAccessToken = null, resolveTemplateVersion = classroomTemplateVersion, resolveTemplateSource = classroomTemplateSource, readIssuedTemplate = remoteFrozenClassroomTemplate, deriveHandout = deriveClassroomHandout, submitSubmissionSource = null, putRoomRecords = null, readerUrls = [], resolveSubmissionBuild = submissionBuild, rerunFailedBuild = rerunFailedRevision } = {}) {
   const router = Router()
+  router.use((req, res, next) => {
+    // Confirmation uses a normal top-level form, not a script-driven bounce.
+    if (req.path.endsWith('/instructor-handoff/confirm') && req.method === 'POST') return urlencoded({ extended: false, limit: '8kb' })(req, res, next)
+    return next()
+  })
+  installClassroomReaderSessionRoutes(router, { store, bases: readerUrls })
   // The manifest and icon name a course and a project — neither is student
   // information — so they are open. The bearer check that used to sit here
   // (`resolveManifestAccess`) is gone: holding a class link must never be what
@@ -606,6 +619,20 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   function instructorHandoffUrl(req, courseId, transferCode, assignment = null) {
     const protocol = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
     const origin = `${protocol}://${req.get('host')}`
+    const readerBases = req.app?.locals?.classroomReaderUrls || []
+    if (readerBases.length) {
+      const reader = req.body?.reader || (readerBases.length === 1 ? readerBases[0] : null)
+      if (!reader || !readerBases.includes(reader)) throw new Error('Choose one explicitly configured classroom reader base')
+      const target = new URL('app.html', reader)
+      target.searchParams.set('course', courseId)
+      target.searchParams.set('classroomLogin', 'instructor')
+      if (assignment) target.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
+      else target.searchParams.set('workspace', 'classroom-problems')
+      const url = new URL(`/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-handoff/confirm`, origin)
+      url.searchParams.set('returnTo', validatedReaderReturn(target.href, readerBases))
+      url.searchParams.set('code', transferCode)
+      return url.href
+    }
     const url = new URL('/', origin)
     url.searchParams.delete('classroomToken')
     url.searchParams.delete('name')
@@ -629,8 +656,11 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     return url.toString()
   }
   router.post('/courses/:courseId/instructor-handoff', (req, res) => {
-    const instructorToken = studentToken(req)
-    const instructor = store.instructorForToken ? store.instructorForToken(instructorToken) : null
+    const embeddedToken = embeddedClassroomToken(req)
+    const principal = resolvePrincipal(req, store)
+    const instructorToken = embeddedToken && store.instructorForBrowserSession?.(embeddedToken)?.id === principal?.instructorId
+      ? embeddedToken : studentToken(req)
+    const instructor = principal?.role === 'instructor' ? store.getInstructor(principal.instructorId) : null
     if (!instructor || instructor.courseId !== req.params.courseId) return res.status(401).json({ error: 'Unauthorized' })
     const assignment = String(req.body?.assignment || '').trim()
     let row = null
@@ -645,6 +675,9 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.parse(createdAt) + INSTRUCTOR_HANDOFF_TTL_MS).toISOString()
     const transferCode = crypto.randomBytes(32).toString('base64url')
+    let handoffUrl
+    try { handoffUrl = instructorHandoffUrl(req, req.params.courseId, transferCode, row) }
+    catch (error) { return res.status(400).json({ error: error.message }) }
     store.createInstructorBrowserHandoff({
       instructorId: instructor.id,
       courseId: req.params.courseId,
@@ -655,7 +688,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     })
     // The handoff code IS the credential in this URL, and it is single-use
     // with a ten-minute expiry — the raw instructor token never appears here.
-    res.status(201).json({ handoffUrl: instructorHandoffUrl(req, req.params.courseId, transferCode, row), expiresAt })
+    res.status(201).json({ handoffUrl, expiresAt })
   })
   router.post('/courses/:courseId/device-transfer', (req, res) => {
     const principal = req.classroomPrincipal

@@ -28,7 +28,8 @@
  * transparent to the page between them, so the page's own controls still work
  * with the select tool. Only the write target: another layer's objects are
  * read, not operated. */
-.studentAnnotationOverlay[data-capturing='false'][data-write-target='true'] .tl-html-container {
+/* Native marking ink passes through to the book; its controls opt in separately. */
+.studentAnnotationOverlay[data-capturing='false'][data-write-target='true'] .tl-html-container:not(:where(.tlda-av-sticky[data-native-marking='true'])) {
   pointer-events: all;
 }
 

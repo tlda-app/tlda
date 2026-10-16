@@ -20,6 +20,9 @@ import { noteStickyPlayback, subscribeRecorder, type RecordingEvent } from '../r
 import { nestedPlaybackAt } from '../recording/nestedPlayback'
 import { shapesAt } from '../recording/prelude'
 import type { LoadedRecording } from '../recording/useDocViewPlayback'
+import { isMarkingSolutionSnapshot, solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
+import type { StickyAnchor } from '../classroom/stickyAnchor'
+import { ExportPlayback } from '../recording/exportPlayback'
 
 /**
  * The document's utils with culling off.
@@ -95,7 +98,7 @@ function SendSticky({ shape, label, sentLabel, sentAt, send, remember }: {
   }
   return (
     <>
-      <button type="button" onClick={go} disabled={busy}>{busy ? 'Sending…' : label}</button>
+      <button type="button" onClick={go} disabled={busy} aria-busy={busy}>{busy ? `${label}…` : label}</button>
       {error && <span className="tlda-av-sticky-error" role="alert">{error}</span>}
     </>
   )
@@ -237,6 +240,7 @@ export function AvStickyShapeBody({ shape }: { shape: AvStickyShape }) {
 }
 
 export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
+  const exporting = useContext(ExportPlayback)
   const editor = useEditor()
   const { w, h, doc, recordingId, originX, originY } = shape.props
   const inPlayer = useContext(InPlayer)
@@ -255,7 +259,25 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
     const utils = documentShapeUtils()
     return utils ? uncullable(utils) : null
   }, [])
-  const { store, meta, currentMs, duration, playing, play, pause, scrub, attachAudio, audioSrc, hasAudio, noteAudioMissing } = playback
+  const { store, meta, currentMs, duration, playing, play, pause, scrub, attachAudio, audioSrc, hasAudio, noteAudioMissing, loadError, reload } = playback
+  const anchor = (shape.meta as { anchor?: StickyAnchor }).anchor
+  const marked = !!((shape.meta as StickyMeta).marks || (shape.meta as StickyMeta).thread)
+  const nativeMarking = !exporting && !nested && marked && typeof anchor?.dx === 'number'
+  // Older wraps translated both columns to the answer's x. Recover only that
+  // known placement from the recording, locally; leave a deliberate drag alone.
+  useEffect(() => {
+    if (exporting || nested || !marked || !anchor || anchor.dx !== undefined || !meta) return
+    const current = editor.getShape(shape.id as TLShapeId)
+    if (!current) return
+    const dx = solutionOffsetForSavedMarking(current.x, originX, [...shapesAt(meta.events, meta.duration_ms).values()])
+    if (dx === null) return
+    editor.store.mergeRemoteChanges(() => {
+      editor.store.update(shape.id as TLShapeId, record => ({
+        ...record,
+        meta: { ...record.meta, anchor: { ...anchor, dx } },
+      }))
+    })
+  }, [exporting, nested, marked, anchor, meta, editor, shape.id, originX])
   const transportRef = useRef({ currentMs, playing, muted: playback.muted })
   useEffect(() => {
     transportRef.current = { currentMs, playing, muted: playback.muted }
@@ -284,7 +306,8 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   }
 
   return (
-    <HTMLContainer className="tlda-av-sticky" data-marking={(shape.meta as StickyMeta).marks ? 'true' : undefined} style={{ width: w, height: h }}>
+    <HTMLContainer className="tlda-av-sticky" data-marking={(shape.meta as StickyMeta).marks ? 'true' : undefined}
+      data-native-marking={nativeMarking ? 'true' : undefined} style={{ width: w, height: h }}>
       <div className="tlda-av-sticky-ink" style={{ height: inkH }}>
         {store && shapeUtils ? (
           <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
@@ -294,11 +317,15 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
               licenseKey={LICENSE_KEY}
               hideUi
               components={PLAYER_COMPONENTS}
+              getShapeVisibility={record => nativeMarking && isMarkingSolutionSnapshot(record) ? 'hidden' : 'inherit'}
               onMount={playback.onEditorMount}
             />
           </InPlayer.Provider>
         ) : (
-          <span className="tlda-av-sticky-status">{meta ? 'loading…' : 'loading recording…'}</span>
+          <span className="tlda-av-sticky-status" role={loadError || !recordingId ? 'alert' : 'status'}>
+            {loadError || (!recordingId ? 'This feedback has no recording reference.'
+              : meta ? 'Preparing recorded drawing…' : 'Loading feedback recording…')}
+          </span>
         )}
       </div>
       <div
@@ -327,6 +354,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
         </span>
+        {loadError && <button type="button" onClick={reload}>Retry loading feedback</button>}
         {!inPlayer && <StickyActions shape={shape} recording={meta} atMs={currentMs} />}
         {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>

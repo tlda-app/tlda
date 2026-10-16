@@ -69,6 +69,8 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // app, and is a static file in that deployment's dist-overrides/ — two copies
   // of one name, which is worth knowing when you change either.
   'appName',
+  // Explicit HTTPS reader bases for the opt-in classroom browser transport.
+  'classroomReaderUrls',
   'buildMaxConcurrency',
   'buildPriority',
   'buildStallTimeoutMs',
@@ -289,6 +291,16 @@ export function validateProjectDaemonOverrideTopLevel(root, label = 'project dae
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   validateHostedEventsConfig(config.hostedEvents)
+  if (config.classroomReaderUrls !== undefined) {
+    if (!Array.isArray(config.classroomReaderUrls)) throw new Error(`${label}: classroomReaderUrls must be an array`)
+    for (const raw of config.classroomReaderUrls) {
+      let url
+      try { url = new URL(raw) } catch { throw new Error(`${label}: classroomReaderUrls contains an invalid URL`) }
+      if (typeof raw !== 'string' || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/')) {
+        throw new Error(`${label}: classroomReaderUrls must contain HTTPS bases ending in / without credentials, query or fragment`)
+      }
+    }
+  }
   if (config.appName !== undefined && (typeof config.appName !== 'string' || !config.appName.trim())) {
     throw new Error(`${label}: "appName" must be a nonempty string`)
   }
@@ -455,7 +467,7 @@ export function validateStrictEnvironments(environments, label = 'daemon.yaml en
   if (!isRecord(environments.values)) {
     throw new Error(`${label}.values must be an object of named environment entries`)
   }
-  const allowed = new Set([...STRICT_SERVER_FIELDS, 'runtimeRoot', 'pages', 'basePath'])
+  const allowed = new Set([...STRICT_SERVER_FIELDS, 'runtimeRoot', 'pages', 'basePath', 'publicationUrl'])
   for (const [name, raw] of Object.entries(environments.values)) {
     if (!isRecord(raw)) {
       throw new Error(`tlda environment "${name}" must be an object in ${label}.values`)
@@ -487,6 +499,13 @@ export function validateStrictEnvironments(environments, label = 'daemon.yaml en
     }
     if (raw.basePath !== undefined && typeof raw.basePath !== 'string') {
       throw new Error(`tlda environment "${name}": "basePath" must be a string in ${label}.${name}`)
+    }
+    if (raw.publicationUrl !== undefined) {
+      let url
+      try { url = new URL(raw.publicationUrl) } catch { throw new Error(`tlda environment "${name}": publicationUrl must be an absolute publication base`) }
+      if (typeof raw.publicationUrl !== 'string' || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/')) {
+        throw new Error(`tlda environment "${name}": publicationUrl must be an HTTP(S) base ending in / without credentials, query or fragment`)
+      }
     }
   }
   return environments.values

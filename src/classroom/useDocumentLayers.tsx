@@ -24,6 +24,7 @@ import type { BookLayer } from './bookLayers'
 import type { LayersValue } from './layersContext'
 import { shouldResolveDocumentLayerIdentity } from './classroomSurface'
 import { setMarkingLayerEditor } from './markingSelection'
+import { CLASSROOM_SESSION_READY } from './privateTransport'
 
 /**
  * A reader's layers over one document: the state, the overlay rooms that hold
@@ -62,10 +63,14 @@ export function useDocumentLayers({
   useEffect(() => {
     if (!shouldResolveDocumentLayerIdentity(new URLSearchParams(window.location.search))) return
     let cancelled = false
-    classroomApi.me()
-      .then(next => { if (!cancelled) setIdentity(next) })
-      .catch(() => { if (!cancelled) setIdentity(null) })
-    return () => { cancelled = true }
+    const refresh = () => {
+      classroomApi.me()
+        .then(next => { if (!cancelled) setIdentity(next) })
+        .catch(() => { if (!cancelled) setIdentity(null) })
+    }
+    refresh()
+    window.addEventListener(CLASSROOM_SESSION_READY, refresh)
+    return () => { cancelled = true; window.removeEventListener(CLASSROOM_SESSION_READY, refresh) }
   }, [])
 
   // Which layers this reader has. Derived from what rooms they actually have,

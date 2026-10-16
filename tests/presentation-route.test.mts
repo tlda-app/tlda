@@ -75,6 +75,13 @@ test('camera source paths still match outside App routes', () => {
   ), true)
 })
 
+test('a files route selects the exact declared file under its serving base', () => {
+  const route = presentationRoute('/site/app.html', '?location=static%2Fbook%2Frender-17.html')!
+  assert.equal(presentationLocationMatchesPage(route, 'homework/homework-bootstrap.qmd', '/site/static/book/render-17.html'), true)
+  assert.equal(presentationLocationMatchesPage(route, 'homework/homework-bootstrap.qmd', '/site/static/book/handout.html'), false)
+  assert.equal(presentationLocationMatchesPage(route, 'homework/homework-bootstrap.qmd', '/other/static/book/render-17.html'), false)
+})
+
 test('a deck location resolves to the deck page number, not its chapter', async () => {
   const { routedAppPageNumber } = await import('../src/routedAppPageNumber.ts')
   const route = presentationRoute('/docs/qtm285-book/app/book/decks/chapter-random-variables-and-moments-slides.html')!

@@ -40,7 +40,7 @@ function run(env, { daemon = DAEMON_WITH_SENTINEL, server = SERVER_PLAIN } = {})
   let error = null
   try {
     execFileSync(process.execPath, [INSTALLER, daemonPath, serverPath], {
-      env: { ...process.env, TLDA_PROMOTION_SOURCE_URL: undefined, TLDA_PREVIEW_DELIVERY: undefined, ...env },
+      env: { ...process.env, TLDA_PROMOTION_SOURCE_URL: undefined, TLDA_PREVIEW_DELIVERY: undefined, TLDA_CLASSROOM_READER_URLS: undefined, ...env },
       stdio: 'pipe',
     })
   } catch (e) {
@@ -54,6 +54,28 @@ test('absent TLDA_PREVIEW_DELIVERY leaves server.yaml untouched', () => {
   assert.equal(r.error, null)
   assert.equal(r.server, SERVER_PLAIN)
   assert.ok(!r.server.includes('previewDelivery'))
+})
+
+test('private classroom reader policy survives boot through the real installer', () => {
+  const r = run({ TLDA_PROMOTION_SOURCE_URL: 'https://example.com', TLDA_CLASSROOM_READER_URLS: '["https://reader.example/course/"]' })
+  assert.equal(r.error, null)
+  assert.deepEqual(parseYaml(r.server).classroomReaderUrls, ['https://reader.example/course/'])
+  assert.equal(run({ TLDA_PROMOTION_SOURCE_URL: 'https://example.com', TLDA_CLASSROOM_READER_URLS: '' }).server, SERVER_PLAIN)
+})
+
+test('invalid private reader policy refuses without writing the server config', () => {
+  for (const raw of ['not json', '{}', '["http://reader.example/"]', '["https://reader.example/course"]', '["https://reader.example/?name=person"]']) {
+    const r = run({ TLDA_PROMOTION_SOURCE_URL: 'https://example.com', TLDA_CLASSROOM_READER_URLS: raw })
+    assert.ok(r.error)
+    assert.equal(r.server, SERVER_PLAIN)
+  }
+})
+
+test('private reader policy cannot override an existing YAML authority', () => {
+  const source = `${SERVER_PLAIN}\n"classroomReaderUrls": []\n`
+  const r = run({ TLDA_PROMOTION_SOURCE_URL: 'https://example.com', TLDA_CLASSROOM_READER_URLS: '["https://reader.example/"]' }, { server: source })
+  assert.match(r.error, /already declares classroomReaderUrls/)
+  assert.equal(r.server, source)
 })
 
 test('empty TLDA_PREVIEW_DELIVERY is treated as absent, not as an error', () => {

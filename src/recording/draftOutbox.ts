@@ -1,4 +1,6 @@
 import type { RecordingMeta } from './recorder'
+import { STORE_HTTP } from '../activeConfig'
+import { privateCredentials } from '../classroom/privateTransport'
 
 export interface DraftEnvelope {
   key: string
@@ -80,11 +82,11 @@ async function bookkeep(what: string, run: () => Promise<void>) {
 }
 
 async function deliver(envelope: DraftEnvelope, store: DraftOutboxStore, send: DraftSender) {
-  const base = typeof window === 'undefined'
-    ? 'http://localhost'
-    : ((window as Window & { __tlda_server?: string }).__tlda_server || window.location.origin)
+  const base = STORE_HTTP
   if (!envelope.metadataAcknowledged) {
-    const response = await send(`${base}/api/projects/${envelope.doc}/recording`, {
+    const url = `${base}/api/projects/${envelope.doc}/recording`
+    const response = await send(url, {
+      credentials: privateCredentials(url),
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope.meta),
     })
     // A checkpoint that finished after final delivery can reappear in IndexedDB.
@@ -99,7 +101,9 @@ async function deliver(envelope: DraftEnvelope, store: DraftOutboxStore, send: D
     envelope = { ...envelope, metadataAcknowledged: true }
     await bookkeep('acknowledge', () => store.put(envelope))
   }
-  const response = await send(`${base}/api/projects/${envelope.doc}/recording/${envelope.id}/audio`, {
+  const url = `${base}/api/projects/${envelope.doc}/recording/${envelope.id}/audio`
+  const response = await send(url, {
+    credentials: privateCredentials(url),
     method: 'POST', headers: { 'Content-Type': envelope.meta.audioMime.split(';')[0] }, body: envelope.audio,
   })
   if (!response.ok) throw new Error(`audio POST ${response.status}`)

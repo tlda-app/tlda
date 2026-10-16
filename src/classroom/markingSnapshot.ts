@@ -1,0 +1,21 @@
+/** The saved solution stays in the recording; the book displays its native callout. */
+export function isMarkingSolutionSnapshot(shape: { type?: unknown; props?: unknown }): boolean {
+  return shape.type === 'html-snapshot'
+    && String((shape.props as { label?: unknown } | undefined)?.label ?? '').startsWith('Solution ')
+}
+
+/** Recover only a known automatic wrap position, never a deliberate drag. */
+export function solutionOffsetForSavedMarking(currentX: number, originX: number, records: Array<{ type?: unknown; x?: unknown; props?: unknown }>): number | null {
+  const snapshots = records.filter(record => record.type === 'html-snapshot')
+  const solutions = snapshots.filter(isMarkingSolutionSnapshot)
+  const answers = snapshots.filter(record => !isMarkingSolutionSnapshot(record))
+  if (solutions.length !== 1 || answers.length !== 1) return null
+  const solutionX = solutions[0].x
+  const answerX = answers[0].x
+  if (typeof solutionX !== 'number' || !Number.isFinite(solutionX)
+    || typeof answerX !== 'number' || !Number.isFinite(answerX)
+    || !Number.isFinite(currentX) || !Number.isFinite(originX)) return null
+  return Math.abs(currentX - answerX) <= .5 || Math.abs(currentX - originX) <= .5
+    ? originX - solutionX
+    : null
+}

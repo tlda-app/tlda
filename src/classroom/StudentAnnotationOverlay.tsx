@@ -1,4 +1,4 @@
-import { useMemo, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useMemo, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { CollaboratorCursorOverlayUtil, Tldraw, Vec, react, useValue, type Editor, type TLStore, type TLStoreWithStatus } from 'tldraw'
 import { useSync } from '@tldraw/sync'
 import { STORE_WS, LICENSE_KEY } from '../activeConfig'
@@ -8,6 +8,8 @@ import { recordingElapsedMs } from '../recording/recorder'
 import { studentOverlayRoomId } from './studentOverlayRoom'
 import { markingLayerCaptures } from './markingCapture'
 import { useAnchoredStickies } from './stickyAnchor'
+import { getStickySession, subscribeStickySession } from '../sticky/stickySession'
+import { isMarkingSolutionSnapshot } from './markingSnapshot'
 import './StudentAnnotationOverlay.css'
 
 // A student's own annotation layer, over the book.
@@ -188,6 +190,10 @@ export function AnnotationLayerCanvas({
   const currentToolId = useValue('overlay tool', () => bookEditor?.getCurrentToolId() ?? 'select', [bookEditor])
   const capturing = isWriteTarget && markingLayerCaptures(currentToolId)
   const [overlayEditor, setOverlayEditor] = useState<Editor | null>(null)
+  const sticky = useSyncExternalStore(subscribeStickySession, getStickySession)
+  const nativeSolutionCopies = new Set(sticky.marks
+    ? sticky.seed.filter(shape => isMarkingSolutionSnapshot(shape)).map(shape => shape.id)
+    : [])
   // A marking sticky sits beside its solution as THIS reader's page lays it out.
   useAnchoredStickies(overlayEditor, bookEditor)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
@@ -362,6 +368,7 @@ export function AnnotationLayerCanvas({
         licenseKey={LICENSE_KEY}
         tools={tools}
         overlayUtils={overlayUtils}
+        getShapeVisibility={shape => nativeSolutionCopies.has(shape.id) ? 'hidden' : 'inherit'}
         hideUi
         // tldraw runs what `onMount` returns when the editor goes, so the
         // teardown is where the reference is dropped. Nothing may hold a

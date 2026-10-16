@@ -358,6 +358,15 @@ export class ClassroomStore {
       WHERE bs.session_token_hash=? AND bs.revoked_at IS NULL AND st.active=1`).get(tokenHash) || null
   }
 
+  instructorForBrowserSession(token, { now = new Date().toISOString(), maxAgeMs = 30 * 86400 * 1000 } = {}) {
+    if (!token) return null
+    const cutoff = new Date(Date.parse(now) - maxAgeMs).toISOString()
+    return this.db.prepare(`SELECT st.id, st.course_id AS courseId, COALESCE(st.preferred_name,st.display_name) AS displayName,
+      st.preferred_name AS preferredName, st.pronouns FROM instructor_browser_sessions bs JOIN instructors st ON st.id=bs.instructor_id
+      WHERE bs.session_token_hash=? AND bs.revoked_at IS NULL AND bs.created_at>? AND st.active=1`)
+      .get(hashEnrollmentToken(token), cutoff) || null
+  }
+
   listInstructors(courseId) { return this.db.prepare('SELECT id, course_id AS courseId, COALESCE(preferred_name,display_name) AS displayName FROM instructors WHERE course_id=? AND active=1 ORDER BY display_name').all(courseId) }
 
   /**
@@ -418,7 +427,7 @@ export class ClassroomStore {
    * Returns no token value: the raw session value lives only in the caller's
    * hands (they generated it) and then in the browser's HttpOnly cookie.
    */
-  redeemInstructorBrowserHandoff({ courseId, transferCode, sessionToken, now = new Date().toISOString() }) {
+  redeemInstructorBrowserHandoff({ courseId, transferCode, sessionToken, embeddedSessionToken = null, now = new Date().toISOString() }) {
     if (!sessionToken) throw new Error('session token is required')
     return this.db.transaction(() => {
       const row = this.db.prepare(`SELECT dc.id,dc.instructor_id AS instructorId,dc.expires_at AS expiresAt,dc.redeemed_at AS redeemedAt,
@@ -432,6 +441,7 @@ export class ClassroomStore {
       // roll back together with the consume. createInstructorBrowserSession
       // throws on a collision, which aborts this transaction whole.
       this.createInstructorBrowserSession({ instructorId: row.instructorId, handoffId: row.id, sessionToken, createdAt: now })
+      if (embeddedSessionToken) this.createInstructorBrowserSession({ instructorId: row.instructorId, handoffId: row.id, sessionToken: embeddedSessionToken, createdAt: now })
       const result = this.db.prepare(`UPDATE instructor_browser_handoffs
         SET redeemed_at=? WHERE id=? AND redeemed_at IS NULL`)
         .run(now, row.id)

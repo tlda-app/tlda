@@ -82,12 +82,14 @@ export function presentationLocationMatchesPage(routeOrLocation: PresentationRou
     if (sourceFile === routeOrLocation) return true
     return new URL(pageUrl, 'http://tlda.local').pathname.endsWith(`/app/${routeOrLocation}`)
   }
+  if (routeOrLocation.prefix === 'files') {
+    const path = routeOrLocation.location.split('/').map(encodeURIComponent).join('/')
+    return new URL(pageUrl, 'https://tlda.invalid').pathname === `${routeOrLocation.basePath}${path}`
+  }
   const legacyLocation = routeOrLocation.location.replace(/^book\//, '')
   if (sourceFile === routeOrLocation.location || sourceFile?.replace(/\.qmd$/i, '.html') === legacyLocation) return true
   const pathname = new URL(pageUrl, 'http://tlda.local').pathname
-  return pathname === (routeOrLocation.prefix === 'files'
-    ? `${routeOrLocation.basePath}app/${routeOrLocation.location.split('/').map(encodeURIComponent).join('/')}`
-    : presentationPath('app', routeOrLocation.project, routeOrLocation.location, routeOrLocation.prefix))
+  return pathname === presentationPath('app', routeOrLocation.project, routeOrLocation.location, routeOrLocation.prefix)
     || (routeOrLocation.prefix === 'docs' && pathname ===
       `/docs/${encodeURIComponent(routeOrLocation.project)}/${routeOrLocation.location.split('/').map(encodeURIComponent).join('/')}`)
     || pathname.endsWith(`/_book/${legacyLocation}`)

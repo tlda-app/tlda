@@ -3,7 +3,7 @@ import type { SvgPage, SvgDocument, SlideInfo } from './types'
 import { deckLayout, type DeckSlide, type DeckLayout } from './deckLayout'
 
 export type SlidePageEntry = SlideInfo
-export type SlidePageEntryInput = Omit<SlideInfo, 'variant'> & { variant?: 'chapter' | 'slides' }
+export type SlidePageEntryInput = Omit<SlideInfo, 'variant'> & { variant?: 'chapter' | 'slides' | 'solutions' }
 
 /**
  * Load a reveal deck as ONE document on the canvas.
@@ -48,7 +48,7 @@ export function createSlidesDocumentFromPageInfo(
   const slideVariant = allPageInfos.filter(info => info.variant === 'slides')
   const pageInfos: SlideInfo[] = (slideVariant.length > 0
     ? slideVariant
-    : allPageInfos.filter(info => info.variant !== 'chapter')) as SlideInfo[]
+    : allPageInfos.filter(info => info.variant !== 'chapter' && info.variant !== 'solutions')) as SlideInfo[]
 
   const deck = pageInfos[0]
   if (!deck) {
