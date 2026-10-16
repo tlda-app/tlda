@@ -127,7 +127,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   const doc = useContext(ProjectContext)
   const isSelected = useValue('docview-selected', () => editor.getSelectedShapeIds().includes(shape.id), [editor, shape.id])
   const containerRef = useRef<HTMLDivElement>(null)
-  // With a stroke tool active the pen/highlighter writes into the region the
+  // With an ink or eraser tool active input acts on the region the
   // docview shows: the click must reach the panel's own viewport (which maps
   // it onto the document), not the canvas behind the panel. Making the panel
   // transparent instead would put the stroke in the outer viewport's
@@ -136,7 +136,7 @@ function FleetDocViewComponent({ shape }: { shape: any }) {
   // itself stays hit-testable.
   const strokeActive = useValue('docview-pen-active', () => {
     const tool = editor.getCurrentToolId()
-    return tool === 'draw' || tool === 'highlight'
+    return tool === 'draw' || tool === 'highlight' || tool === 'eraser'
   }, [editor])
   const strokeActiveRef = useRef(false)
   strokeActiveRef.current = strokeActive

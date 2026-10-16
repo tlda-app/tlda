@@ -33,6 +33,7 @@ import {
 import { VisibilityViewportProvider } from './shapes/useIsInViewport'
 import { canvasClipPanCamera, canvasClipWheelCamera, isCanvasClipWheelMessage } from './canvas-clip-wheel'
 import { createCanvasClipShapePredicate } from './canvas-clip-shape-predicate'
+import { attachCanvasClipInput } from './canvas-clip-input'
 import './CanvasClipPanel.css'
 
 const DEFAULT_WIDTH = 600
@@ -316,6 +317,11 @@ export function CanvasClipPanel({
     return next
   })()
   const camera = interactiveCamera ?? cameraOverride ?? syncedCamera ?? plannedCamera
+  useEffect(() => {
+    const element = canvasRef.current?.querySelector<HTMLElement>('.tl-viewport')
+    if (!element) return
+    return attachCanvasClipInput(mainEditor, viewportId as TLViewportId, element, camera)
+  }, [mainEditor, viewportId, camera])
   const drawingToolOut = useValue('clip-panel-drawing-tool', () => {
     const tool = mainEditor.getCurrentToolId()
     return tool !== 'select' && tool !== 'hand'

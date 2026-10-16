@@ -1,10 +1,7 @@
 import { DefaultColorStyle, type Editor, type StateNode, type TLPointerEventInfo } from 'tldraw'
 
-export const PENCIL_HOLD_MS = 1000
-export const PENCIL_DRIFT_PX = 8
-export const PENCIL_TAP_MS = 200
-export const PENCIL_DOUBLE_TAP_MS = 350
-export const PENCIL_DOUBLE_TAP_PX = 24
+export const PENCIL_HOLD_MS = 500
+export const PENCIL_HOLD_DRIFT_PX = 12
 
 export function distance(a: { x: number; y: number }, b: { x: number; y: number }) {
   return Math.hypot(a.x - b.x, a.y - b.y)

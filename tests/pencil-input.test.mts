@@ -28,13 +28,14 @@ globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
   return timer
 }) as typeof setInterval
 
-const { Editor, createTLStore, defaultShapeUtils, defaultBindingUtils, defaultTools, defaultShapeTools, DefaultColorStyle, Vec } = await import('tldraw')
+const { Editor, createTLStore, defaultShapeUtils, defaultBindingUtils, defaultTools, defaultShapeTools, DefaultColorStyle, Vec, Box } = await import('tldraw')
 const { PenTool } = await import('../src/tools/PenTool/PenTool')
 const { RibbonHighlightTool } = await import('../src/tools/RibbonHighlightTool')
 const { RibbonEraserTool } = await import('../src/tools/RibbonEraserTool')
 const { togglePencilBrowse } = await import('../src/tools/pencilGestures')
 const { pickButtonHighlightSlot } = await import('../src/highlighterSlots')
 const { attachBrowsePencilGestures } = await import('../src/tools/browsePencilGestures')
+const { attachCanvasClipInput } = await import('../src/canvas-clip-input')
 describe('Pencil teaching gestures', () => {
 after(() => {
   dom.window.close()
@@ -54,12 +55,79 @@ function setup(candidate = true) {
       : [...defaultTools, ...defaultShapeTools],
     getContainer: () => container, initialState: 'draw',
   })
-  const pointer = (name: 'pointer_down' | 'pointer_move' | 'pointer_up', x: number, y: number, isPen = true) => {
-    editor.dispatch({ type: 'pointer', name, target: 'canvas', point: new Vec(x, y, 0.5), pointerId: 1, button: 0, isPen, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, accelKey: false })
+  const pointer = (name: 'pointer_down' | 'pointer_move' | 'pointer_up', x: number, y: number, isPen = true, viewportId?: string) => {
+    editor.dispatch({ type: 'pointer', name, target: 'canvas', point: new Vec(x, y, 0.5), pointerId: 1, button: 0, isPen, viewportId, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, accelKey: false })
     editor.dispatch({ type: 'misc', name: 'tick', elapsed: 16 })
   }
   return { editor, pointer }
 }
+
+test('docview ink follows its moved and scaled frame independently of the main camera', () => {
+  const { editor, pointer } = setup()
+  const id = 'docview-input'
+  const camera = { x: -40, y: -600, z: 0.5 }
+  const element = document.createElement('div')
+  Object.defineProperty(element, 'clientWidth', { value: 500 })
+  let frame = { left: 300, top: 100, width: 500, height: 300 }
+  element.getBoundingClientRect = () => frame as DOMRect
+  const unregister = editor.registerViewport({ id, camera, screenBounds: { x: -400, y: -200, w: 500, h: 300 } })
+  let detach = () => {}
+  const stroke = (x: number, y: number) => {
+    pointer('pointer_down', x, y, true, id)
+    const shape = editor.getCurrentPageShapes().find(s => s.type === 'draw')!
+    pointer('pointer_move', x + 30, y + 2, true, id)
+    pointer('pointer_up', x + 30, y + 2, true, id)
+    editor.undo()
+    return shape
+  }
+  try {
+    const control = stroke(350, 150)
+    assert.notEqual(control.x, 50 / camera.z - camera.x, 'stale-frame positive control must measure the defect')
+    detach = attachCanvasClipInput(editor, id, element, camera)
+    for (const [index, nextFrame] of [
+      { left: 300, top: 100, width: 500, height: 300 },
+      { left: 10, top: 350, width: 750, height: 450 },
+      { left: 750, top: 50, width: 250, height: 150 },
+    ].entries()) {
+      frame = nextFrame
+      editor.setCamera({ x: 400 - index * 500, y: -index * 2000, z: 1 + index * 0.5 })
+      const z = camera.z * frame.width / 500
+      for (const [dx, dy] of [[5, 5], [50, 75], [frame.width - 40, frame.height - 20]]) {
+        const shape = stroke(frame.left + dx, frame.top + dy)
+        assert.ok(Math.abs(shape.x - (dx / z - camera.x)) < 0.001)
+        assert.ok(Math.abs(shape.y - (dy / z - camera.y)) < 0.001)
+      }
+    }
+    assert.equal(editor.getCurrentPageShapes().length, 0)
+  } finally { detach(); unregister(); editor.dispose() }
+})
+
+test('docview point and scribble erasers hit the same marks while the main canvas culls them', () => {
+  const { editor, pointer } = setup()
+  const id = 'docview-erase'
+  editor.updateViewportScreenBounds(new Box(0, 0, 800, 600))
+  const unregister = editor.registerViewport({ id, camera: { x: 0, y: -3000, z: 1 }, screenBounds: { x: 0, y: 0, w: 500, h: 300 } })
+  try {
+    for (const [tool, y] of [['draw', 100], ['highlight', 200]] as const) {
+      editor.setCurrentTool(tool)
+      pointer('pointer_down', 100, y, true, id)
+      pointer('pointer_move', 180, y, true, id)
+      pointer('pointer_up', 180, y, true, id)
+    }
+    const ids = editor.getCurrentPageShapes().map(s => s.id)
+    assert.equal(ids.length, 2)
+    assert.ok(ids.every(id => !editor.getCurrentPageRenderingShapesSorted().some(s => s.id === id)), 'positive control: marks are outside the main canvas')
+    editor.setCurrentTool('eraser')
+    pointer('pointer_down', 140, 100, true, id)
+    pointer('pointer_up', 140, 100, true, id)
+    assert.equal(editor.getCurrentPageShapes().length, 1, 'point erase sees the docview mark')
+    pointer('pointer_down', 60, 200, true, id)
+    pointer('pointer_move', 140, 200, true, id)
+    pointer('pointer_up', 140, 200, true, id)
+    assert.equal(editor.getCurrentPageShapes().length, 0, 'scribble erase sees the other docview mark')
+    assert.equal(editor.getCurrentToolId(), 'eraser')
+  } finally { unregister(); editor.dispose() }
+})
 
 test('corner rows select the same color, with pen above highlighter', () => {
   const rect = { left: 900, top: 700, bottom: 727 }
@@ -67,6 +135,86 @@ test('corner rows select the same color, with pen above highlighter', () => {
   assert.deepEqual(pickButtonHighlightSlot(880, 680, rect, [1, 2, 3], 4), { index: 3, pen: true })
   assert.deepEqual(pickButtonHighlightSlot(850, 680, rect, [1, 2, 3], 4), { index: 2, pen: true })
   assert.deepEqual(pickButtonHighlightSlot(914, 680, rect, [1, 2, 3], 4), { index: 4, pen: true })
+})
+
+test('hold allows 12 screen pixels of wobble across drawing tools and zoom without changing tap or drawing intent', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  for (const zoom of [0.5, 1, 2]) {
+    for (const tool of ['draw', 'highlight']) {
+      const { editor, pointer } = setup()
+      try {
+        editor.setCamera({ x: 0, y: 0, z: zoom })
+        editor.setCurrentTool(tool)
+        pointer('pointer_down', 100, 100)
+        pointer('pointer_move', 112, 100)
+        t.mock.timers.tick(499)
+        assert.equal(editor.getCurrentToolId(), tool)
+        t.mock.timers.tick(1)
+        assert.equal(editor.getCurrentToolId(), 'eraser', `${tool} accepts 12 physical pixels at zoom ${zoom}`)
+        pointer('pointer_up', 112, 100)
+        assert.equal(editor.getCurrentToolId(), 'select', 'unused eraser toggles to Browse')
+        editor.setCurrentTool(tool)
+        assert.equal(editor.getCurrentPageShapes().length, 0)
+        pointer('pointer_down', 100, 100)
+        pointer('pointer_move', 113, 100)
+        t.mock.timers.tick(1000)
+        assert.equal(editor.getCurrentToolId(), tool, 'deliberate drawing cancels the hold')
+        pointer('pointer_up', 113, 100)
+        assert.equal(editor.getCurrentPageShapes().length, 1)
+        // Repeated short strokes remain ink; there is no double-tap mode gesture.
+        for (let i = 0; i < 2; i++) {
+          pointer('pointer_down', 200, 200)
+          pointer('pointer_move', 210, 200)
+          pointer('pointer_up', 210, 200)
+        }
+        assert.equal(editor.getCurrentToolId(), tool)
+        assert.equal(editor.getCurrentPageShapes().length, 3)
+      } finally { editor.dispose() }
+    }
+  }
+})
+
+test('Browse iframe hold uses screen-space wobble and retains the docview viewport through lift', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  for (const scale of [0.5, 1, 2]) {
+    const { editor, pointer } = setup()
+    const id = 'browse-docview'
+    const unregister = editor.registerViewport({ id, camera: { x: 0, y: -3000, z: 1 }, screenBounds: { x: 0, y: 0, w: 1000 * scale, h: 800 * scale } })
+    const host = document.createElement('div')
+    host.dataset.viewportId = id
+    const frame = document.createElement('iframe')
+    host.append(frame)
+    document.body.append(host)
+    Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } })
+    frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000 * scale, height: 800 * scale }) as DOMRect
+    const body = frame.contentDocument!.body
+    body.setPointerCapture = () => {}
+    body.hasPointerCapture = () => false
+    body.releasePointerCapture = () => {}
+    // A real tool-created mark in this viewport is the eraser target.
+    pointer('pointer_down', 100 * scale, 100 * scale, true, id)
+    pointer('pointer_move', 160 * scale, 100 * scale, true, id)
+    pointer('pointer_up', 160 * scale, 100 * scale, true, id)
+    togglePencilBrowse(editor)
+    const detach = attachBrowsePencilGestures(editor, frame.contentDocument!, frame)
+    try {
+      penEvent(body, 'pointerdown', 100, 100)
+      penEvent(body, 'pointermove', 100 + 12 / scale, 100)
+      t.mock.timers.tick(499)
+      assert.equal(editor.getCurrentToolId(), 'select')
+      t.mock.timers.tick(1)
+      assert.equal(editor.getCurrentToolId(), 'eraser')
+      penEvent(body, 'pointermove', 140, 100)
+      penEvent(body, 'pointerup', 140, 100)
+      assert.equal(editor.getCurrentToolId(), 'select')
+      assert.equal(editor.getCurrentPageShapes().length, 0, 'hold erases the mark in the docview rather than the main camera')
+      penEvent(body, 'pointerdown', 100, 100)
+      penEvent(body, 'pointermove', 100 + 13 / scale, 100)
+      t.mock.timers.tick(1000)
+      assert.equal(editor.getCurrentToolId(), 'select', 'larger movement cancels the Browse hold')
+      penEvent(body, 'pointerup', 100 + 13 / scale, 100)
+    } finally { detach(); host.remove(); unregister(); editor.dispose() }
+  }
 })
 
 test('control: the unmodified drawing tool retains its ink after a one-second hold', t => {
@@ -92,7 +240,7 @@ test('Pencil hold erases on the same stroke and restores the drawing tool and co
     pointer('pointer_down', 100, 100)
     assert.equal(editor.getCurrentPageShapes().filter(s => s.type === 'draw').length, 2, 'ink starts on down')
     pointer('pointer_move', 104, 102)
-    t.mock.timers.tick(999)
+    t.mock.timers.tick(499)
     assert.equal(editor.getCurrentToolId(), 'draw')
     t.mock.timers.tick(1)
     assert.equal(editor.getCurrentToolId(), 'eraser')
@@ -103,6 +251,29 @@ test('Pencil hold erases on the same stroke and restores the drawing tool and co
     assert.equal(editor.getCurrentToolId(), 'draw')
     assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
   } finally { editor.dispose() }
+})
+
+test('a stationary eraser hit preserves mode only when the marked shape was actually deleted', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  for (const deletionSucceeds of [true, false]) {
+    const { editor, pointer } = setup()
+    try {
+      pointer('pointer_down', 100, 100)
+      pointer('pointer_move', 180, 100)
+      pointer('pointer_up', 180, 100)
+      const oldId = editor.getCurrentPageShapes()[0].id
+      pointer('pointer_down', 140, 100)
+      t.mock.timers.tick(500)
+      assert.equal(editor.getCurrentToolId(), 'eraser')
+      assert.ok(editor.getErasingShapeIds().includes(oldId), 'the stationary eraser really hit the earlier ink')
+      // A hit list alone must not decide the result when deletion is refused.
+      const mock = deletionSucceeds ? undefined : t.mock.method(editor, 'deleteShapes', () => editor)
+      pointer('pointer_up', 140, 100)
+      assert.equal(editor.getCurrentToolId(), deletionSucceeds ? 'draw' : 'select')
+      assert.equal(!!editor.getShape(oldId), !deletionSucceeds)
+      mock?.mock.restore()
+    } finally { editor.dispose() }
+  }
 })
 
 test('a single Pencil dot completes, distant taps remain dots, and mouse input never activates hold', t => {
@@ -153,7 +324,7 @@ function penEvent(target: Element | Document, name: string, x: number, y: number
   return event
 }
 
-test('browse surface double-tap survives normal capture release and leaves native controls and fingers alone', t => {
+test('Browse taps and double-taps leave native controls, fingers and mode unchanged', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor } = setup()
   const surface = document.createElement('div')
@@ -178,7 +349,7 @@ test('browse surface double-tap survives normal capture release and leaves nativ
     t.mock.timers.tick(100)
     penEvent(surface, 'pointerdown', 102, 102)
     penEvent(surface, 'pointerup', 102, 102)
-    assert.equal(editor.getCurrentToolId(), 'draw')
+    assert.equal(editor.getCurrentToolId(), 'select')
   } finally { detach(); surface.remove(); editor.dispose() }
 })
 
@@ -197,9 +368,9 @@ test('unrelated touch cancellation preserves the active browse Pencil hold and t
   try {
     for (const ending of ['pointerup', 'pointercancel']) {
       penEvent(surface, 'pointerdown', 100, 100, 'pen', 2)
-      t.mock.timers.tick(500)
+      t.mock.timers.tick(250)
       penEvent(surface, 'pointercancel', 100, 100, 'touch', 3)
-      t.mock.timers.tick(500)
+      t.mock.timers.tick(250)
       assert.equal(editor.getCurrentToolId(), 'eraser', 'finger cancellation preserves the Pencil hold timer')
       assert.equal(captured.has(2), true)
       penEvent(surface, 'pointercancel', 100, 100, 'touch', 3)
@@ -209,11 +380,12 @@ test('unrelated touch cancellation preserves the active browse Pencil hold and t
       editor.dispatch({ type: 'misc', name: 'tick', elapsed: 16 })
       assert.equal(editor.inputs.getCurrentScreenPoint().x, 140, 'the original Pencil still drives the same stroke')
       penEvent(surface, ending, 140, 100, 'pen', 2)
-      assert.equal(editor.getCurrentToolId(), 'select', `the Pencil's own ${ending} restores browse`)
+      assert.equal(editor.getCurrentToolId(), ending === 'pointerup' ? 'draw' : 'select', `the Pencil's own ${ending} finishes the gesture`)
       assert.equal(captured.has(2), false)
+      editor.setCurrentTool('select')
     }
     penEvent(surface, 'pointerdown', 100, 100, 'pen', 2)
-    t.mock.timers.tick(500)
+    t.mock.timers.tick(250)
     penEvent(surface, 'pointercancel', 100, 100, 'pen', 2)
     t.mock.timers.tick(500)
     assert.equal(editor.getCurrentToolId(), 'select', 'the Pencil cancellation clears its own pending hold')
@@ -221,7 +393,7 @@ test('unrelated touch cancellation preserves the active browse Pencil hold and t
   } finally { detach(); surface.remove(); editor.dispose() }
 })
 
-test('entering the browse iframe preserves the first tap and hold, while leaving the app cancels', t => {
+test('entering the Browse iframe preserves the first hold, while leaving the app cancels without toggling', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   let appFocused = true
   t.mock.method(document, 'hasFocus', () => appFocused)
@@ -247,9 +419,8 @@ test('entering the browse iframe preserves the first tap and hold, while leaving
     t.mock.timers.tick(100)
     penEvent(body, 'pointerdown', 102, 102)
     penEvent(body, 'pointerup', 102, 102)
-    assert.equal(editor.getCurrentToolId(), 'draw', 'the first pair entering the iframe restores drawing')
+    assert.equal(editor.getCurrentToolId(), 'select', 'a tap pair no longer toggles tools')
     assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
-    togglePencilBrowse(editor)
     penEvent(body, 'pointerdown', 100, 100)
     window.dispatchEvent(new dom.window.Event('blur'))
     t.mock.timers.tick(1000)
@@ -266,7 +437,7 @@ test('entering the browse iframe preserves the first tap and hold, while leaving
   } finally { detach(); frame.remove(); editor.dispose() }
 })
 
-test('moving ink cancels hold; a later tap pair removes only its own dots and toggles browse', t => {
+test('moving ink cancels hold and tap pairs remain completed ink; an unused hold toggles Browse', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor, pointer } = setup()
   try {
@@ -282,11 +453,17 @@ test('moving ink cancels hold; a later tap pair removes only its own dots and to
     t.mock.timers.tick(100)
     pointer('pointer_down', 202, 202)
     pointer('pointer_up', 202, 202)
-    assert.equal(editor.getCurrentToolId(), 'select')
+    assert.equal(editor.getCurrentToolId(), 'draw')
     t.mock.timers.tick(1000)
-    assert.equal(editor.getCurrentToolId(), 'select', 'native delayed click classification cannot switch the tool back')
-    assert.deepEqual(editor.getCurrentPageShapes().filter(s => s.type === 'draw').map(s => s.id), previous)
-    assert.equal(editor.getCurrentPageShapes().length, previous.length)
+    assert.equal(editor.getCurrentToolId(), 'draw')
+    assert.equal(editor.getCurrentPageShapes().length, previous.length + 2, 'both taps remain ink')
+    assert.ok(previous.every(id => editor.getShape(id)))
+    pointer('pointer_down', 500, 300)
+    t.mock.timers.tick(500)
+    assert.equal(editor.getCurrentToolId(), 'eraser')
+    pointer('pointer_up', 500, 300)
+    assert.equal(editor.getCurrentToolId(), 'select')
+    assert.equal(editor.getCurrentPageShapes().length, previous.length + 2)
     editor.setStyleForNextShapes(DefaultColorStyle, 'yellow')
     togglePencilBrowse(editor)
     assert.equal(editor.getCurrentToolId(), 'draw')
@@ -294,7 +471,7 @@ test('moving ink cancels hold; a later tap pair removes only its own dots and to
   } finally { editor.dispose() }
 })
 
-test('browse iframe hold forwards coordinates through its scale and double-tap restores drawing', t => {
+test('an unused Browse iframe eraser forwards scaled coordinates and restores remembered drawing and color on lift', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor } = setup()
   const frame = document.createElement('iframe')
@@ -317,15 +494,9 @@ test('browse iframe hold forwards coordinates through its scale and double-tap r
     assert.equal(editor.inputs.getCurrentScreenPoint().y, 100)
     penEvent(body, 'pointermove', 400, 100)
     penEvent(body, 'pointerup', 400, 100)
-    assert.equal(editor.getCurrentToolId(), 'select')
+    assert.equal(editor.getCurrentToolId(), 'draw')
     assert.equal(captured, false)
     assert.equal(editor.getCurrentPageShapes().length, 0)
-    penEvent(body, 'pointerdown', 200, 100)
-    penEvent(body, 'pointerup', 200, 100)
-    t.mock.timers.tick(100)
-    penEvent(body, 'pointerdown', 202, 102)
-    penEvent(body, 'pointerup', 202, 102)
-    assert.equal(editor.getCurrentToolId(), 'draw')
     assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
   } finally { detach(); frame.remove(); editor.dispose() }
 })

@@ -17,8 +17,10 @@ import type {
   TLStateNodeConstructor,
   TLPointerEventInfo,
   TLShapeId,
+  TLViewportId,
 } from '@tldraw/editor'
 import { getHumanId } from '../fleet/fleet-data.mjs'
+import { togglePencilBrowse } from './pencilGestures'
 
 // Not in type declarations but exists at runtime
 const isAccelKey = (inputs: any): boolean =>
@@ -41,11 +43,13 @@ class RibbonEraserPointing extends StateNode {
 
   _isHoldingAccelKey = false
 
-  override onEnter() {
+  override onEnter(info: TLPointerEventInfo) {
+    const tool = this.parent as RibbonEraserTool
+    tool.viewportId = info.viewportId
     this._isHoldingAccelKey = isAccelKey(this.editor.inputs)
 
-    const zoomLevel = this.editor.getZoomLevel()
-    const currentPageShapesSorted = this.editor.getCurrentPageRenderingShapesSorted()
+    const zoomLevel = tool.getInputZoom()
+    const currentPageShapesSorted = tool.getInputShapes()
     const currentPagePoint = this.editor.inputs.getCurrentPagePoint()
 
     const erasing = new Set<TLShapeId>()
@@ -108,26 +112,27 @@ class RibbonEraserPointing extends StateNode {
     }
   }
 
-  override onPointerUp() { this.complete() }
+  override onPointerUp() { this.complete(true) }
   override onCancel() { this.cancel() }
   override onComplete() { this.complete() }
   override onInterrupt() { this.cancel() }
 
-  complete() {
+  complete(released = false) {
+    const tool = this.parent as RibbonEraserTool
     const erasingShapeIds = this.editor.getErasingShapeIds()
+    let erased = false
     if (erasingShapeIds.length) {
       this.editor.markHistoryStoppingPoint('erase end')
-      this.editor.deleteShapes(erasingShapeIds)
+      erased = tool.deleteHits(erasingShapeIds)
     }
 
     // Delete ribbon shapes (locked, so use store.remove directly)
-    const tool = this.parent as RibbonEraserTool
     if (tool._ribbonShapesToReset.size > 0) {
-      this.editor.store.remove([...tool._ribbonShapesToReset])
+      erased = tool.deleteHits([...tool._ribbonShapesToReset], true) || erased
       tool._ribbonShapesToReset.clear()
     }
 
-    ;(this.parent as RibbonEraserTool).finish()
+    tool.finish(released ? erased : undefined)
   }
 
   cancel() {
@@ -194,7 +199,7 @@ class RibbonErasing extends StateNode {
   }
 
   override onPointerMove() { this.update() }
-  override onPointerUp() { this.complete() }
+  override onPointerUp() { this.complete(true) }
   override onCancel() { this.cancel() }
   override onInterrupt() { if ((this.parent as RibbonEraserTool).isTemporary()) this.cancel() }
   override onComplete() { this.complete() }
@@ -204,8 +209,9 @@ class RibbonErasing extends StateNode {
   update() {
     const { editor, excludedShapeIds } = this
     const erasingShapeIds = editor.getErasingShapeIds()
-    const zoomLevel = editor.getZoomLevel()
-    const currentPageShapes = editor.getCurrentPageRenderingShapesSorted()
+    const tool = this.parent as RibbonEraserTool
+    const zoomLevel = tool.getInputZoom()
+    const currentPageShapes = tool.getInputShapes()
     const currentPagePoint = editor.inputs.getCurrentPagePoint()
     const previousPagePoint = editor.inputs.getPreviousPagePoint()
 
@@ -270,18 +276,18 @@ class RibbonErasing extends StateNode {
     }
   }
 
-  complete() {
+  complete(released = false) {
     const { editor } = this
-    editor.deleteShapes(editor.getCurrentPageState().erasingShapeIds)
+    const tool = this.parent as RibbonEraserTool
+    let erased = tool.deleteHits(editor.getCurrentPageState().erasingShapeIds)
 
     // Delete ribbon shapes (bare lane = unchecked)
-    const tool = this.parent as RibbonEraserTool
     if (tool._ribbonShapesToReset.size > 0) {
-      editor.store.remove([...tool._ribbonShapesToReset])
+      erased = tool.deleteHits([...tool._ribbonShapesToReset], true) || erased
       tool._ribbonShapesToReset.clear()
     }
 
-    ;(this.parent as RibbonEraserTool).finish()
+    tool.finish(released ? erased : undefined)
     this._erasingShapeIds = []
     this._firstErasingShapeId = null
   }
@@ -302,6 +308,7 @@ export class RibbonEraserTool extends StateNode {
   }
 
   _ribbonShapesToReset = new Set<TLShapeId>()
+  viewportId?: TLViewportId
   private returnToTool?: string
   private pointerId?: number
 
@@ -317,10 +324,30 @@ export class RibbonEraserTool extends StateNode {
 
   isTemporary() { return !!this.returnToTool }
 
-  finish() {
+  getInputZoom() {
+    return this.viewportId ? this.editor.getViewport(this.viewportId).camera.z : this.editor.getZoomLevel()
+  }
+
+  getInputShapes() {
+    if (!this.viewportId) return this.editor.getCurrentPageRenderingShapesSorted()
+    const culled = this.editor.getCulledShapes({ viewportId: this.viewportId })
+    return this.editor.getCurrentPageShapesSorted().filter(shape => !culled.has(shape.id) && !this.editor.isShapeHidden(shape.id))
+  }
+
+  deleteHits(ids: TLShapeId[], locked = false) {
+    const existing = ids.filter(id => this.editor.getShape(id))
+    if (locked) this.editor.store.remove(existing)
+    else this.editor.deleteShapes(existing)
+    return existing.some(id => !this.editor.getShape(id))
+  }
+
+  finish(erased?: boolean) {
     const tool = this.returnToTool
     this.returnToTool = undefined
-    if (tool) this.editor.setCurrentTool(tool)
+    if (tool) {
+      this.editor.setCurrentTool(tool)
+      if (erased === false) togglePencilBrowse(this.editor)
+    }
     else this.transition('idle')
   }
 
@@ -333,6 +360,7 @@ export class RibbonEraserTool extends StateNode {
   }
 
   override onExit() {
+    this.viewportId = undefined
     this.returnToTool = undefined
     this.pointerId = undefined
     this._ribbonShapesToReset.clear()
