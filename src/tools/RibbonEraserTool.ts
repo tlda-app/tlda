@@ -127,19 +127,19 @@ class RibbonEraserPointing extends StateNode {
       tool._ribbonShapesToReset.clear()
     }
 
-    this.parent.transition('idle')
+    ;(this.parent as RibbonEraserTool).finish()
   }
 
   cancel() {
     (this.parent as RibbonEraserTool)._ribbonShapesToReset.clear()
-    this.parent.transition('idle')
+    this.editor.setErasingShapes([])
+    ;(this.parent as RibbonEraserTool).finish()
   }
 }
 
 class RibbonErasing extends StateNode {
   static override id = 'erasing'
 
-  private info = {} as TLPointerEventInfo
   private scribbleId = 'id'
   private markId = ''
   private excludedShapeIds = new Set<TLShapeId>()
@@ -148,13 +148,12 @@ class RibbonErasing extends StateNode {
   _firstErasingShapeId: TLShapeId | null = null
   _erasingShapeIds: TLShapeId[] = []
 
-  override onEnter(info: TLPointerEventInfo) {
+  override onEnter() {
     this._isHoldingAccelKey = isAccelKey(this.editor.inputs)
     this._firstErasingShapeId = this.editor.getErasingShapeIds()[0]
     this._erasingShapeIds = this.editor.getErasingShapeIds()
 
     this.markId = this.editor.markHistoryStoppingPoint('erase scribble begin')
-    this.info = info
 
     const originPagePoint = this.editor.inputs.getOriginPagePoint()
     this.excludedShapeIds = new Set(
@@ -197,6 +196,7 @@ class RibbonErasing extends StateNode {
   override onPointerMove() { this.update() }
   override onPointerUp() { this.complete() }
   override onCancel() { this.cancel() }
+  override onInterrupt() { if ((this.parent as RibbonEraserTool).isTemporary()) this.cancel() }
   override onComplete() { this.complete() }
   override onKeyUp() { this._isHoldingAccelKey = isAccelKey(this.editor.inputs); this.update() }
   override onKeyDown() { this._isHoldingAccelKey = isAccelKey(this.editor.inputs); this.update() }
@@ -281,7 +281,7 @@ class RibbonErasing extends StateNode {
       tool._ribbonShapesToReset.clear()
     }
 
-    this.parent.transition('idle')
+    ;(this.parent as RibbonEraserTool).finish()
     this._erasingShapeIds = []
     this._firstErasingShapeId = null
   }
@@ -289,7 +289,7 @@ class RibbonErasing extends StateNode {
   cancel() {
     this.editor.bailToMark(this.markId)
     ;(this.parent as RibbonEraserTool)._ribbonShapesToReset.clear()
-    this.parent.transition('idle', this.info)
+    ;(this.parent as RibbonEraserTool).finish()
   }
 }
 
@@ -302,8 +302,44 @@ export class RibbonEraserTool extends StateNode {
   }
 
   _ribbonShapesToReset = new Set<TLShapeId>()
+  private returnToTool?: string
+  private pointerId?: number
 
-  override onEnter() {
+  override onEnter(info?: { returnToTool?: string; pointerId?: number }) {
+    this.returnToTool = info?.returnToTool
+    this.pointerId = info?.pointerId
     this.editor.setCursor({ type: 'cross', rotation: 0 })
+    window.addEventListener('blur', this.cancelTemporary)
+    document.addEventListener('visibilitychange', this.onVisibility)
+    window.addEventListener('pointercancel', this.onPointerLost, true)
+    window.addEventListener('lostpointercapture', this.onPointerLost, true)
+  }
+
+  isTemporary() { return !!this.returnToTool }
+
+  finish() {
+    const tool = this.returnToTool
+    this.returnToTool = undefined
+    if (tool) this.editor.setCurrentTool(tool)
+    else this.transition('idle')
+  }
+
+  private cancelTemporary = () => {
+    if (this.returnToTool) this.editor.cancel()
+  }
+  private onVisibility = () => { if (document.hidden) this.cancelTemporary() }
+  private onPointerLost = (event: PointerEvent) => {
+    if (this.returnToTool && this.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.cancelTemporary()
+  }
+
+  override onExit() {
+    this.returnToTool = undefined
+    this.pointerId = undefined
+    this._ribbonShapesToReset.clear()
+    this.editor.setErasingShapes([])
+    window.removeEventListener('blur', this.cancelTemporary)
+    document.removeEventListener('visibilitychange', this.onVisibility)
+    window.removeEventListener('pointercancel', this.onPointerLost, true)
+    window.removeEventListener('lostpointercapture', this.onPointerLost, true)
   }
 }

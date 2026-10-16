@@ -37,6 +37,16 @@ export const HL_SLOTS: HlSlot[] = [
   { id: 'select', color: '#888', label: 'browse', svgIcon: BROWSE_ICON_URL },
 ]
 
+/** The popup is anchored at the button: highlighter below, matching pen above.
+ * The popup itself never owns input; only a press on the button can start it. */
+export function pickButtonHighlightSlot(
+  x: number, y: number, button: { left: number; bottom: number; top: number }, indices: number[], current: number,
+) {
+  const slotPos = Math.round((button.left - x - 17.5) / 29)
+  const pos = Math.max(0, Math.min(indices.length - 1, slotPos))
+  return { index: x >= button.left ? current : (indices[indices.length - 1 - pos] ?? current), pen: y < button.bottom - 32 }
+}
+
 // ======================
 // Cross zone picker (ghost zone slider only — the button slider still uses
 // HL_SLOTS as a 1D list, untouched).

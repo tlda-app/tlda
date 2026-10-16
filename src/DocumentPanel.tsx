@@ -361,7 +361,7 @@ function activateHlSlot(editor: Editor, idx: number) {
 // Phone / touch-tablet overlay
 // ======================
 
-import { HL_SLOTS, TLDRAW_ICON_BASE, hlMaskUrl, type HlSlot } from './highlighterSlots'
+import { HL_SLOTS, TLDRAW_ICON_BASE, hlMaskUrl, pickButtonHighlightSlot, type HlSlot } from './highlighterSlots'
 import { chromeConditionClass, useChromeConditionSeverity } from './chrome/useChromeConditions'
 
 const PHONE_HL_SLOTS: HlSlot[] = [
@@ -390,6 +390,9 @@ function PhoneHighlighterButton() {
   const [dragging, setDragging] = useState(false)
   const [dragMode, setDragMode] = useState<'color' | null>(null)
   const [dragSlot, setDragSlot] = useState<number | null>(null)
+  const [dragPen, setDragPen] = useState(false)
+  const dragPenRef = useRef(false)
+  const pointerRef = useRef<number | null>(null)
   const [dragBtnRect, setDragBtnRect] = useState<DOMRect | null>(null)
   // Refs mirror the above for reliable reads in pointer handlers (state updates are async)
   const dragModeRef = useRef<'color' | null>(null)
@@ -410,7 +413,8 @@ function PhoneHighlighterButton() {
     clientX?: number
     clientY?: number
   }>({})
-  colorIdxRef.current = colorIdx // keep ref current on every render — used in handlePointerMove
+  const currentColorIdx = HL_SLOTS.findIndex(slot => slot.id === activeColorName)
+  colorIdxRef.current = currentColorIdx >= 0 ? currentColorIdx : 4
 
   const activateSlot = useCallback((idx: number) => activateHlSlot(editor, idx), [editor])
 
@@ -474,6 +478,9 @@ function PhoneHighlighterButton() {
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
     e.stopPropagation()
     e.preventDefault()
+    if (pointerRef.current !== null) return
+    pointerRef.current = e.pointerId
+    dragPenRef.current = false; setDragPen(false)
     dragStartX.current = e.clientX
     dragStartY.current = e.clientY
     tapTraceRef.current = {
@@ -490,16 +497,21 @@ function PhoneHighlighterButton() {
     setDragging(false)
     dragModeRef.current = null; setDragMode(null)
     dragSlotRef.current = null; setDragSlot(null)
-    ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+    e.currentTarget.setPointerCapture(e.pointerId)
   }, [])
 
   const handlePointerMove = useCallback((e: React.PointerEvent) => {
+    if (pointerRef.current !== e.pointerId) return
     const dx = e.clientX - dragStartX.current
+    const dy = e.clientY - dragStartY.current
 
     // Determine drag mode if not yet set — read ref (always current, state update may not have committed)
     let currentMode = dragModeRef.current
     if (currentMode === null) {
-      if (Math.abs(dx) > 10) {
+      if (Math.hypot(dx, dy) > 10) {
+        if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current)
+        singleTapTimerRef.current = null
+        lastTapRef.current = 0
         currentMode = 'color'
         dragModeRef.current = 'color'; setDragMode('color')
         setDragging(true)
@@ -512,23 +524,18 @@ function PhoneHighlighterButton() {
       // Use absolute cursor position relative to button left edge (= slider right edge)
       const btnRect = dragBtnRectRef.current
       if (!btnRect) return
-      const distFromBtnLeft = btnRect.left - e.clientX // positive = cursor to left of button
-      const slotW = 29 // 27px slot + 2px gap (native sizes, no zoom)
-      // 17.5 = padding(3) + halfSlot(13.5) + halfGap(1) — places snap boundary at
-      // each slot's right edge (the far edge of the inter-slot gap from the button),
-      // so cursor must visually enter the next slot to switch (no midway-in-gap snap).
-      const slotPos = Math.round((distFromBtnLeft - 17.5) / slotW)
-      // Active slot is the button itself — filter it from the slider
       const activeOrigIdx = colorIdxRef.current
       const filteredIndices = PHONE_HL_SLOTS.map((_, i) => i).filter(i => i !== activeOrigIdx)
-      const clampedPos = Math.max(0, Math.min(filteredIndices.length - 1, slotPos))
-      // Rightmost filtered slot = index 0 (just left of button), leftmost = last index
-      const origIdx = filteredIndices[filteredIndices.length - 1 - clampedPos] ?? activeOrigIdx
+      const { index: origIdx, pen } = pickButtonHighlightSlot(e.clientX, e.clientY, btnRect, filteredIndices, activeOrigIdx)
       dragSlotRef.current = origIdx; setDragSlot(origIdx)
+      dragPenRef.current = pen; setDragPen(pen)
     }
   }, [])
 
   const handlePointerUp = useCallback((e: React.PointerEvent) => {
+    if (pointerRef.current !== e.pointerId) return
+    handlePointerMove(e)
+    pointerRef.current = null
     tapTraceRef.current = {
       ...tapTraceRef.current,
       pointerUpAt: Date.now(),
@@ -538,23 +545,30 @@ function PhoneHighlighterButton() {
       clientX: e.clientX,
       clientY: e.clientY,
     }
-    ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
+    e.stopPropagation()
+    e.currentTarget.releasePointerCapture(e.pointerId)
     // Read refs — always current even if state update hasn't committed yet
     const currentMode = dragModeRef.current
     const currentSlot = dragSlotRef.current
     suppressClickRef.current = true
     if (currentMode === 'color' && currentSlot !== null) {
-      activateSlot(currentSlot)
+      const slot = PHONE_HL_SLOTS[currentSlot]
+      if (!slot.svgIcon && dragPenRef.current) {
+        editor.setStyleForNextShapes(DefaultColorStyle, slot.id)
+        editor.setCurrentTool('draw')
+      } else activateSlot(currentSlot)
     } else if (currentMode === null) {
       handleTap()
     }
     dragModeRef.current = null; setDragging(false); setDragMode(null)
     dragSlotRef.current = null; setDragSlot(null)
     setDragBtnRect(null)
-  }, [activateSlot, handleTap])
+  }, [activateSlot, handleTap, handlePointerMove, editor])
 
   const handlePointerCancel = useCallback((e: React.PointerEvent) => {
-    ;(e.target as HTMLElement).releasePointerCapture(e.pointerId)
+    if (pointerRef.current !== e.pointerId) return
+    pointerRef.current = null
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId)
     dragModeRef.current = null; dragSlotRef.current = null
     setDragging(false); setDragMode(null); setDragSlot(null); setDragBtnRect(null)
   }, [])
@@ -571,6 +585,7 @@ function PhoneHighlighterButton() {
   // Clear slider if window loses focus (app switch, cmd-tab, tab hide, etc.)
   useEffect(() => {
     const reset = () => {
+      pointerRef.current = null
       dragModeRef.current = null; dragSlotRef.current = null
       setDragging(false); setDragMode(null); setDragSlot(null); setDragBtnRect(null)
       if (singleTapTimerRef.current) {
@@ -584,6 +599,7 @@ function PhoneHighlighterButton() {
     return () => {
       window.removeEventListener('blur', reset)
       document.removeEventListener('visibilitychange', reset)
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current)
     }
   }, [])
 
@@ -592,11 +608,11 @@ function PhoneHighlighterButton() {
   useEffect(() => {
     if (dragging && dragMode === 'color' && dragSlot != null) {
       const slot = PHONE_HL_SLOTS[dragSlot]
-      if (slot) toolNameHud.show(slot.label, slot.color)
+      if (slot) toolNameHud.show(dragPen && !slot.svgIcon ? `${slot.label} pen` : slot.label, slot.color)
     } else {
       toolNameHud.hide()
     }
-  }, [dragging, dragMode, dragSlot])
+  }, [dragging, dragMode, dragSlot, dragPen])
 
   // Button color always reflects current selection (not the dragged preview slot)
   const btnSlotDef = HL_SLOTS[colorIdx]
@@ -619,23 +635,28 @@ function PhoneHighlighterButton() {
           onPointerDown={stopEventPropagation}
           onTouchStart={stopEventPropagation}
         >
+          <div
+            className={`phone-hl-slot color phone-hl-current-pen${dragPen && dragSlot === colorIdxRef.current ? ' active' : ''}`}
+            style={{ '--hl-color': HL_SLOTS[colorIdxRef.current].color } as React.CSSProperties}
+          ><span style={{ width: 20, height: 20, backgroundColor: 'currentColor', mask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat`, WebkitMask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat` }} /></div>
+          {(['pen', 'highlight'] as const).map(row => <div className="phone-hl-slider-row" key={row}>
           {PHONE_HL_SLOTS.map((slot, i) => {
-            if (i === colorIdx) return null // active slot is the button
+            if (i === colorIdxRef.current) return null // current color is the button
             const isToolSlot = !!slot.svgIcon // eraser, select, draw — ring style like inactive button
             const slotColor = slot.id === 'draw'
               ? (HL_SLOTS.find(s => s.id === activeColorName)?.color || '#1d1d1d')
               : slot.color
             return <div
               key={slot.id}
-              className={`phone-hl-slot${isToolSlot ? ' tool' : ' color'}${i === dragSlot ? ' active' : ''}`}
+              className={`phone-hl-slot${isToolSlot ? ' tool' : ' color'}${i === dragSlot && (row === 'pen') === dragPen ? ' active' : ''}`}
               style={{ '--hl-color': slotColor } as React.CSSProperties}
             >
               <span style={{
                 display: 'block',
                 width: 20,
                 height: 20,
-                WebkitMaskImage: `url("${hlMaskUrl(slot)}")`,
-                maskImage: `url("${hlMaskUrl(slot)}")`,
+                WebkitMaskImage: `url("${row === 'pen' && !isToolSlot ? `${TLDRAW_ICON_BASE}#tool-pencil` : hlMaskUrl(slot)}")`,
+                maskImage: `url("${row === 'pen' && !isToolSlot ? `${TLDRAW_ICON_BASE}#tool-pencil` : hlMaskUrl(slot)}")`,
                 WebkitMaskSize: '100%', maskSize: '100%',
                 WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
                 WebkitMaskPosition: 'center', maskPosition: 'center',
@@ -643,6 +664,7 @@ function PhoneHighlighterButton() {
               }} />
             </div>
           })}
+          </div>)}
         </div>
       )}
       {/* Color label is rendered by the shared ToolNameHud component;
@@ -655,6 +677,7 @@ function PhoneHighlighterButton() {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onTouchStart={stopEventPropagation}
         onTouchEnd={stopEventPropagation}
         onClick={handleClick}

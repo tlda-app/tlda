@@ -2342,11 +2342,6 @@ html[data-theme="dark"] .snapshot-label {
   opacity: var(--ui-tone-rest);
 }
 
-/* Iframe interaction ribbons — visible on hover */
-.iframe-ribbon:hover {
-  opacity: 1 !important;
-}
-
 @media (pointer: coarse) {
   html[data-theme="dark"] .doc-panel {
     color: rgba(255, 255, 255, 0.25);
@@ -2596,7 +2591,7 @@ body.phone-mode .phone-hl-btn.active::before {
 /* Position is set via inline style (dynamic from button rect). */
 .phone-hl-slider {
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   position: fixed;
   z-index: var(--tlda-z-top-control-popover);
   background: rgba(255, 255, 255, 0.3);
@@ -2606,6 +2601,17 @@ body.phone-mode .phone-hl-btn.active::before {
   pointer-events: none;
   gap: 2px;
   opacity: var(--ui-tone-rest);
+}
+
+.phone-hl-slider-row {
+  display: flex;
+  gap: 2px;
+}
+
+.phone-hl-slider .phone-hl-current-pen {
+  position: absolute;
+  left: calc(100% + 3px);
+  top: 3px;
 }
 
 .phone-hl-slot {

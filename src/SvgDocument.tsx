@@ -66,6 +66,7 @@ import { getSvgViewBox, setNavigateToAnchor, setOnSourceClick, anchorIndex, dism
 import { fetchSvgPagesAsync } from './editorSetup'
 import { BrowseTool } from './tools/BrowseTool/BrowseTool'
 import { PenTool } from './tools/PenTool/PenTool'
+import { attachBrowsePencilGestures } from './tools/browsePencilGestures'
 import { SoftAxisHandTool } from './tools/SoftAxisHandTool'
 import { MathNoteTool } from './tools/MathNoteTool'
 import { VoiceNoteTool } from './tools/VoiceNoteTool'
@@ -1629,6 +1630,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
         getShapeVisibility={getShapeVisibility}
         onMount={(editor) => {
           const cleanupFleetPillReclaimer = installFleetPillReclaimer(editor)
+          const cleanupBrowsePencilGestures = attachBrowsePencilGestures(editor, editor.getContainer())
           const cleanupProjectLayerModel = installProjectLayerModel(editor)
           // Give the window manager its layers and the resolver that says which
           // one a shape is in, before anything asks. Every other WM consumer
@@ -2054,6 +2056,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
             onEditorRelease?.(editor)
             cleanupProjectLayerModel()
             cleanupFleetPillReclaimer()
+            cleanupBrowsePencilGestures()
           }
         }}
         components={components}

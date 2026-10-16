@@ -1,3 +1,4 @@
+import { attachBrowsePencilGestures } from '../tools/browsePencilGestures'
 import {
   BaseBoxShapeUtil,
   HTMLContainer,
@@ -860,8 +861,6 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // Iframes are pointer-events:none by default so TLDraw tools work normally.
   // Browse/text-select modes keep HTML clicks and text selection active; the
   // injected bridge reroutes canvas-navigation gestures by event type.
-  const [isInteracting, setIsInteracting] = useState(false)
-
   // A deck genuinely has fragments and a wheel-capture overlay — that is a real
   // feature of reveal.js decks, not an assumption about how pages are laid out,
   // so it stays a property of the document. It is deliberately NOT used by the
@@ -929,7 +928,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     }
   }, [])
 
-  const iframeActive = isTextSelectTool || isInteracting || isBrowseTool
+  const iframeActive = isTextSelectTool || isBrowseTool
   const iframePointerActive = iframeActive && !isPageInert
 
   // An inert page keeps `pointer-events: none`, so every touch — including one
@@ -1013,91 +1012,6 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   const routedElsewhere = APP_ROUTE?.location
     ? !presentationLocationMatchesPage(APP_ROUTE, shape.props.source, shape.props.url)
     : false
-
-  // A draw tool puts the page at `pointer-events: none`, so a touch over it is
-  // a canvas stroke and never reaches the document. A tap on a callout's fold
-  // header should still fold it, without leaving a stroke behind: that one
-  // point is consumed in the capture phase before tldraw sees the pointer, and
-  // delivered as a click on release. Every other point is left alone, so
-  // strokes and the canvas keep their behavior. Inert pages keep the relay
-  // above, where the whole surface is relayed; this is only the tool case.
-  const drawTapStart = useRef<{ x: number; y: number; t: number } | null>(null)
-  useEffect(() => {
-    if (iframeActive || isPageInert || !isNearViewport) return
-    const foldControlAt = (clientX: number, clientY: number): HTMLElement | null => {
-      const iframe = iframeRef.current
-      const doc = iframe?.contentDocument
-      if (!iframe || !doc) return null
-      const rect = iframe.getBoundingClientRect()
-      if (!rect.width || !rect.height) return null
-      // Screen px to the iframe's own CSS px, as in the inert relay above.
-      const x = (clientX - rect.left) * (iframe.clientWidth / rect.width)
-      const y = (clientY - rect.top) * (iframe.clientHeight / rect.height)
-      try {
-        const target = doc.elementFromPoint(x, y)
-        if (!(target instanceof doc.defaultView!.HTMLElement)) return null
-        // The fold control declares itself: Quarto's collapsible callout header
-        // carries Bootstrap's collapse toggle. Tabs and everything else have
-        // their own toggles or none, and a tap there stays a stroke.
-        return target.closest('[data-bs-toggle="collapse"]') as HTMLElement | null
-      } catch {
-        return null
-      }
-    }
-    const onDown = (e: PointerEvent) => {
-      if (!e.isPrimary) return
-      if (!foldControlAt(e.clientX, e.clientY)) return
-      drawTapStart.current = { x: e.clientX, y: e.clientY, t: Date.now() }
-      e.stopPropagation()
-    }
-    const onUp = (e: PointerEvent) => {
-      const start = drawTapStart.current
-      if (!start) return
-      drawTapStart.current = null
-      e.stopPropagation()
-      if (!e.isPrimary) return
-      // A tap, not a drag.
-      if (Date.now() - start.t > 400) return
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return
-      foldControlAt(e.clientX, e.clientY)?.click()
-    }
-    const onCancel = () => {
-      drawTapStart.current = null
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('pointerup', onUp, true)
-    window.addEventListener('pointercancel', onCancel, true)
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('pointerup', onUp, true)
-      window.removeEventListener('pointercancel', onCancel, true)
-    }
-  }, [iframeActive, isPageInert, isNearViewport])
-
-  // When entering local interaction mode, listen for clicks or wheel outside to exit.
-  // The wheel listener is capture-phase: the canvas stops bubble-phase wheels
-  // (zoom/pan), so a bubble listener on window never fires.
-  useEffect(() => {
-    if (!isInteracting) return
-    let pointerHandler: (() => void) | null = null
-    let wheelHandler: (() => void) | null = null
-    const timer = setTimeout(() => {
-      pointerHandler = () => setIsInteracting(false)
-      wheelHandler = () => setIsInteracting(false)
-      window.addEventListener('pointerdown', pointerHandler, { once: true })
-      window.addEventListener('wheel', wheelHandler, { once: true, capture: true, passive: true })
-    }, 50)
-    return () => {
-      clearTimeout(timer)
-      if (pointerHandler) window.removeEventListener('pointerdown', pointerHandler)
-      if (wheelHandler) window.removeEventListener('wheel', wheelHandler, { capture: true })
-    }
-  }, [isInteracting])
-
-  const handleRibbonPointerDown = useCallback((e: React.PointerEvent) => {
-    stopEventPropagation(e)
-    setIsInteracting(true)
-  }, [])
 
   // Send dark mode state to iframe content (semantic dark mode, no CSS invert)
   useEffect(() => {
@@ -2035,6 +1949,23 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     : ''
   const iframeTitle = htmlPageIframeTitle(shape)
 
+  useEffect(() => {
+    const iframe = iframeRef.current
+    if (!iframe) return
+    let detach: (() => void) | undefined
+    const attach = () => {
+      detach?.()
+      detach = undefined
+      // Same-origin rendered pages expose their surface directly. Cross-origin
+      // pages retain their native controls and do not expose a DOM to us.
+      const doc = iframe.contentDocument
+      if (doc) detach = attachBrowsePencilGestures(editor, doc, iframe)
+    }
+    iframe.addEventListener('load', attach)
+    attach()
+    return () => { iframe.removeEventListener('load', attach); detach?.() }
+  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed])
+
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than
   // waiting for the next rebuild to re-swap the URL. Same URL swap the
@@ -2070,27 +2001,6 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     return failedForUrl || shape.props.url || 'this document'
   })()
 
-  const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
-    const iframe = iframeRef.current
-    if (!iframe?.contentWindow) return
-    iframe.contentWindow.postMessage({
-      type: direction === 'next' ? 'tlda-fragment-next' : 'tlda-fragment-prev',
-    }, '*')
-  }, [])
-
-  const ribbonStyle: React.CSSProperties = {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 10,
-    pointerEvents: 'auto',
-    cursor: 'text',
-    opacity: 0,
-    transition: 'opacity 0.15s',
-    background: isDark ? 'rgba(139,92,246,0.25)' : 'rgba(139,92,246,0.15)',
-    zIndex: 2,
-  }
-
   return (
     <HTMLContainer>
       <div style={{
@@ -2103,11 +2013,11 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
       // tap has to be caught out here, where events still land. Nothing is
       // stopped or consumed — tldraw's listeners are ancestors and still see
       // everything, which is what keeps the pinch working.
-      {...(isPageInert
+      {...(isPageInert && iframeActive
         ? { onPointerDown: onInertPointerDown, onPointerUp: onInertPointerUp }
         : {})}
       >
-        {/* Content layer: pointer-events controlled by interaction state */}
+        {/* Drawing stays on the canvas; browse/text-select enters the page. */}
         <div style={{
           width: '100%',
           height: '100%',
@@ -2258,52 +2168,6 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
             pointerEvents: 'auto',
             zIndex: 1,
           }} />
-        )}
-        {/* Slides: edge tap zones for fragment stepping (work from any tool) */}
-        {isSlide && !iframeActive && (
-          <>
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: 44,
-                height: '100%',
-                pointerEvents: 'auto',
-                cursor: 'pointer',
-                zIndex: 2,
-              }}
-              onPointerDown={(e) => { stopEventPropagation(e); handleFragmentStep('prev') }}
-            />
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                right: 0,
-                width: 44,
-                height: '100%',
-                pointerEvents: 'auto',
-                cursor: 'pointer',
-                zIndex: 2,
-              }}
-              onPointerDown={(e) => { stopEventPropagation(e); handleFragmentStep('next') }}
-            />
-          </>
-        )}
-        {/* Margin ribbons: always pointer-events:auto, outside the none wrapper (non-slides) */}
-        {!isSlide && !iframeActive && (
-          <>
-            <div
-              className="iframe-ribbon"
-              style={{ ...ribbonStyle, left: 0 }}
-              onPointerDown={handleRibbonPointerDown}
-            />
-            <div
-              className="iframe-ribbon"
-              style={{ ...ribbonStyle, right: 0 }}
-              onPointerDown={handleRibbonPointerDown}
-            />
-          </>
         )}
       </div>
     </HTMLContainer>

@@ -15,13 +15,9 @@ import type {
   TLPointerEventInfo,
   TLShape,
 } from '@tldraw/editor'
-import { HighlightShapeTool } from 'tldraw'
+import { PencilDrawing } from './PencilDrawing'
 import { log } from '../logger'
 import { ribbonPageHitStrip } from '../shapes/ribbon-geometry'
-
-// Extract the original Drawing class from the HighlightShapeTool's children
-const OriginalChildren = HighlightShapeTool.children!()
-const DrawingState = OriginalChildren.find(c => c.id === 'drawing')!
 
 class RibbonHighlightIdle extends StateNode {
   static override id = 'idle'
@@ -116,7 +112,7 @@ export class RibbonHighlightTool extends StateNode {
   static override initial = 'idle'
   static override useCoalescedEvents = true
   static override children(): TLStateNodeConstructor[] {
-    return [RibbonHighlightIdle, DrawingState]
+    return [RibbonHighlightIdle, PencilDrawing]
   }
   static override isLockable = false
   override shapeType = 'highlight'
