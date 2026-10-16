@@ -10,7 +10,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
     store: { http: 'https://private-store.invalid', ws: 'wss://private-store.invalid' },
   },
 } })
-const { persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts } = await import('./draftOutbox')
+const { persistAndDeliverDraft, persistDraftCheckpoint, retryPendingDrafts, retryRecordingDraft } = await import('./draftOutbox')
 
 function equal(actual: unknown, expected: unknown) {
   if (actual !== expected) throw new Error(`Expected ${String(expected)}, got ${String(actual)}`)
@@ -108,6 +108,43 @@ await retryPendingDrafts(store, async (url) => {
 equal(staleUrls.length, 1)
 equal(staleUrls[0].endsWith('/recording'), true)
 equal(rows.has('course:stale'), false)
+
+// Sticky retry must prove this exact take was delivered, rather than treating
+// stale cleanup, an empty outbox, or a different take's success as delivery.
+await persistDraftCheckpoint('course', 'target', { ...meta, id: 'target' }, new Blob(['target']), store)
+await persistDraftCheckpoint('course', 'other', { ...meta, id: 'other' }, new Blob(['other']), store)
+const targetedUrls: string[] = []
+equal(await retryRecordingDraft('course', 'target', store, async url => {
+  targetedUrls.push(url)
+  return { ok: true, status: 200 }
+}), 'delivered')
+equal(targetedUrls.length, 2)
+equal(targetedUrls[1].endsWith('/target/audio'), true)
+equal(rows.has('course:other'), true)
+equal(await retryRecordingDraft('course', 'target', store, async () => {
+  throw new Error('An absent take must not send another take')
+}), 'missing')
+equal(await retryRecordingDraft('course', 'other', store, async () => ({ ok: false, status: 409 })), 'stale')
+
+await persistDraftCheckpoint('course', 'retry-audio', { ...meta, id: 'retry-audio' }, new Blob(['audio']), store)
+let targetedCalls = 0
+try {
+  await retryRecordingDraft('course', 'retry-audio', store, async () => {
+    targetedCalls++
+    return { ok: targetedCalls === 1, status: targetedCalls === 1 ? 200 : 503 }
+  })
+  throw new Error('Expected targeted audio failure')
+} catch (error) {
+  if (!String(error).includes('audio POST 503')) throw error
+}
+equal(rows.get('course:retry-audio')?.metadataAcknowledged, true)
+const audioRetryUrls: string[] = []
+equal(await retryRecordingDraft('course', 'retry-audio', store, async url => {
+  audioRetryUrls.push(url)
+  return { ok: true, status: 200 }
+}), 'delivered')
+equal(audioRetryUrls.length, 1)
+equal(audioRetryUrls[0].endsWith('/retry-audio/audio'), true)
 
 // A non-portable reader keeps its existing same-origin credential behavior.
 const { ACTIVE_CONFIG } = await import('../activeConfig')

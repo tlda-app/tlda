@@ -224,6 +224,9 @@ interface Capture {
   own: RecorderState
   mediaRecorder: MediaRecorder | null
   mediaStream: MediaStream | null
+  mediaStopped: Promise<Blob> | null
+  completion: Promise<string | null> | null
+  onInterrupted?: (interruption: RecordingInterruption) => void
   audioChunks: Blob[]
   transcript: TranscriptCapture | null
   transcriptError: string | null
@@ -260,6 +263,19 @@ const captures = new Map<string, Capture>()
 let mainToken: string | null = null
 /** Terminal snapshots stay stable between changes for external-store readers. */
 const endedAlongside = new Map<string, RecorderState>()
+
+/** The existing finalization, handed to the private sticky that owns this take. */
+export interface RecordingInterruption {
+  token: string
+  recordingId: string
+  reason: string
+  playbackBounds: Capture['playbackBounds']
+  completion: Promise<string | null>
+}
+
+export function recordingIdFor(token: string): string | null {
+  return captures.get(token)?.recordingId ?? null
+}
 
 function mainCapture(): Capture | null {
   return mainToken ? captures.get(mainToken) ?? null : null
@@ -427,11 +443,12 @@ function release(capture: Capture): void {
 export async function startRecording(
   editor: Editor | null,
   doc: string,
-  { userInitiated = false, layer, alongside = false, transcribe, prelude = null }: {
+  { userInitiated = false, layer, alongside = false, transcribe, prelude = null, onInterrupted }: {
     userInitiated?: boolean; layer?: LayerOptions; alongside?: boolean
     transcribe?: (start: number) => TranscriptCapture
     /** The take this recording continues, from where it was cut. */
     prelude?: { recordingId: string; untilMs: number } | null
+    onInterrupted?: (interruption: RecordingInterruption) => void
   } = {},
 ): Promise<string | null> {
   if (!alongside && state.status !== 'idle') return null
@@ -444,6 +461,9 @@ export async function startRecording(
     own: { ...IDLE_STATE },
     mediaRecorder: null,
     mediaStream: null,
+    mediaStopped: null,
+    completion: null,
+    onInterrupted,
     audioChunks: [],
     transcript: null,
     transcriptError: null,
@@ -487,15 +507,16 @@ export async function startRecording(
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     })
     if (capture.main) micNeedsGesture = false
-  } catch (err: any) {
-    const msg = `Microphone unavailable — ${err?.message ?? 'grant mic access'}`
+  } catch (err: unknown) {
+    const detail = err as { message?: string; name?: string } | null
+    const msg = `Microphone unavailable — ${detail?.message ?? 'grant mic access'}`
     const speculative = await refusedForWantOfGesture(err, userInitiated)
     if (captures.get(token) === capture) {
       release(capture)
       if (speculative) {
         if (capture.main) {
           micNeedsGesture = true
-          log.info('recording', 'mic-awaiting-gesture', { doc, error: err?.name ?? 'NotAllowedError' })
+          log.info('recording', 'mic-awaiting-gesture', { doc, error: detail?.name ?? 'NotAllowedError' })
           setState({ status: 'idle', doc: null, error: null })
         }
         return null
@@ -517,6 +538,16 @@ export async function startRecording(
   const mime = pickAudioMime()
   const mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
   capture.mediaRecorder = mediaRecorder
+  // Listen before capture starts: all tracks ending can stop MediaRecorder
+  // automatically. Calling stop() again must not wait for a second stop event.
+  capture.mediaStopped = new Promise(resolve => {
+    mediaRecorder.onstop = () => {
+      resolve(new Blob(capture.audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' }))
+      if (!capture.checkpointsClosed && stateOf(capture).status === 'recording') {
+        captureLost(token, 'Recording stopped — the media recorder ended')
+      }
+    }
+  })
   mediaRecorder.ondataavailable = (e) => {
     if (!e.data || e.data.size <= 0) return
     capture.audioChunks.push(e.data)
@@ -592,15 +623,18 @@ function captureLost(token: string, reason: string): void {
   const capture = captures.get(token)
   if (!capture || stateOf(capture).status !== 'recording') return
   log.error('recording', 'capture-lost', { reason, doc: capture.doc })
-  void stopRecording(token)
-    .catch((error) => log.error('recording', 'capture-lost-save-failed', { error: String(error) }))
-    .then(() => {
-      if (capture.main) setState({ error: reason })
-      else {
-        endedAlongside.set(token, { ...IDLE_STATE, error: reason })
-        notify()
-      }
-    })
+  const completion = stopRecording(token)
+  capture.onInterrupted?.({ token, recordingId: capture.recordingId, reason,
+    playbackBounds: capture.playbackBounds, completion })
+  void completion.then(id => {
+    // Preserve a more specific delivery error when interruption could not save.
+    const error = id ? reason : getRecorderState(token).error ?? reason
+    if (capture.main) setState({ error })
+    else {
+      endedAlongside.set(token, { ...IDLE_STATE, error })
+      notify()
+    }
+  })
 }
 
 function recordingMeta(capture: Capture, audioMime: string, duration: number): RecordingMeta {
@@ -1037,58 +1071,62 @@ export function resumeRecording(token?: string | null): void {
  * Stop recording, finalize the audio blob, and upload the bundle.
  * Returns the stored recording id, or null on failure.
  */
-export async function stopRecording(token: string): Promise<string | null> {
+export function stopRecording(token: string): Promise<string | null> {
   const capture = captures.get(token)
-  if (!capture) return null
+  if (!capture) return Promise.resolve(null)
+  if (capture.completion) return capture.completion
   if (stateOf(capture).status === 'starting') {
     stopWarpSampling(capture)
     release(capture)
     setCaptureState(capture, { status: 'idle', startedAt: null, paused: false, doc: null })
-    return null
+    return Promise.resolve(null)
   }
   const mediaRecorder = capture.mediaRecorder
-  if (stateOf(capture).status !== 'recording' || !mediaRecorder) return null
-  setCaptureState(capture, { status: 'saving' })
-  // From here the draft belongs to delivery: no queued checkpoint may write it
-  // back underneath us.
-  capture.checkpointsClosed = true
-  // Stop accepting new speech now, but allow the recognizer's delayed finals
-  // to land while audio finalizes. A transcription failure cannot lose media.
-  const transcriptFinished = capture.transcript?.finish(performance.now()).catch(() => {
-    capture.transcript?.cancel()
-    capture.transcriptError = 'Transcription failed; the recording is still available.'
-  })
+  if (stateOf(capture).status !== 'recording' || !mediaRecorder) return Promise.resolve(null)
+  capture.completion = finalizeRecording(capture, mediaRecorder)
+  return capture.completion
+}
 
-  // If stopped while off the record, settle the final paused stretch first so the
-  // duration reflects only on-record time.
-  if (capture.paused) { capture.pausedAccum += performance.now() - capture.pauseStart; capture.paused = false }
-
-  const duration = now(capture)
-
-  // One last reading before the clock closes, so the warp reaches the end of the
-  // layer rather than stopping up to a sample short of it.
-  capture.warpRecorder?.tick()
-  stopWarpSampling(capture)
-
-  // Detach listeners first so nothing lands after the clock is closed.
-  detachListeners(capture)
-
-  const audioMime = mediaRecorder.mimeType || 'audio/webm'
-  const blob: Blob = await new Promise((resolve) => {
-    mediaRecorder.onstop = () => resolve(new Blob(capture.audioChunks, { type: audioMime }))
-    mediaRecorder.stop()
-  })
-
-  // Release the mic.
-  capture.mediaStream?.getTracks().forEach((tr) => tr.stop())
-  capture.mediaStream = null
-  capture.mediaRecorder = null
-
-  const { doc, recordingId: id } = capture
-  await transcriptFinished
-  const meta = recordingMeta(capture, audioMime, duration)
-
+async function finalizeRecording(capture: Capture, mediaRecorder: MediaRecorder): Promise<string | null> {
   try {
+    setCaptureState(capture, { status: 'saving' })
+    // From here the draft belongs to delivery: no queued checkpoint may write it
+    // back underneath us.
+    capture.checkpointsClosed = true
+    // Stop accepting new speech now, but allow the recognizer's delayed finals
+    // to land while audio finalizes. A transcription failure cannot lose media.
+    const transcriptFinished = capture.transcript?.finish(performance.now()).catch(() => {
+      capture.transcript?.cancel()
+      capture.transcriptError = 'Transcription failed; the recording is still available.'
+    })
+
+    // If stopped while off the record, settle the final paused stretch first so the
+    // duration reflects only on-record time.
+    if (capture.paused) { capture.pausedAccum += performance.now() - capture.pauseStart; capture.paused = false }
+
+    const duration = now(capture)
+
+    // One last reading before the clock closes, so the warp reaches the end of the
+    // layer rather than stopping up to a sample short of it.
+    capture.warpRecorder?.tick()
+    stopWarpSampling(capture)
+
+    // Detach listeners first so nothing lands after the clock is closed.
+    detachListeners(capture)
+
+    const audioMime = mediaRecorder.mimeType || 'audio/webm'
+    if (mediaRecorder.state !== 'inactive') mediaRecorder.stop()
+    const blob = await capture.mediaStopped!
+
+    // Release the mic.
+    capture.mediaStream?.getTracks().forEach((tr) => tr.stop())
+    capture.mediaStream = null
+    capture.mediaRecorder = null
+
+    const { doc, recordingId: id } = capture
+    await transcriptFinished
+    const meta = recordingMeta(capture, audioMime, duration)
+
     // Bounded, because a checkpoint can HANG rather than fail. `.catch()` on the
     // queue handles a rejected write; an IndexedDB transaction that never
     // settles — quota pressure, another tab, a slow disk — leaves this promise
@@ -1115,13 +1153,16 @@ export async function stopRecording(token: string): Promise<string | null> {
       .catch((error) => log.error('recording', 'draft-discard-failed', { error: String(error) }))
     log.info('recording', 'saved', { doc, id, events: capture.events.length, duration_ms: meta.duration_ms })
 
-  } catch (e: any) {
-    const error = `Save failed: ${e?.message ?? e}`
-    if (!capture.main) endedAlongside.set(token, { ...IDLE_STATE, error })
+  } catch (e: unknown) {
+    const error = `Save failed: ${e instanceof Error ? e.message : String(e)}`
+    if (!capture.main) endedAlongside.set(capture.token, { ...IDLE_STATE, error })
     setCaptureState(capture, { status: 'idle', error })
     log.error('recording', 'save-failed', { error: String(e) })
     return null
   } finally {
+    capture.mediaStream?.getTracks().forEach(track => track.stop())
+    capture.mediaStream = null
+    capture.mediaRecorder = null
     release(capture)
     capture.editor = null
     capture.events = []
@@ -1130,7 +1171,7 @@ export async function stopRecording(token: string): Promise<string | null> {
   }
 
   setCaptureState(capture, { status: 'idle', startedAt: null, paused: false, doc: null, error: null })
-  return id
+  return capture.recordingId
 }
 
 /**

@@ -16,7 +16,7 @@
  */
 
 import type { Editor, TLShapePartial } from 'tldraw'
-import { discardRecording, startRecording } from '../recording/recorder'
+import { discardRecording, startRecording, type RecordingInterruption } from '../recording/recorder'
 import { captureRecordingTranscript } from '../recording/recordingTranscript'
 import { subscribeRecordingTranscript } from '../voice.mjs'
 import { getPref } from '../preferences'
@@ -58,6 +58,8 @@ export interface StickySession {
    * reads it from its solution copy at wrap instead (`src/classroom/stickyAnchor.ts`).
    */
   anchorFrom: { exerciseId: string; solutionTop: number } | null
+  /** The same in-flight finalization when the microphone ended unexpectedly. */
+  interruption: RecordingInterruption | null
 }
 
 /**
@@ -83,7 +85,7 @@ export interface StickyMarks {
   studentName: string
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null, anchorFrom: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null, anchorFrom: null, interruption: null }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
@@ -140,6 +142,10 @@ export async function startSticky(
     token = await startRecording(null, doc, {
       userInitiated: true, alongside: true, prelude,
       transcribe: start => captureRecordingTranscript(start, subscribeRecordingTranscript, getPref('voice-finalize-wait-ms')),
+      onInterrupted: interruption => {
+        if (getStickySession().token !== interruption.token) return
+        setStickySession({ status: 'wrapping', interruption, error: interruption.reason })
+      },
     })
   } catch (error) {
     endStickySession((error as Error).message)

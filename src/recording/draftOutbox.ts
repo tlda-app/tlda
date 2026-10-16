@@ -95,7 +95,7 @@ async function deliver(envelope: DraftEnvelope, store: DraftOutboxStore, send: D
     // complete lecture.
     if (response.status === 409) {
       await bookkeep('discard-stale', () => store.delete(envelope.key))
-      return
+      return 'stale' as const
     }
     if (!response.ok) throw new Error(`meta POST ${response.status}`)
     envelope = { ...envelope, metadataAcknowledged: true }
@@ -108,6 +108,19 @@ async function deliver(envelope: DraftEnvelope, store: DraftOutboxStore, send: D
   })
   if (!response.ok) throw new Error(`audio POST ${response.status}`)
   await bookkeep('clear', () => store.delete(envelope.key))
+  return 'delivered' as const
+}
+
+/** Retry this take only; stale cleanup and an absent envelope are not delivery. */
+export async function retryRecordingDraft(
+  doc: string,
+  id: string,
+  store: DraftOutboxStore = browserStore(),
+  send: DraftSender = fetch,
+): Promise<'delivered' | 'stale' | 'missing'> {
+  const envelope = (await store.list()).find(draft =>
+    draft.key === `${doc}:${id}` && draft.doc === doc && draft.id === id)
+  return envelope ? deliver(envelope, store, send) : 'missing'
 }
 
 export async function persistAndDeliverDraft(

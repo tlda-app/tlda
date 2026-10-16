@@ -28,8 +28,16 @@ Object.defineProperty(globalThis, 'window', {
 })
 // A real MediaStream has getAudioTracks, and a real track has addEventListener —
 // the recorder uses both to notice the microphone going away.
-const micTrack = { kind: 'audio', stop() {}, addEventListener() {}, removeEventListener() {} }
-nav.mediaDevices = { getUserMedia: async () => ({ getTracks: () => [micTrack], getAudioTracks: () => [micTrack] }) }
+const micTracks: any[] = []
+nav.mediaDevices = { getUserMedia: async () => {
+  const micTrack = Object.assign(new EventTarget(), { kind: 'audio', readyState: 'live',
+    stop() { this.readyState = 'ended' },
+    end() { this.readyState = 'ended'; this.dispatchEvent(new Event('ended')) },
+  })
+  micTracks.push(micTrack)
+  return { getTracks: () => [micTrack], getAudioTracks: () => [micTrack] }
+} }
+const mediaRecorders: any[] = []
 Object.defineProperty(globalThis, 'MediaRecorder', {
   configurable: true,
   value: class {
@@ -37,9 +45,12 @@ Object.defineProperty(globalThis, 'MediaRecorder', {
     mimeType = 'audio/webm'; state = 'inactive'
     ondataavailable: ((e: { data: any }) => void) | null = null
     onstop: (() => void) | null = null
+    stopCalls = 0
+    constructor() { mediaRecorders.push(this) }
     start() { this.state = 'recording' }
     requestData() {}
-    stop() { this.state = 'inactive'; this.onstop?.() }
+    stop() { this.stopCalls++; if (this.state === 'inactive') return; this.state = 'inactive'; this.onstop?.() }
+    automaticStop() { this.state = 'inactive'; this.onstop?.() }
     pause() {} ; resume() {}
   },
 })
@@ -108,5 +119,38 @@ assert.equal(snapshots.filter((s: any) => s.id === mine.shape.id).length, 1)
 assert.equal(JSON.stringify(mine.store.get(mine.shape.id)), source, 'source material remains unchanged')
 assert.equal(secondMeta.events.some((e: any) => e.kind === 'sticky-playback'), false, 'private activity stays out of the other layer')
 assert.ok(transports.every((e: any) => e.t >= 0 && e.t <= meta.duration_ms))
+
+// Automatic completion may precede the owner's Wrap. Its native stop event has
+// already fired; a second stop on an inactive recorder emits no new event.
+let interruption: any = null
+const interruptedToken = await recorder.startRecording(null, 'course', {
+  alongside: true, onInterrupted: result => { interruption = result },
+})
+assert.ok(interruptedToken)
+const expectedId = recorder.recordingIdFor(interruptedToken)
+const nativeRecorder = mediaRecorders.at(-1)
+nativeRecorder.automaticStop()
+micTracks.at(-1).end()
+assert.equal(interruption.token, interruptedToken)
+assert.equal(interruption.recordingId, expectedId)
+assert.equal(interruption.completion, recorder.stopRecording(interruptedToken), 'owner awaits the existing finalization')
+assert.equal(await interruption.completion, expectedId)
+assert.equal(nativeRecorder.stopCalls, 0, 'no second stop event is requested')
+assert.equal(posted.filter(p => p.id === expectedId).length, 1, 'one metadata delivery')
+assert.equal(await interruption.completion, expectedId, 'owner retains the result after capture cleanup')
+
+// A microphone warning must not replace the more specific failed delivery.
+const originalFetch = globalThis.fetch
+globalThis.fetch = (async (url: string) => ({ ok: !url.endsWith('/audio'), status: url.endsWith('/audio') ? 503 : 200 })) as any
+let failedInterruption: any = null
+const failedToken = await recorder.startRecording(null, 'course', {
+  alongside: true, onInterrupted: result => { failedInterruption = result },
+})
+assert.ok(failedToken)
+mediaRecorders.at(-1).automaticStop()
+micTracks.at(-1).end()
+assert.equal(await failedInterruption.completion, null)
+assert.match(recorder.getRecorderState(failedToken).error ?? '', /audio POST 503/)
+globalThis.fetch = originalFetch
 console.log('nested sticky recorder: PASS')
 process.exit(0)

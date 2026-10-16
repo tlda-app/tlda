@@ -13,12 +13,13 @@
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { Editor, JsonObject, TLRecord, TLShapeId, TLShapePartial } from 'tldraw'
+import { createShapeId, type Editor, type JsonObject, type TLRecord, type TLShapeId, type TLShapePartial } from 'tldraw'
 import {
   detachRecordingEditor,
   getRecorderState,
   pauseRecording,
   recordingElapsedMs,
+  recordingIdFor,
   recordedPlaybackBounds,
   resumeRecording,
   stopRecording,
@@ -38,6 +39,7 @@ import {
   type StickyThread,
 } from './stickySession'
 import './StickyBar.css'
+import { retryRecordingDraft } from '../recording/draftOutbox'
 
 interface StickyBarProps {
   /** The document's room, which a returned sticky's copy is placed over. */
@@ -87,6 +89,16 @@ function intoLayer(shape: TLShapePartial, from: Editor, editor: Editor): TLShape
       ? { props: { ...props, w: props.w * scale, h: props.h * scale } }
       : {}),
   } as TLShapePartial
+}
+
+/** Place/discard this take synchronously while pointer input remains frozen. */
+function writeTake(editor: Editor, write: () => void): void {
+  const wasReadonly = editor.getInstanceState().isReadonly
+  if (wasReadonly) editor.updateInstanceState({ isReadonly: false })
+  try { editor.run(write, { ignoreShapeLock: true }) }
+  finally {
+    if (wasReadonly && !editor.isDisposed) editor.updateInstanceState({ isReadonly: true })
+  }
 }
 
 /**
@@ -143,10 +155,15 @@ function OpenSticky({
   readerRole,
 }: Omit<StickyBarProps, 'documentEditor'> & { doc: string; documentEditor: Editor | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-  const { token, status, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom } = session
+  const { token, status, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom, interruption } = session
   // The sticky's own recording, beside any other that is running.
   const recorder = useSyncExternalStore(subscribeRecorder, () => getRecorderState(token))
   const [elapsed, setElapsed] = useState(0)
+  const [saveAttempt, setSaveAttempt] = useState(0)
+  const [saveFailure, setSaveFailure] = useState<'delivery' | 'placement' | null>(null)
+  const saveFailed = saveFailure !== null
+  const saveBusy = status === 'wrapping' && !saveFailed
+  const delivery = useRef<{ id: string; delivered: boolean; bounds: ReturnType<typeof recordedPlaybackBounds> } | null>(null)
 
   // The layer this sticky is written in, chosen once its recording exists and
   // kept: changing the write target afterwards does not move the sticky.
@@ -157,6 +174,16 @@ function OpenSticky({
   if (!placement && candidate) setPlacement({ editor: candidate, room: inMine ? mineRoomId : targetRoomId })
   const editor = placement?.editor ?? null
   const room = placement?.room ?? null
+  // Only this take stops accepting input while its captured bytes are being
+  // wrapped or retried. Its layer resumes normal behavior after it closes.
+  useEffect(() => {
+    if (!editor || status !== 'wrapping') return
+    const wasReadonly = editor.getInstanceState().isReadonly
+    editor.updateInstanceState({ isReadonly: true })
+    return () => {
+      if (!editor.isDisposed) editor.updateInstanceState({ isReadonly: wasReadonly })
+    }
+  }, [editor, status, targetEditor])
   // Written in, it is written on: the reader's own layer becomes the target.
   useEffect(() => {
     if (editor && inMine) targetMine()
@@ -256,7 +283,7 @@ function OpenSticky({
   const discard = () => {
     if (editor && !editor.isDisposed) {
       stopListening.current?.()
-      editor.run(() => editor.deleteShapes(stillWritten(editor)), { ignoreShapeLock: true })
+      writeTake(editor, () => editor.deleteShapes(stillWritten(editor)))
     }
     discardSticky()
   }
@@ -265,62 +292,98 @@ function OpenSticky({
   // Once: stopping a recording twice reports the second stop as a failure.
   const wrapStartedRef = useRef(false)
   useEffect(() => {
+    const ownsTake = () => {
+      const current = getStickySession()
+      return current.token === token && current.doc === doc && current.status === 'wrapping'
+    }
     if (status !== 'wrapping' || !token || wrapStartedRef.current) return
+    if (!ownsTake()) return
     wrapStartedRef.current = true
-    const playbackBounds = recordedPlaybackBounds(token)
+    if (!delivery.current) {
+      const id = interruption?.recordingId ?? recordingIdFor(token)
+      if (id) delivery.current = { id, delivered: false,
+        bounds: interruption?.playbackBounds ?? recordedPlaybackBounds(token) }
+    }
+    const playbackBounds = delivery.current?.bounds ?? null
     void (async () => {
       let recordingId: string | null = null
       let failure: string | null = null
       try {
-        recordingId = await stopRecording(token)
+        if (delivery.current?.delivered) recordingId = delivery.current.id
+        else if (saveAttempt > 0 && delivery.current) {
+          const outcome = await retryRecordingDraft(doc, delivery.current.id)
+          if (outcome !== 'delivered') {
+            throw new Error(outcome === 'missing'
+              ? `No pending recording envelope exists for ${doc}/${delivery.current.id}; delivery is unconfirmed.`
+              : `The server refused the stale recording envelope for ${doc}/${delivery.current.id}; audio delivery is unconfirmed.`)
+          }
+          recordingId = delivery.current.id
+        } else recordingId = await (interruption?.completion ?? stopRecording(token))
       } catch (error) {
         failure = `The sticky's recording could not be saved: ${(error as Error).message}`
       }
+      // The document can close or a later take can open while delivery awaits.
+      // That completion owns neither the later session nor its marked shapes.
+      if (!ownsTake()) return
       if (!recordingId) {
-        endStickySession(failure ?? getRecorderState(token).error ?? 'The recorder returned no recording id for this sticky, so nothing was placed.')
+        setStickySession({ error: failure ?? getRecorderState(token).error ?? 'The recorder returned no recording id for this sticky, so nothing was placed. Its marked work is still on this layer.' })
+        setSaveFailure('delivery')
         return
       }
+      if (delivery.current) delivery.current.delivered = true
       if (!editor || editor.isDisposed) {
-        endStickySession(`The sticky's recording ${recordingId} was saved, but the layer it was written in had closed, so no sticky was placed.`)
+        setStickySession({ error: `The sticky's recording ${recordingId} was saved, but the layer it was written in had closed, so no sticky was placed.` })
+        setSaveFailure('placement')
         return
       }
-      stopListening.current?.()
-      const written = stillWritten(editor)
-      let box = playbackBounds ? unionBox(writtenRef.current, playbackBounds) : writtenRef.current
-      for (const id of written) {
-        const bounds = editor.getShapePageBounds(id)
-        if (bounds) box = unionBox(box, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })
-      }
-      const viewport = editor.getViewportPageBounds()
-      const frame = stickyFrame(box, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
-      // Keep both columns where they were marked. The player suppresses only
-      // the duplicate solution snapshot and passes clicks to the native pencil.
-      const solutionLeft = marks ? solutionCopyLeft(editor, seed) : null
-      // Which solution it sits beside, and how far below that solution's top:
-      // a reply's from its parent, a marking sticky's from its solution copy.
-      const solutionTop = anchorFrom?.solutionTop ?? (marks ? solutionCopyTop(editor, seed) : null)
-      const exerciseId = anchorFrom?.exerciseId ?? (marks ? marks.problemId.replace(/^ans-/, '') : null)
-      const anchor = solutionTop !== null && exerciseId
-        ? { exerciseId, dy: frame.y - solutionTop, ...(solutionLeft !== null ? { dx: frame.x - solutionLeft } : {}) }
-        : null
-      editor.run(() => {
-        editor.deleteShapes(written)
-        // An unwrapped sticky is replaced by the one that continues it.
-        if (replaces && editor.getShape(replaces as TLShapeId)) editor.deleteShape(replaces as TLShapeId)
-        editor.createShape({
-          // Custom shape types are not in tldraw's shape union; every custom
-          // shape this app creates is named the same way.
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          type: 'av-sticky' as any,
-          x: frame.x,
-          y: frame.y,
-          props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
-          meta: { ...wrappedMeta({ marks, thread, readerRole, roomId }), ...(anchor ? { anchor } : {}) },
+      try {
+        stopListening.current?.()
+        const written = stillWritten(editor)
+        let box = playbackBounds ? unionBox(writtenRef.current, playbackBounds) : writtenRef.current
+        for (const id of written) {
+          const bounds = editor.getShapePageBounds(id)
+          if (bounds) box = unionBox(box, { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h })
+        }
+        const viewport = editor.getViewportPageBounds()
+        const frame = stickyFrame(box, { x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
+        // Keep both columns where they were marked. The player suppresses only
+        // the duplicate solution snapshot and passes clicks to the native pencil.
+        const solutionLeft = marks ? solutionCopyLeft(editor, seed) : null
+        // Which solution it sits beside, and how far below that solution's top:
+        // a reply's from its parent, a marking sticky's from its solution copy.
+        const solutionTop = anchorFrom?.solutionTop ?? (marks ? solutionCopyTop(editor, seed) : null)
+        const exerciseId = anchorFrom?.exerciseId ?? (marks ? marks.problemId.replace(/^ans-/, '') : null)
+        const anchor = solutionTop !== null && exerciseId
+          ? { exerciseId, dy: frame.y - solutionTop, ...(solutionLeft !== null ? { dx: frame.x - solutionLeft } : {}) }
+          : null
+        // Programmatic placement is synchronous; pointer input stays frozen while
+        // the save is pending. Verify the new shape before removing the take.
+        writeTake(editor, () => {
+          const stickyId = createShapeId()
+          editor.createShape({
+            id: stickyId,
+            // Custom shape types are not in tldraw's shape union; every custom
+            // shape this app creates is named the same way.
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            type: 'av-sticky' as any,
+            x: frame.x,
+            y: frame.y,
+            props: { w: frame.w, h: frame.h, doc, recordingId, originX: frame.x, originY: frame.y },
+            meta: { ...wrappedMeta({ marks, thread, readerRole, roomId }), ...(anchor ? { anchor } : {}) },
+          })
+          if (!editor.getShape(stickyId)) throw new Error('The layer did not accept the saved feedback shape; the marked work was kept.')
+          editor.deleteShapes(written)
+          // An unwrapped sticky is replaced by the one that continues it.
+          if (replaces && editor.getShape(replaces as TLShapeId)) editor.deleteShape(replaces as TLShapeId)
         })
-      }, { ignoreShapeLock: true })
-      endStickySession()
+        if (ownsTake()) endStickySession(interruption?.reason ?? null)
+      } catch (error) {
+        if (!ownsTake()) return
+        setStickySession({ error: `The recording ${recordingId} was saved, but its feedback could not be placed: ${(error as Error).message}` })
+        setSaveFailure('placement')
+      }
     })()
-  }, [status, token, editor, doc, marks, thread, readerRole, roomId, replaces, anchorFrom])
+  }, [status, token, editor, doc, marks, thread, readerRole, roomId, replaces, anchorFrom, interruption, saveAttempt, seed])
 
   return (
     <div className="tlda-sticky-bar" role="toolbar" aria-label="Sticky">
@@ -328,20 +391,25 @@ function OpenSticky({
       <span className="tlda-sticky-label">
         {!editor ? 'Waiting for your annotation layer…'
           : status === 'starting' ? 'Starting marking recording…'
-          : status === 'wrapping' ? 'Saving recording and marked work…'
+          : status === 'wrapping' ? (saveBusy ? 'Saving recording and marked work…'
+            : saveFailure === 'placement' ? 'Recording saved; marked work not placed' : 'Marked work kept; recording not saved')
           : `Sticky ${formatTimecode(elapsed)}`}
       </span>
       <button
         type="button"
-        disabled={status !== 'recording' || !editor}
+        disabled={status !== 'recording' || recorder.status !== 'recording' || !editor}
         onClick={() => (recorder.paused ? resumeRecording(token) : pauseRecording(token))}
       >
         {recorder.paused ? 'Resume' : 'Pause'}
       </button>
-      <button type="button" disabled={status !== 'recording'} onClick={requestStickyWrap} title="Stop recording and save this sticky">
-        Wrap
+      <button type="button" disabled={status !== 'recording' && !(status === 'wrapping' && !saveBusy && saveFailed)}
+        onClick={() => {
+          if (status === 'recording') requestStickyWrap()
+          else { wrapStartedRef.current = false; setSaveFailure(null); setSaveAttempt(attempt => attempt + 1) }
+        }} title="Stop recording and save this sticky">
+        {status === 'wrapping' && !saveBusy && saveFailed ? 'Retry Wrap' : 'Wrap'}
       </button>
-      <button type="button" disabled={status === 'wrapping'} onClick={discard} aria-label="Discard sticky">
+      <button type="button" disabled={status === 'wrapping' && saveBusy} onClick={discard} aria-label="Discard sticky">
         ✕
       </button>
       {session.error && (
