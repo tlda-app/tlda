@@ -17,6 +17,11 @@ test('a saved translated pair can recover its original solution offset without c
 
 test('a deliberately moved sticky is not restored to the automatic position', () => {
   assert.equal(solutionOffsetForSavedMarking(1500, 496, recorded), null)
+  assert.equal(solutionOffsetForSavedMarking(494.99, 496, recorded), null)
+})
+
+test('fractional page settling does not leave a returned pair over the native header', () => {
+  assert.equal(solutionOffsetForSavedMarking(495.45, 496, recorded), -16)
 })
 
 test('incomplete or ambiguous snapshot pairs cannot supply a placement', () => {

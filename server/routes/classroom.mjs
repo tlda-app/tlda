@@ -1184,7 +1184,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   const stickyAnchor = (sticky) => {
     const anchor = sticky?.meta?.anchor
     return anchor && typeof anchor.exerciseId === 'string' && Number.isFinite(anchor.dy)
-      ? { anchor: { exerciseId: anchor.exerciseId, dy: anchor.dy } }
+      ? { anchor: { exerciseId: anchor.exerciseId, dy: anchor.dy, ...(Number.isFinite(anchor.dx) ? { dx: anchor.dx } : {}) } }
       : {}
   }
   const sendSticky = async (req, res, { assignment, roomId, meta }) => {

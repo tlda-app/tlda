@@ -15,7 +15,9 @@ export function solutionOffsetForSavedMarking(currentX: number, originX: number,
   if (typeof solutionX !== 'number' || !Number.isFinite(solutionX)
     || typeof answerX !== 'number' || !Number.isFinite(answerX)
     || !Number.isFinite(currentX) || !Number.isFinite(originX)) return null
-  return Math.abs(currentX - answerX) <= .5 || Math.abs(currentX - originX) <= .5
+  // A native page settling can shift the automatic position by a fraction of
+  // a page unit. Keep deliberate moves beyond one unit out of this recovery.
+  return Math.abs(currentX - answerX) <= 1 || Math.abs(currentX - originX) <= 1
     ? originX - solutionX
     : null
 }

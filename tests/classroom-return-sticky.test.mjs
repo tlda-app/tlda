@@ -35,7 +35,7 @@ function stickyRecord(recordingId, doc = SOLUTIONS) {
     parentId: 'page:page',
     index: 'a1',
     props: { w: 1654, h: 1286, doc, recordingId, originX: 105, originY: 11160 },
-    meta: { marks: { assignmentId: 'hw1', studentId: 'qtm285:ada', problemId: 'ans-exr-1', studentName: 'Ada', bookRoomId: BOOK_ROOM } },
+    meta: { anchor: { exerciseId: 'exr-1', dy: -16, dx: -16 }, marks: { assignmentId: 'hw1', studentId: 'qtm285:ada', problemId: 'ans-exr-1', studentName: 'Ada', bookRoomId: BOOK_ROOM } },
   }
 }
 
@@ -104,6 +104,7 @@ test('a student reply retains transcript and media through classroom delivery', 
     assert.equal(response.status, 200, JSON.stringify(body))
     const { recordingId, roomId, shapeId } = body.sentSticky
     assert.equal(h.rooms.get(roomId).get(shapeId).props.recordingId, recordingId)
+    assert.deepEqual(h.rooms.get(roomId).get(shapeId).meta.anchor, { exerciseId: 'exr-1', dy: -16, dx: -16 })
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`))).transcript, TRANSCRIPT)
     assert.equal(fs.readFileSync(path.join(h.recordings, `${recordingId}.audio`), 'utf8'), 'opus bytes')
   } finally { await h.close() }
@@ -124,6 +125,7 @@ test('a returned sticky lands in the student\'s own layer with a recording they 
     assert.deepEqual([copy.x, copy.y], [105, 11160], 'the copy sits where the marker\'s does')
     assert.equal(copy.props.recordingId, recordingId)
     assert.equal(copy.meta.marks, undefined, 'the copy carries no Return of its own')
+    assert.deepEqual(copy.meta.anchor, { exerciseId: 'exr-1', dy: -16, dx: -16 }, 'native solution placement survives delivery')
 
     assert.notEqual(recordingId, 'rec-sticky', 'the recording is a copy, not the original')
     const copied = JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`), 'utf8'))
