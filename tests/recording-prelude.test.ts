@@ -61,4 +61,15 @@ describe('a recording continued from a cut', () => {
     assert.deepEqual(spliced.audio.map(s => [s.src, s.fromMs, s.toMs]), [['/audio/a', 0, 2000], ['/audio/b', 2000, 2500], ['/audio/c', 2500, 3500]])
     assert.deepEqual(spliced.recording.events.map(e => e.t), [500, 1500, 2000, 2500])
   })
+
+  it('keeps a continued recording while adding a static final drawing without an audio URL', async () => {
+    const ink = recording('ink', 0, [stroke(0, [{ id: 's1', type: 'draw', x: 4 }])], {
+      audioMime: '', prelude: { recordingId: 'a', untilMs: 2000 },
+    })
+    const result = await splicePrelude(ink, load, audioSrc)
+    assert.equal(result.recording.duration_ms, 2000)
+    assert.equal(shapesAt(result.recording.events, 2000).get('s1')?.x, 4)
+    assert.deepEqual(result.audio, [{ src: '/audio/a', fromMs: 0, toMs: 2000 }, { src: '', fromMs: 2000, toMs: 2000 }])
+    assert.equal(segmentAt(result.audio, 1000)?.src, '/audio/a')
+  })
 })

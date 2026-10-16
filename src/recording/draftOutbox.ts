@@ -101,6 +101,11 @@ async function deliver(envelope: DraftEnvelope, store: DraftOutboxStore, send: D
     envelope = { ...envelope, metadataAcknowledged: true }
     await bookkeep('acknowledge', () => store.put(envelope))
   }
+  // An ink-only take is complete at the acknowledged metadata boundary.
+  if (envelope.meta.duration_ms === 0 && envelope.meta.audioMime === '') {
+    await bookkeep('clear', () => store.delete(envelope.key))
+    return 'delivered' as const
+  }
   const url = `${base}/api/projects/${envelope.doc}/recording/${envelope.id}/audio`
   const response = await send(url, {
     credentials: privateCredentials(url),

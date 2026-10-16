@@ -871,7 +871,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   useMarkedExerciseHtmlAlignment(editorRef, document, editorMounted)
   // The solution chapter's own marking affordance: arrows for an instructor,
   // nothing at all for anybody else.
-  const { pairs: activeMarkingPairs, error: markingError, waiting: markingWaiting, retry: retryMarking } =
+  const { pairs: activeMarkingPairs, context: markingContext, error: markingError, waiting: markingWaiting, retry: retryMarking } =
     useSolutionChapterMarking(document, editorMounted)
 
   // Divider diff: draw on the gap between columns to trigger word-level diff
@@ -1496,7 +1496,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
         {/* Inspect a picked answer first; its Record button starts a marking
             sticky, returned to the student from its own transport. */}
         {editorRef.current && (
-          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} />
+          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} context={markingContext} />
         )}
       {screenshotCapture && editorRef.current && (
         <ScreenshotCapture

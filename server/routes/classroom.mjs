@@ -38,8 +38,9 @@ function copyStickyRecording(doc, recordingId, room, copies = new Map()) {
   const source = join(dir, `${recordingId}.json`)
   const sourceAudio = join(dir, `${recordingId}.audio`)
   if (!existsSync(source)) throw new StickyCopyError(`No recording ${recordingId} is stored under ${doc}`)
-  if (!existsSync(sourceAudio)) throw new StickyCopyError(`Recording ${recordingId} under ${doc} has no audio yet; it may still be uploading`)
   const meta = JSON.parse(readFileSync(source, 'utf8'))
+  const inkOnly = meta.duration_ms === 0 && meta.audioMime === ''
+  if (!inkOnly && !existsSync(sourceAudio)) throw new StickyCopyError(`Recording ${recordingId} under ${doc} has no audio yet; it may still be uploading`)
   const id = `${recordingId}-r${crypto.randomBytes(4).toString('hex')}`
   copies.set(recordingId, id)
   const nested = record => {
@@ -59,8 +60,8 @@ function copyStickyRecording(doc, recordingId, room, copies = new Map()) {
   const prelude = meta.prelude && RECORDING_ID.test(String(meta.prelude.recordingId || ''))
     ? { ...meta.prelude, recordingId: copyStickyRecording(doc, String(meta.prelude.recordingId), room, copies) }
     : meta.prelude
-  copyFileSync(sourceAudio, join(dir, `${id}.audio`))
-  // The metadata last, and atomically: a reader that finds it finds the audio.
+  if (!inkOnly) copyFileSync(sourceAudio, join(dir, `${id}.audio`))
+  // Metadata last, atomically: any required recorded audio is already present.
   const path = join(dir, `${id}.json`)
   writeFileSync(`${path}.tmp`, JSON.stringify({ ...meta, id, room, events, baseSnapshot: nestedIn(meta.baseSnapshot), ...(prelude ? { prelude } : {}) }))
   renameSync(`${path}.tmp`, path)

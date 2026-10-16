@@ -986,6 +986,8 @@ export function switchRecordingEditor(
   // and this base is not duplicated by one.
   const snapshot = getSnapshot(editor.store)
   capture.events.push({ t: now(capture), kind: 'base', snapshot: baseShapes ? withShapes(snapshot, baseShapes) : snapshot })
+  if (baseShapes) capture.events.push({ t: now(capture), kind: 'stroke',
+    put: Object.values(snapshot.document.store).filter(record => record.typeName === 'shape' && baseShapes(record)), remove: [] })
   attachEditor(capture, editor)
   notify() // sample any sticky already playing on the newly attached layer
   return true

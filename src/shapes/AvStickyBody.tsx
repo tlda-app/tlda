@@ -5,7 +5,8 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { isMarkingSelectionEnabled, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
+import { createPortal } from 'react-dom'
+import { isMarkingSelectionEnabled, markingControlsHost, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
 import { HTMLContainer, Tldraw, atom, createShapeId, createTLCurrentUser, stopEventPropagation, useEditor, type Editor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial, type TLUserPreferences } from 'tldraw'
 import { classroomApi } from '../classroom/api'
 import { getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks, type StickyThread } from '../sticky/stickySession'
@@ -192,13 +193,14 @@ function UnwrapSticky({ shape, recording, atMs }: { shape: AvStickyShape; record
     })
     if (!seed.length) return
     const { assignmentId, studentId, problemId, studentName } = marks
-    // Inside the press: the microphone is asked for here.
+    // Continue writing first; optional Record keeps the same ink and prelude.
     await startSticky(shape.props.doc, {
+      record: false,
       seed,
       seedFrom: editor,
       inMine: true,
       marks: { assignmentId, studentId, problemId, studentName },
-      prelude: { recordingId: shape.props.recordingId, untilMs },
+      prelude: recording.duration_ms > 0 ? { recordingId: shape.props.recordingId, untilMs } : null,
       replaces: shape.id,
     })
   }
@@ -345,6 +347,9 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
     if (!inPlayer) noteStickyPlayback(editor, shape.id, next, playing, playback.muted)
     scrub(next)
   }
+  const panel = !nested && !exporting && isMarkingSelectionEnabled() && (shape.meta as StickyMeta).marks
+    ? markingControlsHost((shape.meta as StickyMeta).marks!.problemId)
+    : null
 
   return (
     <HTMLContainer className="tlda-av-sticky" data-marking={(shape.meta as StickyMeta).marks ? 'true' : undefined}
@@ -377,7 +382,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         onPointerUp={stopEventPropagation}
         onDoubleClick={stopEventPropagation}
       >
-        <button
+        {duration > 0 && <><button
           type="button"
           onClick={togglePlay}
           disabled={duration <= 0}
@@ -395,10 +400,12 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
         />
         <span className="tlda-av-sticky-time">
           {formatTimecode(currentMs)} / {formatTimecode(duration)}{hasAudio ? '' : ' · no audio'}
-        </span>
+        </span></>}
         {loadError && <button type="button" onClick={reload}>Retry loading feedback</button>}
-        {!inPlayer && !exporting && <StickyActions shape={shape} recording={meta} atMs={currentMs} />}
-        {audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
+        {!inPlayer && !exporting && (panel
+          ? createPortal(<StickyActions shape={shape} recording={meta} atMs={currentMs} />, panel)
+          : !isMarkingSelectionEnabled() && <StickyActions shape={shape} recording={meta} atMs={currentMs} />)}
+        {meta?.audioMime && audioSrc && <audio ref={attachAudio} src={audioSrc} preload="metadata" onError={noteAudioMissing} />}
       </div>
       {meta?.transcript && (
         <button className="tlda-av-sticky-transcript-toggle" type="button" aria-expanded={transcriptOpen}

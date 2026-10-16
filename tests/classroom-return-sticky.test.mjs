@@ -177,6 +177,30 @@ test('a student cannot return a sticky', async () => {
   }
 })
 
+test('static feedback returns without audio, while an incomplete recording is refused', async () => {
+  const h = await harness()
+  try {
+    const staticTake = { id: 'rec-ink', doc: SOLUTIONS, duration_ms: 0, audioMime: '',
+      events: [{ t: 0, kind: 'stroke', put: [{ id: 'shape:check', typeName: 'shape', type: 'draw' }], remove: [] }] }
+    fs.writeFileSync(path.join(h.recordings, 'rec-ink.json'), JSON.stringify(staticTake))
+    const response = await h.returnSticky('instructor', { problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyRecord('rec-ink') })
+    const body = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(body))
+    const { recordingId, roomId } = body.returnedSticky
+    const copy = JSON.parse(fs.readFileSync(path.join(h.recordings, `${recordingId}.json`)))
+    assert.deepEqual(copy.events, staticTake.events)
+    assert.equal(copy.room, roomId)
+    assert.equal(copy.duration_ms, 0)
+    assert.equal(fs.existsSync(path.join(h.recordings, `${recordingId}.audio`)), false)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.recordings, 'rec-ink.json'))), staticTake)
+
+    fs.writeFileSync(path.join(h.recordings, 'rec-incomplete.json'), JSON.stringify({ ...staticTake, id: 'rec-incomplete', audioMime: 'audio/webm' }))
+    const incomplete = await h.returnSticky('instructor', { problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: stickyRecord('rec-incomplete') })
+    assert.notEqual(incomplete.status, 200)
+    assert.match(JSON.stringify(await incomplete.json()), /no audio yet/)
+  } finally { await h.close() }
+})
+
 for (const direction of ['return', 'reply']) {
   test(`a ${direction} preserves nested transport and copies the referenced audio`, async () => {
     const h = await harness()

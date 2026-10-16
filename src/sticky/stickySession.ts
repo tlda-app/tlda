@@ -6,9 +6,9 @@
  * A sticky is written in a layer that already exists — the write target, or
  * the reader's own when it asks for that — and wrapped there.
  *
- *   idle → starting → recording → wrapping → idle
+ *   idle → writing → (optional starting → recording) → wrapping → idle
  *
- * The recording starts here, inside the press that asked for it: the
+ * A requested recording starts here, inside the press that asked for it: the
  * microphone is granted to a gesture, and a recording started later from an
  * effect would be outside one. The sticky bar attaches the layer's canvas to
  * the recording once it exists, and answers `wrapping` by turning what was
@@ -21,7 +21,7 @@ import { captureRecordingTranscript } from '../recording/recordingTranscript'
 import { subscribeRecordingTranscript } from '../voice.mjs'
 import { getPref } from '../preferences'
 
-export type StickyStatus = 'idle' | 'starting' | 'recording' | 'wrapping'
+export type StickyStatus = 'idle' | 'writing' | 'starting' | 'recording' | 'wrapping'
 
 export interface StickySession {
   status: StickyStatus
@@ -60,6 +60,10 @@ export interface StickySession {
   anchorFrom: { exerciseId: string; solutionTop: number } | null
   /** The same in-flight finalization when the microphone ended unexpectedly. */
   interruption: RecordingInterruption | null
+  prelude: { recordingId: string; untilMs: number } | null
+  saveAttempt: number
+  saveFailed: boolean
+  discardInk: (() => void) | null
 }
 
 /**
@@ -85,10 +89,27 @@ export interface StickyMarks {
   studentName: string
 }
 
-const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null, anchorFrom: null, interruption: null }
+const IDLE: StickySession = { status: 'idle', doc: null, token: null, error: null, seed: [], inMine: false, marks: null, thread: null, seedFrom: null, replaces: null, anchorFrom: null, interruption: null, prelude: null, saveAttempt: 0, saveFailed: false, discardInk: null }
 
 let session: StickySession = IDLE
 const listeners = new Set<() => void>()
+let finishSave: ((saved: boolean) => void) | null = null
+
+/** Resolve a switch only after Wrap has actually placed its acknowledged take. */
+export function saveSticky(): Promise<boolean> {
+  if (session.status === 'idle') return Promise.resolve(true)
+  if (session.status === 'starting' || (session.status === 'wrapping' && !session.saveFailed)) return Promise.resolve(false)
+  return new Promise(resolve => {
+    finishSave = resolve
+    setStickySession({ status: 'wrapping', error: null, saveFailed: false, saveAttempt: session.saveAttempt + 1 })
+  })
+}
+
+export function stickySaveFailed(error: string): void {
+  setStickySession({ error, saveFailed: true })
+  finishSave?.(false)
+  finishSave = null
+}
 
 export function getStickySession(): StickySession {
   return session
@@ -105,8 +126,11 @@ export function setStickySession(next: Partial<StickySession>): void {
 }
 
 /** End the session, leaving `error` on screen if there is one. */
-export function endStickySession(error: string | null = null): void {
+export function endStickySession(error: string | null = null, saved = false): void {
+  const finish = finishSave
+  finishSave = null
   setStickySession({ ...IDLE, error })
+  finish?.(saved)
 }
 
 /**
@@ -118,7 +142,9 @@ export function endStickySession(error: string | null = null): void {
  */
 export async function startSticky(
   doc: string,
-  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null, replaces = null, anchorFrom = null }: {
+  { seed = [], inMine = false, marks = null, thread = null, seedFrom = null, prelude = null, replaces = null, anchorFrom = null, record = true }: {
+    /** Marking opens writable without requesting a microphone. */
+    record?: boolean
     seed?: TLShapePartial[]
     inMine?: boolean
     marks?: StickyMarks | null
@@ -136,7 +162,16 @@ export async function startSticky(
     setStickySession({ error: 'A sticky is already being written; wrap or discard it before opening another.' })
     return
   }
-  setStickySession({ ...IDLE, status: 'starting', doc, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom })
+  setStickySession({ ...IDLE, status: 'writing', doc, seed, inMine, marks, thread, seedFrom, replaces, anchorFrom, prelude })
+  if (record) await recordSticky()
+}
+
+/** Upgrade the current canvas in the Record press, keeping its existing ink. */
+export async function recordSticky(): Promise<void> {
+  if (session.status !== 'writing' || !session.doc) return
+  const { doc, prelude, seed } = session
+  const retainInk = !!session.marks
+  setStickySession({ status: 'starting', error: null })
   let token: string | null = null
   try {
     token = await startRecording(null, doc, {
@@ -148,17 +183,19 @@ export async function startSticky(
       },
     })
   } catch (error) {
-    endStickySession((error as Error).message)
+    if (retainInk) setStickySession({ status: 'writing', error: (error as Error).message })
+    else endStickySession((error as Error).message)
     return
   }
   // Discarded while the microphone was being asked for.
   const now = getStickySession()
-  if (now.status !== 'starting' || now.doc !== doc) {
+  if (now.status !== 'starting' || now.doc !== doc || now.seed !== seed) {
     if (token) discardRecording(token)
     return
   }
   if (!token) {
-    endStickySession('The microphone was not granted to this press; press again to start the sticky.')
+    if (retainInk) setStickySession({ status: 'writing', error: 'The microphone was not granted. Your ink is kept; press Record to try again, or save without recording.' })
+    else endStickySession('The microphone was not granted to this press; press again to start the sticky.')
     return
   }
   setStickySession({ status: 'recording', token })
@@ -166,13 +203,14 @@ export async function startSticky(
 
 /** Ask for the sticky being written to be wrapped. */
 export function requestStickyWrap(): void {
-  if (session.status !== 'recording') return
+  if (session.status !== 'recording' && session.status !== 'writing') return
   setStickySession({ status: 'wrapping' })
 }
 
 /** Drop the sticky being written: its recording. */
 export function discardSticky(): void {
   if (session.status === 'idle') return
+  session.discardInk?.()
   if (session.token) discardRecording(session.token)
   endStickySession()
 }

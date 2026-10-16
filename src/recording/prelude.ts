@@ -50,7 +50,7 @@ export async function splicePrelude<R extends RecordingMeta>(
   audioSrc: (recordingId: string) => string,
   depth = 0,
 ): Promise<SplicedRecording<R>> {
-  const own: AudioSegment = { src: audioSrc(recording.id), fromMs: 0, toMs: recording.duration_ms }
+  const own: AudioSegment = { src: recording.audioMime === '' ? '' : audioSrc(recording.id), fromMs: 0, toMs: recording.duration_ms }
   const prelude = recording.prelude
   if (!prelude || depth > 20) return { recording, audio: [own] }
   const earlier = await load(prelude.recordingId).catch(() => null)

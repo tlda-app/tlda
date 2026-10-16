@@ -152,5 +152,28 @@ micTracks.at(-1).end()
 assert.equal(await failedInterruption.completion, null)
 assert.match(recorder.getRecorderState(failedToken).error ?? '', /audio POST 503/)
 globalThis.fetch = originalFetch
+
+// Ink-first marking never asks for media. A microphone warning during Wrap
+// must not be mistaken for an acknowledged save failure that permits retry.
+Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol: 'https:' } })
+const sticky = await import('../src/sticky/stickySession')
+const mediaBeforeInk = mediaRecorders.length
+await sticky.startSticky('course', { record: false, inMine: true,
+  marks: { assignmentId: 'hw', studentId: 'student', problemId: 'ans-exr-a', studentName: 'Student' } })
+assert.equal(sticky.getStickySession().status, 'writing')
+assert.equal(mediaRecorders.length, mediaBeforeInk)
+const saving = sticky.saveSticky()
+const attempt = sticky.getStickySession().saveAttempt
+sticky.setStickySession({ error: 'The microphone ended; saving the captured work.' })
+const blocked = await Promise.race([sticky.saveSticky(), new Promise(resolve => setTimeout(() => resolve('pending'), 25))])
+assert.equal(blocked, false, 'an interruption warning cannot start a second save')
+assert.equal(sticky.getStickySession().saveAttempt, attempt)
+sticky.stickySaveFailed('Metadata POST 503')
+assert.equal(await saving, false, 'failure does not authorize navigation')
+const retry = sticky.saveSticky()
+assert.equal(sticky.getStickySession().saveFailed, false)
+assert.equal(sticky.getStickySession().saveAttempt, attempt + 1)
+sticky.endStickySession(null, true)
+assert.equal(await retry, true, 'only confirmed placement releases the waiting switch')
 console.log('nested sticky recorder: PASS')
 process.exit(0)

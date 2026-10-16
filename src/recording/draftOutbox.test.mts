@@ -157,4 +157,22 @@ await persistAndDeliverDraft('course', 'ordinary', meta, new Blob(['audio']), st
 equal(ordinaryCredentials.length, 2)
 equal(ordinaryCredentials.every(value => value === 'same-origin'), true)
 
+const inkRequests: string[] = []
+await persistAndDeliverDraft('course', 'ink', { ...meta, id: 'ink', duration_ms: 0, audioMime: '' }, new Blob(), store, async url => {
+  inkRequests.push(url)
+  return { ok: true, status: 200 }
+})
+equal(inkRequests.length, 1)
+equal(inkRequests[0].endsWith('/recording'), true)
+equal(rows.size, 0)
+
+// A zero-duration microphone take still needs its audio acknowledgement.
+const microphoneRequests: string[] = []
+await persistAndDeliverDraft('course', 'microphone', { ...meta, id: 'microphone', duration_ms: 0 }, new Blob(['opus']), store, async url => {
+  microphoneRequests.push(url)
+  return { ok: true, status: 200 }
+})
+equal(microphoneRequests.length, 2)
+equal(microphoneRequests[1].endsWith('/audio'), true)
+
 console.log('durable draft outbox retry: PASS')

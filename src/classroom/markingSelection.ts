@@ -21,6 +21,17 @@ const shown = new Map<string, string>()
 const listeners = new Set<() => void>()
 let version = 0
 let markingLayer: Editor | null = null
+let controlsHost: { problemId: string; element: HTMLElement } | null = null
+
+/** The current panel receives the saved take's existing actions. */
+export function setMarkingControlsHost(problemId: string, element: HTMLElement | null): void {
+  controlsHost = element ? { problemId, element } : null
+  notify()
+}
+
+export function markingControlsHost(problemId: string): HTMLElement | null {
+  return controlsHost?.problemId === problemId ? controlsHost.element : null
+}
 
 function notify() {
   version += 1
@@ -66,8 +77,13 @@ export function shownMarkingStudent(problemId: string): string | null {
 
 /** Whether a wrapped sticky marking this student's answer is on the layer. */
 export function hasWrappedMarking(problemId: string, studentId: string): boolean {
-  if (!markingLayer || markingLayer.isDisposed) return false
-  return markingLayer.getCurrentPageShapes().some(shape => isWrappedMarkingOf(shape, problemId, studentId))
+  return !!wrappedMarking(problemId, studentId)
+}
+
+export function wrappedMarking(problemId: string, studentId: string): { editor: Editor; shape: TLShape } | null {
+  if (!markingLayer || markingLayer.isDisposed) return null
+  const shape = markingLayer.getCurrentPageShapes().find(shape => isWrappedMarkingOf(shape, problemId, studentId))
+  return shape ? { editor: markingLayer, shape } : null
 }
 
 function isWrappedMarkingOf(shape: TLShape, problemId: string, studentId: string): boolean {

@@ -134,7 +134,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
         preludeAudioRef.current = (exporting ? [] : spliced.audio.slice(0, -1)).map(segment => {
           const el = new Audio()
           el.crossOrigin = privateCredentials(segment.src) === 'include' ? 'use-credentials' : null
-          el.src = segment.src
+          if (segment.src) el.src = segment.src
           el.preload = 'metadata'
           return el
         })
@@ -142,7 +142,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
         setStore(frozenPlaybackStore(recording, shapeUtils))
         setCurrentMs(restAtEnd ? recording.duration_ms : 0)
         setPlaying(false)
-        setHasAudio(!!recording.audioMime)
+        setHasAudio(spliced.audio.some(segment => !!segment.src && segment.toMs > segment.fromMs))
       })
       .catch(error => {
         if (cancelled) return
@@ -334,7 +334,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
     muted,
     hasAudio,
     attachAudio,
-    audioSrc: recordingId && !exporting ? recordingAudioUrl(projectName, recordingId, privateDraft) : null,
+    audioSrc: recordingId && meta?.audioMime && !exporting ? recordingAudioUrl(projectName, recordingId, privateDraft) : null,
     play,
     pause,
     scrub,

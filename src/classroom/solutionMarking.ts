@@ -90,6 +90,14 @@ export interface MarkingRosterEntry {
   displayName: string
 }
 
+/** The same chooser and submitted-answer order, exposed to pen-safe controls. */
+export interface MarkingNavigation {
+  position: () => { index: number; total: number }
+  openList: (host: HTMLElement) => Promise<void>
+  select: (studentId: string | null) => Promise<void>
+  step: (delta: -1 | 1) => Promise<void>
+}
+
 export interface SolutionMarkingOptions {
   /**
    * The answers to offer for one exercise. Returning an empty list is not a
@@ -111,11 +119,12 @@ export interface SolutionMarkingOptions {
    * copies it, because this document's iframe would clip it. It is null
    * exactly when there is nobody to show.
    */
-  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
+  onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null, navigation?: MarkingNavigation) => void
   /** A deliberate student choice, so the owner can clear its other frames. */
   onSelectStudent?: (studentId: string) => void
+  onContext?: (exerciseId: string, navigation: MarkingNavigation) => void
   /** Refuse a user switch while marked work is still being recorded/saved. */
-  canSelectStudent?: () => boolean
+  canSelectStudent?: () => boolean | Promise<boolean>
   /**
    * The pick itself, called INSIDE the click, before anything is fetched.
    *
@@ -181,16 +190,6 @@ function installStyle(doc: Document) {
       padding: 0.1rem 0.35rem;
     }
     .${PICK_CLASS} .${PICK_CLASS}-label { opacity: 0.8; }
-    .${PICK_CLASS}-position { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .${PICK_CLASS}-step {
-      font: inherit;
-      cursor: pointer;
-      border: none;
-      background: transparent;
-      color: inherit;
-      padding: 0 0.15rem;
-    }
-    .${PICK_CLASS}-step:disabled { opacity: 0.4; cursor: default; }
     /* Quarto dims the whole header, including an otherwise opaque open list. */
     .callout-solution > .callout-header:has(.${PICK_CLASS}-list:not([hidden])) {
       opacity: 1;
@@ -530,6 +529,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     let selectionRequest = 0
     let loadingChoices: Promise<void> | null = null
     let disposed = false
+    let selecting = false
 
     const chrome = doc.createElement('span')
     chrome.className = PICK_CLASS
@@ -544,19 +544,6 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     const label = doc.createElement('span')
     label.className = `${PICK_CLASS}-label`
     label.setAttribute('role', 'status')
-    const back = doc.createElement('button')
-    const forward = doc.createElement('button')
-    for (const step of [back, forward]) {
-      step.type = 'button'
-      step.className = `${PICK_CLASS}-step`
-    }
-    back.textContent = '‹'
-    forward.textContent = '›'
-    back.setAttribute('aria-label', `Previous submitted answer for ${exerciseId}`)
-    forward.setAttribute('aria-label', `Next submitted answer for ${exerciseId}`)
-    const position = doc.createElement('span')
-    position.className = `${PICK_CLASS}-position`
-    position.setAttribute('role', 'status')
     const retryAnswer = doc.createElement('button')
     retryAnswer.type = 'button'
     retryAnswer.textContent = 'Retry answer'
@@ -570,7 +557,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.setAttribute('role', 'listbox')
     list.setAttribute('aria-label', `Students' answers for ${exerciseId}`)
     list.hidden = true
-    chrome.append(button, back, position, forward, label, retryAnswer, list)
+    chrome.append(button, label, retryAnswer, list)
 
     // Use the chooser's exact row order, including submissions outside the
     // roll, and skip only its disabled "no answer" rows when stepping.
@@ -587,19 +574,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       }
       return rows
     }
-    const renderNavigation = () => {
-      const ready = answers !== null && (!options.rosterFor || roster !== null)
-      const submitted = choiceRows().filter(row => row.has)
-      const index = submitted.findIndex(row => row.studentId === selectedId)
-      position.textContent = `(${index + 1}/${ready ? submitted.length : '…'})`
-      back.disabled = index <= 0
-      forward.disabled = ready && index >= submitted.length - 1
-    }
-
     const renderSelection = async () => {
       const request = ++selectionRequest
       const current = answers?.find(answer => answer.studentId === selectedId) ?? null
-      renderNavigation()
       retryAnswer.hidden = true
       label.textContent = current ? `${current.displayName} — Loading answer…` : ''
       label.hidden = !current
@@ -638,6 +615,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         current,
         solution.closest<HTMLElement>(`.${PAIR_CLASS}`),
         element ? answerMarkup(element, current.displayName, doc) : null,
+        navigation,
       )
     }
     retryAnswer.addEventListener('click', event => {
@@ -652,20 +630,24 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       button.setAttribute('aria-expanded', 'false')
     }
 
-    const selectStudent = (next: string | null) => {
-      if (disposed) return
-      if (options.canSelectStudent?.() === false) return
-      selectedId = next
-      const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
-      if (picked) options.onPick?.(exerciseId, picked)
-      else options.onHide?.(exerciseId)
-      options.onShow?.(exerciseId, null, null, null)
-      if (selectedId) {
-        clearOtherStudentAnswers(doc, selectedId)
-        options.onSelectStudent?.(selectedId)
-      }
-      closeList()
-      void renderSelection()
+    const selectStudent = async (next: string | null) => {
+      if (disposed || selecting) return
+      selecting = true
+      try {
+        const allowed = options.canSelectStudent?.()
+        if ((allowed instanceof Promise ? await allowed : allowed) === false || disposed) return
+        selectedId = next
+        const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
+        if (picked) options.onPick?.(exerciseId, picked)
+        else options.onHide?.(exerciseId)
+        options.onShow?.(exerciseId, null, null, null)
+        if (selectedId) {
+          clearOtherStudentAnswers(doc, selectedId)
+          options.onSelectStudent?.(selectedId)
+        }
+        closeList()
+        void renderSelection()
+      } finally { selecting = false }
     }
 
     const loadChoices = async () => {
@@ -674,26 +656,35 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         if (roster === null && options.rosterFor) roster = await options.rosterFor()
       })().finally(() => { loadingChoices = null })
       await loadingChoices
-      renderNavigation()
     }
 
     const step = async (delta: -1 | 1) => {
-      if (options.canSelectStudent?.() === false) return
       try {
         await loadChoices()
         if (disposed) return
         const submitted = choiceRows().filter(row => row.has)
         const index = submitted.findIndex(row => row.studentId === selectedId)
         const next = submitted[index + delta]
-        if (next) selectStudent(next.studentId)
+        if (next) await selectStudent(next.studentId)
       } catch (error) {
         listError = `Could not load answers and class roll: ${error instanceof Error ? error.message : String(error)}`
         listOpen = true
         renderList()
       }
     }
-    back.addEventListener('click', event => { event.stopPropagation(); void step(-1) })
-    forward.addEventListener('click', event => { event.stopPropagation(); void step(1) })
+    const navigation: MarkingNavigation = {
+      position: () => {
+        const submitted = choiceRows().filter(row => row.has)
+        return { index: submitted.findIndex(row => row.studentId === selectedId), total: submitted.length }
+      },
+      openList: async host => {
+        host.append(label, retryAnswer, list)
+        if (!listOpen) await toggleList()
+        else renderList()
+      },
+      select: selectStudent,
+      step,
+    }
 
     const renderList = () => {
       list.hidden = !listOpen
@@ -803,7 +794,11 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     // explicitly in `renderSelection` instead, and keeps its clicks to itself.
     // That stop is not enough on its own — `takeHeaderToggle` says why — but
     // it stays: with it the header only ever moves by his hand.
-    button.addEventListener('click', event => { event.stopPropagation(); void toggleList() })
+    button.addEventListener('click', event => {
+      event.stopPropagation()
+      if (options.onContext) options.onContext(exerciseId, navigation)
+      else void toggleList()
+    })
     // A click anywhere outside the chrome shuts the list without changing the
     // pick. Bubble phase, so the stops above keep chrome clicks from closing
     // what they just opened.
@@ -815,6 +810,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     chrome.addEventListener('keydown', event => {
       if (event.key === 'Escape') closeList()
     })
+    list.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.stopPropagation(); closeList() }
+    })
     host.append(chrome)
     // Nobody picked, and nothing fetched: a chapter he is only reading does not
     // ask for the class. Skip: "it shouldnt autoopen shit".
@@ -825,6 +823,9 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       selectionRequest++
       unpair(solution)
       doc.removeEventListener('click', onDocumentClick)
+      list.remove()
+      label.remove()
+      retryAnswer.remove()
       chrome.remove()
       headerToggle?.()
     })

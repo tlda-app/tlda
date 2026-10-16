@@ -6,8 +6,8 @@
  * pick lists in `solutionMarking.ts`. It adds no surface of its own — a reader
  * who is not an instructor gets the chapter exactly as it has always rendered,
  * and an instructor gets the same chapter with a button on its solution
- * callouts. Picking a student opens their answer for inspection; Record on
- * that callout starts the marking sticky (`MarkingSticky.tsx`).
+ * callouts. Picking a student opens their writable answer; the marking panel
+ * saves it and offers optional Record (`MarkingSticky.tsx`).
  *
  * Which assignment a chapter belongs to is asked of the record, not parsed out
  * of the path: `bookPageFile` is what setup wrote on the assignment, and a page
@@ -16,7 +16,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { classroomApi, type ProblemAnswer } from './api'
-import { clearOtherStudentAnswers, installSolutionMarking, type MarkableAnswer } from './solutionMarking'
+import { clearOtherStudentAnswers, installSolutionMarking, type MarkableAnswer, type MarkingNavigation } from './solutionMarking'
 import type { SvgDocument } from '../loaders/types'
 import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
@@ -25,7 +25,7 @@ import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { enableMarkingSelection, showMarkingStudent } from './markingSelection'
 import { legacyMarkingAnswerId, submittedMarkingAnswer } from './markingExercise'
 import { CLASSROOM_SESSION_READY, privateCredentials } from './privateTransport'
-import { getStickySession, setStickySession } from '../sticky/stickySession'
+import { getStickySession, saveSticky } from '../sticky/stickySession'
 
 /** One student's answer to one exercise, picked on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -40,6 +40,7 @@ export interface ActiveMarkingPair {
   wrapper: HTMLElement
   /** The answer, marked up to be rendered as a document of its own. */
   answerMarkup: string
+  navigation?: MarkingNavigation
 }
 
 /** The rendered page of one student's handed-in work. */
@@ -120,6 +121,7 @@ export function useSolutionChapterMarking(
   // Every picked pair, one per exercise at most. Picking replaces that
   // exercise's entry; picking the shown student again removes it.
   const [activePairs, setActivePairs] = useState<ActiveMarkingPair[]>([])
+  const [context, setContext] = useState<{ exerciseId: string; navigation: MarkingNavigation } | null>(null)
   const [error, setError] = useState('')
   const [waiting, setWaiting] = useState(false)
   const retryRef = useRef<() => void>(() => {})
@@ -207,18 +209,24 @@ export function useSolutionChapterMarking(
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForExercise,
-            canSelectStudent: () => {
-              if (getStickySession().status === 'idle') return true
-              setStickySession({ error: 'Wrap or discard the current sticky before switching students or problems. Its marked work has been kept.' })
-              return false
+            canSelectStudent: saveSticky,
+            onContext: (exerciseId, navigation) => {
+              void (async () => {
+                const current = getStickySession()
+                if (current.status !== 'idle' && current.marks?.problemId !== `ans-${exerciseId}` && !await saveSticky()) return
+                if (!cancelled) setContext({ exerciseId, navigation })
+              })()
             },
-            // A pick shows saved feedback, or an answer ready to inspect.
-            // Recording is a separate explicit press on that answer.
+            // A pick shows saved feedback, or opens writable copies.
+            // Recording remains a separate explicit press.
             onPick: (exerciseId, answer) => {
               const problemId = `ans-${exerciseId}`
               showMarkingStudent(problemId, answer.studentId)
             },
-            onHide: exerciseId => showMarkingStudent(`ans-${exerciseId}`, null),
+            onHide: exerciseId => {
+              showMarkingStudent(`ans-${exerciseId}`, null)
+              setContext(current => current?.exerciseId === exerciseId ? null : current)
+            },
             onSelectStudent: studentId => {
               for (const otherFrame of window.document.querySelectorAll<HTMLIFrameElement>('iframe')) {
                 const otherDocument = otherFrame.contentDocument
@@ -236,7 +244,7 @@ export function useSolutionChapterMarking(
               roster = view.rows.map(row => ({ studentId: row.id, displayName: row.displayName }))
               return roster
             },
-            onShow: (exerciseId, answer, wrapper, markup) => {
+            onShow: (exerciseId, answer, wrapper, markup, navigation) => {
               setActivePairs(current => {
                 // This exercise's own entry, in this frame, is the only one this
                 // call speaks for. Dropped first so picking a student changes
@@ -254,6 +262,7 @@ export function useSolutionChapterMarking(
                   solutionsDocKey,
                   wrapper,
                   answerMarkup: markup,
+                  navigation,
                 }]
               })
             },
@@ -304,10 +313,11 @@ export function useSolutionChapterMarking(
       retryRef.current = () => {}
       window.removeEventListener(CLASSROOM_SESSION_READY, refresh)
       setActivePairs([])
+      setContext(null)
       stop?.()
       for (const remove of removers) remove()
       enableMarkingSelection(false)
     }
   }, [document, editorMounted])
-  return { pairs: activePairs, error, waiting, retry: () => retryRef.current() }
+  return { pairs: activePairs, context, error, waiting, retry: () => retryRef.current() }
 }
