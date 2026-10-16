@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 
 // Nothing in this project rotated a log until 2026-08-18, when `client.log`
 // reached 955 MB and `fleet-daemon.testing.log` 342 MB on the machine Skip
@@ -24,11 +25,25 @@ export const LOG_SIZE_CHECK_MS = envNumber('TLDA_LOG_SIZE_CHECK_MS', 30_000)
 /**
  * Shift `file` to `file.1`, `file.1` to `file.2`, and so on, dropping the
  * oldest. Oldest-first so no generation overwrites one that has not moved yet.
+ * `keep: 'all'` instead archives under a unique name and never discards bytes.
  *
- * Rename rather than copy: a rename is atomic within a filesystem, so a reader
- * holding the old path keeps a complete file rather than half of one.
+ * Move rather than copy, keeping the original inode. Numbered generations use
+ * rename; `all` reserves a hard link before removing the current pathname.
  */
 export function rotateNow(file, { keep = LOG_KEEP } = {}) {
+  if (keep === 'all') {
+    const archive = `${file}.archive-${Date.now()}-${randomUUID()}`
+    try {
+      // Reserve a new name without replacing any existing log. Both names
+      // refer to the same bytes until the current pathname is removed.
+      fs.linkSync(file, archive)
+    } catch (e) {
+      if (e?.code === 'ENOENT') return false
+      throw e
+    }
+    fs.unlinkSync(file)
+    return true
+  }
   if (keep <= 0) return false
   for (let i = keep - 1; i >= 1; i--) {
     try {

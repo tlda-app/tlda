@@ -74,7 +74,9 @@ launch() {
   # The loop re-sources role-ports.sh because it runs in a fresh shell; if
   # the lib ever goes missing mid-run, respawns continue without the port
   # wait and say so, rather than wedging the role silent.
-  nohup sh -c ". \"$ROLE/bin/role-ports.sh\" 2>/dev/null || wait_for_ports_free() { echo \"[role] $name: role-ports.sh missing; respawning without port wait\" >>\"$ROLE/log/$name.log\"; return 0; }; while true; do $cmd >>\"$ROLE/log/$name.log\" 2>&1 & echo \$! >\"$ROLE/run/$name.child.pid\"; wait \$!; echo \"[role] $name exited with status \$?; waiting for port $port\" >>\"$ROLE/log/$name.log\"; wait_for_ports_free 30 $port >>\"$ROLE/log/$name.log\" 2>&1 || echo \"[role] $name: port $port still held after 30s; respawning anyway\" >>\"$ROLE/log/$name.log\"; sleep 2; done" \
+  # Archive only with no child holding the descriptor; keep every generation.
+  # Retry a failed archive before starting the next child.
+  nohup sh -c ". \"$ROLE/bin/role-ports.sh\" 2>/dev/null || wait_for_ports_free() { echo \"[role] $name: role-ports.sh missing; respawning without port wait\" >>\"$ROLE/log/$name.log\"; return 0; }; while true; do if ! node '$CHECKOUT/bin/rotate-role-log.mjs' '$ROLE/log/$name.log' 2>>\"$ROLE/log/$name.log\"; then sleep 2; continue; fi; $cmd >>\"$ROLE/log/$name.log\" 2>&1 & echo \$! >\"$ROLE/run/$name.child.pid\"; wait \$!; echo \"[role] $name exited with status \$?; waiting for port $port\" >>\"$ROLE/log/$name.log\"; wait_for_ports_free 30 $port >>\"$ROLE/log/$name.log\" 2>&1 || echo \"[role] $name: port $port still held after 30s; respawning anyway\" >>\"$ROLE/log/$name.log\"; sleep 2; done" \
     >/dev/null 2>&1 &
   echo $! >"$ROLE/run/$name.pid"
   echo "role-start: $name launched ($child)"

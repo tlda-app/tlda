@@ -102,6 +102,16 @@ old ref. An aborted ref transaction after successful verification also restores
 the prior role. Post-receive records acceptance and removes the temporary prior
 checkout. No app runs from a candidate or prior-checkout path.
 
+## Service logs
+
+Service logs are checked before each child starts or restarts, when no service
+child holds the log descriptor. At `TLDA_LOG_MAX_BYTES` (default 128 MiB), the existing
+file is archived under a unique name, preserving all generations; `TLDA_LOG_KEEP`
+does not discard role logs. A failed archive retries before starting the child.
+This limits growth across service opens, not during an uninterrupted run, and
+does not cap total archived bytes. Log deletion or export requires a separate
+retention decision.
+
 ## Cancel and recover
 
 On the role machine:

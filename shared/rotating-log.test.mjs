@@ -83,6 +83,30 @@ test('a file under the threshold is left alone', (t) => {
   assert.ok(fs.existsSync(f) && !fs.existsSync(`${f}.1`), 'nothing moved')
 })
 
+test('keep all preserves every generation and existing numbered archives', (t) => {
+  const d = dir(t)
+  const f = join(d, 'role.log')
+  fs.writeFileSync(`${f}.1`, 'existing archive\n')
+  const expected = []
+  for (let i = 0; i < 8; i++) {
+    const bytes = Buffer.from(`generation ${i}\n${'x'.repeat(100)}\u0000`)
+    expected.push(bytes)
+    fs.writeFileSync(f, bytes, { mode: 0o600 })
+    assert.equal(rotateBeforeOpen(f, { maxBytes: 100, keep: 'all' }), true)
+  }
+  assert.equal(fs.readFileSync(`${f}.1`, 'utf8'), 'existing archive\n')
+  const archives = fs.readdirSync(d).filter(name => name.startsWith('role.log.archive-'))
+  assert.equal(archives.length, 8)
+  for (const bytes of expected) {
+    assert.ok(archives.some(name => fs.readFileSync(join(d, name)).equals(bytes)))
+  }
+  assert.ok(!fs.existsSync(f))
+  const fd = fs.openSync(f, 'a')
+  fs.writeSync(fd, 'new live writer\n')
+  fs.closeSync(fd)
+  assert.equal(fs.readFileSync(f, 'utf8'), 'new live writer\n')
+})
+
 // The trap that makes naive rotation of the daemon log worse than none.
 //
 // launchd owns that descriptor through StandardOutPath. Renaming the file under
