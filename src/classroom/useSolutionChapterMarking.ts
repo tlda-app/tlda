@@ -73,14 +73,11 @@ function pageUrl(contentRef: string, page: string): string {
 }
 
 /**
- * One student's answer element, brought into the chapter's document.
- *
- * `importNode` rather than moving it: the answer belongs to a document this one
- * fetched, and adopting the node would empty the source document if it is ever
- * reused. A copy here is not the duplication the chapter avoids — the chapter's
- * own solution is still moved, never cloned; this is somebody else's page.
+ * One student's cloned answer, still owned by their fetched document so its
+ * document-level math definitions remain available when answerMarkup typesets
+ * it. Only serialized markup is handed to the chapter; no source node moves.
  */
-async function loadAnswer(contentRef: string, exerciseId: string, into: Document, pagePath?: string | null): Promise<HTMLElement | null> {
+async function loadAnswer(contentRef: string, exerciseId: string, pagePath?: string | null): Promise<HTMLElement | null> {
   const url = await submissionPageUrl(contentRef, pagePath)
   if (!url) throw new Error('The submitted work has no rendered page yet.')
   const response = await fetch(url, { credentials: privateCredentials(url) })
@@ -101,7 +98,7 @@ async function loadAnswer(contentRef: string, exerciseId: string, into: Document
         : resource.href)
     }
   }
-  return into.importNode(answer, true) as HTMLElement
+  return answer
 }
 
 function answerOrder(answers: ProblemAnswer[]): ProblemAnswer[] {
@@ -163,11 +160,7 @@ export function useSolutionChapterMarking(
       let problems: Awaited<ReturnType<typeof classroomApi.problems>> | null = null
       let roster: Array<{ studentId: string; displayName: string }> | null = null
 
-      // One factory per frame, so an answer is imported into the document that
-      // actually holds the solution it will sit beside. Built per frame rather
-      // than looked up inside `load`, because "which document is this" is known
-      // at install time and guessing it later is how the wrong page gets edited.
-      const answersForFrame = (frameDocument: Document) => async (exerciseId: string): Promise<MarkableAnswer[]> => {
+      const answersForExercise = async (exerciseId: string): Promise<MarkableAnswer[]> => {
         problems ??= await classroomApi.problems(assignment.id)
         const legacyId = legacyMarkingAnswerId(exerciseId)
         const matchingProblems = problems.problems.filter(candidate =>
@@ -188,7 +181,7 @@ export function useSolutionChapterMarking(
           studentId: answer.studentId,
           displayName: answer.displayName,
           contentRef: answer.contentRef,
-          load: () => loadAnswer(answer.contentRef, exerciseId, frameDocument, answer.pagePath),
+          load: () => loadAnswer(answer.contentRef, exerciseId, answer.pagePath),
         }))
       }
 
@@ -213,7 +206,7 @@ export function useSolutionChapterMarking(
           if (!frameDocument) continue
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
-            answersFor: answersForFrame(frameDocument),
+            answersFor: answersForExercise,
             canSelectStudent: () => {
               if (getStickySession().status === 'idle') return true
               setStickySession({ error: 'Wrap or discard the current sticky before switching students or problems. Its marked work has been kept.' })

@@ -25,7 +25,7 @@
  * lives on the canvas where nothing can clip it.
  */
 import katex from 'katex'
-import { getActiveMacros } from '../katexMacros'
+import { parsePreamble } from '../katexMacros'
 import { markingExerciseId, precedingMarkingExercise } from './markingExercise'
 
 const PAIR_CLASS = 'tlda-marking-pair'
@@ -380,6 +380,11 @@ export function expandCallouts(root: Element) {
  * thing we take from it. A copy is marked up and serialized.
  */
 export function answerMarkup(answer: HTMLElement, displayName: string, doc: Document): string {
+  // Definitions can live outside the selected exercise (for example, in the
+  // submission's hidden preamble). Read its own document before cloning; the
+  // unrelated chapter's active preamble must not determine this answer's math.
+  const macros = parsePreamble([...answer.ownerDocument.querySelectorAll('span.math')]
+    .map(span => span.textContent ?? '').join('\n'))
   const copy = answer.cloneNode(true) as HTMLElement
   copy.classList.add(ANSWER_CLASS)
   // THEIR ANSWER IS NOT SUBHEADED "Template".
@@ -453,7 +458,7 @@ export function answerMarkup(answer: HTMLElement, displayName: string, doc: Docu
     try {
       span.innerHTML = katex.renderToString(tex, {
         displayMode,
-        macros: getActiveMacros(),
+        macros,
       })
     } catch {
       // Keep the original span: see above.

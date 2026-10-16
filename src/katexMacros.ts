@@ -41,11 +41,21 @@ export function parsePreamble(tex: string): KatexMacroMap {
   const macros: KatexMacroMap = { ...baseMacros }
 
   // Match \newcommand{\name}{definition} or \newcommand{\name}[n]{definition}
-  const newcommandRegex = /\\newcommand\{\\(\w+)\}(?:\[\d+\])?\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g
+  const newcommandRegex = /\\newcommand\{\\(\w+)\}(?:\[\d+\])?\{/g
   let match
   while ((match = newcommandRegex.exec(tex)) !== null) {
-    const [, name, def] = match
-    macros[`\\${name}`] = def
+    const start = newcommandRegex.lastIndex
+    let end = start
+    let depth = 1
+    while (end < tex.length && depth > 0) {
+      if (tex[end] === '\\') { end += 2; continue }
+      if (tex[end] === '{') depth++
+      if (tex[end] === '}') depth--
+      end++
+    }
+    if (depth !== 0) continue
+    macros[`\\${match[1]}`] = tex.slice(start, end - 1)
+    newcommandRegex.lastIndex = end
   }
 
   // Match \DeclareMathOperator{\name}{text} or \DeclareMathOperator*{\name}{text}
