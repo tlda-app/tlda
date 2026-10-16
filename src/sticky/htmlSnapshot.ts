@@ -55,6 +55,37 @@ export function prefixSvgIds(svg: Element, prefix: string): void {
   snapshotResources(window, readBlob).prefixSvgIds(svg, prefix)
 }
 
+/** Resolve saved stylesheet references for an export copy, without laying it out. */
+export async function prepareRecordedSnapshotStyles(html: string): Promise<string> {
+  const parsed = new DOMParser().parseFromString(html, 'text/html')
+  const base = parsed.querySelector('base')?.href || window.location.href
+  const tools = snapshotResources(window, readBlob)
+  let changed = false
+  for (const node of parsed.querySelectorAll('style,link[rel~="stylesheet"]')) {
+    const isStyle = node.localName.toLowerCase() === 'style'
+    if (!isStyle && /^data:/i.test(node.getAttribute('href') || '')) continue
+    const css = node.textContent || ''
+    // Leave already embedded stylesheet text byte-for-byte intact.
+    if (isStyle && !/@import\b/i.test(css) &&
+      ![...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)].some(match => !/^(data:|#)/i.test(match[2]))) continue
+    const linked: string[] = []
+    const sources = isStyle
+      ? { stylesheets: [], inline: [css] }
+      : { stylesheets: [new URL(node.getAttribute('href') || '', base).href], inline: [] }
+    const carried = await tools.carriedStyles(sources, base, linked)
+    if (linked.length || carried.stylesheets.length) throw new Error('A recorded stylesheet resource could not be carried. No complete PDF was produced.')
+    if (isStyle) node.textContent = carried.inline.join('\n')
+    else {
+      const style = parsed.createElement('style')
+      for (const attribute of node.attributes) if (!['href', 'rel'].includes(attribute.name)) style.setAttribute(attribute.name, attribute.value)
+      style.textContent = carried.inline.join('\n')
+      node.replaceWith(style)
+    }
+    changed = true
+  }
+  return changed ? (html.match(/<!doctype[^>]*>/i)?.[0] || '') + parsed.documentElement.outerHTML : html
+}
+
 /**
  * The copy is the element's own box, so the element's outer margin is not part
  * of it: measured, a callout's top margin put the copy 21px below the solution

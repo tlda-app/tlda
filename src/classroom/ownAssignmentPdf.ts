@@ -3,7 +3,7 @@ import type { Editor } from 'tldraw'
 import { DATABASE_HTTP, STORE_HTTP } from '../activeConfig'
 import type { RecordingMeta } from '../recording/recorder'
 import type { AvStickyShape } from '../shapes/AvStickyShape'
-import type { HtmlSnapshot } from '../sticky/htmlSnapshot'
+import { prepareRecordedSnapshotStyles, type HtmlSnapshot } from '../sticky/htmlSnapshot'
 import { assertRecordedPdfResources } from '../sticky/pdfAssets'
 import { readClassroomToken } from './classroomToken'
 import { whenHtmlIframeLoaded } from '../htmlIframeRegistry'
@@ -50,6 +50,7 @@ export async function ownPdfInput(assignmentId: string, contentRef: string) {
     return { ...root, shape }
   })
   const recordings = new Map(row.recordings.map(id => [id, json<RecordingMeta>(`${row.feedbackDirectory}/recordings/${id}.json`)]))
+  const backgrounds = new Set<{ html: string }>()
   // The normal player tolerates a missing prelude for ordinary playback. A
   // complete export must refuse it before asking that same player to render.
   function check(id: string, visiting: Set<string>, preludeDepth = 0) {
@@ -68,7 +69,7 @@ export async function ownPdfInput(assignmentId: string, contentRef: string) {
       if ((record as { type?: string }).type === 'html-snapshot') {
         const html = (record as { props?: { html?: string } }).props?.html
         if (typeof html !== 'string') throw new Error(`Returned recording ${id} has an invalid background.`)
-        assertRecordedPdfResources(html)
+        backgrounds.add((record as unknown as { props: { html: string } }).props)
       }
       if (shape.type === 'av-sticky') {
         if (!roots.some(root => root.documentKey === shape.props.doc)) throw new Error(`Nested recording ${shape.props.recordingId} names a different document.`)
@@ -78,6 +79,12 @@ export async function ownPdfInput(assignmentId: string, contentRef: string) {
     visiting.delete(id)
   }
   for (const root of roots) check(root.recordingId, new Set())
+  for (const id of recordings.keys()) check(id, new Set())
+  // Validate the complete archive graph before any resource access. These are
+  // deserialized export copies, never writes to the saved recordings. Every
+  // renderer below receives this same prepared map and retains strict checks.
+  for (const background of backgrounds) background.html = await prepareRecordedSnapshotStyles(background.html)
+  for (const background of backgrounds) assertRecordedPdfResources(background.html)
   return {
     row, roots,
     async load(documentKey: string, id: string) {
