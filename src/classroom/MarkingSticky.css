@@ -36,6 +36,7 @@
 }
 
 .tlda-marking-panel button:disabled { opacity: 0.45; cursor: default; }
+.tlda-marking-panel [hidden] { display: none; }
 .tlda-marking-panel-list .tlda-marking-pick-list { max-height: 240px; overflow-y: auto; margin-block: 8px; }
 .tlda-marking-panel-list button { display: block; width: 100%; text-align: left; margin-block: 3px; }
 .tlda-marking-panel-list button[aria-selected='true'] { font-weight: bold; }

@@ -185,6 +185,12 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
   const { index, total } = nav.position()
   const saving = session.status === 'wrapping' && !session.saveFailed
   const disabled = busy || saving || session.status === 'starting'
+  const saved = !!pair && hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)
+  const status = session.status === 'wrapping' ? session.saveFailed ? 'Save failed · ink kept' : 'Saving…'
+    : session.status === 'starting' ? 'Starting recording…'
+    : session.status === 'recording' ? 'Recording'
+    : session.status === 'writing' ? 'Writing · not recorded'
+    : !pair ? 'Choose a student' : saved ? 'Saved' : 'Preparing answer…'
   return createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
     onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation}>
@@ -196,7 +202,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
       <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current) }}>Students</button>
     </div>
     <div ref={listHost} className="tlda-marking-panel-list tlda-scroll" />
-    {pair && session.status === 'idle' && !hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)
+    {pair && session.status === 'idle' && !saved
       && <MarkingAnswer pair={pair} editor={editor} onOpen={openWriting} />}
     <div className="tlda-marking-panel-actions">
       <button type="button" disabled={disabled || session.status !== 'writing'} onClick={() => void recordSticky()}>Record</button>
@@ -210,7 +216,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
       <button type="button" disabled={disabled} onClick={() => void run(() => nav.select(null))}>Close</button>
     </div>
     <div ref={actionsHost} className="tlda-marking-saved-actions" />
-    <span role="status">{saving ? 'Saving…' : session.status === 'recording' ? 'Recording' : session.status === 'writing' ? 'Writing · not recorded' : pair ? 'Saved' : 'Choose a student'}</span>
+    <span role="status">{status}</span>
     {(session.error || error) && <div role="alert">{error || session.error}</div>}
   </aside>, editor.getContainer())
 }
