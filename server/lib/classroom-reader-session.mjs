@@ -53,8 +53,9 @@ export function validatedReaderReturn(raw, bases) {
     const declared = new URL(base)
     return declared.origin === url.origin && url.pathname === `${declared.pathname}app.html`
   }) || url.username || url.password || url.hash) throw new Error('The return URL is not a configured classroom reader entry')
-  const allowed = new Set(['course', 'location', 'workspace', 'classroomLogin'])
+  const allowed = new Set(['course', 'location', 'workspace', 'classroomLogin', 'marking'])
   if ([...url.searchParams.keys()].some(key => !allowed.has(key))) throw new Error('The return URL contains unsupported fields')
+  if (url.searchParams.has('marking') && url.searchParams.get('marking') !== '1') throw new Error('The marking entry must use marking=1')
   return url.href
 }
 

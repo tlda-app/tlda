@@ -86,8 +86,8 @@ export const classroomApi = {
   // The caller's identity rides the existing request carriers (the HttpOnly
   // browser-session cookie after a first handoff); the response carries only
   // the opaque single-use handoff URL, never a token value.
-  createInstructorHandoff: (courseId: string, assignmentId: string) => request<InstructorHandoff>(`/courses/${encodeURIComponent(courseId)}/instructor-handoff`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignment: assignmentId, ...(ACTIVE_CONFIG.publicationUrl ? { reader: ACTIVE_CONFIG.publicationUrl } : {}) }),
+  createInstructorHandoff: (courseId: string, assignmentId: string, location?: string) => request<InstructorHandoff>(`/courses/${encodeURIComponent(courseId)}/instructor-handoff`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assignment: assignmentId, ...(ACTIVE_CONFIG.publicationUrl ? { reader: ACTIVE_CONFIG.publicationUrl } : {}), ...(location ? { location } : {}) }),
   }),
   // A link the instructor sends to a student who cannot get back in on their own.
   // It resolves to that student's existing row, so it repairs rather than enrols.

@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { classroomApi, type Assignment, type ClassroomIdentity, type DeviceTransfer, type InstructorHandoff, type RegisteredStudent } from './api'
 import { positronConnectUrl, readClassroomToken, rememberClassroomToken } from './classroomToken'
 import { presentationRoute } from '../presentationRoute'
+import { PAGES_FROM } from '../activeConfig'
+import { usePublicationPageInfo } from './usePublicationPageInfo'
+import { publishedSolutionForAssignment } from './assignmentMatch'
 import './ClassroomWorkspace.css'
 
 // The assignment this page is already about, when every carrier present
@@ -30,6 +33,7 @@ function currentAssignmentId(assignments: Assignment[]): string {
 }
 
 export function ClassroomDeviceTransferSettings() {
+  const publication = usePublicationPageInfo(PAGES_FROM === 'files')
   const classroomToken = readClassroomToken()
   const courseParam = new URLSearchParams(window.location.search).get('course') || ''
   const requestGeneration = useRef(0)
@@ -137,7 +141,12 @@ export function ClassroomDeviceTransferSettings() {
     try {
       setBusy(true)
       setError('')
-      const minted = await classroomApi.createInstructorHandoff(identity.courseId, mintedFor)
+      const assignment = sentAssignments.find(candidate => candidate.id === mintedFor)
+      const solution = assignment && PAGES_FROM === 'files'
+        ? publishedSolutionForAssignment(publication.pages, assignment) : null
+      if (PAGES_FROM === 'files' && !solution?.file) throw new Error(publication.error || (publication.loading
+        ? 'The published solution metadata is still loading.' : 'No unique published solution is recorded for this homework.'))
+      const minted = await classroomApi.createInstructorHandoff(identity.courseId, mintedFor, solution?.file)
       // A link minted for one principal and homework must never surface
       // under another: if identity re-resolved or the selection moved
       // while the mint was in flight, the response is discarded rather

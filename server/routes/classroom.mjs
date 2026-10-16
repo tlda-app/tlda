@@ -626,7 +626,19 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       const target = new URL('app.html', reader)
       target.searchParams.set('course', courseId)
       target.searchParams.set('classroomLogin', 'instructor')
-      if (assignment) target.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
+      if (assignment) {
+        // The issuer reads the finished reader metadata. This is navigation
+        // within that reader, never a source of identity or assignment access.
+        const location = req.body?.location
+        if (location !== undefined) {
+          if (typeof location !== 'string' || !location || /[:?#\\\0]/.test(location)
+            || location.split('/').some(part => !part || part === '.' || part === '..')) {
+            throw new Error('The published solution location must be a relative file path')
+          }
+          target.searchParams.set('location', location)
+          target.searchParams.set('marking', '1')
+        } else target.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
+      }
       else target.searchParams.set('workspace', 'classroom-problems')
       const url = new URL(`/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-handoff/confirm`, origin)
       url.searchParams.set('returnTo', validatedReaderReturn(target.href, readerBases))

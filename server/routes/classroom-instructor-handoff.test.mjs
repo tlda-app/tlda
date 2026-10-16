@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ClassroomStore, hashEnrollmentToken } from '../lib/classroom-store.mjs'
 import { createClassroomRouter } from './classroom.mjs'
+import { publishedSolutionForAssignment } from '../../shared/classroom-publication-page.mjs'
 
 const COURSE = 'qtm285'
 const ASSIGNMENT = 'descriptive-proof'
@@ -43,11 +44,12 @@ function cookieValue(response) {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null, publicationBase = null }) {
+async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null, publicationBase = null, readerUrls = [] }) {
   const app = express()
   if (publicationBase) app.locals.classroomPublicationBase = publicationBase
+  app.locals.classroomReaderUrls = readerUrls
   app.use(express.json())
-  app.use('/api/classroom', createClassroomRouter({ store }))
+  app.use('/api/classroom', createClassroomRouter({ store, readerUrls }))
   const server = createServer(app)
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
@@ -92,6 +94,50 @@ async function mintCode(store, token, assignment = ASSIGNMENT) {
   assert.equal(minted.status, 201)
   return new URL(minted.body.handoffUrl).searchParams.get('handoff')
 }
+
+test('reader handoff keeps the exact unique published solution location supplied by its issuer', async () => {
+  await withSetup(async (store, token) => {
+    const reader = 'https://reader.example.test/'
+    const pages = [{ file: 'static/book/render-17.html', variant: 'solutions', source: { file: 'homework/hw.qmd' } }]
+    const solution = publishedSolutionForAssignment(pages, store.getAssignment(ASSIGNMENT))
+    assert.equal(solution?.file, 'static/book/render-17.html')
+    const minted = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`, classroomToken: token,
+      readerUrls: [reader], body: { assignment: ASSIGNMENT, reader, location: solution.file },
+    })
+    assert.equal(minted.status, 201)
+    const confirm = new URL(minted.body.handoffUrl)
+    const target = new URL(confirm.searchParams.get('returnTo'))
+    assert.equal(target.origin, new URL(reader).origin)
+    assert.equal(target.pathname, '/app.html')
+    assert.equal(target.searchParams.get('location'), solution.file)
+    assert.equal(target.searchParams.get('marking'), '1')
+    assert.equal(target.searchParams.get('course'), COURSE)
+    assert.equal(target.searchParams.get('classroomLogin'), 'instructor')
+    assert.equal(target.searchParams.has('name'), false)
+    // Receiver-first rollout: an older issuer remains readable, not repaired.
+    const old = await routerCall(store, {
+      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`, classroomToken: token,
+      readerUrls: [reader], body: { assignment: ASSIGNMENT, reader },
+    })
+    assert.equal(old.status, 201)
+    assert.equal(new URL(new URL(old.body.handoffUrl).searchParams.get('returnTo')).searchParams.get('location'), 'book/homework/hw.html')
+  })
+})
+
+test('reader location cannot replace the approved reader or escape its relative file namespace', async () => {
+  await withSetup(async (store, token) => {
+    const reader = 'https://reader.example.test/'
+    for (const location of ['https://other.example.test/page.html', '/book/page.html', '../page.html', 'book/../page.html', 'book/page.html?token=value', 'book/page.html#part', 'book\\page.html', '']) {
+      const denied = await routerCall(store, {
+        method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`, classroomToken: token,
+        readerUrls: [reader], body: { assignment: ASSIGNMENT, reader, location },
+      })
+      assert.equal(denied.status, 400, location)
+    }
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM instructor_browser_handoffs').get().n, 0)
+  })
+})
 
 test('the configured publication handoff opens the shared book without changing instructor identity', async () => {
   await withSetup(async (store, token) => {

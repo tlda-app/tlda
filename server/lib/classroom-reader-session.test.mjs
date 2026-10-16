@@ -85,6 +85,8 @@ test('confirmation GET does not consume; POST is course/Origin bound, atomic and
   assert.equal(replay.headers['Set-Cookie'], undefined)
   assert.throws(() => validatedReaderReturn('https://attacker.example.test/app.html', [reader]))
   assert.throws(() => validatedReaderReturn(`${reader}app.html?classroomToken=secret`, [reader]))
+  assert.equal(validatedReaderReturn(`${returnTo}&marking=1`, [reader]), `${returnTo}&marking=1`)
+  assert.throws(() => validatedReaderReturn(`${returnTo}&marking=0`, [reader]))
   const identity = response(); request.query = { course: 'other' }; request.headers.cookie = `${EMBEDDED_CLASSROOM_COOKIE}=embedded`
   routes.get('GET /identity-session')(request, identity); assert.equal(identity.code, 401)
   request.query = { parentOrigin: new URL(reader).origin, course: 'course' }
