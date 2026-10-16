@@ -18,7 +18,11 @@ test('real prepared publication exposes its complete inventory and raw files wit
   skip: !process.env.TLDA_PUBLICATION_TREE ? 'requires a real prepared publication tree' : false,
 }, async () => {
   const dir = process.env.TLDA_PUBLICATION_TREE
-  const expected = await previewManifest(dir)
+  const complete = await previewManifest(dir)
+  const privateFiles = complete.files.filter(file => file.path !== '.nojekyll' && file.path.split('/').some(part => part.startsWith('.')))
+  assert.ok(privateFiles.length > 0, 'real input must exercise private-path omission')
+  const files = complete.files.filter(file => !privateFiles.includes(file))
+  const expected = { ...complete, files, rootSha256: digest(JSON.stringify(files)) }
   assert.ok(expected.files.length > 0)
   const app = express()
   app.use(createStaticPublicationRouter({ dir }))
@@ -29,6 +33,10 @@ test('real prepared publication exposes its complete inventory and raw files wit
     const response = await fetch(`${base}/.tlda-preview-manifest.json`)
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), expected)
+    for (const file of privateFiles) {
+      assert.equal(expected.files.some(listed => listed.path === file.path), false, file.path)
+      assert.equal((await fetch(`${base}/${file.path}?_tldaPublishRaw=1`)).status, 404, file.path)
+    }
     for (const path of ['app.html', 'document-manifest.json', '.nojekyll',
       ...expected.files.filter(file => file.path.startsWith('app/') && file.path.endsWith('.html')).slice(0, 2).map(file => file.path)]) {
       const file = expected.files.find(file => file.path === path)

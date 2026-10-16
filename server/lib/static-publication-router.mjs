@@ -1,4 +1,5 @@
 import express from 'express'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, relative, resolve } from 'node:path'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
@@ -13,12 +14,15 @@ import { hasDocumentBridge, injectBridge, injectSlidesBridge } from './html-inje
 
 export function createStaticPublicationRouter({ dir, shellConfigForRequest = null }) {
   const app = express.Router()
+  const publicPath = path => path.replace(/^\/+/, '') === '.nojekyll' || !path.split('/').some(part => part.startsWith('.'))
   // The inventory describes the finished served files. It is derived on each
   // read, so the publisher's existing second read detects a concurrent swap.
   app.get('/.tlda-preview-manifest.json', async (_req, res) => {
     try {
       res.set('Cache-Control', 'no-store')
-      return res.json(await previewManifest(dir))
+      const inventory = await previewManifest(dir)
+      const files = inventory.files.filter(file => publicPath(file.path))
+      return res.json({ ...inventory, files, rootSha256: createHash('sha256').update(JSON.stringify(files)).digest('hex') })
     } catch (error) {
       return res.status(500).json({ error: `Could not inventory the served publication: ${error.message}` })
     }
@@ -29,7 +33,12 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
     return res.sendFile(resolve(dir, '.nojekyll'), { dotfiles: 'allow' })
   })
   const rawFiles = express.static(dir, { index: false, redirect: false, fallthrough: false })
-  app.use((req, res, next) => req.query?._tldaPublishRaw === '1' ? rawFiles(req, res, next) : next())
+  app.use((req, res, next) => {
+    if (req.query?._tldaPublishRaw !== '1') return next()
+    let path
+    try { path = decodeURIComponent(req.path) } catch { return res.status(400).send('Invalid file path.') }
+    return publicPath(path) ? rawFiles(req, res, next) : res.status(404).send('Not found.')
+  })
 
   // Existing chapter navigation points back to book/index.html. Its schedule
   // has been retired; those links lead to the one landing instead.
