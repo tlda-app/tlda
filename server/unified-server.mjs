@@ -126,7 +126,7 @@ import { resolveMachine } from './lib/tailscale-peers.mjs'
 import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
-import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed } from './lib/classroom-reader-session.mjs'
+import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed, requestOrigin } from './lib/classroom-reader-session.mjs'
 import { privatePageCapturePolicy } from './lib/private-page-policy.mjs'
 import { copyAttachmentsToUploadDir } from './lib/chat-attachment-store.mjs'
 import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpTransport, startImapReceiver } from './lib/email-notification-transport.mjs'
@@ -6383,7 +6383,7 @@ app.use('/docs', async (req, res, next) => {
             // title and navigation, identical to its static twin (app/static
             // parity, docs/spec/spec.md §3).
             let capturePolicy = null
-            const parentOrigins = approvedReaderOrigins(req)
+            const parentOrigins = [...new Set([new URL(requestOrigin(req)).origin, ...approvedReaderOrigins(req)])]
             const capturePrincipal = parentOrigins.length ? classroomPrincipal(req, classroomStore) : null
             if (capturePrincipal?.role === 'student' && Buffer.from(html).equals(rawPage)) {
               let pages = null
