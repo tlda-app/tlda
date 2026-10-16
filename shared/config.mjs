@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { parseDurationMs } from './inbox-attention.mjs'
 import { join } from 'path'
 import { homedir } from 'os'
-import { parse as parseYaml, parseDocument } from 'yaml'
+import { parse as parseYaml, parseDocument, stringify as stringifyYaml } from 'yaml'
 import { resolveStrictEnvironmentAuthority, validateServerConfigTopLevel } from './daemon-config-schema.mjs'
 import { resolveRuntimeRootForEnv } from './runtime-root.mjs'
 
@@ -114,15 +114,32 @@ export function loadServerConfig() {
 export function loadCliConfig() {
   if (!existsSync(CLI_FILE)) return {}
   const value = parseYaml(readFileSync(CLI_FILE, 'utf8')) || {}
-  const extra = Object.keys(value).filter(key => key !== 'browser')
-  if (extra.length) throw new Error(`cli.yaml supports only browser; unknown key(s): ${extra.join(', ')}`)
+  return validateCliConfig(value)
+}
+
+export function validateCliConfig(value = {}) {
+  if (!isRecord(value)) throw new Error('cli.yaml must be an object')
+  const extra = Object.keys(value).filter(key => !['browser', 'classSites'].includes(key))
+  if (extra.length) throw new Error(`cli.yaml supports only browser and classSites; unknown key(s): ${extra.join(', ')}`)
+  if (value.browser !== undefined && typeof value.browser !== 'string') throw new Error('cli.yaml browser must be a string')
+  if (value.classSites !== undefined) {
+    if (!isRecord(value.classSites)) throw new Error('cli.yaml classSites must map project names to publication settings')
+    for (const [name, site] of Object.entries(value.classSites)) {
+      if (!name.trim() || !isRecord(site)) throw new Error('Each classSites entry must name a project and its publication settings')
+      const unsupported = Object.keys(site).filter(key => !['checkout', 'subdirectory', 'from'].includes(key))
+      if (unsupported.length) throw new Error(`cli.yaml classSites.${name} has unsupported fields: ${unsupported.join(', ')}`)
+      for (const [field, text] of Object.entries(site)) {
+        if (typeof text !== 'string' || !text.trim()) throw new Error(`cli.yaml classSites.${name}.${field} must be a nonempty string`)
+      }
+    }
+  }
   return value
 }
 
 export function saveCliConfig(value = {}) {
-  const browser = typeof value.browser === 'string' && value.browser.trim() ? value.browser.trim() : null
+  const config = validateCliConfig(value)
   if (!existsSync(CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true })
-  writeFileSync(CLI_FILE, browser ? `browser: ${JSON.stringify(browser)}\n` : '')
+  writeFileSync(CLI_FILE, Object.keys(config).length ? stringifyYaml(config) : '')
 }
 
 /**

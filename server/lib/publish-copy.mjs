@@ -55,23 +55,39 @@ export async function patchPublishedShellForDestination({ staging, configDir }) 
   return config
 }
 
-async function patchPublishedShell(staging, config) {
+async function patchPublishedShell(staging, config, options = {}) {
   const shellSource = join(staging, 'app.html')
-  await writeFile(shellSource, renderPublishedShell(await readFile(shellSource, 'utf8'), config))
+  await writeFile(shellSource, renderPublishedShell(await readFile(shellSource, 'utf8'), config, options))
 }
 
 /** Retarget the existing shell and its references, keeping its asset bundle. */
-export function renderPublishedShell(source, config) {
-  const raw = source.replace(/\s*<script>window\.__TLDA_CONFIG__=.*?<\/script>\s*/gs, '\n')
-  const tag = `<script>window.__TLDA_CONFIG__=${JSON.stringify(config)}</script>`
+export function renderPublishedShell(source, config, { destinations = null } = {}) {
+  const raw = source.replace(/\s*<script(?: data-tlda-publication)?>(?:window\.__TLDA_CONFIG__=|\/\*tlda-publication\*\/).*?<\/script>\s*/gs, '\n')
+  let script = `window.__TLDA_CONFIG__=${JSON.stringify(config).replace(/</g, '\\u003c')}`
+  if (destinations) {
+    if (!Array.isArray(destinations) || destinations.length !== 2) throw new Error('Portable publication requires its explicit preview and publication configurations')
+    const resolved = destinations.map(entry => {
+      if (!entry?.publicationUrl || entry.pages !== 'files') throw new Error('Each portable destination must declare publicationUrl and pages: files')
+      const url = new URL(entry.publicationUrl)
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/')) throw new Error('Invalid portable publication URL base')
+      return { ...entry, publicationUrl: url.href, basePath: url.pathname }
+    })
+    const [left, right] = resolved.map(entry => new URL(entry.publicationUrl))
+    if (left.origin === right.origin && (left.pathname.startsWith(right.pathname) || right.pathname.startsWith(left.pathname))) throw new Error('Portable publication URL bases overlap')
+    script = `/*tlda-publication*/(()=>{const entries=${JSON.stringify(resolved).replace(/</g, '\\u003c')};const matches=entries.filter(entry=>{const base=new URL(entry.publicationUrl);return location.origin===base.origin&&location.pathname.startsWith(base.pathname)});if(matches.length!==1)throw new Error('This URL is not a declared publication destination');window.__TLDA_CONFIG__=matches[0]})()`
+  }
+  const tag = `<script${destinations ? ' data-tlda-publication' : ''}>${script}</script>`
   const withConfig = raw.includes('<script type="module"')
     ? raw.replace('<script type="module"', `${tag}\n    <script type="module"`)
     : raw.replace('</head>', `${tag}\n</head>`)
-  return rebaseShellAssets(withConfig, config.basePath)
+  return rebaseShellAssets(withConfig, destinations ? './' : config.basePath)
 }
 
-export async function patchStagedTreeForDestination({ staging, distDir, configDir, document = null }) {
+export async function patchStagedTreeForDestination({ staging, distDir, configDir, publicationConfigDir = null, document = null }) {
   const config = await publicationDestinationConfig(configDir)
+  const destinations = publicationConfigDir ? [config, await publicationDestinationConfig(publicationConfigDir)] : null
+  // Validate the same shell's exact destinations before copying any bytes.
+  if (destinations) renderPublishedShell('<head></head>', config, { destinations })
   const shellSource = join(distDir, 'index.html')
   if (!existsSync(shellSource)) {
     throw new Error(`${distDir} holds no index.html, so there is no app to put in the copy — run the client build first`)
@@ -86,7 +102,7 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
   })
 
   await cp(shellSource, join(staging, 'app.html'))
-  await patchPublishedShell(staging, config)
+  await patchPublishedShell(staging, config, { destinations })
 
   // A copy whose pages are files needs the list of them as a file too. The
   // server answers `/docs/manifest.json` by walking its projects directory;
@@ -115,17 +131,17 @@ export async function patchStagedTreeForDestination({ staging, distDir, configDi
 }
 
 function rebaseShellAssets(html, basePath) {
-  const references = [...html.matchAll(/\b(?:src|href)\s*=\s*(["'])(\/[^"']*)\1/gi)]
+  const references = [...html.matchAll(/\b(?:src|href)\s*=\s*(["'])([^"']*)\1/gi)]
     .map(match => match[2])
-  const assetReference = references.find(reference => reference.includes('/assets/'))
-  const assetSegment = assetReference?.indexOf('/assets/') ?? -1
-  const buildBase = assetSegment === -1 ? '/' : assetReference.slice(0, assetSegment + 1)
+  const assetReference = references.find(reference => reference.includes('/assets/') || reference.startsWith('assets/'))
+  const assetSegment = assetReference?.indexOf('assets/') ?? -1
+  const buildBase = assetSegment === -1 ? '/' : assetReference.slice(0, assetSegment)
   const destinationBase = basePath || '/'
   if (buildBase === destinationBase) return html
 
   return html.replace(
-    /(\b(?:src|href)\s*=\s*)(["'])(\/[^"']*)\2/gi,
-    (whole, attribute, quote, reference) => reference.startsWith(buildBase)
+    /(\b(?:src|href)\s*=\s*)(["'])([^"']*)\2/gi,
+    (whole, attribute, quote, reference) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(reference) && reference.startsWith(buildBase)
       ? `${attribute}${quote}${destinationBase}${reference.slice(buildBase.length)}${quote}`
       : whole,
   )

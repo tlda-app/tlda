@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
-import { retainArtifact } from './build-artifacts.mjs'
+import { referenceArtifactOnBranch, retainArtifact } from './build-artifacts.mjs'
 import { linkBook } from './book-link.mjs'
-import { assembleStaticHalf, integrationItems, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
+import { assembleStaticHalf, integrationItems, preparePreviewIntegration, readIntegrationArtifact, refreshPreviewFromIntegration, runPreviewIntegration } from './preview-integration.mjs'
 import { createPreviewCopyReceiver } from '../routes/preview-copy.mjs'
 import { injectBridge } from './html-injector.mjs'
 
@@ -55,7 +55,8 @@ function fixtureCourse(root) {
     'import sys',
     'from pathlib import Path',
     'source = Path(__file__).parent',
-    'out = Path(sys.argv[2])',
+    "args = [arg for arg in sys.argv[1:] if arg != '--cumulative']",
+    'out = Path(args[1])',
     'out.mkdir(parents=True, exist_ok=True)',
     "(out / 'index.html').write_text((source / 'landing-fixture.html').read_text(), encoding='utf8')",
     "(out / 'css').mkdir(exist_ok=True)",
@@ -167,6 +168,51 @@ test('artifact choice is selected, else newest retained, else none', async () =>
   assert.equal(missing.entry, null)
 })
 
+test('preparation passes the same inspected immutable member builds and declared outputs to the linker', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
+  spec.indexText = '# Prepared full schedule\n'
+  const prepared = await preparePreviewIntegration({ ...h, spec })
+  assert.equal(prepared.spec, spec)
+  assert.equal(prepared.spec.indexText, '# Prepared full schedule\n')
+  assert.equal(prepared.items.length, 4)
+  const beta = prepared.items.find(item => item.project === 'b')
+  assert.equal(beta.buildId, 'newbuild-1')
+
+  retainPage(h.storeRoot, 'b', 'chapters/b.qmd', 'after preparation', { buildId: 'after-preparation' })
+  const result = linkBook({ project: 'course-publication', items: prepared.items,
+    declaredRoots: prepared.items.map(item => item.root), outputs: prepared.outputs,
+    into: join(h.root, 'linked'), storeRoot: h.storeRoot, log: () => {} })
+  assert.equal(result.pages.find(page => page.source.file === 'chapters/b.qmd').build.buildId, 'newbuild-1')
+  assert.doesNotMatch(readFileSync(join(h.root, 'linked/chapters/b.html'), 'utf8'), /after preparation/)
+  const next = await preparePreviewIntegration({ ...h, spec })
+  assert.equal(next.items.find(item => item.project === 'b').buildId, 'after-preparation')
+  await assert.rejects(preparePreviewIntegration({ ...h, spec, sourceBindings: {} }), /not both/)
+})
+
+test('preparation carries cross-branch and newest-retained choices without rereading a missing selection', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const spec = { documents: ['chapters/b.qmd'], outputs: [{ source: 'chapters/b.qmd', file: 'chapters/b.html' }] }
+  const bRoots = join(h.storeRoot, '.build-artifacts/b/main')
+  rmSync(join(bRoots, readdirSync(bRoots)[0], 'selected.json'))
+  const newest = await preparePreviewIntegration({ ...h, spec })
+  assert.equal(newest.items[0].buildId, 'newbuild-1')
+  const linked = linkBook({ project: 'course-publication', items: newest.items, declaredRoots: ['chapters/b.qmd'],
+    outputs: newest.outputs, into: join(h.root, 'newest'), storeRoot: h.storeRoot, log: () => {} })
+  assert.equal(linked.pages[0].build.buildId, 'newbuild-1')
+
+  retainArtifact({ project: 'b', root: 'chapters/b.qmd', branch: 'reviewed', fromDir: join(h.root, 'newest'),
+    buildId: 'reviewed-build', sourceRevision: 'b'.repeat(40), storeRoot: h.storeRoot })
+  referenceArtifactOnBranch({ project: 'b', root: 'chapters/b.qmd', fromBranch: 'reviewed', toBranch: 'main', storeRoot: h.storeRoot })
+  const referenced = await preparePreviewIntegration({ ...h, spec })
+  assert.equal(referenced.items[0].branch, 'reviewed')
+  const carried = linkBook({ project: 'course-publication', items: referenced.items, declaredRoots: ['chapters/b.qmd'],
+    outputs: referenced.outputs, into: join(h.root, 'referenced'), storeRoot: h.storeRoot, log: () => {} })
+  assert.equal(carried.pages[0].build.buildId, 'reviewed-build')
+})
+
 test('static half regenerates the landing, carries selected outputs and zips, and logs missing targets', async t => {
   assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
   const h = harness()
@@ -276,6 +322,36 @@ test('assembleStaticHalf stages the linked book under book/ with manifests at th
   assert.equal(readFileSync(join(out, 'index.html'), 'utf8'), LANDING)
 })
 
+test('cumulative static assembly preserves issued bytes and page metadata before preview', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-preview-cumulative-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const previous = join(root, 'previous')
+  const linked = join(root, 'linked')
+  const courseDir = join(root, 'course')
+  const out = join(root, 'staging')
+  mkdirSync(courseDir, { recursive: true })
+  fixtureCourse(courseDir)
+  writePage(previous, 'book/chapters/issued.html', 'Issued', 'Previously reviewed')
+  writePage(previous, 'book/chapters/a.html', 'Alpha old', 'Previous Alpha')
+  writeFileSync(join(previous, 'book', 'recorded-asset.svg'), '<svg>recording asset</svg>')
+  const issued = { file: 'book/chapters/issued.html', width: 1041, height: 1000, source: { file: 'chapters/issued.qmd' }, build: { buildId: 'issued-build' } }
+  writeFileSync(join(previous, 'page-info.json'), JSON.stringify([issued, { file: 'book/chapters/a.html', width: 1041, height: 1000 }]))
+  const issuedBytes = readFileSync(join(previous, issued.file), 'utf8')
+  writePage(linked, 'chapters/a.html', 'Alpha', 'Current Alpha')
+  writeFileSync(join(linked, 'page-info.json'), JSON.stringify([{ file: 'chapters/a.html', width: 1041, height: 1000, build: { buildId: 'ready-build' } }]))
+
+  const result = await assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: out, previousStaticDir: previous })
+
+  assert.equal(readFileSync(join(out, issued.file), 'utf8'), issuedBytes)
+  assert.equal(readFileSync(join(out, 'book', 'recorded-asset.svg'), 'utf8'), '<svg>recording asset</svg>')
+  assert.deepEqual(result.pages.find(page => page.file === issued.file), issued)
+  assert.equal(result.pages.find(page => page.file === 'book/chapters/a.html').build.buildId, 'ready-build')
+  assert.match(readFileSync(join(out, 'book', 'chapters', 'a.html'), 'utf8'), /Current Alpha/)
+  assert(result.toc.some(entry => entry.title === 'Issued' && entry.page === 1))
+  assert.equal(readFileSync(join(previous, issued.file), 'utf8'), issuedBytes)
+  await assert.rejects(assembleStaticHalf({ linkedBookDir: linked, courseDir, staticDir: previous, previousStaticDir: previous }), /separate previous and staging/)
+})
+
 test('post-publish hook ignores non-members and a disabled switch', async () => {
   const h = harness()
   const previous = { ...process.env }
@@ -287,6 +363,54 @@ test('post-publish hook ignores non-members and a disabled switch', async () => 
     delete process.env.TLDA_PREVIEW_INTEGRATION
     const off = await refreshPreviewFromIntegration('a', { getProjectsDir: () => h.projectsDir, log: () => {} })
     assert.equal(off.triggered, false)
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
+    Object.assign(process.env, previous)
+  }
+})
+
+test('bound post-publish hook refreshes a now-unready input through its explicit installer', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const previous = { ...process.env }
+  try {
+    process.env.TLDA_PREVIEW_INTEGRATION = '1'
+    process.env.TLDA_PREVIEW_ARTIFACT_STORE = h.storeRoot
+    delete process.env.TLDA_STATIC_DIR
+    delete process.env.TLDA_PREVIEW_DESTINATION
+    // No receiver is available. This branch must use only the explicit callback.
+    process.env.TLDA_PREVIEW_HOST = 'http://receiver.invalid'
+    const spec = JSON.parse(readFileSync(join(h.courseDir, 'bin/book-spec.json'), 'utf8'))
+    spec.documents = spec.documents.filter(source => source !== 'chapters/b.qmd')
+    spec.outputs = spec.outputs.filter(output => output.source !== 'chapters/b.qmd')
+    spec.indexText = '# Full schedule, with Beta unlinked\n'
+    spec.sourceDependencies = ['index.qmd', 'chapters/a.qmd', 'chapters/b.qmd', 'homework/hw.qmd']
+    writeFileSync(join(h.courseDir, 'bin/book-spec.json'), JSON.stringify(spec))
+    let bindingReads = 0
+    const installed = []
+    const options = { getProjectsDir: () => h.projectsDir, log: () => {},
+      getSourceBindings: () => { bindingReads++; return { index: { sourceDir: h.courseDir, documentRoots: ['index.qmd'] } } },
+      publishPrepared: async prepared => {
+        installed.push(prepared)
+        return { delivered: false, reason: 'preparation checked only', members: prepared.items.length }
+      } }
+    const result = await refreshPreviewFromIntegration('b', options)
+    assert.equal(result.triggered, true)
+    assert.equal(result.delivered, false)
+    assert.equal(bindingReads, 1)
+    assert.equal(installed.length, 1)
+    assert.equal(installed[0].spec.indexText, spec.indexText)
+    assert.equal(installed[0].items.some(item => item.project === 'b'), false)
+    assert.equal(installed[0].courseDir, h.courseDir)
+    const unrelated = await refreshPreviewFromIntegration('unrelated', options)
+    assert.equal(unrelated.triggered, false)
+    assert.equal(installed.length, 1)
+    const noInstaller = await refreshPreviewFromIntegration('b', { ...options, publishPrepared: null })
+    assert.equal(noInstaller.triggered, false)
+    assert.match(noInstaller.reason, /receiver is not a fallback/)
+    const noBindings = await refreshPreviewFromIntegration('b', { ...options, getSourceBindings: () => null })
+    assert.equal(noBindings.delivered, false)
+    assert.match(noBindings.error, /refusing a local-source fallback/)
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
     Object.assign(process.env, previous)

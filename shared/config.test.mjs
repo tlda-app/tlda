@@ -77,6 +77,21 @@ check('getFleetServerUrl = database axis', cfg.getFleetServerUrl() === 'https://
 check('getServerUrl = store axis', cfg.getServerUrl() === 'https://store.example')
 check('fleet and store axes are distinct', cfg.getFleetServerUrl() !== cfg.getServerUrl())
 
+const publicationSettings = { browser: 'Safari', classSites: { course: {
+  checkout: '/opt/course-site', subdirectory: '.', from: 'https://preview.example/'
+} } }
+cfg.saveCliConfig(publicationSettings)
+check('cli publication settings survive YAML load/save',
+      JSON.stringify(cfg.loadCliConfig()) === JSON.stringify(publicationSettings))
+cfg.saveCliConfig({ ...cfg.loadCliConfig(), browser: 'Firefox' })
+check('changing browser preserves publication destination',
+      cfg.loadCliConfig().browser === 'Firefox' && cfg.loadCliConfig().classSites.course.checkout === '/opt/course-site')
+check('cli rejects obsolete server authority', throws(() => cfg.saveCliConfig({ server: 'https://obsolete.example' })))
+check('cli rejects unsupported remembered publication axes',
+      throws(() => cfg.validateCliConfig({ classSites: { course: { ...publicationSettings.classSites.course, token: 'obsolete' } } })))
+check('cli rejects malformed publication fields',
+      throws(() => cfg.validateCliConfig({ classSites: { course: { checkout: [] } } })))
+
 writeDaemon(`- not
 - a
 - map

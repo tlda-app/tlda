@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { reasonWithStack } from './child-output.mjs'
-import { refreshPreviewFromIntegration } from './preview-integration.mjs'
+import { boundPreviewIntegrationOptions, refreshPreviewFromIntegration } from './preview-integration.mjs'
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
@@ -1329,6 +1329,7 @@ export function createDispatcherWithOptions(transport, options = {}) {
           try {
             const outcome = await refreshPreviewFromIntegration(name, {
               distDir: fileURLToPath(new URL('../../dist', import.meta.url)),
+              ...(options.previewIntegration || {}),
             })
             if (!outcome?.triggered) console.log(`[preview-integration] ${name}: ${outcome?.reason || 'no refresh'}`)
           } catch (error) {
@@ -1494,6 +1495,7 @@ export function initBuildDispatcher() {
     storePath: join(getProjectsDir(), '.build-queue.sqlite'),
     notifyHeadChanged: (...args) => headNotifier?.(...args),
     executorInfo: { label: executorLabel, revision: buildInfo.ok ? buildInfo.buildInfo.gitSha : null },
+    previewIntegration: boundPreviewIntegrationOptions(),
   })
   return activeDispatcher
 }

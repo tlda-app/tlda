@@ -12,7 +12,7 @@
  * Non-fatal by contract: a failed refresh logs and leaves the served tree
  * alone, exactly like the trigger it replaces.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -28,7 +28,7 @@ import { extractHtmlToc } from './html-toc-extractor.mjs'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
 import { writeDocumentManifest } from './document-manifest.mjs'
-import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy } from './publish-copy.mjs'
+import { patchStagedTreeForDestination, previewManifest, sendPreviewCopy, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
 
 export const PREVIEW_PUBLIC_BASE_URL = 'https://imac.cormorant-matrix.ts.net:10000'
 
@@ -85,6 +85,51 @@ function hasDeclaredOutput(artifact, output) {
   return existsSync(target) && statSync(target).isFile()
 }
 
+/** Prepare the existing member/output selection once, without serving or sending it. */
+export async function preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch = 'main', sourceBindings = null, spec = null, log = () => {} }) {
+  if (sourceBindings !== null && spec !== null) throw new Error('Preview preparation takes source bindings or one prepared generator result, not both')
+  const selection = spec ?? await deriveCourseBookSpec(courseDir, { sourceBindings })
+  const { items, skipped, assets, outputs } = integrationItems(selection, projectsDir)
+  const linked = []
+  const artifactByRoot = new Map()
+  const missing = []
+  const retainedAts = []
+  for (const item of items) {
+    const { entry, via } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
+    if (!entry) missing.push({ ...item, reason: 'no retained artifact' })
+    else {
+      if (via === 'newest') log(`[preview-integration] ${item.project}: no selection; linking newest retained build ${entry.buildId}`)
+      // Carry the artifact just inspected, including a cross-branch reference.
+      // The linker must not reread a selection which can move after preparation.
+      linked.push({ ...item, branch: entry.heldOn || entry.branch, buildId: entry.buildId })
+      artifactByRoot.set(item.root, entry)
+      if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
+    }
+  }
+  const notCarried = [...skipped, ...missing]
+  for (const item of notCarried) log(`[preview-integration] skipped ${item.source || item.root}: ${item.reason}`)
+  const carriedOutputs = []
+  const missingOutputs = []
+  for (const output of outputs) {
+    const artifact = artifactByRoot.get(output?.source)
+    if (artifact && hasDeclaredOutput(artifact, output)) carriedOutputs.push(output)
+    else {
+      missingOutputs.push({ source: output.file, reason: 'declared output missing' })
+      log(`[preview-integration] not carried: ${output.file}`)
+    }
+  }
+  const linkable = linked.filter(item => {
+    const selected = outputs.filter(output => output?.source === item.root)
+    return selected.length === 0 || selected.some(output => carriedOutputs.includes(output))
+  })
+  return {
+    spec: selection, assets, outputs: carriedOutputs, items: linkable,
+    linkedMembers: linked.length, skipped: [...notCarried, ...missingOutputs],
+    reason: !linked.length ? 'no member artifacts yet' : !linkable.length ? 'no declared page outputs available' : null,
+    contentTime: retainedAts.length ? retainedAts.sort().at(-1) : new Date().toISOString(),
+  }
+}
+
 function copyCourseAssetsToBook(courseDir, bookDir, assets, log) {
   const skipped = []
   for (const rel of assets) {
@@ -128,10 +173,23 @@ function landingLinksNotCarried(html, staticDir) {
  * the current index source, its course-owned resources, and the linker's
  * manifests at the half root.
  */
-export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = [], staticDir, log = () => {} }) {
+export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = [], staticDir, previousStaticDir = null, indexText = null, log = () => {} }) {
+  let previousPages = []
+  if (previousStaticDir) {
+    const previous = resolve(previousStaticDir)
+    const destination = resolve(staticDir)
+    if (previous === destination || previous.startsWith(`${destination}${sep}`) || destination.startsWith(`${previous}${sep}`)) {
+      throw new Error('Cumulative static assembly requires separate previous and staging directories')
+    }
+    previousPages = JSON.parse(readFileSync(join(previous, 'page-info.json'), 'utf8'))
+    if (!Array.isArray(previousPages)) throw new Error('Previous static page metadata must be an array')
+    // Carry the issued publication before overlaying selected ready output.
+    // Keeping its metadata too prevents preserved pages becoming orphan files.
+    cpSync(previous, staticDir, { recursive: true, dereference: true })
+  }
   mkdirSync(staticDir, { recursive: true })
   const bookDir = join(staticDir, 'book')
-  rmSync(bookDir, { recursive: true, force: true })
+  if (!previousStaticDir) rmSync(bookDir, { recursive: true, force: true })
   mkdirSync(bookDir, { recursive: true })
   for (const entry of readdirSync(linkedBookDir)) {
     cpSync(join(linkedBookDir, entry), join(bookDir, entry), { recursive: true })
@@ -145,24 +203,40 @@ export async function assembleStaticHalf({ linkedBookDir, courseDir, assets = []
   const index = join(courseDir, 'index.qmd')
   if (!existsSync(renderer)) throw new Error(`course landing renderer is absent: ${renderer}`)
   if (!existsSync(index)) throw new Error(`course landing input is absent: ${index}`)
-  const rendered = await execFileAsync('python3', [renderer, index, staticDir], {
-    cwd: courseDir,
-    encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
-  })
+  let prepared = null
+  let rendered
+  try {
+    let input = index
+    if (indexText !== null) {
+      if (typeof indexText !== 'string') throw new Error('Prepared index text must be a string')
+      prepared = mkdtempSync(join(tmpdir(), 'tlda-prepared-index-'))
+      input = join(prepared, 'index.qmd')
+      writeFileSync(input, indexText)
+    }
+    rendered = await execFileAsync('python3', [renderer, ...(previousStaticDir ? ['--cumulative'] : []), input, staticDir], {
+      cwd: courseDir,
+      encoding: 'utf8',
+      maxBuffer: 4 * 1024 * 1024,
+    })
+  } finally {
+    if (prepared) rmSync(prepared, { recursive: true, force: true })
+  }
   if (rendered.stdout.trim()) log(`[preview-integration] ${rendered.stdout.trim()}`)
   const landing = readFileSync(join(staticDir, 'index.html'), 'utf8')
   // The landing is the index the app reads too. Do not carry the retained
   // book index's independently rendered schedule beside it.
   writeFileSync(join(bookDir, 'index.html'), publicationRedirect('../index.html'))
   const linkedPages = JSON.parse(readFileSync(join(linkedBookDir, 'page-info.json'), 'utf8'))
-  const pages = linkedPages.map(page => page.file === 'index.html'
+  const selectedPages = linkedPages.map(page => page.file === 'index.html'
     ? { ...page, file: 'index.html', title: '', build: undefined }
     : { ...page, file: `book/${page.file}` })
+  const pagesByFile = new Map(previousPages.map(page => [page.file, page]))
+  for (const page of selectedPages) pagesByFile.set(page.file, page)
+  const pages = [...pagesByFile.values()]
   // Instrument the one static tree before it is reviewed. Both plain-file
   // hosts and preview serve these exact bytes; only canvas requests activate
   // the existing bridge. Each assembly starts from retained member output.
-  for (const page of pages) {
+  for (const page of selectedPages) {
     const path = join(staticDir, page.file)
     const html = readFileSync(path, 'utf8')
     writeFileSync(path, page.variant === 'slides'
@@ -205,6 +279,80 @@ function readState(statePath) {
   } catch { return {} }
 }
 
+/** Install the one bound preparation on the existing local file-host tree. */
+export async function installPreparedPreview({ spec, items, outputs, contentTime, skipped = [], courseDir, storeRoot,
+  staticDir, distDir, configDir, publicationConfigDir, document = null, branch = 'main', log = console.log }) {
+  if (!staticDir || !configDir || !publicationConfigDir) throw new Error('Bound file preview requires its served directory and both deployment configuration directories')
+  const release = await lockfile.lock(staticDir, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
+  let work
+  try {
+    if (!document) {
+      const current = JSON.parse(readFileSync(join(staticDir, 'manifest.json'), 'utf8'))
+      const entries = Object.entries(current.documents || {})
+      if (entries.length !== 1) throw new Error('The existing preview must identify exactly one carried document; no document identity was selected')
+      document = { name: entries[0][0], record: entries[0][1] }
+    }
+    if (!document.name || !document.record) throw new Error('A bound file preview needs its existing document record')
+    work = mkdtempSync(join(dirname(staticDir), '.tlda-publication-'))
+    const incoming = join(work, 'incoming'), linkedBookDir = join(work, 'linked')
+    // Carry issued bytes before review, including recorded-resource paths. The
+    // writer never adopts an omitted destination file after this stage.
+    if (existsSync(staticDir)) cpSync(staticDir, incoming, { recursive: true, dereference: true })
+    else mkdirSync(incoming, { recursive: true })
+    const selected = items || []
+    if (!selected.length) throw new Error('The prepared preview has no retained members')
+    linkBook({ project: document.name, branch, items: selected, declaredRoots: selected.map(item => item.root), outputs,
+      into: linkedBookDir, storeRoot, log })
+    const reportPath = join(linkedBookDir, 'link-report.json')
+    if (existsSync(reportPath)) {
+      const report = JSON.parse(readFileSync(reportPath, 'utf8'))
+      writeFileSync(reportPath, `${JSON.stringify({ ...report, linkedAt: contentTime }, null, 2)}\n`)
+    }
+    const half = await assembleStaticHalf({ linkedBookDir, courseDir, assets: spec.assets || [], staticDir: join(incoming, 'static'),
+      previousStaticDir: existsSync(join(staticDir, 'static')) ? join(staticDir, 'static') : null, indexText: spec.indexText, log })
+    for (const page of half.pages) {
+      const target = join(incoming, 'app', page.file)
+      mkdirSync(dirname(target), { recursive: true })
+      const shell = relative(dirname(target), join(incoming, 'app.html')).split(sep).join('/')
+      writeFileSync(target, publicationRedirect(`${shell}?location=${encodeURIComponent(page.file)}`))
+    }
+    const oldBookEntry = join(incoming, 'app', 'book', 'index.html')
+    mkdirSync(dirname(oldBookEntry), { recursive: true })
+    writeFileSync(oldBookEntry, publicationRedirect('../../app.html?location=index.html'))
+    writeFileSync(join(incoming, 'index.html'), ROOT_REDIRECT)
+    writeFileSync(join(incoming, 'app', 'page-info.json'), `${JSON.stringify(half.pages, null, 2)}\n`)
+    writeFileSync(join(incoming, 'page-info.json'), `${JSON.stringify(half.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
+    writeFileSync(join(incoming, 'toc.json'), `${JSON.stringify(half.toc, null, 2)}\n`)
+    writeDocumentManifest(incoming, createCourseDocumentManifest(half.pages, 'static/'))
+    await patchStagedTreeForDestination({ staging: incoming, distDir, configDir, publicationConfigDir,
+      document: { name: document.name, record: { ...document.record, pages: half.pages.length,
+        pageFiles: half.pages.map(page => `static/${page.file}`), linkedAt: contentTime } } })
+    const manifest = await previewManifest(incoming)
+    const previous = existsSync(staticDir) ? await previewManifest(staticDir) : null
+    if (previous?.rootSha256 === manifest.rootSha256) return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256 }
+    await swapPreviewCopyIntoPlace({ incoming, staticDir })
+    const installed = await previewManifest(staticDir)
+    if (installed.rootSha256 !== manifest.rootSha256) throw new Error(`Installed preview differs from its prepared tree: ${installed.rootSha256} versus ${manifest.rootSha256}`)
+    return { delivered: true, root: installed.rootSha256, files: installed.files.length, skipped: [...skipped, ...half.skippedAssets], landingLinksNotCarried: half.missingLinks }
+  } finally {
+    try { if (work) rmSync(work, { recursive: true, force: true }) }
+    finally { await release() }
+  }
+}
+
+/** Explicit role inputs name existing bindings/files, never a receiver fallback. */
+export function boundPreviewIntegrationOptions(env = process.env) {
+  if (!env.TLDA_PREVIEW_SOURCE_BINDINGS && !env.TLDA_PREVIEW_PUBLICATION_DESTINATION) return {}
+  const required = ['TLDA_PREVIEW_SOURCE_BINDINGS', 'TLDA_PREVIEW_PUBLICATION_DESTINATION', 'TLDA_PREVIEW_DESTINATION', 'TLDA_STATIC_DIR']
+  const absent = required.filter(key => !env[key])
+  if (absent.length) throw new Error(`Bound file preview is missing ${absent.join(', ')}`)
+  return {
+    getSourceBindings: async () => JSON.parse(readFileSync(env.TLDA_PREVIEW_SOURCE_BINDINGS, 'utf8')),
+    publishPrepared: prepared => installPreparedPreview({ ...prepared, staticDir: env.TLDA_STATIC_DIR,
+      configDir: env.TLDA_PREVIEW_DESTINATION, publicationConfigDir: env.TLDA_PREVIEW_PUBLICATION_DESTINATION }),
+  }
+}
+
 /**
  * Link the current member artifacts, install both halves, and deliver the
  * tree when it differs from what is serving. All inputs are explicit paths
@@ -213,7 +361,7 @@ function readState(statePath) {
 export async function runPreviewIntegration({
   courseDir, projectsDir, storeRoot, branch = 'main',
   staticDir, distDir, configDir, receiverUrl, secret,
-  statePath,
+  statePath, spec: preparedSpec = null,
   workRoot = tmpdir(), log = console.log,
 }) {
   for (const [label, dir] of [['courseDir', courseDir], ['projectsDir', projectsDir], ['storeRoot', storeRoot]]) {
@@ -228,50 +376,11 @@ export async function runPreviewIntegration({
   }
 
   async function runLocked() {
-    const spec = await deriveCourseBookSpec(courseDir, () => {})
-    const { items, skipped, assets, outputs } = integrationItems(spec, projectsDir)
-    const linked = []
-    const artifactByRoot = new Map()
-    const missing = []
-    const retainedAts = []
-    for (const item of items) {
-      const { entry, via } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
-      if (!entry) missing.push({ ...item, reason: 'no retained artifact' })
-      else {
-        if (via === 'newest') log(`[preview-integration] ${item.project}: no selection; linking newest retained build ${entry.buildId}`)
-        linked.push(item)
-        artifactByRoot.set(item.root, entry)
-        if (entry.provenance?.retainedAt) retainedAts.push(entry.provenance.retainedAt)
-      }
-    }
-    const notCarried = [...skipped, ...missing]
-    for (const item of notCarried) {
-      log(`[preview-integration] skipped ${item.source || item.root}: ${item.reason}`)
-    }
-    const contentTime = retainedAts.length ? retainedAts.sort().at(-1) : new Date().toISOString()
-    if (linked.length === 0) {
-      log('[preview-integration] no member artifacts retained yet; keeping the served tree')
-      return { delivered: false, reason: 'no member artifacts yet', members: 0, skipped: notCarried }
-    }
-    const carriedOutputs = []
-    const missingOutputs = []
-    for (const output of outputs) {
-      const artifact = artifactByRoot.get(output?.source)
-      if (artifact && hasDeclaredOutput(artifact, output)) {
-        carriedOutputs.push(output)
-      } else {
-        missingOutputs.push({ source: output.file, reason: 'declared output missing' })
-        log(`[preview-integration] not carried: ${output.file}`)
-      }
-    }
-    const linkable = linked.filter(item => {
-      const selected = outputs.filter(output => output?.source === item.root)
-      return selected.length === 0 || selected.some(output => carriedOutputs.includes(output))
-    })
-    if (linkable.length === 0) {
-      const skipped = [...notCarried, ...missingOutputs]
-      log('[preview-integration] no declared page outputs are available; keeping the served tree')
-      return { delivered: false, reason: 'no declared page outputs available', members: 0, skipped }
+    const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+    const { spec, assets, outputs: carriedOutputs, items: linkable, contentTime, skipped: notCarried } = prepared
+    if (prepared.reason) {
+      log(`[preview-integration] ${prepared.reason}; keeping the served tree`)
+      return { delivered: false, reason: prepared.reason, members: 0, skipped: notCarried }
     }
     let declaredEntries = null
     try { declaredEntries = declaredEntriesOfRevision(courseDir) } catch (error) {
@@ -328,7 +437,7 @@ export async function runPreviewIntegration({
       writeFileSync(join(staging, 'page-info.json'), `${JSON.stringify(staticHalf.pages.map(page => ({ ...page, file: `static/${page.file}` })), null, 2)}\n`)
       writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
       writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
-      const skipped = [...notCarried, ...missingOutputs, ...staticHalf.skippedAssets]
+      const skipped = [...notCarried, ...staticHalf.skippedAssets]
       const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({
         staging, distDir, configDir,
@@ -337,13 +446,13 @@ export async function runPreviewIntegration({
       const manifest = await previewManifest(staging)
       const state = readState(statePath)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
-        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: linked.length, skipped, landingLinksNotCarried: staticHalf.missingLinks }
+        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
       }
       const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
       mkdirSync(dirname(statePath), { recursive: true })
-      writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: linked.length }, null, 2)}\n`)
+      writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: prepared.linkedMembers }, null, 2)}\n`)
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}, pointed at ${patched.config.store.ws}`)
-      return { delivered: true, root: sent.rootSha256, files: sent.files, members: linked.length, skipped, landingLinksNotCarried: staticHalf.missingLinks }
+      return { delivered: true, root: sent.rootSha256, files: sent.files, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {
       if (process.env.TLDA_PREVIEW_INTEGRATION_KEEP_WORKDIR === '1') log(`[preview-integration] work dir kept: ${workDir}`)
       else rmSync(workDir, { recursive: true, force: true })
@@ -370,9 +479,13 @@ function previewEnv() {
  * current integration. Non-fatal — logs and returns, never throws into the
  * publish path.
  */
-export async function refreshPreviewFromIntegration(name, { distDir, getProjectsDir, log = console.log } = {}) {
+export async function refreshPreviewFromIntegration(name, { distDir, getProjectsDir, getSourceBindings = null, publishPrepared = null, log = console.log } = {}) {
   const env = previewEnv()
   if (!env.enabled) return { triggered: false, reason: 'TLDA_PREVIEW_INTEGRATION is not set' }
+  const bound = typeof getSourceBindings === 'function'
+  if ((getSourceBindings !== null || publishPrepared !== null) && (!bound || typeof publishPrepared !== 'function')) {
+    return { triggered: false, reason: 'Bound preview requires both the current source bindings and an explicit prepared-publication installer; the receiver is not a fallback' }
+  }
   // Name the missing variable rather than letting it surface as a node internal.
   // Switching the flag on with an incomplete environment used to fail with
   // `The "path" argument must be of type string. Received null` from the join
@@ -382,8 +495,7 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
   const required = {
     PROJECTS_DIR: projectsDirValue,
     TLDA_PREVIEW_ARTIFACT_STORE: env.storeRoot,
-    TLDA_STATIC_DIR: env.staticDir,
-    TLDA_PREVIEW_DESTINATION: env.destination,
+    ...(!bound ? { TLDA_STATIC_DIR: env.staticDir, TLDA_PREVIEW_DESTINATION: env.destination } : {}),
   }
   const absent = Object.entries(required).filter(([, value]) => !value).map(([key]) => key)
   if (absent.length) {
@@ -394,12 +506,25 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
   }
   try {
     const projectsDir = projectsDirValue
-    const courseDir = join(projectsDir, env.courseProject, 'source')
-    const spec = await deriveCourseBookSpec(courseDir, () => {})
-    const memberNames = new Set([...(spec.documents || []), ...(spec.decks || [])].map(bookItemProjectName))
+    const sourceBindings = bound ? await getSourceBindings() : null
+    if (bound && (!sourceBindings || typeof sourceBindings !== 'object' || Array.isArray(sourceBindings))) throw new Error('Current source bindings must be an object; refusing a local-source fallback')
+    const courseDir = bound ? sourceBindings?.[env.courseProject]?.sourceDir : join(projectsDir, env.courseProject, 'source')
+    if (!courseDir) throw new Error(`Current source bindings contain no sourceDir for course project ${env.courseProject}`)
+    const spec = await deriveCourseBookSpec(courseDir, { sourceBindings })
+    // A ready→unready change still refreshes the full schedule. These are the
+    // generator's consulted QMD inputs, never another publication selector.
+    const memberNames = new Set((bound ? spec.sourceDependencies : [...(spec.documents || []), ...(spec.decks || [])]).map(bookItemProjectName))
     if (!memberNames.has(name)) return { triggered: false, reason: `${name} is not a book member` }
+    if (bound) {
+      const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot: env.storeRoot, spec, log })
+      if (prepared.reason) return { triggered: true, delivered: false, reason: prepared.reason, members: 0, skipped: prepared.skipped }
+      const result = await publishPrepared({ ...prepared, courseDir, projectsDir, storeRoot: env.storeRoot, distDir })
+      if (!result || typeof result.delivered !== 'boolean') throw new Error('The prepared-publication installer returned no delivery result')
+      return { triggered: true, ...result }
+    }
     const result = await runPreviewIntegration({
       courseDir, projectsDir, storeRoot: env.storeRoot,
+      spec,
       staticDir: env.staticDir, distDir, configDir: env.destination,
       receiverUrl: `${env.host}/api/preview-copy`, secret: env.secret,
       statePath: env.statePath || `${env.staticDir}.integration-state.json`,

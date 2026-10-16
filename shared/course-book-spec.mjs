@@ -7,16 +7,33 @@ import { parseDocument } from 'yaml'
 // The engine that used to hold these is deleted. Both questions survive it: the
 // declared book roots are read by the surviving config reader, and the declared
 // decks by the module that carried that responsibility out.
-import { bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from './quarto-project-config.mjs'
+import { bookItemProjectName, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from './quarto-project-config.mjs'
 import { qmdDeckRenderRoots } from './qmd-deck-roots.mjs'
 
 const execFileAsync = promisify(execFile)
 
+/** Current member bytes from the existing bindings, never neighbouring stale copies. */
+export function boundCourseSources(bindings) {
+  const files = {}
+  for (const [project, binding] of Object.entries(bindings)) {
+    if (!binding?.sourceDir) continue
+    for (const entry of binding.documentRoots || []) {
+      const source = typeof entry === 'string' ? entry : entry?.path
+      if (typeof source !== 'string' || !/\.qmd$/i.test(source) || bookItemProjectName(source) !== project) continue
+      if (source.startsWith('/') || source.split(/[\\/]/).includes('..')) throw new Error(`invalid bound course source: ${source}`)
+      files[source] = null
+      try {
+        files[source] = readFileSync(join(binding.sourceDir, source), 'utf8')
+      } catch (error) { if (error.code !== 'ENOENT') throw error }
+    }
+  }
+  return files
+}
+
 /**
- * Derive the book's membership from its authored declarations: every chapter
- * `_quarto.yml` declares, plus every deck the slides profile declares. The
- * index page decides announcement only — whether a title is a link or plain
- * text. It never decides whether a declared document is built.
+ * Use the course generator's authored schedule and ready rules when present.
+ * Courses without that generator retain their declared chapter/deck selection.
+ * Current bindings are an input to the generator, never another selector.
  *
  * Membership is by declared source, and a source with several generated
  * outputs is one member with several pages: a master homework's
@@ -25,17 +42,29 @@ const execFileAsync = promisify(execFile)
  * Selection below must therefore match pages by their source, never assume
  * one page per source.
  */
-export async function deriveCourseBookSpec(courseDir) {
+export async function deriveCourseBookSpec(courseDir, { sourceBindings = null } = {}) {
   const root = resolve(courseDir)
   const generator = join(root, 'bin', 'generate-index.py')
   if (existsSync(generator)) {
-    const { stdout } = await execFileAsync('python3', [generator, '--book-spec', join(root, 'index.qmd')], {
+    const sourceFiles = sourceBindings === null ? null : boundCourseSources(sourceBindings)
+    const running = execFileAsync('python3', [generator, '--book-spec',
+      ...(sourceFiles ? ['--source-files-stdin'] : []), join(root, 'index.qmd')], {
       cwd: root,
       encoding: 'utf8',
       maxBuffer: 4 * 1024 * 1024,
     })
-    return JSON.parse(stdout)
+    if (sourceFiles) running.child.stdin.end(JSON.stringify(sourceFiles))
+    const { stdout } = await running
+    const spec = JSON.parse(stdout)
+    if (sourceFiles && typeof spec.indexText !== 'string') {
+      throw new Error(`${generator}: bound-source selection returned no prepared indexText; cannot assemble the schedule from the same input`)
+    }
+    if (sourceFiles && (!Array.isArray(spec.sourceDependencies) || spec.sourceDependencies.some(path => typeof path !== 'string' || !/\.qmd$/i.test(path)))) {
+      throw new Error(`${generator}: bound-source selection returned no sourceDependencies; cannot refresh on unready source changes`)
+    }
+    return spec
   }
+  if (sourceBindings !== null) throw new Error('Bound course selection requires bin/generate-index.py')
   const documents = bookRootsFrom(findQuartoProjectConfigSync(root, { eligible: isAnyProjectConfig, fallback: true })?.parsed)
   if (!documents.includes('index.qmd') && existsSync(join(root, 'index.qmd'))) {
     documents.unshift('index.qmd')

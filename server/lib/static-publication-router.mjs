@@ -2,7 +2,7 @@ import express from 'express'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, relative, resolve } from 'node:path'
 import { createCourseDocumentManifest } from './course-document-manifest.mjs'
-import { renderPublishedShell } from './publish-copy.mjs'
+import { previewManifest, renderPublishedShell } from './publish-copy.mjs'
 import { hasDocumentBridge, injectBridge, injectSlidesBridge } from './html-injector.mjs'
 
 // serve-static-dir.mjs — the pic-static box is a file server, not a tlda server.
@@ -13,6 +13,23 @@ import { hasDocumentBridge, injectBridge, injectSlidesBridge } from './html-inje
 
 export function createStaticPublicationRouter({ dir, shellConfigForRequest = null }) {
   const app = express.Router()
+  // The inventory describes the finished served files. It is derived on each
+  // read, so the publisher's existing second read detects a concurrent swap.
+  app.get('/.tlda-preview-manifest.json', async (_req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store')
+      return res.json(await previewManifest(dir))
+    } catch (error) {
+      return res.status(500).json({ error: `Could not inventory the served publication: ${error.message}` })
+    }
+  })
+  // Pages' marker is a publication file too; keep other dotfiles private.
+  app.get('/.nojekyll', (req, res, next) => {
+    if (req.query?._tldaPublishRaw !== '1') return next()
+    return res.sendFile(resolve(dir, '.nojekyll'), { dotfiles: 'allow' })
+  })
+  const rawFiles = express.static(dir, { index: false, redirect: false, fallthrough: false })
+  app.use((req, res, next) => req.query?._tldaPublishRaw === '1' ? rawFiles(req, res, next) : next())
 
   // Existing chapter navigation points back to book/index.html. Its schedule
   // has been retired; those links lead to the one landing instead.
@@ -20,6 +37,7 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
   app.get(['/app/book/', '/app/book/index.html'], (req, res) => res.redirect(302, `${req.baseUrl}/app/index.html`))
 
   app.get('/document-manifest.json', (req, res, next) => {
+    if (existsSync(join(dir, 'document-manifest.json'))) return next()
     const pageInfoPath = join(dir, 'static', 'page-info.json')
     // Flat project copies still serve their own build-written manifest.
     if (!existsSync(pageInfoPath)) return next()
@@ -49,8 +67,9 @@ export function createStaticPublicationRouter({ dir, shellConfigForRequest = nul
     const shell = join(dir, 'app.html')
     if (!existsSync(shell)) return res.status(404).send('The preview copy has no application shell.')
     res.set('Cache-Control', 'no-cache')
-    return shellConfigForRequest
-      ? res.type('html').send(renderPublishedShell(readFileSync(shell, 'utf8'), shellConfigForRequest(req)))
+    const source = readFileSync(shell, 'utf8')
+    return shellConfigForRequest && !source.includes('<script data-tlda-publication>')
+      ? res.type('html').send(renderPublishedShell(source, shellConfigForRequest(req)))
       : res.sendFile(resolve(shell))
   }
   app.get('/app.html', sendShell)

@@ -5,11 +5,31 @@ import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { copyBuildOutputToPreview, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { copyBuildOutputToPreview, renderPublishedShell, swapPreviewCopyIntoPlace } from './publish-copy.mjs'
+import { runInNewContext } from 'node:vm'
 
 const TLDA = new URL('../..', import.meta.url).pathname
 const CONFIG = join(TLDA, 'config/deployments/preview-store')
 const CLASS_SITE_CONFIG = join(TLDA, 'config/deployments/class-site')
+
+test('one portable shell selects only its exact declared URL bases without changing bytes', () => {
+  const source = readFileSync(join(TLDA, 'dist', 'index.html'), 'utf8')
+  const config = { name: 'preview', pages: 'files', database: { http: 'https://preview-api.example.test' }, store: {}, licenseKey: '', publicationUrl: 'https://preview.example.test/', basePath: '/' }
+  const live = { ...config, name: 'publication', publicationUrl: 'https://pages.example.test/course/', basePath: '/course/', database: { http: 'https://api.example.test' } }
+  const shell = renderPublishedShell(source, config, { destinations: [config, live] })
+  assert.match(shell, /(?:src|href)="\.\/assets\//)
+  const script = shell.match(/<script data-tlda-publication>([\s\S]*?)<\/script>/)[1]
+  for (const [href, expected] of [['https://preview.example.test/app.html', config], ['https://pages.example.test/course/app.html', live]]) {
+    const window = {}
+    runInNewContext(script, { window, location: new URL(href), URL })
+    assert.equal(window.__TLDA_CONFIG__.name, expected.name)
+    assert.equal(window.__TLDA_CONFIG__.publicationUrl, expected.publicationUrl)
+  }
+  for (const href of ['https://pages.example.test/course-other/app.html', 'https://pages.example.test.attacker.test/course/app.html']) {
+    assert.throws(() => runInNewContext(script, { window: {}, location: new URL(href), URL }), /not a declared publication/)
+  }
+  assert.throws(() => renderPublishedShell(source, config, { destinations: [config, config] }), /overlap/)
+})
 
 function configWithBasePath(sourceDir, basePath) {
   const root = mkdtempSync(join(tmpdir(), 'preview-config-'))
@@ -52,7 +72,7 @@ test('the copy carries the build, the app, and this destination’s config', asy
   assert.ok(existsSync(join(staticDir, 'app.html')))
   const appShell = readFileSync(join(staticDir, 'app.html'), 'utf8')
   assert.match(appShell, /window\.__TLDA_CONFIG__=/)
-  assert.match(appShell, /src="\/static\/assets\/[^\"]+\.js"/)
+  assert.match(appShell.match(/src="([^\"]*assets\/[^\"]+\.js)"/)?.[1] || '', /^\/static\/assets\//)
   assert.match(appShell, /href="\/static\/assets\/[^\"]+\.css"/)
   assert.doesNotMatch(appShell, /(?:src|href)="\/assets\//)
   assert.match(appShell, /"basePath":"\/static\/"/)
@@ -72,7 +92,7 @@ test('the class-site shell uses its own /app/ destination path', async () => {
   })
 
   const appShell = readFileSync(join(staticDir, 'app.html'), 'utf8')
-  assert.match(appShell, /src="\/app\/assets\/[^\"]+\.js"/)
+  assert.match(appShell.match(/src="([^\"]*assets\/[^\"]+\.js)"/)?.[1] || '', /^\/app\/assets\//)
   assert.match(appShell, /href="\/app\/assets\/[^\"]+\.css"/)
   assert.match(appShell, /"basePath":"\/app\/"/)
 })

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync, cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { checkoutRemoteUrl, classSiteRefusal, commitAndPushClassSite, configuredPublicationTarget, deletionsFromPublish, remoteIsConfiguredTarget, stagePublishedTree, writePublishedTree, wholePublicationPlan, publicationFileInventory, publicationWorkflowInputs } from './publish-class-site.mjs'
+import { checkoutRemoteUrl, classSiteRefusal, commitAndPushClassSite, configuredPublicationTarget, deletionsFromPublish, publishFilePreview, publishReviewedClassSite, remoteIsConfiguredTarget, stagePublishedTree, writePublishedTree, wholePublicationPlan, publicationFileInventory, publicationWorkflowInputs } from './publish-class-site.mjs'
 
 const sha = (text) => createHash('sha256').update(Buffer.from(text)).digest('hex')
 
@@ -46,6 +46,52 @@ test('every listed file is fetched and checked against the hash the server gave'
     assert.equal(readFileSync(join(staging, 'book', 'one.html'), 'utf8'), 'chapter one')
     assert.equal(readFileSync(join(staging, 'decks', 'one-slides.html'), 'utf8'), 'deck one')
   } finally { rmSync(staging, { recursive: true, force: true }) }
+})
+
+test('file-host publication fetches the reviewed path without backend credentials', async t => {
+  const bytes = 'reviewed static page'
+  const files = [{ path: 'static/book/chapter one.html', sha256: sha(bytes) }]
+  const fetchImpl = async (url, init) => {
+    assert.equal(init.headers, undefined)
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    return url === 'https://preview.example/course/static/book/chapter%20one.html?_tldaPublishRaw=1'
+      ? new Response(bytes)
+      : new Response('not a file', { status: 404 })
+  }
+  const options = { project: 'course', fileBaseUrl: 'https://preview.example/course/', files, headers: { Authorization: 'Bearer backend-only' }, fetchImpl }
+  const { staging } = await stagePublishedTree(options)
+  t.after(() => rmSync(staging, { recursive: true, force: true }))
+  assert.equal(readFileSync(join(staging, files[0].path), 'utf8'), bytes)
+  await assert.rejects(stagePublishedTree({ ...options, files: [{ ...files[0], sha256: sha('older bytes') }] }), /served bytes are not the file/)
+})
+
+test('file-preview caller rechecks the full inventory before the actual guarded writer', async t => {
+  const checkout = classSite()
+  t.after(() => rmSync(checkout, { recursive: true, force: true }))
+  const bodies = { 'book/one.html': 'the previewed page', 'book/withdrawn.html': 'a page he pulled' }
+  const files = Object.entries(bodies).map(([path, body]) => ({ path, size: Buffer.byteLength(body), sha256: sha(body) }))
+  const inventory = { version: 1, files, rootSha256: sha(JSON.stringify(files)) }
+  let reads = 0, change = true
+  const fetchImpl = async (raw, init) => {
+    const url = new URL(raw)
+    assert.equal(init.credentials, 'omit')
+    if (url.pathname.endsWith('/.tlda-preview-manifest.json')) {
+      reads++
+      const next = change && reads % 2 === 0 ? files.slice(1) : files
+      return Response.json({ ...inventory, files: next, rootSha256: sha(JSON.stringify(next)) })
+    }
+    assert.equal(url.searchParams.get('_tldaPublishRaw'), '1')
+    return new Response(bodies[url.pathname.slice('/course/'.length)])
+  }
+  const options = { project: 'course', fileBaseUrl: 'https://preview.example/course/', checkout, subdirectory: 'static', push: false, fetchImpl }
+  await assert.rejects(publishFilePreview(options), /changed during publication/)
+  assert.equal(existsSync(join(checkout, 'static', 'book', 'one.html')), false)
+  change = false
+  const result = await publishFilePreview(options)
+  assert.equal(result.root, inventory.rootSha256)
+  assert.equal(readFileSync(join(checkout, 'static', 'book', 'one.html'), 'utf8'), bodies['book/one.html'])
+  assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'not part of the published tree')
 })
 
 // The check has to be able to fail, and it has to fail BEFORE anything reaches
@@ -94,6 +140,96 @@ test('publishing removes a page the build no longer produces', async () => {
   } finally {
     rmSync(staging, { recursive: true, force: true })
     rmSync(checkout, { recursive: true, force: true })
+  }
+})
+
+test('the command writer/commit path publishes the complete reviewed tree and preserves unrelated dirty work', async () => {
+  const checkout = classSite()
+  const staging = mkdtempSync(join(tmpdir(), 'tlda-ready-publication-'))
+  try {
+    mkdirSync(join(checkout, 'static', 'book', 'issued_files'), { recursive: true })
+    writeFileSync(join(checkout, 'static', 'book', 'issued_files', 'plot.svg'), '<svg>issued</svg>')
+    execFileSync('git', ['-C', checkout, 'add', 'static/book/issued_files/plot.svg'])
+    execFileSync('git', ['-C', checkout, 'commit', '--quiet', '-m', 'issued resource'])
+    cpSync(join(checkout, 'static'), staging, { recursive: true })
+    writeFileSync(join(staging, 'book', 'ready.html'), 'ready chapter')
+    const reviewed = await publicationFileInventory(staging)
+    writeFileSync(join(checkout, 'README.md'), 'unrelated source edit')
+    writeFileSync(join(checkout, 'notes.txt'), 'untracked notes')
+    const result = await publishReviewedClassSite({ staging, checkout, subdirectory: 'static', project: 'course', push: false })
+    assert.equal(result.changed, true)
+    assert.equal(result.files, 1)
+    assert.deepEqual(await publicationFileInventory(join(checkout, 'static')), reviewed)
+    assert.equal(readFileSync(join(checkout, 'static', 'book', 'withdrawn.html'), 'utf8'), 'a page he pulled')
+    assert.equal(readFileSync(join(checkout, 'static', 'book', 'issued_files', 'plot.svg'), 'utf8'), '<svg>issued</svg>')
+    assert.equal(readFileSync(join(checkout, 'static', 'book', 'ready.html'), 'utf8'), 'ready chapter')
+    assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'unrelated source edit')
+    assert.equal(execFileSync('git', ['-C', checkout, 'show', 'HEAD:README.md'], { encoding: 'utf8' }), 'not part of the published tree')
+    assert.equal(execFileSync('git', ['-C', checkout, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { encoding: 'utf8' }).trim(), 'static/book/ready.html')
+    assert.equal(execFileSync('git', ['-C', checkout, 'ls-files', 'notes.txt'], { encoding: 'utf8' }), '')
+  } finally {
+    rmSync(checkout, { recursive: true, force: true })
+    rmSync(staging, { recursive: true, force: true })
+  }
+})
+
+test('the command writer/commit path refuses retained and destination-only edits after preview before writing or staging', async () => {
+  for (const subdirectory of ['static', '.']) {
+    for (const kind of ['retained', 'destination-only-tracked', 'destination-only-local']) {
+      const checkout = classSite()
+      const staging = mkdtempSync(join(tmpdir(), 'tlda-ready-race-'))
+      try {
+        const tree = subdirectory === '.' ? join(staging, 'static') : staging
+        cpSync(join(checkout, 'static'), tree, { recursive: true })
+        writeFileSync(join(tree, 'book/ready.html'), 'ready chapter')
+        if (kind === 'destination-only-tracked') rmSync(join(tree, 'book/withdrawn.html'))
+        const path = kind === 'destination-only-local' ? 'book/local.html' : 'book/withdrawn.html'
+        writeFileSync(join(checkout, 'static', path), 'unreviewed after preview')
+        const before = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+        await assert.rejects(publishReviewedClassSite({ staging, checkout, subdirectory, repositoryInputs: ['README.md'], project: 'course', push: false }), /unreviewed changes/)
+        assert.equal(readFileSync(join(checkout, 'static', path), 'utf8'), 'unreviewed after preview')
+        assert.equal(existsSync(join(checkout, 'static/book/ready.html')), false)
+        assert.equal(execFileSync('git', ['-C', checkout, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }), '')
+        assert.equal(execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }), before)
+      } finally {
+        rmSync(checkout, { recursive: true, force: true })
+        rmSync(staging, { recursive: true, force: true })
+      }
+    }
+  }
+})
+
+test('the command whole-root path uses declared inputs and commits exactly the reviewed public inventory', async () => {
+  const checkout = classSite()
+  const staging = mkdtempSync(join(tmpdir(), 'tlda-ready-root-'))
+  try {
+    cpSync(join(checkout, 'static'), join(staging, 'static'), { recursive: true })
+    writeFileSync(join(staging, 'static/book/ready.html'), 'ready chapter')
+    writeFileSync(join(checkout, 'README.md'), 'unrelated input edit')
+    const result = await publishReviewedClassSite({ staging, checkout, subdirectory: '.', repositoryInputs: ['README.md'], project: 'course', push: false })
+    assert.equal(result.changed, true)
+    assert.equal(execFileSync('git', ['-C', checkout, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], { encoding: 'utf8' }).trim(), 'static/book/ready.html')
+    assert.equal(execFileSync('git', ['-C', checkout, 'show', 'HEAD:README.md'], { encoding: 'utf8' }), 'not part of the published tree')
+    assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'unrelated input edit')
+  } finally { rmSync(checkout, { recursive: true, force: true }); rmSync(staging, { recursive: true, force: true }) }
+})
+
+test('the commit boundary refuses retained or extra destination bytes changed after writing', async () => {
+  for (const kind of ['retained', 'destination-only']) {
+    const checkout = classSite()
+    const staging = mkdtempSync(join(tmpdir(), 'tlda-ready-commit-race-'))
+    try {
+      cpSync(join(checkout, 'static'), staging, { recursive: true })
+      writeFileSync(join(staging, 'book/ready.html'), 'ready chapter')
+      const publicationTree = (await publicationFileInventory(staging, undefined, { gitObjects: true })).map(file => ({ ...file, path: `static/${file.path}` }))
+      const exactPaths = publicationTree.map(file => file.path)
+      await writePublishedTree({ staging, checkout, subdirectory: 'static' })
+      writeFileSync(join(checkout, 'static/book', kind === 'retained' ? 'withdrawn.html' : 'extra.html'), 'unreviewed after writing')
+      const before = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
+      await assert.rejects(commitAndPushClassSite({ checkout, subdirectory: 'static', project: 'course', push: false, exactPaths, publicationTree }), /Destination public bytes differ/)
+      assert.equal(execFileSync('git', ['-C', checkout, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }), '')
+      assert.equal(execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }), before)
+    } finally { rmSync(checkout, { recursive: true, force: true }); rmSync(staging, { recursive: true, force: true }) }
   }
 })
 
@@ -168,7 +304,7 @@ test('whole publication retry sends only the single exact reviewed commit after 
     const pending = execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
     assert.notEqual(pending, before)
     assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), before)
-    await assert.rejects(commitAndPushClassSite({ ...options, publicationTree: publicationTree.map(file => ({ ...file, blob: 'b'.repeat(40) })) }), /Committed public bytes differ/)
+    await assert.rejects(commitAndPushClassSite({ ...options, publicationTree: publicationTree.map(file => ({ ...file, blob: 'b'.repeat(40) })) }), /Destination public bytes differ/)
     assert.equal(execFileSync('git', ['-C', bare, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim(), before)
     rmSync(hook)
     const retried = await commitAndPushClassSite(options)

@@ -26,7 +26,7 @@ import {
 import { tldaFetch } from '../shared/http-client.mjs'
 import { daemonLifecycleSocketPath, daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { DEV_COMMANDS } from './lib/dev-commands.mjs'
-import { checkoutRemoteUrl, classSiteRefusal, commitAndPushClassSite, configuredPublicationTarget, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree, writePublishedTree } from './lib/publish-class-site.mjs'
+import { checkoutRemoteUrl, classSiteRefusal, configuredPublicationTarget, publicationWorkflowInputs, publishFilePreview, publishReviewedClassSite, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree } from './lib/publish-class-site.mjs'
 import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { surfaceServesPublishRawApp } from './lib/publish-capability.mjs'
 import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl } from './lib/share-url.mjs'
@@ -685,13 +685,42 @@ async function cmdPromote() {
  * It refuses loudly rather than publishing something else. A publish that did
  * not publish, reported as one that did, is the failure this replaces.
  */
+async function cmdPublishFilePreview(name, site, remote = 'origin') {
+  if (!site.checkout || !site.from || site.subdirectory === undefined) throw new Error(`cli.yaml classSites.${name} must explicitly name checkout, from and subdirectory; nothing published`)
+  if (getPositional(1)) throw new Error('Usage from the linked index checkout: tlda project publish [git-remote]')
+  const checkout = resolve(site.checkout)
+  const remoteUrl = await checkoutRemoteUrl(checkout, remote)
+  if (!remoteUrl) throw new Error(`The configured publication checkout has no Git remote named ${remote}; nothing published`)
+  if (classSiteRefusal(remoteUrl) && !hasFlag('yes-the-class-site')) throw new Error('This remote is the student-facing site; use the configured test repository until publication is authorized. Nothing published.')
+  const release = await api('GET', `/api/projects/${encodeURIComponent(name)}/source/course-release.json`)
+    .then(value => typeof value === 'string' ? JSON.parse(value) : value).catch(() => null)
+  const target = configuredPublicationTarget(release)
+  if (target && !remoteIsConfiguredTarget(remoteUrl, target.repository)) throw new Error('The configured checkout remote does not match the course publication repository; nothing published')
+  const repositoryInputs = resolve(checkout, site.subdirectory) === checkout
+    ? await publicationWorkflowInputs({ checkout, workflow: target?.workflow }) : null
+  const result = await publishFilePreview({ project: name, fileBaseUrl: site.from, checkout, subdirectory: site.subdirectory,
+    remote, repositoryInputs, push: !hasFlag('no-push') })
+  const action = result.pushed ? 'Pushed' : result.changed ? 'Committed locally' : 'Already present locally'
+  console.log(`${action}: exact preview tree ${result.root} (${result.files} files).`)
+}
+
 async function cmdPublish() {
-  const name = getPositional(0)
+  const localConfig = loadCliConfig()
+  const legacyOptions = ['from', 'to', 'subdir', 'tree', 'to-preview', 'full-copy'].some(flag => hasFlag(flag))
+  if (!legacyOptions) {
+    const positional = getPositional(0)
+    if (positional && localConfig.classSites?.[positional]) return cmdPublishFilePreview(positional, localConfig.classSites[positional])
+    const inferred = await inferProjectName()
+    const fileSite = inferred ? localConfig.classSites?.[inferred] : null
+    if (fileSite) return cmdPublishFilePreview(inferred, fileSite, positional || 'origin')
+  }
+  const name = getPositional(0) || await inferProjectName()
   if (!name) {
-    console.error('Usage: tlda project publish <name> --from <preview> [--to <site-checkout>] [--subdir static] [--tree static|rendered] [--full-copy --to-preview-config <dir>] [--no-push] [--drop-missing]')
+    console.error('Usage: tlda project publish [name] --from <preview> [--to <site-checkout>] [--subdir static] [--tree static|rendered] [--full-copy --to-preview-config <dir>] [--no-push] [--drop-missing]')
     console.error('       tlda project publish <name> --from <preview> --to-preview <fly-app> [--to-preview-dir <path>] [--to-preview-machine <id>]')
     console.error('       …--to-preview <fly-app> --stage-to <dir>   build the copy here and stop, so it can be looked at before any box sees it')
     console.error('')
+    console.error('From a linked checkout, the project name can be omitted.')
     console.error('Sends what this environment is serving for <name> to the class site, or to the preview site.')
     process.exit(1)
   }
@@ -999,10 +1028,13 @@ async function cmdPublish() {
       console.log(carries)
       return
     }
-    await writePublishedTree({ staging, checkout, subdirectory, allowDeletions: hasFlag('drop-missing') })
-    const result = await commitAndPushClassSite({
+    const result = await publishReviewedClassSite({
+      staging,
       checkout,
       subdirectory,
+      allowDeletions: hasFlag('drop-missing'),
+      repositoryInputs: resolve(checkout, subdirectory) === resolve(checkout) && configured?.workflow
+        ? await publicationWorkflowInputs({ checkout, workflow: configured.workflow }) : null,
       project: name,
       revision: project.sourceRevision,
       push: !hasFlag('no-push'),
@@ -4434,7 +4466,7 @@ async function cmdConfig() {
     const value = getPositional(2)
     if (!key || !value) { console.error('Usage: tlda config set <key> <value>'); process.exit(1) }
     if (key !== 'browser') throw new Error('cli.yaml supports only the browser preference')
-    saveCliConfig({ browser: value })
+    saveCliConfig({ ...loadCliConfig(), browser: value })
     console.log(`Set ${key} = ${value}`)
   } else if (sub === 'get') {
     const key = getPositional(1)

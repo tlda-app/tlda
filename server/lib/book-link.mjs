@@ -37,9 +37,9 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
   if (!project || !into) throw new Error('linkBook requires project and into')
   const retained = items === null
     ? listArtifacts(project, branch, storeRoot)
-    : items.map(({ project: itemProject, root, branch: itemBranch }) => {
+    : items.map(({ project: itemProject, root, branch: itemBranch, buildId = null }) => {
       if (!itemProject || !root || !itemBranch) throw new Error('linkBook items require project, root and branch')
-      return readArtifact(itemProject, root, itemBranch, { storeRoot })
+      return readArtifact(itemProject, root, itemBranch, { buildId, storeRoot })
     }).filter(Boolean)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   mkdirSync(into, { recursive: true })

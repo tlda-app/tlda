@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, rm, cp, readFile, writeFile, readdir, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 
 import { promisify } from 'node:util'
 import { parse as parseYaml } from 'yaml'
@@ -35,7 +35,7 @@ const execFileAsync = promisify(execFileCb)
  * hash. A half-written site is worse than an old one — it is an old one with
  * holes in it, in front of a class — and a checkout is not a transaction.
  */
-export async function stagePublishedTree({ serverUrl, project, files, fetchImpl = fetch, headers = {}, half = 'static', layout = path => path }) {
+export async function stagePublishedTree({ serverUrl, project, files, fetchImpl = fetch, headers = {}, half = 'static', layout = path => path, fileBaseUrl = null }) {
   const staging = await mkdtemp(join(tmpdir(), `tlda-publish-${project}-`))
   // Which half of the publication the inventory's paths are relative to. A
   // single-half inventory lists `book/index.html` and the half is the prefix; a
@@ -44,8 +44,14 @@ export async function stagePublishedTree({ serverUrl, project, files, fetchImpl 
   const prefix = half ? `${encodeURIComponent(half)}/` : ''
   try {
     for (const file of files) {
-      const url = `${serverUrl.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${prefix}${file.path.split('/').map(encodeURIComponent).join('/')}?_tldaPublishRaw=1`
-      const response = await fetchImpl(url, { headers })
+      if (typeof file.path !== 'string' || /[\\\0]/.test(file.path) || file.path.split('/').some(part => !part || part === '.' || part === '..')) {
+        throw new Error('The publication inventory contains an unsafe relative path; nothing published')
+      }
+      const path = file.path.split('/').map(encodeURIComponent).join('/')
+      const url = fileBaseUrl
+        ? `${fileBaseUrl.replace(/\/$/, '')}/${path}?_tldaPublishRaw=1`
+        : `${serverUrl.replace(/\/$/, '')}/docs/${encodeURIComponent(project)}/${prefix}${path}?_tldaPublishRaw=1`
+      const response = await fetchImpl(url, fileBaseUrl ? { credentials: 'omit', redirect: 'error' } : { headers })
       if (!response.ok) throw new Error(`${file.path}: the server lists this file and serves ${response.status} for it at ${url}`)
       const bytes = Buffer.from(await response.arrayBuffer())
       const digest = createHash('sha256').update(bytes).digest('hex')
@@ -61,6 +67,33 @@ export async function stagePublishedTree({ serverUrl, project, files, fetchImpl 
     await rm(staging, { recursive: true, force: true })
     throw error
   }
+}
+
+/** The finished file-host tree is copied without selection, rebuild or patch. */
+export async function publishFilePreview({ fileBaseUrl, project, fetchImpl = fetch, ...destination }) {
+  const base = new URL(fileBaseUrl)
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || !base.pathname.endsWith('/')) {
+    throw new Error('The file preview must name its explicit HTTP(S) publication base ending in /')
+  }
+  const readInventory = async () => {
+    const response = await fetchImpl(new URL('.tlda-preview-manifest.json', base).href, { credentials: 'omit', redirect: 'error', cache: 'no-store' })
+    if (!response.ok) throw new Error(`The file preview cannot list its served tree: HTTP ${response.status} at ${base.href}`)
+    const inventory = await response.json()
+    if (inventory.version !== 1 || !Array.isArray(inventory.files) || !inventory.files.length) throw new Error('The file preview has no complete version-1 file inventory')
+    const files = inventory.files.map(({ path, size, sha256 }) => ({ path, size, sha256 }))
+    if (files.some(file => typeof file.path !== 'string' || !Number.isSafeInteger(file.size) || file.size < 0 || !/^[0-9a-f]{64}$/.test(file.sha256))
+      || new Set(files.map(file => file.path)).size !== files.length
+      || createHash('sha256').update(JSON.stringify(files)).digest('hex') !== inventory.rootSha256) throw new Error('The file preview inventory is incomplete or has a mismatched root hash')
+    return inventory
+  }
+  const inventory = await readInventory()
+  const { staging } = await stagePublishedTree({ project, files: inventory.files, fileBaseUrl: base.href, fetchImpl, half: '' })
+  try {
+    const recheck = await readInventory()
+    if (recheck.rootSha256 !== inventory.rootSha256) throw new Error(`The file preview changed during publication: ${inventory.rootSha256} to ${recheck.rootSha256}; nothing written`)
+    const result = await publishReviewedClassSite({ ...destination, staging, project, revision: inventory.rootSha256 })
+    return { ...result, root: inventory.rootSha256, files: inventory.files.length }
+  } finally { await rm(staging, { recursive: true, force: true }) }
 }
 
 /**
@@ -167,7 +200,7 @@ export async function wholePublicationPlan({ staging, checkout, repositoryInputs
 
 export async function publicationFileInventory(root, paths, { gitObjects = false } = {}) {
   const files = []
-  for (const path of [...new Set(paths)].sort()) {
+  for (const path of [...new Set(paths ?? await filesUnder(root))].sort()) {
     let content
     try { content = await readFile(join(root, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
     files.push({ path, sha256: createHash('sha256').update(content).digest('hex'), ...(gitObjects ? { blob: gitBlobId(content) } : {}) })
@@ -208,8 +241,9 @@ async function filesUnder(root, prefix = '', topEntries = null) {
   let entries
   try {
     entries = await readdir(root, { withFileTypes: true })
-  } catch {
-    return found
+  } catch (error) {
+    if (error.code === 'ENOENT') return found
+    throw error
   }
   for (const entry of entries) {
     if (topEntries && !topEntries.has(entry.name)) continue
@@ -374,6 +408,50 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
   return { destination, entries: (await readdir(destination)).length, removed: lost.length + droppable.length, withdrawn: droppable.length }
 }
 
+/** Write and commit a complete staged publication, never merge after preview. */
+export async function publishReviewedClassSite({ staging, checkout, subdirectory, allowDeletions = false, repositoryInputs = null, ...commitOptions }) {
+  const prefix = relative(resolve(checkout), resolve(checkout, subdirectory)).split(sep).join('/')
+  if (prefix === '..' || prefix.startsWith('../') || !prefix && !Array.isArray(repositoryInputs)) {
+    throw new Error('Reviewed publication requires a directory inside the checkout or declared repository inputs for the whole root. Nothing written.')
+  }
+  const isPublic = path => prefix ? underRoot(path, prefix) : !repositoryInputs.some(root => underRoot(path, root))
+  const destinationPath = path => prefix ? `${prefix}/${path}` : path
+  const git = async (...args) => (await execFileAsync('git', ['-C', checkout, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout
+  const reviewed = await publicationFileInventory(staging, undefined, { gitObjects: true })
+  if (!reviewed.length) throw new Error('The reviewed publication is empty; nothing written')
+  const tracked = (await repositoryPaths(checkout, '--cached')).filter(isPublic)
+  const incoming = reviewed.map(file => destinationPath(file.path))
+  const paths = [...new Set([...tracked, ...incoming])].sort()
+  const dirty = (await git('diff', 'HEAD', '--name-only', '--no-renames', '-z')).split('\0').filter(path => path && isPublic(path))
+  const local = [...await repositoryPaths(checkout, '--others', '--exclude-standard'),
+    ...await repositoryPaths(checkout, '--others', '--ignored', '--exclude-standard')].filter(isPublic)
+  const staged = (await git('diff', '--cached', '--name-only', '-z')).split('\0').filter(Boolean)
+  if (dirty.length || local.length || staged.length) {
+    throw new Error(`Publication checkout has unreviewed changes: ${[...new Set([...dirty, ...local, ...staged])].join(', ')}. Nothing written or staged.`)
+  }
+  // A symlinked destination parent must not redirect the writer outside Git.
+  const parts = prefix ? prefix.split('/') : []
+  for (let depth = 1; depth <= parts.length; depth++) {
+    const path = parts.slice(0, depth).join('/')
+    let info
+    try { info = await lstat(join(checkout, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`Publication directory conflicts with ${path}; nothing written`)
+  }
+  const ignoredCheck = execFileAsync('git', ['-C', checkout, 'check-ignore', '--no-index', '-z', '--stdin'], { encoding: 'utf8' })
+  ignoredCheck.child.stdin.end(incoming.join('\0') + '\0')
+  let ignored = ''
+  try { ignored = (await ignoredCheck).stdout } catch (error) { if (error.code !== 1) throw error }
+  if (ignored) throw new Error(`Reviewed publication paths are ignored: ${ignored.split('\0').filter(Boolean).join(', ')}; nothing written`)
+  const expected = reviewed.map(file => ({ ...file, path: destinationPath(file.path) }))
+  await writePublishedTree({ staging, checkout, subdirectory, allowDeletions, wholeTreeInputs: prefix ? null : repositoryInputs })
+  // Retained pages are already in reviewed. Destination-only bytes cannot be
+  // adopted here, including a change between writing and Git staging.
+  return commitAndPushClassSite({ ...commitOptions, checkout, subdirectory,
+    exactPaths: paths, publicationTree: expected,
+    ...(!prefix ? { publicationInputs: repositoryInputs,
+      publicationRoot: createHash('sha256').update(JSON.stringify(expected)).digest('hex') } : {}) })
+}
+
 /**
  * Commit and push the class site, reported in terms of the site rather than of
  * git.
@@ -384,6 +462,24 @@ export async function writePublishedTree({ staging, checkout, subdirectory, allo
  */
 export async function commitAndPushClassSite({ checkout, subdirectory, project, revision, remote = 'origin', branch = 'main', push = true, exactPaths = null, publicationRoot = null, publicationInputs = null, publicationTree = null }) {
   const git = async (...args) => (await execFileAsync('git', args, { cwd: checkout, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout
+  const prefix = relative(resolve(checkout), resolve(checkout, subdirectory)).split(sep).join('/')
+  if (publicationTree) {
+    if (!exactPaths || prefix === '..' || prefix.startsWith('../') || !prefix && !publicationRoot) throw new Error('Reviewed publication requires exact paths and a publication subdirectory or whole-root inventory')
+    if (publicationRoot && (!publicationInputs || !/^[a-f0-9]{64}$/.test(publicationRoot))) throw new Error('Whole publication requires exact reviewed paths, inputs, bytes and root')
+    const rootFiles = publicationRoot ? [...await repositoryPaths(checkout, '--cached'),
+      ...await repositoryPaths(checkout, '--others', '--exclude-standard'),
+      ...await repositoryPaths(checkout, '--others', '--ignored', '--exclude-standard')].filter(path => !publicationInputs.some(root => underRoot(path, root))) : undefined
+    const actual = await publicationFileInventory(publicationRoot ? checkout : resolve(checkout, subdirectory), rootFiles, { gitObjects: true })
+    const rows = files => files.map(({ path, sha256, blob }) => ({ path, sha256, blob })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+    const actualRows = rows(actual.map(file => ({ ...file, path: publicationRoot ? file.path : `${prefix}/${file.path}` })))
+    const expectedRows = rows(publicationTree)
+    if (JSON.stringify(actualRows) !== JSON.stringify(expectedRows)) {
+      const before = new Map(expectedRows.map(file => [file.path, file]))
+      const after = new Map(actualRows.map(file => [file.path, file]))
+      const changed = [...new Set([...before.keys(), ...after.keys()])].filter(path => JSON.stringify(before.get(path)) !== JSON.stringify(after.get(path)))
+      throw new Error(`Destination public bytes differ from the exact reviewed tree at ${changed.join(', ')}; nothing staged or committed`)
+    }
+  }
   let pendingCommit = null
   if (publicationRoot) {
     if (!exactPaths || !publicationInputs || !publicationTree || !/^[a-f0-9]{64}$/.test(publicationRoot)) throw new Error('Whole publication requires exact reviewed paths, inputs, bytes and root')
@@ -403,14 +499,14 @@ export async function commitAndPushClassSite({ checkout, subdirectory, project, 
       }
     }
   }
-  const verifyCommittedPublication = async () => {
-    if (!publicationRoot) return
-    const records = (await git('ls-tree', '-r', '--full-tree', '-z', 'HEAD')).split('\0').filter(Boolean)
+  const verifyCommittedPublication = async (tree = 'HEAD') => {
+    if (!publicationTree) return
+    const records = (await git('ls-tree', '-r', '--full-tree', '-z', tree)).split('\0').filter(Boolean)
     const actual = records.map(record => {
       const split = record.indexOf('\t')
       const [mode, type, blob] = record.slice(0, split).split(' ')
       return { path: record.slice(split + 1), blob, type, mode }
-    }).filter(file => !publicationInputs.some(root => underRoot(file.path, root)))
+    }).filter(file => publicationRoot ? !publicationInputs.some(root => underRoot(file.path, root)) : underRoot(file.path, prefix))
     if (actual.some(file => file.type !== 'blob' || file.mode !== '100644' && file.mode !== '100755')) throw new Error('Committed publication contains a link or non-file; nothing pushed')
     const sort = (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0
     const expected = publicationTree.map(({ path, blob }) => ({ path, blob })).sort(sort)
@@ -418,6 +514,8 @@ export async function commitAndPushClassSite({ checkout, subdirectory, project, 
     if (JSON.stringify(expected) !== JSON.stringify(committed)) throw new Error('Committed public bytes differ from the exact reviewed destination tree; nothing pushed')
   }
   if (exactPaths) {
+    const alreadyStaged = (await git('diff', '--cached', '--name-only', '-z')).split('\0').filter(Boolean)
+    if (alreadyStaged.some(path => !exactPaths.includes(path))) throw new Error('Unreviewed paths are staged; nothing committed')
     const temporary = await mkdtemp(join(tmpdir(), 'tlda-publication-paths-'))
     try {
       const pathspec = join(temporary, 'paths')
@@ -427,6 +525,7 @@ export async function commitAndPushClassSite({ checkout, subdirectory, project, 
     const allStaged = (await git('diff', '--cached', '--name-only', '-z')).split('\0').filter(Boolean)
     if (allStaged.some(path => !exactPaths.includes(path))) throw new Error('Unreviewed paths are staged; nothing committed')
   } else await git('add', '--all', '--', subdirectory)
+  if (publicationTree) await verifyCommittedPublication((await git('write-tree')).trim())
   const staged = (await git('diff', '--cached', '--name-only', '--', subdirectory)).split('\n').filter(Boolean)
   if (staged.length === 0) {
     await verifyCommittedPublication()
