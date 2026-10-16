@@ -230,7 +230,7 @@ test('picking a student pairs their answer with its own solution, and picking th
   // wide and the margin is outside it, so an answer put here is clipped — the
   // whole reason the parent hosts it.
   assert.equal(doc.querySelectorAll('.tlda-marking-answer').length, 0, 'the chapter is not holding it')
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'ana')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-position')?.textContent, '(1/2)')
   // The solution is moved, not copied — one of it, still the chapter's own.
   assert.equal(doc.querySelectorAll('.callout-solution').length, 2)
 
@@ -256,7 +256,7 @@ test('picking a second student replaces the first: one answer on screen at a tim
   await pickRow(chrome, 'bo')
 
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1, 'still exactly one pair')
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'bo')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-position')?.textContent, '(2/2)')
   assert.match(shown.current()!.textContent!, /bo/)
   assert.doesNotMatch(shown.current()!.textContent!, /ana/)
 })
@@ -465,15 +465,16 @@ test('loading and missing answer are distinct, and retry keeps the same student'
   const chrome = chromeFor(doc)
   await openList(chrome)
   await pickRow(chrome, 'ana')
-  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — Loading answer/)
+  assert.match(chrome.querySelector('.tlda-marking-pick-label')!.textContent!, /Ana — Loading answer/)
   resolve(null)
   await settle()
-  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — No rendered answer for exr-a/)
+  assert.match(chrome.querySelector('.tlda-marking-pick-label')!.textContent!, /Ana — No rendered answer for exr-a/)
   const retry = [...chrome.querySelectorAll('button')].find(button => button.textContent === 'Retry answer')!
   assert.equal(retry.hidden, false)
   retry.click()
   await settle()
-  assert.equal(chrome.querySelector('[role=status]')!.textContent, 'Ana')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-position')!.textContent, '(1/1)')
+  assert.equal(chrome.querySelector<HTMLElement>('.tlda-marking-pick-label')!.hidden, true)
   assert.match(shown.at(-1)!, /Ana complete answer/)
   assert.equal(picks, 1, 'retry must not start another marking recording')
 })
@@ -488,7 +489,7 @@ test('an answer fetch failure names the failure instead of claiming an absent an
   const chrome = chromeFor(doc)
   await openList(chrome)
   await pickRow(chrome, 'ana')
-  assert.match(chrome.querySelector('[role=status]')!.textContent!, /Ana — Answer page refused \(HTTP 403\)/)
+  assert.match(chrome.querySelector('.tlda-marking-pick-label')!.textContent!, /Ana — Answer page refused \(HTTP 403\)/)
   assert.equal(chrome.querySelector('.tlda-marking-pair'), null)
 })
 
@@ -630,7 +631,7 @@ test('a click outside closes the list and changes nothing', async () => {
   await settle()
 
   assert.equal(chrome.querySelector('.tlda-marking-pick-list')?.hasAttribute('hidden'), true)
-  assert.equal(chrome.querySelector('.tlda-marking-pick-label')?.textContent, 'ana', 'ana is still the pick')
+  assert.equal(chrome.querySelector('.tlda-marking-pick-position')?.textContent, '(1/2)', 'ana is still the pick')
   assert.equal(doc.querySelectorAll('.tlda-marking-pair').length, 1)
   assert.match(shown.current()!.textContent!, /ana/)
 })
@@ -693,7 +694,7 @@ test('picking a student opens a closed solution callout', async () => {
   assert.equal(collapse.classList.contains('show'), true, 'the body opens')
   assert.equal(header.classList.contains('collapsed'), false, 'the header unmarks')
   assert.equal(header.getAttribute('aria-expanded'), 'true')
-  assert.equal(solution.querySelector('.tlda-marking-pick-label')?.textContent, 'ana')
+  assert.equal(solution.querySelector('.tlda-marking-pick-position')?.textContent, '(1/2)')
 })
 
 test('picking another student opens it too', async () => {
@@ -721,7 +722,7 @@ test('picking another student opens it too', async () => {
 
   assert.equal(collapse.classList.contains('show'), true, 'the pick opens what it lands on')
   assert.equal(header.getAttribute('aria-expanded'), 'true')
-  assert.equal(solution.querySelector('.tlda-marking-pick-label')?.textContent, 'ana')
+  assert.equal(solution.querySelector('.tlda-marking-pick-position')?.textContent, '(1/2)')
 })
 
 test('hiding leaves the callout as it stands', async () => {
@@ -850,4 +851,100 @@ test('teardown puts the Bootstrap toggle back', () => {
   remove()
   assert.equal(header.getAttribute('data-bs-toggle'), 'collapse', 'restored at teardown')
   assert.equal(doc.querySelectorAll('.tlda-marking-pick').length, 0, 'chrome gone')
+})
+
+test('compact stepping is lazy and follows only submitted answers in chooser order', async () => {
+  const doc = chapter()
+  const picked: string[] = []
+  let loads = 0
+  installSolutionMarking(doc, {
+    answersFor: async id => { loads++; return answersFor(doc, ['zoe', 'ana', 'unlisted'])(id) },
+    rosterFor: rosterFor(['zoe', 'missing', 'ana']),
+    onPick: (_id, answer) => { picked.push(answer.studentId) },
+  })
+  const chrome = chromeFor(doc)
+  const [back, forward] = chrome.querySelectorAll<HTMLButtonElement>('.tlda-marking-pick-step')
+  const position = () => chrome.querySelector('.tlda-marking-pick-position')!.textContent
+  assert.equal(loads, 0)
+  assert.equal(position(), '(0/…)')
+  assert.equal(back.disabled, true)
+  forward.click()
+  await settle()
+  assert.deepEqual(picked, ['ana'])
+  assert.equal(position(), '(1/3)')
+  assert.equal(chrome.querySelector<HTMLElement>('.tlda-marking-pick-label')!.hidden, true,
+    'the loaded answer has no redundant name beside the position')
+  await openList(chrome)
+  assert.deepEqual(rows(chrome).filter(row => !row.disabled).map(row => row.dataset.tldaStudent), ['ana', 'zoe', 'unlisted'])
+  forward.click()
+  await settle()
+  forward.click()
+  await settle()
+  assert.deepEqual(picked, ['ana', 'zoe', 'unlisted'])
+  assert.equal(position(), '(3/3)')
+  assert.equal(forward.disabled, true)
+  back.click()
+  await settle()
+  assert.equal(picked.at(-1), 'zoe')
+  assert.equal(position(), '(2/3)')
+  assert.equal(loads, 1)
+})
+
+test('a protected take blocks arrows and dropdown selection without clearing its answer', async () => {
+  const doc = chapter()
+  let protectedTake = false
+  const shown: Array<string | null> = []
+  installSolutionMarking(doc, {
+    answersFor: answersFor(doc, ['ana', 'bo']),
+    canSelectStudent: () => !protectedTake,
+    onShow: (_id, answer) => { shown.push(answer?.studentId ?? null) },
+  })
+  const chrome = chromeFor(doc)
+  await openList(chrome)
+  await pickRow(chrome, 'ana')
+  protectedTake = true
+  const count = shown.length
+  chrome.querySelector<HTMLButtonElement>('[aria-label^="Next submitted"]')!.click()
+  await settle()
+  await openList(chrome)
+  await pickRow(chrome, 'bo')
+  assert.equal(shown.length, count, 'neither path clears or replaces the protected answer')
+  assert.equal(shown.at(-1), 'ana')
+  protectedTake = false
+  await pickRow(chrome, 'bo')
+  assert.equal(shown.at(-1), 'bo')
+})
+
+test('starting a take during a pending step keeps the selected student', async () => {
+  const doc = chapter()
+  let finish!: (value: MarkableAnswer[]) => void
+  let protectedTake = false
+  let picks = 0
+  installSolutionMarking(doc, {
+    answersFor: () => new Promise(resolve => { finish = resolve }),
+    canSelectStudent: () => !protectedTake,
+    onPick: () => { picks++ },
+  })
+  const chrome = chromeFor(doc)
+  chrome.querySelector<HTMLButtonElement>('[aria-label^="Next submitted"]')!.click()
+  protectedTake = true
+  finish(await answersFor(doc, ['ana'])('exr-a'))
+  await settle()
+  assert.equal(picks, 0)
+  assert.equal(chrome.querySelector('.tlda-marking-pick-position')!.textContent, '(0/1)')
+})
+
+test('a pending step cannot select an answer after marking is removed', async () => {
+  const doc = chapter()
+  let finish!: (value: MarkableAnswer[]) => void
+  let picks = 0
+  const { remove } = installSolutionMarking(doc, {
+    answersFor: () => new Promise(resolve => { finish = resolve }),
+    onPick: () => { picks++ },
+  })
+  chromeFor(doc).querySelector<HTMLButtonElement>('[aria-label^="Next submitted"]')!.click()
+  remove()
+  finish(await answersFor(doc, ['ana'])('exr-a'))
+  await settle()
+  assert.equal(picks, 0)
 })

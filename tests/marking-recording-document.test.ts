@@ -7,56 +7,76 @@ const root = new URL('../', import.meta.url)
 const read = (path: string) => readFileSync(new URL(path, root), 'utf8')
 // Undo only the recording-document carrier in memory for the countercase;
 // do not depend on which revision happens to be checked out when tests run.
-const before = (path: string) => {
-  const current = read(path)
-  const previous = path.endsWith('MarkingSticky.tsx')
-    ? current.replace('beginMarkingSticky(pick: MarkingPick)', 'beginMarkingSticky(projectName: string, pick: MarkingPick)')
-      .replace('startSticky(pick.solutionsDocKey,', 'startSticky(projectName,')
-    : current.replace('useSolutionChapterMarking(document, editorMounted, beginMarkingSticky)', 'useSolutionChapterMarking(document, editorMounted, pick => beginMarkingSticky(projectName, pick))')
+const before = (current: string) => {
+  const previous = current.replace('startSticky(pair.solutionsDocKey,', 'startSticky(projectName,')
   assert.notEqual(previous, current, 'the countercase must actually undo the recording-document fix')
   return previous
 }
 const parse = (source: string) => ts.createSourceFile('source.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const compile = (source: string) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
 
-// Execute the actual entry and its actual SvgDocument callback, with only the
-// recording start boundary replaced. No React canvas or substitute UI mounts.
-function startThroughCurrentCallback(stickySource: string, documentSource: string, previewProject: string, solutionsDocKey: string) {
-  const parsed = parse(stickySource)
-  const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node)
-    && ['marksOf', 'beginMarkingSticky'].includes(node.name?.text ?? '')).map(node => node.getText(parsed)).join('\n')
-    .replace(/export /g, '')
-  const calls: Array<{ doc: string; options: { inMine: boolean; marks: { assignmentId: string; problemId: string; studentId: string } } }> = []
-  const begin = new Function('startSticky', `${compile(functions)}; return beginMarkingSticky`)(
-    (doc: string, options: typeof calls[number]['options']) => { calls.push({ doc, options }) },
-  )
-  const document = parse(documentSource)
-  let callback = ''
+function selectedPair(solutionsDocKey: string) {
+  const source = parse(read('src/classroom/useSolutionChapterMarking.ts'))
+  let update = ''
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && node.expression.getText(document) === 'useSolutionChapterMarking') callback = node.arguments[2].getText(document)
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'setActivePairs'
+      && ts.isArrowFunction(node.arguments[0])) update = node.arguments[0].getText(source)
     ts.forEachChild(node, visit)
   }
-  visit(document)
-  assert.ok(callback, 'the real caller must supply the marking callback')
-  const onPick = new Function('beginMarkingSticky', 'projectName', `return (${callback})`)(begin, previewProject)
-  onPick({ solutionsDocKey, assignmentId: 'assignment-four', exerciseId: 'exr-table', studentId: 'existing-fake', displayName: 'Existing fake' })
-  assert.equal(calls.length, 1)
+  visit(source)
+  assert.ok(update, 'the actual answer-selection carrier must exist')
+  const select = new Function('exerciseId', 'answer', 'wrapper', 'markup', 'frameDocument', 'assignment', 'solutionsDocKey',
+    compile(`return (${update})`))('exr-table', { studentId: 'existing-fake', displayName: 'Existing fake', contentRef: 'submitted-paper' },
+    {}, '<p>answer</p>', {}, { id: 'assignment-four' }, solutionsDocKey)
+  return select([])[0]
+}
+
+// Execute the actual explicit Record callback, replacing only its recording
+// boundary. This is a namespace diagnostic, not rendered Record-button proof.
+function startThroughCurrentCallback(stickySource: string, previewProject: string, solutionsDocKey: string, status = 'idle') {
+  const parsed = parse(stickySource)
+  const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node)
+    && node.name?.text === 'marksOf').map(node => node.getText(parsed)).join('\n')
+    .replace(/export /g, '')
+  const calls: Array<{ doc: string; options: { inMine: boolean; marks: { assignmentId: string; problemId: string; studentId: string } } }> = []
+  let callback = ''
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'record') callback = node.initializer!.getText(parsed)
+    ts.forEachChild(node, visit)
+  }
+  visit(parsed)
+  assert.ok(callback, 'the explicit Record callback must exist')
+  const record = new Function('startSticky', 'getStickySession', 'setStickySession', 'open', 'editor', 'projectName',
+    compile(`${functions}; return (${callback})`))(
+    async (doc: string, options: typeof calls[number]['options']) => { calls.push({ doc, options }) },
+    () => ({ status }), () => { throw new Error('No warning was supplied') }, { current: null }, {}, previewProject,
+  )
+  record(selectedPair(solutionsDocKey), [], null)
+  assert.equal(calls.length, status === 'idle' ? 1 : 0)
   return calls[0]
 }
 
 test('a files preview records under its assignment solutions document; the preimage detects the wrong project', () => {
-  const old = startThroughCurrentCallback(before('src/classroom/MarkingSticky.tsx'), before('src/SvgDocument.tsx'), 'preview-book', 'course-solutions')
+  const source = read('src/classroom/MarkingSticky.tsx')
+  const old = startThroughCurrentCallback(before(source), 'preview-book', 'course-solutions')
   assert.equal(old.doc, 'preview-book', 'countercase actually reaches the old wrong recording namespace')
-  const current = startThroughCurrentCallback(read('src/classroom/MarkingSticky.tsx'), read('src/SvgDocument.tsx'), 'preview-book', 'course-solutions')
+  const current = startThroughCurrentCallback(source, 'preview-book', 'course-solutions')
   assert.equal(current.doc, 'course-solutions')
   assert.equal(current.options.inMine, true)
   assert.deepEqual(current.options.marks, { assignmentId: 'assignment-four', studentId: 'existing-fake', problemId: 'ans-exr-table', studentName: 'Existing fake' })
 })
 
 test('the ordinary same-document path keeps its recording document', () => {
-  for (const source of [before, read]) {
-    const current = startThroughCurrentCallback(source('src/classroom/MarkingSticky.tsx'), source('src/SvgDocument.tsx'), 'course-solutions', 'course-solutions')
+  const source = read('src/classroom/MarkingSticky.tsx')
+  for (const candidate of [before(source), source]) {
+    const current = startThroughCurrentCallback(candidate, 'course-solutions', 'course-solutions')
     assert.equal(current.doc, 'course-solutions')
+  }
+})
+
+test('Record does not replace an already active take', () => {
+  for (const status of ['starting', 'recording', 'wrapping']) {
+    assert.equal(startThroughCurrentCallback(read('src/classroom/MarkingSticky.tsx'), 'preview-book', 'course-solutions', status), undefined)
   }
 })
 

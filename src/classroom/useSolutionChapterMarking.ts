@@ -6,8 +6,8 @@
  * pick lists in `solutionMarking.ts`. It adds no surface of its own — a reader
  * who is not an instructor gets the chapter exactly as it has always rendered,
  * and an instructor gets the same chapter with a button on its solution
- * callouts. Picking a student from a button's list is what opens the marking
- * sticky (`MarkingSticky.tsx`); nothing else on this page shows an answer.
+ * callouts. Picking a student opens their answer for inspection; Record on
+ * that callout starts the marking sticky (`MarkingSticky.tsx`).
  *
  * Which assignment a chapter belongs to is asked of the record, not parsed out
  * of the path: `bookPageFile` is what setup wrote on the assignment, and a page
@@ -22,9 +22,10 @@ import { appendToken } from '../authToken'
 import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
 import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
-import { enableMarkingSelection, hasWrappedMarking, showMarkingStudent } from './markingSelection'
+import { enableMarkingSelection, showMarkingStudent } from './markingSelection'
 import { legacyMarkingAnswerId, submittedMarkingAnswer } from './markingExercise'
 import { CLASSROOM_SESSION_READY, privateCredentials } from './privateTransport'
+import { getStickySession, setStickySession } from '../sticky/stickySession'
 
 /** One student's answer to one exercise, picked on the solutions chapter. */
 export interface ActiveMarkingPair {
@@ -35,18 +36,10 @@ export interface ActiveMarkingPair {
   displayName: string
   contentRef: string
   assignmentId: string
+  solutionsDocKey: string
   wrapper: HTMLElement
   /** The answer, marked up to be rendered as a document of its own. */
   answerMarkup: string
-}
-
-/** A pick, as made: enough to start the sticky before the answer has loaded. */
-export interface MarkingPick {
-  exerciseId: string
-  studentId: string
-  displayName: string
-  assignmentId: string
-  solutionsDocKey: string
 }
 
 /** The rendered page of one student's handed-in work. */
@@ -126,8 +119,6 @@ function answerOrder(answers: ProblemAnswer[]): ProblemAnswer[] {
 export function useSolutionChapterMarking(
   document: SvgDocument | null,
   editorMounted: number,
-  /** Called inside the pick's own click, before the answer is fetched. */
-  onPick?: (pick: MarkingPick) => void,
 ) {
   // Every picked pair, one per exercise at most. Picking replaces that
   // exercise's entry; picking the shown student again removes it.
@@ -135,10 +126,6 @@ export function useSolutionChapterMarking(
   const [error, setError] = useState('')
   const [waiting, setWaiting] = useState(false)
   const retryRef = useRef<() => void>(() => {})
-  // The latest handler, read at pick time: the install below runs once per
-  // document and must not hold a stale one.
-  const onPickRef = useRef(onPick)
-  onPickRef.current = onPick
   useEffect(() => {
     if (!document || document.format !== 'html' || !editorMounted) return
     let cancelled = false
@@ -227,19 +214,16 @@ export function useSolutionChapterMarking(
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForFrame(frameDocument),
-            // A pick shows that student's wrapped sticky if there is one, as
-            // it is; otherwise it starts a new one, here, inside the press.
+            canSelectStudent: () => {
+              if (getStickySession().status === 'idle') return true
+              setStickySession({ error: 'Wrap or discard the current sticky before switching students or problems. Its marked work has been kept.' })
+              return false
+            },
+            // A pick shows saved feedback, or an answer ready to inspect.
+            // Recording is a separate explicit press on that answer.
             onPick: (exerciseId, answer) => {
               const problemId = `ans-${exerciseId}`
               showMarkingStudent(problemId, answer.studentId)
-              if (hasWrappedMarking(problemId, answer.studentId)) return
-              onPickRef.current?.({
-                exerciseId,
-                studentId: answer.studentId,
-                displayName: answer.displayName,
-                assignmentId: assignment.id,
-                solutionsDocKey,
-              })
             },
             onHide: exerciseId => showMarkingStudent(`ans-${exerciseId}`, null),
             onSelectStudent: studentId => {
@@ -274,6 +258,7 @@ export function useSolutionChapterMarking(
                   displayName: answer.displayName,
                   contentRef: answer.contentRef,
                   assignmentId: assignment.id,
+                  solutionsDocKey,
                   wrapper,
                   answerMarkup: markup,
                 }]

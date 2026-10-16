@@ -160,7 +160,7 @@ import { spatialDeckStripInView } from './shapes/document-pages'
 import { isPhoneViewport } from './phoneViewport'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
 import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
-import { MarkingSticky, beginMarkingSticky } from './classroom/MarkingSticky'
+import { MarkingSticky } from './classroom/MarkingSticky'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
 // config's licenseKey. Both come from the server-injected config (activeConfig).
@@ -872,7 +872,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   // The solution chapter's own marking affordance: arrows for an instructor,
   // nothing at all for anybody else.
   const { pairs: activeMarkingPairs, error: markingError, waiting: markingWaiting, retry: retryMarking } =
-    useSolutionChapterMarking(document, editorMounted, beginMarkingSticky)
+    useSolutionChapterMarking(document, editorMounted)
 
   // Divider diff: draw on the gap between columns to trigger word-level diff
   useDividerDiff(editorRef, projectName, shadowActiveVersion?.hash ?? null, shadowColumnX, shadowYOffset)
@@ -1493,9 +1493,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
           {markingWaiting && <div role="status">Checking the instructor session and assignment…</div>}
           {markingError && <div role="alert">{markingError} <button type="button" onClick={retryMarking}>Retry loading marking</button></div>}
         </>}
-        {/* Picking a student opens a marking sticky with the solution and the
-            answer on it (classroom/MarkingSticky.tsx); the sticky is returned
-            to the student from its own transport. */}
+        {/* Inspect a picked answer first; its Record button starts a marking
+            sticky, returned to the student from its own transport. */}
         {editorRef.current && (
           <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} />
         )}

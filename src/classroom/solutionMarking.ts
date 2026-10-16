@@ -8,12 +8,11 @@
  * not. Picking one student fetches their answer and hands its markup to
  * `onShow`; `MarkingSticky.tsx` then copies the solution and that answer, side
  * by side, into a sticky on the marker's own layer. Nothing is rendered here
- * beyond the button, the list and the name of the picked student.
+ * beyond the chooser, compact submitted-answer navigation and load status.
  *
- * ONE STUDENT AT A TIME. That is not a default, it is the requirement: he shows
- * a student their own work in class, on the projector, and nobody else's
- * answer may be on screen with it. There is deliberately no next or previous —
- * Skip rejected the pager by name — only the list and the pick.
+ * ONE STUDENT AT A TIME. He shows a student their own work in class, on the
+ * projector, and nobody else's answer may be on screen with it. The chooser
+ * and the compact previous/next controls select the same submitted answers.
  *
  * The pair's wrapper marks which solution is picked; the sticky reads the
  * solution's on-screen rectangle from it to place the copies.
@@ -115,16 +114,14 @@ export interface SolutionMarkingOptions {
   onShow?: (exerciseId: string, answer: MarkableAnswer | null, pair: HTMLElement | null, markup: string | null) => void
   /** A deliberate student choice, so the owner can clear its other frames. */
   onSelectStudent?: (studentId: string) => void
+  /** Refuse a user switch while marked work is still being recorded/saved. */
+  canSelectStudent?: () => boolean
   /**
    * The pick itself, called INSIDE the click, before anything is fetched.
    *
-   * The marking sticky's recording has to ask for the microphone while the
-   * browser still counts the press as a user gesture. Safari refuses a request
-   * made later with the same error a real denial carries (`recorder.ts`,
-   * `refusedForWantOfGesture`), and measured in WebKit on 2026-10-14 the
-   * request made after the answer had been fetched was refused every time, so
-   * no sticky ever opened and the pick cleared itself: Skip, in Safari, "there
-   * is no way to select". `onShow` still follows with the answer once loaded.
+   * Selects whose saved marking is visible immediately. It does not request
+   * the microphone: the answer's Record button owns that gesture. `onShow`
+   * follows with the answer once loaded.
    */
   onPick?: (exerciseId: string, answer: MarkableAnswer) => void
   /** The pick on this exercise went back to nobody: hidden by its reader, or cleared by a pick elsewhere. */
@@ -184,6 +181,16 @@ function installStyle(doc: Document) {
       padding: 0.1rem 0.35rem;
     }
     .${PICK_CLASS} .${PICK_CLASS}-label { opacity: 0.8; }
+    .${PICK_CLASS}-position { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .${PICK_CLASS}-step {
+      font: inherit;
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      color: inherit;
+      padding: 0 0.15rem;
+    }
+    .${PICK_CLASS}-step:disabled { opacity: 0.4; cursor: default; }
     /* Quarto dims the whole header, including an otherwise opaque open list. */
     .callout-solution > .callout-header:has(.${PICK_CLASS}-list:not([hidden])) {
       opacity: 1;
@@ -516,6 +523,8 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     let listOpen = false
     let listError = ''
     let selectionRequest = 0
+    let loadingChoices: Promise<void> | null = null
+    let disposed = false
 
     const chrome = doc.createElement('span')
     chrome.className = PICK_CLASS
@@ -530,6 +539,19 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     const label = doc.createElement('span')
     label.className = `${PICK_CLASS}-label`
     label.setAttribute('role', 'status')
+    const back = doc.createElement('button')
+    const forward = doc.createElement('button')
+    for (const step of [back, forward]) {
+      step.type = 'button'
+      step.className = `${PICK_CLASS}-step`
+    }
+    back.textContent = '‹'
+    forward.textContent = '›'
+    back.setAttribute('aria-label', `Previous submitted answer for ${exerciseId}`)
+    forward.setAttribute('aria-label', `Next submitted answer for ${exerciseId}`)
+    const position = doc.createElement('span')
+    position.className = `${PICK_CLASS}-position`
+    position.setAttribute('role', 'status')
     const retryAnswer = doc.createElement('button')
     retryAnswer.type = 'button'
     retryAnswer.textContent = 'Retry answer'
@@ -543,11 +565,36 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.setAttribute('role', 'listbox')
     list.setAttribute('aria-label', `Students' answers for ${exerciseId}`)
     list.hidden = true
-    chrome.append(button, label, retryAnswer, list)
+    chrome.append(button, back, position, forward, label, retryAnswer, list)
+
+    // Use the chooser's exact row order, including submissions outside the
+    // roll, and skip only its disabled "no answer" rows when stepping.
+    const choiceRows = () => {
+      const available = answers ?? []
+      const byId = new Map(available.map(answer => [answer.studentId, answer]))
+      const rows = roster?.length
+        ? [...roster].sort((a, b) => a.displayName.localeCompare(b.displayName))
+            .map(entry => ({ ...entry, has: byId.has(entry.studentId) }))
+        : available.map(answer => ({ studentId: answer.studentId, displayName: answer.displayName, has: true }))
+      const onRoll = new Set(rows.map(row => row.studentId))
+      for (const answer of available) if (!onRoll.has(answer.studentId)) {
+        rows.push({ studentId: answer.studentId, displayName: answer.displayName, has: true })
+      }
+      return rows
+    }
+    const renderNavigation = () => {
+      const ready = answers !== null && (!options.rosterFor || roster !== null)
+      const submitted = choiceRows().filter(row => row.has)
+      const index = submitted.findIndex(row => row.studentId === selectedId)
+      position.textContent = `(${index + 1}/${ready ? submitted.length : '…'})`
+      back.disabled = index <= 0
+      forward.disabled = ready && index >= submitted.length - 1
+    }
 
     const renderSelection = async () => {
       const request = ++selectionRequest
       const current = answers?.find(answer => answer.studentId === selectedId) ?? null
+      renderNavigation()
       retryAnswer.hidden = true
       label.textContent = current ? `${current.displayName} — Loading answer…` : ''
       label.hidden = !current
@@ -576,7 +623,8 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       // still the current one is allowed to land, or a slow student's work
       // appears beside the solution after he has already moved past them.
       if (request !== selectionRequest) return
-      label.textContent = element ? current.displayName : `${current.displayName} — No rendered answer for ${exerciseId} in this submission.`
+      label.textContent = element ? '' : `${current.displayName} — No rendered answer for ${exerciseId} in this submission.`
+      label.hidden = !!element
       retryAnswer.hidden = !!element
       if (element) pair(solution, doc)
       else unpair(solution)
@@ -598,6 +646,49 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       list.hidden = true
       button.setAttribute('aria-expanded', 'false')
     }
+
+    const selectStudent = (next: string | null) => {
+      if (disposed) return
+      if (options.canSelectStudent?.() === false) return
+      selectedId = next
+      const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
+      if (picked) options.onPick?.(exerciseId, picked)
+      else options.onHide?.(exerciseId)
+      options.onShow?.(exerciseId, null, null, null)
+      if (selectedId) {
+        clearOtherStudentAnswers(doc, selectedId)
+        options.onSelectStudent?.(selectedId)
+      }
+      closeList()
+      void renderSelection()
+    }
+
+    const loadChoices = async () => {
+      if (!loadingChoices) loadingChoices = (async () => {
+        if (answers === null) answers = await options.answersFor(exerciseId)
+        if (roster === null && options.rosterFor) roster = await options.rosterFor()
+      })().finally(() => { loadingChoices = null })
+      await loadingChoices
+      renderNavigation()
+    }
+
+    const step = async (delta: -1 | 1) => {
+      if (options.canSelectStudent?.() === false) return
+      try {
+        await loadChoices()
+        if (disposed) return
+        const submitted = choiceRows().filter(row => row.has)
+        const index = submitted.findIndex(row => row.studentId === selectedId)
+        const next = submitted[index + delta]
+        if (next) selectStudent(next.studentId)
+      } catch (error) {
+        listError = `Could not load answers and class roll: ${error instanceof Error ? error.message : String(error)}`
+        listOpen = true
+        renderList()
+      }
+    }
+    back.addEventListener('click', event => { event.stopPropagation(); void step(-1) })
+    forward.addEventListener('click', event => { event.stopPropagation(); void step(1) })
 
     const renderList = () => {
       list.hidden = !listOpen
@@ -626,25 +717,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         list.append(waiting)
         return
       }
-      const byId = new Map(answers.map(answer => [answer.studentId, answer]))
-      const rows: Array<{ studentId: string; displayName: string; has: boolean }> =
-        roster?.length
-          ? [...roster]
-              .sort((a, b) => a.displayName.localeCompare(b.displayName))
-              .map(entry => ({ ...entry, has: byId.has(entry.studentId) }))
-          : answers.map(answer => ({ studentId: answer.studentId, displayName: answer.displayName, has: true }))
-      if (roster?.length) {
-        // An answer whose student is not on the roll — dropped, renamed,
-        // recorded under another id — is still an answer. It goes at the end
-        // rather than nowhere, because the roll is how the list says who did
-        // NOT answer, and it must never hide someone who did.
-        const onRoll = new Set(rows.map(row => row.studentId))
-        for (const answer of answers) {
-          if (!onRoll.has(answer.studentId)) {
-            rows.push({ studentId: answer.studentId, displayName: answer.displayName, has: true })
-          }
-        }
-      }
+      const rows = choiceRows()
       if (!rows.length) {
         const empty = doc.createElement('button')
         empty.type = 'button'
@@ -672,20 +745,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
             event.stopPropagation()
             // Picking the shown student again hides them: the way back to
             // nobody is the same row, not a second control.
-            selectedId = row.studentId === selectedId ? null : row.studentId
-            // Still inside the press: the microphone is asked for here.
-            const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
-            if (picked) options.onPick?.(exerciseId, picked)
-            else options.onHide?.(exerciseId)
-            // The old answer stops being selected now, not when the next
-            // student's possibly slower fetch finishes.
-            options.onShow?.(exerciseId, null, null, null)
-            if (selectedId) {
-              clearOtherStudentAnswers(doc, selectedId)
-              options.onSelectStudent?.(selectedId)
-            }
-            closeList()
-            void renderSelection()
+            selectStudent(row.studentId === selectedId ? null : row.studentId)
           })
         }
         list.append(item)
@@ -722,10 +782,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         other.dispatchEvent(close)
       }
       try {
-        if (answers === null) answers = await options.answersFor(exerciseId)
-        if (roster === null && options.rosterFor) {
-          roster = await options.rosterFor()
-        }
+        await loadChoices()
       } catch (error) {
         listError = `Could not load answers and class roll: ${error instanceof Error ? error.message : String(error)}`
       }
@@ -759,6 +816,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     void renderSelection()
 
     cleanups.push(() => {
+      disposed = true
       selectionRequest++
       unpair(solution)
       doc.removeEventListener('click', onDocumentClick)

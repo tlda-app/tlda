@@ -83,6 +83,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   const selection = parseRecordingRef(ref)
   const recordingId = selection?.id ?? null
   const privateDraft = !!selection?.privateDraft
+  const restAtEnd = !!view.restAtEnd
 
   const [meta, setMeta] = useState<LoadedRecording | null>(null)
   const [store, setStore] = useState<TLStore | null>(null)
@@ -139,7 +140,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
         })
         setMeta(recording)
         setStore(frozenPlaybackStore(recording, shapeUtils))
-        setCurrentMs(0)
+        setCurrentMs(restAtEnd ? recording.duration_ms : 0)
         setPlaying(false)
         setHasAudio(!!recording.audioMime)
       })
@@ -158,7 +159,7 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
       preludeAudioRef.current = []
       segmentsRef.current = []
     }
-  }, [projectName, recordingId, privateDraft, loadAttempt, exporting])
+  }, [projectName, recordingId, privateDraft, loadAttempt, exporting, restAtEnd])
 
   /**
    * Put every audio element where the timeline is: the segment under `t`
@@ -298,7 +299,6 @@ export function useDocViewPlayback(projectName: string, ref: string | undefined,
   }, [muted, duration])
 
   const viewCamera = view.camera
-  const restAtEnd = !!view.restAtEnd
   const onEditorMount = useCallback((editor: Editor) => {
     if (!meta) return
     editor.updateInstanceState({ isReadonly: true })

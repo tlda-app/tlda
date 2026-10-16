@@ -1,6 +1,6 @@
 /**
- * Marking: picking a student's answer opens a sticky in the marker's own
- * layer, already holding the solution and the answer.
+ * Marking: picking a student's answer opens it for inspection. Record on the
+ * answer starts a sticky in the marker's own layer, holding solution and answer.
  *
  * Both are copied out of their documents whole (src/sticky/htmlSnapshot.ts),
  * unfolded, with their figures inlined, and placed in the sticky: the solution
@@ -9,49 +9,27 @@
  * so the frame is the bounding box of the two callouts and the ink together.
  * See docs/layer-to-frame.md.
  *
- * TWO MOMENTS. The sticky's recording starts inside the pick's own click
- * (`beginMarkingSticky`), because that is when the browser lets a page ask for
- * the microphone: Safari refuses the request made after the answer has been
- * fetched, with the same error a denial carries. The copies are placed when the
- * answer arrives (`MarkingSticky`), into the sticky that is already running.
- *
- * This is the whole of what a pick shows. There is no other rendering of a
- * student's answer on the page: when the sticky is wrapped or discarded, the
- * pick is cleared and the solution callout reads "no answer" again, so the
- * next pick on that exercise opens a fresh sticky.
+ * Inspection uses the same carried HTML, locally, without writing a shape or
+ * requesting a microphone. Record asks for the microphone in its own click
+ * (required by Safari), then hands those copies to the existing sticky path.
  */
 
-import { useEffect, useRef, useSyncExternalStore } from 'react'
-import { createShapeId, type Editor, type TLShapePartial } from 'tldraw'
-import type { ActiveMarkingPair, MarkingPick } from './useSolutionChapterMarking'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import { createShapeId, stopEventPropagation, useValue, type Editor, type TLShapePartial } from 'tldraw'
+import type { ActiveMarkingPair } from './useSolutionChapterMarking'
 import { ANSWER_DOCUMENT_CSS, clearStudentAnswers } from './solutionMarking'
 import { hasWrappedMarking } from './markingSelection'
-import { buildHtmlSnapshot } from '../sticky/htmlSnapshot'
-import { discardSticky, getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks } from '../sticky/stickySession'
+import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
+import { getStickySession, setStickySession, startSticky, subscribeStickySession, type StickyMarks } from '../sticky/stickySession'
+import { HtmlSnapshotBody } from '../shapes/HtmlSnapshotBody'
+import './MarkingSticky.css'
 
 /** Space between the solution and the answer, in the chapter's CSS pixels. */
 const GAP_CSS = 24
 
 function marksOf(pick: { assignmentId: string; studentId: string; exerciseId: string; displayName: string }): StickyMarks {
   return { assignmentId: pick.assignmentId, studentId: pick.studentId, problemId: `ans-${pick.exerciseId}`, studentName: pick.displayName }
-}
-
-/**
- * Start the marking sticky, inside the click that picked the student.
- *
- * Nothing is copied yet: the answer is still being fetched. The session
- * carries whose answer this is, so the copies that follow can tell they belong
- * to it, and so Return knows the student.
- */
-export function beginMarkingSticky(pick: MarkingPick): void {
-  void startSticky(pick.solutionsDocKey, { seed: [], inMine: true, marks: marksOf(pick) })
-}
-
-/** Whether the running sticky is the one this pair's pick started. */
-function sessionIsFor(pair: ActiveMarkingPair): boolean {
-  const session = getStickySession()
-  if (session.status === 'idle' || !session.marks) return false
-  return session.marks.studentId === pair.studentId && session.marks.problemId === `ans-${pair.exerciseId}`
 }
 
 /** The solution callout a pair wraps, as rendered in the chapter. */
@@ -86,35 +64,16 @@ function pageRectOf(element: HTMLElement, editor: Editor) {
   return { x: topLeft.x, y: topLeft.y, w, cssW: rect.width, pagePerCss: w / rect.width }
 }
 
-/**
- * Place the copies into the running sticky. False when they could not be
- * built, with the reason on the sticky bar; the sticky is then dropped, since
- * a marking sticky with nothing to mark is not one.
- */
-async function seedMarkingSticky(pair: ActiveMarkingPair, editor: Editor): Promise<boolean> {
-  const solution = solutionOf(pair)
-  const placed = solution ? pageRectOf(solution, editor) : null
-  if (!solution || !placed) {
-    discardSticky()
-    setStickySession({ error: `The solution to ${pair.exerciseId} is not on screen to copy, so no marking sticky was opened. Scroll it into view and pick ${pair.displayName} again.` })
-    return false
-  }
-  const chapter = solution.ownerDocument
-  const [solutionCopy, answerCopy] = await Promise.all([
-    buildHtmlSnapshot({ markup: solutionMarkup(solution), baseUrl: chapter.baseURI, chapter, cssW: placed.cssW }),
-    buildHtmlSnapshot({ markup: pair.answerMarkup, baseUrl: chapter.baseURI, chapter, cssW: placed.cssW, extraCss: [ANSWER_DOCUMENT_CSS] }),
-  ])
-  // The pick may have been discarded, or another one started, while the copies were built.
-  if (!sessionIsFor(pair)) return false
+function markingSeed(pair: ActiveMarkingPair, placed: NonNullable<ReturnType<typeof pageRectOf>>, solutionCopy: HtmlSnapshot, answerCopy: HtmlSnapshot): TLShapePartial[] {
   const { x, y, w, pagePerCss } = placed
-  const seed: TLShapePartial[] = [
+  return [
     {
       id: createShapeId(),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       type: 'html-snapshot' as any,
       x,
       y,
-      props: { w, h: solutionCopy.cssH * pagePerCss, cssW: solutionCopy.cssW, cssH: solutionCopy.cssH, html: solutionCopy.html, label: `Solution ${pair.exerciseId}` },
+      props: { w, h: solutionCopy.cssH * w / solutionCopy.cssW, cssW: solutionCopy.cssW, cssH: solutionCopy.cssH, html: solutionCopy.html, label: `Solution ${pair.exerciseId}` },
     },
     {
       id: createShapeId(),
@@ -122,61 +81,128 @@ async function seedMarkingSticky(pair: ActiveMarkingPair, editor: Editor): Promi
       type: 'html-snapshot' as any,
       x: x + w + GAP_CSS * pagePerCss,
       y,
-      props: { w, h: answerCopy.cssH * pagePerCss, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
+      props: { w, h: answerCopy.cssH * w / answerCopy.cssW, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
     },
   ]
-  // Page coordinates of the document's editor: the bar moves them into the layer.
-  setStickySession({ seed, seedFrom: editor })
-  const linked = [...solutionCopy.linked, ...answerCopy.linked]
-  if (linked.length) {
-    setStickySession({ error: `Copied with ${linked.length} part(s) still linked to where they came from, because they could not be fetched: ${linked.slice(0, 3).join('; ')}${linked.length > 3 ? '; …' : ''}` })
-  }
-  return true
 }
 
-export function MarkingSticky({ pairs, editor }: {
-  pairs: ActiveMarkingPair[]
+/** A local inspection of the carried answer; it never enters a synced store. */
+function MarkingAnswer({ pair, editor, onRecord }: {
+  pair: ActiveMarkingPair
   editor: Editor
+  onRecord: (pair: ActiveMarkingPair, seed: TLShapePartial[], warning: string | null) => void
 }) {
-  // Pairs are rebuilt as objects when picked, so an object never seen before is
-  // a pick — including picking the same student again.
-  const seen = useRef(new WeakSet<ActiveMarkingPair>())
-  // The pair whose sticky is open, so its pick can be cleared when it closes.
-  const open = useRef<ActiveMarkingPair | null>(null)
-  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
-
+  const [attempt, setAttempt] = useState(0)
+  const [prepared, setPrepared] = useState<{ pair: ActiveMarkingPair; attempt: number;
+    copies?: { solution: HtmlSnapshot; answer: HtmlSnapshot }; error?: string } | null>(null)
+  const current = prepared?.pair === pair && prepared.attempt === attempt ? prepared : null
+  const copies = current?.copies
+  const error = current?.error
+  // Follow the same page and camera as the native callout. Page-shape changes
+  // include the chapter's measured height after a callout opens or closes.
+  const layout = useValue('answer inspection position', () => ({
+    camera: editor.getCamera(), pages: editor.getCurrentPageShapes(),
+  }), [editor])
+  type Placement = NonNullable<ReturnType<typeof pageRectOf>> & { left: number; top: number; zoom: number }
+  const [placed, setPlaced] = useState<Placement | null>(null)
   useEffect(() => {
-    const fresh = pairs.filter(pair => !seen.current.has(pair))
-    for (const pair of fresh) seen.current.add(pair)
-    if (fresh.length !== 1) return
-    const pair = fresh[0]
-    // A student who already has a wrapped sticky: the pick showed it, as is.
-    if (hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) return
-    // Otherwise the pick started the sticky; if it is not running, the
-    // microphone was refused (the bar says so) or another sticky was open,
-    // and the pick has nothing to show.
-    if (!sessionIsFor(pair)) {
-      clearStudentAnswers(pair.wrapper.ownerDocument)
-      return
-    }
-    void seedMarkingSticky(pair, editor).then(seeded => {
-      if (seeded) open.current = pair
-      else clearStudentAnswers(pair.wrapper.ownerDocument)
+    // Measure after the canvas applies its camera/page transforms to the DOM,
+    // rather than inside the state reaction that precedes those transforms.
+    const frame = requestAnimationFrame(() => {
+      const solution = solutionOf(pair)
+      const rect = solution && pageRectOf(solution, editor)
+      if (!rect) { setPlaced(null); return }
+      const position = editor.pageToViewport({ x: rect.x + rect.w + GAP_CSS * rect.pagePerCss, y: rect.y })
+      setPlaced({ ...rect, left: position.x, top: position.y, zoom: editor.getZoomLevel() })
     })
-  }, [pairs, editor])
+    return () => cancelAnimationFrame(frame)
+  }, [editor, pair, layout])
+  useEffect(() => {
+    let cancelled = false
+    const solution = solutionOf(pair)
+    const rect = solution && pageRectOf(solution, editor)
+    if (!solution || !rect) return
+    const chapter = solution.ownerDocument
+    void Promise.all([
+      buildHtmlSnapshot({ markup: solutionMarkup(solution), baseUrl: chapter.baseURI, chapter, cssW: rect.cssW }),
+      buildHtmlSnapshot({ markup: pair.answerMarkup, baseUrl: chapter.baseURI, chapter, cssW: rect.cssW,
+        extraCss: [ANSWER_DOCUMENT_CSS, '.tlda-marking-answer-header { padding-inline-end: 6rem !important; }'] }),
+    ]).then(([solution, answer]) => {
+      if (!cancelled) setPrepared({ pair, attempt, copies: { solution, answer } })
+    }).catch(failure => {
+      if (!cancelled) setPrepared({ pair, attempt, error: `The answer could not be prepared: ${(failure as Error).message}` })
+    })
+    return () => { cancelled = true }
+  }, [pair, editor, attempt])
+
+  if (!placed) return null
+  const answer = copies?.answer
+  const linked = copies ? [...copies.solution.linked, ...copies.answer.linked] : []
+  const start = () => {
+    const solution = solutionOf(pair)
+    const current = solution && pageRectOf(solution, editor)
+    if (!copies || !current) return
+    // No fetch/await before this callback: the Record click is the microphone
+    // gesture. Coordinates are measured again after the reader's setup/pan.
+    const warning = linked.length
+      ? `Copied with ${linked.length} part(s) still linked to where they came from, because they could not be fetched: ${linked.slice(0, 3).join('; ')}${linked.length > 3 ? '; …' : ''}`
+      : null
+    onRecord(pair, markingSeed(pair, current, copies.solution, copies.answer), warning)
+  }
+  return createPortal(
+    <div className="tlda-marking-inspection" style={{ left: placed.left, top: placed.top, width: placed.w,
+      height: answer ? answer.cssH * placed.w / answer.cssW : undefined,
+      transform: `scale(${placed.zoom})` }}>
+      {answer ? <HtmlSnapshotBody shape={{ id: '', type: 'html-snapshot', props: {
+        w: placed.w, h: answer.cssH * placed.w / answer.cssW, cssW: answer.cssW,
+        cssH: answer.cssH, html: answer.html, label: pair.displayName,
+      } }} /> : <div role={error ? 'alert' : 'status'}>{error || `Preparing ${pair.displayName}’s answer…`}
+        {error && <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry answer</button>}
+      </div>}
+      {answer && <button className="tlda-marking-record" type="button" onPointerDown={stopEventPropagation}
+        onPointerUp={stopEventPropagation} onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation}
+        onClick={event => { event.stopPropagation(); start() }}>Record</button>}
+      {linked.length > 0 && <div className="tlda-marking-inspection-warning" role="status">
+        {linked.length} part(s) could not be embedded and remain linked: {linked.slice(0, 3).join('; ')}
+      </div>}
+    </div>, editor.getContainer(),
+  )
+}
+
+export function MarkingSticky({ pairs, editor }: { pairs: ActiveMarkingPair[]; editor: Editor }) {
+  const open = useRef<{ pair: ActiveMarkingPair; recorded: boolean } | null>(null)
+  const session = useSyncExternalStore(subscribeStickySession, getStickySession)
 
   // The session ended. Wrapped, the sticky stays on screen under its pick.
   // Discarded, there is nothing to show and the pick goes back to nobody.
   // The wrapped shape lands in the layer a moment after the session ends,
   // so the question is asked after that moment.
   useEffect(() => {
-    if (session.status !== 'idle' || !open.current) return
-    const pair = open.current
+    if (!open.current) return
+    if (session.status === 'recording') open.current.recorded = true
+    if (session.status !== 'idle') return
+    const { pair, recorded } = open.current
     open.current = null
+    // A refused microphone leaves the inspected answer and Record available.
+    if (!recorded) return
     const timer = window.setTimeout(() => {
       if (!hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) clearStudentAnswers(pair.wrapper.ownerDocument)
     }, 500)
     return () => window.clearTimeout(timer)
   }, [session.status])
-  return null
+
+  const record = (pair: ActiveMarkingPair, seed: TLShapePartial[], warning: string | null) => {
+    if (getStickySession().status !== 'idle') return
+    open.current = { pair, recorded: false }
+    void startSticky(pair.solutionsDocKey, { seed, seedFrom: editor, inMine: true, marks: marksOf(pair) }).then(() => {
+      const active = getStickySession()
+      if (warning && active.status === 'recording' && active.doc === pair.solutionsDocKey
+        && active.marks?.studentId === pair.studentId && active.marks.problemId === `ans-${pair.exerciseId}`) {
+        setStickySession({ error: warning })
+      }
+    })
+  }
+  if (session.status !== 'idle') return null
+  return <>{pairs.filter(pair => !hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)).map(pair =>
+    <MarkingAnswer key={`${pair.exerciseId}:${pair.studentId}`} pair={pair} editor={editor} onRecord={record} />)}</>
 }
