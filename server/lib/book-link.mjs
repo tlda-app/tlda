@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import { listArtifacts, readArtifact } from './build-artifacts.mjs'
+import { describeArtifactMiss, listArtifacts, resolveArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
 
 // The app's page size for rendered HTML, matching `format-builders.mjs`'s html
@@ -35,11 +35,25 @@ const HTML_PAGE_HEIGHT = 1000
  */
 export function linkBook({ project, branch = 'main', declaredRoots = [], declaredEntries = null, outputs = null, into, storeRoot = null, items = null, log = console.log }) {
   if (!project || !into) throw new Error('linkBook requires project and into')
+  // A ROOT WHOSE COMPILED BYTES ARE GONE LINKS AS UNBUILT, which is the
+  // behaviour already below for a root with no artifact at all: an entry
+  // marked `built: false`. Linking must never cause compilation, so this does
+  // not rebuild; it reports, and the build that asked for the link is the one
+  // that recompiles the root. Raising here took down the link of every root
+  // because one root's cache was gone.
+  const onMiss = miss => log(`[link] ${miss.root}: ${describeArtifactMiss(miss)}; linking it as unbuilt`)
   const retained = items === null
-    ? listArtifacts(project, branch, storeRoot)
+    ? listArtifacts(project, branch, storeRoot, { onMiss })
     : items.map(({ project: itemProject, root, branch: itemBranch, buildId = null }) => {
       if (!itemProject || !root || !itemBranch) throw new Error('linkBook items require project, root and branch')
-      return readArtifact(itemProject, root, itemBranch, { buildId, storeRoot })
+      // The item names the exact build its chooser resolved, and the linker
+      // stays a read of that choice: substituting the newest retained build
+      // here would serve bytes nobody selected. Bytes gone report their miss
+      // and the root links as unbuilt; falling back belongs to whoever
+      // chooses, as it does in preview's readIntegrationArtifact.
+      const held = resolveArtifact(itemProject, root, itemBranch, { buildId, storeRoot })
+      if (held?.miss) { onMiss(held); return null }
+      return held
     }).filter(Boolean)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
   mkdirSync(into, { recursive: true })

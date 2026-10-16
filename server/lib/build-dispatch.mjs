@@ -27,6 +27,7 @@ import { boundPreviewIntegrationOptions, refreshPreviewFromIntegration } from '.
 import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
+import { listArtifactCacheMisses } from './build-artifacts.mjs'
 import { writeSentinel } from './sentinel.mjs'
 import { finalizeBuildVersion } from './build-runner.mjs'
 import { currentVersion, ensureShadowRepo } from './shadow-repo.mjs'
@@ -1935,6 +1936,113 @@ export async function rerunFailedRevision(project, expectedRevision) {
   return {
     ok: true, state: primary.state, previousState: primary.previousState, revision: sourceRevision, retried,
     ...(expectedRevision !== undefined ? { submissionId: primary.id } : {}),
+  }
+}
+
+/**
+ * Recompile the roots whose retained compiled output has gone missing.
+ *
+ * COMPILED OUTPUT IS A CACHE. Removing its bytes has to cause recompilation,
+ * not wedge the project — and before this it wedged the project, because every
+ * reader of the store raised. The readers now answer "no retained build" for a
+ * root whose bytes are gone, which is already the answer that makes
+ * `ordinaryRootsToCompile` compile that root. What was still missing is a way
+ * to ASK for the repair without editing source: a revision that has already
+ * been accepted and built cannot be re-submitted, since identical bytes produce
+ * an identical revision and the source transaction treats that as a no-op.
+ *
+ * NOT A SECOND SCHEDULER, and not a general rebuild API. It re-admits the
+ * project's accepted revision through the one transition `admitBuild` already
+ * implements under `retryTerminal`, exactly as `rerunFailedRevision` does for a
+ * failed one. The only thing it adds is the justification for re-admitting a
+ * revision whose build COMPLETED, which `rerunFailedRevision` deliberately
+ * refuses: a measured cache miss. No miss, no admission — so this cannot become
+ * the "rebuild whenever you like" verb that refusal exists to prevent.
+ *
+ * WHICH REVISION IT BUILDS, and the distinction matters. It builds the
+ * project's ACCEPTED revision — what the server has, what the published head
+ * names — never the daemon checkout's branch head, which is what
+ * `rebuildLinkedProject` publishes and which would drag unrelated working-tree
+ * edits into a cache repair.
+ *
+ * It does NOT reproduce the lost build. The retained artifact a repair replaces
+ * was usually built at an ancestor revision — that is the point of retaining
+ * per root: a chapter nobody touched keeps the artifact it got three revisions
+ * ago — and `admitBuild` refuses any revision the published head is not an
+ * ancestor of, settling it `killed / needs-rebase`. So the recompiled artifact
+ * is a NEW build with its own id and its own source revision, and this reports
+ * the build it stands in for rather than presenting it as the same one. An
+ * exact historical build, asked for by build id, is not repairable here at all.
+ *
+ * COALESCING IS THE QUEUE'S, not a second mechanism: the store holds one row
+ * per `(project, revision)`, and a duplicate admission returns the row that
+ * exists. Two concurrent repairs of the same project collapse to one build, and
+ * a repair asked for while that revision is already pending or running joins it
+ * instead of displacing it.
+ */
+export async function rebuildMissingArtifacts(project, { branch = 'main' } = {}) {
+  if (!await readProject(project)) return { ok: false, reason: 'no-project' }
+  // Reads and classifies. Corrupt metadata raises out of here rather than being
+  // repaired by rendering over it.
+  const misses = listArtifactCacheMisses(project, branch, getProjectsDir())
+  const described = misses.map(miss => ({
+    root: miss.root,
+    cause: miss.cause,
+    lostBuildId: miss.buildId,
+    lostSourceRevision: miss.sourceRevision,
+    output: miss.output,
+  }))
+  if (misses.length === 0) return { ok: true, scheduled: false, reason: 'no-cache-miss', misses: [] }
+
+  const lifecycle = await sourceLifecycleStore(project)
+  const { sourceRevision } = projectRevisionStatus(lifecycle.listRevisionLifecycles(project))
+  if (!sourceRevision) return { ok: false, reason: 'no-accepted-revision', misses: described }
+
+  // GENUINELY UNAVAILABLE SOURCE STATE is its own answer, distinct from a cache
+  // miss: bytes that can be rendered again and bytes that cannot are different
+  // problems, and reporting the second as the first would schedule a build that
+  // must fail. Asked of the repository rather than assumed from the record.
+  const git = await lifecycle.gitRepository()
+  const unavailable = []
+  for (const entry of described) {
+    if (!entry.lostSourceRevision) {
+      unavailable.push({ ...entry, reason: 'no source revision is recorded for the lost build' })
+      continue
+    }
+    if (!(await git.readCommitMeta(entry.lostSourceRevision)).date) {
+      unavailable.push({ ...entry, reason: `revision ${entry.lostSourceRevision} is not in this project's source history` })
+    }
+  }
+
+  const queue = dispatcher()
+  const held = queue.store.get(project, sourceRevision)
+  if (!held) return { ok: false, reason: 'no-build-record', revision: sourceRevision, misses: described, unavailable }
+  // Already queued or running for this revision: that build will recompile the
+  // missing roots when it reaches the relevance pass, so joining it is the
+  // whole of the coalescing requirement. Displacing it would throw away work in
+  // flight to schedule the same work again.
+  if (['pending', 'running'].includes(held.state)) {
+    return {
+      ok: true, scheduled: false, reason: 'already-building', joined: held.id,
+      state: held.state, revision: sourceRevision, misses: described, unavailable,
+    }
+  }
+  const admitted = await queue.admitBuild(
+    project,
+    { revision: sourceRevision, daemonId: held.daemon_id, branch: held.branch, kind: held.kind },
+    { retryTerminal: true },
+  )
+  return {
+    ok: true,
+    scheduled: true,
+    revision: sourceRevision,
+    submissionId: admitted.id,
+    state: admitted.state,
+    previousState: held.state,
+    // Reported, never folded into the build's identity: these are the builds
+    // the recompiled artifacts stand in for, not builds that will be reproduced.
+    misses: described,
+    unavailable,
   }
 }
 

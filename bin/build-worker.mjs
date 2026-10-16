@@ -11,7 +11,7 @@ import { getBuildReporter, setBuildReporter, setBuildOutputSink } from '../serve
 import { initProjectStore, readProject, projectDir, sourceDir, sourceLifecycleStore, setProjectPathOverride } from '../server/lib/project-store.mjs'
 import { reasonWithStack } from '../server/lib/child-output.mjs'
 import { ordinaryRootsToCompile } from '../server/lib/build-quarto-project.mjs'
-import { readArtifact } from '../server/lib/build-artifacts.mjs'
+import { describeArtifactMiss, retainedArtifact } from '../server/lib/build-artifacts.mjs'
 import { buildDocument } from '../server/lib/build-document.mjs'
 import { buildProjectPartsView } from '../server/lib/project-parts-build.mjs'
 import { missingDeclaredMainFile, missingMainFileMessage, shouldBuildOnPush } from '../server/lib/build-decision.mjs'
@@ -276,11 +276,22 @@ async function renderRelevance(msg, lifecycle) {
       && ordinaryRoots.length > 0 && scopeChangedFiles.length > 0) {
       const relevanceSourceDir = sourceDir(msg.name)
       const rootDecisions = []
+      const cacheMisses = []
+      // MISSING COMPILED BYTES ARE A CACHE MISS, so the root reads as
+      // unretained and this decision keeps the revision rather than skipping
+      // it as "read by no root". `readArtifact` raised here instead, and the
+      // raise reached every declared root, not only the one that lost its
+      // bytes -- one evicted chapter refused the whole project's next build.
       const rootsToCompile = ordinaryRootsToCompile(
         ordinaryRoots,
         relevanceSourceDir,
         scopeChangedFiles,
-        root => !!readArtifact(msg.name, root, msg.branch || 'main'),
+        root => !!retainedArtifact(msg.name, root, msg.branch || 'main', {
+          onMiss: (miss) => {
+            cacheMisses.push({ root: miss.root, cause: miss.cause, buildId: miss.buildId, sourceRevision: miss.sourceRevision })
+            console.log(`[build-worker] ${msg.name}: ${describeArtifactMiss(miss)}; this root has no retained build`)
+          },
+        }),
         rootDecision => rootDecisions.push(rootDecision),
       )
       console.log(`[build-worker] ${msg.name}: ordinary-root relevance ${JSON.stringify({
@@ -291,6 +302,7 @@ async function renderRelevance(msg, lifecycle) {
         liveRootsIsArray: Array.isArray(msg.liveRoots),
         rootDecisions,
         rootsToCompile,
+        cacheMisses,
       })}`)
       otherDocument = rootsToCompile.length === 0
     }

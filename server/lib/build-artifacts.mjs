@@ -129,7 +129,15 @@ export function retainArtifact({ project, root, branch = 'main', fromDir, source
   // adds an artifact and never replaces one -- including a rebuild of the same
   // revision, which is a different build and gets its own identity.
   renameSync(staging, target)
-  writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
+  // `root` IS RECORDED HERE AS WELL AS IN PROVENANCE, and the duplication is
+  // the point: provenance lives inside the build directory, so when that whole
+  // directory is the thing that went missing the selection is all that is left
+  // to say which root lost its bytes. Without it a `build-missing` cache miss
+  // could name the root only by its on-disk slug, which is lossy -- the slug
+  // folds `/` and every other path character to `_`. Additive: a selection
+  // written before this simply has no `root`, and the lookup falls back to
+  // provenance exactly as it did.
+  writeFileSync(selectionPath(project, root, branch, storeRoot), `${JSON.stringify({ buildId, root, sourceRevision, selectedAt: new Date().toISOString() }, null, 2)}\n`)
   return { root, branch, buildId, sourceRevision, dir: target }
 }
 
@@ -163,7 +171,18 @@ export function referenceArtifactOnBranch({ project, root, fromBranch, toBranch,
   if (fromBranch === toBranch) throw new Error(`[artifact] ${root}: cannot reference ${fromBranch} from itself`)
   // Resolve against the SOURCE branch, so a transfer of something that is not
   // there fails here rather than leaving a selection pointing at nothing.
-  const held = readArtifact(project, root, fromBranch, { buildId, storeRoot })
+  const held = resolveArtifact(project, root, fromBranch, { buildId, storeRoot })
+  // A MISS IS STILL A REFUSAL HERE, and deliberately so: this writes a
+  // selection pointing at bytes on another branch, and bytes that are gone
+  // cannot be made available anywhere. Recompiling is the receiving branch's
+  // own build's business, not a transfer's. The cause travels with the
+  // refusal so the reader is not left to find out which of the two it was.
+  if (held?.miss) {
+    throw new Error(
+      `[artifact] ${root}: cannot make ${fromBranch}'s build available to ${toBranch}.`
+      + ` ${describeArtifactMiss(held)}`,
+    )
+  }
   if (!held) {
     throw new Error(
       `[artifact] ${root}: nothing retained on ${fromBranch}${buildId ? ` as ${buildId}` : ''},`
@@ -173,6 +192,7 @@ export function referenceArtifactOnBranch({ project, root, fromBranch, toBranch,
   mkdirSync(rootStoreDir(project, root, toBranch, storeRoot), { recursive: true })
   writeFileSync(selectionPath(project, root, toBranch, storeRoot), `${JSON.stringify({
     buildId: held.buildId,
+    root,
     sourceRevision: held.provenance.sourceRevision,
     // The branch whose store holds the bytes. Absent means this branch's own.
     fromBranch,
@@ -182,51 +202,129 @@ export function referenceArtifactOnBranch({ project, root, fromBranch, toBranch,
 }
 
 /**
- * The selected retained build of one root, or a named one.
+ * WHY A SELECTED BUILD HAS NO BYTES.
  *
- * `null` only when nothing is retained for that root. A retained artifact whose
- * provenance is unreadable throws rather than returning a guess.
+ * Compiled output is a cache: removing its bytes must cause recompilation, not
+ * break the document. These are the two ways bytes can be gone while the source
+ * history that produced them is untouched, and they differ in what survived to
+ * say which revision to rebuild:
+ *
+ * - `output-missing` — the build directory and its provenance are there and
+ *   only `output/` is gone, so the artifact still states its own revision.
+ * - `build-missing` — the whole build directory is gone. The revision comes
+ *   from the selection file instead, which records it beside the build id.
+ *
+ * NOT IN THIS LIST: corrupt metadata, which still throws. An unreadable or
+ * malformed selection, a selection naming no build, and unreadable provenance
+ * are not cache misses — they are a store that cannot say what it holds, and
+ * reading them as "never built" is how a corrupt store quietly becomes a full
+ * rebuild. That distinction is `35a26b62d`'s and it stands; what changes here
+ * is only that absent BYTES stop being counted among them.
+ *
+ * ALSO NOT IN THIS LIST: deliberate eviction. Nothing on disk distinguishes an
+ * evicted artifact from one that disappeared, because nothing evicts yet. The
+ * missing information is a marker written where the removal happens, naming who
+ * removed the bytes and when; it belongs to whatever does the evicting.
  */
-export function readArtifact(project, root, branch = 'main', { buildId = null, storeRoot = null } = {}) {
-  let id = buildId
-  // Which branch's store holds the bytes. The branch asked for, unless its
-  // selection says the artifact lives on another one.
-  let heldOn = branch
-  if (!id) {
-    const path = selectionPath(project, root, branch, storeRoot)
-    // ONLY genuine absence is ordinary. A selection file that exists and cannot
-    // be read, or is malformed, or names a build whose output is gone, is a
-    // broken retained selection — reported with its path. Returning null for
-    // those read as "never built", which is how a corrupt store would quietly
-    // become a full rebuild.
-    if (!existsSync(path)) return null
-    let text
-    try {
-      text = readFileSync(path, 'utf8')
-    } catch (error) {
-      throw new Error(`[artifact] ${root}: selection at ${path} is unreadable: ${error?.message || error}`)
-    }
-    let parsed
-    try {
-      parsed = JSON.parse(text)
-    } catch (error) {
-      throw new Error(`[artifact] ${root}: selection at ${path} is not valid JSON: ${error?.message || error}`)
-    }
-    id = parsed?.buildId || null
-    if (!id) throw new Error(`[artifact] ${root}: selection at ${path} names no build id`)
+
+/**
+ * A cache miss, as a sentence carrying what the process already knows: which
+ * build, which revision to rebuild from, and the path that is gone.
+ */
+export function describeArtifactMiss(miss) {
+  const revision = miss.sourceRevision ? `, built from ${miss.sourceRevision}` : ', and no source revision is recorded for it'
+  return `[artifact] ${miss.root}: selected build ${miss.buildId}${revision}, has no compiled output`
+    + ` (${miss.cause}; nothing at ${miss.output}${miss.selectionPath ? `, selected by ${miss.selectionPath}` : ''})`
+}
+
+function readSelection(project, root, branch, storeRoot) {
+  const path = selectionPath(project, root, branch, storeRoot)
+  // ONLY genuine absence is ordinary. A selection file that exists and cannot
+  // be read, or is malformed, or names no build, is a broken retained selection
+  // — reported with its path.
+  if (!existsSync(path)) return null
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    throw new Error(`[artifact] ${root}: selection at ${path} is unreadable: ${error?.message || error}`)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`[artifact] ${root}: selection at ${path} is not valid JSON: ${error?.message || error}`)
+  }
+  const buildId = parsed?.buildId || null
+  if (!buildId) throw new Error(`[artifact] ${root}: selection at ${path} names no build id`)
+  return {
+    path,
+    buildId,
+    // Recorded beside the build id since `retainArtifact` first wrote one, and
+    // it is what names the rebuild when the build directory itself is gone.
+    sourceRevision: typeof parsed?.sourceRevision === 'string' ? parsed.sourceRevision : null,
+    // The root's real source path, for the same reason. Absent in selections
+    // written before it was recorded.
+    root: typeof parsed?.root === 'string' && parsed.root ? parsed.root : null,
     // A SELECTION MAY POINT AT ANOTHER BRANCH'S BYTES. That is how a merged
     // source state keeps the artifact it already has without copying it --
     // `referenceArtifactOnBranch` writes `fromBranch`, and the lookup follows it.
     // Absent means this branch's own store, which is every selection a build
     // writes.
-    if (typeof parsed?.fromBranch === 'string' && parsed.fromBranch) {
-      heldOn = parsed.fromBranch
-    }
+    fromBranch: typeof parsed?.fromBranch === 'string' && parsed.fromBranch ? parsed.fromBranch : null,
+  }
+}
+
+/**
+ * The selected retained build of one root, or a named one — entry, miss, or
+ * nothing.
+ *
+ * Three outcomes, and they are three because the callers need to tell them
+ * apart: an ENTRY with its bytes; `null` when nothing is retained for this root
+ * at all; and a MISS when something is selected but its compiled output is
+ * gone. A miss carries everything a rebuild needs — root, branch, build id and
+ * source revision — so the caller can recompile rather than guess.
+ *
+ * Corrupt metadata still throws, from `readSelection` and `readProvenance`.
+ */
+export function resolveArtifact(project, root, branch = 'main', { buildId = null, storeRoot = null } = {}) {
+  let id = buildId
+  // Which branch's store holds the bytes. The branch asked for, unless its
+  // selection says the artifact lives on another one.
+  let heldOn = branch
+  let selection = null
+  if (!id) {
+    selection = readSelection(project, root, branch, storeRoot)
+    if (!selection) return null
+    id = selection.buildId
+    if (selection.fromBranch) heldOn = selection.fromBranch
   }
   const dir = artifactDir(project, root, heldOn, id, storeRoot)
   const output = join(dir, 'output')
   if (!existsSync(output)) {
-    throw new Error(`[artifact] ${root}: selected build ${id} has no output at ${output}`)
+    // Provenance only when the build directory survived. Reading it from a
+    // directory that is gone would invent the identity provenance exists to
+    // prevent; the selection file answers for the revision instead.
+    const retainedBuild = existsSync(dir)
+    const provenance = retainedBuild ? readProvenance(dir, `${root}@${id}`) : null
+    return {
+      miss: true,
+      cause: retainedBuild ? 'output-missing' : 'build-missing',
+      // PROVENANCE FIRST, then the selection, then what the caller asked for.
+      // The caller's `root` may be the on-disk slug -- `listArtifacts` and the
+      // miss listing below walk the store's directory names -- and a slug is
+      // not a path. The two recorded copies of the real path are preferred in
+      // the order of how much else had to survive for them to be there.
+      root: provenance?.root || selection?.root || root,
+      branch, buildId: id, heldOn, dir, output, provenance,
+      sourceRevision: provenance?.sourceRevision || selection?.sourceRevision || null,
+      // Set when the CALLER named the build. An exact historical build is not
+      // repairable by recompiling: a new render is a different build, and
+      // substituting it for the one that was asked for would be the silent
+      // substitution the retained store exists to prevent.
+      requestedBuildId: buildId || null,
+      selectionPath: selection?.path || null,
+    }
   }
   return {
     root, branch, buildId: id, dir, output,
@@ -236,6 +334,39 @@ export function readArtifact(project, root, branch = 'main', { buildId = null, s
     heldOn,
     provenance: readProvenance(dir, `${root}@${id}`),
   }
+}
+
+/**
+ * The selected retained build of one root, or a named one.
+ *
+ * `null` only when nothing is retained for that root. Unchanged contract: a
+ * caller that has not been taught what a cache miss is still gets the refusal
+ * it has always got, rather than a truthy record it would mistake for bytes.
+ * Callers that handle a miss call `resolveArtifact`.
+ */
+export function readArtifact(project, root, branch = 'main', options = {}) {
+  const resolved = resolveArtifact(project, root, branch, options)
+  if (resolved?.miss) throw new Error(describeArtifactMiss(resolved))
+  return resolved
+}
+
+/**
+ * The selected artifact when its bytes are there, and otherwise nothing —
+ * with the miss REPORTED, never swallowed.
+ *
+ * This is what "compiled output is a cache" means at a call site that asks
+ * whether a root has a retained build: missing bytes answer no, which is
+ * already the answer that makes `ordinaryRootsToCompile` recompile the root.
+ * `onMiss` is required in practice rather than optional in spirit — a miss
+ * that no one reports is the quiet full rebuild `35a26b62d` removed.
+ */
+export function retainedArtifact(project, root, branch = 'main', { storeRoot = null, onMiss = () => {} } = {}) {
+  const resolved = resolveArtifact(project, root, branch, { storeRoot })
+  if (resolved?.miss) {
+    onMiss(resolved)
+    return null
+  }
+  return resolved
 }
 
 /** Every retained build of one root. */
@@ -251,13 +382,45 @@ export function listRootArtifacts(project, root, branch = 'main', storeRoot = nu
     }))
 }
 
-/** The selected artifact of every retained root on one branch, for the linker. */
-export function listArtifacts(project, branch = 'main', storeRoot = null) {
+/**
+ * Every selected root on one branch whose compiled output is gone.
+ *
+ * The store's own branch directory is the enumeration -- one entry per root
+ * that has ever retained anything on this branch -- so this asks the same
+ * question `listArtifacts` asks and keeps the answers it throws away. It reads
+ * and classifies; it schedules nothing and removes nothing.
+ *
+ * Corrupt metadata is NOT swallowed into this list. A root whose selection or
+ * provenance cannot be read raises from `resolveArtifact`, because a store that
+ * cannot say what it holds is not a cache miss and must not be repaired by
+ * rendering over it.
+ */
+export function listArtifactCacheMisses(project, branch = 'main', storeRoot = null) {
+  const dir = join(artifactStoreDir(project, storeRoot), slug(branch))
+  if (!existsSync(dir)) return []
+  const misses = []
+  for (const entry of readdirSync(dir)) {
+    const resolved = resolveArtifact(project, entry, branch, { storeRoot })
+    if (resolved?.miss) misses.push(resolved)
+  }
+  return misses
+}
+
+/**
+ * The selected artifact of every retained root on one branch, for the linker.
+ *
+ * A root whose bytes are gone is LEFT OUT and reported through `onMiss`, which
+ * is the same answer `listRootArtifacts` has always given — it filters on
+ * `output/` existing. Raising instead took the whole link phase down for every
+ * root because one root's cache was gone, and `linkBook` already has the right
+ * behaviour for a root it cannot find: a visibly unbuilt entry.
+ */
+export function listArtifacts(project, branch = 'main', storeRoot = null, { onMiss = () => {} } = {}) {
   const dir = join(artifactStoreDir(project, storeRoot), slug(branch))
   if (!existsSync(dir)) return []
   const selected = []
   for (const entry of readdirSync(dir)) {
-    const held = readArtifact(project, entry, branch, { storeRoot })
+    const held = retainedArtifact(project, entry, branch, { storeRoot, onMiss })
     // Keyed by the slug on disk, so the provenance's own `root` is the
     // authoritative name — a directory name is a slug, not a path.
     if (held) selected.push({ ...held, root: held.provenance.root })

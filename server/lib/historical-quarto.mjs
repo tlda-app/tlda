@@ -100,8 +100,12 @@ export function doneRecordFor(name, hash7, root, renderer) {
   let record
   try {
     record = JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return null
+  } catch (error) {
+    // CORRUPT METADATA IS NOT A CACHE MISS. A marker that cannot be read
+    // cannot say which page it stands for, and rendering over it would
+    // silently decide that for it. Refused with its path, the same way a
+    // retained artifact refuses an unreadable provenance.
+    throw new Error(`[shadow] ${name}@${hash7}: render marker at ${path} is not valid JSON: ${error?.message || error}`)
   }
   if (!record?.page) return null
   return (record.renderer || 'quarto') === renderer ? record : null
@@ -117,7 +121,18 @@ export async function ensureHistoricalQuartoPage(name, hash7, root, log = consol
   if (!/^[0-9a-f]{7,40}$/i.test(String(hash7))) throw new Error(`version must be a commit hash; got ${JSON.stringify(hash7)}`)
   const dir = historicalQuartoDir(name, hash7)
   const cached = doneRecordFor(name, hash7, root, 'quarto')
-  if (cached) return { dir, page: cached.page }
+  if (cached) {
+    // THE MARKER IS NOT THE BYTES, and this is the whole of the cache rule on
+    // this surface: a rendered version is a CACHE of something the shadow
+    // history can produce again, so its bytes going missing has to cause a
+    // re-render rather than a confident answer about a page that is not there.
+    // Trusting the marker alone returned 200 from the compare route with a URL
+    // that 404s at the browser -- the failure surfacing one hop away from the
+    // thing that knew, and as a broken page rather than as a miss.
+    if (existsSync(join(dir, cached.page))) return { dir, page: cached.page }
+    log(`[shadow] ${name}@${hash7}: ${root} was rendered to ${cached.page} but those bytes are gone from ${dir}; rendering it again`)
+    rmSync(donePath(name, hash7, root), { force: true })
+  }
   const key = `${name}:${hash7}:${root}`
   if (!inFlight.has(key)) {
     inFlight.set(key, render(name, hash7, root, log).finally(() => inFlight.delete(key)))

@@ -23,7 +23,7 @@ import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 import { linkBook } from './book-link.mjs'
-import { listRootArtifacts, readArtifact } from './build-artifacts.mjs'
+import { describeArtifactMiss, listRootArtifacts, retainedArtifact } from './build-artifacts.mjs'
 import { declaredEntriesOfRevision } from './build-quarto-project.mjs'
 import { ROOT_REDIRECT, publicationRedirect } from './course-publication-build.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
@@ -48,13 +48,22 @@ function newestRetained(project, root, branch, storeRoot) {
 /**
  * The member's chosen artifact: its selection, else its newest retained
  * build. A member with neither is reported, never synthesized.
+ *
+ * A SELECTION WHOSE BYTES ARE GONE FALLS THROUGH to the newest retained build,
+ * which is the same fallback a member with no selection already takes, and
+ * `newestRetained` filters on `output/` existing so it cannot hand back
+ * another set of missing bytes. Preview refresh is non-fatal by contract, so
+ * raising here left the served tree untouched and said nothing about why — a
+ * member silently frozen at whatever it last published. The miss is carried
+ * out with the result instead.
  */
 export function readIntegrationArtifact(project, root, branch, storeRoot) {
-  const selected = readArtifact(project, root, branch, { storeRoot })
+  let miss = null
+  const selected = retainedArtifact(project, root, branch, { storeRoot, onMiss: (found) => { miss = found } })
   if (selected) return { entry: selected, via: 'selected' }
   const newest = newestRetained(project, root, branch, storeRoot)
-  if (newest) return { entry: newest, via: 'newest' }
-  return { entry: null, via: 'none' }
+  if (newest) return { entry: newest, via: 'newest', ...(miss ? { miss } : {}) }
+  return { entry: null, via: 'none', ...(miss ? { miss } : {}) }
 }
 
 /**
@@ -98,10 +107,14 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
   const missing = []
   const retainedAts = []
   for (const item of items) {
-    const { entry, via } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
-    if (!entry) missing.push({ ...item, reason: 'no retained artifact' })
+    const { entry, via, miss } = readIntegrationArtifact(item.project, item.root, branch, storeRoot)
+    // Said whether or not a fallback was found, because a member served from
+    // an older build than the one selected for it is a different fact from a
+    // member served from its selection, and the log is where that is read.
+    if (miss) log(`[preview-integration] ${item.project}: ${describeArtifactMiss(miss)}`)
+    if (!entry) missing.push({ ...item, reason: miss ? `selected build ${miss.buildId} has no compiled output (${miss.cause})` : 'no retained artifact' })
     else {
-      if (via === 'newest') log(`[preview-integration] ${item.project}: no selection; linking newest retained build ${entry.buildId}`)
+      if (via === 'newest') log(`[preview-integration] ${item.project}: ${miss ? `selected build ${miss.buildId} has no compiled output; linking` : 'no selection; linking'} newest retained build ${entry.buildId}`)
       // Carry the artifact just inspected, including a cross-branch reference.
       // The linker must not reread a selection which can move after preparation.
       linked.push({ ...item, branch: entry.heldOn || entry.branch, buildId: entry.buildId })

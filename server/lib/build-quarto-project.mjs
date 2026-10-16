@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { deckPageInfo, hasSlidesContainer, parseRevealSlides } from './slides-parser.mjs'
 import { compileQuartoRoot } from './build-quarto-root.mjs'
 import { childFailureDetail, streamChildOutput } from './child-output.mjs'
-import { newBuildId, readArtifact, retainArtifact } from './build-artifacts.mjs'
+import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } from './build-artifacts.mjs'
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
@@ -373,11 +373,32 @@ export async function buildQuartoProject(name, log = console.log, {
   // Absent a snapshot nothing changes: the passed declared/ordinary roots
   // stand exactly as before, which is the legacy contract.
   const declared = liveRoots !== null ? liveRoots : (declaredRoots || (ordinaryRoots || []))
+  // A ROOT WHOSE COMPILED BYTES ARE GONE HAS NO RETAINED BUILD, so it compiles
+  // — which is already what `ordinaryRootsToCompile` does with a `false` here
+  // (its `no-retained-artifact` branch). Reading the store with `readArtifact`
+  // raised instead, and the raise was not confined to the root that lost its
+  // bytes: this predicate runs for EVERY declared root, so one missing cache
+  // entry stopped the build of every other chapter in the project. Measured on
+  // a temp store: chapter A's bytes removed, and deciding what to compile for
+  // an unrelated edit to chapter B threw chapter A's error.
+  const cacheMisses = []
   const toCompile = liveRootsToCompile !== null
     ? liveRootsToCompile
-    : ordinaryRootsToCompile(declared, projectDir, changedFiles, root => !!readArtifact(name, root, branch, { storeRoot }))
+    : ordinaryRootsToCompile(declared, projectDir, changedFiles, root => !!retainedArtifact(name, root, branch, {
+      storeRoot,
+      onMiss: (miss) => {
+        cacheMisses.push(miss)
+        log(`[qmd] ${name}: ${describeArtifactMiss(miss)}; recompiling this root`)
+      },
+    }))
   if (liveRootsToCompile === null && toCompile.length < declared.length) {
     log(`[qmd] ${name}: ${declared.length - toCompile.length} of ${declared.length} root(s) untouched by this change (${(changedFiles || []).join(', ')}); linking their retained build`)
+  }
+  // Said once, in the build's own log, because a build that quietly refills a
+  // cache reads afterwards as a build that rendered more than it needed to.
+  if (cacheMisses.length > 0) {
+    log(`[qmd] ${name}: ${cacheMisses.length} root(s) recompiling because their compiled output is gone: ${
+      cacheMisses.map(miss => `${miss.root} (${miss.cause}, build ${miss.buildId})`).join('; ')}`)
   }
   // An ordinary project that declares no root has nothing this adapter could
   // build, and saying so is the point: resolving to an empty list and returning

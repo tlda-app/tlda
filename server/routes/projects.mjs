@@ -46,7 +46,7 @@ import {
   serializeProjectStoreOperation,
 } from '../lib/project-store.mjs'
 import { deriveBookCollections } from '../lib/book-collections.mjs'
-import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
+import { deleteProjectAndBuildSubmissions, serializedPublication, rerunFailedRevision, rebuildMissingArtifacts, acceptedRevisionBuildStatus } from '../lib/build-dispatch.mjs'
 import { importProjectPromotionStream, validatePromotionName, writeProjectPromotionStream } from '../lib/project-promotion.mjs'
 import { promotionExportHeaders, requirePromotionExport, validatePromotionSourceOrigin } from '../lib/promotion-source.mjs'
 import { frozenClassroomArchiveTemplate } from '../lib/classroom-handout.mjs'
@@ -1821,6 +1821,34 @@ router.post('/:name/build/accepted-revision', requireOperatorWrite, async (req, 
       })
     }
     res.status(202).json({ project: req.params.name, ...result })
+  } catch (error) {
+    res.status(error.status || 500).json({ error: error.message })
+  }
+})
+
+// Recompile the roots whose retained compiled output is gone.
+//
+// The verb exists because a cache miss cannot be asked for any other way: the
+// revision has already been accepted and built, so re-submitting its bytes is a
+// no-op, and `build/accepted-revision` above deliberately refuses a revision
+// whose build completed. It schedules nothing unless a miss is actually on
+// disk, and the response names every miss it found so the caller can see what
+// is being repaired and what cannot be.
+//
+// Poll it with `GET build/accepted-revision?revision=&submissionId=`: it admits
+// through the same queue and returns that submission's identifiers.
+router.post('/:name/build/missing-artifacts', requireOperatorWrite, async (req, res) => {
+  try {
+    if (!await readProject(req.params.name)) return res.status(404).json({ error: 'Project not found' })
+    const branch = typeof req.body?.branch === 'string' && req.body.branch ? req.body.branch : 'main'
+    const result = await rebuildMissingArtifacts(req.params.name, { branch })
+    if (!result.ok) {
+      return res.status(409).json({
+        ...result,
+        error: `${req.params.name}: missing compiled output was not scheduled for rebuild: ${result.reason}`,
+      })
+    }
+    res.status(result.scheduled ? 202 : 200).json({ project: req.params.name, branch, ...result })
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message })
   }
