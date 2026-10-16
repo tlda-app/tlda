@@ -217,6 +217,42 @@ test('Browse iframe hold uses screen-space wobble and retains the docview viewpo
   }
 })
 
+test('Browse hold reaches docview content inside the HUD foreground while controls stay native', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const { editor } = setup()
+  const id = 'hud-docview'
+  const unregister = editor.registerViewport({ id, camera: { x: 0, y: -3000, z: 1 }, screenBounds: { x: 0, y: 0, w: 500, h: 300 } })
+  const surface = document.createElement('div')
+  surface.className = 'tl-canvas'
+  surface.innerHTML = '<div class="tl-canvas__in-front"><div class="fleet-docview"><div data-viewport-id="hud-docview"><div class="clip-panel-canvas"><div class="clip-panel-wheel-capture"></div><button>native control</button></div></div></div><div class="other-hud-control"></div></div>'
+  document.body.append(surface)
+  const content = surface.querySelector<HTMLElement>('.clip-panel-wheel-capture')!
+  content.setPointerCapture = () => {}
+  content.hasPointerCapture = () => false
+  content.releasePointerCapture = () => {}
+  editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+  togglePencilBrowse(editor)
+  const detach = attachBrowsePencilGestures(editor, surface)
+  try {
+    for (const control of [surface.querySelector('button')!, surface.querySelector('.other-hud-control')!]) {
+      penEvent(control, 'pointerdown', 100, 100)
+      t.mock.timers.tick(500)
+      assert.equal(editor.getCurrentToolId(), 'select', 'native controls do not start a hold')
+      penEvent(control, 'pointerup', 100, 100)
+    }
+    penEvent(content, 'pointerdown', 100, 100)
+    t.mock.timers.tick(499)
+    assert.equal(editor.getCurrentToolId(), 'select')
+    t.mock.timers.tick(1)
+    assert.equal(editor.getCurrentToolId(), 'eraser', 'docview content is not excluded by its foreground ancestor')
+    assert.equal(editor.inputs.getCurrentPagePoint().y, 3100, 'the hold keeps the docview viewport')
+    penEvent(content, 'pointerup', 100, 100)
+    assert.equal(editor.getCurrentToolId(), 'draw')
+    assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
+    assert.equal(editor.getCurrentPageShapes().length, 0)
+  } finally { detach(); surface.remove(); unregister(); editor.dispose() }
+})
+
 test('control: the unmodified drawing tool retains its ink after a one-second hold', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor, pointer } = setup(false)

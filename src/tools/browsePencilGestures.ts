@@ -1,7 +1,7 @@
 import { tlenv, type Editor, type TLPointerEventInfo, type TLShapeId } from 'tldraw'
 import { distance, PENCIL_HOLD_MS, PENCIL_HOLD_DRIFT_PX } from './pencilGestures'
 
-const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="tab"],[data-bs-toggle],.fleet-chat-shape,.tlui-layout,.tl-canvas__in-front'
+const CONTROLS = 'a,button,input,select,textarea,[contenteditable="true"],[role="button"],[role="slider"],[role="tab"],[data-bs-toggle],.fleet-chat-shape,.tlui-layout'
 
 /** Native Browse input is untouched until a Pencil hold starts erasing. */
 export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement | Document, frame?: HTMLIFrameElement) {
@@ -36,6 +36,7 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
     const shapeId = !frame && target.closest('[data-shape-id]')?.getAttribute('data-shape-id')
     const shapeType = shapeId ? editor.getShape(shapeId as TLShapeId)?.type as string | undefined : undefined
     const docviewContent = target.closest('.fleet-docview .clip-panel-canvas')
+    if (!docviewContent && target.closest('.tl-canvas__in-front')) return
     if ((shapeType?.startsWith('fleet-') && !docviewContent) || shapeType === 'terminal' || shapeType === 'playback-frame') return
     active = { down: e, last: e, point: point(e), erasing: false,
       viewportId: (frame ?? target).closest('[data-viewport-id]')?.getAttribute('data-viewport-id') ?? undefined }
