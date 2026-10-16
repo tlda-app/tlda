@@ -67,7 +67,7 @@ test('confirmation GET does not consume; POST is course/Origin bound, atomic and
   assert.equal(get.code, 200)
   assert.equal(get.headers['Referrer-Policy'], 'same-origin')
   assert.equal(get.headers['Cache-Control'], 'private, no-store')
-  assert.match(get.headers['Content-Security-Policy'], /form-action 'self'/)
+  assert.equal(get.headers['Content-Security-Policy'], `frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${reader}app.html`)
   assert.equal(store.db.prepare('SELECT redeemed_at FROM instructor_browser_handoffs').get().redeemed_at, null)
   request.method = 'POST'; request.body = { code: 'code', returnTo }
   request.headers.origin = 'https://attacker.example.test'
@@ -90,6 +90,7 @@ test('confirmation GET does not consume; POST is course/Origin bound, atomic and
   request.query = { parentOrigin: new URL(reader).origin, course: 'course' }
   const frame = response(); routes.get('GET /identity-frame')(request, frame)
   assert.equal(frame.headers['Referrer-Policy'], 'no-referrer')
+  assert.equal(frame.headers['Content-Security-Policy'], `frame-ancestors ${new URL(reader).origin}; base-uri 'none'; form-action 'self'`)
 })
 
 test('dual-session creation rolls back if either insert fails', t => {

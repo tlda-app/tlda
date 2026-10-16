@@ -88,10 +88,10 @@ export function classroomSocketOriginAllowed(req) {
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const jsonScript = value => JSON.stringify(value).replace(/</g, '\\u003c')
 
-function privatePage(res, html, ancestors = "'none'", referrerPolicy = 'no-referrer') {
+function privatePage(res, html, ancestors = "'none'", referrerPolicy = 'no-referrer', formAction = "'self'") {
   res.set('Cache-Control', 'private, no-store')
   res.set('Referrer-Policy', referrerPolicy)
-  res.set('Content-Security-Policy', `frame-ancestors ${ancestors}; base-uri 'none'; form-action 'self'`)
+  res.set('Content-Security-Policy', `frame-ancestors ${ancestors}; base-uri 'none'; form-action ${formAction}`)
   return res.type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Classroom login</title>${html}`)
 }
 
@@ -108,7 +108,10 @@ export function installClassroomReaderSessionRoutes(router, { store, bases }) {
     // The form needs its same-origin Origin header for CSRF validation. A
     // no-referrer document makes browsers submit Origin: null; same-origin
     // preserves that header without leaking this handoff URL to the reader.
-    return privatePage(res, `<h1>Instructor login</h1><p>Sign in to this classroom and return to the reader.</p><form method="post"><input type="hidden" name="code" value="${escapeHtml(req.query.code)}"><input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}"><button type="submit">Sign in</button></form>`, "'none'", 'same-origin')
+    // Chromium also applies form-action to the POST's redirect destination.
+    // validatedReaderReturn remains the authority for the exact app endpoint.
+    const target = new URL(returnTo)
+    return privatePage(res, `<h1>Instructor login</h1><p>Sign in to this classroom and return to the reader.</p><form method="post"><input type="hidden" name="code" value="${escapeHtml(req.query.code)}"><input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}"><button type="submit">Sign in</button></form>`, "'none'", 'same-origin', `'self' ${target.origin}${target.pathname}`)
   })
   router.post('/courses/:courseId/instructor-handoff/confirm', (req, res) => {
     if (req.headers.origin !== requestOrigin(req) || !requestOrigin(req).startsWith('https://')) return res.status(403).json({ error: 'Sign in on the owning HTTPS backend' })
