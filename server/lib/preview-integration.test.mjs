@@ -561,3 +561,40 @@ test('bound post-publish hook refreshes a now-unready input through its explicit
     Object.assign(process.env, previous)
   }
 })
+
+test('a missing linked input blocks with a named, recorded refusal and later settles', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const app = express()
+  app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}/api/preview-copy`
+  const base = {
+    courseDir: h.courseDir, projectsDir: h.projectsDir, storeRoot: h.storeRoot,
+    staticDir: h.staticDir, distDir: DIST, configDir: CONFIG,
+    receiverUrl: url, secret: 'shhh', statePath: join(h.root, 'state.json'),
+    log: () => {},
+  }
+  // The course generator refuses the rolling selection while a linked asset
+  // is absent, exactly as the iMac watcher loop hits it.
+  const generatorPath = join(h.courseDir, 'bin', 'generate-index.py')
+  const goodGenerator = readFileSync(generatorPath, 'utf8')
+  writeFileSync(generatorPath, 'import sys\nsys.stderr.write("refusing rolling selection: linked asset is absent: exams/handouts/midterm-1.pdf\\n")\nsys.exit(1)\n')
+  const blocked = await runPreviewIntegration(base)
+  assert.equal(blocked.delivered, false, 'a refused selection must not deliver')
+  assert.equal(blocked.pending, true, 'a refused selection stays pending, not settled')
+  assert.equal(blocked.blockedOn, 'exams/handouts/midterm-1.pdf')
+  const blockedState = JSON.parse(readFileSync(base.statePath, 'utf8'))
+  assert.equal(blockedState.blockedOn, 'exams/handouts/midterm-1.pdf', 'the missing input is recorded in integration state')
+  assert.match(blockedState.blockedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/, 'the refusal carries a timestamp')
+  assert.equal(existsSync(join(h.staticDir, 'index.html')), false, 'the served tree is left alone while blocked')
+
+  // With the input restored, the next pass settles and clears the block.
+  writeFileSync(generatorPath, goodGenerator)
+  const settled = await runPreviewIntegration(base)
+  assert.equal(settled.delivered, true, 'restoring the input settles the preview')
+  const settledState = JSON.parse(readFileSync(base.statePath, 'utf8'))
+  assert.equal(settledState.blockedOn, undefined, 'settlement clears the recorded block')
+  assert.match(settledState.rootSha256, /^[a-f0-9]{64}$/)
+})

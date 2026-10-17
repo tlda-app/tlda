@@ -26,7 +26,7 @@
  */
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { boundPreviewIntegrationOptions, readPreviewSelection, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
+import { boundPreviewIntegrationOptions, previewSelectionRefusal, readPreviewSelection, recordPreviewBlocked, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHECKOUT = join(HERE, '..')
@@ -76,7 +76,13 @@ async function main(argv) {
       console.log(`[preview-integration-watch] pass: ${result.delivered ? `delivered ${result.files} file(s)` : result.reason}`
         + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
     } catch (error) {
-      console.error(`[preview-integration-watch] pass failed${once ? '' : ' (keeps watching)'}: ${error?.message || error}`)
+      const refusal = previewSelectionRefusal(error)
+      if (refusal) {
+        recordPreviewBlocked(base.statePath, refusal)
+        console.error(`[preview-integration-watch] blocked: linked ${refusal.kind} is absent: ${refusal.missing}; keeping the served tree`)
+      } else {
+        console.error(`[preview-integration-watch] pass failed${once ? '' : ' (keeps watching)'}: ${error?.message || error}`)
+      }
       if (once) process.exitCode = 1
     }
     if (once) return

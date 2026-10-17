@@ -303,6 +303,29 @@ function readState(statePath) {
   } catch { return {} }
 }
 
+/**
+ * The course generator's selection refusal names the linked input that is
+ * absent. It is the one preparation failure reported as a block rather than a
+ * crash: the input must be restored (or unlinked) by its owner; nothing here
+ * may fabricate or silently skip it, and the served tree keeps serving.
+ */
+export function previewSelectionRefusal(error) {
+  const text = [error?.message, error?.stderr, error?.stdout].filter(Boolean).join('\n')
+  const match = text.match(/refusing rolling selection: linked (asset|source) is absent: ([^\s]+)/)
+  return match ? { kind: match[1], missing: match[2] } : null
+}
+
+/** Record a selection refusal in integration state so status surfaces name it. */
+export function recordPreviewBlocked(statePath, refusal, at = new Date().toISOString()) {
+  const state = readState(statePath)
+  atomicWrite(statePath, `${JSON.stringify({
+    ...state,
+    blockedOn: refusal.missing,
+    blockedKind: refusal.kind,
+    blockedAt: at,
+  }, null, 2)}\n`)
+}
+
 /** Install the one bound preparation on the existing local file-host tree. */
 export async function installPreparedPreview({ spec, items, outputs, contentTime, skipped = [], courseDir, storeRoot,
   staticDir, distDir, configDir, publicationConfigDir, document = null, branch = 'main', log = console.log }) {
@@ -413,8 +436,18 @@ export async function runPreviewIntegration({
   }
   mkdirSync(dirname(statePath), { recursive: true })
   const release = await lockfile.lock(statePath, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
+  let prepared
   try {
-    const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+    prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+  } catch (error) {
+    const refusal = previewSelectionRefusal(error)
+    if (!refusal) throw error
+    recordPreviewBlocked(statePath, refusal)
+    log(`[preview-integration] blocked: linked ${refusal.kind} is absent: ${refusal.missing}; keeping the served tree`)
+    await release().catch(() => {})
+    return { delivered: false, pending: true, blockedOn: refusal.missing, reason: `linked ${refusal.kind} is absent: ${refusal.missing}`, members: 0, skipped: [] }
+  }
+  try {
     const state = readState(statePath)
     const baselineKnown = /^[a-f0-9]{64}$/.test(state.handledInputFingerprint || '')
       && /^[a-f0-9]{64}$/.test(state.rootSha256 || '')
@@ -433,6 +466,7 @@ export async function runPreviewIntegration({
         rootSha256: result.root,
         ...(result.delivered ? { deliveredAt: new Date().toISOString(), members: prepared.linkedMembers } : {}),
         handledInputFingerprint: prepared.inputFingerprint,
+        blockedOn: undefined, blockedKind: undefined, blockedAt: undefined,
       }, null, 2)}\n`)
     }
     return result.delivered || result.reason === 'tree unchanged' ? result : { ...result, pending: true }
@@ -594,7 +628,9 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
       + ` (${result.members} member(s))`)
     return { triggered: true, ...result }
   } catch (error) {
+    const refusal = previewSelectionRefusal(error)
+    if (refusal) recordPreviewBlocked(env.statePath || `${env.staticDir}.integration-state.json`, refusal)
     log(`[preview-integration] refresh after ${name} failed (preview keeps serving): ${error?.message || error}`)
-    return { triggered: true, delivered: false, error: error?.message || String(error) }
+    return { triggered: true, delivered: false, ...(refusal ? { blockedOn: refusal.missing } : {}), error: error?.message || String(error) }
   }
 }

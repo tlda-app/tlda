@@ -1,5 +1,5 @@
 #!/bin/sh
-# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor + voice).
+# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor + preview-integration + voice).
 # checkout is the config authority: committed imac-*.yaml are installed over the
 # migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
 # Supervision is one restart loop per process (nohup + pidfiles); there is no
@@ -95,6 +95,15 @@ launch executor "bin/build-executor.mjs" \
   "cd '$CHECKOUT' && TLDA_BUILD_EXECUTOR_ROOT='$DATA/executor-cache' TLDA_BUILD_EXECUTOR_PORT=7711 TLDA_BUILD_EXECUTOR_HOST=127.0.0.1 QUARTO_R=/usr/local/bin/R exec node bin/build-executor.mjs" \
   7711
 
+# The preview-integration watch loop: polls member artifact selections and
+# refreshes the preview file tree when the integration moves. Same core as the
+# testing server's post-publish hook; the lockfile plus skip-if-unchanged make
+# the two triggers overlap-safe. Holds no port (polls the filesystem and POSTs
+# to the loopback receiver), so the port wait below is a no-op for it.
+launch preview-integration "bin/preview-integration-watch.mjs" \
+  "cd '$CHECKOUT' && PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_ARTIFACT_STORE='$DATA/executor-cache' TLDA_PREVIEW_COURSE_PROJECT=index TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 TLDA_PREVIEW_STATE='$DATA/static-site.integration-state.json' exec node bin/preview-integration-watch.mjs" \
+  0
+
 # The Deepgram bridge, on loopback behind `tailscale serve /voice`. This box
 # cannot hold TCP to the Fly voice box (it picks a direct path to the Fly
 # machine's NAT endpoint that carries Tailscale probes but not connections),
@@ -106,8 +115,8 @@ if [ -s "$ROLE/config/deepgram.key" ]; then
   launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
     "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
     8180
-  echo "role-start: all five loops running; publish with role-serve.sh, check with role-status.sh"
+  echo "role-start: all six loops running; publish with role-serve.sh, check with role-status.sh"
 else
   echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2
-  echo "role-start: the other four loops are running; publish with role-serve.sh, check with role-status.sh"
+  echo "role-start: the other five loops are running; publish with role-serve.sh, check with role-status.sh"
 fi
