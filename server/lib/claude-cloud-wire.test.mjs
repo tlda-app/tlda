@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import WebSocket from 'ws'
 import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedBridge } from '../../scripts/hosted-mcp-bridge.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
@@ -26,7 +27,7 @@ const parseCloudNotice = text => {
 }
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
-async function deployment() {
+async function deployment({ mockDocumentView = false } = {}) {
   const state = mkdtempSync(join(tmpdir(), 'tlda-claude-cloud-wire-'))
   const configDir = join(state, 'config'); mkdirSync(configDir)
   const account = join(state, 'account'); mkdirSync(account)
@@ -46,6 +47,27 @@ console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https:
   Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'cloud-wire', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: randomBytes(32).toString('hex'), TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', CLOUD_WORKER_TOKEN: randomBytes(32).toString('hex'),
     // A server launched from a Claude session carries that session's identity.
     CLAUDE_CODE_SESSION_ID: 'parent-session-must-not-leak' })
+  let nodeArgs = []
+  if (mockDocumentView) {
+    // The normal internal HTTP client resolves TLDA_TOKEN, whereas server
+    // admission resolves TLDA_TOKEN_RW. Use the same disposable operator value.
+    env.TLDA_TOKEN = env.TLDA_TOKEN_RW
+    // Only the capture producer is synthetic. Production hosted completion,
+    // upload, internal chat, policies, CLI dispatch and inbox images run intact.
+    const preload = join(state, 'view-producer.mjs')
+    writeFileSync(preload, `import { mock } from 'node:test'
+if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs'))}) {
+  mock.module(${JSON.stringify(new URL('../../mcp-server/lib/document-reader.mjs', import.meta.url).href)}, {
+    namedExports: { createDocumentReader: () => ({ runView: async () => ({
+      content: [{ type: 'text', text: 'Synthetic wire-test capture; not a real chapter.' },
+        { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' }],
+      provenance: { artifactId: 'wire-fixture', identity: { sourceRevision: 'fixture-revision', buildId: 'fixture-build' } },
+    }) }) },
+  })
+}
+`)
+    nodeArgs = ['--experimental-test-module-mocks', '--import=' + preload]
+  }
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
   const configure = bindings => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}) }))
   const binding = recipientId => ({ recipientId, hostedThreadId: SESSION, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
@@ -57,7 +79,7 @@ console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https:
   let pid = null, wire = null
   const log = () => { try { return readFileSync(join(state, 'server.log'), 'utf8') } catch { return '(no server log)' } }
   async function start() {
-    const script = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},reclaimPort:false}));`
+    const script = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},nodeArgs:${JSON.stringify(nodeArgs)},reclaimPort:false}));`
     pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
     let healthy = false
     for (let i = 0; i < 150 && !healthy; i++) {
@@ -87,13 +109,14 @@ console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https:
     wire?.close(); wire = null
     if (!pid) return
     try { process.kill(pid, 'SIGTERM') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    let alive = true
     for (let i = 0; i < 100; i++) {
-      let alive
       try { const stat = execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim(); alive = !!stat && !stat.startsWith('Z') }
       catch (error) { if (error.status !== 1) throw error; alive = false }
       if (!alive) break
       await sleep(100)
     }
+    assert.equal(alive, false, `Owned server ${pid} did not stop; state retained at ${state}`)
     pid = null
   }
   async function seed(fn) {
@@ -152,6 +175,145 @@ test('a chat to a Claude cloud binding queues one CLI notice into its session', 
     error.message += '\nDisposable unified-server log:\n' + d.log()
     throw error
   } finally { await d.cleanup() }
+})
+
+test('hosted view completions notify by owner policy and return inline images', { timeout: 120000 }, async () => {
+  const d = await deployment({ mockDocumentView: true })
+  const names = ['immediate', 'hold', 'batch', 'unsubscribed']
+  const ids = Object.fromEntries(names.map(name => [name, `fleet:view-${name}`]))
+  const bindings = names.map((name, i) => {
+    const tokenEnv = `WIRE_VIEW_TOKEN_${i}`
+    d.env[tokenEnv] = randomBytes(32).toString('hex')
+    const accountContext = join(d.state, 'account-' + name); mkdirSync(accountContext)
+    return { ...d.binding(ids[name]), hostedThreadId: `session_view${name}`, tokenEnv, documentRead: true,
+      claudeCloud: { mode: 'cli', accountContext } }
+  })
+  d.configure(bindings)
+  let daemon
+  const daemonCalls = []
+  const local = 'fleet:local-copy'
+  const get = async route => {
+    const response = await fetch(d.base + route, { headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW }, signal: AbortSignal.timeout(5000) })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const hosted = async (name, tool, args = {}) => {
+    const response = await fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(10000),
+      headers: { authorization: 'Bearer ' + d.env[bindings[names.indexOf(name)].tokenEnv], 'content-type': 'application/json',
+        'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': tool },
+      body: JSON.stringify({ jsonrpc: '2.0', id: tool, method: 'tools/call', params: { name: tool, arguments: args,
+        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'wire-view', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }) })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.equal(result.error, undefined)
+    return result.result
+  }
+  async function waitFor(check, label) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const value = await check()
+      if (value) return value
+      await sleep(50)
+    }
+    throw new Error(`Timed out: ${label}`)
+  }
+  try {
+    await d.seed(async store => {
+      for (const name of names) {
+        await store.upsertAgent({ id: ids[name], friendly_name: `view-${name}`, human: false })
+        if (name !== 'unsubscribed') store.ensureSubscription({ owner: ids[name], query: 'to:my_labels', notificationPolicy: name === 'batch' ? 'batch(1s)' : name })
+      }
+      await store.upsertAgent({ id: local, friendly_name: 'local-copy', human: false })
+      store.setAgentDaemonRoute(local, 'view-wire:cloud-wire')
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    const rpc = await d.start()
+    const registration = await fetch(d.base + '/api/projects', { method: 'POST',
+      headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'wire-chapter', title: 'Wire fixture', mainFile: 'chapter.qmd', format: 'qmd' }) })
+    assert.ok(registration.ok, await registration.text())
+
+    const completed = new Map()
+    for (const name of names) {
+      const before = d.recorded().length
+      const receipt = await hosted(name, 'view', { project: 'wire-chapter', heading: 'Fixture' })
+      assert.match(receipt.content[0].text, /mailbox_id:/)
+      const inbox = await waitFor(async () => {
+        const result = await hosted(name, 'inbox')
+        return result.structuredContent.messages.some(row => row.metadata?.type === 'mailbox_complete') ? result : null
+      }, name + ' completion')
+      const messages = inbox.structuredContent.messages
+      const completions = messages.filter(row => row.metadata?.type === 'mailbox_complete')
+      assert.equal(completions.length, 1)
+      const event = (await get('/api/events/chat/' + completions[0].id)).event
+      completed.set(name, event)
+      assert.equal(event.from, ids[name])
+      assert.equal(event.metadata.recipient_refs?.[ids[name]], undefined, 'no phantom local refs')
+      assert.equal(event.metadata.inline_attachments.length, 1)
+      assert.equal(inbox.content.filter(block => block.type === 'image').length, 1,
+        `Verified inline image missing: ${JSON.stringify(inbox.content)}`)
+      assert.equal(inbox.content.find(block => block.type === 'image').data,
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')
+      if (name === 'immediate') {
+        await waitFor(() => d.recorded().length === before + 1, 'immediate CLI notice')
+        assert.equal(parseCloudNotice(d.recorded().at(-1).stdin).eventId, event.id)
+      } else if (name === 'batch') {
+        assert.equal(event.metadata.recipient_delivery[0].delivery, 'batched')
+        assert.equal(d.recorded().length, before, 'batch is not forced immediate')
+        await waitFor(() => d.recorded().length === before + 1, 'batched CLI notice')
+      } else {
+        assert.equal(event.metadata.recipient_delivery[0].delivery, name === 'hold' ? 'queued' : 'no_direct_subscription')
+        await sleep(100)
+        assert.equal(d.recorded().length, before, 'no policy override')
+      }
+    }
+
+    const count = d.recorded().length
+    await assert.rejects(rpc('chat', { from: ids.immediate, to: ids.immediate, message: 'ordinary self chat' }), /No recipients matched/)
+    for (const claimedOwner of [ids.immediate, ids.hold]) {
+      const original = completed.get('immediate')
+      const forged = await rpc('chat', { from: ids.immediate, to: ids.immediate, message: 'forged completion context',
+        _hostedDocumentCompletionOwner: claimedOwner, metadata: original.metadata })
+      assert.equal(forged.receipts[0].delivery, 'no_direct_subscription')
+    }
+    assert.equal(d.recorded().length, count)
+
+    daemon = new WebSocket(d.base.replace('http:', 'ws:') + '/ws/fleet-daemon')
+    let welcomed = false
+    daemon.on('message', raw => {
+      const frame = JSON.parse(String(raw))
+      if (frame.type === 'daemon-welcome') welcomed = true
+      if (frame.type === 'rpc') {
+        daemonCalls.push(frame)
+        daemon.send(JSON.stringify({ type: 'rpc-reply', id: frame.id, error: 'fixture materialization failure' }))
+      }
+    })
+    await new Promise((done, fail) => { daemon.once('open', done); daemon.once('error', fail) })
+    daemon.send(JSON.stringify({ type: 'daemon-hello', machine_id: 'view-wire', env_name: 'cloud-wire', boot_id: 1,
+      install_path: d.state, user: 'fixture', hostname: 'fixture', version: 'test' }))
+    await waitFor(() => welcomed, 'fixture daemon welcome')
+    const attachment = completed.get('immediate').metadata.inline_attachments[0]
+    const localResult = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'ordinary local attachment', inline_attachments: [attachment] })
+    await waitFor(() => daemonCalls.some(call => call.op === 'materialize-attachment'), 'actual daemon materialization RPC')
+    const localEvent = await waitFor(async () => {
+      const event = (await get('/api/events/chat/' + localResult.event_ids[0])).event
+      return event.metadata.recipient_refs?.[local]?.attachments?.[String(attachment.id)]?.state === 'failed' ? event : null
+    }, 'genuine local-copy failure recorded')
+    assert.match(localEvent.metadata.recipient_refs[local].attachments[String(attachment.id)].error, /fixture materialization failure/)
+    for (const name of names) {
+      const inbox = (await hosted(name, 'inbox')).structuredContent
+      assert.equal(inbox.messages.some(row => row.from === 'tlda-materializer'), false)
+    }
+    assert.equal(d.recorded().length, 2, 'one immediate and one batched notice, no duplicates')
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally {
+    if (daemon) {
+      const closed = new Promise(done => daemon.once('close', done))
+      daemon.close(); await closed
+    }
+    await d.cleanup()
+  }
 })
 
 test('a worker minted with `tlda agent mint-cloud` is woken through its binding and claimed by its first contact', { timeout: 90000 }, async () => {

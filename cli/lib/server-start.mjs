@@ -26,6 +26,7 @@ import { resolveServerIsolation } from '../../shared/server-identity.mjs'
 //   logFile       stdout+stderr go here (created if missing); null → /dev/null
 //   env           extra env merged over process.env (e.g. TLDA_ENV, PROJECTS_DIR)
 //   extraCaPath   NODE_EXTRA_CA_CERTS to set when TLS is on and it isn't already
+//   nodeArgs      optional Node argv before the script (empty by default)
 //   reclaimPort   SIGKILL a stale LISTENer on `port` first (true for the fixed
 //                 main port; FALSE for a dev server on an already-free port — we
 //                 must never kill an unrelated process squatting a random port)
@@ -35,7 +36,7 @@ import { resolveServerIsolation } from '../../shared/server-identity.mjs'
 //                 caller that wants to know WHICH death it got has to be
 //                 listening from spawn time, and this is the only moment that
 //                 exists. The pid alone cannot carry those facts back.
-export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, extraCaPath = null, reclaimPort = false, pidFile = null, onSpawn = null }) {
+export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, extraCaPath = null, nodeArgs = [], reclaimPort = false, pidFile = null, onSpawn = null }) {
   if (!existsSync(serverScript)) throw new Error(`server script not found: ${serverScript}`)
   const childEnv = {
     ...process.env,
@@ -67,7 +68,7 @@ export function spawnDetachedServer({ serverScript, port, logFile = null, env = 
   }
 
   const logFd = logFile ? openSync(logFile, 'a') : 'ignore'
-  const child = spawn('node', [serverScript, '--i-am-tlda-cli'], {
+  const child = spawn('node', [...nodeArgs, serverScript, '--i-am-tlda-cli'], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: childEnv,
