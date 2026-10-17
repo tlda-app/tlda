@@ -25,5 +25,10 @@ the release archive.
 - [`serve --sandbox` and the project verbs](serve-sandbox-does-not-reach-the-project-verbs.md)
   — the sandbox isolates the server; the `project` verbs do not follow it
 
+## Developer proposals
+
+- [Frontend boundaries](frontend-boundaries.md) — classroom/workspace ownership
+  contract and reviewed controls extraction; real-app verification outstanding
+
 The schemas exposed by the running CLI and MCP server remain authoritative for
 exact command/tool arguments.

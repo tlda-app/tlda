@@ -11,7 +11,7 @@
  */
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { Tldraw } from 'tldraw'
-import { SvgDocumentEditor } from './SvgDocument'
+import { ApplicationDocumentEditor } from './ApplicationDocumentEditor'
 import { fetchDocumentManifest, loadDocumentByFormat, projectInfoUrl } from './loaders/documentFormatLoader'
 import { STORE_HTTP } from './activeConfig'
 import { clearDocumentStores } from './stores'
@@ -412,7 +412,7 @@ export function BookViewer({ bookName, members, onEditorMount, collection, manif
           </div>
         )}
         {!loading && document && (
-          <SvgDocumentEditor
+          <ApplicationDocumentEditor
             key={`${activeMember.key}:${activeVariant || 'chapter'}`}
             document={document}
             roomId={roomId}

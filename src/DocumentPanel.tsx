@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
+import { type ReactNode, useState, useEffect, useRef, useCallback, useContext, useMemo, useSyncExternalStore } from 'react'
 import { setStopRecordingCallback, setFinishPlacementCallback } from './tools/VoiceNoteTool'
 import { setVoiceTarget, clearVoiceTarget, setVoiceAccumulator, stopRecording, isRecording, toggleRecording, voiceTap } from './voice.mjs'
 import { createPortal } from 'react-dom'
@@ -10,14 +10,9 @@ import { getRecorderState, isAppRecordingOn, setAppRecording, subscribeRecorder 
 import { endStickySession, getStickySession, requestStickyWrap, startSticky, subscribeStickySession } from './sticky/stickySession'
 import { isSignalConnected, writeSignal, onAgentHeartbeat } from './useYjsSync'
 import type { AgentHeartbeatSignal } from './useYjsSync'
-import { TocTab } from './panels/TocTab'
-import { ProjectTab } from './panels/ProjectTab'
-import { PrefsTab } from './panels/PrefsTab'
 import { CornerButtonSlider } from './CornerButtonSlider'
 import { isPhoneViewport } from './phoneViewport'
 import { log } from './logger'
-import { isClassroomSurface } from './classroom/classroomSurface'
-import { documentPanelShowsProject } from './classroom/classroomUiPolicy'
 import { getPref, subscribePref } from './preferences'
 
 import './DocumentPanel.css'
@@ -107,12 +102,16 @@ function PanelSearch({
   )
 }
 
-export function DocumentPanel() {
-  const classroom = isClassroomSurface()
+export function DocumentPanel({ documentTab, projectTab, prefsTab }: {
+  documentTab: (query: string) => ReactNode
+  projectTab?: (query: string) => ReactNode
+  prefsTab: (query: string) => ReactNode
+}) {
   const doc = useContext(ProjectContext)
   const isHtml = HTML_PAGE_FORMATS.has(doc?.format || '')
   const [tab, setTab] = useState<Tab>('document')
   const [query, setQuery] = useState('')
+  const projectContent = projectTab?.(query)
   const [open, setOpen] = useState(false)
   const [dragOpen, setDragOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -262,7 +261,7 @@ export function DocumentPanel() {
           <button className={`doc-panel-tab ${tab === 'document' ? 'active' : ''}`} onClick={() => setTab('document')}>
             Document
           </button>
-          {documentPanelShowsProject(classroom) && <button className={`doc-panel-tab ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
+          {projectContent && <button className={`doc-panel-tab ${tab === 'project' ? 'active' : ''}`} onClick={() => setTab('project')}>
             Project
           </button>}
           <button className={`doc-panel-tab doc-panel-tab--gear ${tab === 'prefs' ? 'active' : ''}`} onClick={() => setTab('prefs')}>
@@ -270,9 +269,9 @@ export function DocumentPanel() {
           </button>
         </div>
         <PanelSearch query={query} setQuery={setQuery} />
-        {tab === 'document' && <TocTab query={query} />}
-        {tab === 'project' && <ProjectTab query={query} />}
-        {tab === 'prefs' && <PrefsTab query={query} />}
+        {tab === 'document' && documentTab(query)}
+        {tab === 'project' && projectContent}
+        {tab === 'prefs' && prefsTab(query)}
       </div>
     </>
   )

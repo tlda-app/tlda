@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from 'tldraw'
-import { SvgDocumentEditor } from '../SvgDocument'
+import { ApplicationDocumentEditor } from '../ApplicationDocumentEditor'
 import { useContentAnchoredMarks } from './useContentAnchoredMarks'
 import { createHtmlDocumentFromPageInfo } from '../svgDocumentLoader'
 import type { SvgDocument } from '../loaders/types'
@@ -184,7 +184,7 @@ export function StudentWork() {
 
   return <>
     {document && <>
-      <SvgDocumentEditor
+      <ApplicationDocumentEditor
         key={submission.contentRef}
         document={document}
         roomId={`doc-${submission.contentRef}`}

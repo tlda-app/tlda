@@ -60,8 +60,6 @@ import { DocViewerStateShapeUtil } from './shapes/DocViewerStateShape'
 import { PlaybackFrameShapeUtil } from './shapes/PlaybackFrameShape'
 import { AvStickyShapeUtil } from './shapes/AvStickyShape'
 import { HtmlSnapshotShapeUtil } from './shapes/HtmlSnapshotShape'
-import { HighlighterSlider } from './shapes/HighlighterSliderShape'
-import { ToolNameHud } from './overlays/ToolNameHud'
 import { getSvgViewBox, setNavigateToAnchor, setOnSourceClick, anchorIndex, dismissAllChanges, changedPages } from './stores'
 import { fetchSvgPagesAsync } from './editorSetup'
 import { BrowseTool } from './tools/BrowseTool/BrowseTool'
@@ -74,7 +72,6 @@ import { TextSelectTool } from './tools/TextSelectTool'
 import { FleetChatTool } from './tools/FleetChatTool'
 import { FleetAgentsTool } from './tools/FleetAgentsTool'
 import { hasSourceMapping } from '../shared/document-formats.mjs'
-import { timeShort } from '../shared/time-short.mjs'
 import { fetchDocumentSvgPages } from './svgPageFetchPolicy'
 import { FleetSearchTool } from './tools/FleetSearchTool'
 import { FleetInboxTool } from './tools/FleetInboxTool'
@@ -85,39 +82,24 @@ import { FleetVideoShapeUtil } from './shapes/FleetVideoShape'
 import { LiveRoomAudio } from './livekit/LiveRoomAudio'
 import { RibbonEraserTool } from './tools/RibbonEraserTool'
 import { RibbonHighlightTool } from './tools/RibbonHighlightTool'
-import { RibbonLane } from './shapes/RibbonLane'
-import { ProvenancePanel } from './shapes/ProvenancePanel'
-import { ProvenanceInline } from './shapes/ProvenanceInline'
 import { initSignalConnection, teardownSignalConnection, dispatchSignalDirect, broadcastCamera, broadcastPresenter, onBuildStatusSignal, onBuildProgressSignal, onCompareSignal, type BuildError, type BuildWarning } from './useYjsSync'
-import { fetchDocConfig } from './pageSource'
-import { describeBuildCurrency, shortRevision } from './pills/build-currency.mjs'
 import { useRuntimeErrorProbe } from './runtimeErrorProbe'
 import { useSync } from '@tldraw/sync'
 import { SYNC_BLOCK_WAIT_MS } from './syncBlockState'
 import { appendToken } from './authToken'
-import { DocumentPanel, PhoneOverlay, HighlighterButton, SemanticHighlightPill, VoiceNoteButton, MicToggleButton, VoiceTargetFollower } from './DocumentPanel'
-import { AgentAttentionOverlay } from './overlays/AgentAttentionOverlay'
-import { SpatialWorldMap } from './overlays/SpatialWorldMap'
-import { FleetToolGhost } from './overlays/FleetToolGhost'
-import { FleetNudgeGuides } from './overlays/FleetNudgeGuides'
-import { ChromeConditions } from './chrome/ChromeConditions'
-import { RecognizeButton } from './overlays/RecognizeButton'
-import { isClassroomSurface } from './classroom/classroomSurface'
 import { PenHelperButtons, DarkModeSync } from './toolbar/ToolbarComponents'
 import { FormatToolbar } from './toolbar/FormatToolbar'
 import { ProjectContext, PanelContext, BottomPanelsContext, AgentPillContext } from './PanelContext'
 import { NoteDropHandler } from './NoteDropHandler'
+import type { DocumentControls, DocumentControlState } from './documentControls'
 import { presentationDocumentForRoutedDeck, setCurrentDocumentInfo, type SvgDocument } from './svgDocumentLoader'
 import { deckFileInView, type InViewPage } from './loaders/bookDeckInView'
 import { presentationLocationMatchesPage, presentationPath, presentationPathWithCourse, presentationRoute } from './presentationRoute'
 import { PAGES_FROM, STORE_HTTP } from './activeConfig'
 import { ScrollyOverlay } from './overlays/ScrollyOverlay'
 import { ScreenshotCapture } from './overlays/ScreenshotCapture'
-import { FleetHUD } from './overlays/FleetHUD'
 import { navigateToAnchor, navigateToPage } from './panels/helpers'
 import { routedAppPageNumber } from './routedAppPageNumber'
-import { ClassroomDocViewPlayback } from './overlays/ClassroomDocViewPlayback'
-import { ClassroomPlaybackPill } from './pills/ClassroomPlaybackPill'
 
 import { BuildWarningPill } from './pills/BuildWarningPill'
 import { BuildErrorPill } from './pills/BuildErrorPill'
@@ -127,7 +109,6 @@ import { RecorderErrorPill } from './pills/RecorderErrorPill'
 import { BuildProgressPill } from './pills/BuildProgressPill'
 import { BookLayersSlot } from './classroom/BookLayersSlot'
 import { FollowingBadge } from './pills/FollowingBadge'
-import { FleetIconPill } from './pills/FleetIconPill'
 import { initRole, getRole, toggleRole, subscribeRole } from './viewerRole'
 import { AnnotationViewer } from './overlays/AnnotationViewer'
 import { initSnapshots } from './snapshotStore'
@@ -158,9 +139,6 @@ import { SlidesNavigator } from './SlidesNavigator'
 import { isDeckWritingShape } from './loaders/deckWriting'
 import { spatialDeckStripInView } from './shapes/document-pages'
 import { isPhoneViewport } from './phoneViewport'
-import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
-import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking'
-import { MarkingSticky } from './classroom/MarkingSticky'
 
 // Shape sync server = the active config's STORE (ws); tldraw license = the active
 // config's licenseKey. Both come from the server-injected config (activeConfig).
@@ -172,47 +150,15 @@ const LICENSE_KEY = CFG_LICENSE_KEY
 // hiding the TLDraw toolbar) can read it without prop threading.
 const IS_PHONE = isPhoneViewport()
 
-// The classroom carries the chrome that belongs to a course, and not tlda's own
-// workshop chrome: no fleet controls and no versioning controls. Same document,
-// same canvas — a course is a way of reading it, so everything else is the same.
-// Module-level for the same reason IS_PHONE is: the components callback is
-// memoized, and the marker is a page fact that does not change without a load.
-const IS_CLASSROOM = isClassroomSurface()
-const IS_APP_DOCUMENT_ROUTE = presentationRoute(window.location.pathname, window.location.search)?.mode === 'app'
-// Classroom-only chrome stays classroom-keyed. A testing/dev `/app` route keeps
-// the workshop chrome (Fleet + version stamp); it never mounts the classroom
-// playback/docview substitutes. A published or previewed copy is a class
-// surface by nature — there is no workshop use of one — so files mode mounts
-// the classroom controls whatever the URL carries. Skip, 2026-09-21: the fleet
-// layout selector and fleet onboarding toasts on the class surface "will
-// confuse my students"; gating on `?course=` alone lets any bookmark, bare URL
-// or mode switch defeat it.
-const USES_DOCUMENT_ROUTE_CONTROLS = IS_CLASSROOM || PAGES_FROM === 'files'
-
-// Agent attention overlay wrapper (needs useEditor context)
-function AgentAttentionCanvas() {
-  const editor = useEditor()
-  return <AgentAttentionOverlay editor={editor} />
+// Stable component identity: volatile controls flow through content, not component types.
+const CanvasControlsContext = createContext<React.ReactNode>(null)
+function CanvasControlsSlot() {
+  const content = useContext(CanvasControlsContext)
+  return <>{content}</>
 }
 
 // Slots rendered inside InFrontOfTheCanvas — read content from context
 // so the memoized components callback doesn't need to close over changing state
-function BottomPanelsSlot() {
-  const content = useContext(BottomPanelsContext)
-  return <>{content}</>
-}
-
-function AgentPillSlot() {
-  const content = useContext(AgentPillContext)
-  return <>{content}</>
-}
-
-const VersionStampContext = createContext<React.ReactNode>(null)
-function VersionStampSlot() {
-  const content = useContext(VersionStampContext)
-  return <>{content}</>
-}
-
 // Slide navigator slot: solo/routed and embedded-book navigators mount in
 // chrome, never through a body portal (Skip: portals do not work in tldraw).
 const SlideNavContext = createContext<React.ReactNode>(null)
@@ -358,7 +304,7 @@ export const INLINE_ASSETS = {
   resolve: (asset: any) => asset.props.src,
 }
 
-interface SvgDocumentEditorProps {
+export interface SvgDocumentEditorProps {
   document: SvgDocument
   roomId: string
   initialCamera?: { x: number; y: number; z: number; page?: string; sourcePath?: string; hasPosition?: boolean }
@@ -375,6 +321,8 @@ interface SvgDocumentEditorProps {
    * existing consumers behave exactly as before.
    */
   onEditorRelease?: (editor: Editor) => void
+  controls: DocumentControls
+  appDocumentRoute: ReturnType<typeof presentationRoute>
 }
 
 
@@ -460,175 +408,6 @@ function PresentationModeSwitch({ document }: { document: SvgDocument }) {
   )
 }
 
-function VersionStamp({ document }: { document: SvgDocument }) {
-  const projectName = document.name
-  const editor = useEditor()
-  const [sentinel, setSentinel] = useState<{ commitHash: string; buildReadyAt: number; sourceRevision: string | null; acceptSeq: number | null } | null>(null)
-  const [history, setHistory] = useState<Array<{ hash: string; timestamp: number }>>([])
-  const [activeIdx, setActiveIdx] = useState(0)
-  const [hovering, setHovering] = useState(false)
-  const [saved, setSaved] = useState<{
-    sourceRevision: string | null
-    acceptSeq: number | null
-    buildStatus: string | null
-    lastBuild: string | null
-  } | null>(null)
-  const prevHashRef = useRef<string | null>(null)
-
-  // Watch the Yjs sentinel — updates exactly when the shadow git commit completes.
-  // Yjs is convergent: reconnecting always delivers the latest state.
-  useEffect(() => {
-    if (!editor) return
-    const read = () => {
-      const s = editor.store.get('shape:doc-version--sentinel' as TLShapeId)
-      const p = (s as any)?.props
-      if (!p?.commitHash || p.commitHash === 'unknown') return null
-      return {
-        commitHash: p.commitHash as string,
-        buildReadyAt: (p.buildReadyAt || p.timestamp || 0) as number,
-        sourceRevision: typeof p.sourceRevision === 'string' ? p.sourceRevision : null,
-        acceptSeq: typeof p.acceptSeq === 'number' ? p.acceptSeq : null,
-      }
-    }
-    const v = read()
-    if (v) {
-      setSentinel(v)
-    }
-    return editor.store.listen(() => {
-      const v = read()
-      if (v) setSentinel(v)
-    }, { source: 'remote', scope: 'all' })
-  }, [editor])
-
-  // When the commit hash changes, fetch version history for display.
-  useEffect(() => {
-    if (!sentinel?.commitHash || sentinel.commitHash === prevHashRef.current) return
-    prevHashRef.current = sentinel.commitHash
-
-    fetch(`/api/projects/${projectName}/history/shadow`)
-      .then(r => r.ok ? r.json() : null)
-      .then(raw => {
-        const data: Array<{ hash: string; timestamp: number }> = raw?.versions || raw
-        if (data?.length > 0) { setHistory(data.slice(0, MAX_VISIBLE_VERSIONS)); setActiveIdx(0) }
-      }).catch(e => console.warn('[viewer] shadow history fetch failed:', e.message))
-  }, [sentinel?.commitHash, projectName])
-
-  // Saved side: the project record, re-read so a save with no following
-  // build shows up here within seconds rather than at the next reload.
-  useEffect(() => {
-    let cancelled = false
-    const read = async () => {
-      try {
-        const config = await fetchDocConfig(projectName)
-        if (cancelled || !config) return
-        setSaved({
-          sourceRevision: config.sourceRevision ?? null,
-          acceptSeq: typeof config.acceptSeq === 'number' ? config.acceptSeq : null,
-          buildStatus: config.buildStatus ?? null,
-          lastBuild: config.lastBuild ?? null,
-        })
-      } catch {
-        // A failed refresh leaves the last reading rather than blanking:
-        // no reading is not "current".
-      }
-    }
-    void read()
-    const offProgress = onBuildProgressSignal(() => void read())
-    const timer = setInterval(() => void read(), 5000)
-    return () => { cancelled = true; offProgress(); clearInterval(timer) }
-  }, [projectName])
-
-  const handleClick = useCallback((idx: number) => {
-    if (idx === 0) return
-    const v = history[idx]
-    if (!v) return
-    ;(window as any).__shadowScrubVersion?.(v)
-    setActiveIdx(idx)
-  }, [history])
-
-  const verdict = describeBuildCurrency({
-    renderedRevision: sentinel?.sourceRevision ?? null,
-    renderedSeq: sentinel?.acceptSeq ?? null,
-    savedRevision: saved?.sourceRevision ?? null,
-    savedSeq: saved?.acceptSeq ?? null,
-    status: saved?.buildStatus ?? null,
-    lastBuild: saved?.lastBuild ?? null,
-  })
-  // The wheel gains one entry, red-little in the same styling, when the
-  // latest save is not what the wheel shows: the save has no build (or its
-  // build failed). Normal building transients stay grey — no red flash on
-  // every edit.
-  const savedHash = shortRevision(saved?.sourceRevision) ?? (Number.isInteger(saved?.acceptSeq) ? `·${saved?.acceptSeq}` : null)
-  const unbuiltEntry = (verdict.loud || verdict.state === 'stale-building') && savedHash
-    ? {
-        text: `${savedHash} · ${verdict.state === 'failed' ? 'build failed' : 'not built'}`,
-        title: verdict.label,
-        red: verdict.loud,
-      }
-    : null
-
-  if (!sentinel) {
-    // No build yet: if a save exists the wheel is just the red entry.
-    if (unbuiltEntry) {
-      return (
-        <div className="version-stamp" onPointerDown={e => e.stopPropagation()}>
-          <div
-            className={`version-stamp-entry${unbuiltEntry.red ? ' unbuilt' : ''}`}
-            style={{ opacity: 0.85 }}
-            title={unbuiltEntry.title}
-          >
-            {unbuiltEntry.text}
-          </div>
-        </div>
-      )
-    }
-    return null
-  }
-
-  // Use history if loaded; fall back to a single synthetic entry from the sentinel.
-  const display: Array<{ hash: string; timestamp: number }> = history.length > 0
-    ? history
-    : [{ hash: sentinel.commitHash, timestamp: sentinel.buildReadyAt }]
-
-  return (
-    <div
-      className="version-stamp"
-      onPointerDown={e => e.stopPropagation()}
-      onMouseEnter={() => setHovering(true)}
-      onMouseLeave={() => setHovering(false)}
-    >
-      {unbuiltEntry && (
-        <div
-          className={`version-stamp-entry${unbuiltEntry.red ? ' unbuilt' : ''}`}
-          style={{ opacity: 0.85 }}
-          title={unbuiltEntry.title}
-        >
-          {unbuiltEntry.text}
-        </div>
-      )}
-      {display.map((v, i) => {
-        // Most recent entry: use buildReadyAt (when SVGs were published) not git commit time
-        const ts = i === 0 ? sentinel.buildReadyAt || v.timestamp : v.timestamp
-        const hash7 = v.hash.slice(0, 7)
-        const time = timeShort(ts)
-        const isActive = i === activeIdx
-        const baseOpacity = isActive ? 0.7 : Math.max(0.08, 0.35 - i * 0.07)
-        return (
-          <div
-            key={v.hash}
-            className={`version-stamp-entry${isActive ? ' active' : ''}`}
-            style={{ opacity: baseOpacity }}
-            onClick={() => handleClick(i)}
-            title={`${hash7} — ${new Date(ts).toLocaleString()}`}
-          >
-            {time}{hovering && i === 0 && <span className="version-stamp-hash"> · {hash7}</span>}
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 /** Slide navigation wrapper — uses SlidesNavigator for spatial canvas navigation */
 function SlideNavWrapper({ document }: { document: SvgDocument }) {
   const editor = useEditor()
@@ -709,7 +488,7 @@ function EmergencyDumpRescue({ editor, documentName }: { editor: Editor; documen
   )
 }
 
-export function SvgDocumentEditor({ document, roomId, initialCamera, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
+export function SvgDocumentEditor({ document, roomId, initialCamera, controls, appDocumentRoute, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
   // Initialize signal connection (signals via HTTP POST + @tldraw/sync custom messages)
   useSignalInit(document.name)
   useRuntimeErrorProbe(document)
@@ -742,7 +521,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   // --- Hooks ---
   const projectName = document.name
 
-  const appDocumentRoute = IS_APP_DOCUMENT_ROUTE ? presentationRoute(window.location.pathname, window.location.search) : null
   const routedAppPage = appDocumentRoute
     ? document.pages.find(page => presentationLocationMatchesPage(appDocumentRoute, page.source?.file, page.src))
     : null
@@ -867,12 +645,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
       window.clearInterval(heartbeat)
     }
   }, [document, editorMounted])
-
-  useMarkedExerciseHtmlAlignment(editorRef, document, editorMounted)
-  // The solution chapter's own marking affordance: arrows for an instructor,
-  // nothing at all for anybody else.
-  const { pairs: activeMarkingPairs, context: markingContext, error: markingError, waiting: markingWaiting, retry: retryMarking } =
-    useSolutionChapterMarking(document, editorMounted)
 
   // Divider diff: draw on the gap between columns to trigger word-level diff
   useDividerDiff(editorRef, projectName, shadowActiveVersion?.hash ?? null, shadowColumnX, shadowYOffset)
@@ -1079,18 +851,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
       // The classroom drops the fleet controls and the version stamp, and adds
       // the recordings entry point. Everything else is the same list.
       const chrome = <>
-        <SpatialWorldMap projectName={projectName} projectTitle={document.title || projectName} />
-        <RibbonLane /><ProvenancePanel /><ProvenanceInline /><DocumentPanel /><PhoneOverlay />
-        <HighlighterButton /><VoiceNoteButton /><MicToggleButton /><VoiceTargetFollower />
-        <SemanticHighlightPill />
-        {!USES_DOCUMENT_ROUTE_CONTROLS && <AgentAttentionCanvas />}
-        <RecognizeButton />
-        <BottomPanelsSlot /><AgentPillSlot /><HighlighterSlider /><ToolNameHud />
+        <CanvasControlsSlot />
         <SlideNavSlot />
-        {!USES_DOCUMENT_ROUTE_CONTROLS && <VersionStampSlot />}
-        {!USES_DOCUMENT_ROUTE_CONTROLS && <FleetToolGhost />}
-        {!USES_DOCUMENT_ROUTE_CONTROLS && <FleetNudgeGuides />}
-        <ChromeConditions />
       </>
       return {
         PageMenu: null,
@@ -1486,19 +1248,16 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
     ? 'above'
     : 'here'
 
+  const controlState: DocumentControlState = {
+    editor: editorRef.current,
+    defaultPlaybackPlacement: defaultAppDocViewPlacement,
+  }
+
   // Bottom panels content — passed via context into InFrontOfTheCanvas
   const bottomPanelsContent = (
     <>
       <div className="bottom-panels">
-        {new URLSearchParams(window.location.search).get('marking') === '1' && <>
-          {markingWaiting && <div role="status">Checking the instructor session and assignment…</div>}
-          {markingError && <div role="alert">{markingError} <button type="button" onClick={retryMarking}>Retry loading marking</button></div>}
-        </>}
-        {/* Inspect a picked answer first; its Record button starts a marking
-            sticky, returned to the student from its own transport. */}
-        {editorRef.current && (
-          <MarkingSticky pairs={activeMarkingPairs} editor={editorRef.current} context={markingContext} />
-        )}
+        {controls.beforePanels?.(controlState)}
       {screenshotCapture && editorRef.current && (
         <ScreenshotCapture
           mainEditor={editorRef.current}
@@ -1568,22 +1327,10 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
         <BuildWarningPill warnings={pillWarnings}>
           <BuildProgressPill document={document} />
         </BuildWarningPill>
-        {!USES_DOCUMENT_ROUTE_CONTROLS && editorRef.current && <FleetIconPill mainEditor={editorRef.current} />}
-        {USES_DOCUMENT_ROUTE_CONTROLS && editorRef.current && (
-          <ClassroomPlaybackPill
-            mainEditor={editorRef.current}
-            defaultPlacement={IS_APP_DOCUMENT_ROUTE ? defaultAppDocViewPlacement : undefined}
-            routeScoped={IS_APP_DOCUMENT_ROUTE}
-          />
-        )}
+        {controls.pills(controlState)}
         {/* Build errors: red BuildErrorPill (reads errorsJson from the doc-version sentinel) */}
       </div>
-      {!USES_DOCUMENT_ROUTE_CONTROLS && editorRef.current && (
-        <FleetHUD mainEditor={editorRef.current} />
-      )}
-      {USES_DOCUMENT_ROUTE_CONTROLS && editorRef.current && (
-        <ClassroomDocViewPlayback mainEditor={editorRef.current} />
-      )}
+      {controls.afterPills(controlState)}
       {/* Classroom playback lives in a real fleet-docview shape, toggled from
           the classroom pill in the build-pills row above. The fixed panel that
           used to sit here is gone: it was its own chrome rather than a shape,
@@ -1600,7 +1347,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
   // AgentPill replaced by FleetIconPill in build-pills-row
   const agentPillContent = null
 
-  const versionStampContent = <VersionStamp document={document} />
 
   // HTML books use one TLDraw page per chapter or tab group. TLDraw's default
   // cap is lower than some books, which otherwise leaves later chapter shapes
@@ -1618,13 +1364,14 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
     <PanelContext.Provider value={panelContextValue}>
     <BottomPanelsContext.Provider value={bottomPanelsContent}>
     <AgentPillContext.Provider value={agentPillContent}>
-    <VersionStampContext.Provider value={versionStampContent}>
+    <CanvasControlsContext.Provider value={controls.canvas}>
     <SlideNavContext.Provider value={slideNavContent}>
     <SyncBlockedOverlay
       key={storeWithStatus.status === 'synced-remote' ? 'synced' : 'unsynced'}
       status={readLocally ? 'synced-remote' : storeWithStatus.status}
     />
     <Tldraw
+        className={controls.editorClassName}
         key={readLocally ? 'local' : 'room'}
         store={readLocally ? localStore : storeWithStatus}
         licenseKey={LICENSE_KEY}
@@ -2071,7 +1818,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
       <NoteDropHandler />
     </Tldraw>
     </SlideNavContext.Provider>
-    </VersionStampContext.Provider>
+    </CanvasControlsContext.Provider>
     </AgentPillContext.Provider>
     </BottomPanelsContext.Provider>
     </PanelContext.Provider>

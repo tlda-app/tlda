@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import type { Editor } from 'tldraw'
-import { SvgDocumentEditor } from '../SvgDocument'
+import { ApplicationDocumentEditor } from '../ApplicationDocumentEditor'
 import type { SvgDocument } from '../loaders/types'
 import { LayersContext } from './layersContext'
 import { useDocumentLayers } from './useDocumentLayers'
@@ -50,7 +50,7 @@ export function DocumentWithLayers({
           positioned ancestor to size against. A book gives them `.book-viewer`;
           this is the same thing for a document rendered on its own. */}
       <div className="documentWithLayers">
-        <SvgDocumentEditor
+        <ApplicationDocumentEditor
           document={document}
           roomId={roomId}
           initialCamera={initialCamera}

@@ -20,7 +20,7 @@ import {
   VimModeToggle,
   ZoneWidthThumbControl,
 } from './TocTab'
-import { useFleetAgents, useFleetIdentity } from '../fleet-data-adapter'
+import { useFleetAgents } from '../fleet-data-adapter'
 // @ts-ignore — vanilla JS module
 import { getDeviceId } from '../fleet/fleet-data.mjs'
 import { agentDisplayLabel } from '../shapes/fleet-utils'
@@ -32,9 +32,6 @@ import {
   getReadabilityProfiles,
   type ReadabilityProfile,
 } from '../readabilityProfile'
-import { ClassroomDeviceTransferSettings } from '../classroom/ClassroomDeviceTransfer'
-import { isClassroomSurface } from '../classroom/classroomSurface'
-import { settingsIdentityEditable } from '../classroom/classroomUiPolicy'
 
 type DeviceRecord = { lastSeen: string }
 
@@ -127,7 +124,7 @@ function formatLastSeen(value?: string): string {
   return new Date(value).toLocaleDateString()
 }
 
-function PrefSubsection({ title, children }: { title: string; children: ReactNode }) {
+export function PrefSubsection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="prefs-subsection">
       <div className="prefs-subsection-title">{title}</div>
@@ -139,37 +136,20 @@ function PrefSubsection({ title, children }: { title: string; children: ReactNod
 function IdentitySectionBody({
   knownDevices,
   deviceNames,
+  identityContent,
+  accountAdditions,
 }: {
   knownDevices: Record<string, DeviceRecord>
   deviceNames: Record<string, string>
+  identityContent: () => ReactNode
+  accountAdditions?: ReactNode
 }) {
-  const { name, login, register } = useFleetIdentity()
-  const [val, setVal] = useState('')
-  const [err, setErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   const deviceId = getDeviceId()
-  const classroom = isClassroomSurface()
-
   useEffect(() => {
     if (!deviceId) return
     const current = getPref('known-devices') as Record<string, DeviceRecord>
     setPref('known-devices', { ...current, [deviceId]: { lastSeen: new Date().toISOString() } })
   }, [deviceId])
-
-  const switchTo = useCallback(async () => {
-    const n = val.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '')
-    if (!n) { setErr('Enter a name (letters, numbers, dashes)'); return }
-    setBusy(true); setErr(null)
-    try {
-      await login(n)
-      setVal('')
-    } catch (e) {
-      try { await register(n); setVal('') }
-      catch (e2) { setErr((e2 as Error).message) }
-    } finally {
-      setBusy(false)
-    }
-  }, [val, login, register])
 
   const renameDevice = useCallback((id: string, deviceName: string) => {
     const current = getPref('device-names') as Record<string, string>
@@ -185,27 +165,7 @@ function IdentitySectionBody({
 
   return (
     <>
-      {!settingsIdentityEditable(classroom) ? <PrefSubsection title="User">
-        <div style={{ fontSize: 11 }}>Your identity is managed by this course.</div>
-      </PrefSubsection> : <PrefSubsection title="User">
-        <div style={{ fontSize: 11, marginBottom: 4 }}>
-          You are <strong>{name || '(none)'}</strong>
-        </div>
-        <div className="prefs-num-row">
-          <input
-            className="prefs-num"
-            style={{ width: 120, textAlign: 'left' }}
-            placeholder="switch to..."
-            value={val}
-            onChange={e => setVal(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') switchTo() }}
-          />
-          <button className="prefs-btn" onClick={switchTo} disabled={busy}>
-            {busy ? '...' : 'Switch'}
-          </button>
-        </div>
-        {err && <div style={{ fontSize: 10, color: '#b91c1c', marginTop: 2 }}>{err}</div>}
-      </PrefSubsection>}
+      {identityContent()}
 
       <PrefSubsection title="Devices">
         {devices.length === 0 && <div style={{ fontSize: 10, color: '#6b7280' }}>No devices seen yet.</div>}
@@ -226,7 +186,7 @@ function IdentitySectionBody({
         ))}
       </PrefSubsection>
 
-      <ClassroomDeviceTransferSettings />
+      {accountAdditions}
     </>
   )
 }
@@ -354,7 +314,7 @@ function EmergencyDumpButton() {
   )
 }
 
-export function PrefsTab({ query = '' }: { query?: string }) {
+export function PrefsTab({ query = '', identityContent, accountAdditions }: { query?: string; identityContent: () => ReactNode; accountAdditions?: ReactNode }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [prefs, setPrefs] = useState(readAll)
   const agents = useFleetAgents()
@@ -484,7 +444,7 @@ export function PrefsTab({ query = '' }: { query?: string }) {
         open={prefs.openSections.includes('account')}
         onToggle={toggleSection}
       >
-        <IdentitySectionBody knownDevices={prefs.knownDevices} deviceNames={prefs.deviceNames} />
+        <IdentitySectionBody knownDevices={prefs.knownDevices} deviceNames={prefs.deviceNames} identityContent={identityContent} accountAdditions={accountAdditions} />
       </CollapsiblePrefsSection>}
 
       {perDeviceVisible && (
