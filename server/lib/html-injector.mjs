@@ -2320,6 +2320,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   var GESTALT_TEXT = ':is(p, li, dt, dd, td, th, figcaption, blockquote)';
   var GESTALT_HEAD = ':is(h1, h2, h3, h4, h5, h6)';
   var GESTALT_ALL = ':is(p, li, dt, dd, td, th, figcaption, blockquote, pre, h1, h2, h3, h4, h5, h6)';
+  var writingDetailSlide = null;
   function gestaltBars(color) {
     return 'repeating-linear-gradient(to bottom, transparent 0 0.3lh, ' + color + ' 0.3lh 0.75lh, transparent 0.75lh 1lh) !important';
   }
@@ -2348,10 +2349,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       else if (!on && svg.unpauseAnimations) svg.unpauseAnimations();
     }
     if (!on) revealGestaltSlide(null);
+    else if (writingDetailSlide) revealGestaltSlide(writingDetailSlide);
   }
   function revealGestaltSlide(at) {
     var shown = document.querySelectorAll('section.tlda-gestalt-reveal');
     for (var i = 0; i < shown.length; i++) shown[i].classList.remove('tlda-gestalt-reveal');
+    // Hover may temporarily reveal another slide. Leaving it restores the
+    // addressed Writing slide without changing its camera or writing space.
+    if (!at && document.documentElement.classList.contains('tlda-gestalt')) at = writingDetailSlide;
     if (!at || typeof Reveal === 'undefined' || !Reveal.getSlide) return;
     var node = Reveal.getSlide(at.h, at.v);
     // A vertical stack nests slides in an outer section; reveal both.
@@ -2739,6 +2744,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (e.data.type === 'tlda-slide-goto') {
         var gotoH = e.data.indexh || 0;
         var gotoV = e.data.indexv || 0;
+        if (deckMode && params.get('_tldaWriting') === '1') {
+          writingDetailSlide = { h: gotoH, v: gotoV };
+          if (document.documentElement.classList.contains('tlda-gestalt')) revealGestaltSlide(writingDetailSlide);
+        }
         // The deck strip does not scroll: the CSS above makes
         // .reveal-viewport.reveal-scroll overflow:visible and absolutely
         // positions every .scroll-page, because tlda flies a camera over the
