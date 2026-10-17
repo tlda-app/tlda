@@ -5957,17 +5957,49 @@ app.use('/docs', async (req, res, next) => {
     }
 
     const histPath = join(PROJECTS_DIR, name, filePath)
-    // An old Quarto page is served the way its current self is: with the
-    // bridge, so it sizes its frame and carries the same instrumentation.
-    const sendQuartoPage = async (pagePath) => {
+    // An old page is served the way its current self is: with the bridge, so
+    // it sizes its frame and carries the same instrumentation.
+    const sendHistoricalPage = async (pagePath) => {
       const html = await fs.promises.readFile(pagePath, 'utf8')
       res.set('Cache-Control', 'public, max-age=86400')
       // Choose from this historical render, never the latest deck's metadata.
       const isDeck = /<div\b[^>]*\bclass=["'][^"']*\breveal\b[^"']*["']/i.test(html)
       return res.type('html').send(isDeck ? injectSlidesBridge(html) : injectBridge(html, `/docs/${name}/`))
     }
-    if (await docPathExists(histPath)) {
-      if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendQuartoPage(histPath)
+    // A CACHED MARKDOWN PAGE IS NOT SERVED STRAIGHT FROM DISK, because the
+    // file on disk may be the other renderer's: a page Quarto wrote before
+    // history dispatched by renderer would otherwise be served forever, and
+    // the parity repair would do nothing for exactly the versions somebody
+    // had already looked at. Sending it through the dispatcher instead lets
+    // the renderer-tagged marker force one re-render.
+    //
+    // ONLY MARKDOWN PAGES. Every other cached file keeps the disk shortcut
+    // exactly as before -- a Quarto page, and the non-root `.html` resources
+    // Quarto stages beside it, which have no root to resolve and would 404 if
+    // they were sent through the dispatcher. The question asked is the live
+    // one (is this a lazy Markdown column), so a Markdown part of a LaTeX
+    // project is covered and a `.md` included in a Quarto build is not.
+    //
+    // A FAILED LOOKUP DEGRADES TO THE SHORTCUT, never to an error. The column
+    // listing reads a parts manifest, and a manifest that will not parse
+    // throws rather than answering; unguarded, that would turn cached history
+    // pages which used to be served off disk into 500s. The live `.html`
+    // route wraps the same lookup and falls through, so this does too: the
+    // page is still there, and a question we could not answer about it is not
+    // a reason to withhold it.
+    let cachedPageNeedsDispatch = false
+    if (quartoMatch && /\.html$/i.test(quartoMatch[2])) {
+      try {
+        const { historicalRendererForPage } = await import('./lib/historical-page.mjs')
+        cachedPageNeedsDispatch = await historicalRendererForPage(name, quartoMatch[2]) === 'markdown'
+      } catch (e) {
+        // Deliberate degrade, same as the live `.html` route: this lookup only
+        // decides whether to re-render, and a page that is already on disk is
+        // not withheld because the question could not be answered.
+        console.warn(`[docs] history renderer lookup failed for ${name}/${quartoMatch[2]}, serving the cached page: ${e.message}`)
+      }
+    }
+    if (!cachedPageNeedsDispatch && await docPathExists(histPath)) {
       res.set('Cache-Control', 'public, max-age=86400') // snapshots are immutable
       return res.sendFile(resolve(histPath), { dotfiles: 'allow' })
     }
@@ -5994,13 +6026,15 @@ app.use('/docs', async (req, res, next) => {
       const [, hash7, page] = quartoMatch
       let root = page
       try {
-        const { ensureHistoricalQuartoPage, historicalQuartoRootForPage } = await import('./lib/historical-quarto.mjs')
-        root = await historicalQuartoRootForPage(name, hash7, page)
+        const { ensureHistoricalPage, historicalPageRootFor } = await import('./lib/historical-page.mjs')
+        root = await historicalPageRootFor(name, hash7, page)
         if (!root) return res.status(404).json({ error: 'Old version unavailable', detail: `no document for ${page} in version ${hash7}` })
-        const rendered = await ensureHistoricalQuartoPage(name, hash7, root)
-        return sendQuartoPage(join(rendered.dir, rendered.page))
+        const rendered = await ensureHistoricalPage(name, hash7, root, console.log, {
+          resolveAgentNames: () => fleetStore.getAgentDisplayNames(),
+        })
+        return sendHistoricalPage(join(rendered.dir, rendered.page))
       } catch (e) {
-        console.error(`[shadow] on-demand quarto page failed: ${name}@${hash7} ${root}: ${e.message}`)
+        console.error(`[shadow] on-demand historical page failed: ${name}@${hash7} ${root}: ${e.message}`)
         return res.status(404).json({ error: 'Old version unavailable', detail: e.message })
       }
     }

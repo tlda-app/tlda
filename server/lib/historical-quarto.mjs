@@ -71,8 +71,40 @@ export async function applyHistoricalQuartoArchive(archive, tree) {
   await overlayTree(staged, tree)
 }
 
-function donePath(name, hash7, root) {
+export function donePath(name, hash7, root) {
   return join(historicalQuartoDir(name, hash7), '.done', `${String(root).replace(/[^A-Za-z0-9._-]/g, '_')}.json`)
+}
+
+/**
+ * A finished render's marker, ONLY when the renderer that wrote it is the one
+ * being asked for now.
+ *
+ * The cache is keyed by project, version and root -- not by renderer -- and
+ * for good reason: there is one page per version of a root and the serve path
+ * reads it by name. But once more than one renderer can write it, a marker
+ * left by the other one is a stale page that would be returned forever: a
+ * Markdown project whose history was rendered by Quarto before the dispatch
+ * existed would keep serving that Quarto page, and the renderer-parity repair
+ * would silently do nothing for exactly the versions somebody had looked at.
+ *
+ * So the marker records its renderer and a mismatch reads as no marker at all,
+ * which re-renders and overwrites in place. No second cache and no new key
+ * space -- the existing marker answers one more question than it used to.
+ *
+ * A marker written before history had more than one renderer carries no
+ * `renderer` field, and Quarto is what wrote every one of those.
+ */
+export function doneRecordFor(name, hash7, root, renderer) {
+  const path = donePath(name, hash7, root)
+  if (!existsSync(path)) return null
+  let record
+  try {
+    record = JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+  if (!record?.page) return null
+  return (record.renderer || 'quarto') === renderer ? record : null
 }
 
 /**
@@ -83,9 +115,9 @@ function donePath(name, hash7, root) {
  */
 export async function ensureHistoricalQuartoPage(name, hash7, root, log = console.log) {
   if (!/^[0-9a-f]{7,40}$/i.test(String(hash7))) throw new Error(`version must be a commit hash; got ${JSON.stringify(hash7)}`)
-  const done = donePath(name, hash7, root)
   const dir = historicalQuartoDir(name, hash7)
-  if (existsSync(done)) return { dir, page: JSON.parse(readFileSync(done, 'utf8')).page }
+  const cached = doneRecordFor(name, hash7, root, 'quarto')
+  if (cached) return { dir, page: cached.page }
   const key = `${name}:${hash7}:${root}`
   if (!inFlight.has(key)) {
     inFlight.set(key, render(name, hash7, root, log).finally(() => inFlight.delete(key)))
@@ -136,7 +168,7 @@ async function render(name, hash7, root, log) {
       }
       const done = donePath(name, hash7, root)
       mkdirSync(join(dir, '.done'), { recursive: true })
-      writeFileSync(`${done}.partial`, `${JSON.stringify({ root, page, renderedAt: new Date().toISOString() })}\n`)
+      writeFileSync(`${done}.partial`, `${JSON.stringify({ root, page, renderer: 'quarto', renderedAt: new Date().toISOString() })}\n`)
       renameSync(`${done}.partial`, done)
       log(`[shadow] ${name}@${hash7}: rendered ${root} in ${result.ms}ms`)
       return { dir, page }

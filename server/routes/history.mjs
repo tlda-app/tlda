@@ -491,8 +491,10 @@ router.get('/shadow/:hash7/quarto', requireRead, async (req, res) => {
     return res.status(400).json({ error: e.message })
   }
   try {
-    const { ensureHistoricalQuartoPage } = await import('../lib/historical-quarto.mjs')
-    const { page } = await ensureHistoricalQuartoPage(name, hash7, root)
+    const { ensureHistoricalPage } = await import('../lib/historical-page.mjs')
+    const fleetStore = req.app?.locals?.fleetStore
+    const resolveAgentNames = fleetStore ? () => fleetStore.getAgentDisplayNames() : null
+    const { page } = await ensureHistoricalPage(name, hash7, root, console.log, { resolveAgentNames })
     res.json({ hash7, root, page, url: `/docs/${encodeURIComponent(name)}/history/shadow-${hash7}/quarto/${page}` })
   } catch (e) {
     res.status(422).json({ error: `Version ${hash7} of ${root} did not render: ${e.message}` })

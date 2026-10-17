@@ -217,7 +217,7 @@ export async function markdownDocumentColumnForOutputFile(name, outputFile, { sr
   return null
 }
 
-function titleFromMarkdown(source) {
+export function titleFromMarkdown(source) {
   const body = String(source ?? '').replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '')
   const heading = body.match(/^#\s+(.+?)\s*$/m)
   if (heading) return heading[1].replace(/\s*\{#[\w-]+\}\s*$/, '').trim()
