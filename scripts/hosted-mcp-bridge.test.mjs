@@ -62,6 +62,13 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
   const bridges = []
   try {
     const start = `import {spawnDetachedServer} from ${JSON.stringify(join(repo, 'cli/lib/server-start.mjs'))}; console.log(spawnDetachedServer({serverScript:${JSON.stringify(join(repo, 'server/unified-server.mjs'))},port:${port},logFile:${JSON.stringify(join(state, 'server.log'))},reclaimPort:false}));`
+    // Started before the server exists, as when Claude Code launches MCP
+    // servers ahead of a session hook's network; its thread comes from the
+    // cloud session id rather than TLDA_HOSTED_THREAD_ID.
+    const { TLDA_HOSTED_THREAD_ID: _explicit, ...sessionEnv } = bridgeEnv
+    const early = startBridge({ ...sessionEnv, CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_bridgetest' }); bridges.push(early)
+    const earlyInit = early.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
+    await sleep(1500)
     pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', start], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
     let healthy = false
     for (let i = 0; i < 150 && !healthy; i++) {
@@ -87,6 +94,10 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     wire.connect(); await opened
     let serial = 0
     const rpc = (type, payload) => { const id = `bridge-${++serial}`; return startWsRequest({ pending, id, type, deadlineMs: 10000, send: () => wire.send({ id, type, ...payload }) }) }
+
+    const earlyResult = await earlyInit
+    assert.ok(earlyResult.result, `early bridge failed: ${JSON.stringify(earlyResult.error)}`)
+    assert.deepEqual((await early.request('tools/call', { name: 'hosted_binding', arguments: {} })).result.structuredContent, { recipient_id: WORKER, hosted_thread_id: THREAD })
 
     const bridge = startBridge(bridgeEnv); bridges.push(bridge)
     const init = await bridge.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
@@ -120,7 +131,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     assert.match(refusedInit.error.message, /not the injected fleet:bridge-worker \/ session_someoneelse; no tool was called/)
     const wrongToken = startBridge({ ...bridgeEnv, TLDA_HOSTED_TOKEN: randomBytes(32).toString('hex') }); bridges.push(wrongToken)
     const unauthorized = await wrongToken.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
-    assert.match(unauthorized.error.message, /HTTP 401/)
+    assert.match(unauthorized.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)
   } catch (error) {
     try { error.message += '\nDisposable unified-server log:\n' + readFileSync(join(state, 'server.log'), 'utf8') } catch {}
     throw error
@@ -139,4 +150,20 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     }
     rmSync(state, { recursive: true, force: true })
   }
+})
+
+test('an unreachable server is waited out to the deadline, then reported; a refusal is not retried', async () => {
+  const { createHostedBridge, cloudSessionThread } = await import('./hosted-mcp-bridge.mjs')
+  assert.equal(cloudSessionThread({ CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_01Abc' }), 'session_01Abc')
+  assert.equal(cloudSessionThread({}), undefined)
+  let clock = 0, calls = 0
+  const down = createHostedBridge({ server: 'http://127.0.0.1:9', recipient: WORKER, thread: THREAD, token: 'x'.repeat(32), connectWaitMs: 5000, now: () => clock, sleep: async ms => { clock += ms },
+    fetchImpl: async () => { calls++; throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }) } })
+  await assert.rejects(down.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } }), /Could not reach http:\/\/127\.0\.0\.1:9: ENOTFOUND; still unreachable after 6 attempts over 5s.*reconnect with \/mcp/)
+  assert.equal(calls, 6)
+  calls = 0
+  const refusing = createHostedBridge({ server: 'http://127.0.0.1:9', recipient: WORKER, thread: THREAD, token: 'x'.repeat(32), connectWaitMs: 5000, now: () => clock, sleep: async ms => { clock += ms },
+    fetchImpl: async () => { calls++; return new Response(JSON.stringify({ error: 'Unauthorized hosted recipient' }), { status: 401, headers: { 'content-type': 'application/json' } }) } })
+  await assert.rejects(refusing.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } }), /HTTP 401/)
+  assert.equal(calls, 1)
 })

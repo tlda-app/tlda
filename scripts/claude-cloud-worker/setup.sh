@@ -1,0 +1,42 @@
+#!/bin/bash
+# Turns a Claude cloud environment into a tlda worker environment. Run it from
+# the environment's setup script, which is cached, so this runs once per cache
+# build rather than per session. Writes user-scope Claude Code configuration
+# only; nothing in it holds a secret. See docs/claude-cloud-workers.md.
+#
+#   bash scripts/claude-cloud-worker/setup.sh
+set -euo pipefail
+
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+HOOK="$HOME/.claude/hooks/tlda-tailnet.sh"
+SETTINGS="$HOME/.claude/settings.json"
+PROXY=http://localhost:1055
+
+mkdir -p "$(dirname "$HOOK")"
+install -m 0755 "$REPO/scripts/claude-cloud-worker/tailnet-hook.sh" "$HOOK"
+
+# Merge the SessionStart hook without disturbing other user settings.
+node --input-type=module - "$SETTINGS" "$HOOK" <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+const [file, hook] = process.argv.slice(2)
+const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+const groups = (settings.hooks ??= {}).SessionStart ??= []
+if (!groups.some(group => group.hooks?.some(entry => entry.command === hook))) {
+  groups.push({ hooks: [{ type: 'command', command: hook }] })
+  writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
+}
+EOF
+
+# The bridge inherits the binding (TLDA_FLEET_SERVER, TLDA_HOSTED_RECIPIENT,
+# TLDA_HOSTED_TOKEN) from the environment's secrets and its thread from the
+# session's own id. Only its proxy is fixed here: it talks to the tailnet
+# server alone, through tailscaled, not through the sandbox's egress proxy.
+claude mcp remove tlda --scope user >/dev/null 2>&1 || true
+claude mcp add tlda --scope user \
+  -e NODE_USE_ENV_PROXY=1 \
+  -e HTTPS_PROXY="$PROXY" -e https_proxy="$PROXY" \
+  -e HTTP_PROXY="$PROXY" -e http_proxy="$PROXY" \
+  -e NO_PROXY=localhost,127.0.0.1 -e no_proxy=localhost,127.0.0.1 \
+  -- "$(command -v node)" "$REPO/scripts/hosted-mcp-bridge.mjs"
+
+echo "tlda cloud worker: SessionStart hook at $HOOK; MCP server 'tlda' runs $REPO/scripts/hosted-mcp-bridge.mjs"

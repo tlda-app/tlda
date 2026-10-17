@@ -60,26 +60,34 @@ the local proxy.
 
 Use runtime MCP configuration for the private path. Claude.ai connector traffic
 uses Anthropic's separate infrastructure and does not inherit the VM's tailnet
-connection. `scripts/hosted-mcp-bridge.mjs` is the scoped stdio bridge: Claude
-Code's `initialize` handshake is answered locally, and `tools/list` and
-`tools/call` go to `/mcp/hosted` under the injected binding. It takes the same
-variables as the [finite client](cloud-fleet-workers.md) and confirms
-`hosted_binding` before every tool call:
+connection. Three pieces give a session the tlda tools over the tailnet:
 
-```sh
-claude mcp add tlda --scope local \
-  -e NODE_USE_ENV_PROXY=1 \
-  -e TLDA_FLEET_SERVER="$TLDA_FLEET_SERVER" \
-  -e TLDA_HOSTED_RECIPIENT="$TLDA_HOSTED_RECIPIENT" \
-  -e TLDA_HOSTED_THREAD_ID="$TLDA_HOSTED_THREAD_ID" \
-  -e TLDA_HOSTED_TOKEN="$TLDA_HOSTED_TOKEN" \
-  -- node scripts/hosted-mcp-bridge.mjs
-```
+- `scripts/hosted-mcp-bridge.mjs`, a stdio MCP bridge. Claude Code's
+  `initialize` handshake is answered locally, and `tools/list` and `tools/call`
+  go to `/mcp/hosted` under one binding, confirmed with `hosted_binding` before
+  every tool call. It reads `TLDA_FLEET_SERVER`, `TLDA_HOSTED_RECIPIENT` and
+  `TLDA_HOSTED_TOKEN` from its environment; its thread is
+  `TLDA_HOSTED_THREAD_ID` or, in a cloud session, that session's own id
+  (`CLAUDE_CODE_REMOTE_SESSION_ID`, as `session_…`). A token used from a
+  session the server did not bind is refused before any tool runs.
+- `scripts/claude-cloud-worker/tailnet-hook.sh`, a SessionStart hook. It starts
+  userspace `tailscaled` with in-memory state and a proxy on `localhost:1055`,
+  joins with `TS_AUTHKEY`, and prints one status line with the server's health
+  into the session. It does nothing unless `CLAUDE_CODE_REMOTE`, `TS_AUTHKEY`
+  and `TLDA_FLEET_SERVER` are all set. In-memory state makes every start a
+  new node, so the key must be reusable and should be ephemeral.
+- `scripts/claude-cloud-worker/setup.sh`, run from the environment's setup
+  script. It installs the hook into user settings and registers the bridge at
+  user scope, pointed at the tailnet proxy rather than the sandbox's egress
+  proxy. It writes no secret; the bridge inherits the binding from the
+  environment's secrets. Nothing is added to the repository's own settings.
 
-`claude mcp add` requires `KEY=value` and stores the values, including the
-token, in the session's local Claude Code configuration. With a proxy configured and no `NODE_USE_ENV_PROXY=1`, the bridge exits at
-startup and Claude Code reports only a closed connection. A connected bridge
-proves the binding; it does not prove the session is woken for new mail.
+Claude Code does not document whether stdio MCP servers start before or after
+SessionStart hooks, and it does not retry a stdio server that fails to start.
+The bridge therefore waits up to 25 seconds for an unreachable server during
+the handshake; any answer from the server, including a refusal, is final. After
+that, `/mcp` reconnects it. A connected bridge proves the binding; it does not
+prove the session is woken for new mail.
 A successful shell request does not prove MCP connectivity. A documented
 alternative is a
 [self-hosted runner](https://code.claude.com/docs/en/self-hosted-environments)

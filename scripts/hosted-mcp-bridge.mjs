@@ -15,8 +15,20 @@ const META = 'io.modelcontextprotocol/'
 // delivery budget; the remainder covers the text batch.
 const MAX_RESPONSE_BYTES = Math.ceil(IMAGE_DELIVERY_MAX_BYTES * 4 / 3) + 2 * 1024 * 1024
 
+// Claude Code does not document whether stdio MCP servers start before or
+// after SessionStart hooks, and it does not retry a stdio server that fails to
+// start. The handshake therefore waits for the network a session hook may still
+// be bringing up, inside Claude Code's 30-second MCP startup timeout.
+const DEFAULT_CONNECT_WAIT_MS = 25000
+
 class BridgeError extends Error {
   constructor(message, data) { super(message); this.data = data }
+}
+
+// A cloud session's own id, in the session_ form the dispatcher binds.
+export function cloudSessionThread(environment = process.env) {
+  const id = environment.CLAUDE_CODE_REMOTE_SESSION_ID
+  return typeof id === 'string' && /^(?:session|cse)_[A-Za-z0-9]+$/.test(id) ? id.replace(/^cse_/, 'session_') : undefined
 }
 
 async function boundedJSON(response) {
@@ -34,19 +46,27 @@ async function boundedJSON(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-export function createHostedBridge({ server, recipient, thread, token, fetchImpl = fetch, clientVersion = '1.0.0' }) {
+export function createHostedBridge({ server, recipient, thread, token, fetchImpl = fetch, clientVersion = '1.0.0', connectWaitMs = DEFAULT_CONNECT_WAIT_MS, now = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   const origin = validateServer(server)
   if (typeof token !== 'string' || token.length < 32 || /[\r\n]/.test(token)) throw new Error('TLDA_HOSTED_TOKEN must hold the binding\'s scoped credential (at least 32 characters)')
   if (typeof recipient !== 'string' || !/^fleet:[\w-]+$/.test(recipient)) throw new Error(`TLDA_HOSTED_RECIPIENT must be a canonical fleet:<id>; got ${JSON.stringify(recipient ?? null)}`)
-  if (typeof thread !== 'string' || !thread.trim()) throw new Error('TLDA_HOSTED_THREAD_ID must name the binding\'s hosted thread')
+  if (typeof thread !== 'string' || !thread.trim()) throw new Error('No hosted thread: set TLDA_HOSTED_THREAD_ID, or run inside a cloud session, whose CLAUDE_CODE_REMOTE_SESSION_ID supplies it')
 
-  async function rpc(method, params = {}) {
+  async function rpc(method, params = {}, timeoutMs = 60000) {
     const id = randomUUID()
     const body = { jsonrpc: '2.0', id, method, params: { ...params, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-hosted-bridge', version: clientVersion }, [META + 'clientCapabilities']: {} } } }
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': method }
     if (method === 'tools/call') headers['MCP-Name'] = params.name
-    const response = await fetchImpl(origin + '/mcp/hosted', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000), headers, body: JSON.stringify(body) })
+    let response
+    try {
+      response = await fetchImpl(origin + '/mcp/hosted', { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs), headers, body: JSON.stringify(body) })
+    } catch (error) {
+      // No HTTP response at all: the route to the server is not there (yet).
+      throw Object.assign(new BridgeError(`Could not reach ${origin}: ${error.cause?.code || error.cause?.message || error.message}`), { unreachable: true })
+    }
     const value = await boundedJSON(response)
+    // Authentication and origin refusals precede JSON-RPC and carry a bare error.
+    if (value?.jsonrpc !== '2.0' && typeof value?.error === 'string') throw new BridgeError(`Hosted ${method} refused (HTTP ${response.status}): ${value.error}`)
     if (value?.jsonrpc !== '2.0' || value.id !== id) throw new BridgeError(`Hosted ${method} returned HTTP ${response.status} without a matching JSON-RPC response`)
     // The adapter's errors are written for the client; relay them whole.
     if (value.error) throw new BridgeError(`Hosted ${method} refused (HTTP ${response.status}, code ${value.error.code}): ${value.error.message}`, value.error.data)
@@ -69,7 +89,18 @@ export function createHostedBridge({ server, recipient, thread, token, fetchImpl
   async function handle(message) {
     const { method, params } = message
     if (method === 'initialize') {
-      const discovered = await rpc('server/discover')
+      // Only an absent route is waited out; any answer from the server,
+      // including a refusal, is final.
+      const started = now()
+      let discovered
+      for (let attempt = 1; ; attempt++) {
+        try { discovered = await rpc('server/discover', {}, Math.max(1000, Math.min(10000, connectWaitMs - (now() - started)))); break } catch (error) {
+          const waited = now() - started
+          if (!error.unreachable) throw error
+          if (waited >= connectWaitMs) throw new BridgeError(`${error.message}; still unreachable after ${attempt} attempt${attempt === 1 ? '' : 's'} over ${Math.round(waited / 1000)}s, so the tlda tools are not loaded. Once the server is reachable, reconnect with /mcp`)
+          await sleep(Math.min(1000, connectWaitMs - waited))
+        }
+      }
       await verifyBinding()
       return {
         protocolVersion: params?.protocolVersion,
@@ -114,7 +145,7 @@ export function serveStdio(bridge, { input = process.stdin, output = process.std
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     checkRuntime(process.env)
-    const bridge = createHostedBridge({ server: process.env.TLDA_FLEET_SERVER, recipient: process.env.TLDA_HOSTED_RECIPIENT, thread: process.env.TLDA_HOSTED_THREAD_ID, token: process.env.TLDA_HOSTED_TOKEN })
+    const bridge = createHostedBridge({ server: process.env.TLDA_FLEET_SERVER, recipient: process.env.TLDA_HOSTED_RECIPIENT, thread: process.env.TLDA_HOSTED_THREAD_ID || cloudSessionThread(), token: process.env.TLDA_HOSTED_TOKEN })
     await serveStdio(bridge)
   } catch (error) {
     console.error(`tlda hosted bridge: ${error.message}`)
