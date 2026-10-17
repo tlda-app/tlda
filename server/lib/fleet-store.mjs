@@ -6266,7 +6266,7 @@ export class FleetStore {
   // fetched by indexed single-row reads. That makes the per-event cost
   // proportional to the taps that actually reference these two agents rather
   // than to every subscription that exists.
-  resolveSubscriptionDeliveries(senderId, recipientId, eventType, addressAst = null) {
+  resolveSubscriptionDeliveries(senderId, recipientId, eventType, addressAst = null, { selfCompletionOwner = null } = {}) {
     const recipientIds = Array.isArray(recipientId) ? recipientId : [recipientId].filter(Boolean);
     const directRecipients = new Set(recipientIds);
     if (!this._resolvableSubscriptionWiretapCache) {
@@ -6309,8 +6309,11 @@ export class FleetStore {
     const envelope = addressAst ? addressTerms(addressAst) : null;
 
     for (const tap of taps) {
-      // You are not notified about what you yourself sent.
-      if (tap.owner === senderId) continue;
+      // Ordinary outgoing mail never notifies its sender. A server-originated
+      // own mailbox completion may evaluate the sole owner's REAL policy;
+      // this option creates no subscription or notification floor.
+      if (tap.owner === senderId && !(selfCompletionOwner === senderId
+        && directRecipients.size === 1 && directRecipients.has(senderId))) continue;
       if (tap.types && tap.types.length > 0 && eventType && !tap.types.includes(eventType)) continue;
       if (!tap._ast) continue;
       // `my_labels` means "the labels of mine that THIS message was addressed

@@ -109,6 +109,7 @@ import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireR
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
+import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
@@ -4054,7 +4055,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   queueCli: createCliQueue(),
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
-    sendChat: payload => dispatchInternalChat(payload) }),
+    sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
@@ -9712,7 +9713,8 @@ async function dispatchFleetWsMessage(ws, msg) {
     const subscriptionDeliveriesAll = []
     // Resolve subscriptions per recipient — tap labels are matched against this `to`.
     const deliveryResolveStartedAtMs = performance.now()
-    const eventSubscriptionMatches = await fleetStore.resolveSubscriptionDeliveries?.(from, recipients.length === 1 ? recipients[0] : recipients, 'chat', filterAst) || []
+    const completionOwner = hostedCompletionOwner(ws._hostedDocumentCompletionOwner, { from, to: rawTo, metadata })
+    const eventSubscriptionMatches = await fleetStore.resolveSubscriptionDeliveries?.(from, recipients.length === 1 ? recipients[0] : recipients, 'chat', filterAst, { selfCompletionOwner: completionOwner }) || []
     controlPlaneTraces.append({
       trace_id: traceId,
       component: 'server',
@@ -9733,6 +9735,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       const daemonRoute = await fleetStore.getAgentDaemonRoute?.(to)
       const hostedConfigured = hostedEvents?.configured(to) || false
       const hostedRoute = hostedConfigured && await hostedEvents.hasRoute(to)
+      const localAttachmentCopy = needsLocalAttachmentCopy({ completionOwner, recipientId: to, hostedConfigured, daemonRoute })
       const deliveryBlockReason = (() => {
         if (!recipientAgent || recipientAgent.human || to === SERVER_OWNER_ID) return null
         // Load-bearing wording: the receipt renders "It was not delivered:
@@ -9825,6 +9828,7 @@ async function dispatchFleetWsMessage(ws, msg) {
         nativeNeedsParent,
         nativeParentId,
         hostedConfigured,
+        localAttachmentCopy,
         subscriptionDeliveries,
         // The delivery facts that used to be scalar metadata keys describing
         // "the" recipient. One entry per recipient of this one event.
@@ -9849,9 +9853,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       ...(chatReminder ? { chatReminder } : {}),
       ...(source ? { source } : {}),
     }
-    // Attachment refs are already a per-recipient map; every non-human recipient
-    // of this one event gets its own entry.
-    const refRecipients = perRecipient.filter(r => r.recipientAgent && !r.recipientAgent.human).map(r => r.to)
+    // Local-copy refs are per recipient. Hosted own view completions return
+    // verified uploads inline instead; do not leave phantom local pending refs.
+    const refRecipients = perRecipient.filter(r => r.recipientAgent && !r.recipientAgent.human && r.localAttachmentCopy).map(r => r.to)
     if (materializableAttachments.length) {
       for (const to of refRecipients) {
         combinedMetadata = initializeRecipientRefs(combinedMetadata, to, materializableAttachments, { sourceAgent: from })
@@ -9919,7 +9923,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Echo _tempId on the broadcast so a client whose WS reply was lost during
     // a hiccup can still bind this echo to its orphaned optimistic entry
     // (the reply, not the DB row, is what normally carries _tempId).
-    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, ...(msg._tempId ? { _tempId: msg._tempId } : {}) })
+    insertedEvents.push({ id: eventId, type: 'chat', timestamp: ts, from_id: from, recipients, text, metadata: Object.keys(combinedMetadata).length ? combinedMetadata : null, materializableAttachments, materializationRecipients: refRecipients, ...(msg._tempId ? { _tempId: msg._tempId } : {}) })
     for (const r of perRecipient) {
       if (!r.deliveryDecision) continue
       if (r.deliveryDecision.delivery === 'notified') {
@@ -9952,10 +9956,10 @@ async function dispatchFleetWsMessage(ws, msg) {
     const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId }
     reply(result)
     for (const ev of insertedEvents) {
-      const { materializableAttachments: _materializableAttachments, ...broadcastEv } = ev
+      const { materializableAttachments: _materializableAttachments, materializationRecipients, ...broadcastEv } = ev
       broadcastEvent('fleet-event', broadcastEv)
       if (_materializableAttachments?.length) {
-        for (const recipientId of ev.recipients || []) {
+        for (const recipientId of materializationRecipients) {
           queueRecipientMaterialization({
             eventId: ev.id,
             recipientId,
@@ -11065,7 +11069,7 @@ async function dispatchFleetWsMessage(ws, msg) {
 // by this timer — it fires only when the loop next yields.
 const INTERNAL_CHAT_REPLY_DEADLINE_MS = 30_000
 
-async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipients } = {}) {
+async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipients, hostedDocumentCompletionOwner = null } = {}) {
   const id = `internal-email-${randomUUID()}`
   // Chat dispatch queues insertion and returns before its reply. Wait for the
   // correlated result, including when a retry joins an in-flight insertion.
@@ -11083,6 +11087,7 @@ async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipient
     const ws = {
       readyState: 1,
       _authorizeFleetRecipients: authorizeRecipients,
+      _hostedDocumentCompletionOwner: hostedDocumentCompletionOwner,
       send(raw) {
         try {
           const frame = JSON.parse(String(raw))
