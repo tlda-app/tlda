@@ -523,3 +523,82 @@ test('real HTTP MCP requests and callback bytes work with a disposable local rec
   }
   assert.equal(log.mock.callCount(), 2)
 })
+
+test('combined fleetChat and claudeCloud binding validates, advertises by scope, and routes cloud without subscription', async t => {
+  const combinedToken = randomBytes(32).toString('hex')
+  const combinedConfig = {
+    namespace: 'local-test', callbackOrigins: ['https://callback.example'],
+    bindings: [{
+      recipientId: 'fleet:combined', hostedThreadId: 'session_combined123', tokenEnv: 'COMBINED_TOKEN',
+      fleetChat: { mode: 'local' }, fleetRead: true,
+      claudeCloud: { mode: 'cli', accountContext: '/tmp/claude-combined-account' },
+    }],
+  }
+  assert.doesNotThrow(() => validateHostedEventsConfig(combinedConfig))
+  // Union is strict: neither scope admits unknown keys.
+  assert.throws(() => validateHostedEventsConfig({
+    ...combinedConfig,
+    bindings: [{ ...combinedConfig.bindings[0], fleetChat: { mode: 'local', extra: 1 } }],
+  }), /invalid fleetChat scope/)
+  assert.throws(() => validateHostedEventsConfig({
+    ...combinedConfig,
+    bindings: [{ ...combinedConfig.bindings[0], claudeCloud: { mode: 'cli', accountContext: '/tmp/claude-combined-account', token: 'x' } }],
+  }), /invalid claudeCloud route/)
+
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  await store.upsertAgent({ id: 'fleet:combined', parent_agent_id: 'fleet:parent', friendly_name: 'combined', dead: false, human: false })
+  await store.upsertAgent({ id: 'fleet:sender', parent_agent_id: 'fleet:parent', friendly_name: 'sender', dead: false, human: false })
+
+  let queueCalls = 0
+  const queueCli = async ({ argv, stdin, accountContext }) => {
+    queueCalls++
+    assert.deepEqual(argv, ['-p', '--cloud', 'session_combined123', '--output-format', 'json'])
+    assert.equal(accountContext, '/tmp/claude-combined-account')
+    assert.equal(JSON.parse(stdin).recipient_id, 'fleet:combined')
+    return { exitCode: 0, stdout: JSON.stringify({ ok: true, session_id: 'session_combined123' }) }
+  }
+  const service = createHostedEvents(combinedConfig, {
+    fleetStore: store, environment: { COMBINED_TOKEN: combinedToken }, queueCli,
+    sendChat: async () => ({ ok: true }),
+  })
+  const binding = await service.authenticate('Bearer ' + combinedToken)
+  assert.ok(binding, 'combined binding must authenticate')
+  const names = service.tools(binding).map(tool => tool.name)
+  assert.ok(names.includes('chat'), 'combined binding advertises chat under fleetChat')
+  assert.ok(names.includes('roster'), 'combined binding advertises roster under fleetChat+fleetRead')
+  assert.equal(names.includes('reply'), false, 'legacy reply is hidden when fleetChat is present')
+
+  // Webhook subscriptions do not gate cloud routing: no subscription exists.
+  assert.equal(await service.hasRoute('fleet:combined'), true)
+  const eventId = Number((await store.insertEventRecord({
+    type: 'chat', from: 'fleet:sender', to: 'fleet:combined', text: 'wake combined',
+    timestamp: '2026-10-12T00:00:00.000Z', unread: true,
+  }, { notify: false })).id)
+  const routed = await service.notify('fleet:combined', { sourceEventId: eventId })
+  assert.equal(routed.ok, true)
+  assert.equal(routed.channel, 'claude-cloud-cli')
+  assert.equal(queueCalls, 1, 'cloud dispatch fired without any webhook subscription')
+
+  // Without fleetChat, legacy reply returns and chat/roster stay hidden.
+  const legacyToken = randomBytes(32).toString('hex')
+  const legacyConfig = {
+    namespace: 'local-test', callbackOrigins: ['https://callback.example'],
+    bindings: [{
+      recipientId: 'fleet:legacy', hostedThreadId: 'session_legacy123', tokenEnv: 'LEGACY_TOKEN',
+      claudeCloud: { mode: 'cli', accountContext: '/tmp/legacy-account' },
+    }],
+  }
+  assert.doesNotThrow(() => validateHostedEventsConfig(legacyConfig))
+  await store.upsertAgent({ id: 'fleet:legacy', parent_agent_id: 'fleet:parent', friendly_name: 'legacy', dead: false, human: false })
+  const legacyService = createHostedEvents(legacyConfig, {
+    fleetStore: store, environment: { LEGACY_TOKEN: legacyToken }, queueCli,
+    sendChat: async () => ({ ok: true }),
+  })
+  const legacyBinding = await legacyService.authenticate('Bearer ' + legacyToken)
+  assert.ok(legacyBinding)
+  const legacyNames = legacyService.tools(legacyBinding).map(tool => tool.name)
+  assert.ok(legacyNames.includes('reply'), 'legacy binding retains reply without fleetChat')
+  assert.equal(legacyNames.includes('chat'), false)
+  assert.equal(legacyNames.includes('roster'), false)
+})
