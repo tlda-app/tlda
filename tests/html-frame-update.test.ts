@@ -108,3 +108,29 @@ test('staging keeps latest startup reports for commit without replaying gestures
     assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }, { type: 'tlda-doc-health', report: { broken: ['math'] } }])
   } finally { s.close() }
 })
+
+test('the previous frame is removed before commit and before the startup reports replay', async () => {
+  const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
+  const host = dom.window.document.getElementById('host')!
+  const framesAt: Record<string, number> = {}
+  const frameCount = () => host.querySelectorAll('iframe').length
+  const controller = createHtmlFrameController(host, {
+    onCommit: () => { framesAt.commit = frameCount() },
+    onError: () => {},
+    isFailed: () => false,
+  })
+  dom.window.addEventListener('message', event => {
+    if (event.data?.type === 'tlda-deck-extent') framesAt.replay = frameCount()
+  })
+  try {
+    const first = controller.setUrl('/one.html'); host.lastElementChild!.dispatchEvent(new dom.window.Event('load')); await first
+    const second = controller.setUrl('/two.html'); const next = host.lastElementChild as HTMLIFrameElement
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'tlda-deck-extent' }, source: next.contentWindow }))
+    next.dispatchEvent(new dom.window.Event('load')); await second
+    // A lookup of "the shape's frame" during commit or the replay takes the first
+    // iframe in document order; it must already be the replacement.
+    assert.equal(framesAt.commit, 1, 'only the replacement is in the document at commit')
+    assert.equal(framesAt.replay, 1, 'only the replacement is in the document while startup reports replay')
+    assert.equal(controller.getFrame(), next)
+  } finally { controller.dispose(); dom.window.close() }
+})

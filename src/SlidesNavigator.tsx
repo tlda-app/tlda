@@ -439,6 +439,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     const handler = (e: MessageEvent) => {
       if (e.data?.type === 'tlda-fragment-state') {
         const { shapeId, current, total } = e.data
+        // Only the frame on the canvas speaks for the deck's fragment state; a
+        // staging frame's report must not overwrite it before it is committed.
+        const reporting = slideIframe(shapeId)
+        if (e.source && reporting?.contentWindow && e.source !== reporting.contentWindow) return
         const boxes = controlBoxes()
         const key = fragmentKeyForReport(e.data, boxes.some(b => b.indexh !== undefined))
         fragmentState.set(key, { total, current })

@@ -17,7 +17,7 @@ import { isClassroomDocumentWorkspace } from '../classroom/classroomDocumentWork
 import { isClassroomSurface } from '../classroom/classroomSurface'
 import { presentationLocationMatchesPage, presentationRoute } from '../presentationRoute'
 import { createMeasuredGeometryWriter } from '../measuredGeometryWrite'
-import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
+import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe, docviewInLayoutExtent, findNavigateTargetShape, iframeServesShapeId, isFailedDocumentLoad, isSameDocumentReload, retryHtmlPageLoad, withoutReloadToken } from '../html-page-navigation-helpers'
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
@@ -1064,9 +1064,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     const token = src.match(/_tldaReload=(\d+)/)?.[1] || null
     const prev = htmlLastLoads.get(shape.id)
     htmlLastLoads.set(shape.id, { token, document: withoutReloadToken(src) })
-    htmlFragmentRestores.set(shape.id, !!(
-      prev && prev.token && token && token !== prev.token && prev.document === withoutReloadToken(src)
-    ))
+    htmlFragmentRestores.set(shape.id, isSameDocumentReload(prev, token, src))
     // Registers the element AND releases anyone waiting for this document — the
     // reload path needs to know its own navigation finished, not merely that
     // some load happened. A failed load finished too: holding its waiters to

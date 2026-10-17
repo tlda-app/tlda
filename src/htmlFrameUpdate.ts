@@ -51,6 +51,11 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       frame.style.pointerEvents = ''
       active = frame
       staging = null
+      // The replacement is already visible above the old frame, so removing
+      // the old one cannot blank the page. Doing it first means every lookup
+      // of "the shape's frame" during commit and the replay below sees only
+      // the new frame, not the old one that precedes it in document order.
+      previous?.remove()
       options.onCommit(frame)
       const startupReports = [...reports.values()]
       reports.clear()
@@ -61,7 +66,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
         if (disposed || active !== frame) return
         options.onCommit(frame)
       })
-      previous?.remove()
     } catch (error) {
       if (isCurrent()) {
         if (!active) {

@@ -79,3 +79,20 @@ equal(
   true,
   'token-insensitive comparison reports same: the rewrite is skipped',
 )
+
+// 4. The fragment-restore arming rule. A reload of the document on screen
+// must arm the restore even when the frame carries no reload token on either
+// side of the change: a reader whose stored URL has none still reloads the
+// same document, and its fragment step must come back.
+import { isSameDocumentReload } from './html-page-navigation-helpers'
+const DOC_A = '/docs/deck/decks/deck.html?_tldaDeck=1&view=scroll'
+const prevNoToken = { token: null as string | null, document: DOC_A }
+const prevToken = { token: '111', document: DOC_A }
+equal(isSameDocumentReload(undefined, '222', `${DOC_A}&_tldaReload=222`), false, 'a first load restores nothing')
+equal(isSameDocumentReload(prevToken, '222', `${DOC_A}&_tldaReload=222`), true, 'a token that moved on the same document is a reload')
+equal(isSameDocumentReload(prevToken, '111', `${DOC_A}&_tldaReload=111`), false, 'an unchanged token is not a reload')
+equal(isSameDocumentReload(prevNoToken, '222', `${DOC_A}&_tldaReload=222`), true, 'a first token after none is a reload of the same document')
+equal(isSameDocumentReload(prevToken, null, DOC_A), true, 'a reload that drops the token is still a reload of the same document')
+equal(isSameDocumentReload(prevNoToken, null, DOC_A), false, 'no token on either side and no change is not a reload')
+equal(isSameDocumentReload(prevToken, '222', '/docs/deck/decks/other.html?_tldaDeck=1&view=scroll&_tldaReload=222'), false, 'a different document is a navigation, not a reload')
+console.log('isSameDocumentReload: 7/7 ok')

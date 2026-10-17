@@ -122,6 +122,20 @@ export function sameDocumentIgnoringReloadToken(a: string, b: string): boolean {
   return withoutReloadToken(a) === withoutReloadToken(b)
 }
 
+/**
+ * Whether a load is a reload of the document already on screen: the same
+ * document apart from the reload token, and the token moved. A frame can come
+ * up without any token (a stored URL that carries none), so either side being
+ * absent is not evidence of a navigation; only a different document is.
+ */
+export function isSameDocumentReload(
+  previous: { token: string | null; document: string } | undefined,
+  token: string | null,
+  src: string,
+): boolean {
+  return !!(previous && token !== previous.token && previous.document === withoutReloadToken(src))
+}
+
 export function htmlPageFileFromUrl(url: string, basePath: string, locationHref = window.location.href) {
   const baseUrl = new URL(basePath, locationHref)
   const pageUrl = new URL(url, locationHref)
