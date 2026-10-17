@@ -1,3 +1,5 @@
+import { parseFilter } from './fleet-labels.mjs'
+
 // Deployment-owned routes. Event content can never choose a hosted thread.
 export function validateHostedEventsConfig(config) {
   if (config === undefined) return null
@@ -17,7 +19,16 @@ export function validateHostedEventsConfig(config) {
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('hostedEvents.bindings must contain at least one explicit route')
   const recipients = new Set(), tokens = new Set(), threads = new Set()
   for (const binding of config.bindings) {
-    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead'], 'binding')
+    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'fleetChat'], 'binding')
+    if (binding.fleetChat !== undefined && binding.fleetChat !== false) {
+      exact(binding.fleetChat, ['mode', 'to'], 'fleetChat scope')
+      if (!['local', 'scoped'].includes(binding.fleetChat.mode)) throw new Error('hostedEvents fleetChat mode must be local or scoped')
+      if (binding.fleetChat.mode === 'scoped' && (typeof binding.fleetChat.to !== 'string' || !binding.fleetChat.to.trim())) throw new Error('hostedEvents scoped fleetChat requires an approved destination expression')
+      if (binding.fleetChat.mode === 'scoped') {
+        try { if (!parseFilter(binding.fleetChat.to)) throw new Error('empty') } catch { throw new Error('hostedEvents fleetChat requires a valid destination expression') }
+      }
+      if (binding.fleetChat.mode === 'local' && binding.fleetChat.to !== undefined) throw new Error('hostedEvents local fleetChat does not accept a destination override')
+    }
     if (binding.documentRead !== undefined && typeof binding.documentRead !== 'boolean') throw new Error('hostedEvents binding documentRead must be a boolean')
     if (binding.fleetRead !== undefined && typeof binding.fleetRead !== 'boolean') throw new Error('hostedEvents binding fleetRead must be a boolean')
     if (typeof binding.recipientId !== 'string' || !/^fleet:[\w-]+$/.test(binding.recipientId)) throw new Error('hostedEvents binding requires a canonical fleet recipientId')

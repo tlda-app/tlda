@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto'
 
 const VERSION = '2026-07-28'
 const META = 'io.modelcontextprotocol/'
-const TOOLS = new Set(['hosted_binding', 'inbox', 'ack_inbox', 'reply'])
+// reply remains callable only for the bounded migration of existing automation.
+const TOOLS = new Set(['hosted_binding', 'inbox', 'ack_inbox', 'chat', 'roster', 'reply'])
 
 export function validateServer(value) {
   const url = new URL(value)
@@ -78,17 +79,17 @@ export function createCloudFleetClient({ server, recipient, thread, token, fetch
 
 export async function main(argv, environment = process.env) {
   const [action, flag, server, ...extra] = argv
-  if (!['check', 'binding', 'inbox', 'ack', 'reply'].includes(action) || flag !== '--server' || !server || extra.length) throw new Error('Usage: node --use-env-proxy scripts/cloud-fleet.mjs check|binding|inbox|ack|reply --server HTTPS_TAILNET_ORIGIN; ack/reply read JSON arguments from stdin')
+  if (!['check', 'binding', 'inbox', 'ack', 'chat', 'roster', 'reply'].includes(action) || flag !== '--server' || !server || extra.length) throw new Error('Usage: node --use-env-proxy scripts/cloud-fleet.mjs check|binding|inbox|ack|chat|roster --server HTTPS_TAILNET_ORIGIN; ack/chat/roster read JSON arguments from stdin (legacy reply remains supported)')
   checkRuntime(environment)
   const client = createCloudFleetClient({ server, recipient: environment.TLDA_HOSTED_RECIPIENT, thread: environment.TLDA_HOSTED_THREAD_ID, token: environment.TLDA_HOSTED_TOKEN })
   if (action === 'check') return client.check()
   let args = {}
-  if (['ack', 'reply'].includes(action)) {
+  if (['ack', 'chat', 'roster', 'reply'].includes(action)) {
     const bytes = readFileSync(0)
     if (bytes.length > 262144) throw new Error('Arguments exceed 256 KiB')
     args = JSON.parse(bytes.toString('utf8'))
   }
-  return client.call({ binding: 'hosted_binding', inbox: 'inbox', ack: 'ack_inbox', reply: 'reply' }[action], args)
+  return client.call({ binding: 'hosted_binding', inbox: 'inbox', ack: 'ack_inbox', chat: 'chat', roster: 'roster', reply: 'reply' }[action], args)
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).then(value => {

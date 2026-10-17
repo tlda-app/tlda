@@ -37,7 +37,9 @@ test('binding mismatch blocks work requests before inbox/reply', async () => {
   let count = 0
   const c = client(async (_url, options) => { count++; const b = JSON.parse(options.body); return json({ jsonrpc: '2.0', id: b.id, result: { resultType: 'complete', structuredContent: { ...binding, hosted_thread_id: 'different-thread' } } }) })
   await assert.rejects(c.call('reply', { event_id: 1, message: 'work', request_id: 'one' }), /binding differs/)
-  assert.equal(count, 1)
+  await assert.rejects(c.call('chat', { to: 'fleet:peer', message: 'work' }), /binding differs/)
+  await assert.rejects(c.call('roster', {}), /binding differs/)
+  assert.equal(count, 3)
 })
 
 test('worker client sends versioned protocol and verifies binding on each call', async () => {

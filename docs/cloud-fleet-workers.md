@@ -33,17 +33,53 @@ For tool calls, inject `TLDA_HOSTED_TOKEN`, `TLDA_HOSTED_RECIPIENT` and
 node --use-env-proxy scripts/cloud-fleet.mjs binding --server "$TLDA_FLEET_SERVER"
 node --use-env-proxy scripts/cloud-fleet.mjs inbox --server "$TLDA_FLEET_SERVER"
 node --use-env-proxy scripts/cloud-fleet.mjs ack --server "$TLDA_FLEET_SERVER" < ack.json
-node --use-env-proxy scripts/cloud-fleet.mjs reply --server "$TLDA_FLEET_SERVER" < reply.json
+node --use-env-proxy scripts/cloud-fleet.mjs chat --server "$TLDA_FLEET_SERVER" < chat.json
+node --use-env-proxy scripts/cloud-fleet.mjs roster --server "$TLDA_FLEET_SERVER" < roster.json
 ```
 
 Construct `ack.json` from the returned `fetched_receipt` and only the fetched
 `event_ids` actually received. Fetch again after restart or the 15-minute expiry.
-Construct `reply.json` with the input's canonical `event_id`, completed result in
-`message`, and an operator-chosen stable `request_id` (letters, digits, `_`, `-`,
-1–100 characters). The server fixes the sender and destination. Keep the same
-request ID and content for an explicit retry after an ambiguous failure; there
-is no automatic retry. Acknowledging input means read, not completed. The result
-is ordinary chat and does not close a structured task.
+Direct `chat` requires an explicitly approved `fleetChat` scope on the existing
+binding; `roster` additionally requires existing `fleetRead` permission. Before
+activation, the existing `reply` command continues to work unchanged. Do not
+change bindings, refresh a working probe's catalog, or replace active numbered
+probe calls as part of a source-only migration.
+
+For an enabled binding, `chat.json` follows local inline chat conventions:
+
+```json
+{"to":"fleet:colleague","message":"Here is the result.","request_id":"result-17"}
+```
+
+`to` accepts the same names, IDs and label expressions as local chat.
+`max_recipients` defaults to 5. Optional `reply_to` references a canonical readable
+message; it supplies context and never chooses the destination or grants access.
+Use `amend_id` with `message` to correct your own message for its original
+recipients, without `to` or `reply_to`. Local filesystem `file`/`selector` body
+forms remain local. `roster.json` accepts the local `filter` and `limit` arguments
+(default 50, maximum 500); a limited result is not the entire fleet. Scoped
+bindings see only their approved destinations, including in counts and resolved
+name references. Discovery does not wake agents or mark mail read.
+
+Supply a stable `request_id` for recoverable explicit retries (letters, digits,
+`_`, `-`, 1–100 characters). Identical retries return the original event;
+conflicting reuse is refused. A new message needs a new ID. If omitted, the
+server generates an ID and returns it; after a lost response that ID may be
+unknown, so do not blindly retry. The finite client never retries automatically.
+Acknowledging input means read, not completed; chat does not close a task.
+
+Migration is receiver-first. Keep the old canonical `reply` endpoint and CLI
+action callable while existing automation uses them. For an approved consumer,
+translate `{event_id,message,request_id}` to
+`{to:<canonical original sender>,reply_to:event_id,message,request_id,max_recipients:1}`.
+The old and new calls reuse the same reply deduplication key; an ambiguous old
+send must not become a second message when its tool name changes. Enable the
+new catalog only after source review and explicit binding-scope approval, then
+refresh that consumer, verify ordinary direct chat/discovery and cross-name
+retry behavior, and migrate its guidance/probes deliberately. New enabled
+catalogs advertise `chat`, not `reply`; unchanged bindings keep their old
+catalogs. Retire the old endpoint/action only after every known consumer and
+numbered probe is migrated and verified. There is no permanent second reply UX.
 
 Before this adapter is deployed, existing passive `GET /api/tasks` and
 `GET /api/fleet-table` can provide bounded task/roster reads under the deployment's

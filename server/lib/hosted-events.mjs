@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
+import { createHostedMessaging } from './hosted-messaging.mjs'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -49,6 +50,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (!config.callbackOrigins.length || !await allowed(binding)) return []
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
+  const messaging = createHostedMessaging({ fleetStore, sendChat, active: allowed })
   async function authenticate(header) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
     const binding = [...bindings.values()].find(value => equal(token, value.token))
@@ -121,6 +123,10 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function tool(binding, name, args = {}) {
     if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
     if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
+    if (['chat', 'roster'].includes(name)) {
+      try { return await messaging.tool(binding, name, args) }
+      catch (error) { if (error.code === -32602 || error.code === -32603) throw rpcError(error.code, error.message, undefined, error.status); throw error }
+    }
     if (['tasks', 'thread'].includes(name)) {
       try { return await fleetReader.tool(binding, name, args) }
       catch (error) { if (error.code === -32602) throw rpcError(-32602, error.message); throw error }
@@ -228,5 +234,5 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
   return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, toolResult,
-    tools: binding => [...HOSTED_TOOLS, ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
+    tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

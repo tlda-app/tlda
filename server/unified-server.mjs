@@ -4035,7 +4035,7 @@ app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classro
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
-  sendChat: payload => dispatchInternalChat(payload),
+  sendChat: (payload, options) => dispatchInternalChat(payload, options),
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload) }),
@@ -7999,6 +7999,15 @@ async function dispatchFleetWsMessage(ws, msg) {
   }
 
   if (!fleetStore) { error('fleet store unavailable'); return }
+  if (['chat', 'amend'].includes(type) && msg.metadata?.client_request_key) {
+    const previous = await fleetStore.getChatRequestResult(msg.metadata.client_request_key, msg.metadata.client_request_hash)
+    if (previous?.conflict) throw Object.assign(new Error('request_id was already used with different arguments'), { code: 'request-id-conflict' })
+    if (previous) {
+      if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(previous.recipients)
+      reply(previous.result)
+      return
+    }
+  }
   if (clientOperationId) {
     try {
       if (operationEnvelope) await fleetStore.beginTransportOperation(operationEnvelope)
@@ -9321,10 +9330,12 @@ async function dispatchFleetWsMessage(ws, msg) {
     const origId = (target.type === 'amend' && target.metadata?.amends) ? target.metadata.amends : target.id
     const orig = origId === target.id ? target : await fleetStore.getEventById(Number(origId))
     if (!orig || orig.type !== 'chat') { reply({ ok: false, error: `cannot resolve original message for ${target.id}` }); return }
+    if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(orig.recipients || [])
 
     const ts = new Date().toISOString()
     const meta = {
       amends: orig.id,
+      ...(msg.metadata?.client_request_key ? { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash } : {}),
       ...(source ? { source } : {}),
       ...(inline_attachments ? { inline_attachments } : {}),
     }
@@ -9492,6 +9503,8 @@ async function dispatchFleetWsMessage(ws, msg) {
       // previously inserted event IDs instead of creating duplicates.
       if (msg._tempId && _chatTempIds.has(msg._tempId)) {
         const prev = _chatTempIds.get(msg._tempId)
+        if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(prev.recipients)
+        if (msg.metadata?.client_request_key) await fleetStore.updateEventMetadata(prev.eventIds[0], { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash })
         controlPlaneTraces.append({
           trace_id: traceId,
           component: 'server',
@@ -9504,6 +9517,8 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (msg._tempId) {
         const prev = await fleetStore.getChatTempIdResult?.(msg._tempId)
         if (prev) {
+          if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(prev.recipients)
+          if (msg.metadata?.client_request_key) await fleetStore.updateEventMetadata(prev.eventIds[0], { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash })
           _chatTempIds.set(msg._tempId, { ...prev, ts: Date.now() })
           controlPlaneTraces.append({
             trace_id: traceId,
@@ -9554,6 +9569,15 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (recipients.length > maxRecipients) {
       error(`Broadcast to ${recipients.length} agents exceeds max_recipients=${maxRecipients}`)
       return
+    }
+    // Internal hosted calls carry a server-created authorizer on the synthetic
+    // connection, never in caller-controlled JSON. Check the actual resolved set
+    // here, before heartbeat, insert or delivery; an earlier preview can change.
+    if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(recipients)
+    if (metadata?.reply_to !== undefined) {
+      const reference = Number.isSafeInteger(metadata.reply_to) && metadata.reply_to > 0
+        ? await fleetStore.getEventById(metadata.reply_to) : null
+      if (!reference || !['chat', 'amend'].includes(reference.type)) { error('reply_to must reference a canonical chat message'); return }
     }
     // Sender heartbeat stays (presence); activity evidence goes to the daemon.
     if (from) {
@@ -10978,7 +11002,7 @@ async function dispatchFleetWsMessage(ws, msg) {
 // by this timer — it fires only when the loop next yields.
 const INTERNAL_CHAT_REPLY_DEADLINE_MS = 30_000
 
-async function dispatchInternalChat(payload) {
+async function dispatchInternalChat(payload, { type = 'chat', authorizeRecipients } = {}) {
   const id = `internal-email-${randomUUID()}`
   // Chat dispatch queues insertion and returns before its reply. Wait for the
   // correlated result, including when a retry joins an in-flight insertion.
@@ -10995,16 +11019,17 @@ async function dispatchInternalChat(payload) {
     const settleReject = (error) => { clearTimeout(timer); reject(error) }
     const ws = {
       readyState: 1,
+      _authorizeFleetRecipients: authorizeRecipients,
       send(raw) {
         try {
           const frame = JSON.parse(String(raw))
           if (frame.id !== id) return
-          if (frame.error) settleReject(new Error(frame.error?.message || String(frame.error)))
+          if (frame.error) settleReject(Object.assign(new Error(frame.error?.message || String(frame.error)), typeof frame.error === 'object' ? frame.error : {}))
           else settleResolve(frame.result)
         } catch (error) { settleReject(error) }
       },
     }
-    dispatchFleetWsMessage(ws, { id, type: 'chat', ...payload }).catch(settleReject)
+    handleFleetWsMessage(ws, { id, type, ...payload }).catch(settleReject)
   })
 }
 

@@ -514,6 +514,9 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_events_chat_client_temp_id
         ON events(json_extract(metadata, '$.client_temp_id'), id)
         WHERE type = 'chat';
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_events_chat_request_key
+        ON events(json_extract(metadata, '$.client_request_key'))
+        WHERE type IN ('chat', 'amend') AND json_extract(metadata, '$.client_request_key') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_events_operation_id
         ON events(json_extract(metadata, '$.client_operation_id'), type, id)
         WHERE type IN ('report', 'chat', 'task_done');
@@ -2395,6 +2398,26 @@ export class FleetStore {
       recipients: [...new Set(hydrated.flatMap(row => row.recipients))],
       receipts: [],
     }
+  }
+
+  getChatRequestResult(requestKey, requestHash) {
+    if (!requestKey) return null
+    const row = this.db.prepare(`
+      SELECT e.id, e.type, ${FleetStore._TO_JSON('e')}, e.metadata
+      FROM events e
+      WHERE e.type IN ('chat', 'amend')
+        AND json_extract(e.metadata, '$.client_request_key') IS NOT NULL
+        AND json_extract(e.metadata, '$.client_request_key') = ?
+    `).get(requestKey)
+    if (!row) return null
+    const metadata = JSON.parse(row.metadata || '{}')
+    if (metadata.client_request_hash !== requestHash) {
+      return { conflict: true }
+    }
+    const [event] = FleetStore.hydrateEvents([row])
+    return { recipients: event.recipients, result: row.type === 'amend'
+      ? { ok: true, event_id: metadata.amends, amend_id: Number(row.id) }
+      : { ok: true, event_ids: [Number(row.id)], recipients: event.recipients, receipts: [] } }
   }
 
   getTransportOperationResult(operationId, operationType) {

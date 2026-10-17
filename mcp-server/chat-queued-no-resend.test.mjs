@@ -80,6 +80,24 @@ test('chat preserves the authored group address for subscription matching', asyn
   assert.equal(durableCalls[0].payload.max_recipients, 5)
 })
 
+test('optional message reference and request ID preserve ordinary local chat defaults', async () => {
+  __resetAgentPreambleForTest()
+  const { durableCalls } = installTransportStub()
+  const args = { to: 'fleet:skip', message: 'contextual message', reply_to: 17, request_id: 'same-send' }
+  await handleFleetTool('chat', args)
+  await handleFleetTool('chat', args)
+  assert.equal(durableCalls[0].payload.metadata.reply_to, 17)
+  assert.equal(durableCalls[0].payload.max_recipients, 5)
+  assert.equal(durableCalls[0].payload._tempId, durableCalls[1].payload._tempId)
+  assert.equal(durableCalls[0].payload.metadata.client_request_hash, durableCalls[1].payload.metadata.client_request_hash)
+  await handleFleetTool('chat', { ...args, message: 'different content' })
+  assert.equal(durableCalls[0].payload.metadata.client_request_key, durableCalls[2].payload.metadata.client_request_key)
+  assert.notEqual(durableCalls[0].payload.metadata.client_request_hash, durableCalls[2].payload.metadata.client_request_hash)
+  const missing = await handleFleetTool('chat', { message: 'no destination' })
+  assert.equal(missing.isError, true)
+  assert.equal(durableCalls.length, 3)
+})
+
 test('chat carries an explicit broadcast ceiling to authoritative server resolution', async () => {
   __resetAgentPreambleForTest()
   const { durableCalls } = installTransportStub()

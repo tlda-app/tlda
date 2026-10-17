@@ -5,6 +5,7 @@
 import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
+import { CHAT_TEXT_PROPERTIES, ROSTER_PROPERTIES } from '../shared/fleet-messaging-schema.mjs';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -2210,6 +2211,8 @@ export function getFleetTools() {
           amend_id: { type: 'number', description: 'The id of one of your earlier messages (returned by chat()). When set, this edits that message in place instead of sending a new one — no filter needed.' },
           max_recipients: { type: 'number', description: 'If the resolved recipient list exceeds this count, abort and return an error listing the matched agents. Default: 5. Pass a higher value to explicitly confirm a large broadcast.' },
           outline: { type: 'boolean', description: 'Set true when this message is an outline. A marked outline must be file-backed — send it with `file`+`selector` — or the server refuses it. Omit for ordinary messages.' },
+          reply_to: CHAT_TEXT_PROPERTIES.reply_to,
+          request_id: CHAT_TEXT_PROPERTIES.request_id,
         },
       },
     },
@@ -2437,13 +2440,7 @@ export function getFleetTools() {
       description: "Fleet roster: whole-fleet awake/hibernating/dead totals plus a row per agent (name, status, last-seen, model, current activity). Passive read — reads the registry, wakes no one. Filter to a slice with a filter expression (the same one chat uses) so you don't pull the whole fleet: e.g. awake agents, a label, a name, or model:<model>.",
       inputSchema: {
         type: 'object',
-        properties: {
-          filter: {
-            description: 'Optional filter expression to scope rows: `|` = or, `&` = and, `!` = not, parens group. Tokens are the `awake`/`hibernating` pseudo-labels, agent names, ids, explicit labels, and `model:<model>`. Examples: "awake" = awake agents; "awake & pickup" = awake AND labelled pickup; "model:gpt-5.5"; "awake & !goose" = awake but not goose. Omit to list all agents.',
-            type: 'string',
-          },
-          limit: { description: 'Max rows to return (default 50, max 500). Totals are always whole-fleet regardless of limit.', type: 'number' },
-        },
+        properties: ROSTER_PROPERTIES,
       },
     },
     {
@@ -3935,6 +3932,8 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
 
   if (name === 'chat') {
     if (!activeAgentId()) return { content: [{ type: 'text', text: 'Cannot send chat: not logged in. Call login() first.' }], isError: true };
+    if (args.request_id !== undefined && (typeof args.request_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.request_id))) return { content: [{ type: 'text', text: 'Invalid request_id.' }], isError: true };
+    if (args.reply_to !== undefined && (!Number.isSafeInteger(args.reply_to) || args.reply_to < 1 || args.amend_id != null)) return { content: [{ type: 'text', text: 'reply_to requires a positive canonical message ID on a new send.' }], isError: true };
 
     // Resolve the message body — either an inline `message` string or a
     // `file`+`selector` markdown reference (extracted agent-side).
@@ -3984,7 +3983,9 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         const body = { from: activeAgentId(), message: resolvedMessage, event_id: args.amend_id };
         if (inlineAttachments?.length) body.inline_attachments = inlineAttachments;
         if (source) body.source = source;
-        const data = await mcpFleetTransport.durable('amend', body);
+        const operationId = args.request_id ? `${activeAgentId()}:mcp-request:${args.request_id}` : undefined;
+        if (operationId) body.metadata = { client_request_key: operationId, client_request_hash: crypto.createHash('sha256').update(JSON.stringify(['amend', body])).digest('hex') };
+        const data = await mcpFleetTransport.durable('amend', body, operationId ? { operationId } : {});
         if (!data?.ok) return { content: [{ type: 'text', text: `Amend failed: ${data?.error || `no message of yours matched id ${args.amend_id}`}` }], isError: true };
         let extra = '';
         if (renderIssues.length > 0) {
@@ -4177,7 +4178,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // to the group's current members (`to:my_labels` depends on that envelope).
     // The bounded resolution above is only the sender-side recipient/count gate;
     // the server remains the authority that resolves the expression for insert.
-    const chatBody = { message: resolvedMessage, to: args.to, max_recipients: maxRecipients, from: activeAgentId(), metadata: { priority }, _tempId: `${activeAgentId()}:mcp-chat:${crypto.randomUUID()}` };
+    const chatBody = { message: resolvedMessage, to: args.to, max_recipients: maxRecipients, from: activeAgentId(), metadata: { priority, ...(args.reply_to !== undefined ? { reply_to: args.reply_to } : {}) } };
     if (inlineAttachments.length) chatBody.inline_attachments = inlineAttachments;
     if (refAttachments.length) chatBody.attachments = refAttachments;
     if (docContext) chatBody.context = docContext;
@@ -4186,6 +4187,13 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // Explicit outline marking, carried to the server ingress gate. Sent only
     // when true — absent means an ordinary message, which is never gated.
     if (args.outline === true) chatBody.outline = true;
+    if (args.request_id) {
+      const requestHash = crypto.createHash('sha256').update(JSON.stringify(['chat', chatBody])).digest('hex');
+      chatBody.metadata = { ...chatBody.metadata, client_request_key: `${activeAgentId()}:mcp-request:${args.request_id}`, client_request_hash: requestHash };
+    }
+    chatBody._tempId = args.request_id
+      ? chatBody.metadata.client_request_key
+      : `${activeAgentId()}:mcp-chat:${crypto.randomUUID()}`;
     try {
       const data = await mcpFleetTransport.durable('chat', chatBody, { operationId: chatBody._tempId });
       if (data?.queued) {

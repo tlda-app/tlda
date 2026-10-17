@@ -231,6 +231,54 @@ These live operations are not performed by the source tests.
 
 ## Protocol and tools
 
+### Prepared messaging parity and activation boundary
+
+The source supports an optional `fleetChat` grant on an existing binding:
+`{mode: "local"}` permits ordinary canonical local-agent destinations;
+`{mode: "scoped", to: "approved-label | fleet:colleague"}` limits destinations
+using the existing recipient-expression resolver. Absent or `false` preserves
+the existing sender-bound replies and catalog. No deployment configuration is
+changed by preparing this code. Read permission never grants send permission.
+
+An enabled catalog exposes one inline `chat` tool with local `to`, `message`,
+`max_recipients` and `amend_id` conventions, plus shared optional `reply_to` and
+`request_id`. Sender identity is always derived from the authenticated binding;
+caller-provided sender, thread or scope overrides are refused. Actual resolved
+recipients are checked before canonical insert/delivery and before amendments
+to the original recipients. `reply_to` must name a message already readable by
+the binding (addressed to it, authored by it, or covered by approved `fleetRead`);
+it does not authorize sending to that message's author or reading other history.
+Request IDs and argument fingerprints are retained in canonical event metadata;
+identical retries survive restart, while conflicting reuse is rejected. The
+supporting partial index is built by the ordinary store schema initialization;
+deployment review must account for its scan of existing event history.
+
+`roster({filter?,limit?})` additionally requires `fleetRead: true`. It reuses
+the ordinary fleet-table projection and case-insensitive roster filters. In
+scoped mode rows, name-resolution references and totals are restricted before
+disclosure; it grants no additional thread/document reads. These reads do not
+change heartbeat, subscriptions or mail state. Ordinary canonical delivery
+policy still decides whether an accepted chat is notified, queued or held.
+Neither a send result nor a webhook receipt proves a future hosted turn.
+
+Legacy `reply` remains callable for working automation, including after a new
+catalog is enabled. This retains its existing sender-bound authority; the
+configured direct-chat grant adds destinations rather than revoking that old
+capability during migration. Follow the receiver-first migration and exact
+argument translation in [Cloud fleet workers](cloud-fleet-workers.md). Do not
+disable probes/triggers or silently refresh active catalogs. Removing legacy
+callability requires verified consumer migration and a subsequent approved
+change, not an indefinite duplicate advertised tool.
+
+Activating either mode is a separate access decision: the same scoped credential
+would gain new outbound destinations and, with approved `fleetRead`, agent
+discovery. Review the exact binding and destination expression/mode before
+configuration, canonical deployment/restart and consumer catalog refresh. Source
+tests use isolated servers/stores; real hosted direct-send, discovery and
+post-turn notification acceptance remain separate deployment evidence. No
+credentials, identity mapping, callback subscriptions or platform routing are
+provisioned by this source change.
+
 The endpoint implements the small MCP `2026-07-28` HTTP surface required by
 [ChatGPT MCP Events](https://developers.openai.com/plugins/build/mcp-events).
 It uses `server/discover`, not an `initialize` handshake or an HTTP session.

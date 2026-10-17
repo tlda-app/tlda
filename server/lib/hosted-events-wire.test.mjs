@@ -31,7 +31,8 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
   const names = ['immediate', 'hold', 'batch', 'observer']
   const hostedConfig = { namespace: 'wire-test', callbackOrigins: ['https://localhost'], bindings: names.map((name, index) => {
     const tokenEnv = `HOSTED_TEST_${index}`; env[tokenEnv] = randomBytes(32).toString('hex')
-    return { recipientId: `fleet:hosted-${name}`, hostedThreadId: `existing-test-thread-${name}`, tokenEnv }
+    return { recipientId: `fleet:hosted-${name}`, hostedThreadId: `existing-test-thread-${name}`, tokenEnv,
+      ...(name === 'immediate' ? { fleetChat: { mode: 'scoped', to: 'fleet:test-sender' }, fleetRead: true } : {}) }
   }) }
   writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), hostedEvents: hostedConfig }))
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: hosted-test\n  values:\n    hosted-test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
@@ -144,6 +145,31 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     assert.equal(replies.length, 1); assert.equal(replies[0].from, 'fleet:hosted-immediate')
     assert.equal(replies[0].text, 'Computed result: 42')
     assert.equal((await rpc('unread-count', { agent: 'fleet:hosted-immediate' })).count, 0)
+    const migrated = await worker.call('chat', { to: 'fleet:test-sender', message: replyArgs.message, request_id: replyArgs.request_id, reply_to: task.event_ids[0], max_recipients: 1 })
+    assert.deepEqual(migrated.event_ids, result.event_ids, 'cross-name retry must not duplicate an old reply')
+    const directArgs = { to: 'test-sender', message: 'new topic without prerequisite input', request_id: 'direct-topic' }
+    const [direct, duplicate] = await Promise.all([worker.call('chat', directArgs), worker.call('chat', directArgs)])
+    assert.deepEqual(duplicate.event_ids, direct.event_ids)
+    await assert.rejects(worker.call('chat', { ...directArgs, message: 'conflicting retry' }), /HTTP 400/)
+    await assert.rejects(worker.call('chat', { to: 'fleet:test-sender', message: 'conflicting old reply retry', reply_to: task.event_ids[0], request_id: replyArgs.request_id, max_recipients: 1 }), /HTTP 400/)
+    const directRecord = (await rpc('my-task', { agent: 'fleet:test-sender' })).messages.find(row => row.id === direct.event_ids[0])
+    assert.equal(directRecord.from, 'fleet:hosted-immediate'); assert.equal(directRecord.text, directArgs.message)
+    await assert.rejects(worker.call('chat', { to: 'hosted-hold', message: 'outside scope' }), /HTTP 400/)
+    const discovered = await worker.call('roster', { filter: 'TEST-SENDER', limit: 1 })
+    assert.deepEqual(discovered.agents.map(row => row.id), ['fleet:test-sender']); assert.equal(discovered.totals.total, 1)
+    assert.equal((await worker.call('roster', { filter: 'hosted-hold' })).agents.length, 0)
+    const cliEnvironment = { ...env, TLDA_HOSTED_RECIPIENT: 'fleet:hosted-immediate', TLDA_HOSTED_THREAD_ID: 'existing-test-thread-immediate', TLDA_HOSTED_TOKEN: env.HOSTED_TEST_0 }
+    const cli = (action, args) => JSON.parse(execFileSync(process.execPath, [join(repo, 'scripts/cloud-fleet.mjs'), action, '--server', base], {
+      env: cliEnvironment, input: JSON.stringify(args), encoding: 'utf8', timeout: 10000,
+    }))
+    assert.deepEqual(cli('chat', directArgs).event_ids, direct.event_ids, 'real finite CLI replays the same canonical send')
+    assert.deepEqual(cli('roster', { filter: 'TEST-SENDER', limit: 1 }).agents.map(row => row.id), ['fleet:test-sender'])
+    const amend = { amend_id: direct.event_ids[0], message: 'corrected topic', request_id: 'amend-direct-topic' }
+    const [amended, sameAmend] = await Promise.all([worker.call('chat', amend), worker.call('chat', amend)])
+    assert.ok(Number.isSafeInteger(amended.amend_id))
+    assert.equal(sameAmend.amend_id, amended.amend_id)
+    await assert.rejects(worker.call('chat', { ...amend, message: 'conflicting amend retry' }), /HTTP 400/)
+    await assert.rejects(worker.call('chat', { amend_id: task.event_ids[0], message: 'cannot amend someone else' }), /HTTP 400/)
   } catch (error) {
     error.message += '\nDisposable unified-server log:\n' + readFileSync(join(state, 'server.log'), 'utf8')
     throw error
@@ -216,7 +242,10 @@ test('real server distinguishes default fallback, unbound exposure and authentic
       assert.ok(healthy, `Health probe ${base}/api/health did not become ready: ${healthFailure}\n${readFileSync(join(state, 'server.log'), 'utf8')}`)
       const url = base + '/mcp/hosted'
       const get = await fetch(url)
-      assert.equal(get.status, exposed ? 405 : 200)
+      // A clean source worktree has no generated client HTML, so its ordinary
+      // fallback is 404 HTML. A built tree serves 200 HTML. Neither is hosted MCP.
+      if (exposed) assert.equal(get.status, 405)
+      else assert.ok([200, 404].includes(get.status))
       if (exposed) assert.equal(get.headers.get('allow'), 'POST')
       else assert.match(get.headers.get('content-type'), /text\/html/)
       for (const method of ['server/discover', 'events/list', 'tools/list', 'tools/call']) {
