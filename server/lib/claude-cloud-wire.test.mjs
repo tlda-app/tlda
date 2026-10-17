@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import WebSocket from 'ws'
 import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedBridge } from '../../scripts/hosted-mcp-bridge.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
@@ -277,19 +276,24 @@ test('hosted view completions notify by owner policy and return inline images', 
     }
     assert.equal(d.recorded().length, count)
 
-    daemon = new WebSocket(d.base.replace('http:', 'ws:') + '/ws/fleet-daemon')
     let welcomed = false
-    daemon.on('message', raw => {
-      const frame = JSON.parse(String(raw))
-      if (frame.type === 'daemon-welcome') welcomed = true
-      if (frame.type === 'rpc') {
-        daemonCalls.push(frame)
-        daemon.send(JSON.stringify({ type: 'rpc-reply', id: frame.id, error: 'fixture materialization failure' }))
-      }
+    let resolveDaemonOpen, rejectDaemonOpen
+    const daemonOpened = new Promise((done, fail) => { resolveDaemonOpen = done; rejectDaemonOpen = fail })
+    daemon = new ResilientWS({
+      url: () => d.base.replace('http:', 'ws:') + '/ws/fleet-daemon', label: 'view-wire-daemon', connectAttemptTimeoutMs: 5000,
+      onOpen: () => resolveDaemonOpen(),
+      onMessage: frame => {
+        if (frame.type === 'daemon-welcome') welcomed = true
+        if (frame.type === 'rpc') {
+          daemonCalls.push(frame)
+          daemon.send({ type: 'rpc-reply', id: frame.id, error: 'fixture materialization failure' })
+        }
+      },
+      onClose: reason => rejectDaemonOpen(new Error(`Fixture daemon closed: ${reason}`)),
     })
-    await new Promise((done, fail) => { daemon.once('open', done); daemon.once('error', fail) })
-    daemon.send(JSON.stringify({ type: 'daemon-hello', machine_id: 'view-wire', env_name: 'cloud-wire', boot_id: 1,
-      install_path: d.state, user: 'fixture', hostname: 'fixture', version: 'test' }))
+    daemon.connect(); await daemonOpened
+    daemon.send({ type: 'daemon-hello', machine_id: 'view-wire', env_name: 'cloud-wire', boot_id: 1,
+      install_path: d.state, user: 'fixture', hostname: 'fixture', version: 'test' })
     await waitFor(() => welcomed, 'fixture daemon welcome')
     const attachment = completed.get('immediate').metadata.inline_attachments[0]
     const localResult = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'ordinary local attachment', inline_attachments: [attachment] })
@@ -309,7 +313,8 @@ test('hosted view completions notify by owner policy and return inline images', 
     throw error
   } finally {
     if (daemon) {
-      const closed = new Promise(done => daemon.once('close', done))
+      const socket = daemon.ws
+      const closed = socket ? new Promise(done => socket.once('close', done)) : Promise.resolve()
       daemon.close(); await closed
     }
     await d.cleanup()
