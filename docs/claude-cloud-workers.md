@@ -68,7 +68,11 @@ in the Keychain, is unverified.
 
 Such a binding needs no webhook subscription. When the notification policy
 selects it, the server dispatches one notice for the newest unread event of
-the wake; the session fetches its whole inbox. Mail to it is otherwise handled
+the wake; the session fetches its whole inbox.
+The notice is one line in the form tlda already uses for wakes typed into
+terminals, `📬 Check your inbox(). You have mail for <id>: event <n>, dispatch
+<id>.`, so it reads as the app speaking rather than as the session's owner (see
+`shared/terminal-system-markers.mjs`). It carries ids only. Mail to it is otherwise handled
 exactly as for any hosted recipient.
 
 ## Durable state

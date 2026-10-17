@@ -7,6 +7,12 @@ import { FleetStore } from './fleet-store.mjs'
 import { FleetStoreClient } from './fleet-store-client.mjs'
 import { createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
 
+// The ids a 📬 cloud notice carries, read back for assertions.
+const parseCloudNotice = text => {
+  const match = /^📬 Check your inbox\(\)\. You have mail for (fleet:[\w-]+): event (\d+), dispatch ([\w-]+)\.$/.exec(String(text).trim())
+  return match ? { recipientId: match[1], eventId: Number(match[2]), dispatchId: match[3] } : null
+}
+
 const recipientId = 'fleet:collaborator'
 const route = { recipientId, mode: 'routine', routineId: 'trig_example', tokenRef: 'COLLABORATOR_ROUTINE_TOKEN' }
 const started = { status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_example', claude_code_session_url: 'https://untrusted.example/' }) }
@@ -33,7 +39,7 @@ test('fresh routine dispatch is claimed durably before I/O and deduplicated acro
     assert.equal(request.tokenRef, route.tokenRef)
     const body = JSON.parse(request.body)
     assert.deepEqual(Object.keys(body), ['text'])
-    assert.equal(JSON.parse(body.text).event_id, f.eventId)
+    assert.equal(parseCloudNotice(body.text).eventId, f.eventId)
     return started
   }
   let adapter = createClaudeCloudDispatcher({ bindings: [route], fleetStore: f.store, fireRoutine })
@@ -83,7 +89,7 @@ test('CLI continuation uses the isolated account and stdin, and proves queue acc
   const adapter = createClaudeCloudDispatcher({ bindings: [cli], fleetStore: f.store, queueCli: async request => {
     assert.equal(request.accountContext, cli.accountContext)
     assert.deepEqual(request.argv, ['-p', '--cloud', 'session_existing', '--output-format', 'json'])
-    assert.equal(JSON.parse(request.stdin).recipient_id, recipientId)
+    assert.equal(parseCloudNotice(request.stdin).recipientId, recipientId)
     return { exitCode: 0, stdout: JSON.stringify({ ok: true, session_id: cli.sessionId, url: 'https://untrusted.example/' }) }
   } })
   const result = await adapter.notify(recipientId, f.eventId)
