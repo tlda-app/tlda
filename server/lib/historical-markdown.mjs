@@ -28,7 +28,7 @@
  * it, with today's library.
  */
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { extractMacros, renderMarkdownColumnHtml } from './build-markdown.mjs'
@@ -67,6 +67,17 @@ const TASK_DOC_MARKER = /(^|\n)tlda-kind:\s*task-doc\s*(\n|$)/
  * in an older version is exactly that case, and the caller falls back to the
  * project's own renderer rather than guessing.
  */
+/**
+ * The same question keyed on the SOURCE file instead of the output alias, for
+ * the API route, which is handed a root rather than a page. Matching on
+ * `sourceFile` is what lets a Markdown project's default column report its
+ * real alias (`index.html`) rather than the root's stem.
+ */
+export async function liveMarkdownColumnForRoot(name, project, root, srcDir = sourceDir(name)) {
+  const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+  return columns.find(column => column.sourceFile === root) || null
+}
+
 export async function liveMarkdownColumnForPage(name, project, page, srcDir = sourceDir(name)) {
   const columns = await listLazyMarkdownColumns(name, { project, srcDir })
   const listed = columns.find(column => column.file === page)
@@ -113,21 +124,29 @@ function projectMacros(name, project, sourceFile) {
  * document's mentions render unresolved -- a difference the comparison would
  * then report -- so a caller that can reach the store passes it.
  */
-export async function ensureHistoricalMarkdownPage(name, hash7, root, log = console.log, { resolveAgentNames = null, column = null } = {}) {
+export async function ensureHistoricalMarkdownPage(name, hash7, root, log = console.log, { resolveAgentNames = null, column = null, page = null } = {}) {
   if (!/^[0-9a-f]{7,40}$/i.test(String(hash7))) throw new Error(`version must be a commit hash; got ${JSON.stringify(hash7)}`)
   const dir = historicalQuartoDir(name, hash7)
   // A marker left by the Quarto renderer is not a Markdown render of this
   // version, so it reads as absent and this re-renders over it.
   const cached = doneRecordFor(name, hash7, root, 'markdown')
-  if (cached) return { dir, page: cached.page }
+  if (cached) {
+    // The marker is not the bytes, the same rule the Quarto path states: a
+    // rendered version is a cache of something the history can produce again,
+    // so missing bytes must re-render rather than answer confidently about a
+    // page that is not there.
+    if (existsSync(join(dir, cached.page))) return { dir, page: cached.page }
+    log(`[shadow] ${name}@${hash7}: ${root} was rendered to ${cached.page} but those bytes are gone from ${dir}; rendering it again`)
+    rmSync(donePath(name, hash7, root), { force: true })
+  }
   const key = `${name}:${hash7}:${root}`
   if (!inFlight.has(key)) {
-    inFlight.set(key, render(name, hash7, root, log, resolveAgentNames, column).finally(() => inFlight.delete(key)))
+    inFlight.set(key, render(name, hash7, root, log, resolveAgentNames, column, page).finally(() => inFlight.delete(key)))
   }
   return inFlight.get(key)
 }
 
-async function render(name, hash7, root, log, resolveAgentNames, resolvedColumn) {
+async function render(name, hash7, root, log, resolveAgentNames, resolvedColumn, resolvedPage) {
   const repo = shadowRepoDir(name)
   if (!existsSync(join(repo, '.git'))) throw new Error(`${name} has no version history to render from`)
   // `git show` rather than a tree checkout: a Markdown page is a pure function
@@ -150,10 +169,12 @@ async function render(name, hash7, root, log, resolveAgentNames, resolvedColumn)
   if (!project) throw new Error(`${name} is not a project, so version ${hash7} of ${root} cannot be rendered`)
   const srcDir = sourceDir(name)
   const dir = historicalQuartoDir(name, hash7)
-  const page = historicalQuartoPagePath(root)
-  // The dispatcher already asked this question to choose this renderer; reuse
-  // its answer rather than listing the project's columns a second time.
-  const column = resolvedColumn ?? await liveMarkdownColumnForPage(name, project, page, srcDir)
+  // THE OUTPUT ALIAS IS THE COLUMN'S, NOT THE ROOT'S STEM. A Markdown
+  // project's main document is served as `index.html` however its source is
+  // named, and the cache has to hold it under the name the serve path will
+  // ask for, or the render lands somewhere nothing reads.
+  const column = resolvedColumn ?? await liveMarkdownColumnForPage(name, project, historicalQuartoPagePath(root), srcDir)
+  const page = resolvedPage || column?.file || historicalQuartoPagePath(root)
 
   const startedAt = Date.now()
   const isTaskDoc = TASK_DOC_MARKER.test(source)

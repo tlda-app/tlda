@@ -48,8 +48,31 @@ export function historicalQuartoPagePath(root) {
 }
 
 /**
+ * Whether the asked-for revision actually contains this root.
+ *
+ * The caller needs this to tell "the document is absent from that version"
+ * apart from "some other file with a similar name is present". Answering the
+ * second as if it were the first is what served one document's history under
+ * another document's alias.
+ */
+export async function rootInVersion(name, hash7, root) {
+  if (!root) return false
+  try {
+    await execFileAsync('git', ['cat-file', '-e', `${hash7}:${root}`], { cwd: shadowRepoDir(name) })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The root a served page came from at that version: the page path with its
  * source extension, whichever the version holds. Null when none does.
+ *
+ * STEM-BASED, so it answers only for renderers whose output name follows its
+ * source name. A Markdown project's default column is served as `index.html`
+ * whatever its source is called, so the alias must be resolved from the live
+ * column first; see `historicalDocumentForPage`.
  */
 export async function historicalQuartoRootForPage(name, hash7, page) {
   const stem = String(page).replace(/\.html$/i, '')
@@ -108,6 +131,12 @@ export function doneRecordFor(name, hash7, root, renderer) {
     throw new Error(`[shadow] ${name}@${hash7}: render marker at ${path} is not valid JSON: ${error?.message || error}`)
   }
   if (!record?.page) return null
+  // The marker must name the root it was asked about. Two roots can share one
+  // output alias -- a Markdown project's default column and a stray
+  // `index.qmd` both land on `index.html` -- so a marker that names a
+  // different document is not this document's render, whatever renderer
+  // wrote it.
+  if (record.root && record.root !== root) return null
   return (record.renderer || 'quarto') === renderer ? record : null
 }
 

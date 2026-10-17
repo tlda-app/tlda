@@ -6000,11 +6000,16 @@ app.use('/docs', async (req, res, next) => {
     // route wraps the same lookup and falls through, so this does too: the
     // page is still there, and a question we could not answer about it is not
     // a reason to withhold it.
+    // ONE RESOLUTION, USED TWICE. The dispatch decision below and the root
+    // the renderer is handed must name the same document; resolving them
+    // separately is what served one document's history under another's alias.
+    let historicalDocument = null
     let cachedPageNeedsDispatch = false
     if (quartoMatch && /\.html$/i.test(quartoMatch[2])) {
       try {
-        const { historicalRendererForPage } = await import('./lib/historical-page.mjs')
-        cachedPageNeedsDispatch = await historicalRendererForPage(name, quartoMatch[2]) === 'markdown'
+        const { historicalDocumentForPage } = await import('./lib/historical-page.mjs')
+        historicalDocument = await historicalDocumentForPage(name, quartoMatch[1], quartoMatch[2])
+        cachedPageNeedsDispatch = historicalDocument?.renderer === 'markdown'
       } catch (e) {
         // Deliberate degrade, same as the live `.html` route: this lookup only
         // decides whether to re-render, and a page that is already on disk is
@@ -6039,11 +6044,13 @@ app.use('/docs', async (req, res, next) => {
       const [, hash7, page] = quartoMatch
       let root = page
       try {
-        const { ensureHistoricalPage, historicalPageRootFor } = await import('./lib/historical-page.mjs')
-        root = await historicalPageRootFor(name, hash7, page)
-        if (!root) return res.status(404).json({ error: 'Old version unavailable', detail: `no document for ${page} in version ${hash7}` })
+        const { ensureHistoricalPage, historicalDocumentForPage } = await import('./lib/historical-page.mjs')
+        const resolved = historicalDocument || await historicalDocumentForPage(name, hash7, page)
+        if (!resolved) return res.status(404).json({ error: 'Old version unavailable', detail: `no document for ${page} in version ${hash7}` })
+        root = resolved.root
         const rendered = await ensureHistoricalPage(name, hash7, root, console.log, {
           resolveAgentNames: () => fleetStore.getAgentDisplayNames(),
+          resolved,
         })
         return sendHistoricalPage(join(rendered.dir, rendered.page))
       } catch (e) {
