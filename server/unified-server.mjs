@@ -107,6 +107,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
+import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { createHostedEventsRouter } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
@@ -4036,6 +4037,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   sendChat: payload => dispatchInternalChat(payload),
+  queueCli: createCliQueue(),
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload) }),
@@ -7794,7 +7796,7 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
   // session lifecycle; no daemon presence or fabricated process state is used.
   if (hostedEvents?.configured(agentId)) {
     const result = await hostedEvents.notify(agentId, source)
-    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'hosted-event.notify', status: result.ok ? 'callback-accepted' : 'not-accepted', detail: { agent: agentId, delivered: false, reason: result.reason || null } })
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'hosted-event.notify', status: result.ok ? (result.channel === 'claude-cloud-cli' ? 'cloud-queued' : 'callback-accepted') : 'not-accepted', detail: { agent: agentId, delivered: false, reason: result.reason || null, ...(result.channel ? { channel: result.channel } : {}) } })
     return result
   }
   if (isReservedShellAgent(agent)) {

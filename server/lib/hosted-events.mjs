@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
+import { createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -25,7 +26,7 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat, documents }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat, documents, queueCli }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
@@ -38,6 +39,24 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (['TLDA_TOKEN_READ', 'TLDA_TOKEN_RW', 'TLDA_TOKEN_AGENT'].some(key => environment[key] === token)) throw new Error('hostedEvents must not reuse an operator token')
     tokens.add(token)
     bindings.set(entry.recipientId, { ...entry, token, key: digest(JSON.stringify([config.namespace, entry.recipientId, entry.hostedThreadId, token])) })
+  }
+  // A Claude cloud binding is woken by queueing into its session; webhook
+  // subscriptions do not apply to it.
+  const cloudBindings = config.bindings.filter(entry => entry.claudeCloud)
+  const cloud = cloudBindings.length ? createClaudeCloudDispatcher({ fleetStore, queueCli,
+    bindings: cloudBindings.map(entry => ({ recipientId: entry.recipientId, mode: 'cli', sessionId: entry.hostedThreadId, accountContext: entry.claudeCloud.accountContext })) }) : null
+  async function notifyCloud(binding, source) {
+    const unread = []
+    for (const id of [...new Set(source.sourceEventIds || [source.sourceEventId])].filter(Number.isSafeInteger)) {
+      if (await fleetStore.isUnreadPending(id, binding.recipientId)) unread.push(id)
+    }
+    if (!unread.length) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: 'no-unread-event' }
+    // One notice per wake: the session fetches its whole inbox, so a batch
+    // needs one turn, keyed to its newest event.
+    let dispatch
+    try { dispatch = await cloud.notify(binding.recipientId, Math.max(...unread)) }
+    catch (error) { return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: error.message } }
+    return { ok: dispatch.state === 'queued', delivered: false, channel: 'claude-cloud-cli', status: dispatch.state, reason: dispatch.reason || null, dispatch }
   }
   const publicBinding = binding => ({ recipient_id: binding.recipientId, hosted_thread_id: binding.hostedThreadId })
   async function allowed(binding) {
@@ -206,6 +225,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function notify(recipientId, source = {}) {
     const binding = bindings.get(recipientId)
     if (!binding) return { ok: false, delivered: false, reason: 'not-a-hosted-recipient' }
+    if (binding.claudeCloud) return await allowed(binding) ? await notifyCloud(binding, source) : { ok: false, delivered: false, reason: 'recipient-not-allowed' }
     const ids = [...new Set(source.sourceEventIds || [source.sourceEventId])].filter(Number.isSafeInteger)
     const subscriptions = await active(binding)
     if (!ids.length || !subscriptions.length) return { ok: false, delivered: false, reason: 'no-active-hosted-subscription-or-event' }
@@ -227,6 +247,6 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
-  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (await active(bindings.get(id))).length > 0, subscribe, unsubscribe, tool, toolResult,
+  return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
     tools: binding => [...HOSTED_TOOLS, ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }
