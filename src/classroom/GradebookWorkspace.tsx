@@ -7,6 +7,7 @@ import { FILES_BASE } from '../pageSource'
 import { usePublicationPageInfo } from './usePublicationPageInfo'
 import { CLASSROOM_SESSION_READY } from './privateTransport'
 import { ExportArchiveButton } from './ExportArchiveButton'
+import { InstructorStudentPdfButton } from './OwnAssignmentPdfButton'
 import './ClassroomWorkspace.css'
 
 /**
@@ -253,7 +254,7 @@ export function GradebookWorkspace() {
         <td>{cell.submittedAt ? new Date(cell.submittedAt).toLocaleString() : 'Recorded'}</td>
         <td><span className="statusChip">{cellLabel(cell.state)}</span></td>
         <td><span className={`classroomBuildStatus build-${cell.buildStatus || 'unknown'}`}>{cell.buildStatus || 'unknown'}</span>{cell.buildAt && <><br/><small>{new Date(cell.buildAt).toLocaleString()}</small></>}</td>
-        <td>{markingLink(cell.assignmentId, 'Open submitted work')}</td>
+        <td>{markingLink(cell.assignmentId, 'Open submitted work')} <InstructorStudentPdfButton assignmentId={cell.assignmentId} studentId={student.id} contentRef={cell.contentRef!} /></td>
       </tr>)}</tbody>
     </table>
     <h2>Roster</h2>

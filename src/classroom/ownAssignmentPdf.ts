@@ -29,21 +29,40 @@ async function ownFetch(url: string, signal?: AbortSignal) {
   return response
 }
 
-export async function ownPdfInput(assignmentId: string, contentRef: string, signal?: AbortSignal) {
-  const response = await ownFetch(`${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/export`, signal)
-  if (!response.headers.get('content-type')?.includes('application/zip')) throw new Error('The server did not return your work archive.')
+/**
+ * Where the archive comes from and what it must say about itself. The student's
+ * own download and the instructor's per-student download read the same archive
+ * format and build the same PDF; they differ in the route, the scope the
+ * server stamps on the manifest, and whether unreturned feedback may be in it.
+ */
+interface PdfArchiveSource { url: string; scope: string; studentId?: string; allowDraftFeedback: boolean }
+
+export function ownPdfInput(assignmentId: string, contentRef: string, signal?: AbortSignal) {
+  return pdfInput({ url: `${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/mine/export`,
+    scope: 'own work and returned feedback', allowDraftFeedback: false }, assignmentId, contentRef, signal)
+}
+
+/** One student's archive as the instructor reads it, through the instructor's own session. */
+export function instructorPdfInput(assignmentId: string, studentId: string, contentRef: string, signal?: AbortSignal) {
+  return pdfInput({ url: `${DATABASE_HTTP}/api/classroom/assignments/${encodeURIComponent(assignmentId)}/students/${encodeURIComponent(studentId)}/export`,
+    scope: 'instructor (includes draft feedback)', studentId, allowDraftFeedback: true }, assignmentId, contentRef, signal)
+}
+
+async function pdfInput(source: PdfArchiveSource, assignmentId: string, contentRef: string, signal?: AbortSignal) {
+  const response = await ownFetch(source.url, signal)
+  if (!response.headers.get('content-type')?.includes('application/zip')) throw new Error('The server did not return the work archive.')
   const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
   const json = <T,>(path: string): T => {
     if (!files[path]) throw new Error(`Your export is missing ${path}. No complete PDF was produced.`)
     return JSON.parse(strFromU8(files[path])) as T
   }
   const manifest = json<{ scope: string; submissions: OwnExportRow[] }>('export.json')
-  if (manifest.scope !== 'own work and returned feedback' || !Array.isArray(manifest.submissions) || manifest.submissions.length !== 1) throw new Error('The archive is not an own-assignment export.')
+  if (manifest.scope !== source.scope || !Array.isArray(manifest.submissions) || manifest.submissions.length !== 1) throw new Error('The archive is not the single-assignment export that was asked for.')
   const row = manifest.submissions[0]
-  if (row.assignmentId !== assignmentId || row.contentRef !== contentRef) throw new Error('The submission changed while preparing the download. No PDF was produced.')
+  if (row.assignmentId !== assignmentId || row.contentRef !== contentRef || (source.studentId && row.studentId !== source.studentId)) throw new Error('The submission changed while preparing the download. No PDF was produced.')
   if (![row.issues, row.stickyRoots, row.recordings, row.feedback].every(Array.isArray)) throw new Error('Your archive has no complete page/returned-feedback inventory.')
   if (row.issues.length) throw new Error(`A complete PDF cannot be produced: ${row.issues.join(' ')}`)
-  if (!Array.isArray(row.stickyRoots) || row.feedback.some(item => item.visibility !== 'returned')) throw new Error('The archive does not identify only returned feedback.')
+  if (!Array.isArray(row.stickyRoots) || (!source.allowDraftFeedback && row.feedback.some(item => item.visibility !== 'returned'))) throw new Error('The archive does not identify only returned feedback.')
   const roots = row.stickyRoots.map(root => {
     const shape = json<AvStickyShape>(root.shapePath)
     if (shape.type !== 'av-sticky' || shape.id !== root.shapeId || shape.props.doc !== root.documentKey || shape.props.recordingId !== root.recordingId) throw new Error(`Returned item ${root.shapeId} does not match its archive record.`)

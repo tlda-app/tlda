@@ -884,6 +884,19 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       ? next()
       : res.status(403).json({ error: 'Instructor access required' })
   }
+  // One student's work for one assignment, as the instructor's own export
+  // reads it: the same builder as the course export, restricted to the named
+  // student. The instructor session is the only credential, so nothing is
+  // minted and no student identity is borrowed; the route exists so the
+  // gradebook can build one student's marked PDF from the archive.
+  router.get('/assignments/:assignmentId/students/:studentId/export', instructorForAssignment, async (req, res) => {
+    const assignment = store.getAssignment(req.params.assignmentId)
+    const student = store.getStudent(req.params.studentId)
+    if (!student || student.courseId !== assignment.courseId) return res.status(404).json({ error: 'Student not found in this course' })
+    if (!store.getSubmission(assignment.id, student.id, { includeDrafts: true })) return res.status(404).json({ error: 'Submission not found' })
+    return sendExport(req, res, store.getCourse(assignment.courseId), [student], [assignment], `${assignment.id}-${student.id}-work.zip`)
+  })
+
   router.get('/assignments/:assignmentId/problems', instructorForAssignment, (req, res) => {
     const view = store.problems(req.params.assignmentId)
     if (!view) return res.status(404).json({ error: 'Assignment not found' })

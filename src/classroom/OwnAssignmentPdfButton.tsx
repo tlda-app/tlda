@@ -7,7 +7,7 @@ import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
 import { PDF_EXPORT_OPTIONS, requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
-import { ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
+import { instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
 
 interface Section {
   shape: TLShapePartial; bounds: PdfBounds
@@ -65,7 +65,18 @@ function snapshotSection(snapshot: HtmlSnapshot, label: string) {
   }
 }
 
-export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { assignmentId: string; contentRef: string; editor: Editor | null }) {
+interface AssignmentPdfButtonProps {
+  assignmentId: string
+  contentRef: string
+  /** Whether the surface this button sits in is ready to start a download. */
+  ready: boolean
+  loadArchive: (signal: AbortSignal) => ReturnType<typeof ownPdfInput>
+  label: string
+  documentTitle: string
+}
+
+/** The student's own button and the instructor's per-student button are this one builder. */
+function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, label, documentTitle }: AssignmentPdfButtonProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [section, setSection] = useState<Section | null>(null)
@@ -79,17 +90,17 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
     return () => { cancelled.current = true; archiveRequest.current?.abort(); rejectSection.current?.(new Error('The PDF download was cancelled because the work view closed.')) }
   }, [])
   const download = async () => {
-    if (busy || !editor) return
+    if (busy || !ready) return
     setBusy(true); setError(''); failure.current = null
     const controller = new AbortController()
     archiveRequest.current = controller
     try {
-      const archive = await ownPdfInput(assignmentId, contentRef, controller.signal)
+      const archive = await loadArchive(controller.signal)
       const pages = await submittedPdfPages(contentRef, archive.row.pages)
       const [{ PDFDocument }, { appendMarkedPages, saveMarkedPdf }] = await Promise.all([import('pdf-lib'), import('../sticky/markedPdf')])
       setPlayback({ load: archive.load, fail: message => { failure.current = message; rejectSection.current?.(new Error(message)) } })
       const pdf = await PDFDocument.create()
-      pdf.setTitle(`${assignmentId} — own work and returned feedback`)
+      pdf.setTitle(documentTitle)
       const stage = async (next: Pick<Section, 'shape' | 'bounds' | 'submitted'>) => {
         if (cancelled.current) throw new Error('The PDF download was cancelled because the work view closed.')
         if (failure.current) throw new Error(failure.current)
@@ -160,8 +171,21 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
     finally { controller.abort(); archiveRequest.current = null; rejectSection.current = null; setSection(null); setPlayback(null); setBusy(false) }
   }
   return <>
-    <button type="button" disabled={busy || !editor} onClick={() => void download()}>{busy ? 'Preparing complete PDF…' : 'Download your work and returned marks PDF'}</button>
+    <button type="button" disabled={busy || !ready} onClick={() => void download()}>{busy ? 'Preparing complete PDF…' : label}</button>
     {error && <span className="classroomError" role="alert">{error}</span>}
     {section && playback && <ExportPlayback.Provider value={playback}><PdfSection key={section.shape.id} section={section} /></ExportPlayback.Provider>}
   </>
+}
+
+export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { assignmentId: string; contentRef: string; editor: Editor | null }) {
+  return <AssignmentPdfButton assignmentId={assignmentId} contentRef={contentRef} ready={Boolean(editor)}
+    loadArchive={signal => ownPdfInput(assignmentId, contentRef, signal)}
+    label="Download your work and returned marks PDF" documentTitle={`${assignmentId} — own work and returned feedback`} />
+}
+
+/** The instructor's download of one student's marked work, built from the same archive. */
+export function InstructorStudentPdfButton({ assignmentId, studentId, contentRef }: { assignmentId: string; studentId: string; contentRef: string }) {
+  return <AssignmentPdfButton assignmentId={assignmentId} contentRef={contentRef} ready
+    loadArchive={signal => instructorPdfInput(assignmentId, studentId, contentRef, signal)}
+    label="Download marked PDF" documentTitle={`${assignmentId} — ${studentId} work and feedback`} />
 }
