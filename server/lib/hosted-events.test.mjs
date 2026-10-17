@@ -10,7 +10,8 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import express from 'express'
 import { createHostedEvents, HOSTED_EVENT_NAME, MCP_VERSION } from './hosted-events.mjs'
-import { createHostedEventsRouter } from '../routes/hosted-events.mjs'
+import { createHostedEventsRouter, requestMetaTracer } from '../routes/hosted-events.mjs'
+import { createControlPlaneTraceStore, createTraceId } from './observability/control-plane-trace.mjs'
 import { callbackUrl, isPublicAddress, postWebhook, webhookHeaders } from './hosted-event-webhook.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
@@ -601,4 +602,50 @@ test('combined fleetChat and claudeCloud binding validates, advertises by scope,
   assert.ok(legacyNames.includes('reply'), 'legacy binding retains reply without fleetChat')
   assert.equal(legacyNames.includes('chat'), false)
   assert.equal(legacyNames.includes('roster'), false)
+})
+
+test('request metadata is observed by key name and keyed session digest, never by value', async t => {
+  const store = new FleetStore(join(root, randomBytes(5).toString('hex') + '.db'), { taskDoc: false })
+  t.after(() => store.close())
+  await store.upsertAgent({ id: recipient, parent_agent_id: 'fleet:parent', friendly_name: 'hosted-test', dead: false, human: false })
+  const service = createHostedEvents(config, { fleetStore: store, environment, sendChat: async () => ({ ok: true }) })
+  const seen = []
+  const app = express(); app.use(createHostedEventsRouter(service, { observe: observation => seen.push(observation) }))
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+  const rpc = async (method, args, extraMeta, auth = token) => (await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, { method: 'POST', headers: { authorization: 'Bearer ' + auth, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': method, ...(method === 'tools/call' ? { 'mcp-name': args.name } : {}) }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { ...args, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'local-test', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {}, ...extraMeta } } }) })).status
+  const first = 'v1/conversation-alpha', second = 'v1/conversation-beta'
+  assert.equal(await rpc('tools/call', { name: 'hosted_binding', arguments: {} }, { 'openai/session': first, 'openai/subject': 'user-1' }), 200)
+  assert.equal(await rpc('server/discover', {}, { 'openai/session': first }), 200)
+  assert.equal(await rpc('server/discover', {}, { 'openai/session': second }), 200)
+  assert.equal(await rpc('server/discover', {}, {}), 200)
+  assert.equal(await rpc('server/discover', {}, { 'openai/session': first }, 'not-the-token'.padEnd(64, 'x')), 401)
+
+  assert.equal(seen.length, 4, 'refused requests are not observed')
+  assert.deepEqual(seen[0], { recipient, method: 'tools/call', tool: 'hosted_binding', meta_keys: ['io.modelcontextprotocol/clientCapabilities', 'io.modelcontextprotocol/clientInfo', 'io.modelcontextprotocol/protocolVersion', 'openai/session', 'openai/subject'], session: seen[0].session })
+  assert.match(seen[0].session, /^[0-9a-f]{16}$/)
+  assert.equal(seen[1].session, seen[0].session, 'one conversation gives one digest across methods')
+  assert.notEqual(seen[2].session, seen[0].session, 'two conversations give two digests')
+  assert.equal(seen[3].session, null)
+  const recorded = JSON.stringify(seen)
+  for (const secretValue of [first, second, 'user-1', token]) assert.equal(recorded.includes(secretValue), false, 'no raw metadata value or token is recorded')
+})
+
+test('request-metadata observations stay inside the trace store bounds', () => {
+  const observation = session => ({ recipient, method: 'server/discover', meta_keys: ['openai/session'], session })
+  const traces = createControlPlaneTraceStore({ maxEvents: 5, maxTraces: 3 })
+  const trace = requestMetaTracer(traces, () => createTraceId('hosted-request-meta'))
+  for (let i = 0; i < 20; i++) trace(observation(i % 2 ? 'aaaaaaaaaaaaaaaa' : null))
+  const snapshot = traces.snapshot({ limit: 250 })
+  assert.ok(snapshot.retained_traces <= 3 && snapshot.retained_events <= 5, JSON.stringify(snapshot))
+  // Retained observations stay readable through the recent-traces listing.
+  assert.ok(snapshot.traces.length > 0)
+  for (const row of snapshot.traces) {
+    assert.equal(row.last.operation, 'hosted.request-meta')
+    assert.equal(row.last.detail.recipient, recipient)
+  }
+  // Counterfactual: one fixed trace id keeps every event while the trace lives.
+  const fixed = createControlPlaneTraceStore({ maxEvents: 5, maxTraces: 3 })
+  const fixedTrace = requestMetaTracer(fixed, () => 'hosted-request-meta:' + recipient)
+  for (let i = 0; i < 20; i++) fixedTrace(observation(null))
+  assert.equal(fixed.get('hosted-request-meta:' + recipient).events.length, 20)
 })

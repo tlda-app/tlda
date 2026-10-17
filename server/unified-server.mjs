@@ -109,7 +109,7 @@ import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireR
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
-import { createHostedEventsRouter } from './routes/hosted-events.mjs'
+import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
 import { writeSentinel, writeSentinelWarning } from './lib/sentinel.mjs'
 import { createPreviewDelivery } from './lib/preview-delivery.mjs'
 import { initSyncRooms, getOrCreateRoom, flushAllRooms, closeAllRooms, replayCachedSignals, onGlobalEvent, broadcastSignal, getRoomRecords, listActiveRooms, roomResidency, updateShape, putShape, replaceRoomSnapshot } from './lib/sync-rooms.mjs'
@@ -4044,7 +4044,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     sendChat: payload => dispatchInternalChat(payload) }),
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
-if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents))
+if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
   resolveIdentity,
