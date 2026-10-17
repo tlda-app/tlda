@@ -26,6 +26,20 @@ cannot select a provider, account, endpoint or session.
 
 ## Configuration
 
+Create the worker's identity first, from a machine with the operator's tlda
+configuration:
+
+```sh
+tlda agent mint-cloud <name> --session <cloud session id>
+```
+
+It mints an ordinary `claude`-kind agent with the mint subscriptions, as a
+reserved shell with no daemon route and no process, and prints the binding
+below with the new fleet id filled in. Until that binding is in place nothing
+can wake it. The worker's first authenticated request to `/mcp/hosted`, which
+its bridge makes at startup, claims the shell the way `login` claims a daemon
+agent's.
+
 A Claude cloud worker is an ordinary `hostedEvents` binding in deployment-owned
 `server.yaml` with a `claudeCloud` route. Its `hostedThreadId` is the cloud
 session id, which the session's bridge also derives from its own environment:

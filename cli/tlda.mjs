@@ -79,7 +79,7 @@ import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
-import { wsReserveShell } from '../agent-launch/register.mjs'
+import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
 import { resolveRuntimeRootForEnv } from '../shared/runtime-root.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
@@ -6409,6 +6409,7 @@ Usage:
   tlda agent cap [N|none]              ceiling on agents awake on this box; no argument reads it
   tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>]
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
+  tlda agent mint-cloud <name> [--session <session-id>]
   tlda agent message <agent> <text>    break-glass; this machine only, see below
   tlda agent wake <agent> [--model model] [--permissions <profile>]
   tlda agent reanimate <agent>
@@ -6425,6 +6426,10 @@ ${daemonProfileHelpBlock()}
 mint starts a FRESH agent; enlist adopts an already-running external session (kind
 required); wake brings back an existing hibernating agent. All are local-operator gated
 by machine access, and write the child grant to the daemon ledger.
+
+mint-cloud mints only the identity of a Claude cloud worker: no process, no daemon
+route. It is woken through the hostedEvents binding it prints, and its first
+authenticated contact with /mcp/hosted completes it. See docs/claude-cloud-workers.md.
 
 message is BREAK-GLASS and does two things, one of which does not work yet:
   It DOES reach an agent on this machine when the server is unreachable, because it
@@ -6976,6 +6981,32 @@ async function cmdAgentModels() {
   if (catalog.defaultAlias) console.log(`default: ${catalog.defaultAlias}`)
 }
 
+// A cloud worker's identity: minted like any agent, with its subscriptions, but
+// no daemon route and no process. Its route is the hostedEvents binding.
+async function mintCloudAgent(name, session) {
+  if (!name) {
+    console.error(red('Usage: tlda agent mint-cloud <name> [--session <session-id>]'))
+    process.exit(1)
+  }
+  if (session && !/^(?:session|cse)_[A-Za-z0-9]+$/.test(session)) {
+    console.error(red(`--session must be a cloud session id (session_…); got ${JSON.stringify(session)}`))
+    process.exit(1)
+  }
+  const reserved = await wsMintShell({ name, kind: 'claude', failIfNotFresh: true })
+  const fleetId = reserved?.server_agent_id || reserved?.agent?.id
+  if (!fleetId) throw new Error(`mint-shell for ${name} returned no fleet id: ${JSON.stringify(reserved)}`)
+  const thread = session ? session.replace(/^cse_/, 'session_') : '<cloud session id, session_…>'
+  console.log(`Minted ${reserved.assigned_name || name} as ${fleetId}. Until a binding names it, nothing can wake it.
+Add to server.yaml under hostedEvents.bindings, then restart the server:
+
+    - recipientId: ${fleetId}
+      hostedThreadId: ${thread}
+      tokenEnv: <variable holding its token>
+      claudeCloud:
+        mode: cli
+        accountContext: <Claude config directory logged in as the session owner>`)
+}
+
 async function cmdAgent() {
   const sub = getPositional(0)
   if (!sub || (hasFlag('help') && sub !== 'permissions' && sub !== 'move' && sub !== 'set-mint-machine')) {
@@ -6987,6 +7018,7 @@ async function cmdAgent() {
     case 'ls':        await listFleetAgents(); break
     case 'mint':      await runFleetSpawn(agentMintArgs(process.argv.slice(4))); break
     case 'enlist':    await runFleetSpawn(agentEnlistArgs(process.argv.slice(4))); break
+    case 'mint-cloud': await finishCliOperation('agent mint-cloud', () => mintCloudAgent(getPositional(1), getFlag('session'))); break
     case 'wake':      await runFleetSpawn(process.argv.slice(4)); break
     case 'reanimate': await finishCliOperation('agent reanimate', () => reanimateAgentCommand(getPositional(1))); break
     case 'move':      await finishCliOperation('agent move', cmdAgentMove); break
@@ -6999,7 +7031,7 @@ async function cmdAgent() {
     case 'models': await cmdAgentModels(); break
     case 'cap':       await finishCliOperation('agent cap', cmdAgentCap); break
     default:
-      console.error('Usage: tlda agent <list|cap|mint|enlist|wake|reanimate|move|set-mint-machine|attach|hibernate|dismiss|permissions|models> [name]')
+      console.error('Usage: tlda agent <list|cap|mint|enlist|mint-cloud|wake|reanimate|move|set-mint-machine|attach|hibernate|dismiss|permissions|models> [name]')
       process.exit(1)
   }
 }
