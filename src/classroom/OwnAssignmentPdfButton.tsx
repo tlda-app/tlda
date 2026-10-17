@@ -5,7 +5,7 @@ import { documentShapeUtils } from '../recording/docViewPlayback'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
-import { requireReadyPlayers } from '../sticky/playerEditors'
+import { PDF_EXPORT_OPTIONS, requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
 import { ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
 
@@ -45,7 +45,7 @@ function PdfSection({ section }: { section: Section }) {
   }, [editor, section, store, utils])
   if (!store || !utils) return null
   return <div className="ownAssignmentPdfSection" aria-hidden="true" style={{ position: 'fixed', left: -100000, top: 0, width: section.bounds.w, height: Math.min(1008, section.bounds.h), pointerEvents: 'none' }}>
-    <Tldraw store={store} shapeUtils={utils} licenseKey={LICENSE_KEY} hideUi components={{ Background: null, Grid: null }}
+    <Tldraw store={store} shapeUtils={utils} licenseKey={LICENSE_KEY} hideUi options={PDF_EXPORT_OPTIONS} components={{ Background: null, Grid: null }}
       onMount={mounted => {
         try {
           if (!mounted.getShape(section.shape.id!)) mounted.createShapes([section.shape])

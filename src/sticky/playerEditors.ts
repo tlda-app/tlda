@@ -1,5 +1,9 @@
 import type { Editor } from 'tldraw'
 
+// A whole submitted page or recording is embedded in one strict export pass;
+// tldraw's 5 s default deadline fails it for a full homework page.
+export const PDF_EXPORT_OPTIONS = { maxExportDelayMs: 60000 }
+
 // A sticky's already-mounted, read-only player. Parent editor is part of the
 // key: returned copies and nested players may carry the same recorded ids.
 const players = new WeakMap<Editor, Map<string, { editor: Editor; ready: boolean }>>()
