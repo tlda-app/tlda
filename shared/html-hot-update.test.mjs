@@ -165,3 +165,15 @@ test('overlapping OJS patches serialize before mutating the next revision', asyn
     assert.equal(dom.window.document.getElementById('ojs-cell-1').textContent, 'three')
   } finally { dom.window.close() }
 })
+
+test('Quarto controls needing boot listeners use the buffered path instead of becoming inert', async () => {
+  for (const control of ['<button class="code-copy-button">Copy</button>', '<a class="quarto-xref" href="#a">Figure</a>']) {
+    const dom = open(page(`<section id="a"><p>Before</p>${control}</section>`))
+    try {
+      const old = dom.window.document.getElementById('a')
+      assert.equal((await apply(dom, page(`<section id="a"><p>After</p>${control}</section>`))).applied, false)
+      assert.equal(dom.window.document.getElementById('a'), old)
+      assert.equal(old.querySelector('p').textContent, 'Before')
+    } finally { dom.window.close() }
+  }
+})

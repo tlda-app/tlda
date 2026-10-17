@@ -115,13 +115,18 @@ export function installHtmlHotUpdate(win, source) {
         } else if (cell.querySelector('script, canvas, input, select, textarea, iframe, video, audio')) return { applied: false }
       }
       const live = oldByKey.get(old.key)?.live
-      for (const interactive of live?.querySelectorAll('canvas, input, select, textarea, iframe, video, audio, .html-widget') || []) {
+      for (const interactive of live?.querySelectorAll('canvas, input, select, textarea, iframe, video, audio, button, details, [data-bs-toggle], .quarto-xref, .footnote-ref, .code-annotation-anchor, .lightbox, .html-widget') || []) {
         if (![...kept].some(n => n === interactive || n.contains(interactive))) return { applied: false }
       }
     }
     // Do not insert scripts without running their lifecycle. OJS payloads live
     // outside the root; other executable additions require the buffered path.
     for (const r of replacements.filter(r => r.changed)) {
+      // Quarto wires these controls at boot. Newly inserted controls need that
+      // lifecycle too; copying markup alone would leave them inert.
+      for (const interactive of r.node.querySelectorAll('button, [data-bs-toggle], .quarto-xref, .footnote-ref, .code-annotation-anchor, .lightbox, .html-widget')) {
+        if (!islands.some(i => i.fresh.contains(interactive)) && !preserved.some(p => p.fresh.contains(interactive))) return { applied: false }
+      }
       for (const s of r.node.querySelectorAll('script')) {
         if (!islands.some(i => i.fresh.contains(s))) return { applied: false }
       }
