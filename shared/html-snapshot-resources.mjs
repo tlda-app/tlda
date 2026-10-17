@@ -167,6 +167,10 @@ export function snapshotResources(host, loadBlob) {
             || element.closest('.katex-mathml,mjx-assistive-mml')) continue
           const style = measured.defaultView.getComputedStyle(element)
           if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue
+          // A visually hidden accessibility label (Quarto's .screen-reader-only: absolute, at
+          // most 1px, clipped to nothing) paints nothing, so what it clips is not clipped paint.
+          if (style.position === 'absolute' && element.clientWidth <= 1 && element.clientHeight <= 1
+            && /^rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)$/.test(style.clip)) continue
           if ((['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX) && element.scrollWidth > element.clientWidth)
             || (['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY) && element.scrollHeight > element.clientHeight)) {
             throw new Error('The carried document has content clipped inside a layout box.')
