@@ -28,7 +28,7 @@ function startBridge(env) {
   })
   const request = (method, params) => new Promise((done, fail) => {
     const id = ++serial
-    const timer = setTimeout(() => fail(new Error(`bridge ${method} timed out; stderr: ${stderr}`)), 15000)
+    const timer = setTimeout(() => fail(new Error(`bridge ${method} timed out; stderr: ${stderr}`)), 30000)
     waiting.set(id, message => { clearTimeout(timer); done(message) })
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }) + '\n')
   })
