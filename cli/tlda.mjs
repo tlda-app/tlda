@@ -26,6 +26,7 @@ import {
 } from '../shared/config.mjs'
 import { tldaFetch } from '../shared/http-client.mjs'
 import { BOOK_OWNED_REASON, BOOK_OWNED_REMEDY, partitionDropped } from '../shared/dropped-documents.mjs'
+import { MODES as INTERACTION_MODES, MODE_LABELS as INTERACTION_MODE_LABELS } from '../shared/agent-mode.mjs'
 import { daemonLifecycleSocketPath, daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { DEV_COMMANDS } from './lib/dev-commands.mjs'
 import { checkoutRemoteUrl, classSiteRefusal, configuredPublicationTarget, publicationWorkflowInputs, publishFilePreview, publishReviewedClassSite, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree } from './lib/publish-class-site.mjs'
@@ -5124,7 +5125,7 @@ function cmdCompletions() {
   const botSubs = BOT_COMMANDS.map(([name]) => `'${name}'`).join(' ')
   const agentSubs = [
     'list', 'mint', 'wake', 'reanimate', 'move', 'set-mint-machine',
-    'attach', 'hibernate', 'dismiss', 'permission', 'permissions', 'models',
+    'attach', 'hibernate', 'dismiss', 'mode', 'permission', 'permissions', 'models',
   ].map(s => `'${s}'`).join(' ')
   const configSubs = ['init', 'apply', 'set', 'get', 'setup', 'mcp-setup', 'auth'].map(s => `'${s}'`).join(' ')
 
@@ -6827,6 +6828,58 @@ export async function dismissAgent(name, {
   return { ok: true, agent, killed: !killResult?.already_unavailable }
 }
 
+/**
+ * `tlda agent mode <agent> [talk|look|write]` — read or set an agent's
+ * interaction mode through the server routes the UI uses
+ * (GET and POST /api/fleet/agents/:id/interaction-mode).
+ *
+ * It authenticates like every other `tlda agent` command: `api()` sends the
+ * CLI's own token for the active server, and the routes ask only for read
+ * access. It does not add authority and does not make the route human-only.
+ * The name is resolved through the same filtered fleet-table read `dismiss`
+ * uses, so a name or a fleet id reaches the whole roster.
+ */
+export async function agentModeCommand(name, mode, {
+  apiImpl = api,
+  log = console,
+  exitImpl = code => process.exit(code),
+} = {}) {
+  const usage = `Usage: tlda agent mode <agent> [${INTERACTION_MODES.join('|')}]`
+  if (!name) {
+    log.error(usage)
+    exitImpl(1)
+    return { ok: false, error: 'missing-name' }
+  }
+  if (mode && !INTERACTION_MODES.includes(mode)) {
+    log.error(`"${mode}" is not an interaction mode. ${usage}`)
+    exitImpl(1)
+    return { ok: false, error: 'unknown-mode' }
+  }
+  const table = await apiImpl('GET', `/api/fleet-table?limit=500&filter=${encodeURIComponent(name)}`)
+  const agents = (Array.isArray(table?.agents) ? table.agents : [])
+    .map(row => ({ id: row.id, friendly_name: row.name, dead: row.status === 'dead' }))
+  const agent = resolveAgentQuery(agents, name)
+  if (!agent) {
+    log.error(`No agent found for "${name}".`)
+    exitImpl(1)
+    return { ok: false, error: 'agent-not-found' }
+  }
+  const label = agent.friendly_name || agent.id
+  const path = `/api/fleet/agents/${encodeURIComponent(agent.id)}/interaction-mode`
+  const describe = state => state
+    ? `${INTERACTION_MODE_LABELS[state.mode] || state.mode} (${state.mode}), revision ${state.revision}, set by ${state.setBy} at ${state.at}`
+    : 'no mode recorded on the server (the daemon writes the mint default, write, to the agent\'s mode file at launch)'
+  if (!mode) {
+    const read = await apiImpl('GET', path)
+    log.log(`${label} (${agent.id}): ${describe(read?.interactionMode)}`)
+    return { ok: true, agent, interactionMode: read?.interactionMode ?? null }
+  }
+  const set = await apiImpl('POST', path, { mode, setBy: 'tlda agent mode' })
+  log.log(`${label} (${agent.id}): ${describe(set?.interactionMode)}`)
+  log.log('The daemon mirrors this to the agent\'s mode file; the hook enforces it for Claude agents only.')
+  return { ok: true, agent, interactionMode: set?.interactionMode ?? null }
+}
+
 // The profile list in help is DERIVED from daemon.yaml — never hardcoded — so it
 // can't drift from the real config. Each profile's human description is the inert
 // `description:` field in the YAML.
@@ -6924,6 +6977,7 @@ Usage:
   tlda agent attach <agent>
   tlda agent hibernate <agent>
   tlda agent dismiss <agent>
+  tlda agent mode <agent> [talk|look|write]   read or set the interaction mode
   tlda agent permissions <agent> [profile] [--on-wake] [--dry-run]
 
 Permission profiles (from daemon.yaml):
@@ -7511,11 +7565,12 @@ async function cmdAgent() {
     case 'message':   await messageLocalAgent(getPositional(1), process.argv.slice(5).join(' ')); break
     case 'hibernate': await hibernateAgent(getPositional(1)); break
     case 'dismiss':   await finishCliOperation('agent dismiss', () => dismissAgent(getPositional(1))); break
+    case 'mode':      await finishCliOperation('agent mode', () => agentModeCommand(getPositional(1), getPositional(2))); break
     case 'permissions': await finishCliOperation('agent permissions', cmdAgentPermissions); break
     case 'models': await cmdAgentModels(); break
     case 'cap':       await finishCliOperation('agent cap', cmdAgentCap); break
     default:
-      console.error('Usage: tlda agent <list|cap|mint|enlist|wake|reanimate|move|set-mint-machine|attach|hibernate|dismiss|permissions|models> [name]')
+      console.error('Usage: tlda agent <list|cap|mint|enlist|wake|reanimate|move|set-mint-machine|attach|hibernate|dismiss|mode|permissions|models> [name]')
       process.exit(1)
   }
 }
