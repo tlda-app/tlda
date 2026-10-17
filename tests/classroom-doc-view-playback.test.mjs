@@ -81,7 +81,12 @@ test('an explicit park survives chapter growth until the same doc-view is shown'
   assert.deepEqual(classroomDocViewPlaybackSelection([shared, shown], owner, true, { maxBottom: 2000 }).map(item => item.id), [parked.id])
 })
 
-test('classroom playback mounts its doc-view without admitting fleet panels into document viewports', async () => {
+test('classroom playback mounts its doc-view without admitting fleet panels into document viewports', async (t) => {
+  // This server-rendered browser-component check does not exercise cross-tab
+  // preferences. Node's channel otherwise keeps the test alive after it passes.
+  const originalBroadcastChannel = globalThis.BroadcastChannel
+  Object.defineProperty(globalThis, 'BroadcastChannel', { value: undefined, configurable: true, writable: true })
+  t.after(() => { globalThis.BroadcastChannel = originalBroadcastChannel })
   const { FleetHudRenderGate, VisibilityViewportProvider } = await import('../src/shapes/useIsInViewport.ts')
   const render = (viewportId, shapeType) => renderToStaticMarkup(
     createElement(VisibilityViewportProvider, { viewportId },
