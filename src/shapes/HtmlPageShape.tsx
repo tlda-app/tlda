@@ -2039,15 +2039,11 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
               url={urlWithParams}
               active={iframePointerActive}
               isFailed={isFailedDocumentLoad}
-              onCommit={(delta) => {
+              onCommit={() => {
                 const frame = iframeRef.current
                 if (!frame) return
                 handleIframeLoad()
                 setFrameEpoch(epoch => epoch + 1)
-                if (delta && ownsPageLayoutRef.current) {
-                  const camera = editor.getCamera()
-                  editor.setCamera({ ...camera, y: camera.y - delta * shape.props.w / Math.max(1, frame.clientWidth) })
-                }
               }}
               onError={(url, error) => {
                 noteHtmlIframeUpdateFailed(shape.id, url)

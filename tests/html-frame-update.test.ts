@@ -7,12 +7,12 @@ import { noteHtmlIframeLoaded, noteHtmlIframeUpdateFailed, whenHtmlIframeLoaded,
 function setup() {
   const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
   const host = dom.window.document.getElementById('host')!
-  const commits: Array<{ frame: HTMLIFrameElement; delta: number }> = []
+  const commits: Array<{ frame: HTMLIFrameElement }> = []
   const errors: string[] = []
   const controller = createHtmlFrameController(host, {
-    onCommit: (frame, delta) => { commits.push({ frame, delta }) },
+    onCommit: (frame) => { commits.push({ frame }) },
     onError: (url) => { errors.push(url) },
-    isFailed: frame => frame.dataset.failed === 'true', anchorY: () => 0,
+    isFailed: frame => frame.dataset.failed === 'true',
   })
   const frame = () => host.lastElementChild as HTMLIFrameElement
   const load = (f = frame()) => f.dispatchEvent(new dom.window.Event('load'))
@@ -83,27 +83,6 @@ test('cross-origin helper access cannot reject an otherwise loaded replacement',
   } finally { s.close() }
 })
 
-test('reading anchor follows a same-document rebuild but is not restored on navigation', async () => {
-  const s = setup()
-  const oldDoc = new JSDOM('<main><p id="reading">Same paragraph</p></main>')
-  const newDoc = new JSDOM('<main><p id="reading">Same paragraph</p></main>')
-  try {
-    oldDoc.window.document.querySelector('p')!.getBoundingClientRect = () => ({ top: 100, height: 20 } as DOMRect)
-    newDoc.window.document.querySelector('p')!.getBoundingClientRect = () => ({ top: 160, height: 20 } as DOMRect)
-    const first = s.controller.setUrl('/page.html?_tldaReload=1')
-    Object.defineProperty(s.frame(), 'contentDocument', { value: oldDoc.window.document })
-    s.load(); await first
-    const second = s.controller.setUrl('/page.html?_tldaReload=2')
-    Object.defineProperty(s.frame(), 'contentDocument', { value: newDoc.window.document })
-    s.load(); await second
-    assert.equal(s.commits.at(-1)?.delta, 60)
-    const third = s.controller.setUrl('/different.html')
-    Object.defineProperty(s.frame(), 'contentDocument', { value: oldDoc.window.document })
-    s.load(); await third
-    assert.equal(s.commits.at(-1)?.delta, 0)
-  } finally { s.close(); oldDoc.window.close(); newDoc.window.close() }
-})
-
 test('staging keeps latest startup reports for commit without replaying gestures or stale generations', async () => {
   const s = setup()
   const accepted: unknown[] = []
@@ -116,15 +95,16 @@ test('staging keeps latest startup reports for commit without replaying gestures
     const second = s.controller.setUrl('/two.html'); const next = s.frame()
     send(next, { type: 'tlda-resize', height: 10 })
     send(next, { type: 'tlda-resize', height: 20 })
+    send(next, { type: 'tlda-doc-health', report: { broken: ['math'] } })
     send(next, { type: 'tlda-navigate', anchor: 'never-replay' })
     assert.deepEqual(accepted, [])
     s.load(); await second
-    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }])
+    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }, { type: 'tlda-doc-health', report: { broken: ['math'] } }])
     const third = s.controller.setUrl('/three.html'); const stale = s.frame()
     send(stale, { type: 'tlda-resize', height: 30 })
     const fourth = s.controller.setUrl('/four.html')
     s.load(); await fourth
     s.load(stale); await third
-    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }])
+    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }, { type: 'tlda-doc-health', report: { broken: ['math'] } }])
   } finally { s.close() }
 })
