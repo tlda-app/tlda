@@ -147,3 +147,67 @@ test('resolution without a known session id keeps the generic transcript search'
   assert.equal(searched?.kind, 'claude')
   assert.ok(!('acceptTranscript' in (searched || {})), 'no session filter without a known session id')
 })
+
+// A runtime launched under the Max tree can switch to the Team account center
+// after its launch recipe was recorded: its CLAUDE_CONFIG_DIR is then the
+// counterpart lane, and its transcript exists only there. Discovery is given
+// the recipe's base and must still find the exact session file in the
+// counterpart base, by presence of that file, never by copying it.
+function laneBases(root, lane = 'app') {
+  return {
+    max: path.join(root, '.tlda', 'configs', lane, 'claude', 'projects'),
+    team: path.join(root, '.tlda', 'configs-team', lane, 'claude', 'projects'),
+  }
+}
+
+async function discover(projectsBase) {
+  return resolveLiveSessionIdentity({
+    agent: { id: 'fleet:test', session_id: SESSION, cwd: '/Users/x/work/book', registered_at: new Date().toISOString() },
+    tmuxSession: 'fleet-test',
+    projectsBase,
+    _deps: {
+      execFile: stubExec(),
+      resolveTranscript: () => { throw new Error('exact session file must not fall through to transcript search') },
+    },
+  })
+}
+
+test('a recipe recording the Max tree finds the exact session under the Team tree', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-center-switch-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { max, team } = laneBases(root)
+  const file = writeIsolatedTranscript(team)
+  const identity = await discover(max)
+  assert.equal(identity?.sessionId, SESSION)
+  assert.equal(identity?.jsonlPath, file)
+  assert.equal(identity?.model, 'opus')
+})
+
+test('a recipe recording the Team tree finds the exact session under the Max tree', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-center-switch-back-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { max, team } = laneBases(root)
+  const file = writeIsolatedTranscript(max)
+  const identity = await discover(team)
+  assert.equal(identity?.jsonlPath, file)
+})
+
+test('when recipe and runtime agree the recorded base is used, even if the counterpart holds the same id', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-center-agree-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { max, team } = laneBases(root)
+  const recorded = writeIsolatedTranscript(max)
+  writeIsolatedTranscript(team)
+  const identity = await discover(max)
+  assert.equal(identity?.jsonlPath, recorded)
+})
+
+test('a base outside the lane trees gets no counterpart search', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-center-none-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { team } = laneBases(root)
+  writeIsolatedTranscript(team)
+  const projectsBase = path.join(root, 'agent-cfg', 'claude', 'projects')
+  mkdirSync(projectsBase, { recursive: true })
+  assert.equal(await discover(projectsBase).catch(error => error.message), 'exact session file must not fall through to transcript search')
+})

@@ -11,7 +11,7 @@ import { resolveClaudeModel, resolveClaudeModelSelection } from '../models.mjs'
 import { playwrightMcpAllowedForGrant, playwrightMcpBrowserArgs } from '../playwright-mcp-browser.mjs'
 import { resolveHarnessLaunchOptions } from '../permissions.mjs'
 import { dnsAliasPreloadPath } from './dns-alias-preload.mjs'
-import { claudeJsonlPath } from '../resume.mjs'
+import { claudeJsonlPathAcrossCenters } from '../resume.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
@@ -263,7 +263,7 @@ export async function resolveLiveSessionIdentity({ agent, tmuxSession, tmuxArgs 
   // id), so look that file up before searching: a lookup is not a guess, and
   // it is the only claude path that works when the runtime holds no transcript
   // descriptor open or writes under an isolated CLAUDE_CONFIG_DIR.
-  let jsonlPath = expectedSessionId ? claudeJsonlPath(expectedSessionId, baseOptions) : null
+  let jsonlPath = expectedSessionId ? claudeJsonlPathAcrossCenters(expectedSessionId, baseOptions) : null
   if (!jsonlPath) {
     jsonlPath = await resolve({
       pid,
@@ -272,7 +272,7 @@ export async function resolveLiveSessionIdentity({ agent, tmuxSession, tmuxArgs 
       launchTs,
       ...(expectedSessionId ? {
         acceptTranscript: candidate => path.basename(candidate, '.jsonl') === expectedSessionId,
-        findFallbackTranscript: () => claudeJsonlPath(expectedSessionId, baseOptions),
+        findFallbackTranscript: () => claudeJsonlPathAcrossCenters(expectedSessionId, baseOptions),
       } : {}),
     })
   }

@@ -244,6 +244,18 @@ function claudeSessionBases(projectsBase) {
   return bases
 }
 
+// The exact-session lookup over the same bases `findClaudeSession` searches: a
+// runtime that switched account center after its launch recipe was recorded
+// writes under the other center's copy of the lane. Presence of the exact
+// session file decides; nothing is copied between bases.
+export function claudeJsonlPathAcrossCenters(sessionId, { projectsBase } = {}) {
+  for (const base of claudeSessionBases(projectsBase)) {
+    const found = claudeJsonlPath(sessionId, { projectsBase: base })
+    if (found) return found
+  }
+  return null
+}
+
 export function findClaudeSession(agent, options = {}) {
   const { projectsBase, sessionOverride } = options
   const bases = claudeSessionBases(projectsBase)
