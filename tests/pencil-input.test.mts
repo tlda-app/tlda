@@ -9,6 +9,7 @@ for (const key of ['window', 'document', 'localStorage', 'sessionStorage', 'loca
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
 Object.defineProperty(document, 'fonts', { value: { add() {}, delete() {}, check: () => true, ready: Promise.resolve() } })
+dom.window.Element.prototype.hasPointerCapture = () => false
 Object.defineProperty(navigator, 'onLine', { value: false })
 const originalFetch = globalThis.fetch
 globalThis.fetch = async () => new Response(null, { status: 204 })
@@ -188,6 +189,7 @@ test('Browse iframe hold uses screen-space wobble and retains the docview viewpo
     Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } })
     frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000 * scale, height: 800 * scale }) as DOMRect
     const body = frame.contentDocument!.body
+    frame.contentDocument!.documentElement.hasPointerCapture = () => false
     body.setPointerCapture = () => {}
     body.hasPointerCapture = () => false
     body.releasePointerCapture = () => {}
@@ -251,6 +253,69 @@ test('Browse hold reaches docview content inside the HUD foreground while contro
     assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
     assert.equal(editor.getCurrentPageShapes().length, 0)
   } finally { detach(); surface.remove(); unregister(); editor.dispose() }
+})
+
+test('Browse hold preserves an existing capture owner through an unused lift and still cancels genuine capture loss', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  for (const initialOwner of ['implicit', 'ancestor'] as const) {
+    for (const tool of ['draw', 'highlight'] as const) {
+      const { editor, pointer } = setup()
+      const surface = document.createElement('div')
+      surface.className = 'tl-canvas'
+      const target = document.createElement('div')
+      surface.append(target)
+      document.body.append(surface)
+      let captured: Element | undefined
+      const pendingLoss: Element[] = []
+      for (const element of [target, surface]) {
+        element.setPointerCapture = () => {
+          if (captured && captured !== element) pendingLoss.push(captured)
+          captured = element
+        }
+        element.hasPointerCapture = () => captured === element
+        element.releasePointerCapture = () => { if (captured === element) captured = undefined }
+      }
+      const flushCaptureLoss = () => {
+        for (const element of pendingLoss.splice(0)) penEvent(element, 'lostpointercapture', 100, 100)
+      }
+      editor.setCurrentTool(tool)
+      editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+      togglePencilBrowse(editor)
+      const detach = attachBrowsePencilGestures(editor, surface)
+      try {
+        for (const ending of ['pointerup', 'erase', 'lostpointercapture'] as const) {
+          if (ending === 'erase') {
+            editor.setCurrentTool(tool)
+            pointer('pointer_down', 300, 100)
+            pointer('pointer_move', 380, 100)
+            pointer('pointer_up', 380, 100)
+            assert.equal(editor.getCurrentPageShapes().length, 1, 'actual ink is the erase positive control')
+            togglePencilBrowse(editor)
+          }
+          penEvent(target, 'pointerdown', 100, 100)
+          // Native canvas input captures its currentTarget; direct input may
+          // instead already have implicit capture on the pressed element.
+          captured = initialOwner === 'ancestor' ? surface : target
+          pointer('pointer_down', 100, 100)
+          t.mock.timers.tick(500)
+          assert.equal(editor.getCurrentToolId(), 'eraser')
+          // Capture transfer emits lostpointercapture before the next event.
+          flushCaptureLoss()
+          assert.equal(editor.getCurrentToolId(), 'eraser', `${tool}/${initialOwner}: taking over the hold must not cancel it`)
+          const owner = captured!
+          if (ending === 'lostpointercapture') captured = undefined
+          if (ending === 'erase') {
+            penEvent(owner, 'pointermove', 340, 100)
+            penEvent(owner, 'pointerup', 340, 100)
+          } else penEvent(owner, ending, 100, 100)
+          assert.equal(editor.getCurrentToolId(), ending === 'pointerup' ? tool : 'select')
+          assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
+          assert.equal(editor.getCurrentPageShapes().length, 0)
+          editor.setCurrentTool('select')
+        }
+      } finally { detach(); surface.remove(); editor.dispose() }
+    }
+  }
 })
 
 test('control: the unmodified drawing tool retains its ink after a one-second hold', t => {
@@ -439,6 +504,7 @@ test('entering the Browse iframe preserves the first hold, while leaving the app
   Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } })
   frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800 }) as DOMRect
   const body = frame.contentDocument!.body
+  frame.contentDocument!.documentElement.hasPointerCapture = () => false
   let captured = false
   body.setPointerCapture = () => { captured = true }
   body.hasPointerCapture = () => captured
@@ -515,6 +581,7 @@ test('an unused Browse iframe eraser forwards scaled coordinates and restores re
   Object.defineProperties(frame, { clientWidth: { value: 1000 }, clientHeight: { value: 800 } })
   frame.getBoundingClientRect = () => ({ left: 100, top: 50, width: 500, height: 400 }) as DOMRect
   const body = frame.contentDocument!.body
+  frame.contentDocument!.documentElement.hasPointerCapture = () => false
   let captured = false
   body.setPointerCapture = () => { captured = true }
   body.hasPointerCapture = () => captured

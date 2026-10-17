@@ -46,8 +46,17 @@ export function attachBrowsePencilGestures(editor: Editor, surface: HTMLElement 
       editor.cancel()
       editor.setCurrentTool('eraser', { returnToTool: 'select', pointerId: e.pointerId })
       active.erasing = true
-      target.setPointerCapture(e.pointerId)
-      active.capture = target
+      // Keep native/implicit capture on its existing owner. Transferring it
+      // from an ancestor emits lostpointercapture and cancels this hold.
+      let capture = target
+      for (let element: Element | null = target; element; element = element.parentElement) {
+        if (element.hasPointerCapture(e.pointerId)) {
+          capture = element
+          break
+        }
+      }
+      capture.setPointerCapture(e.pointerId)
+      active.capture = capture
       editor.dispatch(info(active.last, 'pointer_down'))
     }, PENCIL_HOLD_MS)
   }
