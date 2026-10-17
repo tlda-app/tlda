@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync, closeSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -171,8 +171,53 @@ function loadConfig() {
       throw new Error('rollbackStartHold requires exact fromSha and candidateSha')
     }
   }
+  if (cfg.heldSourceRecovery !== undefined) {
+    const recovery = cfg.heldSourceRecovery
+    if (!recovery || Object.keys(recovery).sort().join(',') !== 'attemptSha256,retainAt'
+      || !/^[a-f0-9]{64}$/.test(recovery.attemptSha256 || '')
+      || typeof recovery.retainAt !== 'string'
+      || !recovery.retainAt.startsWith('recovery/') || resolve(role, recovery.retainAt) !== join(role, recovery.retainAt)) {
+      throw new Error('heldSourceRecovery requires an exact attempt hash and same-role recovery path')
+    }
+  }
   overlay(cfg)
   return cfg
+}
+function stoppedRole() {
+  const markers = ['unified-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs']
+  const commands = execFileSync('ps', ['-axo', 'command='], { encoding: 'utf8' })
+  if (markers.some(marker => commands.includes(marker))) throw new Error('held recovery requires all role processes and writer descendants stopped')
+  for (const port of [5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
+    try {
+      execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+      throw new Error(`held recovery port ${port} is occupied`)
+    } catch (error) {
+      if (error.status !== 1 || error.stdout?.toString().trim() || error.stderr?.toString().trim()) throw error
+    }
+  }
+}
+function claimHeldSourceRecovery(sha) {
+  const cfg = loadConfig(), recovery = cfg.heldSourceRecovery
+  if (!recovery || digest(lock) !== recovery.attemptSha256) throw new Error('held source recovery does not match the reviewed attempt hash')
+  const prior = readJson(lock)
+  if (prior.phase !== 'rollback-start-held' || prior.rollbackStart?.attempted !== false
+    || prior.rollbackStart?.stopCommandExit !== 0 || prior.rollbackStart.checkoutSha !== prior.before.sha
+    || alive(prior.pid, prior.signature) || alive(prior.parent, prior.parentSignature)
+    || cfg.rollbackStartHold?.fromSha !== prior.before.sha || cfg.rollbackStartHold?.candidateSha !== sha
+    || git(repo, ['rev-parse', 'refs/heads/main']) !== prior.before.sha) throw new Error('held source recovery state, processes or exact pin changed')
+  const current = snapshot()
+  if (current.sha !== prior.before.sha || current.status !== prior.before.status || current.stamp !== prior.before.stamp
+    || Object.entries(prior.before.files).some(([path, hash]) => path !== configPath && current.files[path] !== hash)) throw new Error('held source recovery original checkout or private inputs changed')
+  stoppedRole()
+  const retainAt = join(role, recovery.retainAt)
+  const parent = realpathSync(dirname(retainAt))
+  if (parent !== dirname(retainAt) || !parent.startsWith(join(role, 'recovery') + '/')) throw new Error('held attempt archive must have a real private recovery parent')
+  const bytes = readFileSync(lock)
+  // O_EXCL is also the one-winner claim: concurrent or repeated receives cannot
+  // replace this retained attempt or admit another recovery from it.
+  writeFileSync(retainAt, bytes, { flag: 'wx', mode: 0o600 })
+  if (digest(lock) !== recovery.attemptSha256 || digest(retainAt) !== recovery.attemptSha256) throw new Error('held attempt changed while retaining its evidence')
+  return { retainAt, attemptSha256: recovery.attemptSha256 }
 }
 async function response(url) {
   checkAbort()
@@ -271,8 +316,8 @@ async function pre() {
     parentSignature: identity(process.ppid), phase: 'preparing', candidate: join(role, `.deploy-${sha}-${process.pid}`), previous: join(role, `.previous-${sha}-${process.pid}`) }
   try { closeSync(openSync(lock, 'wx', 0o600)) }
   catch (error) {
-    if (error.code === 'EEXIST') throw new Error(`role deploy is held or unresolved: ${readFileSync(lock, 'utf8') || 'lock creation in progress'}`)
-    throw error
+    if (error.code === 'EEXIST') attempt.recoveryOf = claimHeldSourceRecovery(sha)
+    else throw error
   }
   save()
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => abort(`cancelled by ${signal}`))
@@ -295,15 +340,19 @@ async function pre() {
   try {
     stage = 'preflight'
     cfg = loadConfig()
+    if (cfg.heldSourceRecovery && !attempt.recoveryOf) throw new Error('held recovery config requires its retained stopped attempt')
     attempt.before = snapshot()
     const hold = cfg.rollbackStartHold
     if (hold && (hold.fromSha !== attempt.before.sha || hold.candidateSha !== sha)) {
       throw new Error('rollbackStartHold differs from this exact original/candidate; cutover refused')
     }
     attempt.rollbackStartHold = hold || null
-    attempt.oldPids = Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))]))
+    attempt.oldPids = attempt.recoveryOf
+      ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
+      : Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))]))
     save()
-    await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
+    if (attempt.recoveryOf) stoppedRole()
+    else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
     await run('clone candidate', 'git', ['clone', '--local', '--no-checkout', checkout, attempt.candidate])
     stage = 'copy quarantined objects'
     emit(`step: ${stage}`)
@@ -378,7 +427,13 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
       }
     }
     rmSync(attempt.candidate, { recursive: true, force: true })
-    rmSync(lock)
+    if (attempt.recoveryOf) {
+      const retained = attempt.recoveryOf
+      if (digest(retained.retainAt) !== retained.attemptSha256) throw new Error('retained held attempt changed; preserve unresolved recovery')
+      attempt = readJson(retained.retainAt)
+      save()
+      emit('preparation failed before cutover; original stopped held attempt restored')
+    } else rmSync(lock)
     throw error
   } finally { clearInterval(watcher); clearInterval(heartbeat) }
 }
@@ -413,6 +468,18 @@ async function recover() {
   const cfg = loadConfig()
   if (attempt.phase === 'rollback-start-held') {
     throw new Error(`Rollback start remains held for ${attempt.before.sha}; no services started or acceptance verified. Retained ${lock}; supervised safe restart required.`)
+  }
+  if (attempt.recoveryOf && attempt.phase === 'preparing') {
+    const retained = attempt.recoveryOf
+    if (digest(retained.retainAt) !== retained.attemptSha256) throw new Error('retained held attempt changed; recovery refused')
+    const prior = readJson(retained.retainAt)
+    stoppedRole()
+    if (git(checkout, ['rev-parse', 'HEAD']) !== prior.before.sha || accepted !== prior.before.sha) throw new Error('held recovery preparation changed original checkout or accepted ref')
+    rmSync(attempt.candidate, { recursive: true, force: true })
+    attempt = prior
+    save()
+    emit('interrupted preparation restored original stopped held attempt; no services started')
+    return
   }
   if (accepted === attempt.sha && attempt.phase === 'verified') {
     await verify(attempt.sha, cfg)

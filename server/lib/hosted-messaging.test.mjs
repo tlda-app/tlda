@@ -6,6 +6,9 @@ import test from 'node:test'
 import { FleetStoreClient } from './fleet-store-client.mjs'
 import { createHostedEvents } from './hosted-events.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
+import { FleetStore } from './fleet-store.mjs'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 
 const worker = 'fleet:hosted', peer = 'fleet:peer', other = 'fleet:other', token = 'x'.repeat(64)
 async function setup(t, options = {}) {
@@ -115,6 +118,38 @@ test('canonical request identity survives store restart and refuses conflicting 
   t.after(() => reopened.close())
   assert.equal((await reopened.getChatRequestResult('stable-chat', 'first')).result.event_ids[0], chat.id)
   assert.equal((await reopened.getChatRequestResult('stable-amend', 'changed')).conflict, true)
+})
+
+test('legacy materialization copies keep their metadata without claiming the authored request', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-legacy-request-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const path = join(root, 'fleet.db')
+  const legacy = new FleetStore(path, { taskDoc: false })
+  legacy.db.exec('DROP INDEX IF EXISTS idx_events_authored_request_key; DROP INDEX IF EXISTS idx_events_chat_request_key')
+  const metadata = { client_request_key: 'legacy-send', client_request_hash: 'authored-hash', client_temp_id: 'legacy-send' }
+  const chat = await legacy.insertEventRecord({ type: 'chat', from: worker, to: peer, text: 'body', metadata }, { notify: false })
+  const copy = await legacy.insertEventRecord({ type: 'amend', from: worker, to: peer, text: 'body', metadata: { ...metadata, amends: chat.id } }, { notify: false })
+  const before = legacy.db.prepare('SELECT id,type,text,metadata FROM events ORDER BY id').all()
+  legacy.close()
+  const store = new FleetStore(path, { taskDoc: false })
+  t.after(() => store.close())
+  assert.deepEqual(store.db.prepare('SELECT id,type,text,metadata FROM events ORDER BY id').all(), before)
+  assert.equal(store.getChatRequestResult('legacy-send', 'authored-hash').result.event_ids[0], chat.id)
+  assert.equal(store.getChatRequestResult('legacy-send', 'different').conflict, true)
+  assert.equal(store.getEventById(copy.id).metadata.client_request_key, 'legacy-send')
+  await assert.rejects(store.insertEventRecord({ type: 'chat', text: 'duplicate', metadata }, { notify: false }), /UNIQUE/)
+  await assert.rejects(store.insertEventRecord({ type: 'amend', text: 'different authored request', metadata: { client_request_key: 'legacy-send', client_request_hash: 'different' } }, { notify: false }), /UNIQUE/)
+  const source = readFileSync(new URL('../unified-server.mjs', import.meta.url), 'utf8')
+  const start = source.indexOf('async function insertMaterializationAmend(')
+  const end = source.indexOf('\nasync function replaceMaterializedPlaceholder(', start)
+  assert.ok(start >= 0 && end > start)
+  const materialize = vm.runInNewContext('(' + source.slice(start, end).trim() + ')', {
+    fleetStore: store, measureHotOp: (_name, _detail, run) => run(), broadcastEvent() {},
+  })
+  const newCopy = await materialize({ eventId: chat.id, metadata })
+  assert.equal(store.getEventById(newCopy).metadata.client_request_key, undefined)
+  assert.equal(store.getEventById(newCopy).metadata.client_request_hash, undefined)
+  assert.equal(store.getEventById(chat.id).metadata.client_request_key, 'legacy-send')
 })
 
 test('amend is limited to own messages and all original recipients within current scope', async t => {

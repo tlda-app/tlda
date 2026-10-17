@@ -3841,6 +3841,10 @@ async function insertMaterializationAmend({ eventId, metadata }) {
   if (!original || original.type !== 'chat') return null
   const ts = new Date().toISOString()
   const meta = { ...(metadata || {}), amends: original.id }
+  // This repeats the chat's rendered body after attachment delivery. It does
+  // not own the authored request identity copied from the original metadata.
+  delete meta.client_request_key
+  delete meta.client_request_hash
   const inserted = await measureHotOp('materialization amend event insert', `event=${eventId} to=${original.to}`, () => fleetStore.insertEventRecord({
     type: 'amend',
     timestamp: ts,

@@ -514,9 +514,14 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_events_chat_client_temp_id
         ON events(json_extract(metadata, '$.client_temp_id'), id)
         WHERE type = 'chat';
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_events_chat_request_key
+      -- Materialization amends inherit a chat's client_temp_id and metadata;
+      -- they are render updates, not a second authored request. Keep historical
+      -- copies intact while enforcing one event per authored request.
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_events_authored_request_key
         ON events(json_extract(metadata, '$.client_request_key'))
-        WHERE type IN ('chat', 'amend') AND json_extract(metadata, '$.client_request_key') IS NOT NULL;
+        WHERE (type = 'chat' OR (type = 'amend' AND json_extract(metadata, '$.client_temp_id') IS NULL))
+          AND json_extract(metadata, '$.client_request_key') IS NOT NULL;
+      DROP INDEX IF EXISTS idx_events_chat_request_key;
       CREATE INDEX IF NOT EXISTS idx_events_operation_id
         ON events(json_extract(metadata, '$.client_operation_id'), type, id)
         WHERE type IN ('report', 'chat', 'task_done');
@@ -2405,7 +2410,7 @@ export class FleetStore {
     const row = this.db.prepare(`
       SELECT e.id, e.type, ${FleetStore._TO_JSON('e')}, e.metadata
       FROM events e
-      WHERE e.type IN ('chat', 'amend')
+      WHERE (e.type = 'chat' OR (e.type = 'amend' AND json_extract(e.metadata, '$.client_temp_id') IS NULL))
         AND json_extract(e.metadata, '$.client_request_key') IS NOT NULL
         AND json_extract(e.metadata, '$.client_request_key') = ?
     `).get(requestKey)

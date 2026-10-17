@@ -16,7 +16,7 @@ const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node
 const git = (path, ...args) => execFileSync('git', ['-C', path, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
 function fixture(t, swapped = true) {
-  const role = fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-hold-'))
+  const role = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-hold-')))
   t.after(() => fs.rmSync(role, { recursive: true, force: true }))
   const seed = join(role, 'seed'), checkout = join(role, 'checkout'), previous = join(role, '.previous'), candidate = join(role, '.candidate')
   fs.mkdirSync(seed)
@@ -115,7 +115,9 @@ function controls(h, { failCandidate = false, failStop = false, failRestore = fa
       fs.renameSync(from, to)
     },
   })
-  for (const name of context.listeners) fs.writeFileSync(join(h.role, 'run', `${name}.child.pid`), '123')
+  if (!h.config.heldSourceRecovery) {
+    for (const name of context.listeners) fs.writeFileSync(join(h.role, 'run', `${name}.child.pid`), '123')
+  }
   return { context, events, close() { if (context.logFd !== undefined) { fs.closeSync(context.logFd); context.logFd = undefined } } }
 }
 
@@ -251,4 +253,93 @@ test('accepted verified recovery finalizes healthy candidate; held phase never v
   assert.equal(c.events.includes('rollback stop'), false)
   assert.equal(fs.existsSync(h.lock), false)
   assert.equal(fs.existsSync(h.previous), false)
+})
+
+function heldRecovery(h) {
+  h.attempt.phase = 'rollback-start-held'
+  h.attempt.before.files = {}
+  h.attempt.rollbackStart = { attempted: false, checkoutSha: h.fromSha, stopCommandExit: 0 }
+  h.attempt.oldPids = { testing: 101, preview: 102, static: 103, executor: 104, voice: 105 }
+  fs.writeFileSync(h.lock, JSON.stringify(h.attempt))
+  fs.mkdirSync(join(h.role, 'recovery/reviewed'), { recursive: true, mode: 0o700 })
+  h.config.heldSourceRecovery = {
+    attemptSha256: createHash('sha256').update(fs.readFileSync(h.lock)).digest('hex'),
+    retainAt: 'recovery/reviewed/prior-held-attempt.json',
+  }
+  fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify(h.config))
+  return fs.readFileSync(h.lock, 'utf8')
+}
+
+test('held recovery receive retains exact prior attempt and follows normal candidate build/verify/post without old start', async t => {
+  const h = fixture(t, false), original = heldRecovery(h), c = controls(h)
+  t.after(() => c.close())
+  c.context.stoppedRole = () => c.events.push('prove-stopped')
+  assert.deepEqual(fs.readdirSync(join(h.role, 'run')), ['deploy.json'], 'stopped role has no pidfiles')
+  await c.context.pre()
+  assert.equal(fs.readFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), 'utf8'), original)
+  assert.equal(c.events.includes('verify-before'), false, 'stopped old source is never restarted or required healthy')
+  assert.equal(c.events.filter(x => x === 'start candidate role').length, 1)
+  assert.equal(c.events.includes('verify-running'), true)
+  assert.equal(c.events.includes('rollback start'), false)
+  const verified = JSON.parse(fs.readFileSync(h.lock))
+  assert.equal(verified.phase, 'verified')
+  assert.equal(verified.recoveryOf.attemptSha256, h.config.heldSourceRecovery.attemptSha256)
+  assert.deepEqual(verified.oldPids, h.attempt.oldPids)
+  git(join(h.role, 'deploy.git'), 'update-ref', 'refs/heads/main', h.candidateSha)
+  assert.equal(command(h, 'post').status, 0)
+  assert.equal(fs.existsSync(h.lock), false)
+  assert.equal(fs.readFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), 'utf8'), original)
+})
+
+test('held recovery refuses stale hashes, live processes and repeated claims without changing held evidence', async t => {
+  for (const failure of ['hash', 'live', 'occupied', 'repeated']) {
+    const h = fixture(t, false), original = heldRecovery(h), c = controls(h)
+    c.context.stoppedRole = () => { if (failure === 'occupied') throw new Error('writer remains') }
+    if (failure === 'hash') {
+      h.config.heldSourceRecovery.attemptSha256 = 'f'.repeat(64)
+      fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify(h.config))
+    }
+    if (failure === 'live') c.context.alive = () => true
+    if (failure === 'repeated') fs.writeFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), original)
+    try {
+      await assert.rejects(c.context.pre())
+      assert.equal(fs.readFileSync(h.lock, 'utf8'), original)
+      assert.equal(c.events.includes('start candidate role'), false)
+    } finally { c.close() }
+  }
+})
+
+test('held recovery preparation failure restores held attempt; cutover failure retains new hold and prior evidence', async t => {
+  for (const atCutover of [false, true]) {
+    const h = fixture(t, false), original = heldRecovery(h), c = controls(h, { failCandidate: atCutover })
+    c.context.stoppedRole = () => {}
+    if (!atCutover) {
+      const run = c.context.run
+      c.context.run = async (...args) => {
+        if (args[0] === 'type and client build') throw new Error('build failure')
+        return run(...args)
+      }
+    }
+    try {
+      await assert.rejects(c.context.pre(), atCutover ? /ROLLBACK START HELD/ : /build failure/)
+      const held = JSON.parse(fs.readFileSync(h.lock))
+      assert.equal(held.phase, 'rollback-start-held')
+      if (!atCutover) assert.equal(fs.readFileSync(h.lock, 'utf8'), JSON.stringify(JSON.parse(original), null, 2) + '\n')
+      assert.equal(fs.readFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), 'utf8'), original)
+      assert.equal(c.events.includes('rollback start'), false)
+    } finally { c.close() }
+  }
+})
+
+test('interrupted held preparation recovers the retained stopped attempt without clearing it', async t => {
+  const h = fixture(t, false), original = heldRecovery(h), c = controls(h)
+  t.after(() => c.close())
+  c.context.stoppedRole = () => c.events.push('prove-stopped')
+  const recoveryOf = c.context.claimHeldSourceRecovery(h.candidateSha)
+  fs.writeFileSync(h.lock, JSON.stringify({ ...h.attempt, phase: 'preparing', recoveryOf }))
+  await c.context.recover()
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.lock)), JSON.parse(original))
+  assert.equal(c.events.includes('verify-running'), false)
+  assert.equal(c.events.includes('rollback start'), false)
+  assert.equal(fs.readFileSync(join(h.role, h.config.heldSourceRecovery.retainAt), 'utf8'), original)
 })
