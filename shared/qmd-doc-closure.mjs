@@ -233,7 +233,14 @@ export class DocClosureBuilder {
   resolve(fromRel, rawRef) {
     const ref = String(rawRef || '').split(/[#?]/)[0].trim().replace(/^<|>$/g, '')
     if (!ref || isExternalRef(ref)) return null
-    const refPath = normalizeRel(join(dirname(fromRel), ref))
+    // Quarto reads a reference beginning with `/` against the PROJECT ROOT, not
+    // the including file's directory. Joining it to the directory instead is how
+    // `shared/shared-code.qmd`'s `{{< include /shared/shared-style.qmd >}}`
+    // became `chapters/shared/shared/shared-style.qmd` and failed every closure
+    // in the course. `normalizeRel` already strips the leading slash.
+    const refPath = ref.startsWith('/')
+      ? normalizeRel(ref)
+      : normalizeRel(join(dirname(fromRel), ref))
     if (!refPath || refPath.startsWith('../')) {
       this.outside.push({ from: fromRel, ref: String(rawRef), real: `(lexical escape: ${refPath || ref})` })
       return null

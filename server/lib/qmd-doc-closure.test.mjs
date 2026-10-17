@@ -315,3 +315,36 @@ test('materialize refresh keeps .git and clears everything else', async () => {
     rmSync(out, { recursive: true, force: true })
   }
 })
+
+// Quarto reads an include beginning with `/` against the project root. The
+// course relies on it: `shared/shared-code.qmd` carries
+// `{{< include /shared/shared-style.qmd >}}` and is reached through the
+// `chapters/shared` and `decks/shared` symlinks, so resolving the include
+// against the including file's directory looked for
+// `chapters/shared/shared/shared-style.qmd` and failed every closure in the
+// course. Reached through a symlinked directory here for the same reason.
+test('an include beginning with / resolves against the project root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tlda-doc-rootrel-'))
+  try {
+    write(root, '_quarto.yml', [
+      'project:',
+      '  type: tlda',
+      'book:',
+      '  chapters:',
+      '    - chapters/talk.qmd',
+      '',
+    ].join('\n'))
+    write(root, 'shared/style.qmd', 'styled\n')
+    write(root, 'shared/code.qmd', '{{< include /shared/style.qmd >}}\n')
+    write(root, 'chapters/talk.qmd', '{{< include shared/code.qmd >}}\n')
+    symlinkSync('../shared', join(root, 'chapters', 'shared'))
+
+    const closure = await computeDocClosure(root, 'chapters/talk.qmd')
+    const files = closure.files.map((entry) => (typeof entry === 'string' ? entry : entry.rel ?? entry.path))
+    // The project-root path, not a path under the including file's directory.
+    assert.ok(files.includes('shared/style.qmd'), `expected shared/style.qmd in ${JSON.stringify(files)}`)
+    assert.ok(!files.some((rel) => rel.endsWith('shared/shared/style.qmd')))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
