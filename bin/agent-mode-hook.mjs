@@ -54,7 +54,8 @@ function deny(reason) {
 }
 
 function faultMessage(fault, detail, identity) {
-  const repair = `Set it with: tlda agent mode --agent ${identity || '<agent>'} --mode write`
+  // `tlda agent mode` resolves a fleet id or a friendly name; a local or mint id does not resolve.
+  const repair = `Set it with: tlda agent mode ${/^fleet:/.test(identity || '') ? identity : '<agent>'} write`
   const head = {
     missing: 'no interaction-mode file exists for this agent',
     unreadable: 'this agent\'s interaction-mode file could not be read',
