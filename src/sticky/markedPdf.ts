@@ -5,7 +5,7 @@ import { requireReadyPlayers } from './playerEditors'
 export type PdfBounds = { x: number; y: number; w: number; h: number }
 
 /** Download the actual player's final work and ink, using its shape renderer. */
-export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds: PdfBounds): Promise<number> {
+export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds: PdfBounds, signal?: AbortSignal): Promise<number> {
   if (![bounds.x, bounds.y, bounds.w, bounds.h].every(Number.isFinite) || bounds.w <= 0 || bounds.h <= 0) throw new Error('The PDF section has invalid page dimensions.')
   const shapes = editor.getCurrentPageShapes()
   requireReadyPlayers(editor)
@@ -15,21 +15,26 @@ export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds
   const pointsPerPixel = 0.75, margin = 18, pageHeight = 792
   const tileHeight = (pageHeight - 2 * margin) / pointsPerPixel
   for (let top = 0; top < bounds.h; top += tileHeight) {
+    signal?.throwIfAborted()
     const height = Math.min(tileHeight, bounds.h - top)
     const image = await editor.toImage(shapes, {
       bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
-      format: 'png', background: true, darkMode: false, padding: 0, scale: 1, pixelRatio: 2,
+      format: 'png', background: true, strict: true, signal, padding: 0, scale: 1, pixelRatio: 2,
     })
+    signal?.throwIfAborted()
     const png = await pdf.embedPng(await image.blob.arrayBuffer())
+    signal?.throwIfAborted()
     const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
     page.drawImage(png, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel })
   }
   return pdf.getPageCount() - before
 }
 
-export async function saveMarkedPdf(pdf: PDFDocument, filename: string): Promise<void> {
+export async function saveMarkedPdf(pdf: PDFDocument, filename: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
   if (!pdf.getPageCount()) throw new Error('The PDF has no rendered pages.')
   const bytes = await pdf.save()
+  signal?.throwIfAborted()
   const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }))
   const link = document.createElement('a')
   link.href = url

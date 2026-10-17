@@ -18,6 +18,11 @@ export function stickyPlayer(parent: Editor, shapeId: string): Editor {
   return player.editor
 }
 
+/** The same backdrop under the complete ink plane in reading and SVG export. */
+export function stickyPlayerBackground(player: Editor): string {
+  return player.getCurrentTheme().colors[player.getColorMode()].background
+}
+
 export function requireReadyPlayers(editor: Editor): void {
   requireSvgShapes(editor)
   for (const shape of editor.getCurrentPageShapes()) {

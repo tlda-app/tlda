@@ -1,3 +1,22 @@
+.tlda-marking-control-host {
+  position: absolute;
+  z-index: 519;
+  transform-origin: 0 0;
+  color: var(--tl-color-text);
+  pointer-events: auto;
+}
+
+.tlda-marking-control-host > .tlda-marking-pick-button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  border-radius: 0.25rem;
+  line-height: 1;
+  padding: 0.1rem 0.35rem;
+}
+
 .tlda-marking-panel {
   position: absolute;
   top: 64px;

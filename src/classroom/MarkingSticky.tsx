@@ -66,7 +66,9 @@ function pageRectOf(element: HTMLElement, editor: Editor) {
 }
 
 function markingSeed(pair: ActiveMarkingPair, placed: NonNullable<ReturnType<typeof pageRectOf>>, solutionCopy: HtmlSnapshot, answerCopy: HtmlSnapshot): TLShapePartial[] {
-  const { x, y, w, pagePerCss } = placed
+  const { x, y, pagePerCss } = placed
+  const solutionW = solutionCopy.cssW * pagePerCss
+  const answerW = answerCopy.cssW * pagePerCss
   return [
     {
       id: createShapeId(),
@@ -74,15 +76,15 @@ function markingSeed(pair: ActiveMarkingPair, placed: NonNullable<ReturnType<typ
       type: 'html-snapshot' as any,
       x,
       y,
-      props: { w, h: solutionCopy.cssH * w / solutionCopy.cssW, cssW: solutionCopy.cssW, cssH: solutionCopy.cssH, html: solutionCopy.html, label: `Solution ${pair.exerciseId}` },
+      props: { w: solutionW, h: solutionCopy.cssH * pagePerCss, cssW: solutionCopy.cssW, cssH: solutionCopy.cssH, html: solutionCopy.html, label: `Solution ${pair.exerciseId}` },
     },
     {
       id: createShapeId(),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       type: 'html-snapshot' as any,
-      x: x + w + GAP_CSS * pagePerCss,
+      x: x + solutionW + GAP_CSS * pagePerCss,
       y,
-      props: { w, h: answerCopy.cssH * w / answerCopy.cssW, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
+      props: { w: answerW, h: answerCopy.cssH * pagePerCss, cssW: answerCopy.cssW, cssH: answerCopy.cssH, html: answerCopy.html, label: pair.displayName },
     },
   ]
 }
@@ -106,9 +108,9 @@ function MarkingAnswer({ pair, editor, onOpen }: {
     if (!solution || !rect) return
     const chapter = solution.ownerDocument
     void Promise.all([
-      buildHtmlSnapshot({ markup: solutionMarkup(solution), baseUrl: chapter.baseURI, chapter, cssW: rect.cssW }),
+      buildHtmlSnapshot({ markup: solutionMarkup(solution), baseUrl: chapter.baseURI, chapter, cssW: rect.cssW, expandWidth: true }),
       buildHtmlSnapshot({ markup: pair.answerMarkup, baseUrl: chapter.baseURI, chapter, cssW: rect.cssW,
-        extraCss: [ANSWER_DOCUMENT_CSS] }),
+        extraCss: [ANSWER_DOCUMENT_CSS], expandWidth: true }),
     ]).then(([solution, answer]) => {
       if (!cancelled) setPrepared({ pair, attempt, copies: { solution, answer } })
     }).catch(failure => {
@@ -130,6 +132,55 @@ function MarkingAnswer({ pair, editor, onOpen }: {
   }, [copies, pair, editor, onOpen])
   return !copies ? <div role={error ? 'alert' : 'status'}>{error || `Preparing ${pair.displayName}’s answer…`}
     {error && <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry answer</button>}</div> : null
+}
+
+/** The same installed pencil, foregrounded even with the context panel closed. */
+function MarkingPencil({ pair, editor }: { pair: ActiveMarkingPair; editor: Editor }) {
+  const host = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!host.current || !pair.navigation) return
+    const target = host.current
+    const { anchor, restore } = pair.navigation.rehostControl(target)
+    const doc = anchor.ownerDocument
+    const frame = doc.defaultView?.frameElement as HTMLIFrameElement | null
+    const container = editor.getContainer()
+    let raf: number | null = null
+    let disposed = false
+    const place = () => {
+      raf = null
+      if (disposed) return
+      const rect = anchor.getBoundingClientRect()
+      target.hidden = !frame?.isConnected || !frame.offsetWidth || !anchor.isConnected || !rect.width || !rect.height
+      if (!frame || target.hidden) return
+      const frameRect = frame.getBoundingClientRect()
+      const parent = container.getBoundingClientRect()
+      const scale = frameRect.width / frame.offsetWidth
+      target.style.left = `${frameRect.left + (frame.clientLeft + rect.left) * scale - parent.left}px`
+      target.style.top = `${frameRect.top + (frame.clientTop + rect.top) * scale - parent.top}px`
+      target.style.transform = `scale(${scale})`
+    }
+    const schedule = () => { if (!disposed && raf === null) raf = requestAnimationFrame(place) }
+    const stop = editor.store.listen(schedule)
+    const observer = new MutationObserver(schedule)
+    observer.observe(doc.documentElement, { attributes: true, childList: true, subtree: true })
+    const resize = new ResizeObserver(schedule)
+    resize.observe(container)
+    if (frame) resize.observe(frame)
+    doc.defaultView?.addEventListener('scroll', schedule, true)
+    window.addEventListener('resize', schedule)
+    place()
+    return () => {
+      disposed = true
+      if (raf !== null) cancelAnimationFrame(raf)
+      stop(); observer.disconnect(); resize.disconnect()
+      doc.defaultView?.removeEventListener('scroll', schedule, true)
+      window.removeEventListener('resize', schedule)
+      restore()
+    }
+  }, [pair, editor])
+  return createPortal(<div ref={host} className="tlda-marking-control-host"
+    onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
+    onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation} />, editor.getContainer())
 }
 
 export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarkingPair[]; editor: Editor;
@@ -181,7 +232,8 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
       marks: { ...marks, returned: { recordingId: result.returnedSticky.recordingId, at: new Date().toISOString() } },
     } }))
   }
-  if (!context || !nav) return null
+  const pencils = pairs.map(pair => <MarkingPencil key={`${pair.exerciseId}:${pair.contentRef}`} pair={pair} editor={editor} />)
+  if (!context || !nav) return <>{pencils}</>
   const { index, total } = nav.position()
   const saving = session.status === 'wrapping' && !session.saveFailed
   const disabled = busy || saving || session.status === 'starting'
@@ -191,7 +243,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     : session.status === 'recording' ? 'Recording'
     : session.status === 'writing' ? 'Writing · not recorded'
     : !pair ? 'Choose a student' : saved ? 'Saved' : 'Preparing answer…'
-  return createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
+  return <>{pencils}{createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
     onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation}>
     <strong>{pair?.displayName || 'Mark this solution'}</strong>
@@ -218,5 +270,5 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     <div ref={actionsHost} className="tlda-marking-saved-actions" />
     <span role="status">{status}</span>
     {(session.error || error) && <div role="alert">{error || session.error}</div>}
-  </aside>, editor.getContainer())
+  </aside>, editor.getContainer())}</>
 }

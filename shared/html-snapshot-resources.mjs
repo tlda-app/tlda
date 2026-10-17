@@ -94,12 +94,21 @@ export function snapshotResources(host, loadBlob) {
     }
     return { stylesheets, inline: [...inline, ...await Promise.all(sources.inline.map(css => carry(css, base)))] }
   }
-  /** @returns {Promise<number>} */
-  async function measuredHeight(doc, html, cssW, signal) {
+  /**
+   * @template T
+   * @param {{cssW: number, cssH?: number, signal?: AbortSignal}} layout
+   * @param {(source: Document, frame: HTMLIFrameElement) => T | Promise<T>} read
+   * @returns {Promise<T>}
+   */
+  async function withDocument(doc, html, layout, read) {
+    const { cssW, cssH = 10, signal } = layout
     const frame = doc.createElement('iframe')
     frame.setAttribute('sandbox', 'allow-same-origin')
-    frame.style.cssText = `position:fixed;left:-100000px;top:0;width:${cssW}px;height:10px;border:0;visibility:hidden`
-    let timer, aborted
+    frame.style.cssText = `position:fixed;left:-100000px;top:0;width:${cssW}px;height:${cssH}px;border:0;visibility:hidden`
+    let timer, aborted, closed = false
+    const check = () => {
+      if (closed || signal?.aborted) throw new Error('Carried document layout was cancelled.')
+    }
     const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
     const stopped = new Promise((_, reject) => {
       timer = host.setTimeout(() => reject(new Error('Carried document layout timed out.')), 20000)
@@ -109,16 +118,100 @@ export function snapshotResources(host, loadBlob) {
     frame.srcdoc = html
     doc.body.appendChild(frame)
     try {
-      if (signal?.aborted) throw new Error('Carried document layout was cancelled.')
+      check()
       return await Promise.race([stopped, (async () => {
         await loaded
+        check()
         const measured = frame.contentDocument
         if (!measured) throw new Error('Carried document layout is unavailable.')
         await measured.fonts?.ready
+        check()
         for (const font of measured.fonts || []) if (font.status === 'error') throw new Error('A carried document font failed to render.')
-        return Math.ceil(Math.max(measured.documentElement.scrollHeight, measured.body?.scrollHeight || 0))
+        return read(measured, frame)
       })()])
-    } finally { host.clearTimeout(timer); signal?.removeEventListener('abort', aborted); frame.remove() }
+    } finally { closed = true; host.clearTimeout(timer); signal?.removeEventListener('abort', aborted); frame.remove() }
   }
-  return { absoluteCssUrls, prefixSvgIds, inlineImage, carriedStyles, dataUri, measuredHeight }
+  /** @returns {Promise<{cssW: number, cssH: number}>} */
+  async function measuredSize(doc, html, cssW, signal, expandWidth = false) {
+    return withDocument(doc, html, { cssW, signal }, async (measured, frame) => {
+      if (!expandWidth) return { cssW,
+        cssH: Math.ceil(Math.max(measured.documentElement.scrollHeight, measured.body?.scrollHeight || 0)) }
+      const settledFrame = () => new Promise(resolve => host.requestAnimationFrame(resolve))
+      const settle = async () => {
+        // Flush the new viewport/media state before waiting for its fonts.
+        void measured.documentElement.offsetWidth
+        await settledFrame()
+        await measured.fonts?.ready
+        for (const font of measured.fonts || []) if (font.status === 'error') throw new Error('A carried document font failed to render.')
+        await Promise.all([...measured.images].map(async image => {
+          try { await image.decode() } catch { throw new Error('A carried document image failed to render.') }
+          if (!image.naturalWidth || !image.naturalHeight) throw new Error('A carried document image has no rendered dimensions.')
+        }))
+        await settledFrame()
+        if (signal?.aborted || !frame.isConnected) throw new Error('Carried document layout was cancelled.')
+      }
+      let previous = ''
+      // New marking copies settle their full layout before ink is written.
+      // Each width change can reflow the document, so measure again rather
+      // than reuse the height from the original, narrower viewport.
+      for (let pass = 0; pass < 8; pass++) {
+        await settle()
+        const root = measured.documentElement
+        let left = 0, top = 0, right = Math.max(root.scrollWidth, measured.body?.scrollWidth || 0)
+        let bottom = Math.max(root.scrollHeight, measured.body?.scrollHeight || 0)
+        for (const element of [root, ...(measured.body ? [measured.body, ...measured.body.querySelectorAll('*')] : [])]) {
+          // SVG glyph/clip definitions and assistive math are not painted
+          // HTML extents. Their outer layout already contributes to the
+          // document's scroll bounds; internal coordinates can be enormous.
+          if ((element.namespaceURI === 'http://www.w3.org/2000/svg' && element.ownerSVGElement)
+            || element.closest('.katex-mathml,mjx-assistive-mml')) continue
+          const style = measured.defaultView.getComputedStyle(element)
+          if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue
+          if ((['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX) && element.scrollWidth > element.clientWidth)
+            || (['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowY) && element.scrollHeight > element.clientHeight)) {
+            throw new Error('The carried document has content clipped inside a layout box.')
+          }
+          // Rectangles cannot certify paint outside layout boxes. Refuse the
+          // unsupported spill instead of opening Writing with guessed bounds.
+          const colorFilter = /^(?:(?:invert|brightness|contrast|grayscale|hue-rotate|opacity|saturate|sepia)\([^)]*\)\s*)+$/
+          if (style.boxShadow !== 'none' || style.textShadow !== 'none'
+            || (style.filter !== 'none' && !colorFilter.test(style.filter))
+            || (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0)) {
+            throw new Error('The carried document has shadow, filter or outline paint outside supported layout bounds.')
+          }
+          for (const pseudo of ['::before', '::after']) {
+            const paint = measured.defaultView.getComputedStyle(element, pseudo)
+            if (!paint.content || paint.content === 'none' || paint.content === 'normal' || paint.display === 'none') continue
+            if (paint.position === 'absolute' || paint.position === 'fixed' || paint.transform !== 'none'
+              || /url\(/i.test(paint.content) || paint.boxShadow !== 'none' || paint.textShadow !== 'none'
+              || (paint.filter !== 'none' && !colorFilter.test(paint.filter))
+              || ['marginLeft', 'marginRight', 'marginTop', 'marginBottom'].some(key => parseFloat(paint[key]) < 0)) {
+              throw new Error('The carried document has pseudo-element paint outside supported layout bounds.')
+            }
+          }
+          const rect = element.getBoundingClientRect()
+          left = Math.min(left, rect.left)
+          top = Math.min(top, rect.top)
+          right = Math.max(right, rect.right)
+          bottom = Math.max(bottom, rect.bottom)
+        }
+        const width = Math.ceil(Math.max(cssW, right - left))
+        const height = Math.ceil(bottom)
+        const size = `${root.clientWidth}:${frame.clientHeight}:${left}:${top}:${right}:${bottom}`
+        if (size === previous && left >= 0 && top >= 0 && right <= root.clientWidth && height === frame.clientHeight) {
+          return { cssW: root.clientWidth, cssH: height }
+        }
+        previous = size
+        if (top < 0 || (left < 0 && width <= root.clientWidth)) throw new Error('The carried document paints before its layout origin.')
+        frame.style.width = `${width}px`
+        frame.style.height = `${height}px`
+        cssW = width
+      }
+      throw new Error('The carried document still extends beyond its measured layout.')
+    })
+  }
+  async function measuredHeight(doc, html, cssW, signal) {
+    return (await measuredSize(doc, html, cssW, signal)).cssH
+  }
+  return { absoluteCssUrls, prefixSvgIds, inlineImage, carriedStyles, dataUri, measuredHeight, measuredSize, withDocument }
 }

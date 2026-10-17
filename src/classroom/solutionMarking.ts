@@ -96,6 +96,8 @@ export interface MarkingNavigation {
   openList: (host: HTMLElement) => Promise<void>
   select: (studentId: string | null) => Promise<void>
   step: (delta: -1 | 1) => Promise<void>
+  /** Move the existing pencil above the recorded plane, keeping its closure. */
+  rehostControl: (host: HTMLElement) => { anchor: HTMLElement; restore: () => void }
 }
 
 export interface SolutionMarkingOptions {
@@ -530,6 +532,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     let loadingChoices: Promise<void> | null = null
     let disposed = false
     let selecting = false
+    let restoreControl: (() => void) | null = null
 
     const chrome = doc.createElement('span')
     chrome.className = PICK_CLASS
@@ -673,6 +676,27 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       }
     }
     const navigation: MarkingNavigation = {
+      rehostControl: target => {
+        if (disposed) return { anchor: button, restore: () => {} }
+        restoreControl?.()
+        const anchor = doc.createElement('span')
+        const rect = button.getBoundingClientRect()
+        anchor.style.cssText = `display:inline-block;width:${rect.width}px;height:${rect.height}px`
+        anchor.setAttribute('aria-hidden', 'true')
+        target.style.font = doc.defaultView!.getComputedStyle(button).font
+        button.replaceWith(anchor)
+        target.append(button)
+        let restored = false
+        const restore = () => {
+          if (restored) return
+          restored = true
+          if (!disposed && anchor.isConnected) anchor.replaceWith(button)
+          else { button.remove(); anchor.remove() }
+          restoreControl = null
+        }
+        restoreControl = restore
+        return { anchor, restore }
+      },
       position: () => {
         const submitted = choiceRows().filter(row => row.has)
         return { index: submitted.findIndex(row => row.studentId === selectedId), total: submitted.length }
@@ -819,6 +843,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     void renderSelection()
 
     cleanups.push(() => {
+      restoreControl?.()
       disposed = true
       selectionRequest++
       unpair(solution)

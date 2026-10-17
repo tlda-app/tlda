@@ -4,7 +4,7 @@
  * component.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { isMarkingSelectionEnabled, markingControlsHost, markingSelectionVersion, shownMarkingStudent, subscribeMarkingSelection } from '../classroom/markingSelection'
 import { HTMLContainer, Tldraw, atom, createShapeId, createTLCurrentUser, stopEventPropagation, useEditor, type Editor, type TLAnyShapeUtilConstructor, type TLShape, type TLShapeId, type TLShapePartial, type TLUserPreferences } from 'tldraw'
@@ -21,9 +21,9 @@ import { noteStickyPlayback, subscribeRecorder, type RecordingEvent } from '../r
 import { nestedPlaybackAt } from '../recording/nestedPlayback'
 import { shapesAt } from '../recording/prelude'
 import type { LoadedRecording } from '../recording/useDocViewPlayback'
-import { isMarkingSolutionSnapshot, solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
+import { solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
 import type { StickyAnchor } from '../classroom/stickyAnchor'
-import { registerStickyPlayer } from '../sticky/playerEditors'
+import { registerStickyPlayer, stickyPlayerBackground } from '../sticky/playerEditors'
 import { ExportPlayback } from '../recording/exportPlayback'
 
 /**
@@ -299,10 +299,9 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   const anchor = (shape.meta as { anchor?: StickyAnchor }).anchor
   const marked = !!((shape.meta as StickyMeta).marks || (shape.meta as StickyMeta).thread)
   const nativeMarking = !exporting && !nested && marked && typeof anchor?.dx === 'number'
-  // tldraw recreates its editor when this callback changes. Player registration
-  // updates parent state on mount, so an inline callback would remount forever.
-  const getShapeVisibility = useCallback((record: TLShape): 'hidden' | 'inherit' =>
-    nativeMarking && isMarkingSolutionSnapshot(record) ? 'hidden' : 'inherit', [nativeMarking])
+  // Read the recorded pair in both native playback and export. A current book
+  // callout can have a different width; substituting it under old ink changes
+  // the reference geometry without moving the answer beside it.
   // Older wraps translated both columns to the answer's x. Recover only that
   // known placement from the recording, locally; leave a deliberate drag alone.
   useEffect(() => {
@@ -354,7 +353,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
   return (
     <HTMLContainer className="tlda-av-sticky" data-marking={(shape.meta as StickyMeta).marks ? 'true' : undefined}
       data-native-marking={nativeMarking ? 'true' : undefined} style={{ width: w, height: h }}>
-      <div className="tlda-av-sticky-ink" style={{ height: inkH }}>
+      <div className="tlda-av-sticky-ink" style={{ height: inkH, background: marked && playerEditor ? stickyPlayerBackground(playerEditor) : undefined }}>
         {store && shapeUtils ? (
           <InPlayer.Provider value={{ events: meta?.events ?? [], currentMs, playing }}>
             <Tldraw
@@ -364,7 +363,6 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
               licenseKey={LICENSE_KEY}
               hideUi
               components={PLAYER_COMPONENTS}
-              getShapeVisibility={getShapeVisibility}
               onMount={player => { playback.onEditorMount(player); setPlayerEditor(player) }}
             />
           </InPlayer.Provider>

@@ -5,8 +5,7 @@ import { documentShapeUtils } from '../recording/docViewPlayback'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
-import { requireReadyPlayers, stickyPlayer } from '../sticky/playerEditors'
-import { htmlForPdf } from '../sticky/pdfAssets'
+import { requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
 import { ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
 
@@ -66,20 +65,6 @@ function snapshotSection(snapshot: HtmlSnapshot, label: string) {
   }
 }
 
-/** Inline once in these disconnected copies before a long section is tiled. */
-async function prepareExportPlayer(editor: Editor): Promise<void> {
-  requireReadyPlayers(editor)
-  for (const shape of editor.getCurrentPageShapes()) {
-    if ((shape.type as string) === 'av-sticky') await prepareExportPlayer(stickyPlayer(editor, shape.id))
-    if ((shape.type as string) !== 'html-snapshot') continue
-    const html = await htmlForPdf((shape.props as unknown as { html: string }).html, true)
-    editor.store.update(shape.id, record => {
-      if (record.typeName !== 'shape') return record
-      return { ...record, props: { ...record.props, html } } as typeof record
-    })
-  }
-}
-
 export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { assignmentId: string; contentRef: string; editor: Editor | null }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -115,9 +100,8 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
       }
       const append = async (next: Pick<Section, 'shape' | 'bounds'>) => {
         const { editor: player } = await stage(next)
-        await prepareExportPlayer(player)
         const fromPage = pdf.getPageCount() + 1
-        const count = await appendMarkedPages(pdf, player, next.bounds)
+        const count = await appendMarkedPages(pdf, player, next.bounds, controller.signal)
         if (failure.current) throw new Error(failure.current)
         if (!count) throw new Error('An assignment section produced no pages.')
         rejectSection.current = null
@@ -171,7 +155,7 @@ export function OwnAssignmentPdfButton({ assignmentId, contentRef, editor }: { a
       }
       if (failure.current) throw new Error(failure.current)
       if (cancelled.current) throw new Error('The PDF download was cancelled because the work view closed.')
-      await saveMarkedPdf(pdf, `${assignmentId}-${archive.row.studentId}-work-and-returned-marks.pdf`)
+      await saveMarkedPdf(pdf, `${assignmentId}-${archive.row.studentId}-work-and-returned-marks.pdf`, controller.signal)
     } catch (problem) { setError((problem as Error).message) }
     finally { controller.abort(); archiveRequest.current = null; rejectSection.current = null; setSection(null); setPlayback(null); setBusy(false) }
   }

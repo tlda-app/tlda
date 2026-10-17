@@ -45,8 +45,8 @@
   pointer-events: all;
 }
 
-/* The native solution and its pencil remain visible and clickable beneath
- * recorded ink. Only the extra answer callout and transport are painted here. */
+/* Native marking keeps the chapter's input route beneath the read-only pair;
+ * only the existing transport and actions capture the pointer here. */
 .tlda-av-sticky[data-native-marking='true'] {
   outline: none;
   background: transparent;

@@ -105,13 +105,15 @@ let snapshotCount = 0
  * out at `cssW`, styled as `chapter` styles it. `baseUrl` is what the markup's
  * relative URLs are relative to.
  */
-export async function buildHtmlSnapshot({ markup, baseUrl, chapter, cssW, extraCss = [] }: {
+export async function buildHtmlSnapshot({ markup, baseUrl, chapter, cssW, extraCss = [], expandWidth = false }: {
   markup: string
   baseUrl: string
   chapter: Document
   cssW: number
   /** Rules of our own, after the chapter's so they win: e.g. the answer's name header. */
   extraCss?: string[]
+  /** Settle a new marking copy's complete bounds before any ink is written. */
+  expandWidth?: boolean
 }): Promise<HtmlSnapshot> {
   snapshotCount++
   const linked: string[] = []
@@ -124,7 +126,9 @@ export async function buildHtmlSnapshot({ markup, baseUrl, chapter, cssW, extraC
   await Promise.all([...parsed.body.querySelectorAll('img')].map((image, i) => tools.inlineImage(image, baseUrl, linked, `s${snapshotCount}i${i}`)))
   const styles = await tools.carriedStyles(answerStyleSources(chapter), chapter.baseURI, linked)
   const html = answerDocumentSrcdoc({ answerHtml: parsed.body.innerHTML,
-    styles: { ...styles, inline: [...styles.inline, SNAPSHOT_CSS, ...extraCss] },
+    styles: { ...styles, inline: [...styles.inline, SNAPSHOT_CSS, ...extraCss,
+      ...(expandWidth ? ['html, body, .callout, .callout-body, pre, .katex-display { overflow: visible !important; }'] : [])] },
     baseHref: chapter.baseURI, bodyClass: chapter.body?.className ?? '', htmlClass: chapter.documentElement.className })
-  return { html, cssW, cssH: await tools.measuredHeight(document, html, cssW, undefined), linked }
+  const size = await tools.measuredSize(document, html, cssW, undefined, expandWidth)
+  return { html, ...size, linked }
 }

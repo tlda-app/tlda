@@ -7,10 +7,12 @@
  * solution and the student's answer, and the ink is written over them.
  */
 
-import { BaseBoxShapeUtil } from 'tldraw'
+import { BaseBoxShapeUtil, type SvgExportContext } from 'tldraw'
+import { embedSvgHtml } from '@tldraw/editor'
 import { htmlSnapshotProps } from '../../shared/shapes/html-snapshot-schema.mjs'
 import { HtmlSnapshotBody } from './HtmlSnapshotBody'
 import { htmlForPdf } from '../sticky/pdfAssets'
+import { snapshotResources } from '../../shared/html-snapshot-resources.mjs'
 
 export type HtmlSnapshotShape = {
   id: string
@@ -37,21 +39,40 @@ export class HtmlSnapshotShapeUtil extends BaseBoxShapeUtil<any> {
     return <HtmlSnapshotBody shape={shape} />
   }
 
-  async toSvg(shape: HtmlSnapshotShape) {
+  async toSvg(shape: HtmlSnapshotShape, context: SvgExportContext) {
     const { w, h, cssW, cssH, html } = shape.props
-    const parsed = new DOMParser().parseFromString(await htmlForPdf(html, true), 'text/html')
-    parsed.querySelectorAll('script').forEach(script => script.remove())
-    // SVG foreignObject contains the same complete XHTML document, including
-    // body/html rules and carried images; a bare text fragment loses its CSS.
-    parsed.documentElement.style.width = `${cssW}px`
-    parsed.documentElement.style.height = `${cssH}px`
-    parsed.documentElement.style.transform = `scale(${cssW > 0 ? w / cssW : 1})`
-    parsed.documentElement.style.transformOrigin = '0 0'
-    // HTML fragment parsing drops html/head/body, including the recorded theme
-    // and background. Keep the document nodes intact through SVG serialization.
-    return <foreignObject width={w} height={h} ref={element => {
-      if (element) element.replaceChildren(parsed.documentElement)
-    }} />
+    const admitted = await htmlForPdf(html, true)
+    // Use the same isolated document and viewport as native playback. The
+    // standard embedder samples :root, media queries and inherited styles
+    // before this disposable copy is adopted into the host SVG document.
+    const tools = snapshotResources(window, () => { throw new Error('SVG export requires already carried resource bytes.') })
+    const root = await tools.withDocument(document, admitted, { cssW, cssH, signal: context.signal }, async source => {
+      const css = await embedSvgHtml([source.documentElement], { strict: context.strict, signal: context.signal })
+      const copy = source.documentElement.cloneNode(true) as HTMLElement
+      // Computed styles and the standard font/pseudo rules now replace the
+      // document stylesheets. Keeping those sheets would re-evaluate their
+      // root/media rules in the host and leak document rules into the app.
+      copy.querySelectorAll('style,link,script,base,meta').forEach(node => node.remove())
+      for (const element of [copy, ...copy.querySelectorAll('*')]) {
+        for (const attribute of [...element.attributes]) {
+          if (/^on/i.test(attribute.name)) element.removeAttribute(attribute.name)
+        }
+      }
+      const style = source.createElement('style')
+      style.textContent = css
+      copy.querySelector('head')!.append(style)
+      return copy
+    })
+    // The outer viewport clips exactly like HtmlSnapshotBody's container;
+    // scaling is outside the HTML, preserving its own recorded transform.
+    // No opt-in class: the standard embedding pass has already run once.
+    return <svg width={w} height={h} overflow="hidden">
+      <g transform={`scale(${cssW > 0 ? w / cssW : 1})`}>
+        <foreignObject width={cssW} height={cssH} ref={element => {
+          if (element) element.replaceChildren(root)
+        }} />
+      </g>
+    </svg>
   }
 
   getIndicatorPath(shape: HtmlSnapshotShape) {

@@ -7,10 +7,10 @@
  * edits anything in this document's store. See docs/layer-to-frame.md.
  */
 
-import { BaseBoxShapeUtil, Box } from 'tldraw'
+import { BaseBoxShapeUtil, Box, type SvgExportContext } from 'tldraw'
 import { avStickyProps } from '../../shared/shapes/av-sticky-schema.mjs'
 import { AvStickyShapeBody } from './AvStickyBody'
-import { stickyPlayer, requireSvgShapes } from '../sticky/playerEditors'
+import { stickyPlayer, requireSvgShapes, stickyPlayerBackground } from '../sticky/playerEditors'
 import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 
 export type AvStickyShape = {
@@ -40,20 +40,24 @@ export class AvStickyShapeUtil extends BaseBoxShapeUtil<any> {
     return <AvStickyShapeBody shape={shape} />
   }
 
-  async toSvg(shape: AvStickyShape) {
+  async toSvg(shape: AvStickyShape, context: SvgExportContext) {
     const player = stickyPlayer(this.editor, shape.id)
     requireSvgShapes(player)
     const { originX, originY, w, h } = shape.props
     const exported = await player.getSvgElement(player.getCurrentPageShapes(), {
-      bounds: new Box(originX, originY, w, Math.max(1, h - STICKY_TRANSPORT_H)), padding: 0, background: false,
+      bounds: new Box(originX, originY, w, Math.max(1, h - STICKY_TRANSPORT_H)), padding: 0, background: false, strict: context.strict, signal: context.signal,
     })
     if (!exported) throw new Error('A nested marked recording could not be rendered; no PDF was produced.')
     // Preserve the nested snapshot document roots without reparsing them as
     // HTML fragments. Clone before the nested export's React root unmounts.
-    const svg = exported.svg.cloneNode(true)
-    return <g ref={element => {
-      if (element) element.replaceChildren(svg)
-    }} />
+    const svg = exported.svg.cloneNode(true) as SVGSVGElement
+    // The inner export has already embedded these nodes. The outer export
+    // must not resample them in its different document/style environment.
+    for (const object of svg.querySelectorAll('foreignObject.tl-export-embed-styles')) object.classList.remove('tl-export-embed-styles')
+    return <g>
+      {!!(shape.meta.marks || shape.meta.thread) && <rect width={w} height={Math.max(1, h - STICKY_TRANSPORT_H)} fill={stickyPlayerBackground(player)} />}
+      <g ref={element => { if (element) element.replaceChildren(svg) }} />
+    </g>
   }
 
   getIndicatorPath(shape: AvStickyShape) {
