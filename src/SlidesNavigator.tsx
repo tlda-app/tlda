@@ -414,7 +414,11 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
             Math.abs(cam.y - target.y) > 0.5 ||
             Math.abs(cam.z - target.z) > 1e-3
           )
-          if (!userMovedCamera) {
+          // A reloaded preview frame can announce after a Writing jump. Its
+          // measured sizes must not pull that view back into the preview.
+          const viewed: unknown = spatialDeckStripInView(editor)?.shape
+          const viewingWriting = isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId
+          if (!userMovedCamera && !viewingWriting) {
             lastFitHeightsRef.current = heights
             const refit = navigateToSlide(editor, documentForFit(document, layout.rects), aimIndex, false)
             if (refit) lastNavTargetRef.current = refit

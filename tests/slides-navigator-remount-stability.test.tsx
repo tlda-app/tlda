@@ -121,11 +121,26 @@ test('existing controls target writing fragments and keep slide navigation in th
   await click('Next slide')
   assert.deepEqual(camera, { x: 3000, y: -1280, z: 1 }, 'slide navigation preserves the writing column and zoom')
   assert.match(document.querySelector('.slides-nav-counter')!.textContent!, /2 \/ 3/)
+  const previewExtent = async (height: number) => act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', {
+      source: frames.get(primary.id)!.contentWindow,
+      data: { type: 'tlda-deck-extent', shapeId: primary.id, width: 960, height: 640,
+        slides: doc.slideInfo[0].slides.map(slide => ({ ...slide, contentHeight: height })) },
+    }))
+  })
+  cameraCalls.length = 0
+  await previewExtent(800)
+  assert.equal(cameraCalls.length, 0, 'late preview extent cannot refit an active writing navigation target')
+  assert.deepEqual(camera, { x: 3000, y: -1280, z: 1 })
+  assert.ok(button('Return to deck preview'), 'Writing survives a late preview extent')
   await click('Previous slide')
   assert.deepEqual(camera, { x: 3000, y: 0, z: 1 })
   await click('Return to deck preview')
   assert.ok(camera.x < 500, 'only Preview returns to the preview arrangement')
   assert.equal(messages.at(-1)?.target, primary.id)
+  cameraCalls.length = 0
+  await previewExtent(900)
+  assert.ok(cameraCalls.length > 0, 'preview still refits a changed measured extent when preview is viewed')
 })
 
 test('equal-content document prop keeps deck position and camera', async (t) => {
