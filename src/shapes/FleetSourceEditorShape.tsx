@@ -13,6 +13,7 @@ import {
 import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { log } from '../logger'
+import { remoteEditsStayOutOfHistory } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
@@ -682,6 +683,9 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const flushWriteRef = useRef<(() => void) | null>(null)
   const sourceRoomSocketRef = useRef<WebSocket | null>(null)
   const sourceRoomApplyingRemoteRef = useRef(false)
+  // True only while a collaborator's update is being applied to the Y.Doc, which
+  // dispatches it into the editor synchronously.
+  const sourceRoomRemoteUpdateRef = useRef(false)
 
   // One edit, computed by voice.mjs, applied here. This used to carry its own
   // from/to session span and replace all of it with the entire spoken text on
@@ -1416,7 +1420,12 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             setStatusText(message.message)
           } else if (message?.type === 'update' && typeof message.update === 'string') {
             sourceRoomApplyingRemoteRef.current = true
-            Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
+            sourceRoomRemoteUpdateRef.current = true
+            try {
+              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
+            } finally {
+              sourceRoomRemoteUpdateRef.current = false
+            }
             requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
           } else if (message?.type === 'status') {
             if (typeof message.sourceRevision === 'string') loadedSourceRevisionRef.current = message.sourceRevision
@@ -1473,6 +1482,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             ...(useVim ? [vim()] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
+            remoteEditsStayOutOfHistory(() => sourceRoomRemoteUpdateRef.current),
             ...sourceLanguageFor(file),
             yCollab(ytext, null),
             ...(mergeDocs
