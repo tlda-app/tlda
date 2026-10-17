@@ -7,7 +7,7 @@
 # build at src/CanvasClipPanel.tsx. npm only worked by accident: it hoisted the
 # fork to the top level and tldraw resolved upward to it.
 overrides:
-  '@tldraw/editor': 'git+https://github.com/tlda-app/tldraw-fork.git#b8ae2f885e3311129e788f67c4bbdacc8f2aef19'
+  '@tldraw/editor': 'https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a'
 
 # That override resolves to a git repository, and pnpm refuses git-resolved
 # packages in subdependency position by default. tldraw depends on

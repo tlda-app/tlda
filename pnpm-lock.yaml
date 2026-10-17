@@ -163,7 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@tldraw/editor': git+https://github.com/tlda-app/tldraw-fork.git#b8ae2f885e3311129e788f67c4bbdacc8f2aef19
+  '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a
 
 importers:
 
@@ -233,8 +233,8 @@ importers:
         specifier: ^3.13.23
         version: 3.14.9(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/editor':
-        specifier: git+https://github.com/tlda-app/tldraw-fork.git#b8ae2f885e3311129e788f67c4bbdacc8f2aef19
-        version: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        specifier: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a
+        version: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/mermaid':
         specifier: 5.2.0
         version: 5.2.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(tldraw@5.2.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))
@@ -2628,8 +2628,8 @@ packages:
     resolution: {integrity: sha512-LX7jerOkh5sUUfv7BI2OODgXzcvSF/Hj0EWlu8PmUZRmfdk2SgUzXJYb1ePMRbUvZe9on29JAouXXRCReEkPdQ==}
     engines: {node: '>=22.12.0'}
 
-  '@tldraw/editor@https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19':
-    resolution: {gitHosted: true, integrity: sha512-yEAzSsTWJgT5GIDyUZlInU6iICFHBrHAoFr1I8tCsl608KrR7bfdNqzGpRlBjBKOckr6SchAtUEXDqMubV4Rzw==, tarball: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19}
+  '@tldraw/editor@https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a':
+    resolution: {gitHosted: true, integrity: sha512-6E5G+A4eOJMm0JpMQMbx6eYKPD5bPQHUlJ4ChzLc3HxKgQpOeapRizPgrTZf+8WjXt7IkxSbGMPTeSljZ66F7A==, tarball: https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a}
     version: 5.2.0
     engines: {node: '>=22.12.0'}
     peerDependencies:
@@ -7634,7 +7634,7 @@ snapshots:
 
   '@tldraw/driver@5.2.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
-      '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/utils': 5.2.0
     transitivePeerDependencies:
       - '@floating-ui/dom'
@@ -7643,7 +7643,7 @@ snapshots:
       - react
       - react-dom
 
-  '@tldraw/editor@https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+  '@tldraw/editor@https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
       '@tiptap/core': 3.29.2(@tiptap/pm@3.29.2)
       '@tiptap/pm': 3.29.2
@@ -10114,7 +10114,7 @@ snapshots:
       '@tiptap/react': 3.29.2(@floating-ui/dom@1.8.0)(@tiptap/core@3.29.2(@tiptap/pm@3.29.2))(@tiptap/pm@3.29.2)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tiptap/starter-kit': 3.29.2
       '@tldraw/driver': 5.2.0(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
-      '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/b8ae2f885e3311129e788f67c4bbdacc8f2aef19(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@tldraw/editor': https://codeload.github.com/tlda-app/tldraw-fork/tar.gz/e8033099f2f009891c56d77dd11a53576cdef92a(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       '@tldraw/store': 5.2.0(react@19.2.8)
       classnames: 2.5.1
       idb: 7.1.1
