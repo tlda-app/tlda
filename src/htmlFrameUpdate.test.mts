@@ -7,10 +7,10 @@ import { noteHtmlIframeLoaded, noteHtmlIframeUpdateFailed, whenHtmlIframeLoaded,
 function setup() {
   const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
   const host = dom.window.document.getElementById('host')!
-  const commits: Array<{ frame: HTMLIFrameElement; mode: string }> = []
+  const commits: Array<{ frame: HTMLIFrameElement; delta: number }> = []
   const errors: string[] = []
   const controller = createHtmlFrameController(host, {
-    onCommit: (frame, mode) => { commits.push({ frame, mode }) },
+    onCommit: (frame, delta) => { commits.push({ frame, delta }) },
     onError: (url) => { errors.push(url) },
     isFailed: frame => frame.dataset.failed === 'true', anchorY: () => 0,
   })
@@ -53,26 +53,7 @@ test('rapid updates discard superseded staging frames and disposal removes both 
   } finally { s.close() }
 })
 
-test('patch commits update the logical reload token without navigating; failed fetches retain it', async () => {
-  const s = setup(); const previousFetch = globalThis.fetch
-  try {
-    const first = s.controller.setUrl('https://example.test/page.html?_tldaReload=1'); s.load(); await first
-    const old = s.frame()
-    ;(old.contentWindow as any).__tldaHtmlUpdate = { apply: async () => ({ applied: true }) }
-    globalThis.fetch = async () => new Response('<html></html>')
-    await s.controller.setUrl('https://example.test/page.html?_tldaReload=2')
-    assert.match(old.src, /Reload=1/)
-    assert.match(old.getAttribute('data-tlda-loaded-url')!, /Reload=2/)
-    assert.equal(s.commits.at(-1)?.mode, 'patch')
-    globalThis.fetch = async () => new Response('error', { status: 500 })
-    await s.controller.setUrl('https://example.test/page.html?_tldaReload=3')
-    assert.equal(s.host.children.length, 1)
-    assert.match(old.getAttribute('data-tlda-loaded-url')!, /Reload=2/)
-    assert.equal(s.errors.length, 1)
-  } finally { globalThis.fetch = previousFetch; s.close() }
-})
-
-test('failed and patched reloads settle only their matching waiters', async () => {
+test('failed and successful reloads settle only their matching waiters', async () => {
   const s = setup(); const id = 'shape:hot-update-test'
   try {
     const a = whenHtmlIframeLoaded(id, '/page.html?_tldaReload=1')
@@ -80,9 +61,70 @@ test('failed and patched reloads settle only their matching waiters', async () =
     noteHtmlIframeUpdateFailed(id, '/page.html?_tldaReload=1')
     assert.equal(await a.loaded, false)
     const f = s.dom.window.document.createElement('iframe')
-    f.src = '/page.html?_tldaReload=1'
-    f.setAttribute('data-tlda-loaded-url', 'https://example.test/page.html?_tldaReload=2&_tldaShape=shape:hot-update-test')
+    f.src = '/page.html?_tldaReload=2&_tldaShape=shape:hot-update-test'
     noteHtmlIframeLoaded(id, f)
     assert.equal(await b.loaded, true)
   } finally { disposeHtmlIframeLoadWaiters(id); s.close() }
+})
+
+test('cross-origin helper access cannot reject an otherwise loaded replacement', async () => {
+  const s = setup()
+  try {
+    const first = s.controller.setUrl('https://other.test/one.html'); s.load(); await first
+    const old = s.frame()
+    Object.defineProperty(old, 'contentWindow', { get() { throw new s.dom.window.DOMException('Cross-origin', 'SecurityError') } })
+    const second = s.controller.setUrl('https://other.test/two.html')
+    const next = s.frame()
+    Object.defineProperty(next, 'contentWindow', { get() { throw new s.dom.window.DOMException('Cross-origin', 'SecurityError') } })
+    s.load(next); await second
+    assert.equal(s.controller.getFrame(), next)
+    assert.equal(old.isConnected, false)
+    assert.equal(s.errors.length, 0)
+  } finally { s.close() }
+})
+
+test('reading anchor follows a same-document rebuild but is not restored on navigation', async () => {
+  const s = setup()
+  const oldDoc = new JSDOM('<main><p id="reading">Same paragraph</p></main>')
+  const newDoc = new JSDOM('<main><p id="reading">Same paragraph</p></main>')
+  try {
+    oldDoc.window.document.querySelector('p')!.getBoundingClientRect = () => ({ top: 100, height: 20 } as DOMRect)
+    newDoc.window.document.querySelector('p')!.getBoundingClientRect = () => ({ top: 160, height: 20 } as DOMRect)
+    const first = s.controller.setUrl('/page.html?_tldaReload=1')
+    Object.defineProperty(s.frame(), 'contentDocument', { value: oldDoc.window.document })
+    s.load(); await first
+    const second = s.controller.setUrl('/page.html?_tldaReload=2')
+    Object.defineProperty(s.frame(), 'contentDocument', { value: newDoc.window.document })
+    s.load(); await second
+    assert.equal(s.commits.at(-1)?.delta, 60)
+    const third = s.controller.setUrl('/different.html')
+    Object.defineProperty(s.frame(), 'contentDocument', { value: oldDoc.window.document })
+    s.load(); await third
+    assert.equal(s.commits.at(-1)?.delta, 0)
+  } finally { s.close(); oldDoc.window.close(); newDoc.window.close() }
+})
+
+test('staging keeps latest startup reports for commit without replaying gestures or stale generations', async () => {
+  const s = setup()
+  const accepted: unknown[] = []
+  const send = (frame: HTMLIFrameElement, data: unknown) => s.dom.window.dispatchEvent(new s.dom.window.MessageEvent('message', { data, source: frame.contentWindow }))
+  s.dom.window.addEventListener('message', event => {
+    if (event.source === s.controller.getFrame()?.contentWindow) accepted.push(event.data)
+  })
+  try {
+    const first = s.controller.setUrl('/one.html'); s.load(); await first
+    const second = s.controller.setUrl('/two.html'); const next = s.frame()
+    send(next, { type: 'tlda-resize', height: 10 })
+    send(next, { type: 'tlda-resize', height: 20 })
+    send(next, { type: 'tlda-navigate', anchor: 'never-replay' })
+    assert.deepEqual(accepted, [])
+    s.load(); await second
+    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }])
+    const third = s.controller.setUrl('/three.html'); const stale = s.frame()
+    send(stale, { type: 'tlda-resize', height: 30 })
+    const fourth = s.controller.setUrl('/four.html')
+    s.load(); await fourth
+    s.load(stale); await third
+    assert.deepEqual(accepted, [{ type: 'tlda-resize', height: 20 }])
+  } finally { s.close() }
 })

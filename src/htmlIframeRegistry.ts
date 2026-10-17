@@ -69,8 +69,6 @@ function sameReload(requested: string, loaded: string): boolean {
 
 /** The document the frame actually holds, which is not always `src` after a navigation. */
 function loadedUrl(iframe: HTMLIFrameElement): string {
-  const patched = iframe.getAttribute?.('data-tlda-loaded-url')
-  if (patched) return patched
   try {
     return iframe.contentWindow?.location?.href || iframe.src || ''
   } catch {

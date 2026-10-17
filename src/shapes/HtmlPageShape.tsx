@@ -2039,15 +2039,11 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
               url={urlWithParams}
               active={iframePointerActive}
               isFailed={isFailedDocumentLoad}
-              onCommit={(mode, delta) => {
+              onCommit={(delta) => {
                 const frame = iframeRef.current
                 if (!frame) return
-                if (mode === 'load') {
-                  handleIframeLoad()
-                  setFrameEpoch(epoch => epoch + 1)
-                } else {
-                  noteHtmlIframeLoaded(shape.id, frame, ownsPageLayoutRef.current)
-                }
+                handleIframeLoad()
+                setFrameEpoch(epoch => epoch + 1)
                 if (delta && ownsPageLayoutRef.current) {
                   const camera = editor.getCamera()
                   editor.setCamera({ ...camera, y: camera.y - delta * shape.props.w / Math.max(1, frame.clientWidth) })
@@ -2056,6 +2052,13 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
               onError={(url, error) => {
                 noteHtmlIframeUpdateFailed(shape.id, url)
                 showNavigateToast(editor, shape.id, `Could not update this page. The previous version is still visible.\n${error}`)
+              }}
+              onDispose={(frame) => {
+                if (htmlIframeElements.get(shape.id) === frame) htmlIframeElements.delete(shape.id)
+                detachRglSyncRef.current?.()
+                detachRglSyncRef.current = null
+                detachCanvasMarksRef.current?.()
+                detachCanvasMarksRef.current = null
               }}
             />
           ) : loadFailed ? (

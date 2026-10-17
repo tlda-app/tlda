@@ -1,55 +1,54 @@
+type ReadingAnchor = { id: string; tag: string; text: string; top: number }
+
+function anchorAt(frame: HTMLIFrameElement, y: number): ReadingAnchor | null {
+  const doc = frame.contentDocument
+  if (!doc) return null
+  const root = doc.querySelector('.reveal .slides, main.content, main, article') || doc.body
+  const candidates = Array.from(root.querySelectorAll('p, li, h1, h2, h3, h4, pre'))
+    .filter(node => node.getBoundingClientRect().height > 0 && node.textContent?.trim())
+  candidates.sort((a, b) => Math.abs(a.getBoundingClientRect().top - y) - Math.abs(b.getBoundingClientRect().top - y))
+  const node = candidates[0]
+  return node ? { id: node.id, tag: node.tagName, text: node.textContent || '', top: node.getBoundingClientRect().top } : null
+}
+
+function anchorDelta(frame: HTMLIFrameElement, anchor: ReadingAnchor | null): number {
+  const doc = frame.contentDocument
+  if (!anchor || !doc) return 0
+  const node = (anchor.id && doc.getElementById(anchor.id))
+    || Array.from(doc.getElementsByTagName(anchor.tag)).find(node => node.textContent === anchor.text)
+  return node ? node.getBoundingClientRect().top - anchor.top : 0
+}
+
 /** One live frame, and at most one replacement being prepared behind it. */
 export function createHtmlFrameController(host: HTMLElement, options: {
-  onCommit: (frame: HTMLIFrameElement, mode: 'load' | 'patch', delta: number) => void
+  onCommit: (frame: HTMLIFrameElement, delta: number) => void
   onError: (url: string, error: string) => void
   isFailed: (frame: HTMLIFrameElement) => boolean
   anchorY: (frame: HTMLIFrameElement) => number
 }) {
   let active: HTMLIFrameElement | null = null
   let staging: HTMLIFrameElement | null = null
-  let request: AbortController | null = null
   let generation = 0
   let wanted = ''
   let disposed = false
   const document = host.ownerDocument
-  function discardStaging() { staging?.remove(); staging = null }
+  const view = document.defaultView
+  // Startup reports can arrive while the visible frame still owns the shape.
+  // Retain only the latest geometry/state report, never navigation or gestures.
+  const reportTypes = new Set(['tlda-resize', 'tlda-headings', 'tlda-scrolly-regions', 'tlda-figures', 'tlda-mermaid-diagrams', 'tlda-fragment-state', 'tlda-slide-ready', 'tlda-slide-background', 'tlda-deck-extent'])
+  const reports = new Map<string, MessageEvent>()
+  function rememberReport(event: MessageEvent) {
+    if (!staging || !reportTypes.has(event.data?.type)) return
+    try { if (event.source === staging.contentWindow) reports.set(event.data.type, event) } catch { /* Unreadable frames have no replayable reports. */ }
+  }
+  view?.addEventListener('message', rememberReport)
+  function discardStaging() { staging?.remove(); staging = null; reports.clear() }
   async function setUrl(url: string) {
     if (disposed || url === wanted) return
     wanted = url
     const gen = ++generation
-    request?.abort()
     discardStaging()
     const isCurrent = () => !disposed && gen === generation
-    if (active) {
-      try {
-        const old = new URL(active.getAttribute('data-tlda-loaded-url') || active.src, document.baseURI)
-        const next = new URL(url, document.baseURI)
-        const withoutReload = (u: URL) => { const copy = new URL(u); copy.searchParams.delete('_tldaReload'); return copy.href }
-        let updater: any = null
-        try { updater = (active.contentWindow as any)?.__tldaHtmlUpdate } catch { /* Cross-origin pages use buffered navigation. */ }
-        if (updater && withoutReload(old) === withoutReload(next)) {
-          request = new AbortController()
-          const response = await fetch(url, { signal: request.signal, credentials: 'include', cache: 'no-store' })
-          if (!response.ok) throw new Error(`HTTP ${response.status}`)
-          const html = await response.text()
-          if (!isCurrent()) return
-          // Unsupported or malformed patch metadata takes the buffered path.
-          const result = await updater.apply(html, { isCurrent, anchorY: () => options.anchorY(active!) }).catch(() => ({ applied: false }))
-          if (!isCurrent()) return
-          if (result.applied) {
-            active.setAttribute('data-tlda-loaded-url', url)
-            options.onCommit(active, 'patch', result.anchorDelta || 0)
-            return
-          }
-        }
-      } catch (error) {
-        if (!isCurrent()) return
-        // A failed fetch is not permission to replace the visible page with
-        // an error document. Keep it and report the actual failure.
-        options.onError(url, String(error))
-        return
-      }
-    }
     if (!isCurrent()) return
     const frame = document.createElement('iframe')
     frame.scrolling = 'no'
@@ -67,21 +66,30 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       await ready
       if (!isCurrent()) return
       if (options.isFailed(frame)) throw new Error('The server returned an error document')
-      await frame.contentDocument?.fonts?.ready
+      try { await frame.contentDocument?.fonts?.ready } catch { /* Cross-origin documents cannot expose readiness details. */ }
       if (!isCurrent()) return
       const previous = active
-      const anchor = (previous?.contentWindow as any)?.__tldaHtmlUpdate?.anchorAt(options.anchorY(previous!))
-      const delta = (frame.contentWindow as any)?.__tldaHtmlUpdate?.anchorDelta(anchor) || 0
+      let delta = 0
+      try {
+        // Preserve reading position only for a rebuild of this document.
+        const identity = (value: string) => { const u = new URL(value, document.baseURI); u.searchParams.delete('_tldaReload'); return u.href }
+        if (previous && identity(previous.src) === identity(url)) {
+          delta = anchorDelta(frame, anchorAt(previous, options.anchorY(previous)))
+        }
+      } catch { /* Anchor matching is optional for cross-origin navigation. */ }
       frame.style.visibility = ''
       frame.style.pointerEvents = ''
-      frame.setAttribute('data-tlda-loaded-url', url)
       active = frame
       staging = null
-      options.onCommit(frame, 'load', delta)
+      options.onCommit(frame, delta)
+      const startupReports = [...reports.values()]
+      reports.clear()
+      for (const event of startupReports) view?.dispatchEvent(event)
+      // New bridges can also refresh figure/heading positions on demand.
+      try { frame.contentWindow?.postMessage({ type: 'tlda-request-figures' }, '*') } catch { /* Optional refresh must not reject a loaded page. */ }
       frame.addEventListener('load', () => {
         if (disposed || active !== frame) return
-        frame.removeAttribute('data-tlda-loaded-url')
-        options.onCommit(frame, 'load', 0)
+        options.onCommit(frame, 0)
       })
       previous?.remove()
     } catch (error) {
@@ -90,7 +98,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
           // Initial opens retain the existing named error-placeholder path.
           active = frame
           staging = null
-          options.onCommit(frame, 'load', 0)
+          options.onCommit(frame, 0)
         } else {
           discardStaging()
           options.onError(url, String(error))
@@ -103,6 +111,6 @@ export function createHtmlFrameController(host: HTMLElement, options: {
   return {
     setUrl,
     getFrame: () => active,
-    dispose() { disposed = true; ++generation; request?.abort(); discardStaging(); active?.remove(); active = null },
+    dispose() { disposed = true; ++generation; view?.removeEventListener('message', rememberReport); discardStaging(); active?.remove(); active = null },
   }
 }
