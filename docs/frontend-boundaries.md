@@ -1,6 +1,6 @@
 # Frontend boundary proposal
 
-Status: ported to current main `7073653e3df1cd6b2508f90e8f1a013523a0fe08` for
+Status: ported to current main `732b47c2457ef3437a9174dc605c132505f896f2` for
 renewed independent review. Real-app verification is outstanding, so the merge
 contract below is not yet satisfied. No local test, type, or build result is
 claimed for this port yet.
@@ -18,68 +18,17 @@ counterpart and was omitted rather than revived.
 
 ## Candidate implementation and verification
 
-`ApplicationDocumentEditor.tsx` now adapts the existing routes into explicit
-control slots for the shared editor. Workspace controls and identity editing
-live under `src/workspace/`; classroom playback, identity text, and homework
-TOC requests live in classroom components. Shared document panels accept content
-and row additions instead of importing classroom policy or APIs. Generic
-microphone appearance lives in `composerMicAppearance.ts`.
+The origin candidate's verification is cloud evidence relayed from 9586556 on
+the public `44d69645` baseline: 34 focused tests, TypeScript, and a production
+bundle build (8 GB heap, temporary starter config) passed there; the lint
+ratchet reported pre-existing debt beyond its baseline with no new blocking
+diagnostics on changed files. None of that was run locally for this port, and
+the candidate's `npm ci` failure and lockfile notes describe the cloud
+checkout, not this tree.
 
-The adapter retains responsibility for selecting compositions and assembling
-marking overlays. This is the first controls boundary, not separate applications
-or releases. Layers and credential handling retain their existing dependencies.
-
-The boundary guard checks seven explicit shared files and is included in both
-lint commands. Its counterfactual tests reject classroom, workspace, route-policy,
-and application-adapter imports, including dynamic imports and re-exports. The
-existing layer slot in the editor is an explicit remaining exception.
-
-Focused verification passes: 34 tests covering the new boundary, playback,
-layers, homework row keys and returned links, grading identity and surfaces,
-classroom identity routing, and presentation-route stability. Independent review
-also reran the seven new/updated boundary and playback tests; a separate rerun
-including layers passed all eleven checks. Lint guards pass. The test command is:
-
-```sh
-node --import tsx --test \
-  tests/frontend-boundaries.test.mjs \
-  tests/classroom-doc-view-playback.test.mjs \
-  tests/layers-surface.test.mjs \
-  tests/homework-toc-key.test.ts \
-  tests/returned-homework-link.test.ts \
-  tests/grading-workspace-identity.test.mjs \
-  tests/homework-grading-surface.test.mjs \
-  tests/classroom-identity-route.test.mjs \
-  tests/presentation-route-stability.test.mjs
-```
-
-TypeScript and the full production bundle build pass. The bundle build required
-an 8 GB Node heap and a temporary starter configuration; no application server
-was started. The ordinary heap limit was exhausted during chunk rendering.
-The existing large-chunk and mixed static/dynamic import warnings remain.
-
-The repository-wide lint ratchet is not green: it reports 99 blocking diagnostic
-signatures beyond its stored debt baseline, across many unchanged files. New
-files pass ESLint. Comparing edited files with their actual baseline source
-found no new blocking diagnostics; the retained editor memo dependencies add
-one nonblocking redundant-dependency warning. The stored lint baseline was not
-rewritten to hide existing debt.
-
-The baseline package manifest and npm lockfile are out of sync for the Playwright
-MCP dependency, so `npm ci` failed before installation. Verification used
-`npm install --ignore-scripts --package-lock=false`, applied the committed
-tldraw patch, and rebuilt the SQLite binding for identity tests. Neither the
-manifest's dependencies nor the lockfile were changed to fix that separate issue.
-
-The lifecycle tests inspect source structure; they do not replace rendered
-interaction checks. Code review caught and corrected a control-remount lifetime
-change and gaps in the import guard. No remaining confirmed source-level
-regression was found.
-
-The real-app comparisons, phone layout checks, recording/annotation interactions,
-and temporary classroom-only isolation edit described below remain outstanding.
-They require the changed code in an authorized application test environment.
-No merge or deployment has occurred.
+For this port on current main, nothing local has run yet: no tests, type
+check, build, or rendered comparison. The checks named under "Evidence
+required before merging" remain outstanding and gate any merge claim.
 
 ## Problem and intended result
 

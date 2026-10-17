@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { useBook } from '../BookContext'
 import { useEditor } from 'tldraw'
 import type { TLViewportId } from 'tldraw'
@@ -12,7 +12,7 @@ import { pdfToCanvas } from '../synctexAnchor'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { presentationPath } from '../presentationRoute'
 import { PAGES_FROM } from '../activeConfig'
-import { documentBase, FILES_BASE } from '../pageSource'
+import { documentBase } from '../pageSource'
 import { getHtmlHeadingOutline, subscribeHtmlHeadingOutline } from '../htmlHeadingOutline'
 import { onReloadSignal, onBuildProgressSignal } from '../useYjsSync'
 import { rowState, markForRow, NO_BUILD, type PageCurrency, type TocBuildState, type TocTimingRow } from './tocRowState'
@@ -77,9 +77,10 @@ const EMPTY_MARKS: TocMarks = { byPage: new Map<number, TocMarkRow>(), bySource:
 
 const EMPTY_PAGE_FILES: readonly string[] = []
 
-export function TocTab({ query = '', rowAddition, singlePageOutline = false }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean }) {
+export function TocTab({ query = '', rowAddition, singlePageOutline = false, pageFilesOverride }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean; pageFilesOverride?: readonly string[] }) {
   const editor = useEditor()
   const doc = useContext(ProjectContext)
+  const tocProjectName = doc?.projectName
   const ctx = useContext(PanelContext)
   const [headings, setHeadings] = useState<TocEntry[]>([])
   const [htmlToc, setHtmlToc] = useState<HtmlTocEntry[] | null>(null)
@@ -210,7 +211,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false }: {
   // names some other document.
   const [fetchedPageFiles, setFetchedPageFiles] = useState<{ project: string; files: readonly string[] } | null>(null)
   useEffect(() => {
-    if (!tocProjectName) return
+    if (!tocProjectName || pageFilesOverride) return
     let cancelled = false
     const project = tocProjectName
     fetch(`/api/projects/${encodeURIComponent(project)}`)
@@ -220,10 +221,10 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false }: {
       })
       .catch(() => { if (!cancelled) setFetchedPageFiles({ project, files: EMPTY_PAGE_FILES }) })
     return () => { cancelled = true }
-  }, [tocProjectName])
-  const pageFiles = fetchedPageFiles && fetchedPageFiles.project === tocProjectName
+  }, [tocProjectName, pageFilesOverride])
+  const pageFiles = pageFilesOverride ?? (fetchedPageFiles && fetchedPageFiles.project === tocProjectName
     ? fetchedPageFiles.files
-    : EMPTY_PAGE_FILES
+    : EMPTY_PAGE_FILES)
 
   // Whether each page is what the class site is serving. The server asks both
   // surfaces and compares their text; nothing here knows how publishing works,

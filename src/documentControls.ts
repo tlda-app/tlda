@@ -12,5 +12,4 @@ export interface DocumentControls {
   beforePanels?: (state: DocumentControlState) => ReactNode
   pills: (state: DocumentControlState) => ReactNode
   afterPills: (state: DocumentControlState) => ReactNode
-  editorClassName?: string
 }

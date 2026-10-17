@@ -326,13 +326,6 @@ export interface SvgDocumentEditorProps {
 }
 
 
-/**
- * VersionStamp — shows a small stack of recent build timestamps with
- * perspective-style opacity. The current (latest) version is most visible;
- * older versions fade out.
- * Updates after each build.
- */
-const MAX_VISIBLE_VERSIONS = 5
 
 function PresentationModeSwitch({ document }: { document: SvgDocument }) {
   const route = presentationRoute(window.location.pathname, window.location.search)
@@ -1371,7 +1364,6 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       status={readLocally ? 'synced-remote' : storeWithStatus.status}
     />
     <Tldraw
-        className={controls.editorClassName}
         key={readLocally ? 'local' : 'room'}
         store={readLocally ? localStore : storeWithStatus}
         licenseKey={LICENSE_KEY}

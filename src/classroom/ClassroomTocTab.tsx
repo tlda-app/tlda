@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { ProjectContext } from '../PanelContext'
 import { TocTab } from '../panels/TocTab'
 import { PAGES_FROM } from '../activeConfig'
@@ -23,6 +23,7 @@ export function ClassroomTocTab({ query = '' }: { query?: string }) {
   const tocProjectName = doc?.projectName
   const publicationEnabled = PAGES_FROM === 'files' && isClassroomSurface()
   const publication = usePublicationPageInfo(publicationEnabled)
+  const publicationFiles = useMemo(() => publication.pages?.map(page => page.file ?? '') ?? [], [publication.pages])
   const unavailableReturnedLink = publication.loading ? 'Loading returned homework link…'
     : publication.error || 'No unique published solution is recorded for this returned homework.'
   useEffect(() => {
@@ -77,7 +78,7 @@ export function ClassroomTocTab({ query = '' }: { query?: string }) {
   return <>
     {publication.loading && <div role="status">Loading returned homework links…</div>}
     {publication.error && <div role="alert">{publication.error} <button type="button" onClick={publication.retry}>Retry loading homework links</button></div>}
-    <TocTab query={query} singlePageOutline={isClassroomSurface()} rowAddition={(key, row) => {
+    <TocTab query={query} singlePageOutline={isClassroomSurface()} pageFilesOverride={publicationEnabled ? publicationFiles : undefined} rowAddition={(key, row) => {
       // Only this explicitly bound handout's chapter rows use the project join.
       // A delayed result cannot decorate a different mounted document.
       const handoutHomework = row && !row.targetFile && row.level === 'chapter'

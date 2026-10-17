@@ -190,6 +190,11 @@ function VersionStamp({ document }: { document: SvgDocument }) {
   )
 }
 
+function AgentAttentionCanvas() {
+  const editor = useEditor()
+  return <AgentAttentionOverlay editor={editor} />
+}
+
 export function WorkspaceDocumentControls({ document, panel }: { document: SvgDocument; panel: ReactNode }) {
   return <DocumentCanvasControls document={document} panel={panel}
     attention={<AgentAttentionCanvas />}
