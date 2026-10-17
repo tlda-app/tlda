@@ -13,7 +13,7 @@ import {
 import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { log } from '../logger'
-import { remoteEditsStayOutOfHistory } from './source-editor-history'
+import { remoteEditsStayOutOfHistory, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
@@ -1268,10 +1268,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     if (useVim) {
       const cm = getCM(view)
       if (!cm) return false
-      const wasInsert = vimModeRef.current === 'insert'
-      Vim.handleKey(cm, '<Esc>', 'user')
-      Vim.handleKey(cm, redoRequested ? '<C-r>' : 'u', 'user')
-      if (wasInsert) Vim.handleKey(cm, 'i', 'user')
+      vimUndoRedoKeepingMode((key) => Vim.handleKey(cm, key, 'user'), vimModeRef.current === 'insert', redoRequested)
       const currentText = view.state.doc.toString()
       fullSourceRef.current = currentText
       setSourceHasConflictMarkers(hasConflictMarkers(currentText))
@@ -1798,8 +1795,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           if (useVim) {
             const cm = getCM(view)
             if (!cm) return
-            Vim.handleKey(cm, '<Esc>', 'user')
-            Vim.handleKey(cm, key === 'y' || event.shiftKey ? '<C-r>' : 'u', 'user')
+            vimUndoRedoKeepingMode((vimKey) => Vim.handleKey(cm, vimKey, 'user'), !!cm.state.vim?.insertMode, key === 'y' || event.shiftKey)
             return
           }
           if (key === 'y' || event.shiftKey) redo(view)
