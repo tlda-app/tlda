@@ -1,0 +1,429 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as fs from 'node:fs'
+import { join, dirname, resolve, relative, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import vm from 'node:vm'
+import ts from 'typescript'
+
+// Rehearsal of the iMac role's forced older-sha push, on a synthetic repository
+// in a temporary directory. Layer A runs the coordinator's unchanged function
+// bodies in a vm with verification and build steps replaced; Layer B drives real
+// `git push --force` and `git pack-objects | git index-pack` between scratch
+// repositories. It checks the coordinator's state transitions. It does not show
+// that old code boots on the live role, nor that the real role scripts, ports,
+// HTTPS verification or `install` work: see the final test for the unproved list.
+// The scratch role's role-stop.sh/role-start.sh are inert markers; the real ones
+// hardcode ~/apps/tlda and pkill globally, and are never run here.
+
+const script = new URL('./role-deploy.mjs', import.meta.url)
+const source = fs.readFileSync(script, 'utf8')
+const parsed = ts.createSourceFile('role-deploy.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node) && node.name.text !== 'install')
+  .map(node => node.getText(parsed)).join('\n')
+const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
+const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
+
+const isolatedEnv = root => ({ PATH: process.env.PATH, HOME: join(root, 'home'), TMPDIR: join(root, 'tmp'),
+  GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', LC_ALL: 'C' })
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+
+function hashTree(dir) {
+  const out = {}
+  const walk = current => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else out[relative(dir, path)] = sha256(fs.readFileSync(path))
+    }
+  }
+  walk(dir)
+  return out
+}
+// Everything under the scratch container except the three trees tests write on
+// purpose. HOME and TMPDIR point into the container, so a stray write by a child
+// process lands here and fails the assertion.
+function strays(h) {
+  const found = []
+  const walk = (current, top) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name)
+      const rel = relative(h.root, path)
+      if (top && ['role', 'seed', 'client', 'gitconfig'].includes(rel)) continue
+      if (entry.isDirectory()) walk(path, false)
+      else found.push(rel)
+    }
+  }
+  walk(h.root, true)
+  return found.sort()
+}
+const exposure = h => ({ bin: hashTree(join(h.role, 'bin')), config: hashTree(join(h.role, 'config')) })
+
+function fixture(t, { pin } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'tlda-rollback-rehearsal-')))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const env = isolatedEnv(root)
+  for (const dir of ['role', 'home', 'tmp', 'client']) fs.mkdirSync(join(root, dir))
+  fs.writeFileSync(join(root, 'gitconfig'), '[user]\n\tname = Rehearsal\n\temail = rehearsal@example.invalid\n[init]\n\tdefaultBranch = main\n')
+  const git = (path, ...args) => execFileSync('git', ['-C', path, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const role = join(root, 'role'), seed = join(root, 'seed')
+  fs.mkdirSync(seed)
+  git(seed, 'init', '-b', 'main')
+  const receiver = (value, far) => [`export const value = ${value} // TLDA_PREVIEW_COPY_HOST peerCheckFor`,
+    ...Array.from({ length: 10 }, (_, i) => `// filler ${i + 2}`), `// far ${far}`].join('\n') + '\n'
+  const write = (path, text) => { fs.mkdirSync(dirname(join(seed, path)), { recursive: true }); fs.writeFileSync(join(seed, path), text) }
+  const commit = (name, files) => {
+    for (const [path, text] of Object.entries(files)) write(path, text)
+    git(seed, 'add', '.')
+    git(seed, 'commit', '-m', name)
+    return git(seed, 'rev-parse', 'HEAD')
+  }
+  write('.gitignore', 'dist/\nserver/build-info.json\n')
+  // X2 differs from every later commit in a receiver line outside the overlay's hunk context.
+  const X2 = commit('x2', Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 0)])))
+  const X = commit('x', Object.fromEntries(receiverPaths.map(path => [path, receiver(1, 1)])))
+  for (const path of receiverPaths) write(path, receiver(2, 1))
+  const patch = git(seed, 'diff', '--binary') + '\n'
+  for (const path of receiverPaths) write(path, receiver(1, 1))
+  const W = commit('w: trailing whitespace', { 'notes.txt': 'trailing   \n' })
+  const B = commit('b', { 'notes.txt': 'clean\n', 'b.txt': 'b\n' })
+  const C = commit('c', { 'c.txt': 'c\n' })
+  const repo = join(role, 'deploy.git'), checkout = join(role, 'checkout')
+  execFileSync('git', ['clone', '--bare', '--local', seed, repo], { env, stdio: 'pipe' })
+  git(repo, 'update-ref', 'refs/heads/main', B)
+  fs.mkdirSync(join(repo, 'deploy-logs'), { recursive: true })
+  execFileSync('git', ['clone', '--local', seed, checkout], { env, stdio: 'pipe' })
+  git(checkout, 'checkout', '-B', 'main', B)
+  for (const dir of ['bin', 'config/overlays', 'config/deployments/imac-testing', 'config/deployments/imac-preview', 'run']) fs.mkdirSync(join(role, dir), { recursive: true })
+  fs.writeFileSync(join(role, 'config/overlays/receiver.patch'), patch)
+  git(checkout, 'apply', join(role, 'config/overlays/receiver.patch'))
+  // Inert command markers, never the real role scripts.
+  fs.writeFileSync(join(role, 'bin/role-stop.sh'), 'printf "stop\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
+  fs.writeFileSync(join(role, 'bin/role-start.sh'), 'printf "start\\n" >> "$TASK_TEST_ACTIONS"\nexit 0\n')
+  fs.writeFileSync(join(role, 'bin/role-ports.sh'), '# inert\n')
+  fs.writeFileSync(join(role, 'config/imac.env'), '')
+  // Some sandboxes refuse to create files with a .key suffix. The coordinator hashes this input, so
+  // when it cannot exist the vm harness drops exactly that one entry (see controls); the real function
+  // is used whenever the file can be created.
+  let keyFile = true
+  try { fs.writeFileSync(join(role, 'config/deepgram.key'), '') } catch (error) { if (error.code !== 'EPERM') throw error; keyFile = false }
+  for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) fs.writeFileSync(join(role, 'config/deployments', name, file), `scratch: ${name}/${file}\n`)
+  const config = { testingOrigin: 'https://testing.example.invalid', previewOrigin: 'https://preview.example.invalid', verifySeconds: 1,
+    receiverOverlay: { name: 'receiver', file: 'config/overlays/receiver.patch', sha256: sha256(patch) } }
+  if (pin) config.rollbackStartHold = pin(C, X)
+  fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
+  for (const name of listeners) fs.writeFileSync(join(role, 'run', `${name}.child.pid`), '123')
+  const h = { root, role, seed, repo, checkout, patch, shas: { X2, X, W, B, C }, env, git, config, actions: join(role, 'actions'), guarded: [], keyFile }
+  stamp(h, B)
+  fs.mkdirSync(join(checkout, 'dist'), { recursive: true })
+  fs.writeFileSync(join(checkout, 'dist/index.html'), 'built control')
+  return h
+}
+function stamp(h, sha) {
+  fs.writeFileSync(join(h.checkout, 'server/build-info.json'), JSON.stringify({ gitSha: sha, sha, ref: 'main', branch: 'main', dirty: true,
+    receiverOverlay: { name: 'receiver', sha256: sha256(h.patch) }, checkoutPath: h.checkout, builtAt: '2026-01-01T00:00:00.000Z' }))
+}
+
+// The coordinator's real function bodies run in a vm. Every write, every
+// command and every git path is confined to the scratch container; the build
+// steps, verifyOnce and verify are replaced; `run` executes only git, the
+// scratch inert role scripts and `node --check` on scratch files.
+function controls(h, from, to, { failCandidate = false } = {}) {
+  const events = []
+  const inside = path => { const full = resolve(String(path)); return full === h.root || full.startsWith(h.root + sep) }
+  const need = (what, path) => { if (!inside(path)) throw new Error(`containment: ${what} outside the scratch container: ${path}`); return path }
+  const writes = ['writeFileSync', 'mkdirSync', 'rmSync', 'copyFileSync', 'renameSync']
+  const guardedFs = Object.fromEntries(writes.map(name => [name, (...args) => {
+    need(name, args[0])
+    if (name === 'copyFileSync' || name === 'renameSync') need(name, args[1])
+    h.guarded.push(`${name} ${relative(h.root, resolve(String(args[0])))}`)
+    return fs[name](...args)
+  }]))
+  guardedFs.openSync = (path, flags = 'r', ...rest) => { if (/[wax+]/.test(String(flags))) need('openSync', path); return fs.openSync(path, flags, ...rest) }
+  const execGuarded = (command, args = [], options = {}) => {
+    h.guarded.push(`exec ${command} ${args.join(' ').slice(0, 120)}`)
+    if (command === 'git') {
+      const rooted = args.flatMap((arg, i) => ['-C', '--git-dir'].includes(arg) ? [args[i + 1]] : [])
+      if (rooted.length) rooted.forEach(path => need('git', path))
+      else if (!args.some(arg => inside(arg))) throw new Error(`containment: git without a scratch path: ${args.join(' ')}`)
+    } else if (command === 'sh') need('sh', args[0])
+    else if (command === process.execPath) need('node', args[args.length - 1])
+    else throw new Error(`containment: refusing to execute ${command}`)
+    return execFileSync(command, args, { ...options, env: { ...h.env, TASK_TEST_ACTIONS: h.actions } })
+  }
+  const context = vm.createContext({ ...fs, ...guardedFs, join, dirname, resolve, createHash, execFileSync: execGuarded,
+    role: h.role, repo: h.repo, checkout: h.checkout, lock: join(h.role, 'run/deploy.json'),
+    configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...h.env },
+    zero: '0'.repeat(40), receiverPaths, listeners,
+    rollingBack: false, stage: '', abortReason: undefined, logFd: undefined, childGroups: new Set(), recentOutput: '',
+    process: { pid: process.pid, ppid: 1, env: {}, on() {}, stderr: { on() {} }, argv: [] },
+    setInterval: () => 0, clearInterval() {}, console, URL,
+  })
+  const dropped = "[join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), overlay().path, configPath]"
+  if (!h.keyFile) assert.ok(functions.includes(dropped), 'inputFiles source changed; update the sandbox fallback')
+  vm.runInContext(h.keyFile ? functions : functions.replace(dropped, "[join(role, 'config/imac.env'), overlay().path, configPath]"), context)
+  Object.assign(context, {
+    emit: message => events.push(message), identity: () => 'test identity', alive: () => false,
+    stdin: async () => [[from, to, 'refs/heads/main']],
+    verifyOnce: async () => events.push('verify-before'),
+    verify: async (sha, cfg, requireNew = false, dirty = true) => events.push(`verify ${sha.slice(0, 7)} newProcesses=${requireNew} dirty=${dirty}`),
+    startChild: () => ({ stdin: { end() {} }, stdout: { pipe() {} }, result: Promise.resolve() }),
+    run: async (name, executable, args) => {
+      context.stage = name
+      events.push(name)
+      if (name === 'start candidate role' && failCandidate) throw new Error('candidate control failed')
+      if (executable === 'git') execGuarded('git', args, { stdio: 'pipe' })
+      else if (executable === 'sh') execGuarded('sh', args, { stdio: 'pipe' })
+      else if (executable === process.execPath && args[0] === '--check') execGuarded(process.execPath, args, { stdio: 'pipe' })
+      else if (name === 'type and client build') {
+        fs.mkdirSync(join(context.attempt.candidate, 'dist'))
+        fs.writeFileSync(join(context.attempt.candidate, 'dist/index.html'), 'built control')
+      }
+      // pnpm install/rebuild/patch-package/lint:guards, chmod and the native probe are not run.
+    },
+  })
+  return { context, events, close() { if (context.logFd !== undefined) { fs.closeSync(context.logFd); context.logFd = undefined } } }
+}
+
+function cli(h, mode, from, to, ...args) {
+  return spawnSync(process.execPath, [script.pathname, mode, h.role, ...args], {
+    encoding: 'utf8', timeout: 20000, env: { ...h.env, TASK_TEST_ACTIONS: h.actions }, input: `${from} ${to} refs/heads/main\n` })
+}
+const head = h => h.git(h.checkout, 'rev-parse', 'HEAD')
+const actionsOf = h => fs.existsSync(h.actions) ? fs.readFileSync(h.actions, 'utf8') : ''
+const lockPath = h => join(h.role, 'run/deploy.json')
+const leftovers = h => fs.readdirSync(h.role).filter(name => name.startsWith('.deploy-') || name.startsWith('.previous-'))
+
+async function receive(h, from, to, options) {
+  const c = controls(h, from, to, options)
+  try { await c.context.pre() } finally { c.close() }
+  return c
+}
+// What the real receive does after the hook accepts: move the ref (forced if
+// needed), then run post-receive.
+function accept(h, from, to) {
+  h.git(h.repo, 'update-ref', 'refs/heads/main', to)
+  const post = cli(h, 'post', from, to)
+  assert.equal(post.status, 0, post.stderr)
+}
+function assertState(h, sha) {
+  assert.equal(head(h), sha)
+  assert.equal(h.git(h.checkout, 'symbolic-ref', '--short', 'HEAD'), 'main')
+  const info = JSON.parse(fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8'))
+  assert.equal(info.gitSha, sha)
+  assert.equal(info.dirty, true)
+  assert.equal(h.git(h.checkout, 'diff', '--binary', 'HEAD', '--', ...receiverPaths), h.patch.trim(), 'receiver overlay applied exactly')
+}
+async function contained(h, body) {
+  const before = { exposure: exposure(h), strays: strays(h) }
+  assert.deepEqual(before.strays, [])
+  try { await body() } finally {
+    assert.deepEqual(strays(h), [], 'nothing was written outside role, seed, client and the isolated HOME/TMPDIR')
+    assert.deepEqual(exposure(h), before.exposure, 'bin/ and config/ are byte-identical: no exposure change')
+  }
+}
+
+test('accept C, roll back to X and post, roll forward to C', async t => {
+  const h = fixture(t)
+  await contained(h, async () => {
+    const { B, C, X } = h.shas
+    // 1. accept C from B.
+    const accepted = await receive(h, B, C)
+    assert.deepEqual(accepted.events.filter(e => ['stop role and release ports', 'start candidate role'].includes(e)), ['stop role and release ports', 'start candidate role'])
+    assert.match(accepted.events.find(e => e.startsWith('verify ')), new RegExp(`verify ${C.slice(0, 7)} newProcesses=true`))
+    assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).phase, 'verified')
+    assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).before.sha, B)
+    accept(h, B, C)
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assert.deepEqual(leftovers(h), [])
+    assertState(h, C)
+
+    // 2. roll back to X: a forced older-sha update, C X refs/heads/main.
+    const actionsBeforeRollback = actionsOf(h)
+    const rolled = await receive(h, C, X)
+    const lock = JSON.parse(fs.readFileSync(lockPath(h)))
+    assert.equal(lock.before.sha, C)
+    assert.equal(lock.sha, X)
+    assert.equal(lock.phase, 'verified')
+    assert.equal(lock.rollbackStartHold, null)
+    assert.equal(actionsOf(h).slice(actionsBeforeRollback.length), 'stop\nstart\n')
+    assert.deepEqual(rolled.events.filter(e => ['stop role and release ports', 'start candidate role'].includes(e)), ['stop role and release ports', 'start candidate role'])
+    assert.equal(rolled.events.filter(e => e.startsWith('verify ')).length, 1)
+    assert.match(rolled.events.find(e => e.startsWith('verify ')), new RegExp(`verify ${X.slice(0, 7)} newProcesses=true dirty=true`))
+    assertState(h, X)
+    assert.equal(leftovers(h).length, 1, 'the previous checkout (C) is held until post')
+    accept(h, C, X)
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assert.deepEqual(leftovers(h), [])
+    assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), X)
+    assertState(h, X)
+
+    // 3. roll forward to C again.
+    await receive(h, X, C)
+    assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).before.sha, X)
+    accept(h, X, C)
+    assert.deepEqual(leftovers(h), [])
+    assertState(h, C)
+  })
+})
+
+test('refuses a target whose receiver files differ and a target with a whitespace error, before stopping anything', async t => {
+  const h = fixture(t)
+  const { B, C, X2, W } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    const actionsBefore = actionsOf(h), stampBefore = fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8')
+    for (const [name, target, message] of [
+      ['receiver files differ', X2, /do not match named input/],
+      ['whitespace error present in the target but fixed in C', W, /diff --check/],
+    ]) {
+      const c = controls(h, C, target)
+      try {
+        await assert.rejects(c.context.pre(), message, name)
+        assert.equal(c.events.includes('stop role and release ports'), false, `${name}: nothing stopped`)
+        assert.equal(c.events.includes('start candidate role'), false)
+      } finally { c.close() }
+      assert.equal(actionsOf(h), actionsBefore)
+      assert.equal(fs.existsSync(lockPath(h)), false, `${name}: lock released`)
+      assert.deepEqual(leftovers(h), [], `${name}: candidate removed`)
+      assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+      assert.equal(fs.readFileSync(join(h.checkout, 'server/build-info.json'), 'utf8'), stampBefore)
+      assertState(h, C)
+    }
+  })
+})
+
+test('a failed rollback cutover without a hold restores C and starts it', async t => {
+  const h = fixture(t)
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    const actionsBefore = actionsOf(h)
+    const c = controls(h, C, X, { failCandidate: true })
+    try {
+      await assert.rejects(c.context.pre(), /candidate control failed/)
+      const order = c.events.filter(e => ['stop role and release ports', 'start candidate role', 'rollback stop', 'rollback start'].includes(e) || e.startsWith('verify '))
+      assert.deepEqual(order, ['stop role and release ports', 'start candidate role', 'rollback stop', 'rollback start', `verify ${C.slice(0, 7)} newProcesses=false dirty=true`])
+    } finally { c.close() }
+    assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\nstop\nstart\n')
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assert.deepEqual(leftovers(h), [])
+    assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+    assertState(h, C)
+  })
+})
+
+// Layer B: real git transport and hooks. The scratch pre-receive hook is an inert
+// pass-through standing for a verification the vm harness already ran (the real
+// pre would fetch the live role's loopback ports, which this test must not touch);
+// post-receive and reference-transaction run the real coordinator.
+function hooks(h, { abortMarker = false } = {}) {
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+  const node = quote(process.execPath), file = quote(script.pathname), role = quote(h.role)
+  const dir = join(h.repo, 'hooks')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(join(dir, 'pre-receive'), '#!/bin/sh\ncat >/dev/null\nexit 0\n', { mode: 0o755 })
+  fs.writeFileSync(join(dir, 'post-receive'), `#!/bin/sh\nexec ${node} ${file} post ${role} "$@"\n`, { mode: 0o755 })
+  fs.writeFileSync(join(dir, 'reference-transaction'), abortMarker
+    ? `#!/bin/sh\n${node} ${file} ref ${role} "$@"\nstatus=$?\n[ "$1" = prepared ] && exit 1\nexit $status\n`
+    : `#!/bin/sh\nexec ${node} ${file} ref ${role} "$@"\n`, { mode: 0o755 })
+}
+function push(h, sha, ...options) {
+  const env = { ...h.env, TASK_TEST_ACTIONS: h.actions }
+  if (!fs.existsSync(join(h.root, 'client/.git'))) execFileSync('git', ['clone', '--local', h.seed, join(h.root, 'client')], { env, stdio: 'pipe' })
+  return spawnSync('git', ['-C', join(h.root, 'client'), 'push', '--force', ...options, `file://${h.repo}`, `${sha}:refs/heads/main`], { env, encoding: 'utf8', timeout: 30000 })
+}
+
+test('real forced push of an older sha is admitted and post-receive finalizes the rollback', async t => {
+  const h = fixture(t)
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    hooks(h)
+    assert.throws(() => h.git(h.repo, 'config', '--get', 'receive.denyNonFastForwards'), 'the seeded bare repository does not deny non-fast-forward pushes')
+    await receive(h, C, X) // the verified pre-receive outcome; the lock now waits for acceptance
+    // Control: the same push is refused when the repository denies non-fast-forward updates.
+    h.git(h.repo, 'config', 'receive.denyNonFastForwards', 'true')
+    const denied = push(h, X)
+    assert.notEqual(denied.status, 0)
+    assert.match(denied.stderr, /non-fast-forward/)
+    assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+    assert.equal(JSON.parse(fs.readFileSync(lockPath(h))).phase, 'verified', 'a refused push leaves the verified attempt for recovery')
+    h.git(h.repo, 'config', '--unset', 'receive.denyNonFastForwards')
+    // The real push: receive-pack, ref update, post-receive.
+    const pushed = push(h, X)
+    assert.equal(pushed.status, 0, pushed.stderr)
+    assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), X)
+    assert.equal(fs.existsSync(lockPath(h)), false, 'post-receive removed the lock')
+    assert.deepEqual(leftovers(h), [], 'post-receive removed the previous checkout')
+    assertState(h, X)
+    const logs = fs.readdirSync(join(h.repo, 'deploy-logs')).map(name => fs.readFileSync(join(h.repo, 'deploy-logs', name), 'utf8')).join('')
+    assert.match(logs, new RegExp(`accepted: ${X}`))
+    assert.equal(logs.includes('verification observation'), false, 'no network verification ran')
+  })
+})
+
+test('real push whose ref update aborts after verification restores C and holds without starting it', async t => {
+  const h = fixture(t, { pin: (from, candidate) => ({ fromSha: from, candidateSha: candidate }) })
+  const { B, C, X } = h.shas
+  // Move the pin through acceptance of C, then pin C -> X for the rollback.
+  fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify({ ...h.config, rollbackStartHold: { fromSha: B, candidateSha: C } }))
+  await receive(h, B, C)
+  accept(h, B, C)
+  const config = { ...h.config, rollbackStartHold: { fromSha: C, candidateSha: X } }
+  fs.writeFileSync(join(h.role, 'config/deploy.json'), JSON.stringify(config))
+  await contained(h, async () => {
+    hooks(h, { abortMarker: true })
+    await receive(h, C, X)
+    const actionsBefore = actionsOf(h)
+    const pushed = push(h, X)
+    assert.notEqual(pushed.status, 0, 'the ref transaction was aborted')
+    assert.equal(h.git(h.repo, 'rev-parse', 'refs/heads/main'), C)
+    const held = JSON.parse(fs.readFileSync(lockPath(h)))
+    assert.equal(held.phase, 'rollback-start-held')
+    assert.equal(held.rollbackStart.attempted, false)
+    assert.equal(held.rollbackStart.checkoutSha, C)
+    assert.equal(head(h), C, 'the original checkout is restored')
+    assert.equal(actionsOf(h).slice(actionsBefore.length), 'stop\n', 'rollback stopped the role and did not start old code')
+    assert.equal(leftovers(h).length, 1, 'the unsuccessful candidate (X) is retained')
+    const logs = fs.readdirSync(join(h.repo, 'deploy-logs')).map(name => fs.readFileSync(join(h.repo, 'deploy-logs', name), 'utf8')).join('')
+    assert.match(logs, /Git ref transaction aborted after verification/)
+    assert.equal(logs.includes('verification observation'), false, 'no network verification ran')
+  })
+})
+
+test('pack-objects --revs --thin X ^C into index-pack --stdin --fix-thin: empty pack, and a positive control', async t => {
+  const h = fixture(t)
+  const { B, C, X } = h.shas
+  await receive(h, B, C)
+  accept(h, B, C)
+  await contained(h, async () => {
+    const pack = (target, base, candidate) => {
+      const producer = spawnSync('git', ['--git-dir', h.repo, 'pack-objects', '--stdout', '--revs', '--thin'], {
+        env: h.env, input: `${target}\n^${base}\n`, maxBuffer: 64 * 1024 * 1024 })
+      const consumer = spawnSync('git', ['-C', candidate, 'index-pack', '--stdin', '--fix-thin'], { env: h.env, input: producer.stdout, encoding: 'utf8' })
+      return { producer: producer.status, bytes: producer.stdout.length, consumer: consumer.status, stderr: consumer.stderr }
+    }
+    // The coordinator's preparation: a clone of the checkout (it holds C and X).
+    const candidate = join(h.role, '.rehearsal-candidate')
+    execFileSync('git', ['clone', '--local', '--no-checkout', h.checkout, candidate], { env: h.env, stdio: 'pipe' })
+    const empty = pack(X, C, candidate)
+    assert.equal(empty.producer, 0)
+    assert.equal(empty.bytes, 32, 'a pack with zero objects is the 12-byte header plus the 20-byte checksum')
+    assert.equal(empty.consumer, 0, `index-pack exit status for an empty pack: ${empty.stderr}`)
+    // Control: the same two commands carry real objects into a repository that lacks them.
+    const behind = join(h.role, '.rehearsal-behind')
+    execFileSync('git', ['init', '-b', 'main', behind], { env: h.env, stdio: 'pipe' })
+    execFileSync('git', ['-C', behind, 'fetch', '--quiet', h.seed, B], { env: h.env, stdio: 'pipe' })
+    assert.throws(() => h.git(behind, 'cat-file', '-e', `${C}^{commit}`), 'C is absent before the control pack')
+    const carried = pack(C, B, behind)
+    assert.equal(carried.consumer, 0, carried.stderr)
+    assert.ok(carried.bytes > 32)
+    assert.equal(h.git(behind, 'cat-file', '-t', C), 'commit', 'the control pack delivered C')
+  })
+})
