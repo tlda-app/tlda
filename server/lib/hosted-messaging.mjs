@@ -31,7 +31,7 @@ export function createHostedMessaging({ fleetStore, sendChat, active }) {
   async function reference(binding, id) {
     if (!Number.isSafeInteger(id) || id < 1) invalid('reply_to must be a canonical message ID')
     const event = await fleetStore.getEventById(id)
-    if (!event || !['chat', 'amend'].includes(event.type) || !(binding.fleetRead === true || event.from === binding.recipientId || event.recipients?.includes(binding.recipientId))) invalid('Referenced message is not readable by this binding')
+    if (!event || !(binding.fleetRead === true || event.from === binding.recipientId || event.recipients?.includes(binding.recipientId))) invalid('Referenced message is not readable by this binding')
     return event
   }
   async function chat(binding, args) {

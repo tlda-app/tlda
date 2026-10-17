@@ -53,7 +53,8 @@ For an enabled binding, `chat.json` follows local inline chat conventions:
 
 `to` accepts the same names, IDs and label expressions as local chat.
 `max_recipients` defaults to 5. Optional `reply_to` references a canonical readable
-message; it supplies context and never chooses the destination or grants access.
+event, including an addressed delegation input; it supplies context and never
+chooses the destination or grants access.
 Use `amend_id` with `message` to correct your own message for its original
 recipients, without `to` or `reply_to`. Local filesystem `file`/`selector` body
 forms remain local. `roster.json` accepts the local `filter` and `limit` arguments
@@ -66,6 +67,10 @@ Supply a stable `request_id` for recoverable explicit retries (letters, digits,
 conflicting reuse is refused. A new message needs a new ID. If omitted, the
 server generates an ID and returns it; after a lost response that ID may be
 unknown, so do not blindly retry. The finite client never retries automatically.
+Local retry comparison uses authored arguments and selected body text before
+automatic document/preamble versions and upload references are regenerated.
+The existing durable outbox and canonical event retain the first send's captured
+context on retry; changed authored content is still a conflict.
 Acknowledging input means read, not completed; chat does not close a task.
 
 Migration is receiver-first. Keep the old canonical `reply` endpoint and CLI

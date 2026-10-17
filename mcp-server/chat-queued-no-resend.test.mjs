@@ -19,7 +19,7 @@ writeFileSync(join(CONFIG_DIR_FIXTURE, 'daemon.yaml'), [
   '',
 ].join('\n'))
 
-const { __resetAgentPreambleForTest, __setFleetTransportForTest, handleFleetTool } = await import('./fleet-tools.mjs')
+const { __resetAgentPreambleForTest, __setFleetTransportForTest, handleFleetTool, setAgentPreambleDoc } = await import('./fleet-tools.mjs')
 
 function installTransportStub() {
   const durableCalls = []
@@ -96,6 +96,28 @@ test('optional message reference and request ID preserve ordinary local chat def
   const missing = await handleFleetTool('chat', { message: 'no destination' })
   assert.equal(missing.isError, true)
   assert.equal(durableCalls.length, 3)
+})
+
+test('identical authored retries stay stable when automatic preamble context changes', async () => {
+  __resetAgentPreambleForTest()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ macros: {} }), { headers: { 'content-type': 'application/json' } })
+  try {
+    const { durableCalls } = installTransportStub()
+    const args = { to: 'fleet:skip', message: 'same authored input', request_id: 'context-retry' }
+    await setAgentPreambleDoc('test-document', 'v1')
+    await handleFleetTool('chat', args)
+    await setAgentPreambleDoc('test-document', 'v2')
+    await handleFleetTool('chat', args)
+    assert.equal(durableCalls[0].payload.preambleRef.version, 'v1')
+    assert.equal(durableCalls[1].payload.preambleRef.version, 'v2')
+    assert.equal(durableCalls[0].payload.metadata.client_request_hash, durableCalls[1].payload.metadata.client_request_hash)
+    await handleFleetTool('chat', { ...args, message: 'changed authored input' })
+    assert.notEqual(durableCalls[0].payload.metadata.client_request_hash, durableCalls[2].payload.metadata.client_request_hash)
+  } finally {
+    globalThis.fetch = originalFetch
+    __resetAgentPreambleForTest()
+  }
 })
 
 test('chat carries an explicit broadcast ceiling to authoritative server resolution', async () => {

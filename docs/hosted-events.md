@@ -247,11 +247,18 @@ caller-provided sender, thread or scope overrides are refused. Actual resolved
 recipients are checked before canonical insert/delivery and before amendments
 to the original recipients. `reply_to` must name a message already readable by
 the binding (addressed to it, authored by it, or covered by approved `fleetRead`);
-it does not authorize sending to that message's author or reading other history.
+it does not authorize sending to that event's author or reading other history.
+Addressed task/delegation inputs remain valid references during legacy reply
+migration. The canonical event reference check agrees with the hosted reader.
 Request IDs and argument fingerprints are retained in canonical event metadata;
 identical retries survive restart, while conflicting reuse is rejected. The
 supporting partial index is built by the ordinary store schema initialization;
 deployment review must account for its scan of existing event history.
+Local request fingerprints use authored arguments and selected body text,
+excluding automatic document/preamble/upload context. The original context is
+retained by the existing outbox/event on an identical retry. Overlapping requests
+with the same identity and different authored content are refused before replay;
+identical overlapping sends still coalesce.
 
 `roster({filter?,limit?})` additionally requires `fleetRead: true`. It reuses
 the ordinary fleet-table projection and case-insensitive roster filters. In

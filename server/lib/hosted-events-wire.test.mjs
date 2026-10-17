@@ -170,6 +170,29 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     assert.equal(sameAmend.amend_id, amended.amend_id)
     await assert.rejects(worker.call('chat', { ...amend, message: 'conflicting amend retry' }), /HTTP 400/)
     await assert.rejects(worker.call('chat', { amend_id: task.event_ids[0], message: 'cannot amend someone else' }), /HTTP 400/)
+    const overlap = (text, hash) => rpc('chat', { from: 'fleet:test-sender', to: 'fleet:hosted-immediate', message: text,
+      operation_id: 'local-overlap', _tempId: 'local-overlap', metadata: { client_request_key: 'local-overlap', client_request_hash: hash } })
+    const overlapping = await Promise.allSettled([overlap('first authored input', 'first'), overlap('conflicting authored input', 'second')])
+    assert.equal(overlapping.filter(row => row.status === 'fulfilled').length, 1, 'overlapping conflicting request must refuse one send')
+    assert.equal(overlapping.filter(row => row.status === 'rejected').length, 1)
+    const same = (hash = 'same') => rpc('chat', { from: 'fleet:test-sender', to: 'fleet:hosted-immediate', message: 'identical overlap',
+      operation_id: 'identical-local-overlap', _tempId: 'identical-local-overlap', metadata: { client_request_key: 'identical-local-overlap', client_request_hash: hash } })
+    const identical = await Promise.all([same(), same()])
+    assert.deepEqual(identical[0].event_ids, identical[1].event_ids)
+    const delegated = await rpc('delegate', { agent: 'fleet:hosted-immediate', from: 'fleet:test-sender', description: 'isolated delegated input', message: 'return a delegated result' })
+    const delegateInput = delegated.delegate_event_id || delegated.event_id
+    assert.ok(Number.isSafeInteger(delegateInput))
+    const delegateReply = { event_id: delegateInput, message: 'delegated result', request_id: 'delegate-result' }
+    const oldDelegate = await worker.call('reply', delegateReply)
+    const newDelegate = await worker.call('chat', { to: 'fleet:test-sender', reply_to: delegateInput, message: delegateReply.message, request_id: delegateReply.request_id, max_recipients: 1 })
+    assert.deepEqual(newDelegate.event_ids, oldDelegate.event_ids, 'actual delegate-backed migration must reuse the canonical reply')
+    const freshDelegate = await worker.call('chat', { to: 'fleet:test-sender', reply_to: delegateInput, message: 'fresh delegated result', request_id: 'fresh-delegate-result' })
+    assert.equal((await get('/api/events/chat/' + freshDelegate.event_ids[0])).event.metadata.reply_to, delegateInput)
+    const contextArgs = { from: 'fleet:test-sender', to: 'fleet:hosted-immediate', message: 'stable authored context', operation_id: 'canonical-context-retry', _tempId: 'canonical-context-retry' }
+    const contextResult = await rpc('chat', { ...contextArgs, preambleRef: { doc: 'test', version: 'v1' }, metadata: { client_request_key: 'canonical-context-retry', client_request_hash: 'authored-context-hash' } })
+    const contextRetry = await rpc('chat', { ...contextArgs, preambleRef: { doc: 'test', version: 'v2' }, metadata: { client_request_key: 'canonical-context-retry', client_request_hash: 'authored-context-hash' } })
+    assert.deepEqual(contextRetry.event_ids, contextResult.event_ids)
+    assert.equal((await get('/api/events/chat/' + contextResult.event_ids[0])).event.metadata.preambleRef.version, 'v1')
   } catch (error) {
     error.message += '\nDisposable unified-server log:\n' + readFileSync(join(state, 'server.log'), 'utf8')
     throw error

@@ -6,6 +6,7 @@ import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
 import { CHAT_TEXT_PROPERTIES, ROSTER_PROPERTIES } from '../shared/fleet-messaging-schema.mjs';
+import { authoredChatRequestHash, retainedChatRetryParams } from '../shared/fleet-chat-request.mjs';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -3940,6 +3941,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     const agentCwd = getAgentCwd();
     const resolvedBody = resolveChatBody(args, agentCwd);
     if (resolvedBody.error) return { content: [{ type: 'text', text: resolvedBody.error }], isError: true };
+    const authoredRequestHash = args.request_id ? authoredChatRequestHash(args, resolvedBody.body) : null;
     if (containsLegacySuggestionsBlock(resolvedBody.body)) {
       return { content: [{ type: 'text', text: 'Message NOT sent — `<suggestions>` blocks have been removed. Use a markdown `.suggest` section, e.g. `## Pick one {.suggest}` followed by pure Markdown list items like `- **label** — hover text *command*`.' }], isError: true };
     }
@@ -3984,7 +3986,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
         if (inlineAttachments?.length) body.inline_attachments = inlineAttachments;
         if (source) body.source = source;
         const operationId = args.request_id ? `${activeAgentId()}:mcp-request:${args.request_id}` : undefined;
-        if (operationId) body.metadata = { client_request_key: operationId, client_request_hash: crypto.createHash('sha256').update(JSON.stringify(['amend', body])).digest('hex') };
+        if (operationId) body.metadata = { client_request_key: operationId, client_request_hash: authoredRequestHash };
         const data = await mcpFleetTransport.durable('amend', body, operationId ? { operationId } : {});
         if (!data?.ok) return { content: [{ type: 'text', text: `Amend failed: ${data?.error || `no message of yours matched id ${args.amend_id}`}` }], isError: true };
         let extra = '';
@@ -4188,8 +4190,7 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
     // when true — absent means an ordinary message, which is never gated.
     if (args.outline === true) chatBody.outline = true;
     if (args.request_id) {
-      const requestHash = crypto.createHash('sha256').update(JSON.stringify(['chat', chatBody])).digest('hex');
-      chatBody.metadata = { ...chatBody.metadata, client_request_key: `${activeAgentId()}:mcp-request:${args.request_id}`, client_request_hash: requestHash };
+      chatBody.metadata = { ...chatBody.metadata, client_request_key: `${activeAgentId()}:mcp-request:${args.request_id}`, client_request_hash: authoredRequestHash };
     }
     chatBody._tempId = args.request_id
       ? chatBody.metadata.client_request_key
@@ -7097,6 +7098,7 @@ async function sendDurableFleet(type, params = {}, opts = {}) {
   if (_activeToolEnv) return sendFleetRequestAttempt(type, params, opts);
   const outbox = getFleetTransportOutbox(transportAgentId);
   const operationId = opts.operationId || params?._tempId || `${transportAgentId}:mcp-${type}:${crypto.randomUUID()}`;
+  if (['chat', 'amend'].includes(type)) params = retainedChatRetryParams(params, outbox.get(operationId)?.params);
   const row = outbox.enqueue({
     operationId,
     agentId: transportAgentId,

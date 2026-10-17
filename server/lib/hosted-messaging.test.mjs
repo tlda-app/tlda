@@ -90,6 +90,18 @@ test('old reply and migrated chat preserve the same durable key and stable reque
   assert.notEqual(f.sends[1].metadata.client_request_hash, f.sends[2].metadata.client_request_hash)
 })
 
+test('addressed delegation input migrates from legacy reply without new read or destination authority', async t => {
+  const f = await setup(t, { binding: { fleetChat: { mode: 'scoped', to: peer } } })
+  const delegated = await f.event({ type: 'delegate' })
+  const args = { event_id: delegated.id, message: 'delegated result', request_id: 'delegated-result' }
+  await f.call('reply', args)
+  await f.call('chat', { to: peer, reply_to: delegated.id, message: args.message, request_id: args.request_id, max_recipients: 1 })
+  assert.equal(f.sends[0]._tempId, f.sends[1]._tempId)
+  const foreign = await f.event({ type: 'delegate', to: other })
+  await assert.rejects(f.call('chat', { to: peer, reply_to: foreign.id, message: 'not readable' }), /not readable/)
+  await assert.rejects(f.call('chat', { to: other, reply_to: delegated.id, message: 'no authority' }), /outside the approved/)
+})
+
 test('canonical request identity survives store restart and refuses conflicting content', async t => {
   const f = await setup(t)
   const chat = await f.event({ metadata: { client_request_key: 'stable-chat', client_request_hash: 'first' } })

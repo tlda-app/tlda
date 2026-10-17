@@ -9577,7 +9577,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (metadata?.reply_to !== undefined) {
       const reference = Number.isSafeInteger(metadata.reply_to) && metadata.reply_to > 0
         ? await fleetStore.getEventById(metadata.reply_to) : null
-      if (!reference || !['chat', 'amend'].includes(reference.type)) { error('reply_to must reference a canonical chat message'); return }
+      if (!reference) { error('reply_to must reference a canonical event'); return }
     }
     // Sender heartbeat stays (presence); activity evidence goes to the daemon.
     if (from) {
@@ -9946,19 +9946,25 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (msg._tempId) {
       const existing = _chatTempInflight.get(msg._tempId)
       if (existing) {
-        existing.then(finishChat, error)
-        return
+        if (existing.requestHash && msg.metadata?.client_request_hash && existing.requestHash !== msg.metadata.client_request_hash) {
+          error(Object.assign(new Error('request_id was already used with different arguments'), { code: 'request-id-conflict' }))
+          return
+        }
+        return existing.promise.then(async result => {
+          if (ws._authorizeFleetRecipients) await ws._authorizeFleetRecipients(result.recipients || [])
+          if (msg.metadata?.client_request_key) await fleetStore.updateEventMetadata(result.event_ids[0], { client_request_key: msg.metadata.client_request_key, client_request_hash: msg.metadata.client_request_hash })
+          return finishChat(result)
+        }, error)
       }
       const promise = runChatInsert()
-      _chatTempInflight.set(msg._tempId, promise)
+      const pending = { promise, requestHash: msg.metadata?.client_request_hash }
+      _chatTempInflight.set(msg._tempId, pending)
       promise.catch(() => {}).finally(() => {
-        if (_chatTempInflight.get(msg._tempId) === promise) _chatTempInflight.delete(msg._tempId)
+        if (_chatTempInflight.get(msg._tempId) === pending) _chatTempInflight.delete(msg._tempId)
       })
-      promise.then(finishChat, error)
-      return
+      return promise.then(finishChat, error)
     }
-    runChatInsert().then(finishChat, error)
-    return
+    return runChatInsert().then(finishChat, error)
   }
 
   if (type === 'heartbeat') {
