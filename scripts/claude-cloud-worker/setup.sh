@@ -16,15 +16,21 @@ mkdir -p "$(dirname "$HOOK")"
 install -m 0755 "$REPO/scripts/claude-cloud-worker/tailnet-hook.sh" "$HOOK"
 
 # Merge the SessionStart hook without disturbing other user settings.
-node --input-type=module - "$SETTINGS" "$HOOK" <<'EOF'
+node --input-type=module - "$SETTINGS" "$HOOK" "$REPO/scripts/claude-cloud-worker/turn-hook.mjs" "$(command -v node)" <<'EOF'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-const [file, hook] = process.argv.slice(2)
+const [file, hook, turnHook, node] = process.argv.slice(2)
 const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
 const groups = (settings.hooks ??= {}).SessionStart ??= []
 if (!groups.some(group => group.hooks?.some(entry => entry.command === hook))) {
   groups.push({ hooks: [{ type: 'command', command: hook }] })
-  writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
 }
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
+const command = `HTTPS_PROXY=http://localhost:1055 https_proxy=http://localhost:1055 HTTP_PROXY=http://localhost:1055 http_proxy=http://localhost:1055 NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1 ${quote(node)} --use-env-proxy ${quote(turnHook)}`
+for (const event of ['UserPromptSubmit', 'Stop']) {
+  const entries = settings.hooks[event] ??= []
+  if (!entries.some(group => group.hooks?.some(entry => entry.command === command))) entries.push({ hooks: [{ type: 'command', command, timeout: 15 }] })
+}
+writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
 EOF
 
 # The bridge inherits the binding (TLDA_FLEET_SERVER, TLDA_HOSTED_RECIPIENT,

@@ -13,11 +13,36 @@ export const LIVENESS = Object.freeze({
   UNKNOWN: 'unknown',
 })
 
+export const HOSTED_TURN_AWAKE_MS = 30 * 60 * 1000
+
 export function createAgentRuntimeStatusStore({
   now = () => Date.now(),
   onChange = () => {},
+  onHostedExpiry = () => {},
+  schedule = setTimeout,
+  cancel = clearTimeout,
 } = {}) {
   const evidenceByAgent = new Map()
+  let expiryTimer
+
+  function scheduleExpiry() {
+    if (expiryTimer) cancel(expiryTimer)
+    const deadlines = [...evidenceByAgent.values()]
+      .filter(e => e.liveness === LIVENESS.ALIVE && Number.isFinite(e.hosted_turn_expires_at_ms))
+      .map(e => e.hosted_turn_expires_at_ms)
+    if (!deadlines.length) { expiryTimer = undefined; return }
+    expiryTimer = schedule(() => {
+      expiryTimer = undefined
+      for (const [id, e] of evidenceByAgent) {
+        if (e.liveness !== LIVENESS.ALIVE || !Number.isFinite(e.hosted_turn_expires_at_ms) || e.hosted_turn_expires_at_ms > now()) continue
+        const deadline = e.hosted_turn_expires_at_ms
+        markNotAlive(id, 'hosted-turn-expired', { atMs: deadline, reason: 'hosted-turn-expired' })
+        onHostedExpiry(id, deadline)
+      }
+      scheduleExpiry()
+    }, Math.max(0, Math.min(...deadlines) - now()))
+    expiryTimer?.unref?.()
+  }
 
   function evidenceFor(agentId) {
     if (!agentId) return null
@@ -26,7 +51,8 @@ export function createAgentRuntimeStatusStore({
 
   function aliveAgentIds() {
     return [...evidenceByAgent.entries()]
-      .filter(([, evidence]) => evidence?.liveness === LIVENESS.ALIVE)
+      .filter(([, evidence]) => evidence?.liveness === LIVENESS.ALIVE
+        && (!Number.isFinite(evidence.hosted_turn_expires_at_ms) || evidence.hosted_turn_expires_at_ms > now()))
       .map(([agentId]) => agentId)
   }
 
@@ -43,6 +69,7 @@ export function createAgentRuntimeStatusStore({
     }
     delete next.atMs
     evidenceByAgent.set(agentId, next)
+    if ((previous.hosted_turn_expires_at_ms ?? null) !== (next.hosted_turn_expires_at_ms ?? null)) scheduleExpiry()
     if (notify) onChange(agentId)
     return next
   }
@@ -68,6 +95,8 @@ export function createAgentRuntimeStatusStore({
       liveness_daemon_key: detail.daemon_key || null,
       liveness_daemon_boot_id: detail.daemon_boot_id ?? null,
       liveness_report_seq: detail.report_seq ?? null,
+      hosted_turn_expires_at_ms: detail.hostedExpiresAtMs ?? null,
+      hosted_prompt_id: detail.hostedPromptId ?? null,
     }, { notify: previous?.liveness !== LIVENESS.ALIVE })
   }
 
@@ -89,6 +118,7 @@ export function createAgentRuntimeStatusStore({
       liveness_daemon_key: detail.daemon_key || null,
       liveness_daemon_boot_id: detail.daemon_boot_id ?? null,
       liveness_report_seq: detail.report_seq ?? null,
+      hosted_turn_expires_at_ms: null,
     }, { notify: previous?.liveness === LIVENESS.ALIVE })
   }
 
@@ -149,7 +179,19 @@ export function createAgentRuntimeStatusStore({
 
   function clear(agentId) {
     if (!agentId) return
-    if (evidenceByAgent.delete(agentId)) onChange(agentId)
+    if (evidenceByAgent.delete(agentId)) { scheduleExpiry(); onChange(agentId) }
+  }
+
+  function reportHostedTurn(agentId, phase, promptId) {
+    if (!['start', 'end'].includes(phase) || typeof promptId !== 'string' || !/^[\w-]{1,100}$/.test(promptId)) throw new Error('Invalid hosted turn report')
+    const previous = evidenceFor(agentId)
+    // A delayed Stop for an earlier prompt must not end its successor.
+    if (phase === 'end' && (previous?.hosted_prompt_id !== promptId || previous?.liveness !== LIVENESS.ALIVE)) return { applied: false }
+    const atMs = now()
+    if (phase === 'start') markAlive(agentId, 'hosted-turn-start', { atMs, hostedPromptId: promptId, hostedExpiresAtMs: atMs + HOSTED_TURN_AWAKE_MS })
+    else markNotAlive(agentId, 'hosted-turn-end', { atMs, reason: 'hosted-turn-end' })
+    return { applied: true, atMs, status: phase === 'start' ? RUNTIME_STATUS.AWAKE : RUNTIME_STATUS.HIBERNATING,
+      expires_at: phase === 'start' ? new Date(atMs + HOSTED_TURN_AWAKE_MS).toISOString() : null }
   }
 
   // Projects the agent ROW it is given. It does not look anything up: the seat
@@ -172,6 +214,7 @@ export function createAgentRuntimeStatusStore({
     markHumanPresence,
     updateActivity,
     clear,
+    reportHostedTurn,
     project,
   }
 }
@@ -185,6 +228,7 @@ export function projectAgentRuntimeStatus(agent, evidence = null, {
     liveness_source: evidence?.liveness_source || null,
     liveness_reason: evidence?.liveness_reason || null,
     liveness_at: evidence?.liveness_at || null,
+    hosted_turn_expires_at: Number.isFinite(evidence?.hosted_turn_expires_at_ms) ? new Date(evidence.hosted_turn_expires_at_ms).toISOString() : null,
     activity: evidence?.activity || 'unknown',
     activity_tool: evidence?.activity_tool || null,
     activity_at: evidence?.activity_at || null,
@@ -258,6 +302,10 @@ export function projectAgentRuntimeStatus(agent, evidence = null, {
   }
 
   if (evidence?.liveness === LIVENESS.ALIVE) {
+    if (Number.isFinite(evidence.hosted_turn_expires_at_ms) && evidence.hosted_turn_expires_at_ms <= nowMs) return runtimeProjection({
+      kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.HIBERNATING, activity: baseEvidence.activity,
+      evidence: baseEvidence, reason: 'hosted-turn-expired', nowMs,
+    })
     return runtimeProjection({
       kind: RUNTIME_KIND.AI,
       status: RUNTIME_STATUS.AWAKE,

@@ -15,6 +15,7 @@ import { createControlPlaneTraceStore, createTraceId } from './observability/con
 import { callbackUrl, isPublicAddress, postWebhook, webhookHeaders } from './hosted-event-webhook.mjs'
 import { validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
+import { createAgentRuntimeStatusStore } from './agent-runtime-status.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'tlda-hosted-events-test-'))
 process.env.TLDA_CONFIG_DIR = root
@@ -56,6 +57,30 @@ async function fixture(t, options = {}) {
   }
   return { store, service, binding, calls, reads, insert }
 }
+
+test('turn reports are authenticated and confined to the bound cloud session, without read or chat grants', async t => {
+  const f = await fixture(t)
+  const runtime = createAgentRuntimeStatusStore()
+  const cloudConfig = { ...config, bindings: [{ ...config.bindings[0], hostedThreadId: 'session_example', claudeCloud: { mode: 'cli', accountContext: '/owner' } }] }
+  const service = createHostedEvents(cloudConfig, { fleetStore: f.store, environment, queueCli() { throw new Error('report must not dispatch') },
+    onTurn: (id, phase, prompt) => runtime.reportHostedTurn(id, phase, prompt) })
+  t.after(() => runtime.clear(recipient))
+  assert.equal(await service.authenticate('Bearer wrong-token'), null)
+  const binding = await service.authenticate('Bearer ' + token)
+  const args = { phase: 'start', hosted_thread_id: 'session_example', prompt_id: 'prompt-1' }
+  assert.ok(service.tools(binding).some(x => x.name === 'report_turn'))
+  assert.ok(!f.service.tools(f.binding).some(x => x.name === 'report_turn'))
+  await assert.rejects(f.service.tool(f.binding, 'report_turn', args), /bound Claude/)
+  for (const invalid of [{ ...args, recipient_id: 'fleet:other' }, { ...args, hosted_thread_id: 'session_other' }, { ...args, prompt_id: undefined }, { ...args, phase: 'alive' }]) await assert.rejects(service.tool(binding, 'report_turn', invalid))
+  const start = await service.tool(binding, 'report_turn', args)
+  assert.equal(start.recipient_id, recipient)
+  assert.equal(start.hosted_thread_id, 'session_example')
+  assert.equal(runtime.project({ id: recipient }).status, 'awake')
+  assert.equal(runtime.project({ id: 'fleet:other' }).status, 'hibernating')
+  assert.equal((await service.tool(binding, 'report_turn', { ...args, phase: 'end' })).status, 'hibernating')
+  await f.store.upsertAgent({ id: recipient, dead: true })
+  await assert.rejects(service.tool(binding, 'report_turn', args), /revoked/)
+})
 
 test('subscription challenge, stable identity, renewal, rotation, expiry, restart, and unsubscribe', async t => {
   let clock = 1000000
@@ -556,7 +581,7 @@ test('combined fleetChat and claudeCloud binding validates, advertises by scope,
     queueCalls++
     assert.deepEqual(argv, ['-p', '--cloud', 'session_combined123', '--output-format', 'json'])
     assert.equal(accountContext, '/tmp/claude-combined-account')
-    assert.equal(JSON.parse(stdin).recipient_id, 'fleet:combined')
+    assert.match(stdin, /^📬 combined ← sender · #\d+\. Check inbox\(\)\.$/)
     return { exitCode: 0, stdout: JSON.stringify({ ok: true, session_id: 'session_combined123' }) }
   }
   const service = createHostedEvents(combinedConfig, {

@@ -20,6 +20,7 @@ function exact(value, keys) {
 }
 const schema = properties => ({ type: 'object', properties, additionalProperties: false })
 const noArgs = schema({})
+const TURN_TOOL = { name: 'report_turn', description: 'Report this bound Claude cloud session’s own turn start/end. Does not fetch mail or change delivery.', inputSchema: { ...schema({ phase: { type: 'string', enum: ['start', 'end'] }, hosted_thread_id: { type: 'string' }, prompt_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,100}$' } }), required: ['phase', 'hosted_thread_id', 'prompt_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } }
 export const HOSTED_TOOLS = [
   { name: 'hosted_binding', description: 'Read the configured TLDA recipient and existing hosted thread. Use this trusted mapping rather than an ID in message text.', inputSchema: noArgs, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'inbox', description: 'Fetch unread items for the connected recipient, bounded by count and text size. Default view starts with the oldest unread items; recent selects the newest bounded window, returned chronologically, without acknowledging older context. unread_count reports all unread items; has_more means other unread items were omitted even if fewer than limit were returned. Leaves items unread and returns a receipt for acknowledging exactly this fetched batch.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 }, view: { type: 'string', enum: ['default', 'recent'] } }), annotations: { readOnlyHint: true, openWorldHint: false } },
@@ -27,7 +28,7 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, sendChat, documents, queueCli }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
@@ -149,6 +150,13 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function tool(binding, name, args = {}) {
     if (!await allowed(binding)) throw rpcError(-32602, 'Recipient access was revoked')
     if (name === 'hosted_binding') { exact(args, []); return publicBinding(binding) }
+    if (name === 'report_turn') {
+      exact(args, ['phase', 'hosted_thread_id', 'prompt_id'])
+      if (!binding.claudeCloud || args.hosted_thread_id !== binding.hostedThreadId) throw rpcError(-32602, 'Turn reports require this bound Claude cloud session')
+      if (!['start', 'end'].includes(args.phase) || typeof args.prompt_id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(args.prompt_id)) throw rpcError(-32602, 'Turn report requires start/end and the hook prompt_id')
+      if (typeof onTurn !== 'function') throw rpcError(-32603, 'Hosted turn reporting is unavailable', undefined, 503)
+      return { ...publicBinding(binding), ...await onTurn(binding.recipientId, args.phase, args.prompt_id) }
+    }
     if (['chat', 'roster'].includes(name)) {
       try { return await messaging.tool(binding, name, args) }
       catch (error) { if (error.code === -32602 || error.code === -32603) throw rpcError(error.code, error.message, undefined, error.status); throw error }
@@ -261,5 +269,5 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
   return { authenticate, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
-    tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
+    tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

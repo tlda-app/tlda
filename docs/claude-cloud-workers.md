@@ -69,10 +69,12 @@ in the Keychain, is unverified.
 Such a binding needs no webhook subscription. When the notification policy
 selects it, the server dispatches one notice for the newest unread event of
 the wake; the session fetches its whole inbox.
-The notice is one line in the form tlda already uses for wakes typed into
-terminals, `📬 Check your inbox(). You have mail for <id>: event <n>, dispatch
-<id>.`, so it reads as the app speaking rather than as the session's owner (see
-`shared/terminal-system-markers.mjs`). It carries ids only. Mail to it is otherwise handled
+The notice is one marked line, for example
+`📬 book-worker ← editor · #123. Check inbox().`, so it reads as the app
+speaking rather than as the session's owner (see
+`shared/terminal-system-markers.mjs`). Names come from canonical agent records,
+with IDs as fallbacks; no message text is included. The dispatch UUID remains
+in canonical metadata. Mail to it is otherwise handled
 exactly as for any hosted recipient.
 
 ## Durable state
@@ -113,7 +115,7 @@ the local proxy.
 
 Use runtime MCP configuration for the private path. Claude.ai connector traffic
 uses Anthropic's separate infrastructure and does not inherit the VM's tailnet
-connection. Three pieces give a session the tlda tools over the tailnet:
+connection. These pieces give a session the tlda tools over the tailnet:
 
 - `scripts/hosted-mcp-bridge.mjs`, a stdio MCP bridge. Claude Code's
   `initialize` handshake is answered locally, and `tools/list` and `tools/call`
@@ -134,6 +136,26 @@ connection. Three pieces give a session the tlda tools over the tailnet:
   user scope, pointed at the tailnet proxy rather than the sandbox's egress
   proxy. It writes no secret; the bridge inherits the binding from the
   environment's secrets. Nothing is added to the repository's own settings.
+- `scripts/claude-cloud-worker/turn-hook.mjs`, registered by setup at user scope
+  for `UserPromptSubmit` and `Stop`. Each hook makes one authenticated
+  `report_turn` call through the tailnet proxy. Missing worker secrets are a
+  no-op. The hook sends only the phase, bound cloud thread and documented
+  Claude [`prompt_id`](https://code.claude.com/docs/en/hooks#common-input-fields);
+  it never sends the prompt or transcript. Missing
+  `prompt_id`, a refused call or an unconfirmed binding produces a bounded
+  diagnostic, not a successful liveness claim, and never blocks the turn.
+
+The server accepts turn reports only for a configured Claude cloud binding and
+its exact session. The bearer credential determines the recipient; reports
+cannot name another agent or grant themselves read/chat access. Start records
+positive evidence in the existing runtime-status store, with an expiry 30
+minutes after the latest start. A matching Stop ends it sooner; a delayed Stop
+for an older prompt cannot end a newer turn. Expiry records hibernation through
+the same runtime projection/history. Local daemon evidence is unchanged. These
+reports affect roster truth only: dispatch acceptance, inbox reads and replies
+do not imply liveness or change wake/delivery policy. Hook installation alone
+does not prove actual start/end reporting; verify it on the hosted session
+after the reviewed source and user settings are installed.
 
 Claude Code does not document whether stdio MCP servers start before or after
 SessionStart hooks, and it does not retry a stdio server that fails to start.

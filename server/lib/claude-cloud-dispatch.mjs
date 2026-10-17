@@ -9,8 +9,12 @@ const sessionUrl = id => `https://claude.ai/code/${id.replace(/^cse_/, 'session_
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const unknown = reason => ({ state: 'unknown', reason, executionVerified: false })
 
-export function cloudNotice({ recipientId, eventId, dispatchId }) {
-  return `${NOTIFICATION_MARKER} Check your inbox(). You have mail for ${recipientId}: event ${eventId}, dispatch ${dispatchId}.`
+function noticeName(name, id) {
+  const clean = value => [...String(value || '').replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, 20).join('')
+  return clean(name) || clean(id) || 'unknown'
+}
+export function cloudNotice({ recipientId, recipientName, senderId, senderName, eventId }) {
+  return `${NOTIFICATION_MARKER} ${noticeName(recipientName, recipientId)} ← ${noticeName(senderName, senderId)} · #${eventId}. Check inbox().`
 }
 
 export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fireRoutine }) {
@@ -34,14 +38,18 @@ export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fi
   async function notify(recipientId, eventId) {
     const route = routes.get(recipientId)
     if (!route || !Number.isSafeInteger(eventId) || eventId < 1) throw new Error('Configured recipient and canonical event are required')
+    const event = await fleetStore.getEventById(eventId)
+    const recipient = await fleetStore.getAgent(recipientId)
+    const sender = event?.from ? await fleetStore.getAgent(event.from) : null
     // The store claims before any external I/O. A process loss at any later
     // point leaves an uncertain dispatch that a duplicate must never re-fire.
     const claim = await fleetStore.claimHostedDispatch({ recipientId, eventId, routeKey: route.key, mode: route.mode })
     if (!claim.claimed) return { ...claim.dispatch, duplicate: true, executionVerified: false }
     // It arrives as a turn under the owner's account, beside the owner's own
     // messages; the 📬 line is how it reads as the app speaking (see
-    // shared/terminal-system-markers.mjs). Ids only: the text is fetched.
-    const notice = cloudNotice({ recipientId, eventId, dispatchId: claim.dispatch.id })
+    // shared/terminal-system-markers.mjs). Names and event identity only:
+    // message content is fetched, and the dispatch UUID stays in metadata.
+    const notice = cloudNotice({ recipientId, recipientName: recipient?.friendly_name, senderId: event?.from, senderName: sender?.friendly_name, eventId })
     let result
     try {
       if (route.mode === 'cli') {

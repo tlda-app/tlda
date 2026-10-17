@@ -1,9 +1,43 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createAgentRuntimeStatusStore } from '../server/lib/agent-runtime-status.mjs'
+import { createAgentRuntimeStatusStore, HOSTED_TURN_AWAKE_MS } from '../server/lib/agent-runtime-status.mjs'
 import { summarizeFleetRosterTruth } from '../server/lib/fleet-roster-truth.mjs'
 import { fleetRosterCategory, runtimeStatusForAgent } from '../shared/fleet-runtime-status.mjs'
+
+test('hosted turns renew the 30-minute deadline, ignore an older Stop, expire and preserve local daemon evidence', () => {
+  let clock = 1000000
+  const timers = [], expired = [], changes = []
+  const store = createAgentRuntimeStatusStore({ now: () => clock, onChange: id => changes.push(id), onHostedExpiry: (id, at) => expired.push([id, at]),
+    schedule: (fn, delay) => { const t = { fn, delay }; timers.push(t); return t }, cancel: t => { t.cancelled = true } })
+  const cloud = { id: 'fleet:cloud' }, local = { id: 'fleet:local' }
+  store.markAlive(local.id, 'daemon-liveness')
+  assert.equal(timers.length, 0, 'local evidence does not gain an expiry timer')
+  store.reportHostedTurn(cloud.id, 'start', 'prompt-1')
+  assert.equal(store.project(cloud).status, 'awake')
+  assert.equal(timers.at(-1).delay, 30 * 60 * 1000)
+  const first = timers.at(-1)
+  clock += 600000
+  store.reportHostedTurn(cloud.id, 'start', 'prompt-2')
+  assert.equal(first.cancelled, true)
+  assert.deepEqual(store.reportHostedTurn(cloud.id, 'end', 'prompt-1'), { applied: false })
+  clock += HOSTED_TURN_AWAKE_MS - 1
+  assert.equal(store.project(cloud).status, 'awake')
+  clock++
+  assert.equal(store.project(cloud).status, 'hibernating', 'projection is correct even before delayed timer executes')
+  assert.deepEqual(store.aliveAgentIds(), [local.id])
+  timers.at(-1).fn()
+  assert.equal(store.evidenceFor(cloud.id).liveness_source, 'hosted-turn-expired')
+  assert.deepEqual(expired, [[cloud.id, clock]])
+  assert.equal(store.project(local).status, 'awake')
+  store.reportHostedTurn(cloud.id, 'start', 'prompt-3')
+  store.reportHostedTurn(cloud.id, 'end', 'prompt-3')
+  assert.equal(store.project(cloud).status, 'hibernating')
+  assert.equal(timers.at(-1).cancelled, true)
+  assert.deepEqual(store.reportHostedTurn(cloud.id, 'end', 'prompt-3'), { applied: false })
+  assert.throws(() => store.reportHostedTurn(cloud.id, 'start', undefined), /Invalid/)
+  assert.ok(changes.includes(cloud.id))
+})
 
 test('runtimeStatusForAgent preserves a valid discriminated state', () => {
   const state = { kind: 'human', status: 'here', activity: 'viewing' }

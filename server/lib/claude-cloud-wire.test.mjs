@@ -21,8 +21,8 @@ const SESSION = 'session_wiretest'
 
 // The ids a 📬 cloud notice carries, read back for assertions.
 const parseCloudNotice = text => {
-  const match = /^📬 Check your inbox\(\)\. You have mail for (fleet:[\w-]+): event (\d+), dispatch ([\w-]+)\.$/.exec(String(text).trim())
-  return match ? { recipientId: match[1], eventId: Number(match[2]), dispatchId: match[3] } : null
+  const match = /^📬 (.+) ← (.+) · #(\d+)\. Check inbox\(\)\.$/.exec(String(text).trim())
+  return match ? { recipientName: match[1], senderName: match[2], eventId: Number(match[3]) } : null
 }
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
@@ -128,7 +128,7 @@ test('a chat to a Claude cloud binding queues one CLI notice into its session', 
     assert.ok(isFullyMarked(call.stdin), `the notice must read as the app speaking, not the owner: ${JSON.stringify(call.stdin)}`)
     assert.equal(call.stdin.trim().split('\n').length, 1, 'one line, like every terminal notice')
     const notice = parseCloudNotice(call.stdin)
-    assert.equal(notice?.recipientId, WORKER); assert.equal(notice.eventId, first.event_ids[0]); assert.ok(notice.dispatchId)
+    assert.ok(notice?.recipientName); assert.ok(notice.senderName); assert.equal(notice.eventId, first.event_ids[0])
     assert.doesNotMatch(call.stdin, /chapter 2/, 'the notice carries ids, never message text')
     assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
     assert.equal(call.env.CLAUDE_CODE_SESSION_ID, undefined, 'the server\'s own session identity must not reach the CLI')

@@ -5,17 +5,26 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FleetStore } from './fleet-store.mjs'
 import { FleetStoreClient } from './fleet-store-client.mjs'
-import { createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
+import { cloudNotice, createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
 
 // The ids a 📬 cloud notice carries, read back for assertions.
 const parseCloudNotice = text => {
-  const match = /^📬 Check your inbox\(\)\. You have mail for (fleet:[\w-]+): event (\d+), dispatch ([\w-]+)\.$/.exec(String(text).trim())
-  return match ? { recipientId: match[1], eventId: Number(match[2]), dispatchId: match[3] } : null
+  const match = /^📬 (.+) ← (.+) · #(\d+)\. Check inbox\(\)\.$/.exec(String(text).trim())
+  return match ? { recipientName: match[1], senderName: match[2], eventId: Number(match[3]) } : null
 }
 
 const recipientId = 'fleet:collaborator'
 const route = { recipientId, mode: 'routine', routineId: 'trig_example', tokenRef: 'COLLABORATOR_ROUTINE_TOKEN' }
 const started = { status: 200, body: JSON.stringify({ type: 'routine_fire', claude_code_session_id: 'session_example', claude_code_session_url: 'https://untrusted.example/' }) }
+
+test('compact notice keeps recognizable canonical names and event identity on one bounded line', () => {
+  assert.equal(cloudNotice({ recipientId, recipientName: 'skip-cloud', senderId: 'fleet:sender', senderName: 'daemonup', eventId: 123 }), '📬 skip-cloud ← daemonup · #123. Check inbox().')
+  const text = cloudNotice({ recipientId, recipientName: '\n\u202e' + 'x'.repeat(100), senderId: 'fleet:sender', eventId: 123 })
+  assert.doesNotMatch(text, /[\n\r\u202e]/)
+  assert.ok(text.length < 90)
+  assert.match(text, /fleet:sender/)
+  assert.doesNotMatch(cloudNotice({ recipientName: '\n', recipientId: 'fleet:a\n', senderId: 'fleet:b\n', eventId: 1 }), /[\r\n]/)
+})
 
 async function setup(t) {
   const root = mkdtempSync(join(tmpdir(), 'claude-dispatch-'))
@@ -64,6 +73,8 @@ test('uncertain or crashed dispatch never automatically fires again', async t =>
       const fireRoutine = async () => { calls++; if (failure === 'timeout') throw new Error('private credential'); return failure === 'malformed' ? { status: 200, body: '{' } : { status: 503, body: '{}' } }
       if (failure === 'crash') {
         const interrupted = createClaudeCloudDispatcher({ bindings: [route], fleetStore: {
+          getEventById: id => f.store.getEventById(id),
+          getAgent: id => f.store.getAgent(id),
           claimHostedDispatch: args => f.store.claimHostedDispatch(args),
           finishHostedDispatch: () => { throw new Error('Process stopped before receipt persistence') },
         }, fireRoutine: async () => { calls++; return started } })
@@ -89,7 +100,8 @@ test('CLI continuation uses the isolated account and stdin, and proves queue acc
   const adapter = createClaudeCloudDispatcher({ bindings: [cli], fleetStore: f.store, queueCli: async request => {
     assert.equal(request.accountContext, cli.accountContext)
     assert.deepEqual(request.argv, ['-p', '--cloud', 'session_existing', '--output-format', 'json'])
-    assert.equal(parseCloudNotice(request.stdin).recipientId, recipientId)
+    assert.equal(parseCloudNotice(request.stdin).recipientName, 'collaborator')
+    assert.equal(parseCloudNotice(request.stdin).senderName, 'sender')
     return { exitCode: 0, stdout: JSON.stringify({ ok: true, session_id: cli.sessionId, url: 'https://untrusted.example/' }) }
   } })
   const result = await adapter.notify(recipientId, f.eventId)

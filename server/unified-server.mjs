@@ -772,6 +772,10 @@ function startHelloOperationTiming(helloTrace, operation, detail = {}) {
 // explicitly reports absence/death. A missing heartbeat, a daemon disconnect,
 // or copied route state does not fabricate hibernation.
 const runtimeStatusStore = createAgentRuntimeStatusStore({
+  onHostedExpiry: (agentId, atMs) => {
+    fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: RUNTIME_STATUS.HIBERNATING }, new Date(atMs).toISOString())
+      .catch(e => console.error(`[runtime-status] hosted expiry write failed: ${e?.message || e}`))
+  },
   onChange: agentId => {
     syncRuntimeProjection(agentId).catch(e => console.error(`[runtime-status] projection refresh failed for ${agentId}: ${e?.message || e}`))
     if (typeof broadcastState === 'function') broadcastState(agentId)
@@ -4041,6 +4045,11 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
   onClaim: async agentId => broadcastState(await fleetStore.getAgent(agentId)),
+  onTurn: async (agentId, phase, promptId) => {
+    const result = runtimeStatusStore.reportHostedTurn(agentId, phase, promptId)
+    if (result.applied) await fleetStore.recordRuntimeState(agentId, { kind: RUNTIME_KIND.AI, status: result.status }, new Date(result.atMs).toISOString())
+    return result
+  },
   sendChat: (payload, options) => dispatchInternalChat(payload, options),
   queueCli: createCliQueue(),
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,
