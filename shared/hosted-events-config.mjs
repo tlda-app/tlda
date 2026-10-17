@@ -19,7 +19,7 @@ export function validateHostedEventsConfig(config) {
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('hostedEvents.bindings must contain at least one explicit route')
   const recipients = new Set(), tokens = new Set(), threads = new Set()
   for (const binding of config.bindings) {
-    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'fleetChat'], 'binding')
+    exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'fleetChat', 'claudeCloud'], 'binding')
     if (binding.fleetChat !== undefined && binding.fleetChat !== false) {
       exact(binding.fleetChat, ['mode', 'to'], 'fleetChat scope')
       if (!['local', 'scoped'].includes(binding.fleetChat.mode)) throw new Error('hostedEvents fleetChat mode must be local or scoped')
@@ -28,6 +28,14 @@ export function validateHostedEventsConfig(config) {
         try { if (!parseFilter(binding.fleetChat.to)) throw new Error('empty') } catch { throw new Error('hostedEvents fleetChat requires a valid destination expression') }
       }
       if (binding.fleetChat.mode === 'local' && binding.fleetChat.to !== undefined) throw new Error('hostedEvents local fleetChat does not accept a destination override')
+    }
+    if (binding.claudeCloud !== undefined) {
+      // A Claude cloud session is woken by queueing into it; its thread is the
+      // session itself. Only the continuing-conversation route is wired.
+      exact(binding.claudeCloud, ['mode', 'accountContext'], 'claudeCloud route')
+      if (binding.claudeCloud.mode !== 'cli') throw new Error('hostedEvents binding claudeCloud.mode must be "cli"; routine dispatch is not wired')
+      if (typeof binding.claudeCloud.accountContext !== 'string' || !binding.claudeCloud.accountContext.startsWith('/')) throw new Error('hostedEvents binding claudeCloud.accountContext must be the absolute path of a Claude Code config directory logged in as the session owner')
+      if (!/^(?:session|cse)_[A-Za-z0-9]+$/.test(binding.hostedThreadId)) throw new Error('hostedEvents binding with claudeCloud needs hostedThreadId set to the cloud session id (session_…)')
     }
     if (binding.documentRead !== undefined && typeof binding.documentRead !== 'boolean') throw new Error('hostedEvents binding documentRead must be a boolean')
     if (binding.fleetRead !== undefined && typeof binding.fleetRead !== 'boolean') throw new Error('hostedEvents binding fleetRead must be a boolean')

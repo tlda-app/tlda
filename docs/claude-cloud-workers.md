@@ -1,9 +1,11 @@
 # Claude cloud worker integration
 
-The source adapter supports two explicit dispatch modes. It is not wired into
-the running notification router, and its provider executors are injected. Its
-contract tests use mocked provider responses and a real isolated fleet store;
-they do not establish collaborator account access or cloud execution.
+The adapter supports two explicit dispatch modes. The `cli` mode is wired into
+the notification router through a `hostedEvents` binding (see
+[Configuration](#configuration)); `routine` is not wired, and its executor
+remains injected. Tests use a real isolated fleet store and server with a
+stand-in CLI; they do not establish collaborator account access or cloud
+execution.
 
 - `cli`: queue a follow-up in a configured existing conversation with the
   [official CLI](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli).
@@ -21,6 +23,39 @@ Each collaborator has a distinct canonical fleet identity and account context
 or routine/token reference. The notification caller supplies the recipient and
 canonical event ID after ordinary notification-policy selection. Message text
 cannot select a provider, account, endpoint or session.
+
+## Configuration
+
+A Claude cloud worker is an ordinary `hostedEvents` binding in deployment-owned
+`server.yaml` with a `claudeCloud` route. Its `hostedThreadId` is the cloud
+session id, which the session's bridge also derives from its own environment:
+
+```yaml
+hostedEvents:
+  namespace: example-deployment
+  callbackOrigins: []
+  bindings:
+    - recipientId: fleet:example-cloud-worker
+      hostedThreadId: session_EXAMPLE
+      tokenEnv: TLDA_HOSTED_EXAMPLE_TOKEN
+      claudeCloud:
+        mode: cli
+        accountContext: /path/to/claude-config-for-the-session-owner
+```
+
+`accountContext` is a Claude Code configuration directory (`CLAUDE_CONFIG_DIR`)
+on the server host, logged in with `claude auth login` as the session's owner.
+Each binding needs its own. The server runs `claude` from its `PATH` with that
+directory and only `PATH`, `HOME`, locale, temporary-directory, proxy and
+certificate variables: a server started from a Claude session would otherwise
+hand that session's identity to the CLI. Whether a separate configuration
+directory isolates the login on macOS, where Claude Code may keep credentials
+in the Keychain, is unverified.
+
+Such a binding needs no webhook subscription. When the notification policy
+selects it, the server dispatches one notice for the newest unread event of
+the wake; the session fetches its whole inbox. Mail to it is otherwise handled
+exactly as for any hosted recipient.
 
 ## Durable state
 
