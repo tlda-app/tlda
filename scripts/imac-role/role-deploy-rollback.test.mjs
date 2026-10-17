@@ -15,6 +15,8 @@ import ts from 'typescript'
 // repositories. It checks the coordinator's state transitions. It does not show
 // that old code boots on the live role, nor that the real role scripts, ports,
 // HTTPS verification or `install` work: see the final test for the unproved list.
+// Limits: `pre()` is never run inside a real receive-pack quarantine environment, and a ref abort
+// with no hold pin (an unheld ref-abort) is not rehearsed; only the held one is.
 // The scratch role's role-stop.sh/role-start.sh are inert markers; the real ones
 // hardcode ~/apps/tlda and pkill globally, and are never run here.
 
@@ -105,8 +107,9 @@ function fixture(t, { pin } = {}) {
   fs.writeFileSync(join(role, 'bin/role-ports.sh'), '# inert\n')
   fs.writeFileSync(join(role, 'config/imac.env'), '')
   // Some sandboxes refuse to create files with a .key suffix. The coordinator hashes this input, so
-  // when it cannot exist the vm harness drops exactly that one entry (see controls); the real function
-  // is used whenever the file can be created.
+  // when it cannot exist the vm's readFileSync returns an empty buffer for exactly that path (see
+  // controls); the coordinator's source is never edited, and the real read is used whenever the
+  // file can be created.
   let keyFile = true
   try { fs.writeFileSync(join(role, 'config/deepgram.key'), '') } catch (error) { if (error.code !== 'EPERM') throw error; keyFile = false }
   for (const name of ['imac-testing', 'imac-preview']) for (const file of ['server.yaml', 'daemon.yaml']) fs.writeFileSync(join(role, 'config/deployments', name, file), `scratch: ${name}/${file}\n`)
@@ -115,7 +118,7 @@ function fixture(t, { pin } = {}) {
   if (pin) config.rollbackStartHold = pin(C, X)
   fs.writeFileSync(join(role, 'config/deploy.json'), JSON.stringify(config))
   for (const name of listeners) fs.writeFileSync(join(role, 'run', `${name}.child.pid`), '123')
-  const h = { root, role, seed, repo, checkout, patch, shas: { X2, X, W, B, C }, env, git, config, actions: join(role, 'actions'), guarded: [], keyFile }
+  const h = { root, role, seed, repo, checkout, patch, shas: { X2, X, W, B, C }, env, git, config, actions: join(role, 'actions'), guarded: [], keyFile, t }
   stamp(h, B)
   fs.mkdirSync(join(checkout, 'dist'), { recursive: true })
   fs.writeFileSync(join(checkout, 'dist/index.html'), 'built control')
@@ -153,7 +156,18 @@ function controls(h, from, to, { failCandidate = false } = {}) {
     else throw new Error(`containment: refusing to execute ${command}`)
     return execFileSync(command, args, { ...options, env: { ...h.env, TASK_TEST_ACTIONS: h.actions } })
   }
-  const context = vm.createContext({ ...fs, ...guardedFs, join, dirname, resolve, createHash, execFileSync: execGuarded,
+  // The fs-layer substitute for a deepgram.key that could not be created: exactly that path reads as
+  // empty, every other path reads for real, so the coordinator's function bodies stay byte-identical.
+  const keyPath = join(h.role, 'config/deepgram.key')
+  let diagnosed = false
+  const readFileSync = (path, ...rest) => {
+    if (!h.keyFile && path === keyPath) {
+      if (!diagnosed) { diagnosed = true; h.t.diagnostic('deepgram.key could not be created; read substituted') }
+      return Buffer.alloc(0)
+    }
+    return fs.readFileSync(path, ...rest)
+  }
+  const context = vm.createContext({ ...fs, ...guardedFs, readFileSync, join, dirname, resolve, createHash, execFileSync: execGuarded,
     role: h.role, repo: h.repo, checkout: h.checkout, lock: join(h.role, 'run/deploy.json'),
     configPath: join(h.role, 'config/deploy.json'), gitEnv: { ...h.env },
     zero: '0'.repeat(40), receiverPaths, listeners,
@@ -161,9 +175,7 @@ function controls(h, from, to, { failCandidate = false } = {}) {
     process: { pid: process.pid, ppid: 1, env: {}, on() {}, stderr: { on() {} }, argv: [] },
     setInterval: () => 0, clearInterval() {}, console, URL,
   })
-  const dropped = "[join(role, 'config/imac.env'), join(role, 'config/deepgram.key'), overlay().path, configPath]"
-  if (!h.keyFile) assert.ok(functions.includes(dropped), 'inputFiles source changed; update the sandbox fallback')
-  vm.runInContext(h.keyFile ? functions : functions.replace(dropped, "[join(role, 'config/imac.env'), overlay().path, configPath]"), context)
+  vm.runInContext(functions, context)
   Object.assign(context, {
     emit: message => events.push(message), identity: () => 'test identity', alive: () => false,
     stdin: async () => [[from, to, 'refs/heads/main']],
@@ -426,4 +438,15 @@ test('pack-objects --revs --thin X ^C into index-pack --stdin --fix-thin: empty 
     assert.ok(carried.bytes > 32)
     assert.equal(h.git(behind, 'cat-file', '-t', C), 'commit', 'the control pack delivered C')
   })
+})
+
+test('positive control: the containment guard refuses a role one level above the scratch container', async t => {
+  const h = fixture(t)
+  const { B, C } = h.shas
+  const c = controls(h, B, C)
+  c.context.role = dirname(h.root)
+  try {
+    await assert.rejects(c.context.pre(), /containment:/, 'a pre() whose role is outside the scratch container must be refused by the guard')
+  } finally { c.close() }
+  assert.deepEqual(strays(h), [], 'the refused attempt wrote nothing outside the container')
 })
