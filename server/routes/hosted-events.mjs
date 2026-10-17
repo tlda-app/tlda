@@ -21,7 +21,7 @@ export function createHostedEventsRouter(service) {
     if (req.method !== 'POST') return res.status(405).set('Allow', 'POST').end()
     let id = null
     try {
-      const binding = service ? await service.authenticate(req.headers.authorization) : null
+      const binding = service ? await service.authenticate(req.headers.authorization, headerValue(req.headers['x-tlda-hosted-thread'])) : null
       if (service && !binding) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
       if (!req.is('application/json')) throw rpcError(-32600, 'Content-Type must be application/json', undefined, 415)
       await new Promise((resolve, reject) => parse(req, res, error => {

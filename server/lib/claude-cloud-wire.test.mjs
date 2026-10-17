@@ -48,7 +48,7 @@ console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https:
     CLAUDE_CODE_SESSION_ID: 'parent-session-must-not-leak' })
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
   const configure = bindings => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}) }))
-  const binding = recipientId => ({ recipientId, hostedThreadId: SESSION, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
+  const binding = (recipientId, session = SESSION) => ({ recipientId, hostedThreadId: session, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
   const recorded = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   async function waitForCalls(count) {
     for (let i = 0; i < 100 && recorded().length < count; i++) await sleep(50)
@@ -192,6 +192,38 @@ test('a worker minted with `tlda agent mint-cloud` is woken through its binding 
   } finally { await d.cleanup() }
 })
 
+test('one owner\'s environment token serves several agents, each picked out by its session', { timeout: 60000 }, async () => {
+  const d = await deployment()
+  try {
+    const agents = [['fleet:dan-drafts', 'session_dandrafts'], ['fleet:dan-notes', 'session_dannotes']]
+    d.configure(agents.map(([id, session]) => d.binding(id, session)))
+    await d.seed(async store => {
+      for (const [id] of agents) {
+        await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+        await store.ensureSubscription({ owner: id, query: 'to:me', notificationPolicy: 'immediate' })
+      }
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    const rpc = await d.start()
+    for (const [id, session] of agents) {
+      const bridge = createHostedBridge({ server: d.base, recipient: id, thread: session, token: d.env.CLOUD_WORKER_TOKEN })
+      await bridge.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } })
+      const bound = await bridge.handle({ method: 'tools/call', params: { name: 'hosted_binding', arguments: {} } })
+      assert.deepEqual(bound.structuredContent, { recipient_id: id, hosted_thread_id: session })
+    }
+    // The shared token alone does not say which agent is calling.
+    const anonymous = await fetch(d.base + '/mcp/hosted', { method: 'POST', headers: { authorization: 'Bearer ' + d.env.CLOUD_WORKER_TOKEN, 'content-type': 'application/json' }, body: '{}' })
+    assert.equal(anonymous.status, 401)
+    const sent = await rpc('chat', { from: 'fleet:test-sender', to: 'fleet:dan-notes', message: 'Notes for chapter 4.', _tempId: 'dan-notes-1' })
+    const [call] = await d.waitForCalls(1)
+    assert.deepEqual(call?.argv, ['-p', '--cloud', 'session_dannotes', '--output-format', 'json'], 'mail to the second agent wakes the second session')
+    assert.equal(parseCloudNotice(call.stdin).eventId, sent.event_ids[0])
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally { await d.cleanup() }
+})
+
 test('a claudeCloud binding is validated where the server reads its configuration', async () => {
   const { validateHostedEventsConfig } = await import('../../shared/hosted-events-config.mjs')
   const config = claudeCloud => ({ namespace: 'n', callbackOrigins: [], bindings: [{ recipientId: WORKER, hostedThreadId: SESSION, tokenEnv: 'T', claudeCloud }] })
@@ -200,4 +232,10 @@ test('a claudeCloud binding is validated where the server reads its configuratio
   assert.throws(() => validateHostedEventsConfig(config({ mode: 'cli', accountContext: 'relative/dir' })), /absolute path/)
   assert.throws(() => validateHostedEventsConfig(config({ mode: 'cli', accountContext: '/a', token: 'x' })), /invalid claudeCloud route/)
   assert.throws(() => validateHostedEventsConfig({ ...config({ mode: 'cli', accountContext: '/a' }), bindings: [{ recipientId: WORKER, hostedThreadId: 'some-thread', tokenEnv: 'T', claudeCloud: { mode: 'cli', accountContext: '/a' } }] }), /cloud session id/)
+  const pair = (contextB, cloudB = true) => ({ namespace: 'n', callbackOrigins: [], bindings: [
+    { recipientId: 'fleet:a', hostedThreadId: 'session_a', tokenEnv: 'SHARED', claudeCloud: { mode: 'cli', accountContext: '/owner' } },
+    { recipientId: 'fleet:b', hostedThreadId: 'session_b', tokenEnv: 'SHARED', ...(cloudB ? { claudeCloud: { mode: 'cli', accountContext: contextB } } : {}) }] })
+  assert.ok(validateHostedEventsConfig(pair('/owner')), 'one owner may share a token across sessions')
+  assert.throws(() => validateHostedEventsConfig(pair('/someone-else')), /shared across owners/)
+  assert.throws(() => validateHostedEventsConfig(pair('/owner', false)), /shared across owners/)
 })

@@ -33,14 +33,14 @@ For tool calls, inject `TLDA_HOSTED_TOKEN`, `TLDA_HOSTED_RECIPIENT` and
 node --use-env-proxy scripts/cloud-fleet.mjs binding --server "$TLDA_FLEET_SERVER"
 node --use-env-proxy scripts/cloud-fleet.mjs inbox --server "$TLDA_FLEET_SERVER"
 node --use-env-proxy scripts/cloud-fleet.mjs ack --server "$TLDA_FLEET_SERVER" < ack.json
-node --use-env-proxy scripts/cloud-fleet.mjs reply --server "$TLDA_FLEET_SERVER" < reply.json
+node --use-env-proxy scripts/cloud-fleet.mjs chat --server "$TLDA_FLEET_SERVER" < chat.json
 ```
 
 Construct `ack.json` from the returned `fetched_receipt` and only the fetched
 `event_ids` actually received. Fetch again after restart or the 15-minute expiry.
-Construct `reply.json` with the input's canonical `event_id`, completed result in
-`message`, and an operator-chosen stable `request_id` (letters, digits, `_`, `-`,
-1–100 characters). The server fixes the sender and destination. Keep the same
+Construct `chat.json` with `to` (to answer, the input's `from`), the completed
+result in `message`, and an operator-chosen stable `request_id` (letters,
+digits, `_`, `-`, 1–100 characters). The server fixes the sender. Keep the same
 request ID and content for an explicit retry after an ambiguous failure; there
 is no automatic retry. Acknowledging input means read, not completed. The result
 is ordinary chat and does not close a structured task.

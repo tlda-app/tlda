@@ -15,7 +15,7 @@ export function validateHostedEventsConfig(config) {
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) throw new Error('hostedEvents.callbackOrigins must contain exact HTTPS origins')
   }
   if (!Array.isArray(config.bindings) || !config.bindings.length) throw new Error('hostedEvents.bindings must contain at least one explicit route')
-  const recipients = new Set(), tokens = new Set(), threads = new Set()
+  const recipients = new Set(), tokens = new Map(), threads = new Set()
   for (const binding of config.bindings) {
     exact(binding, ['recipientId', 'hostedThreadId', 'tokenEnv', 'documentRead', 'fleetRead', 'claudeCloud'], 'binding')
     if (binding.claudeCloud !== undefined) {
@@ -31,8 +31,13 @@ export function validateHostedEventsConfig(config) {
     if (typeof binding.recipientId !== 'string' || !/^fleet:[\w-]+$/.test(binding.recipientId)) throw new Error('hostedEvents binding requires a canonical fleet recipientId')
     if (typeof binding.hostedThreadId !== 'string' || !binding.hostedThreadId.trim() || binding.hostedThreadId.length > 200) throw new Error('hostedEvents binding requires the actual hostedThreadId')
     if (typeof binding.tokenEnv !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(binding.tokenEnv)) throw new Error('hostedEvents binding requires a tokenEnv name, never a token value')
-    if (recipients.has(binding.recipientId) || tokens.has(binding.tokenEnv) || threads.has(binding.hostedThreadId)) throw new Error('hostedEvents bindings must have distinct recipients, token variables, and hosted threads')
-    recipients.add(binding.recipientId); tokens.add(binding.tokenEnv); threads.add(binding.hostedThreadId)
+    // One owner's cloud environment carries one token for every session in it,
+    // so Claude cloud bindings with the same account context may share a token
+    // variable; the server tells them apart by session. Nothing else may.
+    const owner = binding.claudeCloud ? `claude:${binding.claudeCloud.accountContext}` : `binding:${binding.recipientId}`
+    if (recipients.has(binding.recipientId) || threads.has(binding.hostedThreadId)) throw new Error('hostedEvents bindings must have distinct recipients and hosted threads')
+    if (tokens.has(binding.tokenEnv) && (tokens.get(binding.tokenEnv) !== owner || !binding.claudeCloud)) throw new Error(`hostedEvents token variable ${binding.tokenEnv} is shared across owners; only Claude cloud bindings with the same accountContext may share one`)
+    recipients.add(binding.recipientId); tokens.set(binding.tokenEnv, owner); threads.add(binding.hostedThreadId)
   }
   return config
 }

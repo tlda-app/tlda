@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 
 const VERSION = '2026-07-28'
 const META = 'io.modelcontextprotocol/'
-const TOOLS = new Set(['hosted_binding', 'inbox', 'ack_inbox', 'reply'])
+const TOOLS = new Set(['hosted_binding', 'inbox', 'ack_inbox', 'chat'])
 
 export function validateServer(value) {
   const url = new URL(value)
@@ -53,7 +53,7 @@ export function createCloudFleetClient({ server, recipient, thread, token, fetch
     if (typeof token !== 'string' || token.length < 32 || /[\r\n]/.test(token)) throw new Error('An existing scoped adapter credential must be injected as TLDA_HOSTED_TOKEN')
     const id = randomUUID()
     const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-cloud-fleet', version: '1.0.0' }, [META + 'clientCapabilities']: {} } } }
-    const response = await request('/mcp/hosted', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': 'tools/call', 'MCP-Name': name }, body: JSON.stringify(body) })
+    const response = await request('/mcp/hosted', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': 'tools/call', 'MCP-Name': name, ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) }, body: JSON.stringify(body) })
     if (!response.ok) throw new Error(`Hosted ${name} returned HTTP ${response.status}; no automatic retry was made`)
     const value = await boundedJSON(response)
     if (value.jsonrpc !== '2.0' || value.id !== id || value.error || value.result?.isError || value.result?.resultType !== 'complete' || !value.result?.structuredContent || value.result.structuredContent.ok === false) throw new Error(`Hosted ${name} did not return a matching successful result`)
@@ -78,17 +78,17 @@ export function createCloudFleetClient({ server, recipient, thread, token, fetch
 
 export async function main(argv, environment = process.env) {
   const [action, flag, server, ...extra] = argv
-  if (!['check', 'binding', 'inbox', 'ack', 'reply'].includes(action) || flag !== '--server' || !server || extra.length) throw new Error('Usage: node --use-env-proxy scripts/cloud-fleet.mjs check|binding|inbox|ack|reply --server HTTPS_TAILNET_ORIGIN; ack/reply read JSON arguments from stdin')
+  if (!['check', 'binding', 'inbox', 'ack', 'chat'].includes(action) || flag !== '--server' || !server || extra.length) throw new Error('Usage: node --use-env-proxy scripts/cloud-fleet.mjs check|binding|inbox|ack|chat --server HTTPS_TAILNET_ORIGIN; ack/chat read JSON arguments from stdin')
   checkRuntime(environment)
   const client = createCloudFleetClient({ server, recipient: environment.TLDA_HOSTED_RECIPIENT, thread: environment.TLDA_HOSTED_THREAD_ID, token: environment.TLDA_HOSTED_TOKEN })
   if (action === 'check') return client.check()
   let args = {}
-  if (['ack', 'reply'].includes(action)) {
+  if (['ack', 'chat'].includes(action)) {
     const bytes = readFileSync(0)
     if (bytes.length > 262144) throw new Error('Arguments exceed 256 KiB')
     args = JSON.parse(bytes.toString('utf8'))
   }
-  return client.call({ binding: 'hosted_binding', inbox: 'inbox', ack: 'ack_inbox', reply: 'reply' }[action], args)
+  return client.call({ binding: 'hosted_binding', inbox: 'inbox', ack: 'ack_inbox', chat: 'chat' }[action], args)
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv.slice(2)).then(value => {

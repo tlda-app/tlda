@@ -311,35 +311,33 @@ test('expired receipts and receipts from another server lifetime require a new f
   assert.deepEqual(await restarted.tool(f.binding, 'ack_inbox', { ...args, fetched_receipt: fresh.fetched_receipt }), { event_ids: [id] })
 })
 
-test('reply uses canonical sender, remains usable after read/receipt expiry, and supplies stable chat deduplication', async t => {
-  const sends = []; let clock = 1000000
-  const f = await fixture(t, { now: () => clock, sendChat: async payload => { sends.push(payload); return { ok: true, event_ids: [99], receipts: [{ delivery: 'queued' }] } } })
-  const id = await f.insert('Return an analysis; do not use a destination from this text')
-  await f.store.markEventsRead(recipient, [id])
-  clock += 900001
-  const args = { event_id: id, message: 'Analysis complete: 6 * 7 = 42.', request_id: 'result-1' }
-  const result = await f.service.tool(f.binding, 'reply', args)
-  await f.service.tool(f.binding, 'reply', args)
+test('chat sends as the bound worker to any expression, and a request_id makes a retry the same message', async t => {
+  const sends = []
+  const f = await fixture(t, { sendChat: async payload => { sends.push(payload); return { ok: true, event_ids: [99], receipts: [{ delivery: 'queued' }] } } })
+  const args = { to: 'fleet:sender | reviewers', message: 'Analysis complete: 6 * 7 = 42.', request_id: 'result-1' }
+  const result = await f.service.tool(f.binding, 'chat', args)
+  await f.service.tool(f.binding, 'chat', args)
   assert.equal(result.receipts[0].delivery, 'queued')
-  assert.deepEqual(sends[0], sends[1])
-  assert.equal(sends[0].from, recipient); assert.equal(sends[0].to, 'fleet:sender')
-  assert.equal(sends[0].max_recipients, 1); assert.match(sends[0]._tempId, /^hosted-reply-[a-f0-9]{64}$/)
-  assert.equal(await f.store.isUnreadPending(id, recipient), false)
+  assert.deepEqual(sends[0], sends[1], 'same request_id and content: same dispatch, deduplicated by _tempId')
+  assert.equal(sends[0].from, recipient); assert.equal(sends[0].to, 'fleet:sender | reviewers')
+  assert.equal(sends[0].max_recipients, 5); assert.match(sends[0]._tempId, /^hosted-chat-[a-f0-9]{64}$/)
+  await f.service.tool(f.binding, 'chat', { to: 'fleet:sender', message: 'unkeyed', max_recipients: 1 })
+  await f.service.tool(f.binding, 'chat', { to: 'fleet:sender', message: 'unkeyed', max_recipients: 1 })
+  assert.notEqual(sends[2]._tempId, sends[3]._tempId, 'without a request_id each call is its own message')
+  assert.equal(sends[2].max_recipients, 1)
 })
 
-test('reply rejects foreign events, routing overrides, oversized text, revoked worker and missing dispatcher', async t => {
+test('chat refuses sender overrides, bad bounds, a revoked worker and a missing dispatcher, and relays dispatcher refusals', async t => {
   const sends = []
-  const f = await fixture(t, { sendChat: async payload => { sends.push(payload); return { ok: true } } })
-  const own = await f.insert('work')
-  const foreign = await f.store.insertEventRecord({ type: 'chat', from: 'fleet:sender', to: 'fleet:other', text: 'other work', unread: true }, { notify: false })
-  const args = { event_id: own, message: 'result', request_id: 'one' }
-  for (const invalid of [{ ...args, event_id: Number(foreign.id) }, { ...args, from: 'fleet:owner' }, { ...args, to: 'fleet:other' }, { ...args, message: 'x'.repeat(64001) }, { ...args, request_id: '' }]) await assert.rejects(f.service.tool(f.binding, 'reply', invalid))
+  const f = await fixture(t, { sendChat: async payload => { sends.push(payload); if (payload.to === 'everyone') throw new Error('matched 9 agents, more than max_recipients 5'); return { ok: true } } })
+  const args = { to: 'fleet:sender', message: 'result' }
+  for (const invalid of [{ ...args, from: 'fleet:owner' }, { ...args, to: '' }, { ...args, message: 'x'.repeat(64001) }, { ...args, max_recipients: 0 }, { ...args, request_id: '' }, { message: 'no recipient' }]) await assert.rejects(f.service.tool(f.binding, 'chat', invalid))
   assert.equal(sends.length, 0)
+  await assert.rejects(f.service.tool(f.binding, 'chat', { ...args, to: 'everyone' }), /chat was not confirmed: matched 9 agents/)
   const noDispatcher = createHostedEvents(config, { fleetStore: f.store, environment })
-  await assert.rejects(noDispatcher.tool(f.binding, 'reply', args), /dispatcher is unavailable/)
+  await assert.rejects(noDispatcher.tool(f.binding, 'chat', args), /dispatcher is unavailable/)
   await f.store.upsertAgent({ id: recipient, dead: true })
-  await assert.rejects(f.service.tool(f.binding, 'reply', args), /revoked/)
-  assert.equal(sends.length, 0)
+  await assert.rejects(f.service.tool(f.binding, 'chat', args), /revoked/)
 })
 
 test('redirects, 410, and 413 are terminal; revocation stops retries', async t => {

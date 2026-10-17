@@ -55,7 +55,8 @@ export function createHostedBridge({ server, recipient, thread, token, fetchImpl
   async function rpc(method, params = {}, timeoutMs = 60000) {
     const id = randomUUID()
     const body = { jsonrpc: '2.0', id, method, params: { ...params, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-hosted-bridge', version: clientVersion }, [META + 'clientCapabilities']: {} } } }
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': method }
+    // The session lets the server tell apart sessions sharing one owner's token.
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': method, 'X-Tlda-Hosted-Thread': thread }
     if (method === 'tools/call') headers['MCP-Name'] = params.name
     let response
     try {

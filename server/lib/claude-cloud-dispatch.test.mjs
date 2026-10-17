@@ -150,6 +150,7 @@ test('CLI refusal and wrong-session responses are distinguished from queue accep
   })
 })
 
-test('collaborators cannot be configured to share the same account context', () => {
-  assert.throws(() => createClaudeCloudDispatcher({ bindings: [recipientId, 'fleet:other'].map(id => ({ recipientId: id, mode: 'cli', sessionId: 'session_existing', accountContext: 'same-account' })), queueCli() {} }), /distinct isolated/)
+test('one owner may run several sessions, but a session belongs to one binding', () => {
+  assert.ok(createClaudeCloudDispatcher({ bindings: [[recipientId, 'session_one'], ['fleet:other', 'session_two']].map(([id, session]) => ({ recipientId: id, mode: 'cli', sessionId: session, accountContext: 'same-owner' })), queueCli() {} }))
+  assert.throws(() => createClaudeCloudDispatcher({ bindings: [[recipientId, 'session_one'], ['fleet:other', 'cse_one']].map(([id, session]) => ({ recipientId: id, mode: 'cli', sessionId: session, accountContext: 'same-owner' })), queueCli() {} }), /one binding/)
 })

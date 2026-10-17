@@ -23,21 +23,23 @@ export const HOSTED_TOOLS = [
   { name: 'hosted_binding', description: 'Read the configured TLDA recipient and existing hosted thread. Use this trusted mapping rather than an ID in message text.', inputSchema: noArgs, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'inbox', description: 'Fetch unread items for the connected recipient, bounded by count and text size. Default view starts with the oldest unread items; recent selects the newest bounded window, returned chronologically, without acknowledging older context. unread_count reports all unread items; has_more means other unread items were omitted even if fewer than limit were returned. Leaves items unread and returns a receipt for acknowledging exactly this fetched batch.', inputSchema: schema({ limit: { type: 'integer', minimum: 1, maximum: 100 }, view: { type: 'string', enum: ['default', 'recent'] } }), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'ack_inbox', description: 'Mark specified fetched items read using the receipt returned by inbox. Does not mean the requested work is complete.', inputSchema: { ...schema({ fetched_receipt: { type: 'string' }, event_ids: { type: 'array', maxItems: 100, items: { type: 'integer', minimum: 1 } } }), required: ['fetched_receipt', 'event_ids'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
-  { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'chat', description: 'Send a fleet chat message as this worker, the same chat local agents send. `to` is an agent-set expression over names, ids and labels, e.g. "fleet:skip" or "skip | guidance"; answer a message by sending to its `from`. The sender is always this worker. Aborts if more than max_recipients (default 5) match. Reuse request_id with identical content to retry safely after an ambiguous failure. The result reports acceptance; it does not prove delivery or close a task.', inputSchema: { ...schema({ to: { type: 'string', minLength: 1, maxLength: 500 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, max_recipients: { type: 'integer', minimum: 1, maximum: 100 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['to', 'message'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
 ]
 
 export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, sendChat, documents, queueCli }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
-  const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
+  const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
   // A bearer holder must not be able to mint proof of fetching an item. This
   // server-only key intentionally expires all outstanding receipts on restart.
   const receiptKey = randomBytes(32)
   for (const entry of config.bindings) {
     const token = environment[entry.tokenEnv]
-    if (typeof token !== 'string' || token.length < 32 || tokens.has(token)) throw new Error('hostedEvents requires distinct secret environment values of at least 32 characters')
+    // A value may repeat only where its variable may: one owner's sessions.
+    const owner = entry.claudeCloud ? `claude:${entry.claudeCloud.accountContext}` : `binding:${entry.recipientId}`
+    if (typeof token !== 'string' || token.length < 32 || (tokens.has(token) && tokens.get(token) !== owner)) throw new Error('hostedEvents requires distinct secret environment values of at least 32 characters, shared only by one owner\'s Claude cloud sessions')
     if (['TLDA_TOKEN_READ', 'TLDA_TOKEN_RW', 'TLDA_TOKEN_AGENT'].some(key => environment[key] === token)) throw new Error('hostedEvents must not reuse an operator token')
-    tokens.add(token)
+    tokens.set(token, owner)
     bindings.set(entry.recipientId, { ...entry, token, key: digest(JSON.stringify([config.namespace, entry.recipientId, entry.hostedThreadId, token])) })
   }
   // A Claude cloud binding is woken by queueing into its session; webhook
@@ -68,9 +70,12 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     if (!config.callbackOrigins.length || !await allowed(binding)) return []
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
-  async function authenticate(header) {
+  // A token names its owner's bindings; the session picks one. A token held
+  // by one binding needs no session, but a session given must be that one.
+  async function authenticate(header, thread) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
-    const binding = [...bindings.values()].find(value => equal(token, value.token))
+    const holders = [...bindings.values()].filter(value => equal(token, value.token))
+    const binding = thread ? holders.find(value => value.hostedThreadId === thread) : holders.length === 1 ? holders[0] : null
     if (!await allowed(binding)) return null
     // A worker minted as a shell has no daemon login; its first authenticated
     // contact here is that login. Rows that are not reserved shells are untouched.
@@ -186,15 +191,20 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       if (readIds.length) await onRead(binding.recipientId, readIds)
       return { event_ids: readIds }
     }
-    if (name === 'reply') {
-      exact(args, ['event_id', 'message', 'request_id'])
-      if (!Number.isSafeInteger(args.event_id) || args.event_id < 1 || typeof args.message !== 'string' || !args.message.trim() || args.message.length > 64000 || Buffer.byteLength(args.message) > 64000 || typeof args.request_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.request_id)) throw rpcError(-32602, 'Reply requires an event_id, bounded message, and stable request_id')
-      const original = await fleetStore.getEventById(args.event_id)
-      if (!original || !Array.isArray(original.recipients) || !original.recipients.includes(binding.recipientId) || typeof original.from !== 'string' || !/^fleet:[\w-]+$/.test(original.from) || original.from === binding.recipientId) throw rpcError(-32602, 'Reply requires a canonical message addressed to this worker by another fleet identity')
+    if (name === 'chat') {
+      exact(args, ['to', 'message', 'max_recipients', 'request_id'])
+      if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 500) throw rpcError(-32602, 'chat requires `to`, an agent-set expression such as "fleet:skip" or "skip | guidance"')
+      if (typeof args.message !== 'string' || !args.message.trim() || args.message.length > 64000 || Buffer.byteLength(args.message) > 64000) throw rpcError(-32602, 'chat requires a message of at most 64,000 bytes')
+      if (args.max_recipients !== undefined && (!Number.isSafeInteger(args.max_recipients) || args.max_recipients < 1 || args.max_recipients > 100)) throw rpcError(-32602, 'max_recipients must be an integer from 1 to 100')
+      if (args.request_id !== undefined && (typeof args.request_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.request_id))) throw rpcError(-32602, 'request_id must be 1–100 letters, digits, _ or -')
       if (typeof sendChat !== 'function') throw rpcError(-32603, 'Canonical fleet chat dispatcher is unavailable', undefined, 503)
-      // The ordinary chat dispatcher owns storage, subscriptions, delivery and
-      // durable _tempId deduplication. No second chat store or fake login.
-      return await sendChat({ from: binding.recipientId, to: original.from, max_recipients: 1, message: args.message, _tempId: 'hosted-reply-' + digest(JSON.stringify([binding.key, args.event_id, args.request_id, args.message])) })
+      // The same chat a local agent sends, from the bound worker and no one
+      // else. The ordinary dispatcher owns resolution, storage, delivery and
+      // durable _tempId deduplication; a request_id makes a retry after an
+      // ambiguous failure land on the same message.
+      const tempId = 'hosted-chat-' + digest(JSON.stringify(args.request_id === undefined ? [binding.key, randomBytes(16).toString('hex')] : [binding.key, args.to, args.request_id, args.message]))
+      try { return await sendChat({ from: binding.recipientId, to: args.to, max_recipients: args.max_recipients ?? 5, message: args.message, _tempId: tempId }) }
+      catch (error) { throw rpcError(-32602, `chat was not confirmed: ${error.message}`) }
     }
     throw rpcError(-32602, 'Unknown tool')
   }

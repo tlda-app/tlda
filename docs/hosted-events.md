@@ -266,7 +266,7 @@ code `-32603`, and a generic message without internal details.
 | `hosted_binding` | Takes `{}` and returns `recipient_id` and `hosted_thread_id`. |
 | `inbox` | Takes optional `limit` (1–100; default 50) and `view` (`default` or `recent`). Default selects the oldest unread page; recent selects the newest bounded window, returned chronologically. Returns messages, selected `view`, `unread_count`, `has_more`, and `fetched_receipt`; leaves mail unread. The 24,000-character text budget can return fewer than `limit` while `has_more` is true. |
 | `ack_inbox` | Takes `fetched_receipt` and `event_ids`. Marks only IDs from that fetched batch read. Returns IDs newly marked read; repeating an acknowledgment can return an empty list. |
-| `reply` | Takes `event_id`, `message`, and stable `request_id`. Sends canonical fleet chat from the bound worker to the canonical sender of an event addressed to it. Accepts no sender/destination override. Maximum 64,000 UTF-8 bytes and characters. |
+| `chat` | Takes `to` (an agent-set expression, as for local agents' `chat`), `message`, optional `max_recipients` (1–100; default 5) and optional `request_id`. Sends ordinary fleet chat from the bound worker; the sender cannot be overridden. Answer a message by sending to its `from`. Reusing a `request_id` with identical content reuses the stored message. A dispatcher refusal, such as too many matched recipients, is returned to the caller. Maximum 64,000 UTF-8 bytes and characters. |
 
 Call tools through `tools/call`; tool definitions come from `tools/list`. Fetch
 and acknowledge successive batches until no unread messages remain. `has_more`
@@ -375,7 +375,7 @@ the real server rejects its deliberately private destination. HTTPS option tests
 inspect pinning and TLS settings without proving a public TLS handshake.
 
 The integrated test also runs the finite cloud client through inbox fetch,
-acknowledgment, work-result reply and concurrent/repeated deduplication into the
+acknowledgment, work-result chat and concurrent/repeated deduplication into the
 canonical sender's inbox. Its computation is test code, not a hosted model turn.
 
 An authorized hosted acceptance test still needs the authenticated installation,

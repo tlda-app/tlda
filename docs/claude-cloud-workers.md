@@ -59,7 +59,12 @@ hostedEvents:
 
 `accountContext` is a Claude Code configuration directory (`CLAUDE_CONFIG_DIR`)
 on the server host, logged in with `claude auth login` as the session's owner.
-Each binding needs its own. The server runs `claude` from its `PATH` with that
+It stands for that owner: an owner running several agents names the same
+directory in each binding, and those bindings may share one `tokenEnv`, the
+token in that owner's cloud environment. The bridge sends its session in
+`X-Tlda-Hosted-Thread`, and the server picks the binding by token and session;
+a shared token without a session is refused. Different owners never share a
+token. The server runs `claude` from its `PATH` with that
 directory and only `PATH`, `HOME`, locale, temporary-directory, proxy and
 certificate variables: a server started from a Claude session would otherwise
 hand that session's identity to the CLI. Whether a separate configuration
@@ -96,7 +101,7 @@ the event's task ID and its accepted dispatch claim. It claims the task for that
 run, stores bounded checkpoints/results in existing task metadata and records
 the transition in existing task history atomically. An unfinished run prevents
 another run taking that task. Results remain on the open task until the normal
-review/completion route closes it. Canonical reply request IDs provide reply
+review/completion route closes it. A `chat` `request_id` provides
 deduplication independently of provider dispatch.
 
 ## Private runtime setup
@@ -196,7 +201,7 @@ token and the tailnet enrollment before starting.
    connected. The first connection claims the minted shell. Check a wrong
    `TLDA_HOSTED_TOKEN` as a refusal control.
 7. **Live acceptance.** Send the worker a message. It receives a turn holding
-   the notice, fetches with `inbox`, answers with `reply` and acknowledges with
+   the notice, fetches with `inbox`, answers with `chat` and acknowledges with
    `ack_inbox`. Let that turn end, then send a second message: it must start a
    new turn in the same conversation. The event metadata's `hosted_dispatch`
    shows `queued` for each, and the sender receives both replies. Repeat after

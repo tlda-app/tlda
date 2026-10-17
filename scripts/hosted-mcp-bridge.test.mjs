@@ -105,7 +105,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     assert.match(init.result.instructions, /hosted_binding/)
     bridge.notify('notifications/initialized')
     const names = (await bridge.request('tools/list')).result.tools.map(tool => tool.name)
-    for (const name of ['hosted_binding', 'inbox', 'ack_inbox', 'reply']) assert.ok(names.includes(name), `${name} missing from ${names}`)
+    for (const name of ['hosted_binding', 'inbox', 'ack_inbox', 'chat']) assert.ok(names.includes(name), `${name} missing from ${names}`)
     const bound = await bridge.request('tools/call', { name: 'hosted_binding', arguments: {} })
     assert.deepEqual(bound.result.structuredContent, { recipient_id: WORKER, hosted_thread_id: THREAD })
 
@@ -115,7 +115,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     assert.ok(inbox.structuredContent.messages.some(row => row.id === sent.event_ids[0]))
     const acked = await bridge.request('tools/call', { name: 'ack_inbox', arguments: { fetched_receipt: inbox.structuredContent.fetched_receipt, event_ids: sent.event_ids } })
     assert.deepEqual(acked.result.structuredContent.event_ids, sent.event_ids)
-    const replied = await bridge.request('tools/call', { name: 'reply', arguments: { event_id: sent.event_ids[0], message: 'Computed result: 42', request_id: 'bridge-result' } })
+    const replied = await bridge.request('tools/call', { name: 'chat', arguments: { to: 'fleet:test-sender', message: 'Computed result: 42', request_id: 'bridge-result' } })
     assert.equal(replied.result.structuredContent.ok, true)
     const senderInbox = await rpc('my-task', { agent: 'fleet:test-sender' })
     const reply = senderInbox.messages.find(row => row.id === replied.result.structuredContent.event_ids[0])
@@ -128,7 +128,9 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     // Controls: a binding the server does not hold, and a credential it rejects.
     const mismatched = startBridge({ ...bridgeEnv, TLDA_HOSTED_THREAD_ID: 'session_someoneelse' }); bridges.push(mismatched)
     const refusedInit = await mismatched.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
-    assert.match(refusedInit.error.message, /not the injected fleet:bridge-worker \/ session_someoneelse; no tool was called/)
+    // The server refuses a session its token is not bound to; the bridge's own
+    // binding check remains for a server that predates session selection.
+    assert.match(refusedInit.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)
     const wrongToken = startBridge({ ...bridgeEnv, TLDA_HOSTED_TOKEN: randomBytes(32).toString('hex') }); bridges.push(wrongToken)
     const unauthorized = await wrongToken.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
     assert.match(unauthorized.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)

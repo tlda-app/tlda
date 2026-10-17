@@ -133,11 +133,11 @@ test('real chat dispatch preserves immediate, hold, urgent, batch, observer, and
     const fetched = await worker.call('inbox')
     assert.ok(fetched.messages.some(row => row.id === task.event_ids[0]))
     await worker.call('ack_inbox', { fetched_receipt: fetched.fetched_receipt, event_ids: task.event_ids })
-    const replyArgs = { event_id: task.event_ids[0], message: `Computed result: ${6 * 7}`, request_id: 'cloud-work-result' }
-    const [result, concurrent] = await Promise.all([worker.call('reply', replyArgs), worker.call('reply', replyArgs)])
+    const replyArgs = { to: 'fleet:test-sender', message: `Computed result: ${6 * 7}`, request_id: 'cloud-work-result' }
+    const [result, concurrent] = await Promise.all([worker.call('chat', replyArgs), worker.call('chat', replyArgs)])
     assert.equal(result.ok, true); assert.equal(result.event_ids.length, 1)
     assert.deepEqual(concurrent.event_ids, result.event_ids, 'concurrent identical replies must share the canonical insertion')
-    const retry = await worker.call('reply', replyArgs)
+    const retry = await worker.call('chat', replyArgs)
     assert.deepEqual(retry.event_ids, result.event_ids, 'identical retry must reuse the canonical chat event')
     const senderInbox = await rpc('my-task', { agent: 'fleet:test-sender' })
     const replies = senderInbox.messages.filter(row => row.id === result.event_ids[0])
