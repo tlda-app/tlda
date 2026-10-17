@@ -53,7 +53,7 @@ const PREFS_SEARCH_TEXT: Record<PrefsSectionId, string> = {
   reading: 'reading document toc button click hover region table of contents controls compact icons stingy doc viewer ribbon provenance note color voice notes',
   input: 'input touch target pointer thumb highlighter edge zone response curve editor vim',
   panels: 'panels fleet layout height rail column preferred minimum margin aspect snap strength nudge tool output fold bash write markdown diff thread card messages',
-  voice: 'voice backend meter submit phrases ignored deepgram idle cutoff preroll endpointing',
+  voice: 'voice backend toggle shortcut right shift f18 meter submit phrases ignored deepgram idle cutoff preroll endpointing',
   radio: 'radio agent subtitles card dwell',
   bots: 'bots self check countdown',
 }
@@ -280,6 +280,7 @@ function readAll() {
     knownDevices: getPref('known-devices'),
     deviceNames: getPref('device-names'),
     voiceBackend: getPref('voice-backend'),
+    voiceToggleKey: getPref('voice-toggle-key'),
     voiceHudMeter: getPref('voice-hud-meter'),
     voiceSubmitWords: getPref('voice-submit-words'),
     voicePcmBacklogMb: getPref('voice-pcm-backlog-mb'),
@@ -615,6 +616,18 @@ export function PrefsTab({ query = '' }: { query?: string }) {
             {voiceBackendsStatus !== 'ready' && (
               <option value="__pending" disabled>{pendingVoiceBackendLabel}</option>
             )}
+          </select>
+        </PrefSubsection>
+
+        <PrefSubsection title="Toggle shortcut">
+          <select
+            aria-label="Voice toggle shortcut"
+            value={prefs.voiceToggleKey}
+            onChange={e => setPref('voice-toggle-key', e.target.value)}
+            className="prefs-select"
+          >
+            <option value="ShiftRight">Right Shift</option>
+            <option value="F18">F18</option>
           </select>
         </PrefSubsection>
 

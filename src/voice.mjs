@@ -1,6 +1,6 @@
 // voice.mjs — Voice input for fleet chat.
 //
-// Right Shift: tap to toggle recording.
+// Voice shortcut (Preferences): tap to toggle recording.
 // Transcription fills the active chat textarea — edit before sending.
 // Backend: local whisper.cpp server (preferred) or Web Speech API (fallback).
 //
@@ -380,7 +380,7 @@ function emitVoiceTargetChange() { for (const cb of _targetListeners) { try { cb
 export function onVoiceTargetChange(cb) { _targetListeners.add(cb); return () => { _targetListeners.delete(cb) } }
 export function isVoiceDumping() { return _voiceDumping }
 
-// Voice tap dispatcher — the single source of truth for the Right-Shift gesture,
+// Voice tap dispatcher — the single source of truth for the voice tap gesture,
 // shared by the keydown handler AND the on-screen mic button so they behave
 // identically: 1 tap = toggle recording, 2 taps = soft reset (mic cycle +
 // restart), 3 taps = kill Chrome and reopen. Tap counting uses a 300ms window.
@@ -2366,7 +2366,7 @@ function _setupRecognition() {
           showRecordingHud()
         } catch (err) {
           console.warn('voice: retry failed', err)
-          showHud('mic failed — tap shift', '#c87070')
+          showHud('mic failed — tap to retry', '#c87070')
           fadeHud(5000)
           _recording = false
         }
@@ -4083,7 +4083,7 @@ function stopRecording() {
 
 // Hard reset — the escape hatch for when Chrome's SpeechRecognition
 // pipeline is poisoned and normal stop/start won't un-stick it. Triggered
-// by double-tap on Right Shift. Aborts any live recognition, clears all
+// by double-tap on the voice shortcut. Aborts any live recognition, clears all
 // state, and releases the browser's microphone lock by opening and
 // immediately closing a getUserMedia audio stream.
 //
@@ -4262,23 +4262,24 @@ export async function initVoice() {
     if (_radioExpanded && !getPref('radio-subtitles-enabled')) collapseRadioSubtitle()
   })
 
-  // Right Shift: tap counting within 300ms windows.
+  // Configured voice shortcut: tap counting within 300ms windows.
   //   1 tap  → toggle recording
   //   2 taps → soft reset (kill playwright, getUserMedia cycle, restart)
   //   3 taps → kill Chrome and reopen (tlda://voice-reset)
   //
   // The handler is installed on document AND on any iframe contentDocuments
-  // (via MutationObserver) so shift works regardless of where focus is.
-  function shiftHandler(e) {
-    if (e.code !== 'ShiftRight') return
+  // (via MutationObserver) so the shortcut works regardless of where focus is.
+  function voiceShortcutHandler(e) {
+    if (e.code !== getPref('voice-toggle-key')) return
     e.preventDefault()
     e.stopImmediatePropagation()
+    if (e.repeat) return
     voiceTap()
   }
-  document.addEventListener('keydown', shiftHandler, true)
+  document.addEventListener('keydown', voiceShortcutHandler, true)
 
-  // Watch for iframes and inject shift handler into their documents.
-  // Without this, shift is invisible when an iframe has focus.
+  // Watch for iframes and inject the shortcut handler into their documents.
+  // Without this, the shortcut is invisible when an iframe has focus.
   const _hookedIframes = new WeakSet()
   function hookIframe(iframe) {
     if (_hookedIframes.has(iframe)) return
@@ -4286,7 +4287,7 @@ export async function initVoice() {
     const tryHook = () => {
       try {
         const doc = iframe.contentDocument
-        if (doc) doc.addEventListener('keydown', shiftHandler, true)
+        if (doc) doc.addEventListener('keydown', voiceShortcutHandler, true)
       } catch {} // cross-origin iframes — can't hook, that's fine
     }
     tryHook()
