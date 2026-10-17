@@ -17,7 +17,9 @@ import { execFile } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { createHash } from 'node:crypto'
 import lockfile from 'proper-lockfile'
+import { atomicWrite } from '../../shared/atomic-write.mjs'
 import { deriveCourseBookSpec } from '../../shared/course-book-spec.mjs'
 import { bookItemProjectName } from '../../shared/quarto-project-config.mjs'
 import { linkBook } from './book-link.mjs'
@@ -125,6 +127,13 @@ export async function preparePreviewIntegration({ courseDir, projectsDir, storeR
   })
   return {
     spec: selection, assets, outputs: carriedOutputs, items: linkable,
+    // These are the exact immutable builds carried by this preparation, not a
+    // second read of selections which may have moved while an installer waits.
+    inputFingerprint: createHash('sha256').update(JSON.stringify({
+      spec: selection,
+      artifacts: linked.map(item => ({ ...item, sourceRevision: artifactByRoot.get(item.root).provenance.sourceRevision })),
+      skipped: notCarried,
+    })).digest('hex'),
     linkedMembers: linked.length, skipped: [...notCarried, ...missingOutputs],
     reason: !linked.length ? 'no member artifacts yet' : !linkable.length ? 'no declared page outputs available' : null,
     contentTime: retainedAts.length ? retainedAts.sort().at(-1) : new Date().toISOString(),
@@ -276,7 +285,8 @@ function integrationManifestEntry({ pages, spec, contentTime }) {
 
 function readState(statePath) {
   try {
-    return JSON.parse(readFileSync(statePath, 'utf8'))
+    const state = JSON.parse(readFileSync(statePath, 'utf8'))
+    return state && typeof state === 'object' && !Array.isArray(state) ? state : {}
   } catch { return {} }
 }
 
@@ -382,6 +392,7 @@ export async function runPreviewIntegration({
   courseDir, projectsDir, storeRoot, branch = 'main',
   staticDir, distDir, configDir, receiverUrl, secret,
   statePath, spec: preparedSpec = null,
+  selectionChangeOnly = false, publishPrepared = null,
   workRoot = tmpdir(), log = console.log,
 }) {
   for (const [label, dir] of [['courseDir', courseDir], ['projectsDir', projectsDir], ['storeRoot', storeRoot]]) {
@@ -390,17 +401,42 @@ export async function runPreviewIntegration({
   mkdirSync(dirname(statePath), { recursive: true })
   const release = await lockfile.lock(statePath, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
   try {
-    return await runLocked()
+    const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+    const state = readState(statePath)
+    const baselineKnown = /^[a-f0-9]{64}$/.test(state.handledInputFingerprint || '')
+      && /^[a-f0-9]{64}$/.test(state.rootSha256 || '')
+    if (selectionChangeOnly && !baselineKnown) {
+      return { delivered: false, pending: true, reason: 'input baseline unknown; explicit refresh or member publication required' }
+    }
+    if (selectionChangeOnly && state.handledInputFingerprint === prepared.inputFingerprint) {
+      return { delivered: false, reason: 'inputs unchanged' }
+    }
+    const result = await runLocked(prepared, state)
+    // A negative/custom installer result is not evidence of handled inputs.
+    if (result.delivered || result.reason === 'tree unchanged') {
+      if (!/^[a-f0-9]{64}$/.test(result.root || '')) throw new Error('Successful preview refresh has no verified publication root')
+      atomicWrite(statePath, `${JSON.stringify({
+        ...state,
+        rootSha256: result.root,
+        ...(result.delivered ? { deliveredAt: new Date().toISOString(), members: prepared.linkedMembers } : {}),
+        handledInputFingerprint: prepared.inputFingerprint,
+      }, null, 2)}\n`)
+    }
+    return result.delivered || result.reason === 'tree unchanged' ? result : { ...result, pending: true }
   } finally {
     await release().catch(() => {})
   }
 
-  async function runLocked() {
-    const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+  async function runLocked(prepared, state) {
     const { spec, assets, outputs: carriedOutputs, items: linkable, contentTime, skipped: notCarried } = prepared
     if (prepared.reason) {
       log(`[preview-integration] ${prepared.reason}; keeping the served tree`)
       return { delivered: false, reason: prepared.reason, members: 0, skipped: notCarried }
+    }
+    if (publishPrepared) {
+      const result = await publishPrepared({ ...prepared, courseDir, projectsDir, storeRoot, staticDir, distDir, configDir })
+      if (typeof result?.delivered !== 'boolean') throw new Error('The prepared-publication installer returned no delivery result')
+      return result
     }
     let declaredEntries = null
     try { declaredEntries = declaredEntriesOfRevision(courseDir) } catch (error) {
@@ -458,19 +494,18 @@ export async function runPreviewIntegration({
       writeFileSync(join(staging, 'toc.json'), `${JSON.stringify(staticHalf.toc, null, 2)}\n`)
       writeDocumentManifest(staging, createCourseDocumentManifest(staticHalf.pages, 'static/'))
       const skipped = [...notCarried, ...staticHalf.skippedAssets]
-      const now = new Date().toISOString()
       const patched = await patchStagedTreeForDestination({
         staging, distDir, configDir,
         document: { name: 'qtm285-book', record: integrationManifestEntry({ pages: staticHalf.pages, spec, contentTime }) },
       })
       const manifest = await previewManifest(staging)
-      const state = readState(statePath)
       if (state.rootSha256 && state.rootSha256 === manifest.rootSha256) {
-        return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
+        const serving = await previewManifest(staticDir)
+        if (serving.rootSha256 === manifest.rootSha256) {
+          return { delivered: false, reason: 'tree unchanged', root: manifest.rootSha256, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
+        }
       }
       const sent = await sendPreviewCopy({ from: staging, url: receiverUrl, secret })
-      mkdirSync(dirname(statePath), { recursive: true })
-      writeFileSync(statePath, `${JSON.stringify({ rootSha256: manifest.rootSha256, deliveredAt: now, members: prepared.linkedMembers }, null, 2)}\n`)
       log(`[preview-integration] delivered ${sent.files} changed file(s), root ${sent.rootSha256.slice(0, 12)}, pointed at ${patched.config.store.ws}`)
       return { delivered: true, root: sent.rootSha256, files: sent.files, members: prepared.linkedMembers, skipped, landingLinksNotCarried: staticHalf.missingLinks }
     } finally {
@@ -515,7 +550,8 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
   const required = {
     PROJECTS_DIR: projectsDirValue,
     TLDA_PREVIEW_ARTIFACT_STORE: env.storeRoot,
-    ...(!bound ? { TLDA_STATIC_DIR: env.staticDir, TLDA_PREVIEW_DESTINATION: env.destination } : {}),
+    TLDA_STATIC_DIR: env.staticDir,
+    ...(!bound ? { TLDA_PREVIEW_DESTINATION: env.destination } : {}),
   }
   const absent = Object.entries(required).filter(([, value]) => !value).map(([key]) => key)
   if (absent.length) {
@@ -532,16 +568,10 @@ export async function refreshPreviewFromIntegration(name, { distDir, getProjects
     // generator's consulted QMD inputs, never another publication selector.
     const memberNames = new Set((bound ? spec.sourceDependencies : [...(spec.documents || []), ...(spec.decks || [])]).map(bookItemProjectName))
     if (!memberNames.has(name)) return { triggered: false, reason: `${name} is not a book member` }
-    if (bound) {
-      const prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot: env.storeRoot, spec, log })
-      if (prepared.reason) return { triggered: true, delivered: false, reason: prepared.reason, members: 0, skipped: prepared.skipped }
-      const result = await publishPrepared({ ...prepared, courseDir, projectsDir, storeRoot: env.storeRoot, distDir })
-      if (!result || typeof result.delivered !== 'boolean') throw new Error('The prepared-publication installer returned no delivery result')
-      return { triggered: true, ...result }
-    }
     const result = await runPreviewIntegration({
       courseDir, projectsDir, storeRoot: env.storeRoot,
       spec,
+      publishPrepared: bound ? publishPrepared : null,
       staticDir: env.staticDir, distDir, configDir: env.destination,
       receiverUrl: `${env.host}/api/preview-copy`, secret: env.secret,
       statePath: env.statePath || `${env.staticDir}.integration-state.json`,

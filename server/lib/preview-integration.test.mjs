@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -101,6 +102,31 @@ function harness() {
     rmSync(homework, { recursive: true, force: true })
   }
   return { root, courseDir, projectsDir, storeRoot, staticDir, second }
+}
+
+async function firstWatcherPass(h, base) {
+  const source = join(h.projectsDir, 'index/source')
+  if (!existsSync(source)) symlinkSync(h.courseDir, source)
+  const env = { ...process.env, PROJECTS_DIR: h.projectsDir, TLDA_PREVIEW_ARTIFACT_STORE: h.storeRoot,
+    TLDA_STATIC_DIR: h.staticDir, TLDA_PREVIEW_DESTINATION: base.configDir,
+    TLDA_PREVIEW_HOST: base.receiverUrl.replace(/\/api\/preview-copy$/, ''),
+    TLDA_PREVIEW_COPY_SECRET: base.secret, TLDA_PREVIEW_STATE: base.statePath }
+  delete env.TLDA_PREVIEW_SOURCE_BINDINGS
+  delete env.TLDA_PREVIEW_PUBLICATION_DESTINATION
+  const child = spawn(process.execPath, [join(REPO, 'bin/preview-integration-watch.mjs')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  let output = '', error = '', matched = false
+  child.stdout.on('data', bytes => {
+    output += bytes
+    if (output.includes('[preview-integration-watch] pass:')) { matched = true; child.kill('SIGTERM') }
+  })
+  child.stderr.on('data', bytes => { error += bytes })
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`watcher did not finish its first pass: ${error}`)) }, 15000)
+    child.once('error', fail => { clearTimeout(timeout); reject(fail) })
+    child.once('close', () => { clearTimeout(timeout); resolve() })
+  })
+  assert.equal(matched, true, error)
+  return output
 }
 
 const LANDING = '<html><head><title>Course</title><link rel="stylesheet" href="css/site.css"></head>'
@@ -246,9 +272,26 @@ test('static half regenerates the landing, carries selected outputs and zips, an
     receiverUrl: url, secret: 'shhh', statePath: join(h.root, 'state.json'),
     log: line => logs.push(line),
   }
+  const pending = await runPreviewIntegration({ ...base, selectionChangeOnly: true })
+  assert.equal(pending.delivered, false, 'automatic startup must not publish without an established input baseline')
+  assert.equal(pending.pending, true)
+  assert.equal(existsSync(base.statePath), false, 'missing baseline is not recorded as already handled')
+  assert.equal(existsSync(join(h.staticDir, 'index.html')), false)
+  assert.match(await firstWatcherPass(h, base), /input baseline unknown/)
+  assert.equal(existsSync(base.statePath), false)
+  assert.equal(existsSync(join(h.staticDir, 'index.html')), false)
+
   const first = await runPreviewIntegration(base)
   assert.equal(first.delivered, true)
   assert.equal(first.members, 4)
+  const establishedState = readFileSync(base.statePath, 'utf8')
+  assert.match(JSON.parse(establishedState).handledInputFingerprint, /^[a-f0-9]{64}$/)
+  const restarted = await runPreviewIntegration({ ...base, selectionChangeOnly: true,
+    distDir: '/absent-dist-control', configDir: '/absent-config-control' })
+  assert.equal(restarted.reason, 'inputs unchanged', 'code/client/config changes do not assemble or send')
+  assert.equal(readFileSync(base.statePath, 'utf8'), establishedState)
+  assert.match(await firstWatcherPass(h, { ...base, configDir: '/absent-config-control' }), /inputs unchanged/)
+  assert.equal(readFileSync(base.statePath, 'utf8'), establishedState)
   assert.ok(logs.includes('[preview-integration] not carried: homework/hw-solutions.html'))
   assert.ok(logs.includes('[preview-integration] not carried: homework/homework-descriptive-solutions.html'))
   assert.ok(first.skipped.some(item => item.source === 'homework/hw-solutions.html' && item.reason === 'declared output missing'))
@@ -296,14 +339,102 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.equal(again.reason, 'tree unchanged')
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(LANDING, '', '', { publication: true }))
 
+  // Stored delivery metadata alone must not certify a different live tree.
+  writeFileSync(join(h.staticDir, 'unexpected-current-page.html'), 'different accepted tree control')
+  const explicitRepair = await runPreviewIntegration(base)
+  assert.equal(explicitRepair.delivered, true)
+  assert.equal(existsSync(join(h.staticDir, 'unexpected-current-page.html')), false)
+
   retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
   const updatedLanding = LANDING.replace('>Alpha</a>', '>Current Alpha</a>')
   writeFileSync(join(h.courseDir, 'bin', 'landing-fixture.html'), updatedLanding)
-  const moved = await runPreviewIntegration(base)
+  const moved = await runPreviewIntegration({ ...base, selectionChangeOnly: true })
   assert.equal(moved.delivered, true)
   assert.match(readFileSync(join(h.staticDir, 'static', 'book', 'chapters', 'a.html'), 'utf8'), /a v2/)
   assert.equal(readFileSync(join(h.staticDir, 'static', 'index.html'), 'utf8'), injectBridge(updatedLanding, '', '', { publication: true }))
   assert.deepEqual(JSON.parse(readFileSync(join(h.staticDir, 'app', 'page-info.json'), 'utf8')), JSON.parse(readFileSync(join(h.staticDir, 'static', 'page-info.json'), 'utf8')))
+
+  // A retained selection change is still observed by a later automatic pass.
+  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v3 after restart', { buildId: 'v3build-1' })
+  assert.match(await firstWatcherPass(h, base), /pass: delivered/)
+  assert.match(readFileSync(join(h.staticDir, 'static/book/chapters/a.html'), 'utf8'), /v3 after restart/)
+})
+
+test('unknown baseline and failed producers preserve exact state and leave inputs pending', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const statePath = join(h.root, 'state.json')
+  const base = { ...h, statePath, log: () => {} }
+  let installs = 0
+  const publishPrepared = async () => { installs++; return { delivered: true, root: 'a'.repeat(64) } }
+  for (const previous of ['null', '{"rootSha256":"legacy","deliveredAt":"original"}', '{broken']) {
+    writeFileSync(statePath, previous)
+    const result = await runPreviewIntegration({ ...base, publishPrepared, selectionChangeOnly: true })
+    assert.equal(result.pending, true)
+    assert.match(result.reason, /baseline unknown/)
+    assert.equal(readFileSync(statePath, 'utf8'), previous)
+    assert.equal(installs, 0)
+  }
+  const explicit = await runPreviewIntegration({ ...base, publishPrepared })
+  assert.equal(explicit.delivered, true)
+  const handled = readFileSync(statePath, 'utf8')
+  const oldFingerprint = JSON.parse(handled).handledInputFingerprint
+  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'pending change', { buildId: 'pending-build' })
+  await assert.rejects(runPreviewIntegration({ ...base, selectionChangeOnly: true,
+    publishPrepared: async () => { throw new Error('delivery failed') } }), /delivery failed/)
+  assert.equal(readFileSync(statePath, 'utf8'), handled)
+  const refused = await runPreviewIntegration({ ...base, selectionChangeOnly: true,
+    publishPrepared: async () => ({ delivered: false, reason: 'installer refused' }) })
+  assert.equal(refused.pending, true)
+  assert.equal(readFileSync(statePath, 'utf8'), handled)
+  await assert.rejects(runPreviewIntegration({ ...base, publishPrepared: async () => ({ delivered: true }) }), /no verified publication root/)
+  assert.equal(readFileSync(statePath, 'utf8'), handled)
+  const retried = await runPreviewIntegration({ ...base, selectionChangeOnly: true, publishPrepared })
+  assert.equal(retried.delivered, true)
+  assert.notEqual(JSON.parse(readFileSync(statePath)).handledInputFingerprint, oldFingerprint)
+})
+
+test('concurrent watcher and explicit producer commit only their own pinned input/result under the shared lock', async t => {
+  const h = harness()
+  t.after(() => rmSync(h.root, { recursive: true, force: true }))
+  const statePath = join(h.root, 'state.json')
+  const base = { ...h, statePath, log: () => {} }
+  await runPreviewIntegration({ ...base, publishPrepared: async () => ({ delivered: true, root: '0'.repeat(64) }) })
+  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'first input', { buildId: 'concurrent-first' })
+  let enterFirst, releaseFirst, enterSecond, releaseSecond
+  const firstEntered = new Promise(resolve => { enterFirst = resolve })
+  const firstRelease = new Promise(resolve => { releaseFirst = resolve })
+  const secondEntered = new Promise(resolve => { enterSecond = resolve })
+  const secondRelease = new Promise(resolve => { releaseSecond = resolve })
+  let firstInput, secondInput
+  const first = runPreviewIntegration({ ...base, selectionChangeOnly: true, publishPrepared: async prepared => {
+    firstInput = prepared
+    enterFirst()
+    await firstRelease
+    return { delivered: true, root: '1'.repeat(64) }
+  } })
+  await firstEntered
+  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'second input', { buildId: 'concurrent-second' })
+  const second = runPreviewIntegration({ ...base, publishPrepared: async prepared => {
+    secondInput = prepared
+    enterSecond()
+    await secondRelease
+    return { delivered: true, root: '2'.repeat(64) }
+  } })
+  releaseFirst()
+  await first
+  await secondEntered
+  const interim = JSON.parse(readFileSync(statePath))
+  assert.equal(firstInput.items.find(item => item.project === 'a').buildId, 'concurrent-first')
+  assert.equal(interim.rootSha256, '1'.repeat(64))
+  assert.equal(interim.handledInputFingerprint, firstInput.inputFingerprint)
+  assert.equal(secondInput.items.find(item => item.project === 'a').buildId, 'concurrent-second')
+  releaseSecond()
+  await second
+  const final = JSON.parse(readFileSync(statePath))
+  assert.equal(final.rootSha256, '2'.repeat(64))
+  assert.equal(final.handledInputFingerprint, secondInput.inputFingerprint)
+  assert.notEqual(final.handledInputFingerprint, interim.handledInputFingerprint)
 })
 
 test('assembleStaticHalf stages the linked book under book/ with manifests at the half root', async () => {
@@ -376,7 +507,7 @@ test('bound post-publish hook refreshes a now-unready input through its explicit
   try {
     process.env.TLDA_PREVIEW_INTEGRATION = '1'
     process.env.TLDA_PREVIEW_ARTIFACT_STORE = h.storeRoot
-    delete process.env.TLDA_STATIC_DIR
+    process.env.TLDA_STATIC_DIR = h.staticDir
     delete process.env.TLDA_PREVIEW_DESTINATION
     // No receiver is available. This branch must use only the explicit callback.
     process.env.TLDA_PREVIEW_HOST = 'http://receiver.invalid'
@@ -402,6 +533,20 @@ test('bound post-publish hook refreshes a now-unready input through its explicit
     assert.equal(installed[0].spec.indexText, spec.indexText)
     assert.equal(installed[0].items.some(item => item.project === 'b'), false)
     assert.equal(installed[0].courseDir, h.courseDir)
+    const statePath = `${h.staticDir}.integration-state.json`
+    assert.equal(existsSync(statePath), false, 'a preparation-only callback cannot establish the baseline')
+    let memberInput
+    const published = await refreshPreviewFromIntegration('b', { ...options, publishPrepared: async prepared => {
+      memberInput = prepared
+      return { delivered: true, root: 'c'.repeat(64), files: 1, members: prepared.items.length }
+    } })
+    assert.equal(published.delivered, true)
+    const memberState = readFileSync(statePath, 'utf8')
+    assert.equal(JSON.parse(memberState).handledInputFingerprint, memberInput.inputFingerprint)
+    const watcher = await runPreviewIntegration({ ...h, statePath, spec, selectionChangeOnly: true,
+      publishPrepared: async () => { throw new Error('unchanged member inputs must not install twice') } })
+    assert.equal(watcher.reason, 'inputs unchanged')
+    assert.equal(readFileSync(statePath, 'utf8'), memberState)
     const unrelated = await refreshPreviewFromIntegration('unrelated', options)
     assert.equal(unrelated.triggered, false)
     assert.equal(installed.length, 1)

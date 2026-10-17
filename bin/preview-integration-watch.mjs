@@ -11,6 +11,12 @@
  * TLDA_PREVIEW_DESTINATION (config dir), TLDA_PREVIEW_HOST (receiver base),
  * TLDA_PREVIEW_COPY_SECRET, TLDA_PREVIEW_STATE (default
  * <staticDir>.integration-state.json).
+ * Polling preserves the served tree until that existing state contains a
+ * successfully handled input baseline. Unknown inputs are reported pending;
+ * they are never marked handled merely because this process started. A reviewed
+ * explicit --once refresh or successful member publication may establish it.
+ * Unchanged inputs skip assembly even after client/config/code changes. Failed
+ * refreshes stay pending and changes made while stopped remain observable.
  * TLDA_PREVIEW_PUBLICATION_DESTINATION selects the prepared file installer;
  * it reads current accepted members through the configured server and its
  * existing binding registry. TLDA_PREVIEW_SOURCE_BINDINGS, when supplied,
@@ -18,12 +24,9 @@
  *
  * Usage: node bin/preview-integration-watch.mjs [--once] [--interval <s>]
  */
-import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bookItemProjectName } from '../shared/quarto-project-config.mjs'
-import { readArtifact } from '../server/lib/build-artifacts.mjs'
-import { boundPreviewIntegrationOptions, preparePreviewIntegration, readPreviewSelection, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
+import { boundPreviewIntegrationOptions, readPreviewSelection, runPreviewIntegration } from '../server/lib/preview-integration.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CHECKOUT = join(HERE, '..')
@@ -35,18 +38,6 @@ function usage() {
 function argAfter(argv, name) {
   const at = argv.indexOf(name)
   return at === -1 ? null : argv[at + 1]
-}
-
-function fingerprint({ spec, projectsDir, storeRoot, branch }) {
-  const marks = []
-  for (const source of [...(spec.documents || []), ...(spec.decks || [])]) {
-    if (/\.solutions\.qmd$/i.test(source)) continue
-    const project = bookItemProjectName(source)
-    if (!existsSync(join(projectsDir, project))) continue
-    const held = readArtifact(project, source, branch, { storeRoot })
-    marks.push(`${project}@${held ? `${held.buildId}:${held.provenance.sourceRevision}` : 'none'}`)
-  }
-  return JSON.stringify({ spec, artifacts: marks.sort() })
 }
 
 async function main(argv) {
@@ -77,26 +68,13 @@ async function main(argv) {
     log: line => console.log(line),
   }
 
-  let last = null
   for (;;) {
     try {
       const selection = await readPreviewSelection({ courseDir, courseProject, ...currentSources })
-      const mark = fingerprint({ spec: selection.spec, projectsDir, storeRoot, branch: 'main' })
-      if (last === null || mark !== last) {
-        let result
-        if (currentSources.publishPrepared) {
-          const prepared = await preparePreviewIntegration({ ...base, ...selection })
-          result = prepared.reason
-            ? { delivered: false, reason: prepared.reason, members: 0, skipped: prepared.skipped }
-            : await currentSources.publishPrepared({ ...base, ...selection, ...prepared })
-          if (typeof result?.delivered !== 'boolean') throw new Error('The prepared-publication installer returned no delivery result')
-        } else {
-          result = await runPreviewIntegration({ ...base, ...selection })
-        }
-        last = mark
-        console.log(`[preview-integration-watch] pass: ${result.delivered ? `delivered ${result.files} file(s)` : result.reason}`
-          + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
-      }
+      const result = await runPreviewIntegration({ ...base, ...selection,
+        publishPrepared: currentSources.publishPrepared || null, selectionChangeOnly: !once })
+      console.log(`[preview-integration-watch] pass: ${result.delivered ? `delivered ${result.files} file(s)` : result.reason}`
+        + (result.skipped?.length ? ` (${result.skipped.length} member(s) skipped)` : ''))
     } catch (error) {
       console.error(`[preview-integration-watch] pass failed${once ? '' : ' (keeps watching)'}: ${error?.message || error}`)
       if (once) process.exitCode = 1
