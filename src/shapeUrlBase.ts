@@ -14,6 +14,35 @@
 // shape urls are not copy files (store mode), in which case this is identity.
 const PLACEHOLDER_ORIGIN = 'https://shape-url.invalid'
 
+/** Resolve an owned current page against the URL its loader already selected.
+ * A room can retain another reader's origin. Updating that synced URL is not
+ * how a read-only reader chooses where its own document lives. */
+export function resolveShapeUrlForCurrentPage(url: string, currentPageSrc: string | undefined, pageOrigin: string): string {
+  if (!url || !currentPageSrc) return url
+  let stored: URL
+  let current: URL
+  try {
+    stored = new URL(url, pageOrigin)
+    current = new URL(currentPageSrc, pageOrigin)
+  } catch {
+    return url
+  }
+  if (
+    !['http:', 'https:'].includes(stored.protocol) ||
+    !['http:', 'https:'].includes(current.protocol) ||
+    stored.username || stored.password || current.username || current.password ||
+    stored.pathname !== current.pathname || stored.origin === current.origin
+  ) return url
+
+  stored.protocol = current.protocol
+  stored.host = current.host
+  // These are the existing bearer, classroom identity and fleet-name carriers.
+  // Keep navigation/reload parameters, never another origin's credentials or
+  // identity. appendToken adds this reader's current credentials afterwards.
+  for (const key of ['token', 'classroomToken', 'name']) stored.searchParams.delete(key)
+  return stored.href
+}
+
 export function resolveShapeUrlForServeBase(url: string, serveBase: string | null | undefined, pageOrigin: string): string {
   if (!url || !serveBase) return url
   const base = serveBase.endsWith('/') ? serveBase : `${serveBase}/`

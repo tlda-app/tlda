@@ -40,7 +40,7 @@ import { attachCanvasMarksInput } from '../canvasMarksInput'
 import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
 import { documentBase, FILES_BASE } from '../pageSource'
-import { resolveShapeUrlForServeBase } from '../shapeUrlBase'
+import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext } from '../PanelContext'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
@@ -783,6 +783,7 @@ function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
 
 function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: boolean }) {
   const exporting = useContext(ExportPlayback)
+  const project = useContext(ProjectContext)
   const editor = useEditor()
   const [isDark, setIsDark] = useState(
     () => document.documentElement.dataset.theme === 'dark'
@@ -1945,9 +1946,16 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   // authored under the live root 404s on a project-pages subpath, where the
   // same bytes answer under this copy's base. Re-root render-locally — the
   // room keeps whatever each author wrote, and each reader reads its own.
-  const shapeSrcUrl = !exporting && PAGES_FROM === 'files' && shape.props.url
-    ? resolveShapeUrlForServeBase(shape.props.url, FILES_BASE, window.location.origin)
-    : (shape.props.url ?? '')
+  const storedShapeUrl = shape.props.url ?? ''
+  const shapeSrcUrl = exporting
+    ? storedShapeUrl
+    : PAGES_FROM === 'files'
+      ? resolveShapeUrlForServeBase(storedShapeUrl, FILES_BASE, window.location.origin)
+      : resolveShapeUrlForCurrentPage(
+          storedShapeUrl,
+          project?.pages.find(page => page.shapeId === shape.id)?.src,
+          window.location.origin,
+        )
   // Pass shape ID and auth token to iframe
   const urlWithParams = shapeSrcUrl
     ? appendToken(shapeSrcUrl + (shapeSrcUrl.includes('?') ? '&' : '?') + `_tldaShape=${shape.id}`)

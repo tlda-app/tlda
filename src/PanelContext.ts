@@ -14,6 +14,8 @@ export interface ProjectContextValue {
     height: number
     textData?: PageTextData | null
     shapeId?: string
+    /** This reader's already-loaded current page URL; never synchronized. */
+    src?: string
     tldrawPageId?: string
     title?: string
     presentationLocation?: string

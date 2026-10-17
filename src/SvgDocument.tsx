@@ -1121,6 +1121,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, annotations
       height: p.height,
       textData: p.textData,
       shapeId: p.shapeId,
+      src: p.src,
       tldrawPageId: p.tldrawPageId,
       title: typeof p.meta?.spatialWorldTitle === 'string' ? p.meta.spatialWorldTitle : undefined,
       presentationLocation: typeof p.meta?.materializedFile === 'string'
