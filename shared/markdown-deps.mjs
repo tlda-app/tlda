@@ -16,7 +16,7 @@
 import path from 'path'
 import os from 'os'
 import fs from 'fs'
-import { readFile, stat } from 'fs/promises'
+import { readFile, realpath, stat } from 'fs/promises'
 import { MARKDOWN_DEPENDENCY_EXTENSIONS } from './source-manifest.mjs'
 
 const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
@@ -54,7 +54,7 @@ export const RECOGNISED_READ_FUNCTIONS = [
 ]
 
 const READ_CALL_RE = new RegExp(
-  `\\b(?:${RECOGNISED_READ_FUNCTIONS.map(fn => fn.replace(/\./g, '\\.')).join('|')})\\s*\\(\\s*(['"])([^'"]+)\\1`,
+  `\\b(${RECOGNISED_READ_FUNCTIONS.map(fn => fn.replace(/\./g, '\\.')).join('|')})\\s*\\(\\s*(['"])([^'"]+)\\2`,
   'g',
 )
 
@@ -85,6 +85,22 @@ function resolveRef(ref, baseDir) {
   return baseDir ? path.resolve(baseDir, expanded) : null
 }
 
+// The same literal grammar applies to chunk bodies and reached R source.
+function scanReadDeps(content, baseDir, seen = new Set(), sources = new Set()) {
+  const deps = []
+  for (const m of content.matchAll(READ_CALL_RE)) {
+    const readFunction = m[1]
+    const ref = m[3].trim()
+    if (!ref || isExternal(ref)) continue
+    // An asset reference cannot suppress a later genuine execution edge.
+    if (seen.has(ref) && (readFunction !== 'source' || sources.has(ref))) continue
+    seen.add(ref)
+    if (readFunction === 'source') sources.add(ref)
+    deps.push({ ref, kind: 'exec', readFunction, abs: resolveRef(ref, baseDir) })
+  }
+  return deps
+}
+
 function withoutInlineCode(content) {
   return content.split('\n').map(line => {
     const runs = [...line.matchAll(/`+/g)]
@@ -108,7 +124,8 @@ function withoutInlineCode(content) {
 // Returns [{ ref, abs }] — `ref` is the path exactly as written (for rewriting
 // the rendered body or as the server-side relative push key); `abs` is the
 // resolved absolute path (baseDir-relative), or null when it can't be resolved.
-// External refs (http/data///) are skipped entirely. Deduped by `ref`.
+// External refs (http/data///) are skipped entirely. Deduped by `ref`, with a
+// genuine source() execution edge retained independently of an asset reference.
 //
 // `includeNavigationLinks` is the build-dependency question, and it defaults
 // to the bundling answer. A link `[text](other.qmd)` must be followed when the
@@ -122,6 +139,7 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   if (!content) return []
   const prose = withoutInlineCode(content)
   const seen = new Set()
+  const sources = new Set()
   const deps = []
   const collect = (re, kind = 'ref') => {
     for (const m of prose.matchAll(re)) {
@@ -147,17 +165,11 @@ export function scanMarkdownDeps(content, baseDir, { includeNavigationLinks = tr
   // Quarto resolves relative paths inside an INCLUDED file against the top-level
   // document's directory, while a linked document is its own page with its own base.
   collect(QUARTO_INCLUDE_RE, 'include')
-  // The chunk pass. Its matches are the SECOND capture group -- the first is the
-  // quote character -- so it cannot share `collect`, which reads `m[1]`.
+  // The chunk pass retains the recognized function as well as its literal path.
   // Tagged `exec`: an execution-time read resolves against the project root,
   // not the document, and the closure needs the kind to tell them apart.
   for (const block of fencedCodeBlocks(content)) {
-    for (const m of block.matchAll(READ_CALL_RE)) {
-      const ref = m[2].trim()
-      if (!ref || isExternal(ref) || seen.has(ref)) continue
-      seen.add(ref)
-      deps.push({ ref, kind: 'exec', abs: resolveRef(ref, baseDir) })
-    }
+    deps.push(...scanReadDeps(block, baseDir, seen, sources))
   }
   return deps
 }
@@ -186,6 +198,16 @@ function projectRelativeRef(raw) {
 
 function isMarkdownPath(file) {
   return /\.(?:md|markdown|qmd)$/i.test(file)
+}
+
+function isRSource(file) {
+  return /\.r$/i.test(file)
+}
+
+// Do not read through an R asset into an outside or excluded source tree.
+function rSourceTarget(realRoot, real, excluded) {
+  const rel = path.relative(realRoot, real).replace(/\\/g, '/')
+  return rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel) && !excluded(rel) ? rel : null
 }
 
 // A referenced asset is a member by reference. The junk test in
@@ -219,6 +241,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const markdown = new Set()
   const assets = new Set()
+  const scannedR = new Set()
   const missing = []
   // QUARTO DOES NOT REBASE INSIDE AN INCLUDE, so neither can this walk. Measured with
   // quarto 1.9.38 on a fixture planting both candidates: a document at
@@ -276,7 +299,8 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
 
   while (queue.length > 0) {
     const { rel: current, base: currentBase } = queue.shift()
-    if (!current || markdown.has(current)) continue
+    const rSource = isRSource(current)
+    if (!current || (rSource ? scannedR.has(current) : markdown.has(current))) continue
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
@@ -285,12 +309,17 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       missing.push({ from: current, ref: current, path: rel })
       continue
     }
-    markdown.add(rel)
+    if (rSource) {
+      scannedR.add(rel)
+      if (!rSourceTarget(realRoot, fs.realpathSync(abs), excluded)) continue
+      assets.add(rel)
+    } else markdown.add(rel)
     admitLinkTarget(rel)
     const content = fs.readFileSync(abs, 'utf8')
     // The carried base, not this file's own directory — see the note above the queue.
     const scanBase = path.resolve(root, currentBase)
-    for (const dep of scanMarkdownDeps(content, scanBase, { includeNavigationLinks })) {
+    const deps = rSource ? scanReadDeps(content, root) : scanMarkdownDeps(content, scanBase, { includeNavigationLinks })
+    for (const dep of deps) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
       // A leading slash means the project root, whatever the current base is.
@@ -315,6 +344,7 @@ export function scanMarkdownDependencyClosure(mainFile, sourceDir, { includeNavi
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
         admitLinkTarget(targetRel)
+        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push({ rel: targetRel, base: '' })
       }
     }
   }
@@ -336,27 +366,39 @@ async function isFile(path) {
   }
 }
 
-export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
+export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir, { exclude = [] } = {}) {
   const root = path.resolve(sourceDir)
+  const realRoot = await realpath(root).catch(() => root)
+  const excluded = rel => exclude.some(prefix => rel === prefix || rel.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`))
   const main = String(mainFile || '').replace(/\\/g, '/').replace(/^\/+/, '')
   const markdown = new Set()
   const assets = new Set()
+  const scannedR = new Set()
   const missing = []
   const queue = [main]
 
   while (queue.length > 0) {
     const current = queue.shift()
-    if (!current || markdown.has(current)) continue
+    const rSource = isRSource(current)
+    if (!current || (rSource ? scannedR.has(current) : markdown.has(current))) continue
     const abs = path.resolve(root, current)
     const rel = path.relative(root, abs).replace(/\\/g, '/')
     if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) continue
+    if (excluded(rel)) continue
     if (!await isFile(abs)) {
       missing.push({ from: current, ref: current, path: rel })
       continue
     }
-    markdown.add(rel)
+    if (rSource) {
+      scannedR.add(rel)
+      const target = rSourceTarget(realRoot, await realpath(abs), excluded)
+      if (!target) continue
+      assets.add(rel)
+      assets.add(target)
+    } else markdown.add(rel)
     const content = await readFile(abs, 'utf8')
-    for (const dep of scanMarkdownDeps(content, path.dirname(abs))) {
+    const deps = rSource ? scanReadDeps(content, root) : scanMarkdownDeps(content, path.dirname(abs))
+    for (const dep of deps) {
       const ref = projectRelativeRef(dep.ref)
       if (!ref) continue
       // Same as the sync walk: an execution-time read resolves from the
@@ -365,6 +407,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
       const targetAbs = path.resolve(base, ref)
       const targetRel = path.relative(root, targetAbs).replace(/\\/g, '/')
       if (!targetRel || targetRel.startsWith('../') || path.isAbsolute(targetRel)) continue
+      if (excluded(targetRel)) continue
       if (!await isFile(targetAbs)) {
         missing.push({ from: rel, ref: dep.ref, path: targetRel })
         continue
@@ -373,6 +416,7 @@ export async function scanMarkdownDependencyClosureAsync(mainFile, sourceDir) {
         if (!markdown.has(targetRel)) queue.push(targetRel)
       } else if (isReferencedAsset(targetRel)) {
         assets.add(targetRel)
+        if (dep.readFunction === 'source' && isRSource(targetRel)) queue.push(targetRel)
       }
     }
   }

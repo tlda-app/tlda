@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -140,3 +140,89 @@ test('the async closure agrees on execution reads', async () => {
   assert.ok(closure.files.includes('R/helpers.R'), `sourced R must be a member: ${closure.files.join(',')}`)
   assert.deepEqual(closure.missing, [])
 })
+
+for (const [name, scan] of [['sync', scanMarkdownDependencyClosure], ['async', scanMarkdownDependencyClosureAsync]]) {
+  test(`${name}: only genuine source edges execute R assets regardless of earlier asset references`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-r-source-edges-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    mkdirSync(join(root, 'R'))
+    writeFileSync(join(root, 'R/notes.R'), 'source("R/child.R")')
+    writeFileSync(join(root, 'R/child.R'), '# reached only by executing notes.R')
+    const link = '[Download R](R/notes.R)'
+    const source = 'source("R/notes.R")'
+    const read = 'readLines("R/notes.R")'
+    const chunk = code => `\`\`\`{r}\n${code}\n\`\`\``
+    for (const scenario of [
+      { label: 'download only', markdown: link },
+      { label: 'Markdown data reader only', markdown: chunk(read) },
+      { label: 'raw R data reader only', r: read },
+      { label: 'download before source', markdown: `${link}\n${chunk(source)}`, executes: true },
+      { label: 'source before download', markdown: `${chunk(source)}\n${link}`, executes: true },
+      { label: 'Markdown read before source', markdown: chunk(`${read}\n${source}`), executes: true },
+      { label: 'Markdown source before read', markdown: chunk(`${source}\n${read}`), executes: true },
+      { label: 'raw R read before source', r: `${read}\n${source}`, executes: true },
+      { label: 'raw R source before read', r: `${source}\n${read}`, executes: true },
+    ]) {
+      writeFileSync(join(root, 'main.qmd'), `${chunk('source("R/entry.R")')}\n${scenario.markdown || ''}`)
+      writeFileSync(join(root, 'R/entry.R'), scenario.r || '# no other reads')
+      const closure = await scan('main.qmd', root)
+      assert.ok(closure.assets.includes('R/notes.R'), `${scenario.label}: ordinary asset admission is preserved`)
+      assert.equal(closure.assets.includes('R/child.R'), !!scenario.executes, scenario.label)
+      assert.deepEqual(closure.markdown, ['main.qmd'])
+      assert.deepEqual(closure.missing, [])
+    }
+  })
+
+  test(`${name}: reached R assets carry literal reads transitively without becoming Markdown`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-r-deps-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const dir of ['chapters', 'shared', 'R', 'data']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, 'chapters/doc.qmd'), [
+      '{{< include ../shared/lib.qmd >}}',
+      'Prose source("prose.R") and `source("inline.R")` are not execution reads.',
+    ].join('\n'))
+    writeFileSync(join(root, 'shared/lib.qmd'), '```{r}\nsource("R/entry.R")\nsource("R/entry.R")\n```')
+    writeFileSync(join(root, 'R/entry.R'), [
+      'source("R/nested.r")',
+      'source(file.path("R", "computed.R"))',
+      'read.csv(f)',
+      'example <- "![](not-an-image.png) {{< include not-markdown.qmd >}}"',
+      ...RECOGNISED_READ_FUNCTIONS.map((fn, i) => `${fn}("data/${i}.txt")`),
+    ].join('\n'))
+    writeFileSync(join(root, 'R/nested.r'), 'source("R/entry.R")\nsource("R/missing.R")\nsource("../outside.R")')
+    for (let i = 0; i < RECOGNISED_READ_FUNCTIONS.length; i++) writeFileSync(join(root, `data/${i}.txt`), 'value')
+
+    const closure = await scan('chapters/doc.qmd', root)
+    assert.deepEqual(closure.markdown, ['chapters/doc.qmd', 'shared/lib.qmd'])
+    assert.deepEqual(closure.assets, ['R/entry.R', 'R/nested.r', ...RECOGNISED_READ_FUNCTIONS.map((_, i) => `data/${i}.txt`)].sort())
+    assert.deepEqual(closure.missing, [{ from: 'R/nested.r', ref: 'R/missing.R', path: 'R/missing.R' }])
+    assert.equal(new Set(closure.files).size, closure.files.length, 'repeated and cyclic sources are visited once')
+  })
+
+  test(`${name}: R traversal keeps root, exclude and symlink-target boundaries`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'tlda-r-boundaries-'))
+    const outside = mkdtempSync(join(tmpdir(), 'tlda-r-outside-'))
+    t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }) })
+    for (const dir of ['R', 'R/excluded', 'data']) mkdirSync(join(root, dir))
+    writeFileSync(join(root, 'main.qmd'), '```{r}\nsource("R/entry.R")\n```')
+    writeFileSync(join(root, 'R/entry.R'), [
+      'source("R/alias.R")', 'source("R/excluded/skip.R")',
+      'source("R/excluded-alias.R")', 'source("R/outside.R")',
+    ].join('\n'))
+    writeFileSync(join(root, 'R/real.R'), 'read.csv("data/kept.csv")')
+    writeFileSync(join(root, 'R/excluded/skip.R'), 'source("R/must-not-report.R")')
+    writeFileSync(join(outside, 'outside.R'), 'source("R/must-not-read.R")')
+    writeFileSync(join(root, 'data/kept.csv'), 'value')
+    symlinkSync('real.R', join(root, 'R/alias.R'))
+    symlinkSync('excluded/skip.R', join(root, 'R/excluded-alias.R'))
+    symlinkSync(join(outside, 'outside.R'), join(root, 'R/outside.R'))
+
+    const closure = await scan('main.qmd', root, { exclude: ['R/excluded'] })
+    assert.deepEqual(closure.markdown, ['main.qmd'])
+    assert.ok(closure.assets.includes('R/alias.R'))
+    assert.ok(closure.assets.includes('R/real.R'), 'the contained symlink target travels with the asset')
+    assert.ok(closure.assets.includes('data/kept.csv'))
+    assert.ok(!closure.files.includes('R/excluded/skip.R'))
+    assert.deepEqual(closure.missing, [], 'excluded/outside target bodies must not be scanned')
+  })
+}
