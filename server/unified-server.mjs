@@ -6019,6 +6019,9 @@ app.use('/docs', async (req, res, next) => {
       }
     }
     if (!cachedPageNeedsDispatch && await docPathExists(histPath)) {
+      // A cached Quarto page gets the bridge exactly as a freshly rendered one
+      // does; only its resources and non-Quarto files go out unchanged.
+      if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendHistoricalPage(histPath)
       res.set('Cache-Control', 'public, max-age=86400') // snapshots are immutable
       return res.sendFile(resolve(histPath), { dotfiles: 'allow' })
     }
