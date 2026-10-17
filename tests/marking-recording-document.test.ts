@@ -25,14 +25,14 @@ function selectedPair(solutionsDocKey: string) {
   }
   visit(source)
   assert.ok(update, 'the actual answer-selection carrier must exist')
-  const select = new Function('exerciseId', 'answer', 'wrapper', 'markup', 'frameDocument', 'assignment', 'solutionsDocKey',
+  const select = new Function('exerciseId', 'answer', 'wrapper', 'markup', 'frameDocument', 'assignment', 'solutionsDocKey', 'navigation',
     compile(`return (${update})`))('exr-table', { studentId: 'existing-fake', displayName: 'Existing fake', contentRef: 'submitted-paper' },
-    {}, '<p>answer</p>', {}, { id: 'assignment-four' }, solutionsDocKey)
+    {}, '<p>answer</p>', {}, { id: 'assignment-four' }, solutionsDocKey, undefined)
   return select([])[0]
 }
 
-// Execute the actual explicit Record callback, replacing only its recording
-// boundary. This is a namespace diagnostic, not rendered Record-button proof.
+// Execute the actual writable-marking callback, replacing only its session
+// boundary. This is a namespace diagnostic, not rendered marking-UI proof.
 function startThroughCurrentCallback(stickySource: string, previewProject: string, solutionsDocKey: string, status = 'idle') {
   const parsed = parse(stickySource)
   const functions = parsed.statements.filter(node => ts.isFunctionDeclaration(node)
@@ -41,17 +41,17 @@ function startThroughCurrentCallback(stickySource: string, previewProject: strin
   const calls: Array<{ doc: string; options: { inMine: boolean; marks: { assignmentId: string; problemId: string; studentId: string } } }> = []
   let callback = ''
   const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'record') callback = node.initializer!.getText(parsed)
+    if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === 'openWriting') callback = node.initializer!.getText(parsed)
     ts.forEachChild(node, visit)
   }
   visit(parsed)
-  assert.ok(callback, 'the explicit Record callback must exist')
-  const record = new Function('startSticky', 'getStickySession', 'setStickySession', 'open', 'editor', 'projectName',
+  assert.ok(callback, 'the writable-marking callback must exist')
+  const openWriting = new Function('startSticky', 'getStickySession', 'setStickySession', 'editor', 'projectName',
     compile(`${functions}; return (${callback})`))(
     async (doc: string, options: typeof calls[number]['options']) => { calls.push({ doc, options }) },
-    () => ({ status }), () => { throw new Error('No warning was supplied') }, { current: null }, {}, previewProject,
+    () => ({ status }), () => { throw new Error('No warning was supplied') }, {}, previewProject,
   )
-  record(selectedPair(solutionsDocKey), [], null)
+  openWriting(selectedPair(solutionsDocKey), [], null)
   assert.equal(calls.length, status === 'idle' ? 1 : 0)
   return calls[0]
 }
@@ -74,8 +74,8 @@ test('the ordinary same-document path keeps its recording document', () => {
   }
 })
 
-test('Record does not replace an already active take', () => {
-  for (const status of ['starting', 'recording', 'wrapping']) {
+test('opening marking does not replace an already active take', () => {
+  for (const status of ['writing', 'starting', 'recording', 'wrapping']) {
     assert.equal(startThroughCurrentCallback(read('src/classroom/MarkingSticky.tsx'), 'preview-book', 'course-solutions', status), undefined)
   }
 })
