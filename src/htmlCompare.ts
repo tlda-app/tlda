@@ -17,7 +17,22 @@ import { diffTokens } from '../shared/word-diff.mjs'
 
 export type PageToken = { text: string; node: Text; start: number; end: number }
 
-const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, .chapter-number, [hidden]'
+// Chrome the SERVER injects is not the document's text, and comparing it
+// reports changes nobody made. `.chapter-number` was already here for that
+// reason; `.tlda-chapter-title` and `.tlda-chapter-nav` belong with it.
+//
+// They matter because the two columns do not both get them. A live Markdown
+// page is sent through `injectChapterTitle`, which puts the title card
+// straight after `<body>` and the previous/next footer before `</body>`; a
+// historical page is sent with the bridge alone. A Quarto chapter is spared
+// only by accident -- its tokenizer root is `main#quarto-document-content`,
+// which both injections sit outside of -- while a Markdown page is tokenized
+// from `body`, so its title and both neighbour titles read as added words on
+// every comparison of a document nobody had edited.
+//
+// Skipping them is the symmetric fix: neither column contributes server
+// chrome, whichever column happens to carry it.
+const SKIP_SELECTOR = 'script, style, noscript, .katex-mathml, .chapter-number, .tlda-chapter-title, .tlda-chapter-nav, [hidden]'
 
 /** The words of a rendered page in reading order, each with where it sits. */
 export function pageTokens(doc: Document, root?: Element): PageToken[] {
