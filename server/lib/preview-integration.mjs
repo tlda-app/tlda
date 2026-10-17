@@ -436,18 +436,17 @@ export async function runPreviewIntegration({
   }
   mkdirSync(dirname(statePath), { recursive: true })
   const release = await lockfile.lock(statePath, { realpath: false, stale: 120000, update: 15000, retries: { retries: 20, minTimeout: 250, maxTimeout: 2000 } })
-  let prepared
   try {
-    prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
-  } catch (error) {
-    const refusal = previewSelectionRefusal(error)
-    if (!refusal) throw error
-    recordPreviewBlocked(statePath, refusal)
-    log(`[preview-integration] blocked: linked ${refusal.kind} is absent: ${refusal.missing}; keeping the served tree`)
-    await release().catch(() => {})
-    return { delivered: false, pending: true, blockedOn: refusal.missing, reason: `linked ${refusal.kind} is absent: ${refusal.missing}`, members: 0, skipped: [] }
-  }
-  try {
+    let prepared
+    try {
+      prepared = await preparePreviewIntegration({ courseDir, projectsDir, storeRoot, branch, spec: preparedSpec, log })
+    } catch (error) {
+      const refusal = previewSelectionRefusal(error)
+      if (!refusal) throw error
+      recordPreviewBlocked(statePath, refusal)
+      log(`[preview-integration] blocked: linked ${refusal.kind} is absent: ${refusal.missing}; keeping the served tree`)
+      return { delivered: false, pending: true, blockedOn: refusal.missing, reason: `linked ${refusal.kind} is absent: ${refusal.missing}`, members: 0, skipped: [] }
+    }
     const state = readState(statePath)
     const baselineKnown = /^[a-f0-9]{64}$/.test(state.handledInputFingerprint || '')
       && /^[a-f0-9]{64}$/.test(state.rootSha256 || '')
