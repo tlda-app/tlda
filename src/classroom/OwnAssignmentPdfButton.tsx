@@ -65,6 +65,17 @@ function snapshotSection(snapshot: HtmlSnapshot, label: string) {
   }
 }
 
+/**
+ * The hidden export editor needs the document's shape utils, which only a
+ * mounted document publishes. The gradebook mounts none, so build them here;
+ * imported when needed because SvgDocument imports this module's neighbours.
+ */
+async function ensureDocumentShapeUtils() {
+  if (documentShapeUtils()) return
+  const { createDocumentShapeUtils } = await import('../SvgDocument')
+  ;(window as Window & { __tldraw_shape_utils__?: unknown }).__tldraw_shape_utils__ = createDocumentShapeUtils()
+}
+
 interface AssignmentPdfButtonProps {
   assignmentId: string
   contentRef: string
@@ -97,7 +108,7 @@ function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, lab
     try {
       const archive = await loadArchive(controller.signal)
       const pages = await submittedPdfPages(contentRef, archive.row.pages)
-      const [{ PDFDocument }, { appendMarkedPages, saveMarkedPdf }] = await Promise.all([import('pdf-lib'), import('../sticky/markedPdf')])
+      const [{ PDFDocument }, { appendMarkedPages, saveMarkedPdf }] = await Promise.all([import('pdf-lib'), import('../sticky/markedPdf'), ensureDocumentShapeUtils()])
       setPlayback({ load: archive.load, fail: message => { failure.current = message; rejectSection.current?.(new Error(message)) } })
       const pdf = await PDFDocument.create()
       pdf.setTitle(documentTitle)
