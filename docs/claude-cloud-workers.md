@@ -145,21 +145,58 @@ state. No public ingress is required for that design.
 
 ## Activation checklist
 
-1. Confirm the collaborator's seat, organization cloud-session settings and
-   chosen environment. Obtain explicit authorization for any server-held
-   account login, trigger token, runner secret or tailnet enrollment.
-2. Provision distinct fleet bindings through the existing approved mechanism;
-   keep secrets out of source, prompts and logs. Decide the runtime MCP transport
-   and verify its protocol compatibility before enabling notifications.
-3. Supply the approved CLI/routine executors and connect the adapter at the
-   existing notification-policy boundary. Preserve other provider routes.
-4. Verify actual MCP inbox, reply, source revision and native view image reads
-   under that collaborator's own seat and private runtime network. Check a wrong
-   binding and broken private route as refusal controls.
-5. Send a second event after the first turn ends. Verify same-conversation
-   continuation for CLI mode, or a distinct fresh run with restored TLDA task
-   state for routine mode. Repeat after idle recovery and VM/runner replacement,
-   checking reconnect, claims, checkpoints and duplicate suppression.
+Steps 1–6 are operator setup for one worker in `cli` mode; step 7 is the live
+acceptance test. Obtain explicit authorization for the server-held login, the
+token and the tailnet enrollment before starting.
 
-Until these live gates are exercised, provider acceptance, private connectivity,
-automatic continuation and seat usage remain unverified.
+1. **Server-host login.** On the machine running the tlda server, as the user
+   it runs as, give the worker's owner a separate Claude configuration:
+
+   ```sh
+   mkdir -p ~/.claude-accounts/<worker>
+   CLAUDE_CONFIG_DIR=~/.claude-accounts/<worker> claude auth login
+   CLAUDE_CONFIG_DIR=~/.claude-accounts/<worker> claude auth status  # loggedIn, that configDirectory
+   claude auth status                                                # the host's own login, unchanged
+   ```
+
+   Claude Code keys a claude.ai login (and, on macOS, its Keychain entry) to the
+   configuration directory. Claude Console sign-ins without an API key are
+   stored outside it and are not separated. If the server runs where the
+   Keychain is locked, Claude Code falls back to a credentials file in the same
+   directory. Prove the send from the server's own launch context:
+
+   ```sh
+   echo "tlda setup probe" | CLAUDE_CONFIG_DIR=~/.claude-accounts/<worker> \
+     claude -p --cloud <session id> --output-format json   # {"ok":true,…}
+   ```
+
+   The probe appears in the worker session as a message.
+2. **Identity.** `tlda agent mint-cloud <name> --session <session id>`; keep the
+   printed binding.
+3. **Token.** Generate at least 32 random bytes (`openssl rand -hex 32`) and give
+   the server process the value under the binding's `tokenEnv`, through the
+   deployment's secret mechanism.
+4. **Binding.** Add the printed binding to `server.yaml` under
+   `hostedEvents.bindings`, with `tokenEnv` and `accountContext` (the absolute
+   path from step 1) filled in. Deploy this source and restart the server;
+   `claude` must be on its `PATH`. A misconfigured binding stops startup with
+   the field at fault.
+5. **Cloud environment.** In the worker session's environment, set the secrets
+   `TS_AUTHKEY` (reusable, preferably ephemeral), `TLDA_FLEET_SERVER` (the
+   server's HTTPS tailnet origin), `TLDA_HOSTED_RECIPIENT` (the minted id) and
+   `TLDA_HOSTED_TOKEN`, and add `bash scripts/claude-cloud-worker/setup.sh` to
+   its setup script. Whether changed secrets reach an already-running session
+   is not documented; a session started after the change receives them.
+6. **Connection.** In the worker session, the SessionStart hook's status line
+   reports the tailnet and the server's health, and `/mcp` lists `tlda` as
+   connected. The first connection claims the minted shell. Check a wrong
+   `TLDA_HOSTED_TOKEN` as a refusal control.
+7. **Live acceptance.** Send the worker a message. It receives a turn holding
+   the notice, fetches with `inbox`, answers with `reply` and acknowledges with
+   `ack_inbox`. Let that turn end, then send a second message: it must start a
+   new turn in the same conversation. The event metadata's `hosted_dispatch`
+   shows `queued` for each, and the sender receives both replies. Repeat after
+   the session has idled long enough for its VM to be reclaimed.
+
+Until step 7 has been run, automatic continuation, the server-host login and
+recovery after VM replacement remain unverified. Routine mode is not wired.
