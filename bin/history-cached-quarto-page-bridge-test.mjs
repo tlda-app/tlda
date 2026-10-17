@@ -1,8 +1,14 @@
 // A historical Quarto page that is already cached on disk is served with the
 // bridge, as the page is when it is first rendered. Boots the worktree server
 // isolated (temp DB and projects dir, test port), seeds a cached deck page, a
-// cached chapter page and a cached non-page resource under
+// cached chapter page, a cached non-root html resource and a cached non-page
+// resource under
 // history/shadow-<hash7>/quarto/, and requests each over HTTP.
+//
+// Not covered: the Markdown dispatch path. A cached Markdown page is routed
+// through the dispatcher only when the project record names the Markdown
+// renderer, and this fixture has no project record, so that branch is never
+// taken here.
 //
 // Positive control: the injectors themselves put each marker into the same
 // fixture, so a missing marker in a history response is the route, not the
@@ -27,7 +33,8 @@ const NAME = 'cached-history-bridge'
 const HASH = 'abcdef0'
 const DECK = '<html><body><div class="reveal"><div class="slides"><section id="a"><h2>A</h2></section></div></div></body></html>'
 const CHAPTER = '<html><body><main><h1 id="c">Chapter</h1></main></body></html>'
-const RESOURCE = '<html><body><p>a staged resource</p></body></html>'
+const RESOURCE = 'a staged non-page resource'
+const FRAME = '<html><body><p>a staged non-root html resource</p></body></html>'
 const SLIDES_MARKER = 'legacySlideLockApplies'
 const CHAPTER_MARKER = '_tldaShape'
 
@@ -39,6 +46,7 @@ const seed = (rel, text) => {
 seed(`history/shadow-${HASH}/quarto/decks/deck.html`, DECK)
 seed(`history/shadow-${HASH}/quarto/chapters/chapter.html`, CHAPTER)
 seed(`history/shadow-${HASH}/quarto/site_libs/resource.txt`, RESOURCE)
+seed(`history/shadow-${HASH}/quarto/site_libs/frame.html`, FRAME)
 
 const srv = spawn('node', ['server/unified-server.mjs', '--i-am-tlda-cli'], {
   cwd: ROOT,
@@ -74,12 +82,15 @@ try {
   if (!await waitHealth()) { console.error(`server never healthy.\n${log}`); cleanup(1) }
   check(injectSlidesBridge(DECK).includes(SLIDES_MARKER), 'positive control: the slides injector adds its marker to the deck fixture')
   check(injectBridge(CHAPTER, `/docs/${NAME}/`).includes(CHAPTER_MARKER), 'positive control: the chapter injector adds its marker to the chapter fixture')
+  check(injectBridge(FRAME, `/docs/${NAME}/`).includes(CHAPTER_MARKER) && !FRAME.includes(CHAPTER_MARKER), 'positive control: the chapter injector adds its marker to the non-root html fixture')
   check(!DECK.includes(SLIDES_MARKER) && !CHAPTER.includes(CHAPTER_MARKER), 'positive control: neither fixture carries a marker before injection')
   const deck = await get(`history/shadow-${HASH}/quarto/decks/deck.html`)
   check(deck.status === 200 && deck.text.includes(SLIDES_MARKER), `a cached historical deck page carries the slides bridge (status ${deck.status})`)
   const chapter = await get(`history/shadow-${HASH}/quarto/chapters/chapter.html`)
   check(chapter.status === 200 && chapter.text.includes(CHAPTER_MARKER), `a cached historical chapter page carries the chapter bridge (status ${chapter.status})`)
   check(chapter.status === 200 && !chapter.text.includes(SLIDES_MARKER), 'a cached historical chapter page does not get the slides bridge')
+  const frame = await get(`history/shadow-${HASH}/quarto/site_libs/frame.html`)
+  check(frame.status === 200 && frame.text.includes(CHAPTER_MARKER), `a cached non-root html resource is bridged (status ${frame.status})`)
   const resource = await get(`history/shadow-${HASH}/quarto/site_libs/resource.txt`)
   check(resource.status === 200 && resource.text === RESOURCE, 'a cached non-page resource is served unchanged')
 } catch (e) {

@@ -5987,10 +5987,12 @@ app.use('/docs', async (req, res, next) => {
     // had already looked at. Sending it through the dispatcher instead lets
     // the renderer-tagged marker force one re-render.
     //
-    // ONLY MARKDOWN PAGES. Every other cached file keeps the disk shortcut
-    // exactly as before -- a Quarto page, and the non-root `.html` resources
+    // ONLY MARKDOWN PAGES. Every other cached file skips the dispatcher and is
+    // read from disk -- a Quarto page, and the non-root `.html` resources
     // Quarto stages beside it, which have no root to resolve and would 404 if
-    // they were sent through the dispatcher. The question asked is the live
+    // they were sent through the dispatcher. A cached `.html` under `quarto/`,
+    // root or not, is read from disk with the bridge; any other file goes out
+    // unchanged. The question asked is the live
     // one (is this a lazy Markdown column), so a Markdown part of a LaTeX
     // project is covered and a `.md` included in a Quarto build is not.
     //
@@ -6019,8 +6021,9 @@ app.use('/docs', async (req, res, next) => {
       }
     }
     if (!cachedPageNeedsDispatch && await docPathExists(histPath)) {
-      // A cached Quarto page gets the bridge exactly as a freshly rendered one
-      // does; only its resources and non-Quarto files go out unchanged.
+      // A cached `.html` under `quarto/` gets the bridge exactly as a freshly
+      // rendered one does, non-root resources included; every other file goes
+      // out unchanged.
       if (quartoMatch && /\.html$/i.test(quartoMatch[2])) return sendHistoricalPage(histPath)
       res.set('Cache-Control', 'public, max-age=86400') // snapshots are immutable
       return res.sendFile(resolve(histPath), { dotfiles: 'allow' })
