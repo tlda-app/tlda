@@ -166,4 +166,3 @@ export function disposeHtmlIframeLoadWaiters(shapeId: string) {
 export function htmlIframeLoadWaiterCount(shapeId: string): number {
   return loadWaiters.get(shapeId)?.size ?? 0
 }
-
