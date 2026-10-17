@@ -80,6 +80,7 @@ test('existing controls target writing fragments and keep slide navigation in th
   const listeners = new Set<() => void>()
   const editor = {
     getCurrentPageShapes: () => [primary, writing], getIsReadonly: () => false,
+    getShape: (id: string) => id === primary.id ? primary : id === writing.id ? writing : undefined,
     getShapePageBounds: (id: string) => { const s = id === primary.id ? primary : writing; return { x: s.x, y: s.y, w: s.props.w, h: s.props.h } },
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
     getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
@@ -91,12 +92,28 @@ test('existing controls target writing fragments and keep slide navigation in th
   t.after(async () => { await act(async () => root.unmount()); dom.window.close() })
   const button = (label: string) => document.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null
   const click = async (label: string) => { const control = button(label); assert.ok(control, `${label} stays visible`); await act(async () => control.click()) }
-  const report = async (current: number) => act(async () => {
+  const report = async (current: number, indexh = 0) => act(async () => {
     window.dispatchEvent(new dom.window.MessageEvent('message', { data: {
-      type: 'tlda-fragment-state', shapeId: writing.id, indexh: 0, indexv: 0, current, total: 2,
+      type: 'tlda-fragment-state', shapeId: writing.id, indexh, indexv: 0, current, total: 2,
     } }))
   })
   await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
+  const writingExtent = async (source = frames.get(writing.id)!.contentWindow) => act(async () => {
+    window.dispatchEvent(new dom.window.MessageEvent('message', {
+      source,
+      data: { type: 'tlda-deck-extent', shapeId: writing.id, width: 960, height: 640,
+        slides: doc.slideInfo[0].slides },
+    }))
+  })
+  messages.length = 0
+  await writingExtent(frames.get(primary.id)!.contentWindow)
+  assert.deepEqual(messages, [], 'another frame cannot announce Writing readiness')
+  await writingExtent()
+  assert.deepEqual(messages, [
+    { target: writing.id, type: 'tlda-slide-goto', indexh: 0, indexv: 0 },
+    { target: writing.id, type: 'tlda-fragment-goto', indexh: 0, indexv: 0, current: 0 },
+  ], 'ordinary initial Writing readiness addresses the visible slide without a transition click')
+  assert.equal(cameraCalls.length, 0, 'initial Writing readiness preserves the existing camera')
   assert.ok(button('Advance'), 'writing view retains Advance')
   assert.ok(button('Previous slide'), 'writing view retains the previous-slide jump')
   assert.ok(document.querySelector('.slides-nav-counter'), 'writing view retains the counter')
@@ -121,6 +138,16 @@ test('existing controls target writing fragments and keep slide navigation in th
   await click('Next slide')
   assert.deepEqual(camera, { x: 3000, y: -1280, z: 1 }, 'slide navigation preserves the writing column and zoom')
   assert.match(document.querySelector('.slides-nav-counter')!.textContent!, /2 \/ 3/)
+  await report(1, 1)
+  messages.length = 0
+  cameraCalls.length = 0
+  await writingExtent()
+  assert.deepEqual(messages, [
+    { target: writing.id, type: 'tlda-slide-goto', indexh: 1, indexv: 0 },
+    { target: writing.id, type: 'tlda-fragment-goto', indexh: 1, indexv: 0, current: 1 },
+  ], 'Writing readiness reasserts the non-first selected slide and its current fragment')
+  assert.equal(cameraCalls.length, 0, 'repeated readiness never refits Writing')
+  assert.match(document.querySelector('.slides-nav-counter')!.textContent!, /2 \/ 3.*\(1\/2\)/)
   const previewExtent = async (height: number) => act(async () => {
     window.dispatchEvent(new dom.window.MessageEvent('message', {
       source: frames.get(primary.id)!.contentWindow,
@@ -138,6 +165,9 @@ test('existing controls target writing fragments and keep slide navigation in th
   await click('Return to deck preview')
   assert.ok(camera.x < 500, 'only Preview returns to the preview arrangement')
   assert.equal(messages.at(-1)?.target, primary.id)
+  messages.length = 0
+  await writingExtent()
+  assert.deepEqual(messages, [], 'an offscreen Writing extent does not change Preview or reset its fragments')
   cameraCalls.length = 0
   await previewExtent(900)
   assert.ok(cameraCalls.length > 0, 'preview still refits a changed measured extent when preview is viewed')

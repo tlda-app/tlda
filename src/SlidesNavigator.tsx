@@ -334,10 +334,14 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         writingRectsRef.current = layout.rects
         setDeckLoads(n => n + 1)
         const pending = pendingWritingFragmentRef.current
-        const at = pending && layout.rects[pending.index]
-        if (pending && at) {
+        // A reopened Writing frame has no pending Preview-to-Writing click.
+        // Reassert its selected address and fragments when it can hear us,
+        // without refitting the camera or addressing an offscreen Writing view.
+        const at = layout.rects[pending?.index ?? currentSlide]
+        if (at && (pending || spatialDeckStripInView(editor)?.shape.id === writing.id)) {
+          const current = pending?.current ?? fragmentState.get(fragmentKeyForSlide(writing.id, at.indexh, at.indexv))?.current ?? 0
           frame.contentWindow.postMessage({ type: 'tlda-slide-goto', indexh: at.indexh, indexv: at.indexv }, '*')
-          frame.contentWindow.postMessage({ type: 'tlda-fragment-goto', indexh: at.indexh, indexv: at.indexv, current: pending.current }, '*')
+          frame.contentWindow.postMessage({ type: 'tlda-fragment-goto', indexh: at.indexh, indexv: at.indexv, current }, '*')
           pendingWritingFragmentRef.current = null
         }
         return
