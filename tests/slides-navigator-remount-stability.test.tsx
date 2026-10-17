@@ -98,7 +98,7 @@ test('existing controls target writing fragments and keep slide navigation in th
   })
   await act(async () => root.render(createElement(SlidesNavigator as any, { editor, document: doc })))
   assert.ok(button('Advance'), 'writing view retains Advance')
-  assert.ok(button('Previous'), 'writing view retains Previous')
+  assert.ok(button('Previous slide'), 'writing view retains the previous-slide jump')
   assert.ok(document.querySelector('.slides-nav-counter'), 'writing view retains the counter')
   await report(0)
   assert.ok(button('Next slide'), 'the existing skip control remains available')
@@ -108,7 +108,7 @@ test('existing controls target writing fragments and keep slide navigation in th
   assert.equal(cameraCalls.length, 0, 'stepping a fragment does not move the camera')
   await report(1)
   messages.length = 0
-  await click('Previous')
+  await click('Previous fragment')
   assert.deepEqual(messages, [{ target: writing.id, type: 'tlda-fragment-prev', indexh: 0, indexv: 0 }])
   messages.length = 0
   await act(async () => frames.get(writing.id)!.contentDocument!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
@@ -121,7 +121,7 @@ test('existing controls target writing fragments and keep slide navigation in th
   await click('Next slide')
   assert.deepEqual(camera, { x: 3000, y: -1280, z: 1 }, 'slide navigation preserves the writing column and zoom')
   assert.match(document.querySelector('.slides-nav-counter')!.textContent!, /2 \/ 3/)
-  await click('Previous')
+  await click('Previous slide')
   assert.deepEqual(camera, { x: 3000, y: 0, z: 1 })
   await click('Return to deck preview')
   assert.ok(camera.x < 500, 'only Preview returns to the preview arrangement')
@@ -219,7 +219,7 @@ test('equal-content document prop keeps deck position and camera', async (t) => 
   await act(async () => root.unmount())
 })
 
-test('pre-diamond slide controls reset fragments when leaving a slide', async (t) => {
+test('requested right fragment cluster and slide jumps reset fragments on reentry', async (t) => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
     pretendToBeVisual: true,
@@ -259,14 +259,16 @@ test('pre-diamond slide controls reset fragments when leaving a slide', async (t
     value: (message: { type: string; indexh?: number; indexv?: number }) => messages.push(message),
   })
 
+  let camera = { x: 0, y: 0, z: 1 }
+  const listeners = new Set<() => void>()
   const editor = {
     getCurrentPageShapes: () => [],
-    getViewportPageBounds: () => ({ minX: 0, maxX: 1200, minY: 0, maxY: 800 }),
+    getViewportPageBounds: () => ({ minX: -camera.x, maxX: -camera.x + 1200 / camera.z, minY: -camera.y, maxY: -camera.y + 800 / camera.z }),
     getIsReadonly: () => false,
     getViewportScreenBounds: () => ({ width: 1200, height: 800 }),
-    getCamera: () => ({ x: 0, y: 0, z: 1 }),
-    setCamera: () => {},
-    store: { get: (_id: string) => null, listen: () => () => {} },
+    getCamera: () => camera,
+    setCamera: (target: typeof camera) => { camera = target; for (const listen of listeners) listen() },
+    store: { get: (_id: string) => null, listen: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) } },
   }
   const root = createRoot(document.getElementById('root')!)
   t.after(async () => {
@@ -286,82 +288,104 @@ test('pre-diamond slide controls reset fragments when leaving a slide', async (t
     assert.ok(target, `${label} control must exist`)
     await act(async () => { target.click() })
   }
+  const report = async (indexh: number, current: number, total = 2) => {
+    await act(async () => {
+      window.dispatchEvent(new dom.window.MessageEvent('message', {
+        data: { type: 'tlda-fragment-state', shapeId: 'shape:fragment-reset-test', indexh, indexv: 0, current, total },
+      }))
+    })
+  }
 
   await act(async () => {
     root.render(createElement(SlidesNavigator as any, { editor, document: resetTestDeck() }))
   })
   assert.equal(counterText(), '1 / 3')
-  assert.equal(button('Previous')?.disabled, true)
-  assert.equal(advanceButton()?.disabled, false)
-  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
-  assert.equal(jumpButton(), null)
-
-  await act(async () => {
-    window.dispatchEvent(new dom.window.MessageEvent('message', {
-      data: {
-        type: 'tlda-fragment-state',
-        shapeId: 'shape:fragment-reset-test',
-        indexh: 0,
-        indexv: 0,
-        current: 2,
-        total: 2,
-      },
-    }))
-  })
-  assert.equal(button('Previous')?.disabled, false)
+  assert.equal(button('Previous slide')?.disabled, true)
   assert.equal(advanceButton()?.disabled, false)
   assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
   assert.equal(jumpButton(), null)
   assert.equal(button('Previous fragment'), null)
+  assert.equal(button('Previous slide')?.querySelector('g')?.getAttribute('transform'), 'rotate(180 12 12)')
 
-  await click('Advance')
-  assert.equal(counterText(), '2 / 3')
+  await report(0, 0)
+  assert.equal(button('Previous fragment'), null)
+  assert.equal(advanceButton()?.disabled, false)
+  assert.equal(jumpButton()?.disabled, false)
+  assert.equal(jumpButton()?.querySelector('polyline')?.getAttribute('points'), '7 6 13 12 7 18')
+  assert.equal(jumpButton()?.querySelector('line')?.getAttribute('x1'), '17')
+
   messages.length = 0
-  await act(async () => {
-    window.dispatchEvent(new dom.window.MessageEvent('message', {
-      data: {
-        type: 'tlda-fragment-state',
-        shapeId: 'shape:fragment-reset-test',
-        indexh: 1,
-        indexv: 0,
-        current: 0,
-        total: 2,
-      },
-    }))
-  })
-  assert.ok(jumpButton(), 'jump should appear while this slide has unstepped fragments')
-  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '6 9 12 15 18 9')
-
-  await act(async () => {
-    window.dispatchEvent(new dom.window.MessageEvent('message', {
-      data: {
-        type: 'tlda-fragment-state',
-        shapeId: 'shape:fragment-reset-test',
-        indexh: 1,
-        indexv: 0,
-        current: 2,
-        total: 2,
-      },
-    }))
-  })
-  assert.equal(jumpButton(), null, 'jump should hide when there are no remaining fragments')
-  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '9 6 15 12 9 18')
-
   await click('Advance')
-  assert.equal(counterText(), '3 / 3')
-  const resetSteps = messages.filter(message => message.type === 'tlda-fragment-prev')
-  assert.equal(resetSteps.length, 2)
-  assert.ok(resetSteps.every(message => message.indexh === 1 && message.indexv === 0))
-  assert.equal(advanceButton()?.disabled, true)
+  assert.deepEqual(messages, [{ type: 'tlda-fragment-next', indexh: 0, indexv: 0 }])
+  assert.match(counterText(), /^1 \/ 3/)
+  await report(0, 1)
+  const back = button('Previous fragment')!
+  assert.ok(back)
+  assert.equal(back.querySelector('polyline')?.getAttribute('points'), '15 18 9 12 15 6')
+  assert.equal(back.querySelector('svg')?.getAttribute('width'), '20')
+  assert.equal(back.style.width, '48px', 'the small glyph keeps the existing finger-sized target')
+  assert.ok(back.compareDocumentPosition(advanceButton()!) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.ok(advanceButton()!.compareDocumentPosition(jumpButton()!) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.equal(button('Previous slide')?.disabled, true, 'slide boundary is independent of fragment position')
+  let leakedPointerEvents = 0
+  const onPointer = () => { leakedPointerEvents++ }
+  document.addEventListener('pointerdown', onPointer)
+  await act(async () => back.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })))
+  document.removeEventListener('pointerdown', onPointer)
+  assert.equal(leakedPointerEvents, 0, 'navigation taps retain the guard against canvas pen marks')
+  messages.length = 0
+  await click('Previous fragment')
+  assert.deepEqual(messages, [{ type: 'tlda-fragment-prev', indexh: 0, indexv: 0 }])
+  assert.match(counterText(), /^1 \/ 3/)
 
-  await click('Previous')
-  assert.match(counterText(), /^2 \/ 3.*\(0\/2\)$/)
+  await report(0, 2)
+  assert.equal(advanceButton()?.disabled, true, 'fragment-forward never silently becomes a slide jump')
+  assert.equal(jumpButton()?.disabled, false, 'jump remains available after the final fragment')
+  await click('Advance')
+  assert.match(counterText(), /^1 \/ 3/)
+  messages.length = 0
+  await click('Next slide')
+  assert.equal(counterText(), '2 / 3')
+  const resets = messages.filter(message => message.type === 'tlda-fragment-prev')
+  assert.equal(resets.length, 2)
+  assert.ok(resets.every(message => message.indexh === 0 && message.indexv === 0))
+  await report(1, 1)
+  messages.length = 0
+  await click('Previous slide')
+  assert.match(counterText(), /^1 \/ 3.*\(0\/2\)$/)
+  assert.equal(messages.filter(message => message.type === 'tlda-fragment-prev' && message.indexh === 1).length, 1,
+    'left edge jumps the whole slide and resets its outgoing fragment state')
   assert.equal(button('Previous fragment'), null)
-  assert.equal(advanceButton()?.disabled, false)
-  assert.equal(advanceButton()?.querySelector('polyline')?.getAttribute('points'), '6 9 12 15 18 9')
-  assert.ok(jumpButton())
 
   await click('Next slide')
+  assert.match(counterText(), /^2 \/ 3.*\(0\/2\)$/)
+  await click('Next slide')
   assert.equal(counterText(), '3 / 3')
+  assert.equal(advanceButton()?.disabled, true)
+  assert.equal(jumpButton(), null, 'no-fragment slide has only the ordinary right arrow')
 
+  await report(2, 0)
+  assert.equal(jumpButton()?.disabled, true, 'last slide cannot jump beyond the deck')
+  assert.equal(advanceButton()?.disabled, false, 'last slide can still step its fragments')
+  assert.equal(button('Previous fragment'), null)
+  await report(2, 2)
+  assert.equal(advanceButton()?.disabled, true)
+  assert.ok(button('Previous fragment'))
+  assert.equal(button('Previous slide')?.disabled, false)
+  await click('Next slide')
+  assert.match(counterText(), /^3 \/ 3/)
+  await click('Previous slide')
+  assert.match(counterText(), /^2 \/ 3.*\(0\/2\)$/)
+  await click('Next slide')
+  assert.match(counterText(), /^3 \/ 3.*\(0\/2\)$/)
+  await report(2, 1)
+  messages.length = 0
+  await act(async () => {
+    camera = { x: 0, y: 0, z: 1 }
+    for (const listen of listeners) listen()
+    await new Promise(resolve => setTimeout(resolve, 150))
+  })
+  assert.match(counterText(), /^1 \/ 3.*\(0\/2\)$/)
+  assert.equal(messages.filter(message => message.type === 'tlda-fragment-prev' && message.indexh === 2).length, 1,
+    'leaving by canvas pan also resets the slide being left')
 })

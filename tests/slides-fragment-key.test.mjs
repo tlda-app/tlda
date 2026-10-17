@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   fragmentKeyForReport,
   fragmentKeyForSlide,
-  hasJumpOpportunity,
   nextSlideAction,
   prevSlideAction,
 } from '../src/slidesFragmentState.ts'
@@ -83,20 +82,4 @@ test('bridge reports route to the addressed slide, not slide 0', () => {
 
 test('reports without addresses fall back to shapeId', () => {
   assert.equal(fragmentKeyForReport({ shapeId: SHAPE }, true), SHAPE)
-})
-
-test('jump shows only with unstepped fragments and a next slide', () => {
-  // Jump skips this slide's remaining fragments for the next slide, so it
-  // needs both: fragments left to skip and a slide to land on.
-  const pending = { total: 3, current: 1 }
-  assert.equal(hasJumpOpportunity(pending, 5, TOTAL), true)
-  // No fragments left: advance already moves slides, so a jump would
-  // duplicate it.
-  assert.equal(hasJumpOpportunity({ total: 3, current: 3 }, 5, TOTAL), false)
-  // No fragments at all: nothing to skip.
-  assert.equal(hasJumpOpportunity({ total: 0, current: 0 }, 5, TOTAL), false)
-  // No report yet: nothing known to skip.
-  assert.equal(hasJumpOpportunity(undefined, 5, TOTAL), false)
-  // Last slide: nowhere to land, even with fragments pending.
-  assert.equal(hasJumpOpportunity(pending, TOTAL - 1, TOTAL), false)
 })

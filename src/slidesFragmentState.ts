@@ -69,20 +69,6 @@ export function hasSteppedFragments(fs: FragmentCounts | undefined): boolean {
   return !!fs && fs.current > 0
 }
 
-/**
- * Whether the jump-to-next-slide button has anything to do: this slide still
- * has unstepped fragments to skip AND a next slide exists to land on. Without
- * pending fragments the advance button already moves slides, so a jump would
- * duplicate it; on the last slide there is nowhere to land.
- */
-export function hasJumpOpportunity(
-  fs: FragmentCounts | undefined,
-  currentSlide: number,
-  totalSlides: number,
-): boolean {
-  return hasUnsteppedFragments(fs) && currentSlide < totalSlides - 1
-}
-
 export type NextSlideAction = 'step-fragment' | 'advance-slide' | 'stay'
 
 export function nextSlideAction(
