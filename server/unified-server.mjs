@@ -4036,6 +4036,7 @@ app.locals.classroomReaderUrls = classroomReaderUrls(serverRuntimeConfig.classro
 const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serverRuntimeConfig.hostedEvents, {
   fleetStore,
   onRead: (agent, event_ids) => broadcastEvent('read-receipt', { agent, event_ids }),
+  onClaim: async agentId => broadcastState(await fleetStore.getAgent(agentId)),
   sendChat: (payload, options) => dispatchInternalChat(payload, options),
   queueCli: createCliQueue(),
   documents: createHostedDocuments({ serverUrl: getServerUrl(), configDir: CONFIG_DIR,

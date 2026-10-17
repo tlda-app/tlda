@@ -27,7 +27,7 @@ export const HOSTED_TOOLS = [
   { name: 'reply', description: 'Return work to the canonical sender of a message addressed to this worker. Sender and destination come from the server. Reuse request_id and identical content for retries. This sends fleet chat; it does not close a structured task or prove delivery.', inputSchema: { ...schema({ event_id: { type: 'integer', minimum: 1 }, message: { type: 'string', minLength: 1, maxLength: 64000 }, request_id: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[a-zA-Z0-9_-]+$' } }), required: ['event_id', 'message', 'request_id'] }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ]
 
-export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, sendChat, documents, queueCli }) {
+export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, sendChat, documents, queueCli }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
@@ -73,7 +73,14 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function authenticate(header) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
     const binding = [...bindings.values()].find(value => equal(token, value.token))
-    return await allowed(binding) ? binding : null
+    if (!await allowed(binding)) return null
+    // A worker minted as a shell has no daemon login; its first authenticated
+    // contact here is that login. Rows that are not reserved shells are untouched.
+    if ((await fleetStore.getAgent(binding.recipientId))?.metadata?.shell) {
+      await fleetStore.updateAgentMeta(binding.recipientId, { shell: null })
+      await onClaim(binding.recipientId)
+    }
+    return binding
   }
   function subscriptionIdentity(binding, params) {
     exact(params.arguments, ['recipient_id'])
