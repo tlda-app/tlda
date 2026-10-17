@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
-import { createHtmlFrameController } from './htmlFrameUpdate'
-import { noteHtmlIframeLoaded, noteHtmlIframeUpdateFailed, whenHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } from './htmlIframeRegistry'
+import { createHtmlFrameController } from '../src/htmlFrameUpdate'
+import { noteHtmlIframeLoaded, noteHtmlIframeUpdateFailed, whenHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } from '../src/htmlIframeRegistry'
 
 function setup() {
   const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
