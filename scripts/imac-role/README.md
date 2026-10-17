@@ -102,6 +102,23 @@ old ref. An aborted ref transaction after successful verification also restores
 the prior role. Post-receive records acceptance and removes the temporary prior
 checkout. No app runs from a candidate or prior-checkout path.
 
+For an explicitly reviewed operation whose old code cannot safely restart, an
+optional private `deploy.json` field `rollbackStartHold` names exact `fromSha`
+and `candidateSha` commit IDs. Mismatches refuse before cutover. The pin is saved
+in the existing attempt, so later config removal does not bypass it. A rollback
+then stops the role and restores the verified original checkout, but holds before
+old-code startup. It retains the attempt and candidate for supervised recovery;
+the entire role may remain down. Repeated recovery does not clear the hold or
+claim healthy services. Stop-command success is not independent proof that every
+publication descendant is quiescent. Native quiescence, full-site/state recovery
+and a separately reviewed safe restart remain operator obligations. Healthy
+candidate startup is unchanged. Do not clear the held attempt or start unsafe old
+code as cleanup; removing the operation-specific config pin after healthy success
+is a separate approved step before another candidate can deploy.
+The pin does not retrofit an existing legacy attempt. Installation of this
+mechanism must refuse an active or unresolved deployment before changing the
+installed coordinator or its private operation configuration.
+
 ## Service logs
 
 Service logs are checked before each child starts or restarts, when no service

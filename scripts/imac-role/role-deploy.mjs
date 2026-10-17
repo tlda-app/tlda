@@ -162,6 +162,15 @@ function loadConfig() {
     }
   }
   if (!Number.isInteger(cfg.verifySeconds) || cfg.verifySeconds < 1 || cfg.verifySeconds > 600) throw new Error('verifySeconds must be an integer in 1..600')
+  if (cfg.rollbackStartHold !== undefined) {
+    const hold = cfg.rollbackStartHold
+    if (!hold || typeof hold !== 'object' || Array.isArray(hold)
+      || Object.keys(hold).sort().join(',') !== 'candidateSha,fromSha'
+      || typeof hold.fromSha !== 'string' || !/^[a-f0-9]{40}$/.test(hold.fromSha)
+      || typeof hold.candidateSha !== 'string' || !/^[a-f0-9]{40}$/.test(hold.candidateSha)) {
+      throw new Error('rollbackStartHold requires exact fromSha and candidateSha')
+    }
+  }
   overlay(cfg)
   return cfg
 }
@@ -229,6 +238,14 @@ async function rollback(cfg) {
   } else if (git(checkout, ['rev-parse', 'HEAD']) !== attempt.before.sha) {
     throw new Error(`original checkout is missing at ${attempt.previous}; canonical checkout does not match ${attempt.before.sha}`)
   }
+  if (attempt.rollbackStartHold) {
+    const restoredSha = git(checkout, ['rev-parse', 'HEAD'])
+    if (restoredSha !== attempt.before.sha) throw new Error('rollback hold: restored checkout does not match original SHA')
+    attempt.phase = 'rollback-start-held'
+    attempt.rollbackStart = { attempted: false, checkoutSha: restoredSha, stopCommandExit: 0 }
+    save()
+    throw new Error(`ROLLBACK START HELD: original checkout ${restoredSha} restored; role-stop exited 0; no old-code role-start attempted. Services are not verified running; native process/in-flight quiescence still requires supervised confirmation. Retained ${lock}; supervised safe restart required.`)
+  }
   await run('rollback start', 'sh', [join(role, 'bin/role-start.sh')])
   await verify(attempt.before.sha, cfg, false, attempt.before.dirty)
   emit(`rollback: verified ${attempt.before.sha}; deployment ref unchanged`)
@@ -279,6 +296,11 @@ async function pre() {
     stage = 'preflight'
     cfg = loadConfig()
     attempt.before = snapshot()
+    const hold = cfg.rollbackStartHold
+    if (hold && (hold.fromSha !== attempt.before.sha || hold.candidateSha !== sha)) {
+      throw new Error('rollbackStartHold differs from this exact original/candidate; cutover refused')
+    }
+    attempt.rollbackStartHold = hold || null
     attempt.oldPids = Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))]))
     save()
     await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)
@@ -348,7 +370,12 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     emit(`push rejected during ${stage}: ${error.message}`)
     if (attempt.phase === 'cutover') {
       try { await rollback(cfg) }
-      catch (rollbackError) { attempt.phase = 'rollback-failed'; save(); emit(`ROLLBACK FAILED: ${rollbackError.message}; original failure: ${error.message}; retained ${lock}`); throw error }
+      catch (rollbackError) {
+        if (attempt.phase !== 'rollback-start-held') attempt.phase = 'rollback-failed'
+        save()
+        emit(`${attempt.phase === 'rollback-start-held' ? 'ROLLBACK START HELD' : 'ROLLBACK FAILED'}: ${rollbackError.message}; original failure: ${error.message}; retained ${lock}`)
+        throw attempt.phase === 'rollback-start-held' ? rollbackError : error
+      }
     }
     rmSync(attempt.candidate, { recursive: true, force: true })
     rmSync(lock)
@@ -384,6 +411,9 @@ async function recover() {
   const refs = git(repo, ['for-each-ref', '--format=%(objectname)', 'refs/heads/main'])
   const accepted = refs || null
   const cfg = loadConfig()
+  if (attempt.phase === 'rollback-start-held') {
+    throw new Error(`Rollback start remains held for ${attempt.before.sha}; no services started or acceptance verified. Retained ${lock}; supervised safe restart required.`)
+  }
   if (accepted === attempt.sha && attempt.phase === 'verified') {
     await verify(attempt.sha, cfg)
     rmSync(attempt.previous, { recursive: true, force: true })
