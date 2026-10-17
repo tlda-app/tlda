@@ -2262,6 +2262,7 @@ export function getFleetTools() {
     },
     {
       name: 'chat_mark',
+      mutates: 'yes',
       description: 'Highlight part of a chat message to say what it is in a planning conversation: "live" (green) is the current version of something Skip asked for, "cut" (black) is a version a later message replaced, "question" (orange) is a part you cannot tell, which you ask him about. Quote the words exactly as they appear in the message; a quote that is not in it is refused. A new mark replaces the marks it overlaps. Skip corrects marks with his highlighter, and a mark of his cannot be replaced or removed by you. Marks show inline in thread() as ⟦live: quoted words⟧ (⟦live✎: …⟧ when Skip made it).',
       inputSchema: {
         type: 'object',
@@ -2283,6 +2284,7 @@ export function getFleetTools() {
     },
     {
       name: 'chat_plan',
+      mutates: 'no',
       description: 'Skip\'s plan for a deck, read off the chat marks: each slide in deck order with the marked parts of his messages about it (live green, cut black, question orange; ✎ = he marked it), then parts not yet placed on a slide. Read this, not the thread, to build or check a deck. Mark the thread with chat_mark first.',
       inputSchema: {
         type: 'object',

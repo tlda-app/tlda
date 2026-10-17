@@ -5,7 +5,7 @@
  * MCP tool carries on its own definition. The enforcing hook reads the
  * derivation, because a short-lived hook process must not import the MCP server
  * to ask it a question. This test is what makes that acceptable instead of a
- * second source of truth: it parses both definition files and fails if the two
+ * second source of truth: it parses the definition files and fails if the two
  * disagree in either direction.
  *
  * It is a real-surface check rather than a unit test of a helper: it reads the
@@ -21,7 +21,7 @@ import { TOOL_MUTATION_CLASS } from '../shared/agent-mode-tools.mjs'
 import { classifyTool, decide } from '../shared/agent-mode.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const DEFINITION_FILES = ['mcp-server/index.mjs', 'mcp-server/fleet-tools.mjs']
+const DEFINITION_FILES = ['mcp-server/index.mjs', 'mcp-server/fleet-tools.mjs', 'mcp-server/lib/document-tools.mjs']
 const VALID = new Set(['no', 'yes', 'conditional'])
 
 // Tool definitions are `name: '<tool>',` followed by `mutates: '<class>',` —

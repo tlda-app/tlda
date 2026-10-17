@@ -1,13 +1,14 @@
 /**
  * Mutation class per tlda MCP tool, derived from the `mutates` field on each
- * tool's own definition in mcp-server/index.mjs and mcp-server/fleet-tools.mjs.
+ * tool's own definition in mcp-server/index.mjs, mcp-server/fleet-tools.mjs and
+ * mcp-server/lib/document-tools.mjs.
  *
  * WHY THIS FILE EXISTS, given that the brief asked for the classification to be
  * a property of the tool definition rather than a separate list: it is both.
  * The definition carries the field and is authoritative. This is a derivation,
  * because the enforcing hook is a short-lived separate process and must not
  * import the MCP server to ask it a question — importing index.mjs boots a
- * server. tests/agent-mode-tool-classification.test.mjs parses both definition
+ * server. tests/agent-mode-tool-classification.test.mjs parses the definition
  * files and fails if any tool is missing here or disagrees with its `mutates`
  * field, so the two cannot drift apart silently. That test is the thing that
  * makes a derivation acceptable instead of a second source of truth.
@@ -41,6 +42,7 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   set_preamble: 'yes',
   deck_overview: 'no',        // explicitly no images, no browser
   deck_read: 'conditional',   // read-only on a cache hit; browser walk + persisted artifact on a miss
+  card: 'yes',                // places a card on the project's canvas
   view: 'conditional',       // same shape as deck_read: a chapter capture prepares on first use, so a miss drives a browser
 
   // --- mcp-server/fleet-tools.mjs: fleet surface ---
@@ -49,6 +51,8 @@ export const TOOL_MUTATION_CLASS = Object.freeze({
   propose_lecture_interval: 'yes',
   delegate: 'yes',
   chat: 'yes',                // participation-exempt, still classified
+  chat_mark: 'yes',           // writes a highlight on a message
+  chat_plan: 'no',            // reads the marks
   dismiss: 'yes',
   'spawn-mailbox': 'no',      // polls a launch verdict
   tasks: 'no',
