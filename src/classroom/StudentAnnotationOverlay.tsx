@@ -209,7 +209,7 @@ export function AnnotationLayerCanvas({
   const getShapeVisibility = useCallback((shape: TLShape) =>
     nativeSolutionCopies.get().has(shape.id) ? 'hidden' : 'inherit', [nativeSolutionCopies])
   // A marking sticky sits beside its solution as THIS reader's page lays it out.
-  useAnchoredStickies(overlayEditor, bookEditor)
+  useAnchoredStickies(overlayEditor, bookEditor, visible)
   const shapeUtils = useMemo(() => createDocumentShapeUtils(), [])
   const tools = useMemo(() => DOCUMENT_TOOLS, [])
   const overlayUtils = useMemo(() => [LayerWithoutCollaboratorCursor], [])
