@@ -158,7 +158,7 @@ export function findIframeByToken(token: string | null): HTMLIFrameElement | nul
     const doc = typeof globalThis.document === 'undefined' ? null : globalThis.document
     if (!doc || typeof doc.querySelectorAll !== 'function') return null
     const frames = Array.from(doc.querySelectorAll('iframe'))
-    return frames.find(f => (f.getAttribute('src') || '').includes(token)) || null
+    return frames.find(f => (f.getAttribute('data-tlda-loaded-url') || f.getAttribute('src') || '').includes(token)) || null
   } catch {
     return null
   }
@@ -227,3 +227,4 @@ export function readRenderedDeckIdentity(
     return emptyRendered(shapeId)
   }
 }
+

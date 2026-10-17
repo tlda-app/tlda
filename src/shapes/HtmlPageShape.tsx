@@ -21,7 +21,8 @@ import { ANCHOR_RESOLVE_TIMEOUT_MS, createLinkPeekTracker, createNavigateDedupe,
 import { isMyFleetShape } from './fleet-ownership'
 import { isDocumentPageShape } from './document-pages'
 import { staleFigureShapeIds } from './figureReportInvalidation'
-import { htmlIframeElements, noteHtmlIframeLoaded, disposeHtmlIframeLoadWaiters } from '../htmlIframeRegistry'
+import { htmlIframeElements, noteHtmlIframeLoaded, noteHtmlIframeUpdateFailed, disposeHtmlIframeLoadWaiters } from '../htmlIframeRegistry'
+import { HtmlPageFrame } from './HtmlPageFrame'
 import { recordPlaceDeparture } from '../placeStack'
 import {
   installHtmlNavigationHistory,
@@ -787,6 +788,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     () => document.documentElement.dataset.theme === 'dark'
   )
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const [frameEpoch, setFrameEpoch] = useState(0)
   // The same page can be drawn twice: on the canvas, and in a doc-view panel's
   // own viewport. Each copy has its own frame and its own folds open or shut,
   // so only the canvas copy speaks for the page's size and layout. Measured on
@@ -1967,7 +1969,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     iframe.addEventListener('load', attach)
     attach()
     return () => { iframe.removeEventListener('load', attach); detach?.() }
-  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed])
+  }, [editor, isNearViewport, routedElsewhere, urlWithParams, loadFailed, frameEpoch])
 
   // Re-request a placeholder's document. A failure can be transient — a reload
   // that landed mid-publish — so the placeholder offers the retry rather than
@@ -2031,22 +2033,30 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
           position: 'relative',
         }}>
           {isNearViewport && !routedElsewhere && urlWithParams && !loadFailed ? (
-            <iframe
-              ref={iframeRef}
+            <HtmlPageFrame
+              frameRef={iframeRef}
               title={iframeTitle}
-              src={urlWithParams}
-              style={{
-                width: '100%',
-                height: '100%',
-                border: 'none',
-                background: 'transparent',
-                pointerEvents: iframePointerActive ? 'auto' : 'none',
-                display: 'block',
-                opacity: 1,
+              url={urlWithParams}
+              active={iframePointerActive}
+              isFailed={isFailedDocumentLoad}
+              onCommit={(mode, delta) => {
+                const frame = iframeRef.current
+                if (!frame) return
+                if (mode === 'load') {
+                  handleIframeLoad()
+                  setFrameEpoch(epoch => epoch + 1)
+                } else {
+                  noteHtmlIframeLoaded(shape.id, frame, ownsPageLayoutRef.current)
+                }
+                if (delta && ownsPageLayoutRef.current) {
+                  const camera = editor.getCamera()
+                  editor.setCamera({ ...camera, y: camera.y - delta * shape.props.w / Math.max(1, frame.clientWidth) })
+                }
               }}
-              scrolling="no"
-              allow="cross-origin-isolated"
-              onLoad={handleIframeLoad}
+              onError={(url, error) => {
+                noteHtmlIframeUpdateFailed(shape.id, url)
+                showNavigateToast(editor, shape.id, `Could not update this page. The previous version is still visible.\n${error}`)
+              }}
             />
           ) : loadFailed ? (
             <div style={{
@@ -2176,3 +2186,4 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
     </HTMLContainer>
   )
 }
+

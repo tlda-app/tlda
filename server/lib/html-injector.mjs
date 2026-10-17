@@ -1,3 +1,5 @@
+import { prepareHtmlHotUpdate } from './html-hot-update.mjs'
+
 /**
  * Injects a bridge script into HTML pages served for html-format tlda projects.
  * The bridge:
@@ -2992,6 +2994,7 @@ export function hasDocumentBridge(html) {
 }
 
 export function injectSlidesBridge(html, { publication = false } = {}) {
+  html = prepareHtmlHotUpdate(html, { publication })
   // Escape </body> and </html> that appear inside inline scripts to prevent Safari's strict
   // HTML parser from terminating the document early when these sequences appear in JS strings.
   // Keep the last occurrence of each (the real structural tag); escape all earlier ones.
@@ -3224,6 +3227,7 @@ function ownWorkScript(ownWorkUrl) {
 }
 
 export function injectBridge(html, basePath = '', ownWorkUrl = '', { publication = false, privatePageCapture = null } = {}) {
+  if (!privatePageCapture) html = prepareHtmlHotUpdate(html, { publication })
   // Quarto's relative asset references (site_libs, ../figs/) already resolve
   // against the chapter file's own /docs URL, which is where the request for
   // the chapter goes. Rewriting them against the project root breaks them: a

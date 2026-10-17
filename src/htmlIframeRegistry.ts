@@ -69,12 +69,26 @@ function sameReload(requested: string, loaded: string): boolean {
 
 /** The document the frame actually holds, which is not always `src` after a navigation. */
 function loadedUrl(iframe: HTMLIFrameElement): string {
+  const patched = iframe.getAttribute?.('data-tlda-loaded-url')
+  if (patched) return patched
   try {
     return iframe.contentWindow?.location?.href || iframe.src || ''
   } catch {
     // Cross-origin frames throw on location access; `src` is what we asked for.
     return iframe.src || ''
   }
+}
+
+/** A failed update leaves the previous frame visible, and cancels its own wait. */
+export function noteHtmlIframeUpdateFailed(shapeId: string, url: string) {
+  const waiters = loadWaiters.get(shapeId)
+  if (!waiters) return
+  for (const waiter of [...waiters]) {
+    if (waiter.url && !sameReload(waiter.url, url)) continue
+    waiters.delete(waiter)
+    waiter.settle(false)
+  }
+  if (!waiters.size) loadWaiters.delete(shapeId)
 }
 
 /**
@@ -154,3 +168,4 @@ export function disposeHtmlIframeLoadWaiters(shapeId: string) {
 export function htmlIframeLoadWaiterCount(shapeId: string): number {
   return loadWaiters.get(shapeId)?.size ?? 0
 }
+
