@@ -60,9 +60,28 @@ the local proxy.
 
 Use runtime MCP configuration for the private path. Claude.ai connector traffic
 uses Anthropic's separate infrastructure and does not inherit the VM's tailnet
-connection. A scoped stdio bridge to TLDA's current hosted MCP protocol remains
-an integration dependency. A successful shell request does not prove MCP
-connectivity. A documented alternative is a
+connection. `scripts/hosted-mcp-bridge.mjs` is the scoped stdio bridge: Claude
+Code's `initialize` handshake is answered locally, and `tools/list` and
+`tools/call` go to `/mcp/hosted` under the injected binding. It takes the same
+variables as the [finite client](cloud-fleet-workers.md) and confirms
+`hosted_binding` before every tool call:
+
+```sh
+claude mcp add tlda --scope local \
+  -e NODE_USE_ENV_PROXY=1 \
+  -e TLDA_FLEET_SERVER="$TLDA_FLEET_SERVER" \
+  -e TLDA_HOSTED_RECIPIENT="$TLDA_HOSTED_RECIPIENT" \
+  -e TLDA_HOSTED_THREAD_ID="$TLDA_HOSTED_THREAD_ID" \
+  -e TLDA_HOSTED_TOKEN="$TLDA_HOSTED_TOKEN" \
+  -- node scripts/hosted-mcp-bridge.mjs
+```
+
+`claude mcp add` requires `KEY=value` and stores the values, including the
+token, in the session's local Claude Code configuration. With a proxy configured and no `NODE_USE_ENV_PROXY=1`, the bridge exits at
+startup and Claude Code reports only a closed connection. A connected bridge
+proves the binding; it does not prove the session is woken for new mail.
+A successful shell request does not prove MCP connectivity. A documented
+alternative is a
 [self-hosted runner](https://code.claude.com/docs/en/self-hosted-environments)
 on an existing tailnet host, with organization approval and per-owner runtime
 state. No public ingress is required for that design.
