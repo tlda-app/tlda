@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { NOTIFICATION_MARKER } from '../../shared/terminal-system-markers.mjs'
 
 // Provider dispatch only. This module never logs in, starts a subscription,
 // installs a runtime or decides which notifications the user should receive.
@@ -7,6 +8,10 @@ const canonicalSession = id => id.replace(/^cse_/, 'session_')
 const sessionUrl = id => `https://claude.ai/code/${id.replace(/^cse_/, 'session_')}`
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const unknown = reason => ({ state: 'unknown', reason, executionVerified: false })
+
+export function cloudNotice({ recipientId, eventId, dispatchId }) {
+  return `${NOTIFICATION_MARKER} Check your inbox(). You have mail for ${recipientId}: event ${eventId}, dispatch ${dispatchId}.`
+}
 
 export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fireRoutine }) {
   const routes = new Map()
@@ -33,7 +38,10 @@ export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fi
     // point leaves an uncertain dispatch that a duplicate must never re-fire.
     const claim = await fleetStore.claimHostedDispatch({ recipientId, eventId, routeKey: route.key, mode: route.mode })
     if (!claim.claimed) return { ...claim.dispatch, duplicate: true, executionVerified: false }
-    const notice = JSON.stringify({ recipient_id: recipientId, event_id: eventId, dispatch_id: claim.dispatch.id })
+    // It arrives as a turn under the owner's account, beside the owner's own
+    // messages; the 📬 line is how it reads as the app speaking (see
+    // shared/terminal-system-markers.mjs). Ids only: the text is fetched.
+    const notice = cloudNotice({ recipientId, eventId, dispatchId: claim.dispatch.id })
     let result
     try {
       if (route.mode === 'cli') {

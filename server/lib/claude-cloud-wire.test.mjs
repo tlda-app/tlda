@@ -12,11 +12,18 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedBridge } from '../../scripts/hosted-mcp-bridge.mjs'
+import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const WORKER = 'fleet:cloud-worker'
 const SESSION = 'session_wiretest'
+
+// The ids a 📬 cloud notice carries, read back for assertions.
+const parseCloudNotice = text => {
+  const match = /^📬 Check your inbox\(\)\. You have mail for (fleet:[\w-]+): event (\d+), dispatch ([\w-]+)\.$/.exec(String(text).trim())
+  return match ? { recipientId: match[1], eventId: Number(match[2]), dispatchId: match[3] } : null
+}
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
 async function deployment() {
@@ -118,8 +125,10 @@ test('a chat to a Claude cloud binding queues one CLI notice into its session', 
     const [call] = await d.waitForCalls(1)
     assert.ok(call, 'the configured session was never dispatched to:\n' + d.log())
     assert.deepEqual(call.argv, ['-p', '--cloud', SESSION, '--output-format', 'json'])
-    const notice = JSON.parse(call.stdin)
-    assert.equal(notice.recipient_id, WORKER); assert.equal(notice.event_id, first.event_ids[0]); assert.ok(notice.dispatch_id)
+    assert.ok(isFullyMarked(call.stdin), `the notice must read as the app speaking, not the owner: ${JSON.stringify(call.stdin)}`)
+    assert.equal(call.stdin.trim().split('\n').length, 1, 'one line, like every terminal notice')
+    const notice = parseCloudNotice(call.stdin)
+    assert.equal(notice?.recipientId, WORKER); assert.equal(notice.eventId, first.event_ids[0]); assert.ok(notice.dispatchId)
     assert.doesNotMatch(call.stdin, /chapter 2/, 'the notice carries ids, never message text')
     assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
     assert.equal(call.env.CLAUDE_CODE_SESSION_ID, undefined, 'the server\'s own session identity must not reach the CLI')
@@ -136,7 +145,7 @@ test('a chat to a Claude cloud binding queues one CLI notice into its session', 
     const second = await rpc('chat', { from: 'fleet:test-sender', to: WORKER, message: 'And chapter 3.', _tempId: 'cloud-second' })
     const calls = await d.waitForCalls(2)
     assert.equal(calls.length, 2)
-    assert.equal(JSON.parse(calls[1].stdin).event_id, second.event_ids[0])
+    assert.equal(parseCloudNotice(calls[1].stdin).eventId, second.event_ids[0])
     await sleep(300)
     assert.equal(d.recorded().length, 2, 'each event is dispatched once')
   } catch (error) {
@@ -168,7 +177,7 @@ test('a worker minted with `tlda agent mint-cloud` is woken through its binding 
     const sent = await rpc('chat', { from: 'fleet:test-sender', to: fleetId, message: 'First task.', _tempId: 'minted-first' })
     const [call] = await d.waitForCalls(1)
     assert.ok(call, 'a minted, bound worker was never woken:\n' + d.log())
-    assert.equal(JSON.parse(call.stdin).event_id, sent.event_ids[0])
+    assert.equal(parseCloudNotice(call.stdin).eventId, sent.event_ids[0])
 
     // The worker's first authenticated contact is its login: the shell is claimed.
     const bridge = createHostedBridge({ server: d.base, recipient: fleetId, thread: SESSION, token: d.env.CLOUD_WORKER_TOKEN })
