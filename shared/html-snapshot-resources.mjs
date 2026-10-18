@@ -104,8 +104,8 @@ export function snapshotResources(host, loadBlob) {
    * @template T
    * @param {{cssW: number, cssH?: number, signal?: AbortSignal, timeoutMs?: number}} layout
    * @param {(source: Document, frame: HTMLIFrameElement, restartDeadline: (ms: number) => void) => T | Promise<T>} read
-   *   `restartDeadline(ms)` replaces the remaining deadline with `ms` from now, for a read whose
-   *   own cost it can measure once the document is laid out.
+   *   `restartDeadline(ms)` replaces the remaining deadline with `ms` from now, once, for a read
+   *   whose own cost it can measure after the document is laid out.
    * @returns {Promise<T>}
    */
   async function withDocument(doc, html, layout, read) {
@@ -113,10 +113,17 @@ export function snapshotResources(host, loadBlob) {
     const frame = doc.createElement('iframe')
     frame.setAttribute('sandbox', 'allow-same-origin')
     frame.style.cssText = `position:fixed;left:-100000px;top:0;width:${cssW}px;height:${cssH}px;border:0;visibility:hidden`
-    let timer, aborted, closed = false, expire
-    const restartDeadline = ms => {
+    let timer, aborted, closed = false, expire, restarted = false
+    const arm = ms => {
       host.clearTimeout(timer)
       timer = host.setTimeout(() => expire(new Error('Carried document layout timed out.')), ms)
+    }
+    // A read may replace the deadline once, when it can size its own work. A second call would
+    // let a loop postpone the deadline for ever, so it is refused.
+    const restartDeadline = ms => {
+      if (restarted) throw new Error('A carried document read may restart its deadline only once.')
+      restarted = true
+      arm(ms)
     }
     const check = () => {
       if (closed || signal?.aborted) throw new Error('Carried document layout was cancelled.')
@@ -124,7 +131,7 @@ export function snapshotResources(host, loadBlob) {
     const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
     const stopped = new Promise((_, reject) => {
       expire = reject
-      restartDeadline(timeoutMs)
+      arm(timeoutMs)
       aborted = () => reject(new Error('Carried document layout was cancelled.'))
       signal?.addEventListener('abort', aborted, { once: true })
     })

@@ -18,5 +18,5 @@ export function embedBudgetMs(elements: number): number {
 /** A timed-out embed says what it measured; any other failure passes through unchanged. */
 export function embedFailure(error: unknown, measured: { elements: number; budgetMs: number }, elapsedMs: number): unknown {
   if (!(error instanceof Error) || !/timed out/i.test(error.message)) return error
-  return new Error(`The page embed timed out: ${measured.elements} elements, ${Math.round(elapsedMs)} ms elapsed of a ${measured.budgetMs} ms budget. No complete PDF was produced.`)
+  return new Error(`The page embed timed out: ${measured.elements} elements, ${Math.round(elapsedMs)} ms elapsed of a ${measured.budgetMs} ms budget.`)
 }
