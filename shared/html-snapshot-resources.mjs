@@ -111,7 +111,7 @@ export function snapshotResources(host, loadBlob) {
     }
     const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
     const stopped = new Promise((_, reject) => {
-      timer = host.setTimeout(() => reject(new Error('Carried document layout timed out.')), 20000)
+      timer = host.setTimeout(() => reject(new Error('Carried document layout timed out.')), 60000)
       aborted = () => reject(new Error('Carried document layout was cancelled.'))
       signal?.addEventListener('abort', aborted, { once: true })
     })
