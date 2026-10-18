@@ -15,6 +15,15 @@ import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/svgDocumentLoader'
 
 test('a deck history column is moved below the live deck once the editor mounts', async () => {
+  const handlesBeforeMount = new Set(process._getActiveHandles())
+  // Importing the hook starts fleet timers at module load (filter sweep, freeze
+  // census) that keep the process alive. Note what starts during the test, and
+  // stop it at the end so the run exits by itself.
+  const started: NodeJS.Timeout[] = []
+  const realSetTimeout = globalThis.setTimeout
+  const realSetInterval = globalThis.setInterval
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => { const t = realSetTimeout(...args); started.push(t); return t }) as typeof setTimeout
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { const t = realSetInterval(...args); started.push(t); return t }) as typeof setInterval
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
   Object.assign(dom.window, { __TLDA_CONFIG__: { name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' }, store: { http: 'https://example.test', ws: 'wss://example.test' }, licenseKey: '', pages: 'store', basePath: '/' } })
@@ -66,4 +75,13 @@ test('a deck history column is moved below the live deck once the editor mounts'
   await act(async () => { root.render(createElement(Harness, { mounted: 1 })) })
   assert.equal(latest!.shadowYOffset, 1690 + 120, 'the old deck sits below the live deck, 120 under its bottom edge')
   await act(async () => { root.unmount() })
+  dom.window.close()
+  globalThis.setTimeout = realSetTimeout
+  globalThis.setInterval = realSetInterval
+  for (const t of started) clearTimeout(t)
+  for (const handle of process._getActiveHandles()) {
+    if (!handlesBeforeMount.has(handle) && handle.constructor.name === 'MessagePort') {
+      ;(handle as { close(): void }).close()
+    }
+  }
 })
