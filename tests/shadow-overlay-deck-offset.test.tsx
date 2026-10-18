@@ -3,11 +3,13 @@
  * also when history is opened from a URL.
  *
  * History opened from a URL commits a version on the first render, before the
- * editor exists. The alignment effects read the editor, so they did nothing
- * then and, on the next pass, nothing re-ran them: the old deck stayed at
- * y = 0, drawn over the live deck. This renders the hook the way SvgDocument
- * does, commits a version with no editor, then makes the editor available and
- * bumps `editorMounted`, as SvgDocument does when tldraw mounts.
+ * editor exists. The old deck's y offset was set by an effect that read the
+ * editor, so it did nothing then and nothing re-ran it: the old deck stayed at
+ * y = 0, drawn over the live deck. The offset now follows the live deck, and
+ * falls back to the page's own height until the editor is there. This renders
+ * the hook the way SvgDocument does: commit a version with no editor, then make
+ * the editor available and bump `editorMounted`, as SvgDocument does when
+ * tldraw mounts.
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -70,7 +72,7 @@ test('a deck history column is moved below the live deck once the editor mounts'
   const root = createRoot(container)
   await act(async () => { root.render(createElement(Harness, { mounted: 0 })) })
   await act(async () => { latest!.handleShadowScrubVersion({ hash: '39a2b9e29801cd4cdfb10c51983a76a91a7e9da6', timestamp: 1 }) })
-  assert.equal(latest!.shadowYOffset, 0, 'with no editor there is nothing to measure yet')
+  assert.equal(latest!.shadowYOffset, 1690 + 120, 'before the editor exists the old deck is already below the live deck, by the page height')
   editorRef.current = editor
   await act(async () => { root.render(createElement(Harness, { mounted: 1 })) })
   assert.equal(latest!.shadowYOffset, 1690 + 120, 'the old deck sits below the live deck, 120 under its bottom edge')
@@ -79,6 +81,7 @@ test('a deck history column is moved below the live deck once the editor mounts'
   globalThis.setTimeout = realSetTimeout
   globalThis.setInterval = realSetInterval
   for (const t of started) clearTimeout(t)
+  await new Promise(resolve => realSetTimeout(resolve, 50))
   for (const handle of process._getActiveHandles()) {
     if (!handlesBeforeMount.has(handle) && handle.constructor.name === 'MessagePort') {
       ;(handle as { close(): void }).close()
