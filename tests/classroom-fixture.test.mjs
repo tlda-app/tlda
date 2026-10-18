@@ -49,6 +49,25 @@ test('root-level classroom variants carry nested Quarto assets with isolated nam
   }
 })
 
+test('figures knitr cache left beside the source are staged into the book output', () => {
+  const root = tempDir('tlda-classroom-cached-figures-')
+  const bookDir = path.join(root, '_book')
+  try {
+    fs.mkdirSync(path.join(root, 'x_files', 'figure-html'), { recursive: true })
+    fs.mkdirSync(bookDir, { recursive: true })
+    fs.writeFileSync(path.join(root, 'x_files', 'figure-html', 'a.png'), 'figure')
+    const renderedPath = path.join(bookDir, 'x.html')
+    fs.writeFileSync(renderedPath, '<img src="x_files/figure-html/a.png">')
+
+    stageRenderedVariantAssets({ fixtureDir: root, inputFile: 'x.qmd', renderedPath, outputFile: 'v-solution.html' })
+
+    assert.equal(fs.readFileSync(renderedPath, 'utf8'), '<img src="v-solution_files/figure-html/a.png">')
+    assert.equal(fs.readFileSync(path.join(bookDir, 'v-solution_files', 'figure-html', 'a.png'), 'utf8'), 'figure')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('a classroom fixture is generated from any Quarto book with its own tooling', () => {
   const dir = tempDir('tlda-classroom-fixture-')
   try {
