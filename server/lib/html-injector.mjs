@@ -2450,9 +2450,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       })();
       // Size whatever reveal's own initialize-time passes left behind: images
       // already loaded get authored sizes now, and later arrivals are covered
-      // by the load listener above. (Goto and fragment stepping need no call
-      // here — in scroll view neither lays out, and any loads they start fire
-      // that same listener.)
+      // by the load listener above. (Moving the scroll-view page does run
+      // reveal's stretch sizing: goto, and the bridge's own re-addressing, call
+      // restoreStretchFigures after the move.)
       restoreStretchFigures();
     }
 
@@ -2789,6 +2789,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
               deckHeld = { section: gotoSection, index: gi };
               Reveal.setCurrentScrollPage(gotoSection, gi, 0);
               loadSlidesNear(gotoPages, gi);
+              // Same move as the bridge's other re-addressing: reveal's stretch
+              // sizing ran and left the page's figures at 0x0, and no image
+              // load follows when the page's images are already loaded.
+              restoreStretchFigures();
               movedByScrollPage = true;
               break;
             }
