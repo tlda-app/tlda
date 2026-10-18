@@ -158,9 +158,18 @@ export function useShadowOverlay(
   const [deckColumnX, setDeckColumnX] = useState<number | null>(null)
   const [alignmentError, setAlignmentError] = useState<string | null>(null)
   const isDeck = isDeckDocument(document.pages)
+  // A deck's old column sits below the live deck, whose height changes as its
+  // slides lay out. Follow the live shape's height rather than reading it once.
+  const liveDeckHeight = useValue('shadow-live-deck-height', () => {
+    const editor = editorRef.current
+    if (!isDeck || !editor) return null
+    const shape = editor.getShape(document.pages[0].shapeId as TLShapeId) as { props?: { h?: number } } | undefined
+    return typeof shape?.props?.h === 'number' ? shape.props.h : null
+  }, [isDeck, document.pages, editorMounted])
   // The bridge's room for cards, on top of the ordinary gap below a live deck.
   const deckBridgeExtraY = isDeck && deckBridgeGapY > DECK_COMPARE_GAP ? deckBridgeGapY - DECK_COMPARE_GAP : 0
-  const shadowYOffset = alignedYOffset + deckBridgeExtraY
+  const deckYOffset = (liveDeckHeight ?? document.pages[0]?.bounds.height ?? 0) + DECK_COMPARE_GAP
+  const shadowYOffset = (isDeck ? deckYOffset : alignedYOffset) + deckBridgeExtraY
   // Incrementing this re-runs the alignment effect without changing activeVersion
   const [alignCounter, setAlignCounter] = useState(0)
   // Changelog dots are absent until event history is available through the
@@ -286,8 +295,6 @@ export function useShadowOverlay(
     setAlignmentError(null)
     if (isDeck) {
       setDeckColumnX(null)
-      const current = editor.getShape(pages[0].shapeId as TLShapeId) as any
-      setShadowYOffset((current?.props.h ?? document.pages[0].bounds.height) + DECK_COMPARE_GAP)
     }
     const tryAlign = () => {
       if (cancelled) return

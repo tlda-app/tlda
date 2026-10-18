@@ -22,7 +22,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
-import { createShapeId } from 'tldraw'
+import { createShapeId, useValue } from 'tldraw'
 import { EDIT_CARD_H, EDIT_CARD_W } from '../../shared/edit-card-metrics.mjs'
 import { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth, CARD_GAP_X, type BridgeBuild } from './editBridgeLayout'
 export { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth } from './editBridgeLayout'
@@ -74,6 +74,12 @@ export function useEditBridge(
   const [builds, setBuilds] = useState<BridgeBuild[]>([])
   const cardIdsRef = useRef<Set<TLShapeId>>(new Set())
   const deckOriginXRef = useRef<number | null>(null)
+  // The live deck's bottom edge follows its height as its slides lay out, so
+  // the row of cards stays under it.
+  const editorNow = editorRef.current
+  const deckBottom = useValue('edit-bridge-deck-bottom', () => (
+    deckShapeId && editorNow ? editorNow.getShapePageBounds(deckShapeId as TLShapeId)?.maxY ?? null : null
+  ), [deckShapeId, editorNow])
 
   /**
    * The upper endpoint, when the reader has pinned one.
@@ -151,10 +157,9 @@ export function useEditBridge(
     // The row's left edge is fixed when the bridge opens (the reader's left
     // edge then), so growing the interval does not slide cards that are
     // already there.
-    const deckBox = deckShapeId ? editor.getShapePageBounds(deckShapeId as TLShapeId) : null
-    if (deckShapeId && !deckBox) return
+    if (deckShapeId && deckBottom === null) return
     if (deckShapeId && deckOriginXRef.current === null) deckOriginXRef.current = editor.getViewportPageBounds().x
-    const deckOrigin = deckBox ? deckCardOrigin(deckBox.maxY, deckOriginXRef.current ?? 0) : null
+    const deckOrigin = deckBottom !== null ? deckCardOrigin(deckBottom, deckOriginXRef.current ?? 0) : null
     const originX = deckOrigin ? deckOrigin.x : baseColumnX + CARD_GAP_X
     const originY = deckOrigin ? deckOrigin.y : -(PAGE_HEIGHT + PAGE_GAP) / 2 + PAGE_GAP
 
@@ -196,7 +201,7 @@ export function useEditBridge(
       if (stale && !String(stale.props?.note ?? '').trim()) editor.deleteShapes([id])
     }
     cardIdsRef.current = wanted
-  }, [visible, builds, baseColumnX, deckShapeId, editorRef, clearCards])
+  }, [visible, builds, baseColumnX, deckShapeId, deckBottom, editorRef, clearCards])
 
   useEffect(() => clearCards, [clearCards])
 
