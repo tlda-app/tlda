@@ -1,6 +1,6 @@
 import { PDFDocument } from 'pdf-lib'
-import { cachedEmbed, withEmbedCache } from './exportEmbedCache'
-import { appendMarkedPages } from './markedPdf'
+import { cachedEmbed, withEmbedCache } from '../src/sticky/exportEmbedCache'
+import { appendMarkedPages } from '../src/sticky/markedPdf'
 
 // A marked PDF renders every shape once per page-height tile, and an
 // html-snapshot embeds its whole page each time. These tests pin the reuse: one
