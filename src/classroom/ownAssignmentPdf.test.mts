@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
     store: { http: 'https://private-store.invalid', ws: 'wss://private-store.invalid' },
   },
 } })
-const { ownPdfInput, instructorPdfInput } = await import('./ownAssignmentPdf')
+const { ownPdfInput, instructorPdfInput, onePerProblem, feedbackPageLabels, feedbackItemHeading } = await import('./ownAssignmentPdf')
 
 function check(condition: unknown, label: string) { if (!condition) throw new Error(label) }
 async function refuses(run: () => Promise<unknown>, pattern: RegExp, label: string) {
@@ -62,4 +62,62 @@ next = archive('instructor (includes draft feedback)')
 await refuses(() => instructorPdfInput(ASSIGNMENT, 'qtm285:biko', REF), /submission changed/, 'instructor loader and another student\'s archive')
 next = archive('instructor (includes draft feedback)', { issues: ['A page is missing.'] })
 await refuses(() => instructorPdfInput(ASSIGNMENT, STUDENT, REF), /complete PDF cannot be produced: A page is missing/, 'instructor loader and an incomplete archive')
+
+// One page per problem in an instructor's PDF. Return leaves two stickies for a returned problem in the
+// archive: the marker's working sticky (meta.marks) and the copy in the student's layer (meta.thread).
+const DIRECTORY = `${ASSIGNMENT}/${STUDENT}/_tlda-export`
+function stickyArchive(scope: string, stickies: { shapeId: string; problemId: string; meta: Record<string, unknown> }[], overrides: Record<string, unknown> = {}) {
+  const files: Record<string, Uint8Array> = {}
+  const stickyRoots = stickies.map(({ shapeId, problemId, meta }, index) => {
+    const recordingId = `rec-${index}`, shapePath = `${DIRECTORY}/stickies/${encodeURIComponent(shapeId)}.json`
+    files[shapePath] = strToU8(JSON.stringify({ id: shapeId, type: 'av-sticky', props: { doc: 'solutions', recordingId, w: 300, h: 240 }, meta }))
+    files[`${DIRECTORY}/recordings/${recordingId}.json`] = strToU8(JSON.stringify({ id: recordingId, room: 'room', duration_ms: 10, events: [] }))
+    return { shapePath, shapeId, recordingId, documentKey: 'solutions', problemId }
+  })
+  const row = { assignmentId: ASSIGNMENT, studentId: STUDENT, contentRef: REF, feedbackDirectory: DIRECTORY, issues: [], stickyRoots, pages: [],
+    recordings: stickyRoots.map(root => root.recordingId), feedback: [], ...overrides }
+  files['export.json'] = strToU8(JSON.stringify({ courseId: 'qtm285', scope, submissions: [row] }))
+  return zipSync(files)
+}
+const identity = (problemId: string) => ({ assignmentId: ASSIGNMENT, studentId: STUDENT, problemId })
+const working = (id: string, problemId: string) => ({ shapeId: id, problemId, meta: { marks: identity(problemId) } })
+const returned = (id: string, problemId: string) => ({ shapeId: id, problemId, meta: { thread: identity(problemId) } })
+const shapeIds = (roots: { shapeId: string }[]) => roots.map(root => root.shapeId).sort()
+const INSTRUCTOR = 'instructor (includes draft feedback)', OWN = 'own work and returned feedback'
+
+// (a) A returned problem: the working sticky and the returned copy give ONE root, the copy.
+next = stickyArchive(INSTRUCTOR, [working('shape:work-p1', 'p1'), returned('shape:sent-p1', 'p1')])
+const a = await instructorPdfInput(ASSIGNMENT, STUDENT, REF)
+check(JSON.stringify(shapeIds(a.roots)) === JSON.stringify(['shape:sent-p1']), `(a) a returned problem is drawn once, from its copy: ${shapeIds(a.roots)}`)
+// (b) A draft-only problem: its one working sticky is kept.
+next = stickyArchive(INSTRUCTOR, [working('shape:work-p2', 'p2')])
+const b = await instructorPdfInput(ASSIGNMENT, STUDENT, REF)
+check(JSON.stringify(shapeIds(b.roots)) === JSON.stringify(['shape:work-p2']), `(b) a draft-only problem keeps its draft: ${shapeIds(b.roots)}`)
+// (c) A mix: each problem once, a returned one from its copy, a draft one from its draft.
+next = stickyArchive(INSTRUCTOR, [working('shape:work-p1', 'p1'), returned('shape:sent-p1', 'p1'), working('shape:work-p2', 'p2'), working('shape:work-p3', 'p3'), returned('shape:sent-p3', 'p3')])
+const c = await instructorPdfInput(ASSIGNMENT, STUDENT, REF)
+check(JSON.stringify(shapeIds(c.roots)) === JSON.stringify(['shape:sent-p1', 'shape:sent-p3', 'shape:work-p2']), `(c) a mix draws each problem once: ${shapeIds(c.roots)}`)
+check(new Set(c.roots.map(root => root.problemId)).size === c.roots.length, '(c) no problem appears twice')
+check(c.row.stickyRoots.length === 5, '(c) the archive row itself still lists all five stickies')
+// A problem returned more than once keeps every returned copy (the rule drops only the working sticky).
+next = stickyArchive(INSTRUCTOR, [working('shape:work-p1', 'p1'), returned('shape:sent-p1a', 'p1'), returned('shape:sent-p1b', 'p1')])
+const again = await instructorPdfInput(ASSIGNMENT, STUDENT, REF)
+check(JSON.stringify(shapeIds(again.roots)) === JSON.stringify(['shape:sent-p1a', 'shape:sent-p1b']), `two returned copies are both kept: ${shapeIds(again.roots)}`)
+// (d) The student's source is unchanged: it keeps every root it is given.
+next = stickyArchive(OWN, [returned('shape:sent-p1', 'p1'), returned('shape:sent-p2', 'p2')])
+const d = await ownPdfInput(ASSIGNMENT, REF)
+check(JSON.stringify(shapeIds(d.roots)) === JSON.stringify(['shape:sent-p1', 'shape:sent-p2']), `(d) the student's roots are unchanged: ${shapeIds(d.roots)}`)
+next = stickyArchive(OWN, [working('shape:work-p1', 'p1'), returned('shape:sent-p1', 'p1')])
+const dBoth = await ownPdfInput(ASSIGNMENT, REF)
+check(dBoth.roots.length === 2, `(d) the rule is not applied to the student source: ${shapeIds(dBoth.roots)}`)
+// The pure rule, without an archive.
+check(onePerProblem([]).length === 0, 'no roots, no roots')
+
+// The label: an instructor's PDF may carry unreturned feedback.
+check(a.allowDraftFeedback === true && d.allowDraftFeedback === false, 'each loader says whether drafts are allowed')
+check(feedbackPageLabels(true).title === 'Feedback' && feedbackPageLabels(true).section === 'Text feedback', 'the instructor page is titled Feedback')
+check(feedbackPageLabels(false).title === 'Returned feedback' && feedbackPageLabels(false).section === 'Returned text feedback' && feedbackPageLabels(false).document === 'Returned text feedback', 'the student page keeps Returned feedback')
+check(feedbackItemHeading({ title: 'Note', visibility: 'instructor-draft' }, true) === 'Note (draft, not yet returned)', 'an unreturned note says so in the instructor PDF')
+check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, true) === 'Note', 'a returned note is unlabelled in the instructor PDF')
+check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, false) === 'Note', 'the student heading is just the title')
 console.log('own and instructor PDF archive loaders: PASS')

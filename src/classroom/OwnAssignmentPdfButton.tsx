@@ -7,7 +7,7 @@ import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
 import { PDF_EXPORT_OPTIONS, requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
-import { instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
+import { feedbackItemHeading, feedbackPageLabels, instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
 
 interface Section {
   shape: TLShapePartial; bounds: PdfBounds
@@ -158,22 +158,23 @@ function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, lab
         recordingIndex.push({ ...location, root })
       }
       if (archive.row.feedback.length || recordingIndex.length) {
-        const doc = document.implementation.createHTMLDocument('Returned text feedback')
-        const title = doc.createElement('h1'); title.textContent = 'Returned feedback'; doc.body.append(title)
+        const labels = feedbackPageLabels(archive.allowDraftFeedback)
+        const doc = document.implementation.createHTMLDocument(labels.document)
+        const title = doc.createElement('h1'); title.textContent = labels.title; doc.body.append(title)
         for (const { root, fromPage, toPage } of recordingIndex) {
           const item = doc.createElement('p')
           item.textContent = `Returned item ${root.shapeId}: ${root.problemId}; PDF pages ${fromPage}–${toPage}.${answerOrder.includes(root.problemId) ? '' : ' No matching answer anchor was found in the submitted document; this returned item is included in full.'}`
           doc.body.append(item)
         }
         for (const item of archive.row.feedback) {
-          const heading = doc.createElement('h2'); heading.textContent = item.title
+          const heading = doc.createElement('h2'); heading.textContent = feedbackItemHeading(item, archive.allowDraftFeedback)
           const text = doc.createElement('pre'); text.style.whiteSpace = 'pre-wrap'; text.style.overflowWrap = 'anywhere'; text.textContent = item.text
           doc.body.append(heading, text)
         }
         const snapshot = await buildHtmlSnapshot({ markup: doc.body.innerHTML, baseUrl: window.location.href, chapter: doc, cssW: 744,
           extraCss: ['body{font:16px/1.5 sans-serif;color:#111;padding:16px;box-sizing:border-box}pre{font:inherit}'] })
-        if (snapshot.linked.length) throw new Error('Returned text feedback has unresolved resources.')
-        await append(snapshotSection(snapshot, 'Returned text feedback'))
+        if (snapshot.linked.length) throw new Error(labels.unresolved)
+        await append(snapshotSection(snapshot, labels.section))
       }
       if (failure.current) throw new Error(failure.current)
       if (cancelled.current) throw new Error('The PDF download was cancelled because the work view closed.')

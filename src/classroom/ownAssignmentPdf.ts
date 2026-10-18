@@ -63,11 +63,14 @@ async function pdfInput(source: PdfArchiveSource, assignmentId: string, contentR
   if (![row.issues, row.stickyRoots, row.recordings, row.feedback].every(Array.isArray)) throw new Error('Your archive has no complete page/returned-feedback inventory.')
   if (row.issues.length) throw new Error(`A complete PDF cannot be produced: ${row.issues.join(' ')}`)
   if (!Array.isArray(row.stickyRoots) || (!source.allowDraftFeedback && row.feedback.some(item => item.visibility !== 'returned'))) throw new Error('The archive does not identify only returned feedback.')
-  const roots = row.stickyRoots.map(root => {
+  const archived = row.stickyRoots.map(root => {
     const shape = json<AvStickyShape>(root.shapePath)
     if (shape.type !== 'av-sticky' || shape.id !== root.shapeId || shape.props.doc !== root.documentKey || shape.props.recordingId !== root.recordingId) throw new Error(`Returned item ${root.shapeId} does not match its archive record.`)
     return { ...root, shape }
   })
+  // The archive keeps both the marker's working sticky and the copy Return made; the instructor's
+  // PDF draws each problem once.
+  const roots = source.allowDraftFeedback ? onePerProblem(archived) : archived
   const recordings = new Map(row.recordings.map(id => [id, json<RecordingMeta>(`${row.feedbackDirectory}/recordings/${id}.json`)]))
   const backgrounds = new Set<{ html: string }>()
   // The normal player tolerates a missing prelude for ordinary playback. A
@@ -105,12 +108,35 @@ async function pdfInput(source: PdfArchiveSource, assignmentId: string, contentR
   for (const background of backgrounds) background.html = await prepareRecordedSnapshotStyles(background.html)
   for (const background of backgrounds) assertRecordedPdfResources(background.html)
   return {
-    row, roots,
+    row, roots, allowDraftFeedback: source.allowDraftFeedback,
     async load(documentKey: string, id: string) {
       if (!roots.some(root => root.documentKey === documentKey) || !recordings.has(id)) throw new Error(`Returned recording ${id} is absent from your archive.`)
       return recordings.get(id)!
     },
   }
+}
+
+/**
+ * Each problem once, for an instructor's PDF. Return writes a copy of the marker's sticky into the
+ * student's layer and the marker keeps the original, so after Return the archive holds two stickies
+ * for one problem: the working sticky (`meta.marks`) and the returned copy (`meta.thread`). The copy
+ * carries no reference to its source, so the rule is per problem: a problem with a returned copy is
+ * drawn from the copy, and its working sticky is drawn only when nothing was returned for it.
+ */
+export function onePerProblem<T extends { problemId: string; shape: { meta?: { marks?: unknown; thread?: unknown } } }>(roots: T[]): T[] {
+  const returned = new Set(roots.filter(root => root.shape.meta?.thread).map(root => root.problemId))
+  return roots.filter(root => root.shape.meta?.thread || !root.shape.meta?.marks || !returned.has(root.problemId))
+}
+
+/** What the text-feedback page and its items are called: an instructor's PDF may carry unreturned feedback. */
+export function feedbackPageLabels(allowDraftFeedback: boolean) {
+  return allowDraftFeedback
+    ? { document: 'Feedback', title: 'Feedback', section: 'Text feedback', unresolved: 'Text feedback has unresolved resources.' }
+    : { document: 'Returned text feedback', title: 'Returned feedback', section: 'Returned text feedback', unresolved: 'Returned text feedback has unresolved resources.' }
+}
+
+export function feedbackItemHeading(item: { title: string; visibility: string }, allowDraftFeedback: boolean) {
+  return allowDraftFeedback && item.visibility !== 'returned' ? `${item.title} (draft, not yet returned)` : item.title
 }
 
 export interface SubmittedPdfPage {
