@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EditorState } from '@codemirror/state'
-import { viewSelectionGuard, vimUndoRedoKeepingMode } from '../src/shapes/source-editor-history'
+import type { EditorView } from '@codemirror/view'
+import { handleEscapeForVim, viewSelectionGuard, vimUndoRedoKeepingMode } from '../src/shapes/source-editor-history'
 
 function keysFor(wasInsertMode: boolean, redoRequested: boolean) {
   const keys: string[] = []
@@ -64,4 +65,25 @@ test('when the document changed, the selection Vim chose is kept', () => {
   vimUndoRedoKeepingMode(undoing, true, false, viewSelectionGuard(view))
   assert.equal(view.state.doc.toString(), 'two three')
   assert.equal(view.state.selection.main.head, 0)
+})
+
+test('Escape in Vim insert or visual mode is run through Vim first and does not bubble to the canvas', () => {
+  const view = {} as unknown as EditorView
+  let stopped = 0
+  const event = { key: 'Escape', stopPropagation: () => { stopped += 1 } }
+  const left: string[] = []
+  assert.equal(handleEscapeForVim(event, view, () => { left.push('vim'); return true }), false)
+  assert.deepEqual(left, ['vim'])
+  assert.equal(stopped, 1)
+})
+
+test('Escape when Vim is in normal mode, and other keys, are left alone', () => {
+  const view = {} as unknown as EditorView
+  let stopped = 0
+  const stop = () => { stopped += 1 }
+  assert.equal(handleEscapeForVim({ key: 'Escape', stopPropagation: stop }, view, () => false), false)
+  let asked = 0
+  assert.equal(handleEscapeForVim({ key: 'a', stopPropagation: stop }, view, () => { asked += 1; return true }), false)
+  assert.equal(stopped, 0)
+  assert.equal(asked, 0)
 })

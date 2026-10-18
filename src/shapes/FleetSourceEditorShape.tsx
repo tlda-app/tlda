@@ -13,7 +13,7 @@ import {
 import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
 import { log } from '../logger'
-import { remoteEditsStayOutOfHistory, viewSelectionGuard, vimUndoRedoKeepingMode } from './source-editor-history'
+import { remoteEditsStayOutOfHistory, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, Text } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers } from '@codemirror/view'
@@ -101,6 +101,15 @@ const sourceEditorHistoryKeymap = Prec.highest(keymap.of([
   { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
   { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
 ]))
+
+// True when Vim was in insert or visual mode and has now handled Escape.
+function leaveVimModeWithEscape(view: EditorView): boolean {
+  const cm = getCM(view)
+  const vimState = cm?.state.vim
+  if (!cm || !(vimState?.insertMode || vimState?.visualMode)) return false
+  Vim.handleKey(cm, '<Esc>', 'user')
+  return true
+}
 
 const sourceEditorTheme = EditorView.theme({
   '&': {
@@ -1476,7 +1485,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           extensions: [
             sourceEditorHistoryKeymap,
             incomingEditabilityRef.current.of([]),
-            ...(useVim ? [vim()] : []),
+            ...(useVim ? [vim(), vimEscapeBeforeCompletion(leaveVimModeWithEscape)] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
             remoteEditsStayOutOfHistory(() => sourceRoomRemoteUpdateRef.current),
@@ -1761,7 +1770,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
           doc: text,
           extensions: [
             sourceEditorHistoryKeymap,
-            ...(useVim ? [vim()] : []),
+            ...(useVim ? [vim(), vimEscapeBeforeCompletion(leaveVimModeWithEscape)] : []),
             lineNumbers(),
             history({ minDepth: 10000 }),
             ...sourceLanguageFor(activeSecondaryFile),

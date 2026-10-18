@@ -1,5 +1,5 @@
-import { EditorState, Transaction, type Extension } from '@codemirror/state'
-import type { EditorView } from '@codemirror/view'
+import { EditorState, Prec, Transaction, type Extension } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
 
 /**
  * A collaborator's edit arrives in the editor as an ordinary transaction, so
@@ -49,4 +49,30 @@ export function viewSelectionGuard(view: Pick<EditorView, 'state' | 'dispatch'>)
     documentChanged: (before) => !view.state.doc.eq(before.doc),
     restore: (before) => view.dispatch({ selection: before.selection }),
   }
+}
+
+/**
+ * The LaTeX language extension installs autocompletion, whose Escape binding
+ * runs before Vim's. While a completion popup is open or pending, Escape closed
+ * the popup and never reached Vim, so the editor stayed in insert mode, and the
+ * event kept bubbling up to tldraw, which took focus away from the editor.
+ *
+ * Run Vim's Escape first when Vim is in insert or visual mode, and stop the
+ * event bubbling as Vim does when it consumes Escape. The handler returns false
+ * so the completion binding still closes its popup.
+ */
+export function vimEscapeBeforeCompletion(leaveVimMode: (view: EditorView) => boolean): Extension {
+  return Prec.highest(EditorView.domEventHandlers({
+    keydown: (event, view) => handleEscapeForVim(event, view, leaveVimMode),
+  }))
+}
+
+export function handleEscapeForVim(
+  event: Pick<KeyboardEvent, 'key' | 'stopPropagation'>,
+  view: EditorView,
+  leaveVimMode: (view: EditorView) => boolean,
+): boolean {
+  if (event.key !== 'Escape' || !leaveVimMode(view)) return false
+  event.stopPropagation()
+  return false
 }
