@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { warmSnapshotEmbeds } from './warmExport'
+import { warmSnapshotEmbeds } from '../src/sticky/warmExport'
 
 // The one-time page embed must finish before the first tile is rendered, so it never runs under
 // that tile's export deadline: on a busy host it takes longer than the whole per-tile budget.
@@ -32,7 +32,7 @@ test('a cancelled export stops warming', async () => {
 // `markedPdf` pulls in the whole editor, which cannot load under node, so its order is read
 // from the source: the warm step has to come before the tile loop's first `toImage`.
 test('appendMarkedPages warms the snapshots before it renders a tile', () => {
-  const source = readFileSync(new URL('./markedPdf.ts', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../src/sticky/markedPdf.ts', import.meta.url), 'utf8')
   const warm = source.indexOf('warmSnapshotEmbeds(editor')
   const tile = source.indexOf('editor.toImage(')
   assert.ok(warm >= 0, 'markedPdf must call warmSnapshotEmbeds')

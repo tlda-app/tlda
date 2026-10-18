@@ -47,7 +47,7 @@ export class HtmlSnapshotShapeUtil extends BaseBoxShapeUtil<any> {
    */
   private embedded(shape: HtmlSnapshotShape, options: { strict?: boolean; signal?: AbortSignal }) {
     const { cssW, cssH, html } = shape.props
-    return cachedEmbed(this.editor, html, `${options.strict}|${cssW}|${cssH}`, async () => {
+    return cachedEmbed<HTMLElement>(this.editor, html, `${options.strict}|${cssW}|${cssH}`, async (): Promise<HTMLElement> => {
       const admitted = await htmlForPdf(html, true)
       // Use the same isolated document and viewport as native playback. The
       // standard embedder samples :root, media queries and inherited styles

@@ -10,11 +10,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TEST_DIRS = ['bin', 'tests', 'test', 'scripts', 'server', 'shared', 'daemon', 'packages', 'mcp-server']
 const TEST_FILE = /(?:^|[-.])test\.(?:mjs|js|ts)$/
 // Tests that live outside TEST_DIRS or carry the .mts extension, which TEST_FILE does not match.
-const EXTRA_TEST_FILES = [
-  'src/classroom/ownAssignmentPdf.test.mts',
-  'src/sticky/embedBudget.test.mts',
-  'src/sticky/markedPdfWarm.test.mts',
-]
+const EXTRA_TEST_FILES = ['src/classroom/ownAssignmentPdf.test.mts']
 const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_OUTPUT_LIMIT = 12_000
 

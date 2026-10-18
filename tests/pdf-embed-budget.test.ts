@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { EMBED_BASE_MS, EMBED_MAX_MS, embedBudgetMs, embedFailure } from './embedBudget'
+import { EMBED_BASE_MS, EMBED_MAX_MS, embedBudgetMs, embedFailure } from '../src/sticky/embedBudget'
 
 test('the embed budget grows with the element count and is capped', () => {
   assert.equal(embedBudgetMs(0), EMBED_BASE_MS)
