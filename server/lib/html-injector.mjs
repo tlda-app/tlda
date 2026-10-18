@@ -1920,6 +1920,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (found) deckHeld = { section: found.section, index: found.index };
     if (!found || Reveal.getCurrentSlide() === found.section) return;
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
+    // Moving the page ran reveal's stretch sizing against the pinned section
+    // height; put the authored figure sizes back.
+    restoreStretchFigures();
   }
 
   // Put reveal back on the page the parent addressed after a layout pass moved
@@ -1936,6 +1939,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var pages = document.querySelectorAll('.scroll-page');
     if (!pages.length || current !== deckSectionOf(pages[0])) return false;
     Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
+    // Moving the page ran reveal's stretch sizing against the pinned section
+    // height, which leaves every stretch figure on the page at 0x0.
+    restoreStretchFigures();
     return true;
   }
 

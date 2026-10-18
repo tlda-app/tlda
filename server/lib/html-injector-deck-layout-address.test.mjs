@@ -85,6 +85,8 @@ function bridgeContext(deck, { scrollView = true } = {}) {
   const sandbox = {
     deckHeld: null,
     deckLayoutStyle: null, // no strip layout yet: the address can be reset before it is applied
+    restores: 0,
+    restoreStretchFigures() { sandbox.restores++ },
     Reveal: scrollView ? deck.Reveal : { ...deck.Reveal, isScrollView: () => false },
     document: { querySelectorAll: sel => (sel === '.scroll-page' ? deck.pages : []) },
   }
@@ -94,6 +96,7 @@ function bridgeContext(deck, { scrollView = true } = {}) {
     address: data => vm.runInContext('addressFragmentTarget', sandbox)(data),
     hold: current => vm.runInContext('holdDeckAddress', sandbox)(current),
     held: () => sandbox.deckHeld,
+    restores: () => sandbox.restores,
   }
 }
 
@@ -139,4 +142,18 @@ test('the latest address is held even when reveal is already on that page', () =
   deck.reset() // a layout pass puts reveal back on the first page
   assert.equal(bridge.hold(deck.sections[0]), true)
   assert.equal(deck.current(), 'slide-5', 'reveal is back on the page addressed last, not the one before')
+})
+
+test('stretch figures are sized again after the bridge moves reveal, since the move leaves them at 0x0', () => {
+  const deck = stubDeck(6)
+  const bridge = bridgeContext(deck)
+  bridge.address({ indexh: 1, indexv: 1 }) // moves reveal onto page 3
+  assert.equal(bridge.restores(), 1, 'addressing a page other than the current one moves reveal')
+  bridge.address({ indexh: 1, indexv: 1 }) // already there: no move
+  assert.equal(bridge.restores(), 1, 'no move, no pass to undo')
+  deck.reset()
+  assert.equal(bridge.hold(deck.sections[0]), true)
+  assert.equal(bridge.restores(), 2, 'putting reveal back onto the addressed page is a move too')
+  assert.equal(bridge.hold(deck.sections[4]), false)
+  assert.equal(bridge.restores(), 2, 'a hold that moves nothing restores nothing')
 })
