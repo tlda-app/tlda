@@ -1,10 +1,11 @@
 /** Shared carried-snapshot operations. Self-contained for the admitted iframe. */
 export function snapshotResources(host, loadBlob) {
-  // Whether a computed box-shadow or text-shadow value paints anything: `none`, or only
-  // shadows whose colour has alpha 0 (Quarto's table cells carry
-  // `rgba(0, 0, 0, 0) 0 0 0 9999px inset`), paint nothing.
+  // Whether a computed box-shadow or text-shadow value paints outside the element's own box:
+  // not `none`, and not only shadows that are `inset` (an inset shadow paints inside the
+  // box, as Bootstrap's striped table cells do) or whose colour has alpha 0 (Quarto's table
+  // cells carry `rgba(0, 0, 0, 0) 0 0 0 9999px inset`).
   const paintsShadow = value => value !== 'none'
-    && value.split(/,(?![^(]*\))/).some(part => !/rgba\([^)]*,\s*0(?:\.0+)?\s*\)|transparent/.test(part))
+    && value.split(/,(?![^(]*\))/).some(part => !/\binset\b|rgba\([^)]*,\s*0(?:\.0+)?\s*\)|transparent/.test(part))
   const absoluteCssUrls = (css, base) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (match, quote, ref) => {
     if (/^(data:|[a-z]+:|#)/i.test(ref)) return match
     return `url(${quote}${new URL(ref, base).href}${quote})`
