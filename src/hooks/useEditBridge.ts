@@ -24,8 +24,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import { createShapeId } from 'tldraw'
 import { EDIT_CARD_H, EDIT_CARD_W } from '../../shared/edit-card-metrics.mjs'
-import { buildCleanupBrief, cardLayout, bridgeGapWidth, CARD_GAP_X, type BridgeBuild } from './editBridgeLayout'
-export { buildCleanupBrief, cardLayout, bridgeGapWidth } from './editBridgeLayout'
+import { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth, CARD_GAP_X, type BridgeBuild } from './editBridgeLayout'
+export { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth } from './editBridgeLayout'
 export type { BridgeBuild, BridgeEditor } from './editBridgeLayout'
 import { PAGE_GAP, PDF_HEIGHT, PDF_WIDTH, TARGET_WIDTH } from '../layoutConstants'
 import { createFleetShape } from '../shapes/fleet-utils'
@@ -61,12 +61,19 @@ export function useEditBridge(
   newestHash: string | null,
   /** Where the compare column sits when the bridge is collapsed. */
   baseColumnX: number,
+  /**
+   * The live deck's shape id when the document is a deck, else null. A deck
+   * compares top to bottom, so its cards go in one row in the gap between the
+   * decks rather than in a column beside the page.
+   */
+  deckShapeId: string | null = null,
 ) {
   const [visible, setVisible] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [builds, setBuilds] = useState<BridgeBuild[]>([])
   const cardIdsRef = useRef<Set<TLShapeId>>(new Set())
+  const deckOriginXRef = useRef<number | null>(null)
 
   /**
    * The upper endpoint, when the reader has pinned one.
@@ -138,16 +145,24 @@ export function useEditBridge(
   useEffect(() => {
     const editor = editorRef.current
     if (!editor) return
+    if (!visible) deckOriginXRef.current = null
     if (!visible || builds.length === 0) { clearCards(); return }
 
-    const originX = baseColumnX + CARD_GAP_X
-    const originY = -(PAGE_HEIGHT + PAGE_GAP) / 2 + PAGE_GAP
+    // The row's left edge is fixed when the bridge opens (the reader's left
+    // edge then), so growing the interval does not slide cards that are
+    // already there.
+    const deckBox = deckShapeId ? editor.getShapePageBounds(deckShapeId as TLShapeId) : null
+    if (deckShapeId && !deckBox) return
+    if (deckShapeId && deckOriginXRef.current === null) deckOriginXRef.current = editor.getViewportPageBounds().x
+    const deckOrigin = deckBox ? deckCardOrigin(deckBox.maxY, deckOriginXRef.current ?? 0) : null
+    const originX = deckOrigin ? deckOrigin.x : baseColumnX + CARD_GAP_X
+    const originY = deckOrigin ? deckOrigin.y : -(PAGE_HEIGHT + PAGE_GAP) / 2 + PAGE_GAP
 
     const wanted = new Set<TLShapeId>()
     builds.forEach((build, index) => {
       const id = cardShapeId(build.hash)
       wanted.add(id)
-      const { x, y } = cardLayout(index, originX, originY)
+      const { x, y } = (deckShapeId ? deckCardLayout : cardLayout)(index, originX, originY)
       const props = {
         w: EDIT_CARD_W,
         h: EDIT_CARD_H,
@@ -181,7 +196,7 @@ export function useEditBridge(
       if (stale && !String(stale.props?.note ?? '').trim()) editor.deleteShapes([id])
     }
     cardIdsRef.current = wanted
-  }, [visible, builds, baseColumnX, editorRef, clearCards])
+  }, [visible, builds, baseColumnX, deckShapeId, editorRef, clearCards])
 
   useEffect(() => clearCards, [clearCards])
 
@@ -235,7 +250,9 @@ export function useEditBridge(
     bridgeError: error,
     bridgeBuilds: builds,
     /** How far the compare column moves out while the bridge is open. */
-    bridgeColumnOffset: visible ? bridgeGapWidth(builds.length) : 0,
+    bridgeColumnOffset: visible && !deckShapeId ? bridgeGapWidth(builds.length) : 0,
+    /** How tall a gap a deck needs between itself and the old deck below. */
+    bridgeDeckGapY: visible && deckShapeId ? deckBridgeGapHeight(builds.length) : 0,
     toggleEditBridge: toggle,
     handOffCleanup,
     /** The interval being read, for a control that has to say so. */

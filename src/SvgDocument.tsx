@@ -129,7 +129,7 @@ import { useDocAutoOpen } from './hooks/useDocAutoOpen'
 import { usePanMode } from './hooks/usePanMode'
 import { usePanPerfLog, useLongTaskProfileLog } from './hooks/usePanPerfLog'
 import { STORE_WS, LICENSE_KEY as CFG_LICENSE_KEY } from './activeConfig'
-import { useShadowOverlay, compareColumnX } from './hooks/useShadowOverlay'
+import { useShadowOverlay, compareColumnX, isDeckDocument } from './hooks/useShadowOverlay'
 import { useEditBridge } from './hooks/useEditBridge'
 import { useDividerDiff } from './hooks/useDividerDiff'
 import { useWholeDocumentDiff } from './hooks/useWholeDocumentDiff'
@@ -583,14 +583,15 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   // therefore lands one render later, through state: the column slides out as
   // the interval loads, which is the expansion the bridge is supposed to be.
   const [bridgeColumnOffsetApplied, setBridgeColumnOffsetApplied] = useState(0)
+  const [bridgeDeckGapApplied, setBridgeDeckGapApplied] = useState(0)
   const {
     shadowTimeBounds, shadowActiveVersion, shadowLoading, shadowVisible,
     shadowColumnX, shadowYOffset, shadowLayoutError, shadowChangelog,
     hideShadowOverlay, handleShadowScrubTime, handleShadowStep, handleShadowScrubVersion, realignShadow,
-  } = useShadowOverlay(editorRef, document, projectName, shapeIdSetRef, shapeIdsArrayRef, updateCameraBoundsRef, bridgeColumnOffsetApplied, editorMounted)
+  } = useShadowOverlay(editorRef, document, projectName, shapeIdSetRef, shapeIdsArrayRef, updateCameraBoundsRef, bridgeColumnOffsetApplied, editorMounted, bridgeDeckGapApplied)
 
   const {
-    bridgeVisible, bridgeLoading, bridgeError, bridgeBuilds, bridgeColumnOffset, toggleEditBridge, handOffCleanup,
+    bridgeVisible, bridgeLoading, bridgeError, bridgeBuilds, bridgeColumnOffset, bridgeDeckGapY, toggleEditBridge, handOffCleanup,
     bridgeFromHash, bridgeToHash, bridgeUpperPinned, pinUpperToCompare,
   } = useEditBridge(
     editorRef,
@@ -598,10 +599,14 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     shadowActiveVersion?.hash ?? null,
     shadowTimeBounds?.newest?.hash ?? null,
     compareColumnX(document.pages),
+    isDeckDocument(document.pages) ? String(document.pages[0].shapeId) : null,
   )
   useEffect(() => {
     setBridgeColumnOffsetApplied(bridgeColumnOffset)
   }, [bridgeColumnOffset])
+  useEffect(() => {
+    setBridgeDeckGapApplied(bridgeDeckGapY)
+  }, [bridgeDeckGapY])
 
   useEffect(() => {
     if (initialHistoryPageHandledRef.current || editorMounted === 0) return

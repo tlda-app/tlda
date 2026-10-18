@@ -81,6 +81,14 @@ function buildLabelMap(lines: Record<string, LookupEntry>): Map<string, LookupEn
  * must not carry a second copy of this arithmetic: the two would drift and the
  * cards would sit through the column.
  */
+/** A deck is one page whose source is the slides document. */
+export function isDeckDocument(pages: SvgDocument['pages']): boolean {
+  return pages.length === 1 && String(pages[0].src).includes('_tldaDeck=1')
+}
+
+/** The gap between a live deck and the old deck compared below it. */
+export const DECK_COMPARE_GAP = 120
+
 export function compareColumnX(pages: SvgDocument['pages']): number {
   if (pages.length === 0) return 0
   const firstPage = pages[0]
@@ -106,6 +114,12 @@ export function useShadowOverlay(
    * read the editor, so they re-run on this.
    */
   editorMounted = 0,
+  /**
+   * The gap the edit bridge needs between a deck and the old deck below it. A
+   * deck compares top to bottom, so the bridge opens vertical room, not the
+   * horizontal room it opens for a page; 0 while the bridge is closed.
+   */
+  deckBridgeGapY = 0,
 ) {
   const [timeBounds, setTimeBounds] = useState<ShadowTimeBounds | null>(null)
   // activeVersion: null = showing current (no shadow column)
@@ -140,10 +154,13 @@ export function useShadowOverlay(
   const shadowTargets = layoutForRender?.targets ?? null
   const shadowLayoutError = layoutForRender?.error ?? null
   // Y offset for the shadow column — aligned to viewport center on scrub
-  const [shadowYOffset, setShadowYOffset] = useState(0)
+  const [alignedYOffset, setShadowYOffset] = useState(0)
   const [deckColumnX, setDeckColumnX] = useState<number | null>(null)
   const [alignmentError, setAlignmentError] = useState<string | null>(null)
-  const isDeck = document.pages.length === 1 && String(document.pages[0].src).includes('_tldaDeck=1')
+  const isDeck = isDeckDocument(document.pages)
+  // The bridge's room for cards, on top of the ordinary gap below a live deck.
+  const deckBridgeExtraY = isDeck && deckBridgeGapY > DECK_COMPARE_GAP ? deckBridgeGapY - DECK_COMPARE_GAP : 0
+  const shadowYOffset = alignedYOffset + deckBridgeExtraY
   // Incrementing this re-runs the alignment effect without changing activeVersion
   const [alignCounter, setAlignCounter] = useState(0)
   // Changelog dots are absent until event history is available through the
@@ -206,7 +223,8 @@ export function useShadowOverlay(
   }, [])
 
   const columnX = useMemo(
-    () => (isDeck ? (deckColumnX ?? document.pages[0].bounds.x) : compareColumnX(document.pages)) + columnXOffset,
+    // A deck keeps its slide-by-slide x alignment while the bridge is open.
+    () => isDeck ? (deckColumnX ?? document.pages[0].bounds.x) : compareColumnX(document.pages) + columnXOffset,
     [document.pages, columnXOffset, isDeck, deckColumnX],
   )
 
@@ -269,7 +287,7 @@ export function useShadowOverlay(
     if (isDeck) {
       setDeckColumnX(null)
       const current = editor.getShape(pages[0].shapeId as TLShapeId) as any
-      setShadowYOffset((current?.props.h ?? document.pages[0].bounds.height) + 120)
+      setShadowYOffset((current?.props.h ?? document.pages[0].bounds.height) + DECK_COMPARE_GAP)
     }
     const tryAlign = () => {
       if (cancelled) return

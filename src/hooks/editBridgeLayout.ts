@@ -70,6 +70,37 @@ export function cardLayout(index: number, originX: number, originY: number) {
   }
 }
 
+/**
+ * Where a deck bridge's cards go: ONE ROW, left to right, in the gap between
+ * the live deck and the old deck below it. A deck compares top to bottom with
+ * its slides aligned by id, so the gap that opens is vertical and the cards
+ * stay in line with the slides they describe.
+ */
+export function deckCardLayout(index: number, originX: number, originY: number) {
+  return {
+    x: originX + index * (EDIT_CARD_W + CARD_GAP_X),
+    y: originY,
+  }
+}
+
+/**
+ * Where a deck bridge's row of cards starts: just under the live deck, at the
+ * left edge of what the reader is looking at when the bridge opens.
+ */
+export function deckCardOrigin(liveBottom: number, viewportLeft: number) {
+  return { x: viewportLeft + CARD_GAP_X, y: liveBottom + CARD_GAP_Y }
+}
+
+/**
+ * The vertical gap between the live deck and the old deck while the bridge is
+ * open: one card high, with a margin above and below. Zero when there is
+ * nothing to show.
+ */
+export function deckBridgeGapHeight(count: number): number {
+  if (count <= 0) return 0
+  return EDIT_CARD_H + CARD_GAP_Y * 2
+}
+
 /** The extra width the compare column moves out by to make room for cards. */
 export function bridgeGapWidth(count: number): number {
   if (count <= 0) return 0

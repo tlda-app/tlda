@@ -1,0 +1,130 @@
+/**
+ * The edit bridge on a deck.
+ *
+ * A deck compares top to bottom: the old deck sits below the live one with its
+ * slides aligned by id. The bridge used to assume side-by-side columns, which
+ * moved a deck's old column 340 px sideways, losing the alignment, and put the
+ * cards at the right end of the slide strip. For a deck the cards go in one row
+ * in a gap between the two decks sized to hold them; a page keeps its column.
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Editor } from 'tldraw'
+import type { SvgDocument } from '../src/svgDocumentLoader'
+import { EDIT_CARD_H, EDIT_CARD_W } from '../shared/edit-card-metrics.mjs'
+import { CARD_GAP_X, CARD_GAP_Y, cardLayout, deckBridgeGapHeight, deckCardLayout, deckCardOrigin } from '../src/hooks/editBridgeLayout'
+
+const box = (x: number, y: number) => ({ left: x, top: y, right: x + EDIT_CARD_W, bottom: y + EDIT_CARD_H })
+const overlap = (a: ReturnType<typeof box>, b: ReturnType<typeof box>) =>
+  a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+test('deck cards sit in one row, apart from each other, inside the gap between the decks', () => {
+  const liveBottom = 1000
+  const gap = deckBridgeGapHeight(4)
+  const oldTop = liveBottom + gap
+  const origin = deckCardOrigin(liveBottom, 5000)
+  const cards = [0, 1, 2, 3].map(i => deckCardLayout(i, origin.x, origin.y))
+  assert.deepEqual(origin, { x: 5000 + CARD_GAP_X, y: liveBottom + CARD_GAP_Y }, 'the row starts under the live deck, at the reader\'s left edge')
+  for (const [i, a] of cards.entries()) {
+    assert.equal(a.y, cards[0].y, 'one row')
+    assert.ok(a.y >= liveBottom && a.y + EDIT_CARD_H <= oldTop, 'between the two decks')
+    for (const b of cards.slice(i + 1)) assert.ok(!overlap(box(a.x, a.y), box(b.x, b.y)), 'cards do not overlap')
+  }
+  assert.equal(cards[1].x - cards[0].x, EDIT_CARD_W + CARD_GAP_X, 'neighbours are one card and a gap apart')
+  assert.equal(deckBridgeGapHeight(0), 0, 'no builds, no gap')
+})
+
+test('a page bridge keeps its column of cards', () => {
+  assert.deepEqual(cardLayout(0, 400, -100), { x: 400, y: -100 })
+  assert.deepEqual(cardLayout(2, 400, -100), { x: 400, y: -100 + 2 * (EDIT_CARD_H + CARD_GAP_Y) })
+})
+
+/** Render hooks in jsdom, as SvgDocument does, and stop what they start. */
+async function harness() {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
+  Object.assign(dom.window, { __TLDA_CONFIG__: { name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' }, store: { http: 'https://example.test', ws: 'wss://example.test' }, licenseKey: '', pages: 'store', basePath: '/' } })
+  const handlesBeforeMount = new Set(process._getActiveHandles())
+  const started: NodeJS.Timeout[] = []
+  const realSetTimeout = globalThis.setTimeout
+  const realSetInterval = globalThis.setInterval
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => { const t = realSetTimeout(...args); started.push(t); return t }) as typeof setTimeout
+  globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => { const t = realSetInterval(...args); started.push(t); return t }) as typeof setInterval
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, location: dom.window.location,
+    localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage,
+    Event: dom.window.Event, MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id), IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true } })
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(dom.window.document.getElementById('root')!)
+  return {
+    act, createElement, render: (element: React.ReactElement) => act(async () => { root.render(element) }),
+    async finish() {
+      await act(async () => { root.unmount() })
+      dom.window.close()
+      globalThis.setTimeout = realSetTimeout
+      globalThis.setInterval = realSetInterval
+      for (const t of started) clearTimeout(t)
+      for (const handle of process._getActiveHandles()) {
+        if (!handlesBeforeMount.has(handle) && handle.constructor.name === 'MessagePort') (handle as { close(): void }).close()
+      }
+    },
+  }
+}
+
+/** An editor that knows one live shape and answers everything else with nothing. */
+function fakeEditor(deckShapeId: string, deckHeight: number) {
+  const created: Array<{ id: string; x: number; y: number }> = []
+  const target: Record<PropertyKey, unknown> = {
+    getShape: (id: string) => (id === deckShapeId ? { id, props: { h: deckHeight, w: 57405 } } : undefined),
+    getShapePageBounds: (id: string) => (id === deckShapeId ? { x: 0, y: 0, w: 57405, h: deckHeight, maxY: deckHeight } : undefined),
+    getCurrentPageShapes: () => [],
+    getViewportPageBounds: () => ({ x: 5000, y: 0, w: 1000, h: 800 }),
+    getShapeUtil: () => ({}),
+    createShape: (shape: { id: string; x: number; y: number }) => { created.push({ id: shape.id, x: shape.x, y: shape.y }) },
+    store: { listen: () => () => {}, query: { records: () => ({ get: () => [] }) } },
+  }
+  const editor = new Proxy(target, { get: (t, key) => (key in t ? t[key] : () => undefined) }) as unknown as Editor
+  return { editor, created }
+}
+
+const deckPages = (h: number) => [{ shapeId: 'shape:live-deck', src: '/docs/p/x.html?_tldaDeck=1', bounds: { x: 0, y: 0, width: 57405, height: h }, source: { file: 'x.qmd' } }]
+const pagePages = [{ shapeId: 'shape:page-1', src: '/docs/p/x.pdf.png', bounds: { x: 0, y: 0, width: 800, height: 1000 }, source: { file: 'x.tex' } }]
+
+test('a deck keeps its x alignment and gains vertical room while the bridge is open; a page moves sideways', async () => {
+  const h = await harness()
+  const { useShadowOverlay } = await import('../src/hooks/useShadowOverlay')
+  const version = { hash: '39a2b9e29801cd4cdfb10c51983a76a91a7e9da6', timestamp: 1 }
+  const ids = { set: { current: new Set() }, arr: { current: [] }, cam: { current: null } }
+  let latest: ReturnType<typeof useShadowOverlay> | null = null
+  const editorRef: { current: Editor | null } = { current: null }
+  function Probe(props: { pages: unknown[]; xOffset: number; gapY: number }) {
+    latest = useShadowOverlay(editorRef, { name: 'd', format: 'slides', pages: props.pages } as unknown as SvgDocument, 'd', ids.set, ids.arr, ids.cam, props.xOffset, 1, props.gapY)
+    return null
+  }
+  const deck = fakeEditor('shape:live-deck', 1000)
+  editorRef.current = deck.editor
+  await h.render(h.createElement(Probe, { pages: deckPages(1000), xOffset: 0, gapY: 0 }))
+  await h.act(async () => { latest!.handleShadowScrubVersion(version) })
+  const closed = { x: latest!.shadowColumnX, y: latest!.shadowYOffset }
+  assert.equal(closed.y, 1000 + 120, 'the old deck sits 120 below the live one')
+  // The bridge is open: SvgDocument passes the card-gap width as the column offset for a page, 0 for a deck, and the gap for a deck.
+  await h.render(h.createElement(Probe, { pages: deckPages(1000), xOffset: 340, gapY: deckBridgeGapHeight(3) }))
+  assert.equal(latest!.shadowColumnX, closed.x, 'a deck keeps its slide-by-slide x alignment')
+  assert.equal(latest!.shadowYOffset, 1000 + deckBridgeGapHeight(3), 'the gap between the decks is sized to hold the cards')
+  await h.render(h.createElement(Probe, { pages: deckPages(1000), xOffset: 0, gapY: 0 }))
+  assert.equal(latest!.shadowYOffset, closed.y, 'closing the bridge puts the old deck back')
+  await h.render(h.createElement(Probe, { pages: pagePages, xOffset: 340, gapY: deckBridgeGapHeight(3) }))
+  assert.equal(latest!.shadowColumnX, 800 + 48 + 340, 'a page still moves its column out by the offset')
+  await h.finish()
+})
+
