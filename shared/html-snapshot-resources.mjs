@@ -1,5 +1,10 @@
 /** Shared carried-snapshot operations. Self-contained for the admitted iframe. */
 export function snapshotResources(host, loadBlob) {
+  // Whether a computed box-shadow or text-shadow value paints anything: `none`, or only
+  // shadows whose colour has alpha 0 (Quarto's table cells carry
+  // `rgba(0, 0, 0, 0) 0 0 0 9999px inset`), paint nothing.
+  const paintsShadow = value => value !== 'none'
+    && value.split(/,(?![^(]*\))/).some(part => !/rgba\([^)]*,\s*0(?:\.0+)?\s*\)|transparent/.test(part))
   const absoluteCssUrls = (css, base) => css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (match, quote, ref) => {
     if (/^(data:|[a-z]+:|#)/i.test(ref)) return match
     return `url(${quote}${new URL(ref, base).href}${quote})`
@@ -178,7 +183,7 @@ export function snapshotResources(host, loadBlob) {
           // Rectangles cannot certify paint outside layout boxes. Refuse the
           // unsupported spill instead of opening Writing with guessed bounds.
           const colorFilter = /^(?:(?:invert|brightness|contrast|grayscale|hue-rotate|opacity|saturate|sepia)\([^)]*\)\s*)+$/
-          if (style.boxShadow !== 'none' || style.textShadow !== 'none'
+          if (paintsShadow(style.boxShadow) || paintsShadow(style.textShadow)
             || (style.filter !== 'none' && !colorFilter.test(style.filter))
             || (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0)) {
             throw new Error('The carried document has shadow, filter or outline paint outside supported layout bounds.')
@@ -187,7 +192,7 @@ export function snapshotResources(host, loadBlob) {
             const paint = measured.defaultView.getComputedStyle(element, pseudo)
             if (!paint.content || paint.content === 'none' || paint.content === 'normal' || paint.display === 'none') continue
             if (paint.position === 'absolute' || paint.position === 'fixed' || paint.transform !== 'none'
-              || /url\(/i.test(paint.content) || paint.boxShadow !== 'none' || paint.textShadow !== 'none'
+              || /url\(/i.test(paint.content) || paintsShadow(paint.boxShadow) || paintsShadow(paint.textShadow)
               || (paint.filter !== 'none' && !colorFilter.test(paint.filter))
               || ['marginLeft', 'marginRight', 'marginTop', 'marginBottom'].some(key => parseFloat(paint[key]) < 0)) {
               throw new Error('The carried document has pseudo-element paint outside supported layout bounds.')
