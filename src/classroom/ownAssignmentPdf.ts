@@ -10,7 +10,9 @@ import { whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { capturePrivatePage } from './privatePageCapture'
 import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
 
-interface StickyRoot { shapePath: string; shapeId: string; recordingId: string; documentKey: string; problemId: string }
+/** Which layer a sticky was read from: the student's own, or the instructor's. Absent in an older archive. */
+type StickySide = 'instructor' | 'student'
+interface StickyRoot { shapePath: string; shapeId: string; recordingId: string; documentKey: string; problemId: string; side?: StickySide }
 interface OwnExportRow {
   assignmentId: string; studentId: string; contentRef: string; feedbackDirectory: string
   issues: string[]; recordings: string[]; stickyRoots: StickyRoot[]
@@ -135,9 +137,19 @@ export function feedbackPageLabels(allowDraftFeedback: boolean) {
     : { document: 'Returned text feedback', title: 'Returned feedback', section: 'Returned text feedback', unresolved: 'Returned text feedback has unresolved resources.' }
 }
 
-/** What a sticky's line in the feedback list is called: an instructor's PDF may carry a sticky that was never returned. */
-export function stickyItemHeading(root: { shape: { meta?: { thread?: unknown; marks?: unknown } } }, allowDraftFeedback: boolean) {
-  return allowDraftFeedback && !root.shape.meta?.thread ? 'Draft item, not yet returned,' : 'Returned item'
+/**
+ * What a sticky's line in the feedback list is called. The student's own PDF holds only returned
+ * work. An instructor's PDF also holds sticky from both layers, and the direction decides the
+ * name: an instructor's unreturned marks are a draft, a student's unsent reply is the student's
+ * draft, and a thread copy is returned feedback in the student's layer but a student's reply in
+ * the instructor's. A sticky whose layer is not known is not given a name that claims a direction.
+ */
+export function stickyItemHeading(root: { side?: StickySide; shape: { meta?: { thread?: unknown; marks?: unknown; sendTo?: unknown } } }, allowDraftFeedback: boolean) {
+  if (!allowDraftFeedback) return 'Returned item'
+  const meta = root.shape.meta
+  if (root.side === 'student') return meta?.thread ? 'Returned item' : meta?.sendTo ? "Student's draft reply, not yet sent" : 'Feedback item'
+  if (root.side === 'instructor') return meta?.thread ? 'Student reply' : meta?.marks ? 'Draft item, not yet returned,' : 'Feedback item'
+  return 'Feedback item'
 }
 
 export function feedbackItemHeading(item: { title: string; visibility: string }, allowDraftFeedback: boolean) {

@@ -154,7 +154,10 @@ export async function buildClassroomExport({ store, principal, course, students,
               const identity = identityOf(shape)
               if (shape.type === 'av-sticky' && identity?.assignmentId === assignment.id && identity.studentId === student.id) {
                 if (!doc || shape.props?.doc !== doc) row.issues.push(`Returned item ${shape.id} has no matching configured recording document and could not be exported.`)
-                else roots.push({ shape, room })
+                // Which side of the exchange the sticky sits on, from the room it was read in: this
+                // student's own layer, or another person's (the instructor's). Only this
+                // two-valued fact leaves the room, never whose layer it was.
+                else roots.push({ shape, room, side: owner.studentId === student.id ? 'student' : 'instructor' })
               }
             }
           }
@@ -204,7 +207,7 @@ export async function buildClassroomExport({ store, principal, course, students,
               const shapePath = `${auxiliary}/stickies/${encodeURIComponent(rootShape.shape.id)}.json`
               files[shapePath] = strToU8(JSON.stringify(rootShape.shape))
               row.stickyRoots.push({ shapePath, shapeId: rootShape.shape.id, recordingId: rootShape.shape.props.recordingId,
-                documentKey: doc, problemId: identityOf(rootShape.shape).problemId })
+                documentKey: doc, problemId: identityOf(rootShape.shape).problemId, side: rootShape.side })
             } catch (error) { row.issues.push(error.message) }
           }
         } catch (error) { row.issues.push(`Feedback recordings could not be exported: ${error.message}`) }

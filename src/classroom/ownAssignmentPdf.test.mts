@@ -120,8 +120,13 @@ check(feedbackPageLabels(false).title === 'Returned feedback' && feedbackPageLab
 check(feedbackItemHeading({ title: 'Note', visibility: 'instructor-draft' }, true) === 'Note (draft, not yet returned)', 'an unreturned note says so in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, true) === 'Note', 'a returned note is unlabelled in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, false) === 'Note', 'the student heading is just the title')
-// A sticky's line in the feedback list: only a returned copy (it carries `meta.thread`) is called returned.
-check(stickyItemHeading({ shape: { meta: { thread: { problemId: 'p1' } } } }, true) === 'Returned item', 'a returned sticky is a returned item in the instructor PDF')
-check(stickyItemHeading({ shape: { meta: { marks: { problemId: 'p2' } } } }, true) === 'Draft item, not yet returned,', 'a sticky with no thread is a draft item in the instructor PDF')
-check(stickyItemHeading({ shape: { meta: { thread: {} } } }, false) === 'Returned item' && stickyItemHeading({ shape: {} }, false) === 'Returned item', 'the student PDF calls every item returned')
+// A sticky's line in the feedback list depends on which layer it was read from.
+const stickyOf = (side: 'instructor' | 'student' | undefined, meta: Record<string, unknown>) => ({ side, shape: { meta } })
+check(stickyItemHeading(stickyOf('instructor', { marks: {} }), true) === 'Draft item, not yet returned,', 'an instructor draft is a draft item')
+check(stickyItemHeading(stickyOf('student', { thread: {} }), true) === 'Returned item', 'returned feedback in the student layer is a returned item')
+check(stickyItemHeading(stickyOf('student', { sendTo: {} }), true) === "Student's draft reply, not yet sent", "an unsent student reply is the student's draft")
+check(stickyItemHeading(stickyOf('instructor', { thread: {} }), true) === 'Student reply', 'a delivered reply in the instructor layer is a student reply')
+check(stickyItemHeading(stickyOf(undefined, { thread: {} }), true) === 'Feedback item' && stickyItemHeading(stickyOf(undefined, { marks: {} }), true) === 'Feedback item', 'an older archive without a side is never called returned or draft')
+check(stickyItemHeading(stickyOf('student', { marks: {} }), true) === 'Feedback item', 'marks in the student layer carry no direction, so none is claimed')
+check(stickyItemHeading(stickyOf('instructor', { marks: {} }), false) === 'Returned item' && stickyItemHeading(stickyOf(undefined, { thread: {} }), false) === 'Returned item', 'the student PDF calls every item returned')
 console.log('own and instructor PDF archive loaders: PASS')
