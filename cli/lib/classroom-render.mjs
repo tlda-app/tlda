@@ -547,8 +547,11 @@ export function stageRenderedVariantAssets({ fixtureDir, inputFile, renderedPath
     const filesMatch = cleanReference.match(/^([^/]+_files)(\/.*)?$/)
     if (!filesMatch) return match
 
-    const sourceAssets = path.join(bookDir, path.relative(fixtureDir, sourceDir), filesMatch[1])
-    if (!fs.existsSync(sourceAssets)) return match
+    // Quarto moves a chapter's `_files` into the book output, except when knitr
+    // caches a chunk (`cache: true`): the figures then stay beside the source.
+    const sourceAssets = [path.join(bookDir, path.relative(fixtureDir, sourceDir), filesMatch[1]), path.join(sourceDir, filesMatch[1])]
+      .find(candidate => fs.existsSync(candidate))
+    if (!sourceAssets) return match
     let destinationName = copied.get(filesMatch[1])
     if (!destinationName) {
       destinationName = `${variantStem}_files`
