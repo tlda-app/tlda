@@ -274,8 +274,11 @@ async function copyHandoutReferences({ source, output, checkout, handoutRoot }) 
     const text = await readFile(current.output, 'utf8')
     const { images, includes, filters } = parseQmdReferences(text)
     for (const ref of [...new Set([...images, ...includes])]) {
-      const sourceDependency = resolve(dirname(current.source), ref)
-      const outputDependency = resolve(dirname(current.output), ref)
+      // A leading slash names the Quarto project root: the source checkout
+      // here, and the handout directory in the archive.
+      const rootRelative = ref.startsWith('/')
+      const sourceDependency = rootRelative ? resolve(checkout, `.${ref}`) : resolve(dirname(current.source), ref)
+      const outputDependency = rootRelative ? resolve(handoutRoot, `.${ref}`) : resolve(dirname(current.output), ref)
       if (!within(checkout, sourceDependency) || !within(handoutRoot, outputDependency)) {
         throw new Error(`handout dependency escapes the assignment source: ${ref}`)
       }

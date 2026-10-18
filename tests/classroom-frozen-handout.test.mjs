@@ -159,3 +159,20 @@ test('freeze selects the successful source lifecycle revision, independent of cu
 test('old frozen records without a student template file refuse instead of reading current mainFile', async () => {
   await assert.rejects(classroomTemplateSource('old-assignment', 'old-frozen-revision'), /old-assignment: frozen revision old-frozen-revision names no student template file/)
 })
+
+test('archive carries a root-relative include (/dir/file.qmd) from the project root, not the filesystem root', async t => {
+  const { git, commit, loadLifecycle } = await sourceStore(t)
+  const master = '---\ntitle: Root include\n---\n{{< include shared/code.qmd >}}\n'
+  const tree = await commit({
+    [MASTER.replace('master', 'master')]: master,
+    'homework/shared/code.qmd': '{{< include /shared/style.qmd >}}\n',
+    'shared/style.qmd': 'shared style\n',
+    [GENERATOR]: generator,
+  })
+  const revision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${tree}`)
+  await git.advanceHead('assignment-source', revision, null)
+  await git.markBuilt('assignment-source', revision, null)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  const archive = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  assert.equal(strFromU8(archive['master/shared/style.qmd']), 'shared style\n')
+})
