@@ -587,7 +587,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     shadowTimeBounds, shadowActiveVersion, shadowLoading, shadowVisible,
     shadowColumnX, shadowYOffset, shadowLayoutError, shadowChangelog,
     hideShadowOverlay, handleShadowScrubTime, handleShadowStep, handleShadowScrubVersion, realignShadow,
-  } = useShadowOverlay(editorRef, document, projectName, shapeIdSetRef, shapeIdsArrayRef, updateCameraBoundsRef, bridgeColumnOffsetApplied)
+  } = useShadowOverlay(editorRef, document, projectName, shapeIdSetRef, shapeIdsArrayRef, updateCameraBoundsRef, bridgeColumnOffsetApplied, editorMounted)
 
   const {
     bridgeVisible, bridgeLoading, bridgeError, bridgeBuilds, bridgeColumnOffset, toggleEditBridge, handOffCleanup,

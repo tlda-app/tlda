@@ -1,0 +1,69 @@
+/**
+ * A deck's history column sits below the live deck (current height + 120),
+ * also when history is opened from a URL.
+ *
+ * History opened from a URL commits a version on the first render, before the
+ * editor exists. The alignment effects read the editor, so they did nothing
+ * then and, on the next pass, nothing re-ran them: the old deck stayed at
+ * y = 0, drawn over the live deck. This renders the hook the way SvgDocument
+ * does, commits a version with no editor, then makes the editor available and
+ * bumps `editorMounted`, as SvgDocument does when tldraw mounts.
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type { Editor } from 'tldraw'
+import type { SvgDocument } from '../src/svgDocumentLoader'
+
+test('a deck history column is moved below the live deck once the editor mounts', async () => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
+  Object.assign(dom.window, { __TLDA_CONFIG__: { name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' }, store: { http: 'https://example.test', ws: 'wss://example.test' }, licenseKey: '', pages: 'store', basePath: '/' } })
+  Object.assign(globalThis, {
+    window: dom.window, document: dom.window.document, location: dom.window.location,
+    localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage,
+    Event: dom.window.Event, MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id), IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/125 Safari/537.36', maxTouchPoints: 0, sendBeacon: () => true } })
+  globalThis.fetch = (async () => new Response('{}', { status: 404 })) as typeof fetch
+  const React = await import('react')
+  Object.assign(globalThis, { React })
+  const { act, createElement } = React
+  const { createRoot } = await import('react-dom/client')
+  const { useShadowOverlay } = await import('../src/hooks/useShadowOverlay.ts')
+
+  const deckShapeId = 'shape:live-deck'
+  const document_ = {
+    name: 'deck', format: 'slides',
+    pages: [{ shapeId: deckShapeId, src: '/docs/deck/x.html?_tldaDeck=1', bounds: { x: 0, y: 0, width: 57405, height: 1690 }, source: { file: 'x.qmd' } }],
+  }
+  // An editor that knows the live deck and nothing else. Any other call is a
+  // no-op, which is all the page column needs to stay inert here.
+  const editor = new Proxy({
+    getShape: (id: string) => (id === deckShapeId ? { id, props: { h: 1690, w: 57405 } } : undefined),
+    getCurrentPageShapes: () => [],
+    getViewportPageBounds: () => ({ x: 0, y: 0, w: 1000, h: 800 }),
+    getShapePageBounds: () => null,
+    getShapeUtil: () => ({}),
+    store: { listen: () => () => {}, query: { records: () => ({ get: () => [] }) } },
+  }, { get: (target: Record<PropertyKey, unknown>, key) => (key in target ? target[key] : () => undefined) }) as unknown as Editor
+  const editorRef = { current: null as Editor | null }
+  let latest: ReturnType<typeof useShadowOverlay> | null = null
+  function Harness({ mounted }: { mounted: number }) {
+    latest = useShadowOverlay(editorRef, document_ as unknown as SvgDocument, 'deck', { current: new Set() }, { current: [] }, { current: null }, 0, mounted)
+    return null
+  }
+  const container = document.getElementById('root')!
+  const root = createRoot(container)
+  await act(async () => { root.render(createElement(Harness, { mounted: 0 })) })
+  await act(async () => { latest!.handleShadowScrubVersion({ hash: '39a2b9e29801cd4cdfb10c51983a76a91a7e9da6', timestamp: 1 }) })
+  assert.equal(latest!.shadowYOffset, 0, 'with no editor there is nothing to measure yet')
+  editorRef.current = editor
+  await act(async () => { root.render(createElement(Harness, { mounted: 1 })) })
+  assert.equal(latest!.shadowYOffset, 1690 + 120, 'the old deck sits below the live deck, 120 under its bottom edge')
+  await act(async () => { root.unmount() })
+})

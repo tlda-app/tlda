@@ -100,6 +100,12 @@ export function useShadowOverlay(
    * where the ordinary side-by-side compare puts it.
    */
   columnXOffset = 0,
+  /**
+   * Changes when the editor becomes available. History opened from a URL
+   * commits a version before the editor exists, and the alignment effects
+   * read the editor, so they re-run on this.
+   */
+  editorMounted = 0,
 ) {
   const [timeBounds, setTimeBounds] = useState<ShadowTimeBounds | null>(null)
   // activeVersion: null = showing current (no shadow column)
@@ -300,7 +306,7 @@ export function useShadowOverlay(
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [committedVersion?.hash, projectName, alignCounter, isDeck])
+  }, [committedVersion?.hash, projectName, alignCounter, isDeck, editorMounted])
 
   // Align shadow column Y to viewport center using SyncTeX label matching.
   // 1. Find the source line nearest to the viewport center in the current doc's lookup.
@@ -413,7 +419,7 @@ export function useShadowOverlay(
       cancelled = true
       if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [committedVersion?.hash, projectName, alignCounter, document.format, document.source?.format, document.source?.renderer])
+  }, [committedVersion?.hash, projectName, alignCounter, editorMounted, document.format, document.source?.format, document.source?.renderer])
 
   // Re-evaluate the gate below when login, register, or device-ready
   // lands: identity lives in module state that resolves after mount, and
