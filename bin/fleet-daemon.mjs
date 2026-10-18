@@ -847,8 +847,29 @@ async function loadLocallyBoundProjects() {
 // failed link leaves nothing behind. A link that half-succeeds and leaves the
 // paper starting from version one is the old broken behaviour wearing a success
 // message.
+// A link may name the server the caller's HTTP calls went to, and the seed push
+// goes there. The pushed history is then adopted, and the source binding
+// registered, through this daemon's own server (`adopt-shadow-history-ref` and
+// `source-bindings-set` below), so a link to any other server pushes and then
+// fails with "Project not found". Linking through a daemon to a different
+// server is not currently supported; it is refused before anything is pushed or
+// bound, naming both servers. Compared by origin, so a trailing slash, host
+// case or a spelled-out default port is the same server.
+function serverOrigin(value) {
+  try { return new URL(value).origin } catch { return String(value) }
+}
+
+function assertLinkNamesThisDaemonsServer(project, named) {
+  if (!named || serverOrigin(named) === serverOrigin(SERVER)) return
+  throw new Error(`${project} was not linked and nothing was pushed: this command names server ${named}, `
+    + `but this daemon (environment ${ACTIVE_ENV}, machine ${MACHINE_ID}, socket ${LOCAL_RPC_SOCKET}) serves ${SERVER}. `
+    + 'Linking through a daemon to a different server is not currently supported, because adoption and the source binding go through the daemon\'s own server. '
+    + `To link to ${named}, run under a daemon that serves it (set TLDA_ENV and TLDA_CONFIG_DIR for that environment).`)
+}
+
 async function rpcLinkProjectSource({ project, sourceDir, projectMetadata = null, kind = null, remote = null, mirrorMode = null, sourceOwner = null, seedBranch = null, seedRevision = 'HEAD', documentRoots = null, forceRebuild = false, acceptContainedServerHistory = false, preflightOnly = false, server = null, token = null }) {
   if (!project || !sourceDir) throw new Error('project and sourceDir are required')
+  assertLinkNamesThisDaemonsServer(project, server)
 
   const status = sourceSync.bindingStatus(project, sourceDir)
   if (preflightOnly || projectMetadata?.name !== project) {

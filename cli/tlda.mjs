@@ -4036,6 +4036,15 @@ async function cmdClassroomSetup() {
   }
 
   console.log(`Working in ${outDir}`)
+  // The first daemon call comes after the renders, which take tens of minutes.
+  // A daemon that does not serve `--server` refuses the link then, so ask it
+  // now: the daemon checks the named server before it reads anything else.
+  await callLocalDaemonLifecycle('project-source-link', {
+    project: sourceDocKey,
+    sourceDir: join(outDir, '.classroom-projects', sourceDocKey),
+    preflightOnly: true,
+    server: getFlag('server') || null,
+  })
   const rendered = await renderHomeworkVariants({
     sourceRoot: homeworkRoot,
     outDir,
