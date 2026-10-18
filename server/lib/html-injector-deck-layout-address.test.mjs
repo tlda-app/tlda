@@ -76,7 +76,7 @@ function stubDeck(count) {
     getIndices: section => (section ? section.at : { h: current, v: 0 }),
     setCurrentScrollPage: (section, index) => { current = index; moves.push([section.id, index]) },
   }
-  return { sections, pages, Reveal, moves, current: () => sections[current].id, reset: () => { current = 0 } }
+  return { sections, pages, Reveal, moves, current: () => sections[current].id, reset: () => { current = 0 }, goTo: i => { current = i } }
 }
 
 function bridgeContext(deck, { scrollView = true } = {}) {
@@ -128,4 +128,15 @@ test('nothing is held for the first page, before any address, or outside scroll 
   outside.address({ indexh: 1, indexv: 0 })
   paged.reset()
   assert.equal(outside.hold(paged.sections[0]), false, 'a deck that is not in scroll view keeps reveal\'s own address')
+})
+
+test('the latest address is held even when reveal is already on that page', () => {
+  const deck = stubDeck(6)
+  const bridge = bridgeContext(deck)
+  bridge.address({ indexh: 1, indexv: 1 }) // page 3 is addressed and current
+  deck.goTo(5) // reveal is on page 5 without the bridge having been asked
+  bridge.address({ indexh: 2, indexv: 1 }) // the parent addresses page 5: nothing to move
+  deck.reset() // a layout pass puts reveal back on the first page
+  assert.equal(bridge.hold(deck.sections[0]), true)
+  assert.equal(deck.current(), 'slide-5', 'reveal is back on the page addressed last, not the one before')
 })

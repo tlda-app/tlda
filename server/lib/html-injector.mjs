@@ -1916,8 +1916,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (!data || data.indexh === undefined || data.indexh === null) return;
     if (!Reveal.isScrollView || !Reveal.isScrollView() || !Reveal.setCurrentScrollPage) return;
     var found = deckPageAtAddress(data.indexh, data.indexv || 0);
+    // Hold what the parent last addressed even when reveal is already there.
+    if (found) deckHeld = { section: found.section, index: found.index };
     if (!found || Reveal.getCurrentSlide() === found.section) return;
-    deckHeld = { section: found.section, index: found.index };
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
   }
 
