@@ -30,6 +30,8 @@ const ROOM = `doc-book::student::${ADA}`
 // The instructor's own layer over the same book: a student-overlay room whose owner is the marker.
 const PROF = `${COURSE}:prof`
 const PROF_ROOM = `doc-book::student::${PROF}`
+// A room owned by someone who is neither this student nor an instructor of the course.
+const STRANGER_ROOM = `doc-book::student::${COURSE}:cy`
 const REF = student => `submission-${ASSIGNMENT}-${student}`
 
 const principals = {
@@ -88,12 +90,14 @@ function fixture() {
     'recordings/rec-draft.json': recording('rec-draft', 'draft', PROF_ROOM),
     'recordings/rec-reply-unsent.json': recording('rec-reply-unsent', 'unsent reply', ROOM),
     'recordings/rec-reply-sent.json': recording('rec-reply-sent', 'delivered reply', PROF_ROOM),
+    'recordings/rec-stranger.json': recording('rec-stranger', 'stranger', STRANGER_ROOM),
   })
   // Each sticky sits in the layer it really lives in: the returned copy and an unsent reply in
   // the student's, the working draft and a delivered reply in the instructor's.
   const shapesByRoom = {
     [ROOM]: [sticky('shape:returned', 'rec-returned', { thread: identity }), sticky('shape:reply-unsent', 'rec-reply-unsent', { sendTo: identity })],
     [PROF_ROOM]: [sticky('shape:draft', 'rec-draft', { marks: identity }), sticky('shape:reply-sent', 'rec-reply-sent', { thread: identity })],
+    [STRANGER_ROOM]: [sticky('shape:stranger', 'rec-stranger', { marks: identity })],
   }
   return { root, store, shapesByRoom, close() { for (const name of [REF(ADA), REF(BIKO), SOLUTIONS]) setProjectPathOverride(name); store.db.close(); rmSync(root, { recursive: true, force: true }) } }
 }
@@ -103,7 +107,7 @@ async function call(world, path, who) {
   app.use('/api/classroom', createClassroomRouter({
     store: world.store,
     resolvePrincipal: req => principals[req.headers['x-test-principal']] || null,
-    listFeedbackRooms: async studentId => (studentId === ADA ? [ROOM, PROF_ROOM] : []),
+    listFeedbackRooms: async studentId => (studentId === ADA ? [ROOM, PROF_ROOM, STRANGER_ROOM] : []),
     readRoomRecords: async room => world.shapesByRoom[room] || [],
     resolveSubmissionBuild: async () => ({ buildStatus: 'success', buildAt: null }),
   }))
@@ -172,7 +176,7 @@ test('the instructor archive carries the draft mark and note the student\'s own 
     const ownRow = (await call(world, ownPath, 'ada')).manifest.submissions[0]
     assert.deepEqual(instructorRow.feedback.map(note => `${note.title}:${note.visibility}`).sort(), ['Draft note:instructor-draft', 'Returned note:returned'])
     assert.deepEqual(ownRow.feedback.map(note => `${note.title}:${note.visibility}`), ['Returned note:returned'])
-    assert.deepEqual(instructorRow.stickyRoots.map(root => root.shapeId).sort(), ['shape:draft', 'shape:reply-sent', 'shape:reply-unsent', 'shape:returned'])
+    assert.deepEqual(instructorRow.stickyRoots.map(root => root.shapeId).sort(), ['shape:draft', 'shape:reply-sent', 'shape:reply-unsent', 'shape:returned', 'shape:stranger'])
     assert.deepEqual(ownRow.stickyRoots.map(root => root.shapeId), ['shape:returned'])
   } finally { world.close() }
 })
@@ -182,8 +186,10 @@ test('each sticky says which layer it was read from, and nothing else about whos
   try {
     const sides = row => Object.fromEntries(row.stickyRoots.map(root => [root.shapeId, root.side]))
     const instructorRow = (await call(world, instructorPath(), 'prof')).manifest.submissions[0]
-    assert.deepEqual(sides(instructorRow), { 'shape:returned': 'student', 'shape:reply-unsent': 'student', 'shape:draft': 'instructor', 'shape:reply-sent': 'instructor' })
-    assert.ok(instructorRow.stickyRoots.every(root => Object.keys(root).sort().join() === 'documentKey,problemId,recordingId,shapeId,shapePath,side'), 'the side is the only field added')
+    assert.deepEqual(sides(instructorRow), { 'shape:returned': 'student', 'shape:reply-unsent': 'student', 'shape:draft': 'instructor', 'shape:reply-sent': 'instructor', 'shape:stranger': undefined })
+    // A room owned by someone who is neither the student nor an instructor of the course carries no side at all.
+    assert.ok(!('side' in instructorRow.stickyRoots.find(root => root.shapeId === 'shape:stranger')), 'no side key for a stranger\'s room')
+    assert.ok(instructorRow.stickyRoots.filter(root => root.shapeId !== 'shape:stranger').every(root => Object.keys(root).sort().join() === 'documentKey,problemId,recordingId,shapeId,shapePath,side'), 'the side is the only field added')
     const ownRow = (await call(world, ownPath, 'ada')).manifest.submissions[0]
     assert.deepEqual(sides(ownRow), { 'shape:returned': 'student' })
   } finally { world.close() }
@@ -217,6 +223,7 @@ test('what the PDF is built from is the same as in the student\'s own export', a
       `${dir}/recordings/rec-draft.json`, `${dir}/stickies/${encodeURIComponent('shape:draft')}.json`,
       `${dir}/recordings/rec-reply-sent.json`, `${dir}/stickies/${encodeURIComponent('shape:reply-sent')}.json`,
       `${dir}/recordings/rec-reply-unsent.json`, `${dir}/stickies/${encodeURIComponent('shape:reply-unsent')}.json`,
+      `${dir}/recordings/rec-stranger.json`, `${dir}/stickies/${encodeURIComponent('shape:stranger')}.json`,
     ].sort())
   } finally { world.close() }
 })

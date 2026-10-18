@@ -73,6 +73,7 @@ function identityOf(shape) {
 /** The source export's files and accounting; no source, room or grade writes. */
 export async function buildClassroomExport({ store, principal, course, students, assignments, sourceDir, projectDir, readRoomRecords, listFeedbackRooms, resolveSubmissionBuild }) {
   const instructor = store.isInstructorOf(principal, course.id)
+  const isCourseInstructor = id => { const row = store.getInstructor(id); return Boolean(row && row.active !== 0 && row.courseId === course.id) }
   const files = {}, submissions = [], recordingIndexes = new Map()
   const exportedAt = new Date().toISOString()
   const index = [`# ${course.title}`, '', `Exported ${exportedAt}.`, '',
@@ -155,9 +156,10 @@ export async function buildClassroomExport({ store, principal, course, students,
               if (shape.type === 'av-sticky' && identity?.assignmentId === assignment.id && identity.studentId === student.id) {
                 if (!doc || shape.props?.doc !== doc) row.issues.push(`Returned item ${shape.id} has no matching configured recording document and could not be exported.`)
                 // Which side of the exchange the sticky sits on, from the room it was read in: this
-                // student's own layer, or another person's (the instructor's). Only this
-                // two-valued fact leaves the room, never whose layer it was.
-                else roots.push({ shape, room, side: owner.studentId === student.id ? 'student' : 'instructor' })
+                // student's own layer, or an active instructor of the course's. A room owned by
+                // anyone else gets no side, and the client then claims no direction. Only this fact
+                // leaves the room, never whose layer it was.
+                else roots.push({ shape, room, side: owner.studentId === student.id ? 'student' : isCourseInstructor(owner.studentId) ? 'instructor' : undefined })
               }
             }
           }

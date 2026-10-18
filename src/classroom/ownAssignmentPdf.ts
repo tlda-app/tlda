@@ -125,9 +125,12 @@ async function pdfInput(source: PdfArchiveSource, assignmentId: string, contentR
  * carries no reference to its source, so the rule is per problem: a problem with a returned copy is
  * drawn from the copy, and its working sticky is drawn only when nothing was returned for it.
  */
-export function onePerProblem<T extends { problemId: string; shape: { meta?: { marks?: unknown; thread?: unknown } } }>(roots: T[]): T[] {
-  const returned = new Set(roots.filter(root => root.shape.meta?.thread).map(root => root.problemId))
-  return roots.filter(root => root.shape.meta?.thread || !root.shape.meta?.marks || !returned.has(root.problemId))
+export function onePerProblem<T extends { problemId: string; side?: StickySide; shape: { meta?: { marks?: unknown; thread?: unknown } } }>(roots: T[]): T[] {
+  // A thread copy in the instructor's layer is a student's reply, not what Return sent, so it
+  // does not stand in for the working sticky. With no side recorded the older rule applies.
+  const isReturnedCopy = (root: T) => Boolean(root.shape.meta?.thread) && root.side !== 'instructor'
+  const returned = new Set(roots.filter(isReturnedCopy).map(root => root.problemId))
+  return roots.filter(root => isReturnedCopy(root) || !root.shape.meta?.marks || !returned.has(root.problemId))
 }
 
 /** What the text-feedback page and its items are called: an instructor's PDF may carry unreturned feedback. */

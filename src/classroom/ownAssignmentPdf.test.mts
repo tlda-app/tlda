@@ -120,6 +120,14 @@ check(feedbackPageLabels(false).title === 'Returned feedback' && feedbackPageLab
 check(feedbackItemHeading({ title: 'Note', visibility: 'instructor-draft' }, true) === 'Note (draft, not yet returned)', 'an unreturned note says so in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, true) === 'Note', 'a returned note is unlabelled in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, false) === 'Note', 'the student heading is just the title')
+// A delivered student reply (a thread copy in the instructor's layer) is not what Return sent, so it
+// must not hide the instructor's working sticky for the same problem; an older archive with no
+// side keeps the rule that a thread copy stands in for the working sticky.
+const rootOf = (side: 'instructor' | 'student' | undefined, meta: Record<string, unknown>) => ({ problemId: 'p1', side, shape: { meta } })
+check(onePerProblem([rootOf('instructor', { marks: {} }), rootOf('instructor', { thread: {} })]).length === 2, 'a delivered reply does not hide the working sticky')
+check(onePerProblem([rootOf('instructor', { marks: {} }), rootOf('student', { thread: {} })]).length === 1, 'a returned copy still stands in for the working sticky')
+check(onePerProblem([rootOf(undefined, { marks: {} }), rootOf(undefined, { thread: {} })]).length === 1, 'an older archive keeps today\'s rule')
+
 // A sticky's line in the feedback list depends on which layer it was read from.
 const stickyOf = (side: 'instructor' | 'student' | undefined, meta: Record<string, unknown>) => ({ side, shape: { meta } })
 check(stickyItemHeading(stickyOf('instructor', { marks: {} }), true) === 'Draft item, not yet returned,', 'an instructor draft is a draft item')
