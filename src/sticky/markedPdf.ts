@@ -2,6 +2,7 @@ import { Box, type Editor } from 'tldraw'
 import { PDFDocument } from 'pdf-lib'
 import { requireReadyPlayers } from './playerEditors'
 import { withEmbedCache } from './exportEmbedCache'
+import { warmSnapshotEmbeds } from './warmExport'
 
 export type PdfBounds = { x: number; y: number; w: number; h: number }
 
@@ -18,6 +19,7 @@ export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds
   // Every tile renders the same shapes, so a snapshot is embedded once for all
   // of this section's tiles and the cache is dropped when the section is done.
   await withEmbedCache(editor, async () => {
+    await warmSnapshotEmbeds(editor, shapes, signal)
     for (let top = 0; top < bounds.h; top += tileHeight) {
       signal?.throwIfAborted()
       const height = Math.min(tileHeight, bounds.h - top)

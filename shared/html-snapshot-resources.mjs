@@ -102,22 +102,29 @@ export function snapshotResources(host, loadBlob) {
   }
   /**
    * @template T
-   * @param {{cssW: number, cssH?: number, signal?: AbortSignal}} layout
-   * @param {(source: Document, frame: HTMLIFrameElement) => T | Promise<T>} read
+   * @param {{cssW: number, cssH?: number, signal?: AbortSignal, timeoutMs?: number}} layout
+   * @param {(source: Document, frame: HTMLIFrameElement, restartDeadline: (ms: number) => void) => T | Promise<T>} read
+   *   `restartDeadline(ms)` replaces the remaining deadline with `ms` from now, for a read whose
+   *   own cost it can measure once the document is laid out.
    * @returns {Promise<T>}
    */
   async function withDocument(doc, html, layout, read) {
-    const { cssW, cssH = 10, signal } = layout
+    const { cssW, cssH = 10, signal, timeoutMs = 60000 } = layout
     const frame = doc.createElement('iframe')
     frame.setAttribute('sandbox', 'allow-same-origin')
     frame.style.cssText = `position:fixed;left:-100000px;top:0;width:${cssW}px;height:${cssH}px;border:0;visibility:hidden`
-    let timer, aborted, closed = false
+    let timer, aborted, closed = false, expire
+    const restartDeadline = ms => {
+      host.clearTimeout(timer)
+      timer = host.setTimeout(() => expire(new Error('Carried document layout timed out.')), ms)
+    }
     const check = () => {
       if (closed || signal?.aborted) throw new Error('Carried document layout was cancelled.')
     }
     const loaded = new Promise(resolve => frame.addEventListener('load', resolve, { once: true }))
     const stopped = new Promise((_, reject) => {
-      timer = host.setTimeout(() => reject(new Error('Carried document layout timed out.')), 60000)
+      expire = reject
+      restartDeadline(timeoutMs)
       aborted = () => reject(new Error('Carried document layout was cancelled.'))
       signal?.addEventListener('abort', aborted, { once: true })
     })
@@ -133,7 +140,7 @@ export function snapshotResources(host, loadBlob) {
         await measured.fonts?.ready
         check()
         for (const font of measured.fonts || []) if (font.status === 'error') throw new Error('A carried document font failed to render.')
-        return read(measured, frame)
+        return read(measured, frame, restartDeadline)
       })()])
     } finally { closed = true; host.clearTimeout(timer); signal?.removeEventListener('abort', aborted); frame.remove() }
   }
