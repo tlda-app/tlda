@@ -204,6 +204,8 @@ const htmlFigureKeys = new Map<string, string>()
 const htmlFragmentStates = new Map<string, { step: number; indexh: number; indexv: number }>()
 const htmlLastLoads = new Map<string, { token: string | null; document: string }>()
 const htmlFragmentRestores = new Map<string, boolean>()
+// Where each deck frame last reported being, for bringing a reloaded copy there before it is shown.
+const htmlFrameAddresses = new Map<string, { indexh: number; indexv: number; current: number }>()
 const htmlFragmentRestoreTries = new Map<string, number>()
 
 // Post-hydration figure reconcile, called once per document from the
@@ -1596,6 +1598,7 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
         const step = Number(e.data.current) || 0
         const indexh = Number(e.data.indexh) || 0
         const indexv = Number(e.data.indexv) || 0
+        htmlFrameAddresses.set(shape.id, { indexh, indexv, current: step })
         if (step > 0) htmlFragmentStates.set(shape.id, { step, indexh, indexv })
         // Restore after a same-document reload: the fresh document reports
         // frame zero even though the presenter was further in. Replay the
@@ -2045,6 +2048,12 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
               url={urlWithParams}
               active={iframePointerActive}
               isFailed={isFailedDocumentLoad}
+              address={nextUrl => {
+                // Only a reload of the document on screen is brought to where it was.
+                const last = htmlLastLoads.get(shape.id)
+                const at = htmlFrameAddresses.get(shape.id)
+                return last && at && last.document === withoutReloadToken(nextUrl) ? at : null
+              }}
               onCommit={() => {
                 const frame = iframeRef.current
                 if (!frame) return

@@ -134,3 +134,78 @@ test('the previous frame is removed before commit and before the startup reports
     assert.equal(controller.getFrame(), next)
   } finally { controller.dispose(); dom.window.close() }
 })
+
+function addressedSetup(wait = 4000) {
+  const dom = new JSDOM('<div id="host"></div>', { url: 'https://example.test/' })
+  const host = dom.window.document.getElementById('host')!
+  const want = { indexh: 3, indexv: 1, current: 2 }
+  const commits: HTMLIFrameElement[] = []
+  const controller = createHtmlFrameController(host, {
+    onCommit: frame => { commits.push(frame) },
+    onError: () => {},
+    isFailed: () => false,
+    address: url => (url.includes('same-document') ? want : null),
+    addressWaitMs: wait,
+  })
+  const sent: Array<{ type: string; indexh?: number; indexv?: number; current?: number }> = []
+  const watch = (frame: HTMLIFrameElement) => {
+    Object.defineProperty(frame.contentWindow!, 'postMessage', { configurable: true, value: (message: any) => sent.push(message) })
+  }
+  const report = (frame: HTMLIFrameElement, data: Record<string, unknown>) =>
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data: { type: 'tlda-fragment-state', ...data }, source: frame.contentWindow }))
+  return { dom, host, want, commits, controller, sent, watch, report, close() { controller.dispose(); dom.window.close() } }
+}
+
+test('a reloaded deck is brought to where it was while hidden, and revealed only once it reports being there', async () => {
+  const s = addressedSetup()
+  try {
+    const first = s.controller.setUrl('/same-document?_tldaReload=1'); const old = s.host.lastElementChild as HTMLIFrameElement
+    old.dispatchEvent(new s.dom.window.Event('load')); await first
+    const second = s.controller.setUrl('/same-document?_tldaReload=2'); const next = s.host.lastElementChild as HTMLIFrameElement
+    s.watch(next)
+    next.dispatchEvent(new s.dom.window.Event('load'))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(next.style.visibility, 'hidden', 'the replacement stays hidden while it is not yet at the address')
+    assert.deepEqual(s.sent.slice(0, 2), [
+      { type: 'tlda-slide-goto', indexh: 3, indexv: 1 },
+      { type: 'tlda-fragment-goto', indexh: 3, indexv: 1, current: 2 },
+    ], 'the hidden replacement is addressed to the slide and fragment step the outgoing frame is on')
+    s.report(next, { indexh: 0, indexv: 0, current: 0 })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(next.style.visibility, 'hidden', 'a report from its first slide does not reveal it')
+    s.report(next, { indexh: 3, indexv: 1, current: 2 })
+    // The report that satisfies the wait is replayed to the page after commit. A browser
+    // refuses to dispatch an event that is still being dispatched, so the reveal must not
+    // happen inside the report's own dispatch or its microtasks.
+    await Promise.resolve()
+    assert.equal(next.style.visibility, 'hidden', 'not revealed within the report\'s own dispatch')
+    await second
+    assert.equal(next.style.visibility, '')
+    assert.equal(old.isConnected, false)
+    assert.equal(s.controller.getFrame(), next)
+  } finally { s.close() }
+})
+
+test('a replacement that never reports its address is still revealed after the bound', async () => {
+  const s = addressedSetup(60)
+  try {
+    const first = s.controller.setUrl('/same-document?_tldaReload=1'); s.host.lastElementChild!.dispatchEvent(new s.dom.window.Event('load')); await first
+    const second = s.controller.setUrl('/same-document?_tldaReload=2'); const next = s.host.lastElementChild as HTMLIFrameElement
+    s.watch(next)
+    next.dispatchEvent(new s.dom.window.Event('load')); await second
+    assert.equal(next.style.visibility, '')
+    assert.equal(s.controller.getFrame(), next)
+  } finally { s.close() }
+})
+
+test('a different document is revealed at once, without being addressed', async () => {
+  const s = addressedSetup()
+  try {
+    const first = s.controller.setUrl('/same-document?_tldaReload=1'); s.host.lastElementChild!.dispatchEvent(new s.dom.window.Event('load')); await first
+    const second = s.controller.setUrl('/another-document.html'); const next = s.host.lastElementChild as HTMLIFrameElement
+    s.watch(next)
+    next.dispatchEvent(new s.dom.window.Event('load')); await second
+    assert.equal(next.style.visibility, '')
+    assert.deepEqual(s.sent.filter(m => m.type.endsWith('-goto')), [], 'it is not sent to a slide address')
+  } finally { s.close() }
+})

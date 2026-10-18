@@ -1,8 +1,20 @@
+/** Where a deck frame is: the slide's address and how many of its fragments are showing. */
+export type FrameAddress = { indexh: number; indexv: number; current: number }
+
 /** One live frame, and at most one replacement being prepared behind it. */
 export function createHtmlFrameController(host: HTMLElement, options: {
   onCommit: (frame: HTMLIFrameElement) => void
   onError: (url: string, error: string) => void
   isFailed: (frame: HTMLIFrameElement) => boolean
+  /**
+   * Where the outgoing frame is, when `url` is a reload of the document it is
+   * showing. The replacement is brought to that address while it is still
+   * hidden and revealed once it reports being there, so a reader never sees it
+   * on its first slide. Null, or absent, reveals it as soon as it has loaded.
+   */
+  address?: (url: string) => FrameAddress | null
+  /** How long to wait for the replacement to report that address before revealing it anyway. */
+  addressWaitMs?: number
 }) {
   let active: HTMLIFrameElement | null = null
   let staging: HTMLIFrameElement | null = null
@@ -21,6 +33,45 @@ export function createHtmlFrameController(host: HTMLElement, options: {
   }
   view?.addEventListener('message', rememberReport)
   function discardStaging() { staging?.remove(); staging = null; reports.clear() }
+  // Address a hidden frame and wait for its own report of being there. The
+  // message is repeated because the frame's bridge may not be listening yet,
+  // and the wait is bounded so a frame that never answers is still revealed.
+  function settleAt(frame: HTMLIFrameElement, want: FrameAddress): Promise<void> {
+    return new Promise<void>(resolve => {
+      const post = () => {
+        try {
+          frame.contentWindow?.postMessage({ type: 'tlda-slide-goto', indexh: want.indexh, indexv: want.indexv }, '*')
+          frame.contentWindow?.postMessage({ type: 'tlda-fragment-goto', indexh: want.indexh, indexv: want.indexv, current: want.current }, '*')
+        } catch { /* An unreadable frame cannot be addressed; the wait below still ends. */ }
+      }
+      let timer: ReturnType<typeof setInterval> | undefined
+      let limit: ReturnType<typeof setTimeout> | undefined
+      let finished = false
+      const finish = () => {
+        if (finished) return
+        finished = true
+        clearInterval(timer)
+        clearTimeout(limit)
+        view?.removeEventListener('message', onMessage)
+        resolve()
+      }
+      const onMessage = (event: MessageEvent) => {
+        const data = event.data
+        if (data?.type !== 'tlda-fragment-state') return
+        let fromFrame = false
+        try { fromFrame = !!frame.contentWindow && event.source === frame.contentWindow } catch { /* Unreadable: not this frame. */ }
+        if (!fromFrame) return
+        // Finish in a later task, not here: the continuation replays this very
+        // report to the page after commit, and a microtask would run it while
+        // the report is still being dispatched, which the browser refuses.
+        if (Number(data.indexh) === want.indexh && (Number(data.indexv) || 0) === want.indexv && (Number(data.current) || 0) === want.current) setTimeout(finish, 0)
+      }
+      view?.addEventListener('message', onMessage)
+      timer = setInterval(post, 250)
+      limit = setTimeout(finish, options.addressWaitMs ?? 4000)
+      post()
+    })
+  }
   async function setUrl(url: string) {
     if (disposed || url === wanted) return
     wanted = url
@@ -46,6 +97,11 @@ export function createHtmlFrameController(host: HTMLElement, options: {
       if (options.isFailed(frame)) throw new Error('The server returned an error document')
       try { await frame.contentDocument?.fonts?.ready } catch { /* Cross-origin documents cannot expose readiness details. */ }
       if (!isCurrent()) return
+      const want = active ? options.address?.(url) ?? null : null
+      if (want) {
+        await settleAt(frame, want)
+        if (!isCurrent()) return
+      }
       const previous = active
       frame.style.visibility = ''
       frame.style.pointerEvents = ''
