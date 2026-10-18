@@ -156,3 +156,46 @@ finalizes a known accepted candidate or restores the prior role when acceptance
 did not occur. It never starts a new deployment. Failures name the step and
 observed state in push output and the per-SHA log. Rollback failure retains the
 prior checkout and attempt record for recovery.
+
+## Refreshing the file reader's client
+
+`role-client-refresh.mjs` replaces only the client (`app.html` and its built
+assets) in the served file-reader tree, `data/static-site`. Every other file
+stays byte for byte.
+
+On the build machine, after `pnpm run build`, assemble the new tree from a copy
+of the live tree:
+
+```sh
+node scripts/imac-role/role-client-refresh.mjs prepare --baseline <copy of live tree> \
+  --dist dist --config-dir <the tree's deployment config> --into <new dir>
+```
+
+It refuses unless the only differences are `app.html` plus added, non-map
+`assets/` files equal to the build's bytes, and unless the shell's private
+config is unchanged. It prints the baseline and prepared roots.
+
+Transfer the prepared tree beside the live one (for example with `rsync -a
+--delay-updates` to `static-site.<name>-incoming`). Then, on the role machine,
+from the installed checkout:
+
+```sh
+/opt/homebrew/bin/node ~/apps/tlda/checkout/scripts/imac-role/role-client-refresh.mjs swap \
+  --live ~/apps/tlda/data/static-site --incoming ~/apps/tlda/data/static-site.<name>-incoming \
+  --expect-live <live root> --expect-incoming <prepared root> --retained-dir ~/apps/tlda/retained/static-site
+```
+
+The swap holds the same locks as the preview integration. It refuses unless
+both roots match, and it retains the live tree under
+`<retained-dir>/<root>` before swapping. To go back:
+
+```sh
+/opt/homebrew/bin/node ~/apps/tlda/checkout/scripts/imac-role/role-client-refresh.mjs rollback \
+  --live ~/apps/tlda/data/static-site --to <retained root> --expect-live <current root> \
+  --retained-dir ~/apps/tlda/retained/static-site
+```
+
+Rollback retains the tree it replaces, too. Retained trees are not pruned
+automatically. Measured on a 2,180-file, 620 MB tree: about 1 minute to
+prepare, and about 2 minutes to swap, most of it hashing; the renames
+themselves are immediate.
