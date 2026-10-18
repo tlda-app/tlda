@@ -1,6 +1,7 @@
 import { Box, type Editor } from 'tldraw'
 import { PDFDocument } from 'pdf-lib'
 import { requireReadyPlayers } from './playerEditors'
+import { withEmbedCache } from './exportEmbedCache'
 
 export type PdfBounds = { x: number; y: number; w: number; h: number }
 
@@ -14,19 +15,23 @@ export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds
   // detach ink from the words it marks. Long answers continue on later pages.
   const pointsPerPixel = 0.75, margin = 18, pageHeight = 792
   const tileHeight = (pageHeight - 2 * margin) / pointsPerPixel
-  for (let top = 0; top < bounds.h; top += tileHeight) {
-    signal?.throwIfAborted()
-    const height = Math.min(tileHeight, bounds.h - top)
-    const image = await editor.toImage(shapes, {
-      bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
-      format: 'png', background: true, strict: true, signal, padding: 0, scale: 1, pixelRatio: 2,
-    })
-    signal?.throwIfAborted()
-    const png = await pdf.embedPng(await image.blob.arrayBuffer())
-    signal?.throwIfAborted()
-    const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
-    page.drawImage(png, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel })
-  }
+  // Every tile renders the same shapes, so a snapshot is embedded once for all
+  // of this section's tiles and the cache is dropped when the section is done.
+  await withEmbedCache(editor, async () => {
+    for (let top = 0; top < bounds.h; top += tileHeight) {
+      signal?.throwIfAborted()
+      const height = Math.min(tileHeight, bounds.h - top)
+      const image = await editor.toImage(shapes, {
+        bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
+        format: 'png', background: true, strict: true, signal, padding: 0, scale: 1, pixelRatio: 2,
+      })
+      signal?.throwIfAborted()
+      const png = await pdf.embedPng(await image.blob.arrayBuffer())
+      signal?.throwIfAborted()
+      const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
+      page.drawImage(png, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel })
+    }
+  })
   return pdf.getPageCount() - before
 }
 
