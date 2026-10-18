@@ -39,6 +39,7 @@ mcp-server/lib/*
 !mcp-server/lib/view-result.mjs
 !mcp-server/lib/deck-capture.mjs
 !mcp-server/lib/document-view.mjs
+!mcp-server/lib/thread-filter-normalize.mjs
 !src
 src/*
 !src/fleet
