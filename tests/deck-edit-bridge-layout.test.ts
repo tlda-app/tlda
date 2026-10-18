@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { atom, type Editor } from 'tldraw'
+import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/svgDocumentLoader'
 import { EDIT_CARD_H, EDIT_CARD_W } from '../shared/edit-card-metrics.mjs'
 import { CARD_GAP_X, CARD_GAP_Y, cardLayout, deckBridgeGapHeight, deckCardLayout, deckCardOrigin } from '../src/hooks/editBridgeLayout'
@@ -42,6 +42,7 @@ test('a page bridge keeps its column of cards', () => {
 /** Render hooks in jsdom, as SvgDocument does, and stop what they start. */
 async function harness() {
   const { JSDOM } = await import('jsdom')
+  const handlesBeforeMount = new Set(process._getActiveHandles())
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://tlda.test/' })
   Object.assign(dom.window, { __TLDA_CONFIG__: { name: 'test', database: { http: 'https://example.test', ws: 'wss://example.test' }, store: { http: 'https://example.test', ws: 'wss://example.test' }, licenseKey: '', pages: 'store', basePath: '/' } })
   const started: NodeJS.Timeout[] = []
@@ -75,8 +76,7 @@ async function harness() {
       for (const t of started) clearTimeout(t)
       await new Promise(resolve => realSetTimeout(resolve, 50))
       for (const handle of process._getActiveHandles()) {
-        // tldraw opens its scheduler's port when it is imported, which this file does before the test starts.
-        if (handle.constructor.name === 'MessagePort') (handle as { close(): void }).close()
+        if (!handlesBeforeMount.has(handle) && handle.constructor.name === 'MessagePort') (handle as { close(): void }).close()
       }
     },
   }
@@ -110,6 +110,7 @@ test('a deck keeps its x alignment and gains vertical room while the bridge is o
     latest = useShadowOverlay(editorRef, { name: 'd', format: 'slides', pages: props.pages } as unknown as SvgDocument, 'd', ids.set, ids.arr, ids.cam, props.xOffset, 1, props.gapY)
     return null
   }
+  const { atom } = await import('tldraw')
   const deckHeight = atom('live deck height', 1000)
   const deck = fakeEditor('shape:live-deck', deckHeight)
   editorRef.current = deck.editor
@@ -127,8 +128,8 @@ test('a deck keeps its x alignment and gains vertical room while the bridge is o
   await h.act(async () => { deckHeight.set(1690) })
   assert.equal(latest!.shadowYOffset, 1690 + 120, 'the old deck stays 120 below the live deck as it grows')
   await h.act(async () => { deckHeight.set(1000) })
+  assert.equal(latest!.shadowYOffset, 1000 + 120, 'and it follows a shrink back')
   await h.render(h.createElement(Probe, { pages: pagePages, xOffset: 340, gapY: deckBridgeGapHeight(3) }))
   assert.equal(latest!.shadowColumnX, 800 + 48 + 340, 'a page still moves its column out by the offset')
   await h.finish()
 })
-
