@@ -1865,6 +1865,9 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   var pendingDeckLayout = null;
   var deckLayoutRetry = null;
   var deckLayoutStyle = null;
+  // The page the parent last addressed: { section, index }. The only legitimate
+  // moves in the strip are the parent's gotos, so this is where reveal belongs.
+  var deckHeld = null;
 
   // The pages reveal actually built, in the order it built them.
   //
@@ -1914,7 +1917,25 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     if (!Reveal.isScrollView || !Reveal.isScrollView() || !Reveal.setCurrentScrollPage) return;
     var found = deckPageAtAddress(data.indexh, data.indexv || 0);
     if (!found || Reveal.getCurrentSlide() === found.section) return;
+    deckHeld = { section: found.section, index: found.index };
     Reveal.setCurrentScrollPage(found.section, found.index, 0);
+  }
+
+  // Put reveal back on the page the parent addressed after a layout pass moved
+  // it. In the strip nothing scrolls, so reveal's scroll-view address resolves
+  // to the first page on every layout or resize pass (see addressFragmentTarget),
+  // and it does so after layout() returns, so a re-assert made inside the pass
+  // sees nothing to correct. A change onto the first page that the parent did
+  // not ask for is that reset; any other move is left alone. It holds from the
+  // first address, before the strip layout exists: the pass that resets the
+  // address can come first.
+  function holdDeckAddress(current) {
+    if (!deckHeld || !Reveal.setCurrentScrollPage || !Reveal.isScrollView || !Reveal.isScrollView()) return false;
+    if (current === deckHeld.section || deckHeld.index === 0) return false;
+    var pages = document.querySelectorAll('.scroll-page');
+    if (!pages.length || current !== deckSectionOf(pages[0])) return false;
+    Reveal.setCurrentScrollPage(deckHeld.section, deckHeld.index, 0);
+    return true;
   }
 
   // The extent is enumerated per slide. Reveal's own getHorizontalSlides() and
@@ -2461,6 +2482,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       if (legacySlideLock && (ev.indexh !== indexh || ev.indexv !== indexv)) {
         Reveal.slide(indexh, indexv, 0);
       }
+      if (deckMode && holdDeckAddress(ev.currentSlide)) return;
       if (deckMode) {
         reportFragmentState();
         reportSlideHeight();
@@ -2757,6 +2779,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             if (!gotoSection) continue;
             var gotoIdx = Reveal.getIndices(gotoSection);
             if (gotoIdx && gotoIdx.h === gotoH && (gotoIdx.v || 0) === gotoV) {
+              deckHeld = { section: gotoSection, index: gi };
               Reveal.setCurrentScrollPage(gotoSection, gi, 0);
               loadSlidesNear(gotoPages, gi);
               movedByScrollPage = true;

@@ -1,0 +1,131 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import vm from 'node:vm'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const INJECTOR = join(here, 'html-injector.mjs')
+
+/**
+ * Reveal's scroll view resolves its address to the first page on every layout
+ * or resize pass, after layout() has returned. The bridge records the page the
+ * parent addressed and puts reveal back on it when it moves onto the first page
+ * unasked. These tests EXECUTE the shipped addressFragmentTarget (which records
+ * the page) and holdDeckAddress (which restores it) against stub pages.
+ */
+
+function extractBridge() {
+  const src = readFileSync(INJECTOR, 'utf8')
+  const m = /const SLIDES_BRIDGE_SCRIPT = `/.exec(src)
+  assert.ok(m, 'SLIDES_BRIDGE_SCRIPT is gone from html-injector.mjs')
+  const open = src.indexOf('`', m.index)
+  const end = src.indexOf('\n`\n', open)
+  assert.notEqual(end, -1, 'could not find the end of SLIDES_BRIDGE_SCRIPT')
+  const text = new vm.Script('`' + src.slice(open + 1, end) + '`').runInNewContext({
+    RENDERED_LINE_MEASUREMENT_BRIDGE: '',
+  })
+  return text.replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '')
+}
+
+function extractFunction(src, name) {
+  const start = src.indexOf('function ' + name + '(')
+  assert.notEqual(start, -1, name + ' is gone from the bridge script')
+  const brace = src.indexOf('{', start)
+  let depth = 0
+  for (let i = brace; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    if (src[i] === '}') {
+      depth--
+      if (depth === 0) return src.slice(start, i + 1)
+    }
+  }
+  assert.fail('unbalanced braces in ' + name)
+}
+
+function stubStyle(preset = {}, presetPri = {}) {
+  const props = { ...preset }
+  const pris = { ...presetPri }
+  return {
+    _props: props,
+    setProperty: (k, v, p) => {
+      props[k] = String(v)
+      if (p) pris[k] = p
+      else delete pris[k]
+    },
+    getPropertyValue: (k) => (k in props ? props[k] : ''),
+    getPropertyPriority: (k) => pris[k] || '',
+    removeProperty: (k) => {
+      delete props[k]
+      delete pris[k]
+    },
+  }
+}
+
+
+
+function stubDeck(count) {
+  const sections = Array.from({ length: count }, (_, i) => ({ id: `slide-${i}`, at: { h: Math.floor(i / 2), v: i % 2 } }))
+  const pages = sections.map(section => ({ querySelector: sel => (sel === 'section' ? section : null) }))
+  let current = 0
+  const moves = []
+  const Reveal = {
+    isScrollView: () => true,
+    getCurrentSlide: () => sections[current],
+    getIndices: section => (section ? section.at : { h: current, v: 0 }),
+    setCurrentScrollPage: (section, index) => { current = index; moves.push([section.id, index]) },
+  }
+  return { sections, pages, Reveal, moves, current: () => sections[current].id, reset: () => { current = 0 } }
+}
+
+function bridgeContext(deck, { scrollView = true } = {}) {
+  const bridge = extractBridge()
+  const src = ['deckSectionOf', 'deckPageAtAddress', 'addressFragmentTarget', 'holdDeckAddress'].map(name => extractFunction(bridge, name)).join('\n')
+  const sandbox = {
+    deckHeld: null,
+    deckLayoutStyle: null, // no strip layout yet: the address can be reset before it is applied
+    Reveal: scrollView ? deck.Reveal : { ...deck.Reveal, isScrollView: () => false },
+    document: { querySelectorAll: sel => (sel === '.scroll-page' ? deck.pages : []) },
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(src, sandbox)
+  return {
+    address: data => vm.runInContext('addressFragmentTarget', sandbox)(data),
+    hold: current => vm.runInContext('holdDeckAddress', sandbox)(current),
+    held: () => sandbox.deckHeld,
+  }
+}
+
+test('the page the parent addresses is recorded, and a reset onto the first page is put back', () => {
+  const deck = stubDeck(6)
+  const bridge = bridgeContext(deck)
+  bridge.address({ indexh: 1, indexv: 1 })
+  assert.equal(deck.current(), 'slide-3', 'the parent addressed h=1, v=1, which is page 3')
+  assert.equal(bridge.held().index, 3)
+  deck.reset() // a layout pass puts reveal back on the first page
+  assert.equal(bridge.hold(deck.sections[0]), true)
+  assert.equal(deck.current(), 'slide-3', 'reveal is back on the addressed page')
+})
+
+test('a move the parent did not make onto another page is left alone', () => {
+  const deck = stubDeck(6)
+  const bridge = bridgeContext(deck)
+  bridge.address({ indexh: 1, indexv: 1 })
+  assert.equal(bridge.hold(deck.sections[4]), false)
+  assert.equal(bridge.hold(deck.sections[3]), false, 'the addressed page itself is not a move')
+})
+
+test('nothing is held for the first page, before any address, or outside scroll view', () => {
+  const first = stubDeck(4)
+  const atFirst = bridgeContext(first)
+  atFirst.address({ indexh: 0, indexv: 0 })
+  assert.equal(atFirst.hold(first.sections[0]), false, 'the first page is its own address')
+  const unaddressed = stubDeck(4)
+  assert.equal(bridgeContext(unaddressed).hold(unaddressed.sections[0]), false, 'no address has been made')
+  const paged = stubDeck(4)
+  const outside = bridgeContext(paged, { scrollView: false })
+  outside.address({ indexh: 1, indexv: 0 })
+  paged.reset()
+  assert.equal(outside.hold(paged.sections[0]), false, 'a deck that is not in scroll view keeps reveal\'s own address')
+})
