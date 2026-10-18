@@ -135,6 +135,11 @@ export function feedbackPageLabels(allowDraftFeedback: boolean) {
     : { document: 'Returned text feedback', title: 'Returned feedback', section: 'Returned text feedback', unresolved: 'Returned text feedback has unresolved resources.' }
 }
 
+/** What a sticky's line in the feedback list is called: an instructor's PDF may carry a sticky that was never returned. */
+export function stickyItemHeading(root: { shape: { meta?: { thread?: unknown; marks?: unknown } } }, allowDraftFeedback: boolean) {
+  return allowDraftFeedback && !root.shape.meta?.thread ? 'Draft item, not yet returned,' : 'Returned item'
+}
+
 export function feedbackItemHeading(item: { title: string; visibility: string }, allowDraftFeedback: boolean) {
   return allowDraftFeedback && item.visibility !== 'returned' ? `${item.title} (draft, not yet returned)` : item.title
 }

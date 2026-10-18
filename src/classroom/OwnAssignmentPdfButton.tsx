@@ -7,7 +7,7 @@ import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
 import { PDF_EXPORT_OPTIONS, requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
-import { feedbackItemHeading, feedbackPageLabels, instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
+import { feedbackItemHeading, feedbackPageLabels, instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, stickyItemHeading, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
 
 interface Section {
   shape: TLShapePartial; bounds: PdfBounds
@@ -163,7 +163,7 @@ function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, lab
         const title = doc.createElement('h1'); title.textContent = labels.title; doc.body.append(title)
         for (const { root, fromPage, toPage } of recordingIndex) {
           const item = doc.createElement('p')
-          item.textContent = `Returned item ${root.shapeId}: ${root.problemId}; PDF pages ${fromPage}–${toPage}.${answerOrder.includes(root.problemId) ? '' : ' No matching answer anchor was found in the submitted document; this returned item is included in full.'}`
+          item.textContent = `${stickyItemHeading(root, archive.allowDraftFeedback)} ${root.shapeId}: ${root.problemId}; PDF pages ${fromPage}–${toPage}.${answerOrder.includes(root.problemId) ? '' : ' No matching answer anchor was found in the submitted document; this returned item is included in full.'}`
           doc.body.append(item)
         }
         for (const item of archive.row.feedback) {

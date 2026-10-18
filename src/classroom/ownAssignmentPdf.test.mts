@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, 'window', { configurable: true, value: {
     store: { http: 'https://private-store.invalid', ws: 'wss://private-store.invalid' },
   },
 } })
-const { ownPdfInput, instructorPdfInput, onePerProblem, feedbackPageLabels, feedbackItemHeading } = await import('./ownAssignmentPdf')
+const { ownPdfInput, instructorPdfInput, onePerProblem, feedbackPageLabels, feedbackItemHeading, stickyItemHeading } = await import('./ownAssignmentPdf')
 
 function check(condition: unknown, label: string) { if (!condition) throw new Error(label) }
 async function refuses(run: () => Promise<unknown>, pattern: RegExp, label: string) {
@@ -120,4 +120,8 @@ check(feedbackPageLabels(false).title === 'Returned feedback' && feedbackPageLab
 check(feedbackItemHeading({ title: 'Note', visibility: 'instructor-draft' }, true) === 'Note (draft, not yet returned)', 'an unreturned note says so in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, true) === 'Note', 'a returned note is unlabelled in the instructor PDF')
 check(feedbackItemHeading({ title: 'Note', visibility: 'returned' }, false) === 'Note', 'the student heading is just the title')
+// A sticky's line in the feedback list: only a returned copy (it carries `meta.thread`) is called returned.
+check(stickyItemHeading({ shape: { meta: { thread: { problemId: 'p1' } } } }, true) === 'Returned item', 'a returned sticky is a returned item in the instructor PDF')
+check(stickyItemHeading({ shape: { meta: { marks: { problemId: 'p2' } } } }, true) === 'Draft item, not yet returned,', 'a sticky with no thread is a draft item in the instructor PDF')
+check(stickyItemHeading({ shape: { meta: { thread: {} } } }, false) === 'Returned item' && stickyItemHeading({ shape: {} }, false) === 'Returned item', 'the student PDF calls every item returned')
 console.log('own and instructor PDF archive loaders: PASS')
