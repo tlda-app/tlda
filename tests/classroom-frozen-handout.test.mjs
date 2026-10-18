@@ -154,6 +154,9 @@ test('freeze selects the successful source lifecycle revision, independent of cu
   assert.equal(await classroomTemplateVersion('assignment-source', options), revision)
   options.loadLifecycle = async () => ({ listRevisionLifecycles: () => [{ sourceRevision: revision, build: { state: 'pending' } }] })
   await assert.rejects(classroomTemplateVersion('assignment-source', options), /build is not ready/)
+  options.loadLifecycle = async () => ({ listRevisionLifecycles: () => [{ sourceRevision: revision, acceptSeq: 1, build: { state: 'leased', updatedAt: '2026-10-18T15:00:00.000Z' } }] })
+  await assert.rejects(classroomTemplateVersion('assignment-source', options),
+    /assignment-source revision abcdefabcdef is building in its build phase, build state leased since 2026-10-18T15:00:00.000Z/)
 })
 
 test('old frozen records without a student template file refuse instead of reading current mainFile', async () => {

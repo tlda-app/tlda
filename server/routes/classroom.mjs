@@ -359,7 +359,11 @@ export async function classroomTemplateVersion(templateDocKey, { loadProject = r
   const project = await loadProject(templateDocKey)
   if (!project) throw new Error('template document not found')
   const status = projectRevisionStatus((await loadLifecycle(templateDocKey)).listRevisionLifecycles(templateDocKey))
-  if (status.status !== 'success') throw new Error('template document build is not ready')
+  if (status.status !== 'success') {
+    const unit = status.phase ? status[status.phase] : status.build
+    throw new Error(`template document build is not ready: ${templateDocKey} revision ${String(status.sourceRevision || 'unknown').slice(0, 12)} is ${status.status}`
+      + `${status.phase ? ` in its ${status.phase} phase` : ''}, ${status.phase || 'build'} state ${unit?.state || 'unknown'}${unit?.updatedAt ? ` since ${unit.updatedAt}` : ''}`)
+  }
   // A shadow snapshot is a different commit and has no build-tree trailer.
   // Freeze the successful lifecycle revision whose immutable commit names the
   // full tree used for this build, rather than its version-history projection.
