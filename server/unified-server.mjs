@@ -6449,7 +6449,7 @@ app.use('/docs', async (req, res, next) => {
             let capturePolicy = null
             const parentOrigins = [...new Set([new URL(requestOrigin(req)).origin, ...approvedReaderOrigins(req)])]
             const capturePrincipal = parentOrigins.length ? classroomPrincipal(req, classroomStore) : null
-            if (capturePrincipal?.role === 'student' && Buffer.from(html).equals(rawPage)) {
+            if ((capturePrincipal?.role === 'student' || capturePrincipal?.role === 'instructor') && Buffer.from(html).equals(rawPage)) {
               let pages = null
               try { pages = JSON.parse(await fs.promises.readFile(join(outputRoot, 'page-info.json'), 'utf8')) }
               catch (error) { if (error.code !== 'ENOENT') throw error }

@@ -9,13 +9,16 @@ import { privatePageCapturePolicy } from './private-page-policy.mjs'
 import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
 import { sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
 
-test('capture admission requires the actual submission owner despite ordinary peer access', t => {
+test('capture admission is the submission owner or an instructor of its course, despite ordinary peer access', t => {
   const store = new ClassroomStore(':memory:')
   t.after(() => store.db.close())
   store.upsertCourse({ id: 'course', title: 'Course', preferredName: 'Teacher' })
   for (const id of ['student', 'peer']) store.upsertStudent({ id, courseId: 'course', displayName: id, enrollmentToken: `${id}-token`, layerScope: 'common' })
   store.upsertAssignment({ id: 'homework', courseId: 'course', title: 'Homework', dueAt: '2026-10-01T00:00:00Z' })
   store.submit({ assignmentId: 'homework', studentId: 'student', contentRef: 'submitted' })
+  store.registerInstructor({ courseId: 'course', displayName: 'Teacher', universityLogin: 'teacher', token: 'teacher-token' })
+  store.upsertCourse({ id: 'other', title: 'Other', preferredName: 'Other Teacher' })
+  store.registerInstructor({ courseId: 'other', displayName: 'Other Teacher', universityLogin: 'teacher', token: 'other-teacher-token' })
   const owner = { role: 'student', studentId: 'student', courseId: 'course', layerScope: 'common' }
   const peer = { ...owner, studentId: 'peer' }
   assert.equal(store.documentAccess('submitted', peer).allowed, true)
@@ -26,7 +29,16 @@ test('capture admission requires the actual submission owner despite ordinary pe
   assert.deepEqual(policy.identity, { documentKey: 'submitted', file: 'answer.html', resolvedFile: 'answer.html',
     pageSha256: createHash('sha256').update(args.bytes).digest('hex'), build: null })
   assert.equal(privatePageCapturePolicy({ ...args, pages: [{ file: 'answer.html', build: { buildId: 'native-build' } }] }).identity.build.buildId, 'native-build')
-  for (const patch of [{ principal: peer }, { principal: { role: 'instructor', courseId: 'course' } },
+  // An instructor of the submission's course is admitted to capture it, with the same identity.
+  const instructor = { role: 'instructor', instructorId: 'course:teacher', courseId: 'course' }
+  assert.deepEqual(privatePageCapturePolicy({ ...args, principal: instructor }), policy)
+  for (const patch of [{ principal: peer },
+    // Not an instructor of this course: no instructor id, an instructor of another course,
+    // an inactive row, anonymous, and a missing principal.
+    { principal: { role: 'instructor', courseId: 'course' } },
+    { principal: { role: 'instructor', instructorId: 'other:teacher', courseId: 'other' } },
+    { principal: { role: 'instructor', instructorId: 'course:nobody', courseId: 'course' } },
+    { principal: { role: 'anonymous' } }, { principal: null }, { principal: undefined },
     { principal: { ...owner, courseId: 'other' } }, { parentOrigins: [] }, { documentKey: 'other-document' },
     { pages: null }, { pages: [] }, { file: 'not-declared.html' }, { file: 'answer.svg', pages: [{ file: 'answer.svg' }] }]) {
     assert.equal(privatePageCapturePolicy({ ...args, ...patch }), null, JSON.stringify(patch))
