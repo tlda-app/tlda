@@ -157,3 +157,57 @@ test('stretch figures are sized again after the bridge moves reveal, since the m
   assert.equal(bridge.hold(deck.sections[4]), false)
   assert.equal(bridge.restores(), 2, 'a hold that moves nothing restores nothing')
 })
+
+/**
+ * Run the shipped applyDeckLayout against a deck whose reveal behaves as the
+ * scroll view does: a layout pass puts the address back on the first page, and
+ * the argumentless getIndices() answers with the page index as h and 0 as v
+ * (the page position, not the slide's address).
+ */
+function layoutRun({ held = null, startPage }) {
+  const deck = stubDeck(6)
+  const sectionStubs = deck.sections.map(section => ({
+    ...section, scrollHeight: 100, style: stubStyle(), classList: { contains: () => false },
+  }))
+  const pages = sectionStubs.map(section => ({ querySelector: sel => (sel === 'section' ? section : null), style: stubStyle() }))
+  let current = startPage
+  const moves = []
+  const Reveal = {
+    isScrollView: () => true,
+    getConfig: () => ({ height: 1000 }),
+    getCurrentSlide: () => sectionStubs[current],
+    getIndices: section => (section ? section.at : { h: current, v: 0 }),
+    layout: () => { current = 0 },
+    setCurrentScrollPage: (section, index) => { current = index; moves.push(index) },
+  }
+  const bridge = extractBridge()
+  const src = ['deckSectionOf', 'deckPageAtAddress', 'deckPageOfSection', 'applyDeckLayout'].map(name => extractFunction(bridge, name)).join('\n')
+  const sandbox = {
+    pendingDeckLayout: null, deckLayoutRetry: null, deckLayoutStyle: null,
+    deckHeld: held && { section: sectionStubs[held], index: held },
+    setTimeout, clearTimeout, Reveal,
+    restoreStretchFigures() {},
+    document: {
+      querySelector: sel => (sel === '.scroll-page' ? pages[0] : null),
+      querySelectorAll: sel => (sel === '.scroll-page' ? pages : []),
+      createElement: () => ({ textContent: '' }),
+      head: { appendChild: () => {} },
+    },
+    __layout: { rects: pages.map((_, i) => ({ index: i, indexh: Math.floor(i / 2), indexv: i % 2, x: i * 1900, y: 0, width: 1290, height: 1000 })) },
+  }
+  vm.createContext(sandbox)
+  vm.runInContext(src + '\napplyDeckLayout(__layout);', sandbox)
+  return { current: () => sectionStubs[current].id, moves }
+}
+
+test('a layout pass keeps the slide reveal is on, by element, not by the page position it reports as h', () => {
+  // Page 3 is the slide at h=1, v=1: a vertical child. The argumentless
+  // getIndices() answers h=3, v=0 for it, which names a different slide.
+  const run = layoutRun({ startPage: 3 })
+  assert.equal(run.current(), 'slide-3', 'reveal is back on the vertical child it was on')
+})
+
+test('a layout pass puts a held deck back on the held page', () => {
+  const run = layoutRun({ held: 5, startPage: 2 })
+  assert.equal(run.current(), 'slide-5')
+})

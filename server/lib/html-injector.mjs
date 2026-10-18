@@ -1884,6 +1884,18 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     return page.querySelector('section');
   }
 
+  // The page that holds a given slide element, by element: the scroll view's
+  // own address is a page index that reveal reports as h, so it cannot say
+  // which slide is current.
+  function deckPageOfSection(section) {
+    if (!section) return null;
+    var pages = document.querySelectorAll('.scroll-page');
+    for (var i = 0; i < pages.length; i++) {
+      if (deckSectionOf(pages[i]) === section) return { section: section, index: i };
+    }
+    return null;
+  }
+
   // The page whose slide carries a given reveal address.
   function deckPageAtAddress(h, v) {
     var pages = document.querySelectorAll('.scroll-page');
@@ -2157,13 +2169,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // slide (see addressFragmentTarget), so re-assert the slide that was
     // current before laying out.
     if (Reveal.layout && Reveal.isScrollView && Reveal.isScrollView()) {
-      var addrBefore = (Reveal.getIndices && Reveal.getIndices()) || {};
+      var backTo = deckHeld || deckPageOfSection(Reveal.getCurrentSlide && Reveal.getCurrentSlide());
       Reveal.layout();
-      if (addrBefore.h !== undefined && addrBefore.h !== null && Reveal.setCurrentScrollPage) {
-        var backTo = deckPageAtAddress(addrBefore.h, addrBefore.v || 0);
-        if (backTo && Reveal.getCurrentSlide() !== backTo.section) {
-          Reveal.setCurrentScrollPage(backTo.section, backTo.index, 0);
-        }
+      if (backTo && Reveal.setCurrentScrollPage && Reveal.getCurrentSlide() !== backTo.section) {
+        Reveal.setCurrentScrollPage(backTo.section, backTo.index, 0);
       }
       // The pass above also re-ran reveal's stretch sizing against the
       // pinned section height (see restoreStretchFigures); put the authored
