@@ -27,8 +27,6 @@ import { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckGapH
 export { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, deckGapHeightNeeded, placeBridgeCards, bridgeGapWidth } from './editBridgeLayout'
 export type { BridgeBuild, BridgeEditor } from './editBridgeLayout'
 import { PAGE_GAP, PDF_HEIGHT, PDF_WIDTH, TARGET_WIDTH } from '../layoutConstants'
-import { createFleetShape } from '../shapes/fleet-utils'
-import { chatInsertBus } from '../shapes/FleetPillShape'
 
 const PAGE_HEIGHT = PDF_HEIGHT * (TARGET_WIDTH / PDF_WIDTH)
 
@@ -166,12 +164,12 @@ export function useEditBridge(
     const originX = deckOrigin ? deckOrigin.x : baseColumnX + CARD_GAP_X
     const originY = deckOrigin ? deckOrigin.y : -(PAGE_HEIGHT + PAGE_GAP) / 2 + PAGE_GAP
 
-    const wanted = placeBridgeCards(
+    const { placed: wanted, created } = placeBridgeCards(
       editor as unknown as CardEditor,
       builds,
       hash => cardShapeId(hash),
       index => (deckShapeId ? deckCardLayout : cardLayout)(index, originX, originY),
-    ) as Set<TLShapeId>
+    ) as unknown as { placed: Set<TLShapeId>; created: Set<TLShapeId> }
 
     // Same rule as clearCards: a card that has dropped out of this interval
     // goes, unless somebody wrote on it.
@@ -180,7 +178,10 @@ export function useEditBridge(
       const stale = editor.getShape(id) as any
       if (stale && !String(stale.props?.note ?? '').trim()) editor.deleteShapes([id])
     }
-    cardIdsRef.current = wanted
+    // Only cards this session made are the bridge's to take down again. A card
+    // it moved into place but did not make (an earlier session's, or an agent's)
+    // is somebody's, and stays when the bridge closes.
+    cardIdsRef.current = new Set([...[...cardIdsRef.current].filter(id => wanted.has(id)), ...created])
   }, [visible, builds, baseColumnX, deckShapeId, deckBottom, editorRef, clearCards])
 
   useEffect(() => clearCards, [clearCards])
@@ -223,6 +224,10 @@ export function useEditBridge(
     }
     const brief = buildCleanupBrief(compareHash, upperHash, builds, notes)
     const vp = editor.getViewportPageBounds()
+    // Loaded here, not at the top: these pull in the chat shape's styles, which
+    // the card placement and its tests do not need.
+    const { createFleetShape } = await import('../shapes/fleet-utils')
+    const { chatInsertBus } = await import('../shapes/FleetPillShape')
     const id = await createFleetShape(editor, 'fleet-chat', vp.x + vp.w * 0.55, vp.y + vp.h * 0.1, {})
     if (!id) return
     editor.bringToFront([id as any])

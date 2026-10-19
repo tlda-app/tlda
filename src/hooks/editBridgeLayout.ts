@@ -124,15 +124,17 @@ export interface CardEditor {
  * build hash. A card that already exists, from an earlier session or created by
  * an agent at the origin, is moved to its place with its note and author
  * carried across untouched; a missing one is created. Nothing is deleted here.
- * Returns the ids it placed.
+ * Returns the ids it placed and, separately, the ones it created: only those
+ * are the bridge's own scaffolding to take down again.
  */
 export function placeBridgeCards(
   editor: CardEditor,
   builds: BridgeBuild[],
   idOf: (hash: string) => string,
   place: (index: number) => { x: number; y: number },
-): Set<string> {
+): { placed: Set<string>; created: Set<string> } {
   const wanted = new Set<string>()
+  const created = new Set<string>()
   builds.forEach((build, index) => {
     const id = idOf(build.hash)
     wanted.add(id)
@@ -156,9 +158,10 @@ export function placeBridgeCards(
       })
     } else {
       editor.createShape({ id, type: 'edit-card', x, y, props: { ...props, note: '', noteAuthor: '' } })
+      created.add(id)
     }
   })
-  return wanted
+  return { placed: wanted, created }
 }
 
 /** The extra width the compare column moves out by to make room for cards. */

@@ -59,7 +59,8 @@ test('cards from earlier sessions are moved into the row with their notes, and n
     createShape: shape => { calls.push('create ' + String(shape.id)); shapes.set(String(shape.id), { x: Number(shape.x), y: Number(shape.y), props: shape.props as { note?: string; noteAuthor?: string } }) },
   }
   const origin = deckCardOrigin(1690, 5000)
-  const placed = placeBridgeCards(editor, builds, hash => `shape:edit-card-${hash}`, index => deckCardLayout(index, origin.x, origin.y))
+  const { placed, created } = placeBridgeCards(editor, builds, hash => `shape:edit-card-${hash}`, index => deckCardLayout(index, origin.x, origin.y))
+  assert.deepEqual([...created], ['shape:edit-card-c3'], 'only the card it made is reported as created; the adopted ones are not')
   assert.deepEqual([...placed], ['shape:edit-card-a1', 'shape:edit-card-b2', 'shape:edit-card-c3'])
   assert.deepEqual(calls, ['update shape:edit-card-a1', 'update shape:edit-card-b2', 'create shape:edit-card-c3'], 'existing cards are moved, the missing one is made')
   for (const [i, id] of [...placed].entries()) {
@@ -163,5 +164,42 @@ test('a deck keeps its x alignment and gains vertical room while the bridge is o
   assert.equal(latest!.shadowYOffset, 1000 + 120, 'and it follows a shrink back')
   await h.render(h.createElement(Probe, { pages: pagePages, xOffset: 340, gapY: deckBridgeGapHeight(3) }))
   assert.equal(latest!.shadowColumnX, 800 + 48 + 340, 'a page still moves its column out by the offset')
+  await h.finish()
+})
+
+test('closing the bridge takes down only the cards it made; a card it adopted stays', async () => {
+  const h = await harness()
+  const builds: BridgeBuild[] = ['aaaaaaa1', 'bbbbbbb2'].map((hash, i) => ({ hash, timestamp: i, message: '', files: ['x.qmd'], editors: [], change: null }))
+  globalThis.fetch = (async () => new Response(JSON.stringify({ builds }), { status: 200 })) as typeof fetch
+  const { useEditBridge } = await import('../src/hooks/useEditBridge')
+  // The room already holds an empty card for the first build, left by an earlier session or made by an agent at the origin.
+  type Row = { id: string; type: string; x: number; y: number; props: { note?: string; noteAuthor?: string } }
+  const rows = new Map<string, Row>([['shape:edit-card-aaaaaaa', { id: 'shape:edit-card-aaaaaaa', type: 'edit-card', x: 0, y: 0, props: { note: '', noteAuthor: '' } }]])
+  const target: Record<PropertyKey, unknown> = {
+    getShape: (id: string) => rows.get(id) ?? (id === 'shape:live-deck' ? { id, props: { h: 1000 } } : undefined),
+    getShapePageBounds: (id: string) => (id === 'shape:live-deck' ? { x: 0, y: 0, w: 57405, h: 1000, maxY: 1000 } : undefined),
+    getCurrentPageShapes: () => [...rows.values()],
+    getViewportPageBounds: () => ({ x: 5000, y: 0, w: 1000, h: 800 }),
+    createShape: (shape: Row) => { rows.set(shape.id, { ...shape }) },
+    updateShape: (shape: Row) => { rows.set(shape.id, { ...rows.get(shape.id)!, ...shape }) },
+    deleteShapes: (ids: string[]) => { for (const id of ids) rows.delete(id) },
+  }
+  const editor = new Proxy(target, { get: (t, key) => (key in t ? t[key] : () => undefined) }) as unknown as Editor
+  const editorRef: { current: Editor | null } = { current: editor }
+  let latest: ReturnType<typeof useEditBridge> | null = null
+  function Probe() {
+    latest = useEditBridge(editorRef, 'd', 'a'.padEnd(40, '0'), 'b'.padEnd(40, '0'), 848, 'shape:live-deck')
+    return null
+  }
+  await h.render(h.createElement(Probe))
+  await h.act(async () => { latest!.toggleEditBridge() })
+  await h.act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+  const row = deckCardOrigin(1000, 5000)
+  assert.deepEqual(rows.get('shape:edit-card-aaaaaaa') && { x: rows.get('shape:edit-card-aaaaaaa')!.x, y: rows.get('shape:edit-card-aaaaaaa')!.y }, deckCardLayout(0, row.x, row.y), 'the card that was already there is moved into the row')
+  assert.ok(rows.has('shape:edit-card-bbbbbbb'), 'the missing card is made')
+  await h.act(async () => { latest!.toggleEditBridge() })
+  await h.act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+  assert.ok(rows.has('shape:edit-card-aaaaaaa'), 'a card the bridge adopted is still there after it closes')
+  assert.ok(!rows.has('shape:edit-card-bbbbbbb'), 'the empty card the bridge made is taken down')
   await h.finish()
 })
