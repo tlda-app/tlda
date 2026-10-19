@@ -12,7 +12,7 @@ import test from 'node:test'
 import type { Editor } from 'tldraw'
 import type { SvgDocument } from '../src/svgDocumentLoader'
 import { EDIT_CARD_H, EDIT_CARD_W } from '../shared/edit-card-metrics.mjs'
-import { CARD_GAP_X, CARD_GAP_Y, cardLayout, deckBridgeGapHeight, deckCardLayout, deckCardOrigin } from '../src/hooks/editBridgeLayout'
+import { CARD_GAP_X, CARD_GAP_Y, cardLayout, deckBridgeGapHeight, deckCardLayout, deckCardOrigin, deckGapHeightNeeded, placeBridgeCards, type BridgeBuild, type CardEditor } from '../src/hooks/editBridgeLayout'
 
 const box = (x: number, y: number) => ({ left: x, top: y, right: x + EDIT_CARD_W, bottom: y + EDIT_CARD_H })
 const overlap = (a: ReturnType<typeof box>, b: ReturnType<typeof box>) =>
@@ -37,6 +37,38 @@ test('deck cards sit in one row, apart from each other, inside the gap between t
 test('a page bridge keeps its column of cards', () => {
   assert.deepEqual(cardLayout(0, 400, -100), { x: 400, y: -100 })
   assert.deepEqual(cardLayout(2, 400, -100), { x: 400, y: -100 + 2 * (EDIT_CARD_H + CARD_GAP_Y) })
+})
+
+test('the deck gap stays open while any edit card exists, with the bridge open or closed', () => {
+  assert.equal(deckGapHeightNeeded(true, 0), deckBridgeGapHeight(1), 'open with builds')
+  assert.equal(deckGapHeightNeeded(false, 1), deckBridgeGapHeight(1), 'closed, but a card from an earlier session is in the room')
+  assert.equal(deckGapHeightNeeded(false, 0), 0, 'closed and no card: the ordinary gap')
+})
+
+test('cards from earlier sessions are moved into the row with their notes, and nothing is deleted', () => {
+  const builds: BridgeBuild[] = ['a1', 'b2', 'c3'].map((hash, i) => ({ hash, timestamp: i, message: '', files: ['x.qmd'], editors: [], change: null }))
+  // `b2` is a card from an earlier session with a note; `a1` was made by an agent at the origin.
+  const shapes = new Map<string, { x: number; y: number; props: { note?: string; noteAuthor?: string } }>([
+    ['shape:edit-card-a1', { x: 0, y: 0, props: { note: '', noteAuthor: '' } }],
+    ['shape:edit-card-b2', { x: 9000, y: 9000, props: { note: 'keep this', noteAuthor: 'Skip' } }],
+  ])
+  const calls: string[] = []
+  const editor: CardEditor = {
+    getShape: id => shapes.get(id),
+    updateShape: partial => { calls.push('update ' + String(partial.id)); shapes.set(String(partial.id), { x: Number(partial.x), y: Number(partial.y), props: partial.props as { note?: string; noteAuthor?: string } }) },
+    createShape: shape => { calls.push('create ' + String(shape.id)); shapes.set(String(shape.id), { x: Number(shape.x), y: Number(shape.y), props: shape.props as { note?: string; noteAuthor?: string } }) },
+  }
+  const origin = deckCardOrigin(1690, 5000)
+  const placed = placeBridgeCards(editor, builds, hash => `shape:edit-card-${hash}`, index => deckCardLayout(index, origin.x, origin.y))
+  assert.deepEqual([...placed], ['shape:edit-card-a1', 'shape:edit-card-b2', 'shape:edit-card-c3'])
+  assert.deepEqual(calls, ['update shape:edit-card-a1', 'update shape:edit-card-b2', 'create shape:edit-card-c3'], 'existing cards are moved, the missing one is made')
+  for (const [i, id] of [...placed].entries()) {
+    const shape = shapes.get(id)!
+    assert.deepEqual({ x: shape.x, y: shape.y }, deckCardLayout(i, origin.x, origin.y), `${id} sits in the row`)
+  }
+  assert.equal(shapes.get('shape:edit-card-b2')!.props.note, 'keep this', 'the note survives')
+  assert.equal(shapes.get('shape:edit-card-b2')!.props.noteAuthor, 'Skip', 'and so does its author')
+  assert.equal(shapes.size, 3, 'no card is deleted')
 })
 
 /** Render hooks in jsdom, as SvgDocument does, and stop what they start. */

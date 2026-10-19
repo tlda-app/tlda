@@ -101,6 +101,66 @@ export function deckBridgeGapHeight(count: number): number {
   return EDIT_CARD_H + CARD_GAP_Y * 2
 }
 
+/**
+ * Whether a deck's gap between the two decks has to stay open. It does while
+ * the bridge shows cards, and also while any edit card exists in the room: a
+ * card from an earlier session, or one an agent created, sits at the bridge's
+ * row, and with the gap shut it would lie over the old deck. Nothing is
+ * deleted to avoid that.
+ */
+export function deckGapHeightNeeded(bridgeOpenWithBuilds: boolean, editCardCount: number): number {
+  return deckBridgeGapHeight(bridgeOpenWithBuilds || editCardCount > 0 ? 1 : 0)
+}
+
+/** The few editor calls the card placement needs, so it can run without tldraw. */
+export interface CardEditor {
+  getShape(id: string): { props?: { note?: string; noteAuthor?: string } } | undefined
+  updateShape(partial: Record<string, unknown>): void
+  createShape(shape: Record<string, unknown>): void
+}
+
+/**
+ * Put a card at its place in the row or column for each build, keyed on the
+ * build hash. A card that already exists, from an earlier session or created by
+ * an agent at the origin, is moved to its place with its note and author
+ * carried across untouched; a missing one is created. Nothing is deleted here.
+ * Returns the ids it placed.
+ */
+export function placeBridgeCards(
+  editor: CardEditor,
+  builds: BridgeBuild[],
+  idOf: (hash: string) => string,
+  place: (index: number) => { x: number; y: number },
+): Set<string> {
+  const wanted = new Set<string>()
+  builds.forEach((build, index) => {
+    const id = idOf(build.hash)
+    wanted.add(id)
+    const { x, y } = place(index)
+    const props = {
+      w: EDIT_CARD_W,
+      h: EDIT_CARD_H,
+      hash: build.hash,
+      timestamp: build.timestamp,
+      filesJson: JSON.stringify(build.files),
+      editorsJson: JSON.stringify(build.editors),
+      changeJson: build.change ? JSON.stringify(build.change) : '',
+    }
+    const existing = editor.getShape(id)
+    if (existing) {
+      // The note is whoever wrote it's, not ours: an agent may have written it
+      // while the bridge was closed, and re-reading the interval must not unsign it.
+      editor.updateShape({
+        id, type: 'edit-card', x, y,
+        props: { ...props, note: existing.props?.note ?? '', noteAuthor: existing.props?.noteAuthor ?? '' },
+      })
+    } else {
+      editor.createShape({ id, type: 'edit-card', x, y, props: { ...props, note: '', noteAuthor: '' } })
+    }
+  })
+  return wanted
+}
+
 /** The extra width the compare column moves out by to make room for cards. */
 export function bridgeGapWidth(count: number): number {
   if (count <= 0) return 0

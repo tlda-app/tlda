@@ -23,9 +23,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import { createShapeId, useValue } from 'tldraw'
-import { EDIT_CARD_H, EDIT_CARD_W } from '../../shared/edit-card-metrics.mjs'
-import { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth, CARD_GAP_X, type BridgeBuild } from './editBridgeLayout'
-export { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, bridgeGapWidth } from './editBridgeLayout'
+import { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckGapHeightNeeded, placeBridgeCards, bridgeGapWidth, CARD_GAP_X, type BridgeBuild, type CardEditor } from './editBridgeLayout'
+export { buildCleanupBrief, cardLayout, deckCardLayout, deckCardOrigin, deckBridgeGapHeight, deckGapHeightNeeded, placeBridgeCards, bridgeGapWidth } from './editBridgeLayout'
 export type { BridgeBuild, BridgeEditor } from './editBridgeLayout'
 import { PAGE_GAP, PDF_HEIGHT, PDF_WIDTH, TARGET_WIDTH } from '../layoutConstants'
 import { createFleetShape } from '../shapes/fleet-utils'
@@ -77,6 +76,10 @@ export function useEditBridge(
   // The live deck's bottom edge follows its height as its slides lay out, so
   // the row of cards stays under it.
   const editorNow = editorRef.current
+  // Edit cards anywhere in the room, from this session or an earlier one.
+  const editCardCount = useValue('edit-bridge-card-count', () => (
+    editorNow ? editorNow.getCurrentPageShapes().filter(shape => shape.type === ('edit-card' as string)).length : 0
+  ), [editorNow])
   const deckBottom = useValue('edit-bridge-deck-bottom', () => (
     deckShapeId && editorNow ? editorNow.getShapePageBounds(deckShapeId as TLShapeId)?.maxY ?? null : null
   ), [deckShapeId, editorNow])
@@ -163,35 +166,12 @@ export function useEditBridge(
     const originX = deckOrigin ? deckOrigin.x : baseColumnX + CARD_GAP_X
     const originY = deckOrigin ? deckOrigin.y : -(PAGE_HEIGHT + PAGE_GAP) / 2 + PAGE_GAP
 
-    const wanted = new Set<TLShapeId>()
-    builds.forEach((build, index) => {
-      const id = cardShapeId(build.hash)
-      wanted.add(id)
-      const { x, y } = (deckShapeId ? deckCardLayout : cardLayout)(index, originX, originY)
-      const props = {
-        w: EDIT_CARD_W,
-        h: EDIT_CARD_H,
-        hash: build.hash,
-        timestamp: build.timestamp,
-        filesJson: JSON.stringify(build.files),
-        editorsJson: JSON.stringify(build.editors),
-        changeJson: build.change ? JSON.stringify(build.change) : '',
-      }
-      // Cast to any throughout: custom shape types are not in tldraw's
-      // built-in type union, the same reason usePageColumn casts 'svg-page'.
-      const existing = editor.getShape(id) as any
-      if (existing) {
-        // The note is whoever wrote it's, not ours. Carry it and its author
-        // across untouched -- an agent may have written it while the bridge
-        // was closed, and re-reading the interval must not unsign it.
-        editor.updateShape({
-          id, type: 'edit-card' as any, x, y,
-          props: { ...props, note: existing.props.note ?? '', noteAuthor: existing.props.noteAuthor ?? '' },
-        })
-      } else {
-        editor.createShape({ id, type: 'edit-card' as any, x, y, props: { ...props, note: '', noteAuthor: '' } })
-      }
-    })
+    const wanted = placeBridgeCards(
+      editor as unknown as CardEditor,
+      builds,
+      hash => cardShapeId(hash),
+      index => (deckShapeId ? deckCardLayout : cardLayout)(index, originX, originY),
+    ) as Set<TLShapeId>
 
     // Same rule as clearCards: a card that has dropped out of this interval
     // goes, unless somebody wrote on it.
@@ -257,7 +237,7 @@ export function useEditBridge(
     /** How far the compare column moves out while the bridge is open. */
     bridgeColumnOffset: visible && !deckShapeId ? bridgeGapWidth(builds.length) : 0,
     /** How tall a gap a deck needs between itself and the old deck below. */
-    bridgeDeckGapY: visible && deckShapeId ? deckBridgeGapHeight(builds.length) : 0,
+    bridgeDeckGapY: deckShapeId ? deckGapHeightNeeded(visible && builds.length > 0, editCardCount) : 0,
     toggleEditBridge: toggle,
     handOffCleanup,
     /** The interval being read, for a control that has to say so. */
