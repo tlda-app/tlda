@@ -3,6 +3,7 @@ import { PDFDocument } from 'pdf-lib'
 import { requireReadyPlayers } from './playerEditors'
 import { withEmbedCache } from './exportEmbedCache'
 import { warmSnapshotEmbeds } from './warmExport'
+import { drawMarkedPixels, markedSectionPixels } from './markedPdfPixels'
 
 export type PdfBounds = { x: number; y: number; w: number; h: number }
 
@@ -20,18 +21,30 @@ export async function appendMarkedPages(pdf: PDFDocument, editor: Editor, bounds
   // of this section's tiles and the cache is dropped when the section is done.
   await withEmbedCache(editor, async () => {
     await warmSnapshotEmbeds(editor, shapes, signal)
+    if (typeof CompressionStream !== 'undefined') {
+      for await (const { height, pixels } of markedSectionPixels(editor, shapes, new Box(bounds.x, bounds.y, bounds.w, bounds.h), tileHeight, signal)) {
+        const pageIndex = pdf.getPageCount()
+        const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
+        try {
+          await drawMarkedPixels(pdf, page, pixels, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel }, signal, editor.options.maxExportDelayMs)
+        } catch (error) {
+          pdf.removePage(pageIndex)
+          throw error
+        }
+      }
+      return
+    }
     for (let top = 0; top < bounds.h; top += tileHeight) {
       signal?.throwIfAborted()
       const height = Math.min(tileHeight, bounds.h - top)
-      const image = await editor.toImage(shapes, {
-        bounds: new Box(bounds.x, bounds.y + top, bounds.w, height),
-        format: 'png', background: true, strict: true, signal, padding: 0, scale: 1, pixelRatio: 2,
-      })
+      const tile = new Box(bounds.x, bounds.y + top, bounds.w, height)
+      const placement = { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel }
+      const image = await editor.toImage(shapes, { bounds: tile, format: 'png', background: true, strict: true, signal, padding: 0, scale: 1, pixelRatio: 2 })
       signal?.throwIfAborted()
       const png = await pdf.embedPng(await image.blob.arrayBuffer())
       signal?.throwIfAborted()
       const page = pdf.addPage([bounds.w * pointsPerPixel + 2 * margin, height * pointsPerPixel + 2 * margin])
-      page.drawImage(png, { x: margin, y: margin, width: bounds.w * pointsPerPixel, height: height * pointsPerPixel })
+      page.drawImage(png, placement)
     }
   })
   return pdf.getPageCount() - before

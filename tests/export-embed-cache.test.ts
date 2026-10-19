@@ -2,6 +2,10 @@ import { PDFDocument } from 'pdf-lib'
 import { cachedEmbed, withEmbedCache } from '../src/sticky/exportEmbedCache'
 import { appendMarkedPages } from '../src/sticky/markedPdf'
 
+// Exercise the existing PNG fallback without a DOM; raw pixels are checked in
+// marked-pdf-pixels.test.ts and the headed export diagnostic.
+Object.defineProperty(globalThis, 'CompressionStream', { value: undefined, configurable: true })
+
 // A marked PDF renders every shape once per page-height tile, and an
 // html-snapshot embeds its whole page each time. These tests pin the reuse: one
 // embed per snapshot per export, a clone for every tile, nothing kept after the
