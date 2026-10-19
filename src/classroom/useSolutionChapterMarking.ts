@@ -23,7 +23,7 @@ import { presentationRoute } from '../presentationRoute'
 import { assignmentForOpenedPage } from './assignmentMatch'
 import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { enableMarkingSelection, showMarkingStudent } from './markingSelection'
-import { legacyMarkingAnswerId, submittedMarkingAnswer } from './markingExercise'
+import { legacyMarkingAnswer, legacyMarkingAnswerId } from './markingExercise'
 import { CLASSROOM_SESSION_READY, privateCredentials } from './privateTransport'
 import { getStickySession, saveSticky } from '../sticky/stickySession'
 
@@ -84,7 +84,7 @@ async function loadAnswer(contentRef: string, exerciseId: string, pagePath?: str
   const response = await fetch(url, { credentials: privateCredentials(url) })
   if (!response.ok) throw new Error(`The submitted answer page could not be read (HTTP ${response.status}).`)
   const parsed = new DOMParser().parseFromString(await response.text(), 'text/html')
-  const answer = submittedMarkingAnswer(parsed, exerciseId)
+  const answer = parsed.getElementById(`ans-${exerciseId}`) ?? legacyMarkingAnswer(parsed, exerciseId)
   if (!answer) return null
   // Resources in somebody else's document are relative to their page, not ours.
   for (const element of answer.querySelectorAll<HTMLElement>('[src], [href]')) {
