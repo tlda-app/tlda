@@ -6,6 +6,8 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 
 test('grading connection preserves stored student identity and requires instructor/course context', async () => {
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('{}', { status: 200 })
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://reader.example.test/course/app.html?course=course&workspace=classroom-gradebook' })
   Object.assign(globalThis, { React, window: dom.window, document: dom.window.document, Event: dom.window.Event, IS_REACT_ACT_ENVIRONMENT: true })
   Object.assign(dom.window, { __TLDA_CONFIG__: { name: 'publication', pages: 'files', basePath: '/course/',
@@ -37,5 +39,5 @@ test('grading connection preserves stored student identity and requires instruct
     await act(() => { send('https://api.example.test', 'course') })
     assert.equal(window.localStorage.getItem('tlda-classroom-token:course'), 'student-example')
     assert.equal(ready, 1)
-  } finally { await act(() => root.unmount()); dom.window.close() }
+  } finally { await act(() => root.unmount()); dom.window.close(); globalThis.fetch = previousFetch }
 })
