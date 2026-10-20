@@ -611,7 +611,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     if (currentSlide > 0) goToSlide(currentSlide - 1)
   }, [currentSlide, goToSlide])
 
-  // The right-hand fragment controls never change slides. Both slide jumps
+  // The previous-fragment control never changes slides. Explicit slide jumps
   // use goToSlide, which resets the slide being left before moving the host.
   const handleFragmentStep = useCallback((direction: 'next' | 'prev') => {
     const box = controlBoxes()[currentSlide]
@@ -620,7 +620,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
     stepFragment(box.shapeId, direction, box)
   }, [currentSlide, controlBoxes])
 
-  // Keyboard advance keeps stepping fragments before changing slides.
+  // Advance and keyboard forward step fragments before changing slides.
   const handleNext = useCallback(() => {
     const box = controlBoxes()[currentSlide]
     if (!box) return
@@ -658,10 +658,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable="true"], .cm-editor')) return
-      if (e.key === 'ArrowRight' || e.key === ' ') {
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
         e.preventDefault()
         handleNext()
-      } else if (e.key === 'ArrowLeft') {
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault()
         handlePrev()
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -791,7 +791,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   const hasFragments = !!fragmentInfo && fragmentInfo.total > 0
   const isFirst = currentSlide === 0
   const isLastSlide = currentSlide === totalSlides - 1
-  const advanceDisabled = hasFragments ? !hasNextFragment : isLastSlide
+  const advanceDisabled = isLastSlide && !hasNextFragment
 
   // Buttons stop pointer/touch propagation (the chrome convention —
   // RecognizeButton, DocumentPanel buttons): tldraw does not ignore button
@@ -863,7 +863,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         style={{ ...(advanceDisabled ? disabledBtnStyle : btnStyle), right: hasFragments
           ? 'max(64px, calc(env(safe-area-inset-right) + 64px))'
           : 'max(54px, calc(env(safe-area-inset-right) + 54px))' }}
-        onClick={hasFragments ? () => handleFragmentStep('next') : handleNextSlideOnly}
+        onClick={handleNext}
         onPointerDown={stopEventPropagation}
         onPointerUp={stopEventPropagation}
         onTouchStart={stopEventPropagation}
