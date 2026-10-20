@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { createShadowMirror, prepareProjectHistorySeed } from './shadow-mirror.mjs'
 
@@ -98,4 +98,38 @@ test('contained-history relink requires every server version in durable local re
   assert.deepEqual(await mirror.containsCommits({ sourceDir: repo, hashes: [first, second] }), { ok: true, missing: [] })
   const absent = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   assert.deepEqual(await mirror.containsCommits({ sourceDir: repo, hashes: [first, absent] }), { ok: false, missing: [absent] })
+})
+
+async function deckHistory(prefix) {
+  const { root, repo } = await fixtureRepo(prefix)
+  mkdirSync(join(repo, 'data'))
+  writeFileSync(join(repo, 'deck.qmd'), '```{r}\nread.csv("data/input.csv")\n```\n')
+  writeFileSync(join(repo, 'data', 'input.csv'), 'x\n1\n')
+  writeFileSync(join(repo, 'other.txt'), 'unrelated\n')
+  await git(repo, ['add', '.'])
+  await git(repo, ['commit', '-m', 'first'])
+  writeFileSync(join(repo, 'data', 'input.csv'), 'x\n2\n')
+  await git(repo, ['commit', '-am', 'second'])
+  return { root, repo }
+}
+
+test('seeding writes no tar file: the tree is piped from git archive into tar', async () => {
+  const { repo } = await deckHistory('tlda-seed-streams-')
+  const prepared = await prepareProjectHistorySeed({ project: 'deck', sourceDir: repo, documentRoots: ['deck.qmd'], log: { info() {} } })
+  const workDir = dirname(prepared.repositoryDir)
+  const leftovers = readdirSync(workDir).filter(name => /\.tar$/.test(name))
+  await prepared.cleanup()
+  assert.deepEqual(leftovers, [], 'no archive file is kept beside the tree')
+})
+
+test('the seeded history stands alone: no borrowed objects, and complete once the source checkout is gone', async () => {
+  const { root, repo } = await deckHistory('tlda-seed-standalone-')
+  const prepared = await prepareProjectHistorySeed({ project: 'deck', sourceDir: repo, documentRoots: ['deck.qmd'], log: { info() {} } })
+  assert.equal(existsSync(join(prepared.repositoryDir, '.git', 'objects', 'info', 'alternates')), false, 'no alternates point at the source clone')
+  rmSync(root, { recursive: true, force: true })
+  assert.equal(existsSync(repo), false, 'the source checkout is gone')
+  // Every object the head needs is still here: a missing one is an error.
+  await git(prepared.repositoryDir, ['rev-list', '--objects', '--missing=error', prepared.head])
+  assert.equal((await git(prepared.repositoryDir, ['show', `${prepared.head}:data/input.csv`])).stdout, 'x\n2\n')
+  await prepared.cleanup()
 })

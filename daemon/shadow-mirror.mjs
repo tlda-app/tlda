@@ -242,6 +242,65 @@ export function historySeedPushSpecs(history) {
   return specs
 }
 
+/**
+ * Extract `seed`'s tree into `treeDir` by piping `git archive` into `tar -x`, so
+ * no tar file is written. The tar was a second full copy of the tree on disk
+ * (0.74 GB for one course) that existed only to be unpacked.
+ */
+export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 120000 }) {
+  return new Promise((resolve, reject) => {
+    const archive = spawn('git', ['archive', '--format=tar', seed], { cwd: sourceDir, stdio: ['ignore', 'pipe', 'pipe'] })
+    const extract = spawn('tar', ['-x', '-C', treeDir], { stdio: ['pipe', 'ignore', 'pipe'] })
+    let archiveErr = ''
+    let extractErr = ''
+    let settled = false
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) { archive.kill(); extract.kill(); reject(error) } else resolve()
+    }
+    const timer = setTimeout(() => finish(new Error(`git archive | tar -x of ${seed.slice(0, 7)} timed out after ${timeout}ms`)), timeout)
+    archive.stderr.on('data', chunk => { archiveErr += chunk })
+    extract.stderr.on('data', chunk => { extractErr += chunk })
+    archive.stdout.pipe(extract.stdin)
+    // tar closing its input early is reported by tar's own exit code below.
+    extract.stdin.on('error', () => {})
+    archive.on('error', finish)
+    extract.on('error', finish)
+    let archiveDone = false
+    let extractDone = false
+    archive.on('close', code => {
+      if (code !== 0) return finish(new Error(`git archive ${seed.slice(0, 7)} exited ${code}: ${archiveErr.trim()}`))
+      archiveDone = true
+      if (extractDone) finish()
+    })
+    extract.on('close', code => {
+      if (code !== 0) return finish(new Error(`tar -x into ${treeDir} exited ${code}: ${extractErr.trim()}`))
+      extractDone = true
+      if (archiveDone) finish()
+    })
+  })
+}
+
+/**
+ * Make the filtered repository stand on its own after it was cloned with
+ * borrowed objects. `git-filter-repo` keeps what it wrote locally and leaves
+ * the unchanged objects (most of the blobs) in the source clone, reached through
+ * `objects/info/alternates`. Repack every reachable object into this
+ * repository, drop the alternates, and check that nothing the head needs is missing. What is
+ * pushed from here, and what survives once the source checkout is retired, then
+ * carries every object it needs.
+ */
+export async function makeRepositoryStandalone(repositoryDir, head) {
+  await execFileP('git', ['repack', '-a', '-d', '-q'], { cwd: repositoryDir, timeout: 300000 })
+  await fs.promises.rm(path.join(repositoryDir, '.git', 'objects', 'info', 'alternates'), { force: true })
+  // Walk everything the head needs; a missing object is an error here, not a
+  // silent gap. (A whole-repository fsck would also trip over the dangling
+  // refs/remotes/origin/HEAD that git-filter-repo leaves behind.)
+  await execFileP('git', ['rev-list', '--objects', '--missing=error', head], { cwd: repositoryDir, timeout: 300000, maxBuffer: 256 * 1024 * 1024 })
+}
+
 export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch = null, seedRevision = 'HEAD', documentRoots = [], log = console }) {
   const roots = [...new Set(documentRoots.map(value => String(value || '').replace(/\\/g, '/').replace(/^\/+/, '')).filter(Boolean))]
   if (!roots.length) return { ok: true, empty: true, project, sourceDir }
@@ -264,11 +323,9 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
   const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), `tlda-history-seed-${project}-`))
   const treeDir = path.join(workDir, 'tree')
   const filteredDir = path.join(workDir, 'filtered')
-  const archivePath = path.join(workDir, 'tree.tar')
   try {
     await fs.promises.mkdir(treeDir)
-    await execFileP('git', ['archive', '--format=tar', `--output=${archivePath}`, seed], { cwd: sourceDir, timeout: 60000 })
-    await execFileP('tar', ['-xf', archivePath, '-C', treeDir], { timeout: 30000 })
+    await extractSeedTree({ sourceDir, seed, treeDir })
 
     const members = new Set()
     const qmdRoots = roots.filter(file => /\.qmd$/i.test(file))
@@ -307,7 +364,10 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
       for (const file of closure.files) members.add(file)
     }
 
-    await execFileP('git', ['clone', '--no-local', '--no-checkout', '--', sourceDir, filteredDir], { timeout: 120000 })
+    // --shared borrows the source's objects instead of copying its whole pack
+    // (814 MB for one course); makeRepositoryStandalone below takes the few the
+    // filtered history needs back into this repository.
+    await execFileP('git', ['clone', '--shared', '--no-checkout', '--', sourceDir, filteredDir], { timeout: 120000 })
     const refs = (await execFileP('git', ['for-each-ref', '--format=%(refname)'], { cwd: filteredDir, timeout: 10000 })).stdout.split('\n').filter(Boolean)
     for (const ref of refs) await execFileP('git', ['update-ref', '-d', ref], { cwd: filteredDir, timeout: 5000 })
     await execFileP('git', ['update-ref', 'refs/heads/main', seed], { cwd: filteredDir, timeout: 5000 })
@@ -317,6 +377,7 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
     const { stdout: headOut } = await execFileP('git', ['rev-parse', '--verify', 'HEAD^{commit}'], { cwd: filteredDir, timeout: 5000 })
     const head = headOut.trim()
     await execFileP('git', ['update-ref', SHADOW_HEAD_REF, head], { cwd: filteredDir, timeout: 5000 })
+    await makeRepositoryStandalone(filteredDir, head)
     log.info(`prepared ${project}@${head.slice(0, 7)} project history from ${seed.slice(0, 7)} (${members.size} member(s))`)
     // The negotiation prime: the unfiltered tip this filtered history was cut
     // from, pushed from the source checkout under its own seed ref. The
