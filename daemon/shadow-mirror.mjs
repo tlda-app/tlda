@@ -247,7 +247,10 @@ export function historySeedPushSpecs(history) {
  * no tar file is written. The tar was a second full copy of the tree on disk
  * (0.74 GB for one course) that existed only to be unpacked.
  */
-export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 120000 }) {
+// Ten minutes: a whole course tree is 0.74 GB, and a backup or build sharing the
+// disk made the first 120 s bound too tight (measured 2026-10-20, the link of the
+// QA deck failed at 120 s). Still a bound: a stuck pipe fails the link.
+export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 600000 }) {
   return new Promise((resolve, reject) => {
     const archive = spawn('git', ['archive', '--format=tar', seed], { cwd: sourceDir, stdio: ['ignore', 'pipe', 'pipe'] })
     const extract = spawn('tar', ['-x', '-C', treeDir], { stdio: ['pipe', 'ignore', 'pipe'] })
@@ -270,14 +273,19 @@ export function extractSeedTree({ sourceDir, seed, treeDir, timeout = 120000 }) 
     extract.on('error', finish)
     let archiveDone = false
     let extractDone = false
-    archive.on('close', code => {
-      if (code !== 0) return finish(new Error(`git archive ${seed.slice(0, 7)} exited ${code}: ${archiveErr.trim()}`))
+    let archiveSignalled = false
+    archive.on('close', (code, signal) => {
+      // Killed by a signal (SIGPIPE) after tar stopped reading: tar's own exit
+      // is the real error, so let its close report it instead of naming git.
+      if (code === null && signal && !extractDone) { archiveSignalled = true; return }
+      if (code !== 0) return finish(new Error(`git archive ${seed.slice(0, 7)} exited ${code ?? signal}: ${archiveErr.trim()}`))
       archiveDone = true
       if (extractDone) finish()
     })
     extract.on('close', code => {
       if (code !== 0) return finish(new Error(`tar -x into ${treeDir} exited ${code}: ${extractErr.trim()}`))
       extractDone = true
+      if (archiveSignalled) return finish(new Error(`git archive ${seed.slice(0, 7)} was killed before tar finished: ${archiveErr.trim()}`))
       if (archiveDone) finish()
     })
   })

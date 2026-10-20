@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { createShadowMirror, prepareProjectHistorySeed } from './shadow-mirror.mjs'
+import { createShadowMirror, extractSeedTree, prepareProjectHistorySeed } from './shadow-mirror.mjs'
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 120000 })
@@ -132,4 +132,13 @@ test('the seeded history stands alone: no borrowed objects, and complete once th
   await git(prepared.repositoryDir, ['rev-list', '--objects', '--missing=error', prepared.head])
   assert.equal((await git(prepared.repositoryDir, ['show', `${prepared.head}:data/input.csv`])).stdout, 'x\n2\n')
   await prepared.cleanup()
+})
+
+test('when tar fails, the error names tar, not the git archive it cut off', async () => {
+  const { root, repo } = await deckHistory('tlda-seed-tar-fails-')
+  const seed = (await git(repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  await assert.rejects(
+    extractSeedTree({ sourceDir: repo, seed, treeDir: join(root, 'does', 'not', 'exist') }),
+    error => /tar -x/.test(error.message) && !/git archive .* exited/.test(error.message),
+  )
 })
