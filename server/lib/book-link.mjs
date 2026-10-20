@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { describeArtifactMiss, listArtifacts, resolveArtifact } from './build-artifacts.mjs'
 import { extractHtmlToc } from './html-toc-extractor.mjs'
@@ -56,6 +56,10 @@ export function linkBook({ project, branch = 'main', declaredRoots = [], declare
       return held
     }).filter(Boolean)
   const bySlug = new Map(retained.map(entry => [entry.provenance.root, entry]))
+  // This is the disposable assembly, seeded from the previous build's output.
+  // Overlaying it retains every superseded _assets/<buildId> forever. Assemble
+  // only the selected artifacts; their immutable stores remain untouched.
+  rmSync(into, { recursive: true, force: true })
   mkdirSync(into, { recursive: true })
 
   // THE LINK PHASE USES THE APP'S OWN EXTRACTOR. `extractHtmlToc` is already in
