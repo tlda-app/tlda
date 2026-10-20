@@ -364,6 +364,10 @@ export async function prepareProjectHistorySeed({ project, sourceDir, seedBranch
       for (const file of closure.files) members.add(file)
     }
 
+    // The extracted tree only served the dependency closure above. Free it
+    // before the clone and the filter, so the two never share the disk with it
+    // (0.74 GB for one course).
+    await fs.promises.rm(treeDir, { recursive: true, force: true })
     // --shared borrows the source's objects instead of copying its whole pack
     // (814 MB for one course); makeRepositoryStandalone below takes the few the
     // filtered history needs back into this repository.
