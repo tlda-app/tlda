@@ -7173,8 +7173,8 @@ server.on('upgrade', async (req, socket, head) => {
       } catch (e) {
         console.warn(`[terminal] seed capture failed for ${agent.id}: ${e.message}`)
         if (ws.readyState === 1) {
-          sendTerminalFrame(ws, { type: 'not-live', reason: 'terminal session not live' }, { agentId: agent.id, operation: 'terminal-seed' }, (sendError) => {
-            if (sendError) console.warn(`[terminal] failed to send not-live frame for ${agent.id}: ${sendError.message}`)
+          sendTerminalFrame(ws, { type: 'error', message: `Cannot determine ${agent.friendly_name || agent.id}'s terminal state: ${e.message}. Daemon: ${seat.daemon_key}; observed at ${new Date().toISOString()}.` }, { agentId: agent.id, operation: 'terminal-seed' }, (sendError) => {
+            if (sendError) console.warn(`[terminal] failed to send capture error for ${agent.id}: ${sendError.message}`)
           })
         }
       }
