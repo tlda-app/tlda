@@ -10,7 +10,7 @@ globalThis.window = {
     store: { http: 'https://app.test', ws: 'wss://app.test' }, licenseKey: '', pages: 'store',
   },
 }
-const { hasRuntimeProbeBasePath, loadRuntimeProbePage, runtimeProbeUrls, subscribeRuntimeProbe } = await import('../src/runtimeErrorProbeCore.ts')
+const { hasRuntimeProbeBasePath, loadRuntimeProbePage, loadRuntimeProbePages, runtimeProbeUrls, subscribeRuntimeProbe } = await import('../src/runtimeErrorProbeCore.ts')
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function fakeDocument() {
@@ -145,4 +145,83 @@ test('documents without a usable base path do not mount a runtime probe', () => 
   assert.equal(hasRuntimeProbeBasePath({}), false)
   assert.equal(hasRuntimeProbeBasePath({ basePath: '' }), false)
   assert.equal(hasRuntimeProbeBasePath({ basePath: '/docs/book/' }), true)
+})
+
+function probeView(fetchManifest) {
+  let listener
+  const doc = fakeDocument()
+  const fetches = []
+  const stop = subscribeRuntimeProbe({ basePath: '/docs/deck/' }, {
+    onReload: callback => { listener = callback; return () => {} },
+    isConnected: () => true,
+    fetchManifest: async (...args) => {
+      fetches.push(args)
+      return fetchManifest ? fetchManifest(...args) : { view: { kind: 'slides' }, pages: [{ file: 'deck.html' }] }
+    },
+    loadPages: (urls, options) => loadRuntimeProbePages(urls, { ...options, document: doc, settleMs: 0, timeoutMs: 100 }),
+  })
+  return { doc, fetches, stop, receive: signal => listener(signal) }
+}
+
+test('a paused view creates no hidden frames and resumes only its latest signal; another view stays live', async () => {
+  const held = probeView(), live = probeView()
+  held.stop.setPaused(true)
+  held.receive({ type: 'full', timestamp: 1 })
+  held.receive({ type: 'full', timestamp: 2 })
+  live.receive({ type: 'full', timestamp: 2 })
+  await new Promise(setImmediate)
+  assert.equal(held.fetches.length, 0)
+  assert.equal(held.doc.frames.length, 0)
+  assert.equal(live.doc.frames.length, 1, 'unpaused diagnostics still execute')
+  held.stop.setPaused(false)
+  held.stop.setPaused(false)
+  await new Promise(setImmediate)
+  assert.equal(held.fetches.length, 1)
+  assert.equal(held.doc.frames.length, 1)
+  assert.match(held.doc.frames[0].src, /_tldaReload=2$/)
+  held.stop(); live.stop()
+  held.receive({ type: 'full', timestamp: 3 })
+  held.stop.setPaused(false)
+  assert.equal(held.fetches.length, 1, 'disposed views cannot resume pending work')
+})
+
+test('pausing during manifest fetch prevents late hidden frame creation', async () => {
+  let resolveManifest
+  const view = probeView(() => new Promise(resolve => { resolveManifest = resolve }))
+  view.receive({ type: 'full', timestamp: 1 })
+  view.stop.setPaused(true)
+  assert.equal(view.fetches[0][1].aborted, true)
+  resolveManifest({ view: { kind: 'slides' }, pages: [{ file: 'deck.html' }] })
+  await new Promise(setImmediate)
+  assert.equal(view.doc.frames.length, 0)
+  view.stop()
+})
+
+test('pausing removes an in-flight hidden frame and resumes one latest pending frame', async () => {
+  const view = probeView()
+  view.receive({ type: 'full', timestamp: 1 })
+  await new Promise(setImmediate)
+  assert.equal(view.doc.frames.length, 1)
+  view.stop.setPaused(true)
+  assert.equal(view.doc.frames[0].removed, true)
+  view.receive({ type: 'full', timestamp: 2 })
+  view.receive({ type: 'full', timestamp: 3 })
+  await new Promise(setImmediate)
+  assert.equal(view.doc.frames.length, 1)
+  view.stop.setPaused(false)
+  await new Promise(setImmediate)
+  assert.equal(view.doc.frames.length, 2)
+  assert.match(view.doc.frames[1].src, /_tldaReload=3$/)
+  view.stop()
+})
+
+test('held disjoint partial signals diagnose the latest manifest without losing an earlier page', async () => {
+  const view = probeView(async () => ({ view: { kind: 'html-pages' }, pages: [{ file: 'one.html' }, { file: 'two.html' }] }))
+  view.stop.setPaused(true)
+  view.receive({ type: 'partial', pages: [0], timestamp: 1 })
+  view.receive({ type: 'partial', pages: [1], timestamp: 2 })
+  view.stop.setPaused(false)
+  await new Promise(setImmediate)
+  assert.deepEqual(view.doc.frames.map(frame => frame.src), ['/docs/deck/one.html?_tldaReload=2', '/docs/deck/two.html?_tldaReload=2'])
+  view.stop()
 })

@@ -484,7 +484,6 @@ function EmergencyDumpRescue({ editor, documentName }: { editor: Editor; documen
 export function SvgDocumentEditor({ document, roomId, initialCamera, controls, appDocumentRoute, annotationsHidden = false, onEditorMount, onEditorRelease }: SvgDocumentEditorProps) {
   // Initialize signal connection (signals via HTTP POST + @tldraw/sync custom messages)
   useSignalInit(document.name)
-  useRuntimeErrorProbe(document)
 
   const editorRef = useRef<Editor | null>(null)
   const restoredEditorRef = useRef<Editor | null>(null)
@@ -713,6 +712,8 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
       setReloadWarnings([{ message, category: 'reload' as const }])
     }, []),
   })
+
+  useRuntimeErrorProbe(document, previewUpdatesPaused)
 
   // --- Build error state ---
   const [buildErrors, setBuildErrors] = useState<BuildError[]>([])

@@ -32,6 +32,7 @@ export function runtimeProbeUrls(
 type FrameDocument = Pick<Document, 'body' | 'createElement'>
 type Timer = ReturnType<typeof setTimeout>
 type RuntimeProbe = ReturnType<typeof loadRuntimeProbePage>
+export type RuntimeProbeSubscription = (() => void) & { setPaused: (paused: boolean) => void }
 
 export function loadRuntimeProbePage(url: string, document: FrameDocument = window.document, settleMs = RUNTIME_PROBE_SETTLE_MS, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS) {
   let frame: HTMLIFrameElement | null = document.createElement('iframe')
@@ -98,9 +99,16 @@ export function subscribeRuntimeProbe(document: { basePath: string }, dependenci
   fetchManifest: (basePath: string, signal: AbortSignal) => Promise<Manifest>
   appendUrlToken?: (url: string) => string
   loadPages?: typeof loadRuntimeProbePages
-}) {
-  let current: { controller: AbortController; dispose: () => void } | null = null
-  const stop = dependencies.onReload(signal => {
+}): RuntimeProbeSubscription {
+  let current: { controller: AbortController; dispose: () => void; signal: ReloadSignal } | null = null
+  let paused = false
+  let active = true
+  let pending: ReloadSignal | null = null
+  const run = (signal: ReloadSignal) => {
+    if (!active) return
+    // Held partial updates can cover different pages. On resume diagnose the
+    // latest manifest in full, rather than losing an earlier dirty page.
+    if (paused) { pending = { ...signal, type: 'full' }; return }
     // This is client-connected coverage only. With no connected viewer, do not
     // fetch or create an offscreen frame.
     if (!dependencies.isConnected()) return
@@ -112,31 +120,52 @@ export function subscribeRuntimeProbe(document: { basePath: string }, dependenci
       for (const disposeProbe of probes) disposeProbe()
       probes.clear()
     }
-    current = { controller, dispose }
+    current = { controller, dispose, signal }
     void dependencies.fetchManifest(document.basePath, controller.signal)
-      .then(manifest => (dependencies.loadPages || loadRuntimeProbePages)(runtimeProbeUrls(
-        document.basePath,
-        manifest,
-        signal,
-        dependencies.appendUrlToken,
-      ), {
-        cancelled: () => controller.signal.aborted,
-        onProbe: probe => {
-          if (controller.signal.aborted) {
-            probe.dispose()
-            return
-          }
-          probes.add(probe.dispose)
-          return () => probes.delete(probe.dispose)
-        },
-      }))
+      .then(manifest => {
+        if (controller.signal.aborted) return
+        return (dependencies.loadPages || loadRuntimeProbePages)(runtimeProbeUrls(
+          document.basePath,
+          manifest,
+          signal,
+          dependencies.appendUrlToken,
+        ), {
+          cancelled: () => controller.signal.aborted,
+          onProbe: probe => {
+            if (controller.signal.aborted) {
+              probe.dispose()
+              return
+            }
+            probes.add(probe.dispose)
+            return () => probes.delete(probe.dispose)
+          },
+        })
+      })
       .catch(error => {
         if (!controller.signal.aborted) console.warn('[runtime-error-probe] could not load rebuilt pages:', error)
       })
-  })
-  return () => {
+      .finally(() => { if (current?.controller === controller) current = null })
+  }
+  const stop = dependencies.onReload(run)
+  return Object.assign(() => {
+    active = false
+    pending = null
     stop()
     current?.dispose()
     current = null
-  }
+  }, {
+    setPaused(next: boolean) {
+      if (!active || paused === next) return
+      paused = next
+      if (paused) {
+        if (current) pending = { ...current.signal, type: 'full' }
+        current?.dispose()
+        current = null
+      } else if (pending) {
+        const signal = pending
+        pending = null
+        run(signal)
+      }
+    },
+  })
 }
