@@ -27,6 +27,11 @@ export interface ProjectContextValue {
 
 /** Volatile panel state — toggles, loading flags, history slider, etc. */
 export interface PanelContextValue {
+  previewUpdatesPaused?: boolean
+  pendingPreviewVersion?: string | null
+  onTogglePreviewUpdates?: () => void
+  heldPreviewUrls?: ReadonlyMap<string, string> | null
+  previewResuming?: boolean
   proofPairs?: ProofPair[]
   proofMode?: boolean
   onToggleProof?: () => void

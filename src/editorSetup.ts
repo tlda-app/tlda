@@ -637,6 +637,7 @@ export async function reloadPages(
   document: SvgDocument,
   pageNumbers: number[] | null, // null = all pages
   telemetry?: DeckReloadTrigger,
+  beforeHtmlReplacement?: () => boolean | void,
 ): Promise<ReloadResult> {
   // A deck's pages are iframes too, so it reloads the same way: swap each
   // shape's URL and let the iframe re-fetch. document-formats.mjs keeps `slides`
@@ -669,6 +670,7 @@ export async function reloadPages(
     // reason.
     const previousCount = document.pages.length
     await reconcileSlideLayout(editor, document)
+    if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
     const result = await reloadHtmlPages(editor, document)
     if (telemetry) {
       try {
@@ -699,6 +701,7 @@ export async function reloadPages(
     htmlLayoutGeneration.set(editor, gen)
     const reconciled = await reconcileHtmlPageLayout(editor, document, gen)
     if (editor.isDisposed || htmlLayoutGeneration.get(editor) !== gen) return { failedPages: [] }
+    if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
     const result = await reloadHtmlPages(editor, document)
     return reconciled ? { ...result, layoutChanged: true } : result
   }

@@ -4,6 +4,16 @@ type DocVersionReloadObserverOptions = {
   readHash: () => string | null
   hasMismatchedRender: (hash: string) => boolean
   reload: (nextHash: string) => void
+  onPendingChange?: (hash: string | null) => void
+}
+
+export type DocVersionReloadObserver = (() => void) & {
+  setPaused: (paused: boolean) => boolean
+  dispose: () => void
+}
+
+export function previewShapeUrl(shapeId: string, url: string | undefined, heldUrls?: ReadonlyMap<string, string> | null) {
+  return heldUrls?.get(shapeId) ?? url
 }
 
 export function docVersionHashFromRecord(record: unknown): string | null {
@@ -47,15 +57,49 @@ export function createDocVersionReloadObserver({
   readHash,
   hasMismatchedRender,
   reload,
-}: DocVersionReloadObserverOptions): () => void {
+  onPendingChange,
+}: DocVersionReloadObserverOptions): DocVersionReloadObserver {
   let previousHash = readHash()
+  let lastRequestedHash = previousHash
+  let paused = false
+  let pendingHash: string | null = null
+  let active = true
 
-  return () => {
+  const apply = (hash: string) => {
+    if (!hasMismatchedRender(hash)) return false
+    lastRequestedHash = hash
+    reload(hash)
+    return true
+  }
+
+  const observe = () => {
+    if (!active) return
     const nextHash = readHash()
     if (!nextHash || nextHash === previousHash) return
     const hadPreviousHash = previousHash !== null
     previousHash = nextHash
     // The firing hash rides along so reload telemetry can name its trigger.
-    if (hadPreviousHash && hasMismatchedRender(nextHash)) reload(nextHash)
+    if (!hadPreviousHash) return
+    if (paused) {
+      pendingHash = nextHash
+      onPendingChange?.(pendingHash)
+    } else apply(nextHash)
   }
+
+  return Object.assign(observe, {
+    setPaused(nextPaused: boolean) {
+      if (!active) return false
+      if (paused === nextPaused) return false
+      paused = nextPaused
+      if (paused || pendingHash === null) return false
+      const hash = pendingHash
+      pendingHash = null
+      onPendingChange?.(null)
+      return hash !== lastRequestedHash && apply(hash)
+    },
+    dispose() {
+      active = false
+      pendingHash = null
+    },
+  })
 }

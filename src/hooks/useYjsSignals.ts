@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createShapeId, type Editor, type TLShape, type TLShapeId } from 'tldraw'
 import { onProjectPartsChangedSignal, onForwardSync, onScreenshotRequest, onScreenshotBounds, isSignalConnected, readSignal, writeSignal } from '../useYjsSync'
 import type { ForwardSyncSignal } from '../useYjsSync'
@@ -11,6 +11,7 @@ import { deckReloadNowMs, deckReloadWallMs, emitDeckReloadTelemetry, type DeckRe
 import type { SvgDocument } from '../svgDocumentLoader'
 import { getPageRenderHash, getSvgText } from '../stores'
 import { createDocVersionReloadObserver, docVersionHashFromRecord, hasRenderedPageMismatch } from './docVersionReload'
+import type { DocVersionReloadObserver } from './docVersionReload'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, getHumanId, whenDeviceReady } from '../fleet/fleet-data.mjs'
 import {
@@ -102,6 +103,47 @@ export function useYjsSignals({
   onReloadResult, onReloadError, setScreenshotCapture,
 }: UseYjsSignalsParams) {
   const hasSynctex = !HTML_PAGE_FORMATS.has(document.format || '') && !['png', 'slides'].includes(document.format || '')
+  const reloadObserverRef = useRef<DocVersionReloadObserver | null>(null)
+  const previewPausedRef = useRef(false)
+  const [previewUpdatesPaused, setPreviewUpdatesPaused] = useState(false)
+  const [pendingPreviewVersion, setPendingPreviewVersion] = useState<string | null>(null)
+  const [heldPreviewUrls, setHeldPreviewUrls] = useState<ReadonlyMap<string, string> | null>(null)
+  const [previewResuming, setPreviewResuming] = useState(false)
+  const [previewProjectName, setPreviewProjectName] = useState(document.name)
+  const currentDocumentRef = useRef(document)
+
+  if (previewProjectName !== document.name) {
+    setPreviewProjectName(document.name)
+    setPreviewUpdatesPaused(false)
+    setPendingPreviewVersion(null)
+    setHeldPreviewUrls(null)
+    setPreviewResuming(false)
+  }
+
+  useEffect(() => { currentDocumentRef.current = document }, [document])
+  useEffect(() => { previewPausedRef.current = false }, [document.name])
+
+  const togglePreviewUpdates = useCallback(() => {
+    if (document.format !== 'slides' || previewResuming) return
+    const paused = !previewPausedRef.current
+    if (paused) {
+      const pageIds = new Set(document.pages.map(page => page.shapeId))
+      const urls = new Map<string, string>()
+      for (const record of editorRef.current?.store.allRecords() ?? []) {
+        const shape = record as unknown as { id: string; type?: string; props?: { url?: string }; meta?: { canonicalDeckShapeId?: string } }
+        if (shape.type === 'html-page' && shape.props?.url &&
+          (pageIds.has(shape.id as TLShapeId) || pageIds.has(shape.meta?.canonicalDeckShapeId as TLShapeId))) urls.set(shape.id, shape.props.url)
+      }
+      setHeldPreviewUrls(urls)
+    }
+    previewPausedRef.current = paused
+    setPreviewUpdatesPaused(paused)
+    const reloading = reloadObserverRef.current?.setPaused(paused) ?? false
+    if (!paused) {
+      setPreviewResuming(reloading)
+      if (!reloading) setHeldPreviewUrls(null)
+    }
+  }, [document, editorRef, previewResuming])
 
   // Keep a snapshot of the current lookup for scroll anchoring across rebuilds.
   // The signalBus fires synctexLookup's cache-clear listener before ours, so we
@@ -116,7 +158,8 @@ export function useYjsSignals({
     loadLookup(document.name).then(data => { lookupSnapshotRef.current = data })
   }, [hasSynctex, document.name])
 
-  const runFullDocumentReload = (editor: Editor, firedHash: string) => {
+  const runFullDocumentReload = (editor: Editor, document: SvgDocument, firedHash: string, isCurrent: () => boolean) => {
+    setPreviewResuming(true)
     clearLookupCache(document.name)
     sourceMap.clear()
     if (hasSynctex) sourceMap.load(document.name)
@@ -127,10 +170,19 @@ export function useYjsSignals({
     // best-effort at fire handling and may postdate the firing advance when
     // builds land back to back.
     const telemetry = readReloadTriggerTelemetry(editor, firedHash)
-    reloadPages(editor, document, null, telemetry).then(async result => {
+    reloadPages(editor, document, null, telemetry, () => {
+      if (!isCurrent()) return false
+      setHeldPreviewUrls(null)
+      return true
+    }).then(async result => {
+      if (!isCurrent()) return
+      setPreviewResuming(false)
       onReloadResult?.(result)
       lookupSnapshotRef.current = hasSynctex ? await loadLookup(document.name) : null
     }).catch((e) => {
+      if (!isCurrent()) return
+      setHeldPreviewUrls(null)
+      setPreviewResuming(false)
       const message = e instanceof Error ? e.message : String(e)
       emitDeckReloadTelemetry({
         trigger: telemetry,
@@ -155,16 +207,27 @@ export function useYjsSignals({
   useEffect(() => {
     const editor = editorRef.current
     if (!editor || editorMounted === 0) return
+    let active = true
     const observer = createDocVersionReloadObserver({
       readHash: () => docVersionHashFromRecord(editor.store.get('shape:doc-version--sentinel' as TLShapeId)),
       hasMismatchedRender: hash => {
+        const document = currentDocumentRef.current
         if (document.format === 'slides' || HTML_PAGE_FORMATS.has(document.format || '')) return true
         return hasRenderedPageMismatch(document.pages, hash, getSvgText, getPageRenderHash)
       },
-      reload: (nextHash: string) => runFullDocumentReload(editor, nextHash),
+      reload: (nextHash: string) => runFullDocumentReload(editor, currentDocumentRef.current, nextHash, () => active),
+      onPendingChange: setPendingPreviewVersion,
     })
-    return editor.store.listen(observer, { source: 'remote', scope: 'all' })
-  }, [editorMounted, document, hasSynctex])
+    observer.setPaused(previewPausedRef.current)
+    reloadObserverRef.current = observer
+    const stop = editor.store.listen(observer, { source: 'remote', scope: 'all' })
+    return () => {
+      active = false
+      observer.dispose()
+      stop()
+      if (reloadObserverRef.current === observer) reloadObserverRef.current = null
+    }
+  }, [editorMounted, document.name, hasSynctex])
 
   // Refresh only the pinned/shared markdown popup whose materialized part
   // actually changed. This avoids the old flicker bug from refreshing the
@@ -432,4 +495,5 @@ export function useYjsSignals({
     }
   }, [])
 
+  return { previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewResuming, togglePreviewUpdates }
 }

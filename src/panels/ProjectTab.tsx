@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useState } from 'react'
 import { useEditor, useValue } from 'tldraw'
-import { ProjectContext } from '../PanelContext'
+import { ProjectContext, PanelContext } from '../PanelContext'
 import { recordPlaceDeparture } from '../placeStack'
 import {
   SPATIAL_MAP_ZOOM,
@@ -23,6 +23,7 @@ type ProjectDocument = { sourceFile: string; outputFile: string; title: string; 
 export function ProjectTab({ query = '' }: { query?: string }) {
   const editor = useEditor()
   const project = useContext(ProjectContext)
+  const panel = useContext(PanelContext)
   const nodes = useValue(
     'project-tab-spatial-documents',
     () => spatialWorldDocuments(editor, project?.projectName, project?.title),
@@ -118,6 +119,24 @@ export function ProjectTab({ query = '' }: { query?: string }) {
 
   return (
     <div className="doc-panel-content project-tab">
+      {panel?.onTogglePreviewUpdates && (
+        <>
+          <button
+            type="button"
+            className="project-document-row"
+            aria-pressed={!!panel.previewUpdatesPaused}
+            disabled={panel.previewResuming}
+            onClick={panel.onTogglePreviewUpdates}
+          >
+            {panel.previewResuming ? 'Updating preview…' : panel.previewUpdatesPaused ? 'Resume preview updates' : 'Pause preview updates'}
+          </button>
+          {panel.previewUpdatesPaused && (
+            <p role="status">
+              Preview paused{panel.pendingPreviewVersion ? ' — a newer build is waiting' : ''}. Editing, saving and builds continue.
+            </p>
+          )}
+        </>
+      )}
       {nodes.length > 0 && (
         <ProjectMapButton
           returning={zoom <= SPATIAL_MAP_ZOOM && !!getSavedSpatialMapView(editor)}

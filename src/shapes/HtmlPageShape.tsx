@@ -41,7 +41,8 @@ import { GestureInterpreter } from '@tldraw/editor'
 import { PAGES_FROM } from '../activeConfig'
 import { documentBase, FILES_BASE } from '../pageSource'
 import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
-import { ProjectContext } from '../PanelContext'
+import { ProjectContext, PanelContext } from '../PanelContext'
+import { previewShapeUrl } from '../hooks/docVersionReload'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
 import { clearHtmlHeadingOutline, setHtmlHeadingOutline } from '../htmlHeadingOutline'
@@ -784,7 +785,10 @@ function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
   iframe.contentWindow?.postMessage({ type: 'tlda-gestalt', on }, '*')
 }
 
-function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: boolean }) {
+function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any; gestalt?: boolean }) {
+  const panel = useContext(PanelContext)
+  const url = previewShapeUrl(storedShape.id, storedShape.props.url, panel?.heldPreviewUrls)
+  const shape = url === storedShape.props.url ? storedShape : { ...storedShape, props: { ...storedShape.props, url } }
   const exporting = useContext(ExportPlayback)
   const project = useContext(ProjectContext)
   const editor = useEditor()
