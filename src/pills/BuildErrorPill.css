@@ -31,6 +31,14 @@ html[data-theme="dark"] {
   opacity: 1;
 }
 
+/* Outside hits stay in this document even over an embedded course page. */
+.build-error-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  pointer-events: all;
+}
+
 /* Popup list */
 .build-error-list {
   position: absolute;

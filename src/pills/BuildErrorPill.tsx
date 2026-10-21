@@ -23,7 +23,9 @@ export function BuildErrorPill() {
   const [errors, setErrors] = useState<BuildError[]>([])
   const [showList, setShowList] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const doc = useContext(ProjectContext)
+  const listVisible = showList && errors.length > 0
 
   // Read errors from the doc-version sentinel and re-read whenever it changes.
   useEffect(() => {
@@ -39,15 +41,28 @@ export function BuildErrorPill() {
   }, [editor])
 
   useEffect(() => {
-    if (!showList) return
+    if (!listVisible) return
+    const previousFocus = document.activeElement as HTMLElement | null
+    listRef.current?.focus({ preventScroll: true })
     function handleClick(e: MouseEvent) {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setShowList(false)
       }
     }
+    function handleKey(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      setShowList(false)
+    }
     document.addEventListener('pointerdown', handleClick, true)
-    return () => document.removeEventListener('pointerdown', handleClick, true)
-  }, [showList])
+    document.addEventListener('keydown', handleKey, true)
+    return () => {
+      document.removeEventListener('pointerdown', handleClick, true)
+      document.removeEventListener('keydown', handleKey, true)
+      if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true })
+    }
+  }, [listVisible])
 
   if (errors.length === 0) return null
   const shown = distinctErrors(errors)
@@ -61,7 +76,28 @@ export function BuildErrorPill() {
         title={shown.length + ' build error' + (shown.length !== 1 ? 's' : '')}
       >&#9888;{shown.length}</span>
       {showList && (
-        <div className="build-error-list" onPointerDown={e => e.stopPropagation()}>
+        <>
+        {/* Iframe events cannot reach the parent's outside-click listener.
+            Keep the dismissal hit above the document and consume the whole
+            click before closing, so it cannot also act on the canvas. */}
+        <div
+          className="build-error-backdrop"
+          aria-hidden="true"
+          onPointerDown={e => e.stopPropagation()}
+          onPointerUp={e => e.stopPropagation()}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); setShowList(false) }}
+          onWheel={e => e.stopPropagation()}
+        />
+        <div
+          className="build-error-list"
+          ref={listRef}
+          tabIndex={-1}
+          aria-label="Build errors"
+          onPointerDown={e => e.stopPropagation()}
+          onPointerUp={e => e.stopPropagation()}
+          onClick={e => e.stopPropagation()}
+          onWheel={e => e.stopPropagation()}
+        >
           {shown.map((err: BuildError, i: number) => {
             const hasLine = err.line != null
             const { head, rest } = splitErrorMessage(err.message)
@@ -80,6 +116,7 @@ export function BuildErrorPill() {
             )
           })}
         </div>
+        </>
       )}
     </div>
   )
