@@ -103,6 +103,7 @@ import { routedAppPageNumber } from './routedAppPageNumber'
 
 import { BuildWarningPill } from './pills/BuildWarningPill'
 import { BuildErrorPill } from './pills/BuildErrorPill'
+import { SourceEditorPill } from './pills/SourceEditorPill'
 import { SyncErrorPill } from './pills/SyncErrorPill'
 import { SyncBlockedOverlay } from './pills/SyncBlockedOverlay'
 import { RecorderErrorPill } from './pills/RecorderErrorPill'
@@ -1322,6 +1323,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
         <SyncErrorPill />
         <RecorderErrorPill />
         <BuildErrorPill />
+        <SourceEditorPill />
         <BuildWarningPill warnings={pillWarnings}>
           <BuildProgressPill document={document} />
         </BuildWarningPill>
