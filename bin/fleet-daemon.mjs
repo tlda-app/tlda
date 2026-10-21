@@ -705,7 +705,14 @@ const sourceSync = createGitSyncManager({
   },
   onProposalSubmitted: async ({ project, sourceDir, revision, proposalRef, members = null, forceRebuild = false }) => {
     const editedBy = resolveProposalEditor(sourceDir, members)
-    const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) })
+    // Measured on Skip's deck, 2026-10-20/21, 144 confirmations that timed out
+    // at the 15 s default: 136 were processed by the server AFTER the deadline
+    // (median 44 s late, max 369 s) and 0 were lost; the handler itself takes
+    // about 70 ms, and the lateness sits where the server's event loop stalls
+    // for a minute or more while a build finishes. A deadline inside that
+    // lateness turns an admitted save into a reported failure. This bound is
+    // for a server that never answers, not one that answers late.
+    const admitted = await sendMsgWithReply({ type: 'source-proposal-admit', project, revision, ref: proposalRef, retry_terminal: forceRebuild, ...(editedBy ? { editedBy } : {}) }, { timeoutMs: PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS })
     if (!admitted?.ok) throw new Error(`${project}: server did not confirm proposal admission`)
     log.info(`${project}: proposal admission confirmed id=${admitted.submissionId} state=${admitted.state} started_once=${admitted.startedOnce} lifecycle_present=${admitted.lifecyclePresent} reason=${admitted.terminalReason || 'none'}`)
   },
@@ -2540,6 +2547,8 @@ function sendMsg(obj) {
     parentOperationId: parent?.operation_id || null,
   })
 }
+
+const PROPOSAL_ADMIT_CONFIRM_TIMEOUT_MS = 120_000
 
 function sendMsgWithReply(obj, { timeoutMs = 15000 } = {}) {
   return machineRpc.requestWithReply(obj, { timeoutMs })

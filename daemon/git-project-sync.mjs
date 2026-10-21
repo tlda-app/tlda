@@ -37,7 +37,14 @@ const REVISION_COMMIT_SUBJECT = 'tlda project revision'
 // A retry re-pushes the same immutable content-keyed ref, which the server
 // treats as a no-op when the first attempt landed (git-proposals.mjs) and
 // admission dedups by (project, revision) (build-queue.mjs admitBuild).
-const PROPOSAL_PUSH_TIMEOUT_MS = 10000
+// 60 s, not 10 s: measured on the deck over 2026-10-20/21, completed pushes
+// took p50 2.2 s, p90 6.2 s, p99 9.6 s, and 11 were killed at 10 s while the
+// server was finishing a build; each kill reported a save as failed that the
+// server then admitted anyway. The bound is for a server that never sees the
+// request, and a server that answers in 12 s has seen it.
+// TLDA_PROPOSAL_PUSH_TIMEOUT_MS overrides it; the timeout test uses 10 s so a
+// forced kill does not take a minute per case.
+const PROPOSAL_PUSH_TIMEOUT_MS = Number(process.env.TLDA_PROPOSAL_PUSH_TIMEOUT_MS) > 0 ? Number(process.env.TLDA_PROPOSAL_PUSH_TIMEOUT_MS) : 60000
 const PROPOSAL_PUSH_ATTEMPTS = 2
 
 function isTransientPushFailure(error, elapsedMs) {

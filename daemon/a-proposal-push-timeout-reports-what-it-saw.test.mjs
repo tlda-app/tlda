@@ -1,7 +1,9 @@
 /**
  * A killed proposal push reports what it actually saw.
  *
- * PROPOSAL_PUSH_TIMEOUT_MS (10s) kills the client with SIGTERM. The kill used
+ * PROPOSAL_PUSH_TIMEOUT_MS (60 s in production; this test sets
+ * TLDA_PROPOSAL_PUSH_TIMEOUT_MS=10000 before loading the module so a forced kill
+ * takes ten seconds, not a minute) kills the client with SIGTERM. The kill used
  * to replace every outcome — server never saw the request, server answered
  * slowly with a refusal — with the same `signal=SIGTERM, empty stderr, no
  * code`. Two agents spent hours treating a lineage refusal (WrongHead, proven
@@ -22,7 +24,8 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { createGitProjectSync, describeProposalPushTimeout } from './git-project-sync.mjs'
+process.env.TLDA_PROPOSAL_PUSH_TIMEOUT_MS = '10000'
+const { createGitProjectSync, describeProposalPushTimeout } = await import('./git-project-sync.mjs')
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args, opts = {}) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000, ...opts })
