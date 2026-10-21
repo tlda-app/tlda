@@ -132,3 +132,70 @@ export function viewerLoginUrl(base, docName, token) {
   const redirect = docName ? `/?project=${docName}` : '/'
   return `${base.replace(/\/+$/, '')}/auth/login?token=${encodeURIComponent(token)}&redirect=${encodeURIComponent(redirect)}`
 }
+
+/**
+ * Which login a destination actually uses, asked of the destination itself.
+ *
+ * `tlda project share` used to print a token-login URL for every server. On a
+ * server that does not gate by token, that link carried a credential nobody
+ * needs and logged its opener in as a token identity the server never checks.
+ * Skip, 2026-10-21: "in servers that don't use token auth maybe don't use
+ * fking tokens in share".
+ *
+ * The server states its own mode: `GET /api/auth/me` with no credential answers
+ * 200 (`dev: true`) when token gating is off — `resolveIdentity` returns the
+ * operator for every request then — and 401 when it is on. Anything else (no
+ * answer, another status) is `unknown`, which is reported as unknown; it is not
+ * read as "open", and it never produces a credential link.
+ */
+export async function detectAuthMode(base, { fetchImpl = globalThis.fetch, timeoutMs = 10000 } = {}) {
+  const origin = String(base || '').replace(/\/+$/, '')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetchImpl(`${origin}/api/auth/me`, { method: 'GET', redirect: 'manual', signal: controller.signal })
+    if (res.status === 401) return { mode: 'token', status: 401 }
+    if (res.status === 200) {
+      let body = null
+      try { body = await res.json() } catch { /* a 200 without a JSON body is still an answer: the request was admitted with no credential */ }
+      return { mode: 'open', status: 200, dev: body?.dev === true }
+    }
+    return { mode: 'unknown', status: res.status, error: `HTTP ${res.status} from /api/auth/me` }
+  } catch (e) {
+    return { mode: 'unknown', status: null, error: e?.name === 'AbortError' ? `no response in ${timeoutMs / 1000}s` : (e?.message || String(e)) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The plain viewer URL: what a person opens under their own login, no credential in it. */
+export function viewerUrl(base, docName) {
+  const origin = String(base || '').replace(/\/+$/, '')
+  return docName ? `${origin}/?project=${docName}` : `${origin}/`
+}
+
+/**
+ * The link to print for one destination, given its answered mode.
+ *
+ *   open     the plain viewer URL; the server admits everyone, so there is no
+ *            token to carry and none is carried.
+ *   token    the token-login URL, which needs this machine's read token; with
+ *            no token there is no link, only the reason.
+ *   unknown  the plain viewer URL and the reason the mode is unknown; never a
+ *            credential, because a credential link to a server whose mode is
+ *            unknown is a fabrication either way.
+ */
+export function shareLinkFor({ base, docName, mode, readToken = null, reason = null }) {
+  if (mode === 'open') {
+    return { url: viewerUrl(base, docName), credential: false, note: 'This server does not use token login; the link carries no token.' }
+  }
+  if (mode === 'token') {
+    if (!readToken) return { url: null, credential: false, error: 'This server uses token login and no read token is configured here. Run `tlda config auth init` to generate tokens.' }
+    return { url: viewerLoginUrl(base, docName, readToken), credential: true, note: 'Token login: the link carries this machine\'s read token. Recipients can annotate but cannot present.' }
+  }
+  return {
+    url: viewerUrl(base, docName),
+    credential: false,
+    warning: `Could not determine whether ${new URL(base).host} uses token login (${reason || 'no answer'}); no token link was made. If it does, this plain link will ask for a login.`,
+  }
+}

@@ -35,6 +35,11 @@ interface.
    `tlda project share <name>` to print the reachable viewer URL.
 
 When the configured server is already remote, `tlda project share` uses that origin.
+It asks the destination whether it uses token login (`GET /api/auth/me` with no
+credential: 200 means open, 401 means token). An open server gets the plain
+project URL with no token in it; a token server gets the token-login link,
+checked against that server; a server that cannot answer gets the plain URL,
+the reason, and exit status 1, never a credential link.
 For a local server it chooses, in order, an active Tailscale Funnel URL, a
 Tailscale address, or a private LAN address. It refuses to present localhost as
 a usable URL for another machine.

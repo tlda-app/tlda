@@ -29,7 +29,7 @@ import { DEV_COMMANDS } from './lib/dev-commands.mjs'
 import { checkoutRemoteUrl, classSiteRefusal, configuredPublicationTarget, publicationWorkflowInputs, publishFilePreview, publishReviewedClassSite, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree } from './lib/publish-class-site.mjs'
 import { patchStagedTreeForDestination } from '../server/lib/publish-copy.mjs'
 import { surfaceServesPublishRawApp } from './lib/publish-capability.mjs'
-import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl } from './lib/share-url.mjs'
+import { getFunnelUrl, findTailscaleIPv4, findLanIPv4, selectDevShareBase, selectDocShareBase, viewerLoginUrl, detectAuthMode, shareLinkFor } from './lib/share-url.mjs'
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { planLaunchdApply } from './lib/config-apply-plan.mjs'
@@ -3705,10 +3705,6 @@ async function probeLoginUrl(url, { timeoutMs = 10000 } = {}) {
 }
 
 async function cmdShare() {
-  // Three shapes (Skip-confirmed):
-  //   (no arg) → index page (root `/`, docName=null)
-  //   `.`      → the project inferred from the cwd; error if none found
-  //   <name>   → that specific doc
   const arg = getPositional(0)
   let name
   if (arg === undefined) {
@@ -3727,11 +3723,6 @@ async function cmdShare() {
   const port = new URL(serverUrl).port || getPort()
   const readToken = getReadToken()
 
-  if (!readToken) {
-    console.error('No read token configured. Run `tlda config auth init` to generate tokens.')
-    process.exit(1)
-  }
-
   const printQr = async (url) => {
     try {
       const qr = await import('qrcode-terminal')
@@ -3747,46 +3738,51 @@ async function cmdShare() {
     lanIp: findLanIPv4(),
     hasTls,
   })
-  const url = viewerLoginUrl(sel.base, name, readToken)
 
-  // The token comes from this machine's tokens.json, which holds exactly one
-  // pair, while `daemon.yaml` names several environments that are separate boxes
-  // with their own secrets. So the printed link authenticates only when the
-  // target box happens to share this machine's token — true for the default
-  // environment, false for any other, and invisible either way: a rejected link
-  // renders as a blank page rather than an error. Ask the box in the URL whether
-  // this token works before handing the URL to anyone.
-  const probe = await probeLoginUrl(url)
-  if (probe.ok === false) {
-    const host = new URL(sel.base).host
-    console.error(red(`Read token rejected by ${host} (HTTP ${probe.status}).`))
-    console.error()
-    // Say which token was rejected. Supplying one explicitly and having it
-    // refused is a different fact from this machine holding the wrong one, and
-    // telling someone to supply a token they just supplied is a false diagnosis.
-    if (process.env.TLDA_TOKEN_READ) {
-      console.error(`The token in ${bold('TLDA_TOKEN_READ')} is not ${bold(getActiveEnvName())}'s read token.`)
-      console.error(`This link would fail for whoever you gave it to. Check the read token for ${bold(getActiveEnvName())}.`)
-    } else {
-      console.error(`This machine's read token is not ${bold(getActiveEnvName())}'s read token — ${host} is a`)
-      console.error('different box with its own secrets, so this link would fail for whoever you gave it to.')
-      console.error()
-      console.error(`Supply that box's read token and re-run this command:`)
-      console.error(`  ${dim(`TLDA_TOKEN_READ=<${getActiveEnvName()} read token> <this command>`)}`)
-    }
+  // The destination says whether it uses token login. A server that does not
+  // gets the plain project URL and no token in it; one that does gets the
+  // token-login link, checked against that server; one that cannot answer gets
+  // the plain URL and the reason, never a credential (Skip, 2026-10-21: "in
+  // servers that don't use token auth maybe don't use fking tokens in share").
+  const auth = await detectAuthMode(sel.base)
+  const link = shareLinkFor({ base: sel.base, docName: name, mode: auth.mode, readToken, reason: auth.error })
+  if (link.error) {
+    console.error(red(link.error))
     process.exit(1)
+  }
+  const url = link.url
+
+  if (auth.mode === 'token') {
+    const probe = await probeLoginUrl(url)
+    if (probe.ok === false) {
+      const host = new URL(sel.base).host
+      console.error(red(`Read token rejected by ${host} (HTTP ${probe.status}).`))
+      console.error()
+      if (process.env.TLDA_TOKEN_READ) {
+        console.error(`The token in ${bold('TLDA_TOKEN_READ')} is not ${bold(getActiveEnvName())}'s read token.`)
+        console.error(`This link would fail for whoever you gave it to. Check the read token for ${bold(getActiveEnvName())}.`)
+      } else {
+        console.error(`This machine's read token is not ${bold(getActiveEnvName())}'s read token — ${host} is a`)
+        console.error('different box with its own secrets, so this link would fail for whoever you gave it to.')
+        console.error()
+        console.error(`Supply that box's read token and re-run this command:`)
+        console.error(`  ${dim(`TLDA_TOKEN_READ=<${getActiveEnvName()} read token> <this command>`)}`)
+      }
+      process.exit(1)
+    }
+    if (probe.ok === null) link.warning = `Unverified: could not reach ${new URL(sel.base).host} to check the token (${probe.error}).`
   }
 
   const unavailable = sel.shareable === false
   console.log(`${bold(sel.label)}${unavailable ? ` ${dim('(not reachable from other devices)')}` : ''}`)
   console.log(`  ${cyan(url)}`)
+  if (link.note) console.log(`  ${dim(link.note)}`)
   if (sel.note) console.log(`  ${dim(sel.note)}`)
-  if (probe.ok === null) {
-    console.log(`  ${yellow(`Unverified: could not reach ${new URL(sel.base).host} to check the token (${probe.error}).`)}`)
-  }
+  if (link.warning) console.log(`  ${yellow(link.warning)}`)
   console.log()
   if (!unavailable) {
     await printQr(url)
+    if (auth.mode === 'unknown') process.exit(1)
     return
   }
   console.log(dim(`Reason: ${sel.reason}`))
