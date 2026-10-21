@@ -2557,6 +2557,16 @@ async function _runBuildInner(name, { sourceRevision = null, acceptSeq = null, v
     // Publish the build once all targets finish.
     const svgsReadyAt = Date.now()
     // Snapshot the current build errors/warnings to persist in the sentinel.
+    //
+    // Write THIS build's log first. For a non-LaTeX build the snapshot reads
+    // `build.log` (there is no latex.log), and until the success path wrote
+    // that file below, the file on disk was the PREVIOUS build's. A deck that
+    // built clean after a failure therefore carried the failure's `[build]`
+    // lines into its sentinel, and the document showed an error badge on a
+    // build that passed (Skip, 2026-10-20: "there's an error ... I click it
+    // and it's like ... error message: blank space"). The later write still
+    // happens and carries the completion lines added after this point.
+    writeFileSync(join(projDir, 'build.log'), log.join('\n'))
     const { errors: buildErrSnapshot, warnings: buildWarnSnapshot } = await extractBuildErrors(name)
 
     // Total pages across all targets — what the viewer reports as project.pages.
