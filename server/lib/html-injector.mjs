@@ -2234,7 +2234,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // exactly before return. Unloaded elements are skipped untouched, which
   // matches reveal's ignored-NaNpx net effect. Nothing else is sized, and
   // the pass calls neither layout nor configure, so it cannot recurse.
-  function restoreStretchFigures() {
+  function restoreStretchFigures(section) {
     if (!deckMode) return;
     if (typeof Reveal === 'undefined' || !Reveal.getSlidesElement || !Reveal.getConfig) return;
     var slidesEl = Reveal.getSlidesElement();
@@ -2243,7 +2243,11 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     var slideW = config.width;
     var slideH = config.height;
     if (typeof slideW !== 'number' || typeof slideH !== 'number' || !(slideW > 0) || !(slideH > 0)) return;
-    var els = slidesEl.querySelectorAll('section > .stretch, section > .r-stretch');
+    // A media load changes only its containing slide. Measuring every slide
+    // for every arriving image repeatedly forces layout across the whole deck.
+    var els = section
+      ? section.querySelectorAll(':scope > .stretch, :scope > .r-stretch')
+      : slidesEl.querySelectorAll('section > .stretch, section > .r-stretch');
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       var isMedia = /(img|video)/i.test(el.nodeName || '');
@@ -2414,11 +2418,13 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   // native signal below; same pass, no separate sizing.
   document.addEventListener('load', function(e) {
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'img') return;
-    restoreStretchFigures();
+    var section = e.target.closest('section');
+    if (section) restoreStretchFigures(section);
   }, true);
   document.addEventListener('loadedmetadata', function(e) {
     if (!deckMode || !e.target || (e.target.nodeName || '').toLowerCase() !== 'video') return;
-    restoreStretchFigures();
+    var section = e.target.closest('section');
+    if (section) restoreStretchFigures(section);
   }, true);
 
   // Window resize is the one native trigger that re-runs reveal's sizing
