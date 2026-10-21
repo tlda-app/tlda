@@ -327,6 +327,9 @@ function sourceRoomGitManager(project) {
     onSyncRefused: async ({ project: eventProject, reason }) => {
       sourceRoomDaemon.noteSyncRefused(eventProject, reason)
     },
+    // Every refused save is told, not one per half hour: the editor's status
+    // line answers each save, so a repeat of the same refusal is the answer.
+    syncRefusalReminderMs: 0,
   })
   sourceRoomGitManagers.set(project, manager)
   return manager

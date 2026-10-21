@@ -58,7 +58,7 @@ export function describeSyncRefusal({ project, sourceDir, result }) {
   return `${project}: proposal not accepted: ${status}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false } = {}) {
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -296,7 +296,13 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       // start of that is what a 2026-10-20 night of refused deck saves got,
       // and it went unseen. Say it again while it stays true.
       const now = Date.now()
-      if (signature === reportedRefusal && now - reportedRefusalAt < SYNC_REFUSAL_REMINDER_MS) return
+      // The reminder interval is the manager's: 30 min for a person's badge,
+      // where the same refusal repeated is noise; 0 for the source room, whose
+      // editor status line must answer EVERY save. Measured 2026-10-21 after
+      // deploying the room report: the first refusal (at room load) was told,
+      // the person's own save a minute later hit the same refusal, was
+      // deduplicated, and the editor stayed at "Syncing...".
+      if (signature === reportedRefusal && now - reportedRefusalAt < syncRefusalReminderMs) return
       reportedRefusal = signature
       reportedRefusalAt = now
       await onSyncRefused({

@@ -82,6 +82,55 @@ test('a settle that throws is reported through onSyncRefused with its message, o
   }
 })
 
+test('with a zero reminder interval, as the source room runs it, every refused save is reported', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-room-every-refusal-')))
+  const sourceDir = join(root, 'checkout')
+  mkdirSync(sourceDir, { recursive: true })
+  writeFileSync(join(sourceDir, 'paper.md'), '# paper\n')
+  const refusals = []
+  const watcher = new EventEmitter()
+  watcher.add = () => {}
+  watcher.unwatch = async () => {}
+  watcher.close = async () => {}
+  const manager = createGitSyncManager({
+    bindingsFile: join(root, 'bindings.json'),
+    daemonId: 'source-room',
+    server: 'http://unused.test',
+    remoteUrlFor: () => join(root, 'unused.git'),
+    quietMs: 10,
+    watch: () => watcher,
+    log: quiet,
+    syncRefusalReminderMs: 0,
+    onSyncRefused: async refusal => { refusals.push(refusal) },
+    createProjectSync: () => ({
+      editClusterSettled: async () => { throw new Error('accepted source d9af941c names no build tree; native edits cannot preserve its build inputs') },
+      recover: async () => ({ ok: true, status: 'current' }),
+      members: async () => ['paper.md'],
+      dirtyTrackedMembers: async () => [],
+      setDocumentRoots: () => {},
+      headChanged: async () => ({ ok: true, status: 'observed' }),
+      fetchHead: async () => null,
+      pushRevision: async () => ({ ok: true }),
+      standOnWorkBranch: async () => ({ ok: true }),
+      submitCurrent: async () => ({ ok: true }),
+      submitRoomFiles: async () => ({ ok: true }),
+      projectRevision: async () => ({ commit: null }),
+    }),
+  })
+  try {
+    await manager.bindSource('paper', sourceDir, { documentRoots: ['paper.md'] })
+    await manager.sync([{ name: 'paper' }])
+    for (let i = 0; i < 3; i++) {
+      manager.queuePaths('paper', ['paper.md'])
+      const deadline = Date.now() + 5000
+      while (refusals.length < i + 1 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+      assert.equal(refusals.length, i + 1, `save ${i + 1} was answered: ${JSON.stringify(refusals.map(r => r.status))}`)
+    }
+  } finally {
+    await manager.closeAll()
+  }
+})
+
 test('noteSyncRefused tells every open room of the project, in the status the editor renders, without holding the room', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tlda-room-refused-')))
   const projectsDir = join(root, 'projects')
