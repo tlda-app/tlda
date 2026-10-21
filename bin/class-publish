@@ -1,0 +1,114 @@
+#!/bin/sh
+# class-publish <project> <remote> [--dry-run]
+#
+# Post one book item, named by its tlda project, to the site a configured Git
+# remote points at. From any directory; no paths.
+#
+#   class-publish chapter-bootstrap-slides live
+#   class-publish chapter-bootstrap test
+#   class-publish index live --dry-run       # resolve and show, post nothing
+#
+# Skip, 2026-10-21: "class-publish <item-which-maybe-is-like-not-a-path ...
+# but-like-a-project-name> <live|test>" and "live|test can just be fucking
+# configured remotes for the fucking gh repo like don't have to be like,
+# hardcoded meanings".
+#
+# So <project> is a tlda book project name (what `tlda book path --list` and
+# bookcd know), and <remote> is a Git remote NAME configured in the course
+# repository, whatever it is called. Its push URL names the site repository;
+# the local checkout of that repository is where the course's own publisher
+# (bin/publish-item.sh, with its render gates and its push) does its work.
+#
+# Nothing here adds a remote or a credential. To name a site once:
+#
+#   git -C <course> remote add live https://github.com/<org>/<org>.github.io.git
+#   git -C <course> remote add test https://github.com/<org>/pages-topology-test.git
+set -u
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { printf 'class-publish: %s\n' "$*" >&2; exit 1; }
+
+DRY=; ALL=; PROJECT=; REMOTE=
+for arg in "$@"; do
+  case $arg in
+    --dry-run|-n) DRY=1 ;;
+    --all) ALL=1 ;;
+    -h|--help) usage; exit 0 ;;
+    --*) die "unknown option $arg (try --help)" ;;
+    *) if [ -z "$PROJECT" ]; then PROJECT=$arg; elif [ -z "$REMOTE" ]; then REMOTE=$arg; else die "usage: class-publish <project> <remote> [--dry-run]"; fi ;;
+  esac
+done
+[ -n "$PROJECT" ] && [ -n "$REMOTE" ] || { usage >&2; exit 1; }
+
+# 1. The project's worktree, from tlda's own binding. Exact name only; a miss
+#    lists the names that contain what was typed, never a guess.
+# Book members, for the miss list: the index worktree's _quarto.yml book
+# chapters (uncommented, manifest order) named by the same rule the app uses,
+# basename without extension, plus each chapter's bound <chapter>-slides deck.
+# That keeps probes and test projects out of the suggestions; --all lists
+# every bound project instead.
+book_members() {
+  idx=$(tlda book path index 2>/dev/null) || return 0
+  while [ "$idx" != / ] && [ "$(basename "$(dirname "$idx")")" != _projects ]; do idx=$(dirname "$idx"); done
+  [ -f "$idx/_quarto.yml" ] || return 0
+  sed -E -n 's#^[[:space:]]*-[[:space:]]*(chapters|homework|exams)/([^[:space:]]*)\.qmd[[:space:]]*$#\2#p' "$idx/_quarto.yml" | while read -r name; do
+    printf '%s\n' "$name"
+    case $name in chapter-*) tlda book path "$name-slides" >/dev/null 2>&1 && printf '%s\n' "$name-slides" ;; esac
+  done
+}
+WT=$(tlda book path "$PROJECT" 2>/dev/null) || {
+  if [ -n "$ALL" ]; then NEAR=$(tlda book path --list 2>/dev/null | grep -i -- "$PROJECT"); WHAT="bound projects"
+  else NEAR=$(book_members | grep -i -- "$PROJECT"); WHAT="book items"; fi
+  [ -n "$NEAR" ] && die "no book project named '$PROJECT'. $WHAT containing it:
+$(printf '%s\n' "$NEAR" | sed 's/^/    /')
+  (--all searches every bound project)" || die "no book project named '$PROJECT' and no book item contains it (--all searches every bound project; tlda book path --list shows them)"
+}
+# tlda book path answers with the main file's directory; the worktree is the
+# _projects/<slug> ancestor.
+WT=$(cd "$WT" && pwd -P)
+while [ "$WT" != / ] && [ "$(basename "$(dirname "$WT")")" != _projects ]; do WT=$(dirname "$WT"); done
+[ "$WT" != / ] || die "project '$PROJECT' is not checked out under a course's _projects directory"
+SLUG=$(basename "$WT")
+COURSE=$(cd "$WT/../.." && pwd -P)
+[ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no bin/publish-item.sh; $WT is not an item worktree of a course with the publisher"
+
+# 2. The item that worktree holds, by the file actually in it.
+ITEM=
+[ "$SLUG" = index ] && [ -f "$WT/index.qmd" ] && ITEM=index
+for SEC in chapters decks homework exams; do
+  [ -n "$ITEM" ] && break
+  [ -f "$WT/$SEC/$SLUG.qmd" ] && ITEM=$SEC/$SLUG
+done
+[ -n "$ITEM" ] || die "worktree $WT holds no chapters/$SLUG.qmd, decks/$SLUG.qmd, homework/$SLUG.qmd, exams/$SLUG.qmd or index.qmd; nothing to post"
+
+# 3. The remote, by name, from the course repository's git config.
+URL=$(git -C "$COURSE" remote get-url --push "$REMOTE" 2>/dev/null) || {
+  die "no remote named '$REMOTE' in $COURSE. Configured remotes:
+$(git -C "$COURSE" remote -v | sed -E 's#(://[^:/]+:)[^@]+@#\1<token>@#; s/^/    /')
+  Name one once:  git -C $COURSE remote add $REMOTE <site repository url>"
+}
+
+# 4. The local checkout of that site repository: the one whose origin is the same repository.
+norm() { printf '%s' "$1" | sed -E 's#^git@github\.com:#https://github.com/#; s#\.git$##; s#/+$##' | tr 'A-Z' 'a-z'; }
+WANT=$(norm "$URL")
+FOUND=
+for d in "$HOME"/work/* "$HOME"/work/teaching/*; do
+  [ -d "$d/.git" ] || continue
+  u=$(git -C "$d" remote get-url --push origin 2>/dev/null) || continue
+  [ "$(norm "$u")" = "$WANT" ] && FOUND="$FOUND$d
+"
+done
+COUNT=$(printf '%s' "$FOUND" | grep -c .)
+[ "$COUNT" -ge 1 ] || die "remote '$REMOTE' is $URL, but no checkout under ~/work or ~/work/teaching has that as its origin. Clone it once:
+  git clone $URL ~/work/$(basename "$URL" .git)"
+[ "$COUNT" -eq 1 ] || die "remote '$REMOTE' ($URL) is checked out more than once; keep one:
+$(printf '%s' "$FOUND" | sed 's/^/    /')"
+SITE=$(printf '%s' "$FOUND" | head -1)
+
+printf 'project   %s\n' "$PROJECT"
+printf 'item      %s\n' "$ITEM"
+printf 'from      %s\n' "$WT"
+printf 'remote    %s -> %s\n' "$REMOTE" "$URL"
+printf 'checkout  %s\n' "$SITE"
+[ -z "$DRY" ] || { echo "dry run: nothing rendered, nothing posted"; exit 0; }
+exec "$COURSE/bin/publish-item.sh" "$ITEM" "$SITE"
