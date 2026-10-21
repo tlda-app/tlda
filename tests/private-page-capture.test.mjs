@@ -109,6 +109,7 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
   const assets = {}
   runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : { readClassroomToken: () => null } })
   const calls = [], layouts = []
+  const resourceResponses = new Map()
   let actual = identity, status = 200, body = '<p>Submitted work</p>', token = null
   const dataUri = async blob => `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`
   const resources = (_, load) => ({ ...snapshotResources(host, load), dataUri,
@@ -120,6 +121,11 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
   runInNewContext(compile('../src/classroom/privatePageCapture.ts'), { ...environment, exports: exported,
     fetch: async (url, init) => {
       calls.push({ url, init }); init.signal.throwIfAborted()
+      if (resourceResponses.has(url)) {
+        const { body, type, status = 200 } = resourceResponses.get(url)
+        const blob = Object.assign(new host.Blob([body], { type }), { text: async () => body })
+        return { ok: status === 200, status, blob: async () => blob }
+      }
       if (!url.endsWith('.html')) return new Response(new Blob(['figure'], { type: 'image/png' }))
       return new Response(status === 200 ? body : JSON.stringify({ error: 'Access refused' }), { status,
         headers: actual ? { [PRIVATE_PAGE_IDENTITY_HEADER]: JSON.stringify(actual) } : {} })
@@ -167,6 +173,50 @@ test('capture acquires entitled bytes before layout and refuses missing or chang
     token = 'credential-control'; body = '<p>credential-control</p>'
     await assert.rejects(capture(), /input still contains a transport credential/)
     assert.equal(layouts.length, 2, 'credentials and unsupported resources never reach layout')
+    token = null
+    // The actual accepted theme imports this public Roboto stylesheet. These
+    // controlled bytes exercise acquisition only; native PDF proof is separate.
+    const fontCss = 'https://fonts.googleapis.com/css?family=Roboto:200,200i,300,300i,350,350i,400,400i,700,700i'
+    const fontUrl = 'https://fonts.gstatic.com/s/roboto/v51/control.woff2'
+    const css = `@font-face{font-family:Roboto;font-weight:700;font-style:italic;src:url(${fontUrl});unicode-range:U+0000-00FF}`
+    resourceResponses.set(fontCss, { body: css, type: 'text/css;charset=utf-8' })
+    resourceResponses.set(fontUrl, { body: 'font-control', type: 'font/woff2' })
+    body = `<style>@import"${fontCss}";</style><p>Submitted work</p>`
+    await capture()
+    assert.match(layouts[2], /font-family:Roboto;font-weight:700;font-style:italic/)
+    assert.match(layouts[2], /unicode-range:U\+0000-00FF/)
+    assert.match(layouts[2], /data:font\/woff2;base64/)
+    assert.doesNotMatch(layouts[2], /fonts\.googleapis\.com|fonts\.gstatic\.com/)
+    for (const url of [fontCss, fontUrl]) {
+      const { init } = calls.find(call => call.url === url)
+      assert.equal(init.credentials, 'omit')
+      assert.equal(init.referrerPolicy, 'no-referrer')
+      assert.equal(init.redirect, 'error')
+      assert.equal(init.headers, undefined)
+    }
+    resourceResponses.set(fontUrl, { body: '<p>wrong type</p>', type: 'text/html' })
+    await assert.rejects(capture(), /unexpected MIME type text\/html/)
+    resourceResponses.set(fontUrl, { body: '', type: 'font/woff2', status: 403 })
+    await assert.rejects(capture(), /returned HTTP 403/)
+    resourceResponses.set(fontCss, { body: css, type: 'text/html' })
+    await assert.rejects(capture(), /unexpected MIME type text\/html/)
+    resourceResponses.set(fontCss, { body: '', type: 'text/css' })
+    await assert.rejects(capture(), /contains no font files/)
+    resourceResponses.set(fontCss, { body: css.replace(fontUrl, 'https://attacker.example/font.woff2'), type: 'text/css' })
+    await assert.rejects(capture(), /unsupported font resource/)
+    assert.equal(calls.some(call => call.url === 'https://attacker.example/font.woff2'), false)
+    body = `<img src="${fontUrl}">`
+    await assert.rejects(capture(), /outside the admitted page output/, 'an unreferenced public font is not admitted')
+    body = `<style>@import"${fontCss}&text=credential-control";</style>`
+    await assert.rejects(capture(), /outside the admitted page output/)
+    assert.equal(calls.some(call => call.url.includes('&text=')), false)
+    token = 'credential-control'
+    const secretUrl = fontUrl.replace('control.woff2', token + '.woff2')
+    resourceResponses.set(fontCss, { body: css.replace(fontUrl, secretUrl), type: 'text/css' })
+    body = `<style>@import"${fontCss}";</style>`
+    await assert.rejects(capture(), /public font URL contains a transport credential/)
+    assert.equal(calls.some(call => call.url === secretUrl), false)
+    assert.equal(layouts.length, 3, 'public font failures never reach layout')
   } finally { host.close() }
 })
 

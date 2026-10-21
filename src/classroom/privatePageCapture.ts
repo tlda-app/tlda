@@ -24,6 +24,11 @@ const setAttribute = (node: Element, name: string, value: string) => {
 }
 const text = (node: Element, value: string) => { node.childNodes = [{ nodeName: '#text', value, parentNode: node }] }
 const safeName = (url: URL) => url.origin + url.pathname
+const robotoFont = (url: URL) => url.origin === 'https://fonts.gstatic.com'
+  && /^\/s\/roboto\/v\d+\/[\w-]+\.woff2$/.test(url.pathname) && !url.search && !url.hash
+const robotoStylesheet = (url: URL) => url.origin === 'https://fonts.googleapis.com'
+  && url.pathname === '/css' && !url.hash && url.searchParams.size === 1
+  && /^Roboto:(?:[1-8]\d{2}|900)i?(?:,(?:[1-8]\d{2}|900)i?)*$/.test(url.searchParams.get('family') || '')
 
 /** No browsing context exists until every resource is carried and active HTML removed. */
 async function carriedInput(html: string, pageUrl: URL, signal: AbortSignal, stats: { resourceBytes: number; resources: number }) {
@@ -32,13 +37,19 @@ async function carriedInput(html: string, pageUrl: URL, signal: AbortSignal, sta
   const tree = parse(html)
   const root = decodeURIComponent(pageUrl.pathname.split('/').slice(0, 3).join('/') + '/')
   const reading = new Set<string>()
+  // The accepted course theme imports Roboto. Only its public stylesheet and
+  // the Roboto font files it actually references join the private page inputs.
+  const publicFonts = new Set<string>()
+  const publicType = (url: URL) => robotoStylesheet(url) ? 'text/css' : publicFonts.has(url.href) ? 'font/woff2' : null
   const admitted = (raw: string, base = pageUrl.href) => {
     const url = new URL(raw, base)
     const normalized = new URL(decodeURIComponent(url.pathname), url.origin).pathname
     if (url.username || url.password || ['token', 'classroomToken', 'access_token'].some(key => url.searchParams.has(key))
-      || (url.protocol !== 'data:' && (url.origin !== pageUrl.origin || !normalized.startsWith(root) || !isPrivateTransportUrl(url.href)))) {
+      || (url.protocol !== 'data:' && !publicType(url) && (url.origin !== pageUrl.origin || !normalized.startsWith(root) || !isPrivateTransportUrl(url.href)))) {
       throw new Error(`Submitted resource ${safeName(url)} is outside the admitted page output.`)
     }
+    if (publicType(url) && [getToken(), readClassroomToken()].some(secret => secret
+      && (url.href.includes(secret) || url.href.includes(encodeURIComponent(secret))))) throw new Error('A public font URL contains a transport credential.')
     return url
   }
   const head = tree.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'html')?.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'head')
@@ -50,9 +61,21 @@ async function carriedInput(html: string, pageUrl: URL, signal: AbortSignal, sta
     if (reading.has(url.href)) throw new Error(`Submitted resource ${safeName(url)} contains a cycle.`)
     reading.add(url.href)
     try {
-      const response = await fetch(url.href, { credentials: url.protocol === 'data:' ? 'omit' : privateCredentials(url.href), signal, redirect: 'error' })
+      const expectedType = publicType(url)
+      const response = await fetch(url.href, { credentials: url.protocol === 'data:' || expectedType ? 'omit' : privateCredentials(url.href),
+        ...(expectedType ? { referrerPolicy: 'no-referrer' as const } : {}), signal, redirect: 'error' })
       if (!response.ok) throw new Error(`Submitted resource ${safeName(url)} returned HTTP ${response.status}.`)
       const blob = await response.blob()
+      if (expectedType && blob.type.split(';')[0].trim().toLowerCase() !== expectedType) throw new Error(`Public font resource ${safeName(url)} returned unexpected MIME type ${blob.type}.`)
+      if (expectedType === 'text/css') {
+        const references = [...(await blob.text()).matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi)]
+        if (!references.length) throw new Error('The public Roboto stylesheet contains no font files.')
+        for (const match of references) {
+          const font = new URL(match[2], url.href)
+          if (!robotoFont(font)) throw new Error(`The public Roboto stylesheet references unsupported font resource ${safeName(font)}.`)
+          publicFonts.add(font.href)
+        }
+      }
       stats.resources++; stats.resourceBytes += blob.size
       if (blob.type.includes('svg') || /\.svg$/i.test(url.pathname)) {
         const figure = parse(await blob.text())
