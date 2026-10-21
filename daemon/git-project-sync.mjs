@@ -1423,6 +1423,7 @@ export function createGitProjectSync({
         reason: `${project} is not syncing because this checkout is on ${head || 'a detached HEAD'} rather than its work branch tlda/${projectPart}. Run \`git checkout tlda/${projectPart}\` to sync.`,
       }
     }
+    const previousProposal = await rev(localRef)
     const committed = await commitSettledTree()
     if (!committed.ok) return committed
     // Revision-level submit idempotency: one save submits once. This runs
@@ -1442,7 +1443,14 @@ export function createGitProjectSync({
         git(['rev-parse', `${committed.revision}^{tree}`]),
         git(['rev-parse', `${shared}^{tree}`]),
       ])
-      if (oursTree.stdout.trim() === sharedTree.stdout.trim()) return { ok: true, status: 'equal-tree', revision: committed.revision, dropped: committed.dropped }
+      if (oursTree.stdout.trim() === sharedTree.stdout.trim()) {
+        const previousTree = previousProposal && (await git(['rev-parse', `${previousProposal}^{tree}`])).stdout.trim()
+        // Restoring accepted bytes supersedes a different local proposal too.
+        // Only an unchanged proposal is a no-op; an undo must reach the queue.
+        if (!previousTree || previousTree === oursTree.stdout.trim()) {
+          return { ok: true, status: 'equal-tree', revision: committed.revision, dropped: committed.dropped }
+        }
+      }
     }
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.

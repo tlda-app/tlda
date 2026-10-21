@@ -103,10 +103,13 @@ test('native queue settles preserve full accepted build inputs and accumulated e
   writeFileSync(join(checkout, 'part.qmd'), 'Original included text.\n')
   writeFileSync(join(checkout, 'picture.png'), Buffer.from([0, 255, 1, 128]))
   const undone = await sync.editClusterSettled()
-  assert.equal(undone.status, 'equal-tree')
+  assert.equal(undone.status, 'SubmittedToBuildQueue', 'undo supersedes the earlier proposals even when it restores the accepted tree')
   const undoneRevision = (await git(['rev-parse', 'refs/tlda/project/deck'])).trim()
   assert.equal(parseBuildTreeTrailer(await git(['log', '-1', '--format=%B', undoneRevision])), full,
     'undo names the exact accepted build inputs, without copying or clearing prior proposals')
+  assert.equal(submitted.length, 3)
+  assert.equal((await sync.editClusterSettled()).status, 'already-submitted')
+  assert.equal(submitted.length, 3, 'an unchanged settle does not submit the revert twice')
 })
 
 test('ordinary checkout settle keeps its own full branch as build inputs', async t => {
