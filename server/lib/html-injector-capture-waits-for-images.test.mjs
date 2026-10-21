@@ -113,6 +113,13 @@ test('an image that never loads is bounded: the report goes out at maxMs with wh
   assert.deepEqual(calls, ['done'], 'a late load after the bound does not report again')
 })
 
+test('an image that already failed (complete, naturalWidth 0) is terminal: no wait, no bound', () => {
+  const failed = fakeImg({ src: 'gone.svg', complete: true, naturalWidth: 0 })
+  const { calls, timers } = runWait([failed], 10000)
+  assert.deepEqual(calls, ['done'], 'its error fired before any listener could attach; it is done')
+  assert.equal(timers.length, 0, 'no bound was armed')
+})
+
 test('an image that errors counts as finished', () => {
   const broken = fakeImg({ src: 'missing.svg', complete: false })
   const { calls } = runWait([broken], 10000)

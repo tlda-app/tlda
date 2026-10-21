@@ -2712,7 +2712,10 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         var img = imgs[i];
         if (!img.getAttribute('src') && img.getAttribute('data-src')) img.setAttribute('src', img.getAttribute('data-src'));
         if (!img.getAttribute('src')) continue;
-        if (img.complete && img.naturalWidth > 0) continue;
+        // complete is terminal either way: loaded (naturalWidth > 0) or already
+        // failed (naturalWidth 0). A failed image fired its error before any
+        // listener could be attached, so waiting on it would run to the bound.
+        if (img.complete) continue;
         pending += 1;
         img.addEventListener('load', one, { once: true });
         img.addEventListener('error', one, { once: true });
