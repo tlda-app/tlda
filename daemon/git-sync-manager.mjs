@@ -27,6 +27,37 @@ function bindingId(project, sourceDir) {
   return Buffer.from(`${project}\0${path.resolve(sourceDir)}`).toString('base64url')
 }
 
+const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
+
+/**
+ * The sentence a refused settle puts in front of a person: what the server
+ * answered, what it means for the edit they just made, and what to do.
+ *
+ * `WrongHead` is the one that cost a night (2026-10-20): the server's accepted
+ * revision had moved on through another path (the in-app editor), every
+ * proposal from the checkout was refused as not descending from it, and the
+ * only words anywhere were the status name in this daemon's log. The checkout
+ * went clean after each save, so nothing looked wrong and nothing built. The
+ * sentence names both revisions and the one command that makes the next save
+ * a child of the accepted head.
+ *
+ * A status with its own `reason` (the branch rule composes one) keeps it; one
+ * with none reports the status rather than inventing prose for it.
+ */
+export function describeSyncRefusal({ project, sourceDir, result }) {
+  if (result?.reason) return result.reason
+  const status = result?.status || 'unknown'
+  if (status === 'WrongHead' && result?.head) {
+    const head = String(result.head)
+    const mine = result.revision ? String(result.revision).slice(0, 7) : 'this checkout\'s revision'
+    return `${project}: your edits are not reaching the project. The server's accepted revision is ${head.slice(0, 7)}, `
+      + `and ${mine} does not descend from it: revisions from another editor (the in-app editor or another checkout) were accepted first. `
+      + `Nothing saved here since then has been built. To fix it, bring this checkout onto the accepted revision, `
+      + `then save once more:\n\n    git -C ${sourceDir} merge ${head}\n\nThe next settle is then a child of the accepted head and goes through.`
+  }
+  return `${project}: proposal not accepted: ${status}`
+}
+
 export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
@@ -242,6 +273,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // already uses in bin/fleet-daemon.mjs for the same reason.
     let reportedDropped = null
     let reportedRefusal = null
+    let reportedRefusalAt = 0
     async function reportDroppedDocuments(dropped = []) {
       const signature = dropped.join('\n')
       if (signature === reportedDropped) return
@@ -259,15 +291,22 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
      */
     async function reportSyncRefusal(result) {
       const signature = `${result.status || 'unknown'}\n${result.head || ''}\n${result.reason || ''}`
-      if (signature === reportedRefusal) return
+      // Deduplicated, but not forever. The same refusal, unchanged for half
+      // an hour, is a person still losing every save; one message at the
+      // start of that is what a 2026-10-20 night of refused deck saves got,
+      // and it went unseen. Say it again while it stays true.
+      const now = Date.now()
+      if (signature === reportedRefusal && now - reportedRefusalAt < SYNC_REFUSAL_REMINDER_MS) return
       reportedRefusal = signature
+      reportedRefusalAt = now
       await onSyncRefused({
         project: item.project,
         sourceDir: item.sourceDir,
         status: result.status || 'unknown',
         head: result.head || null,
+        revision: result.revision || null,
         workBranch: result.workBranch || null,
-        reason: result.reason || `${item.project}: proposal not accepted: ${result.status || 'unknown'}`,
+        reason: describeSyncRefusal({ project: item.project, sourceDir: item.sourceDir, result }),
       })
     }
     /**

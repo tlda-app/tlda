@@ -748,16 +748,19 @@ const sourceSync = createGitSyncManager({
   // all. The sentinel is the surface that does not depend on who anybody is:
   // whoever opens the project sees it.
   //
-  // Narrow on purpose, to `not-on-work-branch` alone. That is the refusal that
-  // eats an edit in silence — the tree goes clean, nothing errors, and the
-  // project never receives a revision. `conflict-held` already tells its own
-  // story through the conflict pill, and a dropped document is not a person
-  // losing work. Widening this is a separate decision.
-  onSyncRefused: ({ project, status, reason, head, workBranch }) => {
+  // `not-on-work-branch` and `WrongHead` raise the badge: both eat an edit in
+  // silence — the tree goes clean, nothing errors, and the project never
+  // receives a revision. The first version stopped at the branch rule and
+  // called widening "a separate decision"; Skip made it on 2026-10-21, after
+  // a night in which every save of his deck was refused WrongHead and the one
+  // chat line about it went to the owner identity nobody was logged in as:
+  // "the problem is fucking a complete lack of fucking information".
+  // `conflict-held` still tells its own story through the conflict pill.
+  onSyncRefused: ({ project, status, reason, head, revision, workBranch }) => {
     log.warn(`${project}: ${reason}`)
     sendMsg({
-      type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, workBranch,
-      ...(status === 'not-on-work-branch' ? { severity: 'critical' } : {}),
+      type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch,
+      ...(status === 'not-on-work-branch' || status === 'WrongHead' ? { severity: 'critical' } : {}),
     })
   },
   // And the all-clear, without which the badge above could only ever be raised.
