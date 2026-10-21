@@ -1,12 +1,10 @@
 import { strFromU8, unzipSync } from 'fflate'
-import type { Editor } from 'tldraw'
 import { DATABASE_HTTP, STORE_HTTP } from '../activeConfig'
 import type { RecordingMeta } from '../recording/recorder'
 import type { AvStickyShape } from '../shapes/AvStickyShape'
 import { prepareRecordedSnapshotStyles, type HtmlSnapshot } from '../sticky/htmlSnapshot'
 import { assertRecordedPdfResources } from '../sticky/pdfAssets'
 import { readClassroomToken } from './classroomToken'
-import { whenHtmlIframeLoaded } from '../htmlIframeRegistry'
 import { capturePrivatePage } from './privatePageCapture'
 import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
 
@@ -164,8 +162,6 @@ export interface SubmittedPdfPage {
   identity: OwnExportRow['pages'][number]
 }
 
-export class PdfPageLoading extends Error {}
-
 /** All page entries, not just the work view's first entry. */
 export async function submittedPdfPages(contentRef: string, info: OwnExportRow['pages']): Promise<SubmittedPdfPage[]> {
   const base = `${STORE_HTTP}/docs/${encodeURIComponent(contentRef)}/`
@@ -176,7 +172,6 @@ export async function submittedPdfPages(contentRef: string, info: OwnExportRow['
     if (page.documentKey !== contentRef || !/^[0-9a-f]{64}$/.test(page.pageSha256) || !page.resolvedFile || !('build' in page)) throw new Error(`Submitted page ${page.file} has no pinned output byte identity.`)
     const url = new URL(page.file, baseUrl)
     if (url.origin !== baseUrl.origin || !url.pathname.startsWith(baseUrl.pathname)) throw new Error(`Submitted page ${page.file} is outside your submission's reader path.`)
-    // HtmlPageShape adds its existing document identity carrier when mounted.
     // The descriptor stays internal; it is never a shared download link.
     pages.push({ file: page.file, url: url.href, width: page.width || 1041, height: page.height || 1000,
       identity: page, title: page.title, answerIds: [] })
@@ -184,26 +179,9 @@ export async function submittedPdfPages(contentRef: string, info: OwnExportRow['
   return pages
 }
 
-/** Capture only a ready instance of the existing private HtmlPageShape reader. */
-export async function snapshotSubmittedPage(editor: Editor, page: SubmittedPdfPage, signal: AbortSignal): Promise<HtmlSnapshot> {
-  const expected = new URL(page.url)
-  const frame = [...editor.getContainer().querySelectorAll<HTMLIFrameElement>('iframe')].find(candidate => {
-    const url = new URL(candidate.src, window.location.href)
-    return url.origin === expected.origin && url.pathname === expected.pathname
-  })
-  if (!frame) throw new PdfPageLoading(`Submitted page ${page.file} is still loading in the private reader.`)
-  const shape = editor.getCurrentPageShapes().find(shape => (shape.type as string) === 'html-page')
-  if (!shape) throw new Error(`Submitted page ${page.file} has no isolated reader shape.`)
-  const waiter = whenHtmlIframeLoaded(shape.id, frame.src)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const cancelled = () => waiter.dispose()
-  signal.addEventListener('abort', cancelled, { once: true })
-  try {
-    if (signal.aborted) throw new Error('The PDF download was cancelled.')
-    const loaded = await Promise.race([waiter.loaded, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Submitted page ${page.file} did not finish loading.`)), 30000) })])
-    if (!loaded || signal.aborted) throw new Error('The PDF download was cancelled because the reader closed.')
-  } finally { clearTimeout(timer); waiter.dispose(); signal.removeEventListener('abort', cancelled) }
-  const snapshot = await capturePrivatePage(frame, page.identity, signal)
+/** Fetch with the caller's ordinary identity, then render only carried inputs. */
+export async function snapshotSubmittedPage(page: SubmittedPdfPage, signal: AbortSignal): Promise<HtmlSnapshot> {
+  const snapshot = await capturePrivatePage(page.url, page.identity, page.width, signal)
   page.answerIds = snapshot.answerIds
   return snapshot
 }

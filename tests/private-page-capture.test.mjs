@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { randomUUID } from 'node:crypto'
+import * as parse5 from 'parse5'
+import parseSrcset from 'parse-srcset'
 import ts from 'typescript'
 import { privatePageCaptureScript, privatePageRefusalScript } from '../server/lib/private-page-capture.mjs'
-import { installPrivatePageCapture, sameCaptureIdentity, serializePrivatePage } from '../shared/private-page-capture.mjs'
+import { PRIVATE_PAGE_IDENTITY_HEADER, installPrivatePageCapture, sameCaptureIdentity, serializePrivatePage } from '../shared/private-page-capture.mjs'
 import { snapshotResources } from '../shared/html-snapshot-resources.mjs'
 
 const identity = { documentKey: 'submitted-control', file: 'homework.html', resolvedFile: 'homework.html', pageSha256: 'a'.repeat(64), build: null }
@@ -101,43 +102,71 @@ test('snapshot resource credentials use the shared exact-origin transport predic
   } finally { host.close() }
 })
 
-test('parent accepts only its frame/request identity and retires navigation/cancellation', async () => {
-  const host = new JSDOM('<iframe src="https://private.example/docs/control/homework.html"></iframe>', { url: 'https://reader.example/' }).window
-  await tick()
-  const frame = host.document.querySelector('iframe'), sent = []
-  frame.contentWindow.postMessage = (data, origin) => sent.push({ data, origin })
+test('capture acquires entitled bytes before layout and refuses missing or changed server identity', async () => {
+  const host = new JSDOM('', { url: 'https://reader.example/' }).window
   const compile = file => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const environment = { window: host, document: host.document, DOMParser: host.DOMParser, URL, atob, AbortSignal, crypto: { randomUUID }, MutationObserver: host.MutationObserver, setTimeout, clearTimeout }
+  const environment = { window: host, document: host.document, DOMParser: host.DOMParser, URL, atob, AbortController, TextEncoder, performance, setTimeout, clearTimeout }
   const assets = {}
   runInNewContext(compile('../src/sticky/pdfAssets.ts'), { ...environment, exports: assets, require: name => name.endsWith('activeConfig') ? { STORE_HTTP: 'https://private.example' } : { readClassroomToken: () => null } })
+  const calls = [], layouts = []
+  let actual = identity, status = 200, body = '<p>Submitted work</p>', token = null
+  const dataUri = async blob => `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`
+  const resources = (_, load) => ({ ...snapshotResources(host, load), dataUri,
+    // Focused acquisition diagnostic. Native layout/math/PDF are acceptance
+    // obligations on the actual app, not claims made by this spy.
+    withDocument: async (_doc, html) => { layouts.push(html); return { html } },
+  })
   const exported = {}
   runInNewContext(compile('../src/classroom/privatePageCapture.ts'), { ...environment, exports: exported,
-    require: name => name.includes('shared/private-page-capture') ? { sameCaptureIdentity } : name.endsWith('pdfAssets') ? assets : { readClassroomToken: () => null } })
-  const snapshot = { html: '<html><head></head><body><p id="ans-exr">Submitted work</p></body></html>', cssW: 800, cssH: 1200, linked: [], answerIds: ['ans-exr'] }
-  const reply = (request, overrides = {}, origin = 'https://private.example', source = frame.contentWindow) => host.dispatchEvent(new host.MessageEvent('message', {
-    source, origin, data: { type: 'tlda-private-page-captured', version: 1, requestId: request.requestId, identity, ok: true, snapshot, ...overrides },
-  }))
+    fetch: async (url, init) => {
+      calls.push({ url, init }); init.signal.throwIfAborted()
+      if (!url.endsWith('.html')) return new Response(new Blob(['figure'], { type: 'image/png' }))
+      return new Response(status === 200 ? body : JSON.stringify({ error: 'Access refused' }), { status,
+        headers: actual ? { [PRIVATE_PAGE_IDENTITY_HEADER]: JSON.stringify(actual) } : {} })
+    },
+    require: name => name === 'parse5' ? parse5 : name === 'parse-srcset' ? { default: parseSrcset }
+      : name.includes('shared/private-page-capture') ? { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity }
+        : name.includes('html-snapshot-resources') ? { snapshotResources: resources }
+          : name.endsWith('pdfAssets') ? assets : name.endsWith('privateTransport') ? {
+            isPrivateTransportUrl: url => new URL(url).origin === 'https://private.example', privateCredentials: () => 'include',
+          } : { readClassroomToken: () => null, getToken: () => token },
+  })
+  const capture = signal => exported.capturePrivatePage('https://private.example/docs/submitted-control/homework.html', identity, 800, signal || new AbortController().signal)
   try {
-    const controller = new host.AbortController()
-    let settled = false
-    const result = exported.capturePrivatePage(frame, identity, controller.signal).then(value => { settled = true; return value })
-    const request = sent.at(-1).data
-    assert.equal(sent.at(-1).origin, 'https://private.example')
-    reply(request, {}, 'https://wrong.example'); reply(request, {}, 'https://private.example', {}); reply(request, { requestId: randomUUID() })
-    await tick(); assert.equal(settled, false)
-    reply(request); assert.equal((await result).html, snapshot.html)
-    reply(request); await tick(); assert.equal(settled, true)
-    const denied = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
-    reply(sent.at(-1).data, { ok: false, snapshot: undefined, error: 'HTTP 403 from the classroom document access check, observed 2026-01-01T00:00:00.000Z: Access refused' })
-    await assert.rejects(denied, /HTTP 403.*observed 2026-01-01.*Access refused.*No complete PDF was produced/)
-    const moved = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
-    reply(sent.at(-1).data, { identity: { ...identity, pageSha256: 'b'.repeat(64) } })
-    await assert.rejects(moved, /no longer matches/)
-    const cancelled = new host.AbortController()
-    const cancelledResult = exported.capturePrivatePage(frame, identity, cancelled.signal)
-    cancelled.abort(); await assert.rejects(cancelledResult, /cancelled/)
-    const navigating = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
-    frame.dispatchEvent(new host.Event('load')); await assert.rejects(navigating, /navigated/)
+    actual = null
+    await assert.rejects(capture(), /no server-produced capture identity/)
+    actual = { ...identity, pageSha256: 'b'.repeat(64) }
+    await assert.rejects(capture(), /changed after the export/)
+    assert.equal(layouts.length, 0)
+    status = 403
+    await assert.rejects(capture(), /HTTP 403, observed .*Access refused.*No complete PDF was produced/)
+    const cancelled = new AbortController(); cancelled.abort()
+    await assert.rejects(capture(cancelled.signal), /abort/i)
+    status = 200; actual = identity
+    body = '<base href="./figures/"><script>throw 1</script><img src="plot.png" srcset="plot.png 1x, plot.png 2x" onload="throw 1"><p>Submitted work</p>'
+    await capture()
+    assert.equal(layouts.length, 1)
+    assert.match(layouts[0], /Submitted work/)
+    assert.match(layouts[0], /Content-Security-Policy/)
+    assert.match(layouts[0], /data:image\/png;base64/)
+    assert.doesNotMatch(layouts[0], /<script|<base|onload|https:\/\/private/)
+    assert.ok(calls.some(call => call.url === 'https://private.example/docs/submitted-control/figures/plot.png'))
+    assert.equal(calls[0].init.credentials, 'include')
+    assert.equal(calls[0].init.headers, undefined, 'no explicit export principal or credential')
+    body = '<img src="https://attacker.example/plot.png">'
+    await assert.rejects(capture(), /outside the admitted page output/)
+    body = '<canvas></canvas>'
+    await assert.rejects(capture(), /unsupported embedded content/)
+    assert.equal(layouts.length, 1)
+    body = '<svg xmlns:xlink="http://www.w3.org/1999/xlink"><defs><path id="glyph"/></defs><image xlink:href="plot.png"/><use xlink:href="#glyph"/></svg>'
+    await capture()
+    assert.match(layouts[1], /<image href="data:image\/png;base64/)
+    assert.match(layouts[1], /<use xlink:href="#glyph"/)
+    body = '<svg><use xlink:href="sprite.svg#glyph"/></svg>'
+    await assert.rejects(capture(), /uncarried external figure/)
+    token = 'credential-control'; body = '<p>credential-control</p>'
+    await assert.rejects(capture(), /input still contains a transport credential/)
+    assert.equal(layouts.length, 2, 'credentials and unsupported resources never reach layout')
   } finally { host.close() }
 })
 

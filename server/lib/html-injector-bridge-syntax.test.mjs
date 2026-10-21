@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import vm from 'node:vm'
 import { injectBridge, injectSlidesBridge } from './html-injector.mjs'
+import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const INJECTOR = join(here, 'html-injector.mjs')
@@ -39,6 +40,7 @@ function injectedScripts() {
     // the sibling deck tests do, since syntax is what's under test here.
     const real = new vm.Script('`' + raw + '`').runInNewContext({
       RENDERED_LINE_MEASUREMENT_BRIDGE: '',
+      EMBEDDED_PAGE_CHROME_CSS,
     })
     found.push({ name: m[1], text: real })
   }

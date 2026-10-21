@@ -19,6 +19,7 @@
 // with no maths reads as a page whose maths works.
 // Transport and envelope copy src/crashBeacon.ts; keep them in step.
 import { privatePageCaptureScript } from './private-page-capture.mjs'
+import { EMBEDDED_PAGE_CHROME_CSS } from '../../shared/html-snapshot-resources.mjs'
 
 const FAULT_BEACON_SCRIPT = `
 <script>
@@ -700,7 +701,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
   function hideEmbeddedTocs() {
     if (window.parent === window) return;
     var style = document.createElement('style');
-    style.textContent = '#quarto-sidebar, #quarto-sidebar-glass, #quarto-sidebar-toc-left, #TOC, #quarto-header .quarto-secondary-nav { display: none !important; }';
+    style.textContent = ${JSON.stringify(EMBEDDED_PAGE_CHROME_CSS)};
     document.head.appendChild(style);
   }
   // Let the canvas show through: the document's own background goes

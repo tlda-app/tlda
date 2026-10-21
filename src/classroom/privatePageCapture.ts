@@ -1,70 +1,197 @@
-import { sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
+import { parse, serialize, serializeOuter, type DefaultTreeAdapterMap } from 'parse5'
+import parseSrcset from 'parse-srcset'
+import { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity, serializePrivatePage } from '../../shared/private-page-capture.mjs'
+import { EMBEDDED_PAGE_CHROME_CSS, snapshotResources } from '../../shared/html-snapshot-resources.mjs'
 import { assertRecordedPdfResources } from '../sticky/pdfAssets'
 import type { HtmlSnapshot } from '../sticky/htmlSnapshot'
+import { getToken } from '../authToken'
 import { readClassroomToken } from './classroomToken'
+import { isPrivateTransportUrl, privateCredentials } from './privateTransport'
 
 export interface CaptureIdentity {
   documentKey: string; file: string; resolvedFile: string; pageSha256: string; build: Record<string, unknown> | null
 }
 export type CapturedPage = HtmlSnapshot & { answerIds: string[] }
+type TreeNode = DefaultTreeAdapterMap['node']
+type Element = DefaultTreeAdapterMap['element']
+const UNSUPPORTED = new Set(['canvas', 'iframe', 'object', 'embed', 'video', 'audio', 'foreignObject', 'animate', 'animateMotion', 'animateTransform', 'set'])
+const DROP = new Set(['script', 'base', 'meta', 'button', 'template'])
+const CSP = "default-src 'none'; script-src 'none'; connect-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; frame-src 'self'; form-action 'none'; base-uri 'none'"
+const attribute = (node: Element, name: string) => node.attrs.find(attr => attr.name === name)?.value || ''
+const setAttribute = (node: Element, name: string, value: string) => {
+  node.attrs = node.attrs.filter(attr => attr.name !== name)
+  node.attrs.push({ name, value })
+}
+const text = (node: Element, value: string) => { node.childNodes = [{ nodeName: '#text', value, parentNode: node }] }
+const safeName = (url: URL) => url.origin + url.pathname
 
-/** A single request scoped to one already-loaded, isolated private reader. */
-export function capturePrivatePage(frame: HTMLIFrameElement, identity: CaptureIdentity, signal: AbortSignal): Promise<CapturedPage> {
-  const expected = new URL(frame.src, window.location.href)
-  const target = frame.contentWindow
-  if (!target || !frame.isConnected) return Promise.reject(new Error('The submitted page reader closed before capture.'))
-  const requestId = crypto.randomUUID()
-  return new Promise((resolve, reject) => {
-    let settled = false
-    const finish = (error: Error | null, value?: CapturedPage) => {
-      if (settled) return
-      settled = true; clearTimeout(timer); observer.disconnect()
-      signal.removeEventListener('abort', cancelled); frame.removeEventListener('load', navigated); window.removeEventListener('message', receive)
-      if (error) reject(error); else resolve(value!)
+/** No browsing context exists until every resource is carried and active HTML removed. */
+async function carriedInput(html: string, pageUrl: URL, signal: AbortSignal, stats: { resourceBytes: number; resources: number }) {
+  // DOMParser's inert HTML documents may still request images. Parse the
+  // untrusted bytes without a DOM, before any such request is possible.
+  const tree = parse(html)
+  const root = decodeURIComponent(pageUrl.pathname.split('/').slice(0, 3).join('/') + '/')
+  const reading = new Set<string>()
+  const admitted = (raw: string, base = pageUrl.href) => {
+    const url = new URL(raw, base)
+    const normalized = new URL(decodeURIComponent(url.pathname), url.origin).pathname
+    if (url.username || url.password || ['token', 'classroomToken', 'access_token'].some(key => url.searchParams.has(key))
+      || (url.protocol !== 'data:' && (url.origin !== pageUrl.origin || !normalized.startsWith(root) || !isPrivateTransportUrl(url.href)))) {
+      throw new Error(`Submitted resource ${safeName(url)} is outside the admitted page output.`)
     }
-    const cancelled = () => finish(new Error(`Capture of submitted page ${identity.file} was cancelled.`))
-    const navigated = () => finish(new Error(`Submitted page ${identity.file} navigated during capture. No complete PDF was produced.`))
-    const observer = new MutationObserver(() => { if (!frame.isConnected || frame.src !== expected.href) navigated() })
-    const timer = setTimeout(() => finish(new Error(`Submitted page ${identity.file} did not provide a complete authorized snapshot before timeout. No complete PDF was produced.`)), 60000)
-    function receive(event: MessageEvent) {
-      const data = event.data
-      if (event.source !== target || event.origin !== expected.origin || data?.type !== 'tlda-private-page-captured' || data.version !== 1 || data.requestId !== requestId) return
-      if (frame.contentWindow !== target || !frame.isConnected || frame.src !== expected.href || !sameCaptureIdentity(data.identity, identity)) {
-        finish(new Error(`Submitted page ${identity.file} no longer matches the prepared export. No complete PDF was produced.`)); return
+    return url
+  }
+  const head = tree.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'html')?.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'head')
+  const authoredBase = head?.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'base' && !!attribute(n, 'href'))
+  const base = authoredBase ? admitted(attribute(authoredBase, 'href')).href : pageUrl.href
+  const loadBlob = async (raw: string): Promise<Blob> => {
+    signal.throwIfAborted()
+    const url = admitted(raw)
+    if (reading.has(url.href)) throw new Error(`Submitted resource ${safeName(url)} contains a cycle.`)
+    reading.add(url.href)
+    try {
+      const response = await fetch(url.href, { credentials: url.protocol === 'data:' ? 'omit' : privateCredentials(url.href), signal, redirect: 'error' })
+      if (!response.ok) throw new Error(`Submitted resource ${safeName(url)} returned HTTP ${response.status}.`)
+      const blob = await response.blob()
+      stats.resources++; stats.resourceBytes += blob.size
+      if (blob.type.includes('svg') || /\.svg$/i.test(url.pathname)) {
+        const figure = parse(await blob.text())
+        await visit(figure, url.href)
+        const body = figure.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'html')?.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'body')
+        const svg = body?.childNodes.find((n): n is Element => 'tagName' in n && n.tagName === 'svg')
+        if (!svg) throw new Error(`Submitted figure ${safeName(url)} is not an SVG document.`)
+        const carried = serializeOuter(svg)
+        assertRecordedPdfResources(carried)
+        return new Blob([carried], { type: 'image/svg+xml' })
       }
-      if (data.ok !== true) {
-        let detail = typeof data.error === 'string' ? data.error.slice(0, 1000) : 'The private reader could not capture this page.'
-        for (const secret of [readClassroomToken(), ...['token', 'classroomToken', 'access_token'].map(key => expected.searchParams.get(key))]) {
-          if (secret && (detail.includes(secret) || detail.includes(encodeURIComponent(secret)))) detail = 'The private reader could not capture this page without transport credentials.'
+      return blob
+    } finally { reading.delete(url.href) }
+  }
+  const tools = snapshotResources(window, loadBlob)
+  const stylesheet = async (css: string, base: string) => {
+    const linked: string[] = []
+    const carried = await tools.carriedStyles({ stylesheets: [], inline: [css] }, base, linked)
+    if (linked.length || carried.stylesheets.length) throw new Error(`Submitted stylesheet ${safeName(new URL(base))}: ${linked.join('; ') || 'incomplete resources'}`)
+    return carried.inline.join('\n')
+  }
+  const srcset = async (value: string, base: string) => {
+    const candidates = parseSrcset(value)
+    if (!candidates.length) throw new Error('A submitted responsive image has no usable candidates.')
+    const carried = []
+    for (const item of candidates) carried.push(`${await tools.dataUri(await loadBlob(admitted(item.url, base).href))}${item.w ? ` ${item.w}w` : item.d ? ` ${item.d}x` : ''}${item.h ? ` ${item.h}h` : ''}`)
+    return carried.join(', ')
+  }
+  const visit = async (parent: TreeNode, base: string) => {
+    if (!('childNodes' in parent)) return
+    const retained: TreeNode[] = []
+    for (const child of parent.childNodes) {
+      if (!('tagName' in child)) { retained.push(child); continue }
+      const name = child.tagName
+      if (UNSUPPORTED.has(name) || attribute(child, 'class').split(/\s+/).includes('tlda-mermaid-placeholder')) throw new Error(`The submitted page contains unsupported embedded content (${name}).`)
+      if (DROP.has(name)) continue
+      if (name === 'input') {
+        const kind = attribute(child, 'type').toLowerCase()
+        if (['password', 'hidden'].includes(kind)) continue
+        child.tagName = child.nodeName = 'span'
+        text(child, ['checkbox', 'radio'].includes(kind) ? child.attrs.some(a => a.name === 'checked') ? '☑' : '☐' : attribute(child, 'value'))
+      } else if (name === 'textarea' || name === 'select') {
+        if (name === 'select') {
+          const options = child.childNodes.filter((n): n is Element => 'tagName' in n && n.tagName === 'option')
+          const selected = options.filter(n => n.attrs.some(a => a.name === 'selected'))
+          text(child, (selected.length ? selected : options.slice(0, 1)).map(n => n.childNodes.filter(c => c.nodeName === '#text').map(c => (c as DefaultTreeAdapterMap['textNode']).value).join('')).join(', '))
         }
-        finish(new Error(`Submitted page ${identity.file}: ${detail} No complete PDF was produced.`)); return
+        child.tagName = child.nodeName = 'span'
+      } else if (name === 'form') child.tagName = child.nodeName = 'div'
+      child.attrs = child.attrs.filter(a => !/^on|^data-/i.test(a.name) && !['srcdoc', 'action', 'formaction', 'nonce', 'integrity', 'ping', 'autofocus', 'contenteditable', 'background'].includes(a.name))
+      if (name === 'link') {
+        const rel = attribute(child, 'rel').toLowerCase().split(/\s+/)
+        if (!rel.includes('stylesheet') || rel.includes('alternate') || child.attrs.some(a => a.name === 'disabled')) continue
+        const url = admitted(attribute(child, 'href'), base)
+        const css = await stylesheet(await (await loadBlob(url.href)).text(), url.href)
+        child.tagName = child.nodeName = 'style'; child.attrs = child.attrs.filter(a => a.name === 'media'); text(child, css)
+      } else if (name === 'style') {
+        const css = child.childNodes.filter(n => n.nodeName === '#text').map(n => (n as DefaultTreeAdapterMap['textNode']).value).join('')
+        text(child, await stylesheet(css, base))
+      } else if (attribute(child, 'style')) setAttribute(child, 'style', await stylesheet(attribute(child, 'style'), base))
+      if (name === 'img' || (name === 'image' && child.namespaceURI === 'http://www.w3.org/2000/svg')) {
+        const attr = name === 'img' ? 'src' : 'href'
+        const ref = attribute(child, attr)
+        if (!ref) throw new Error('A submitted image has no source.')
+        setAttribute(child, attr, await tools.dataUri(await loadBlob(admitted(ref, base).href)))
       }
-      try {
-        const snapshot = data.snapshot as CapturedPage
-        if (!snapshot || typeof snapshot.html !== 'string' || !Array.isArray(snapshot.linked) || snapshot.linked.length
-          || !Array.isArray(snapshot.answerIds) || snapshot.answerIds.some(id => typeof id !== 'string')
-          || !Number.isFinite(snapshot.cssW) || !Number.isFinite(snapshot.cssH) || snapshot.cssW <= 0 || snapshot.cssH <= 0) throw new Error('Invalid snapshot')
-        assertRecordedPdfResources(snapshot.html)
-        const parsed = new DOMParser().parseFromString(snapshot.html, 'text/html')
-        if (parsed.querySelector('script,form,input,textarea,select,iframe,object,embed,base,meta,link')) throw new Error('Active or linked snapshot content')
-        for (const element of parsed.querySelectorAll('*')) {
-          for (const attr of element.attributes) {
-            if (/^on/i.test(attr.name) || ['srcdoc', 'action', 'formaction'].includes(attr.name.toLowerCase())) throw new Error('Active snapshot attribute')
-            if (['src', 'href', 'xlink:href'].includes(attr.name.toLowerCase()) && !/^(data:|#)/i.test(attr.value)) throw new Error('Uncarried transport URL')
-          }
-        }
-        const token = readClassroomToken()
-        if (token && (snapshot.html.includes(token) || snapshot.html.includes(encodeURIComponent(token)))) throw new Error('Transport credential')
-        if (snapshot.answerIds.some(id => !parsed.getElementById(id))) throw new Error('Missing answer anchor')
-        finish(null, snapshot)
-      } catch { finish(new Error(`Submitted page ${identity.file} returned incomplete or non-inert content. No complete PDF was produced.`)) }
+      if ((name === 'img' || name === 'source') && attribute(child, 'srcset')) setAttribute(child, 'srcset', await srcset(attribute(child, 'srcset'), base))
+      if (name === 'img') child.attrs = child.attrs.filter(a => !['loading', 'crossorigin'].includes(a.name))
+      if (name === 'source' && parent.nodeName !== 'picture') throw new Error('A submitted media source has no supported inert representation.')
+      if (name === 'use' && child.attrs.some(a => a.name === 'href' && !a.value.startsWith('#'))) throw new Error('A submitted SVG references an uncarried external figure.')
+      if (!['img', 'image', 'source'].includes(name)) child.attrs = child.attrs.filter(a => !['href', 'src', 'xlink:href'].includes(a.name) || a.value.startsWith('#'))
+      await visit(child, base)
+      retained.push(child)
     }
-    window.addEventListener('message', receive)
-    frame.addEventListener('load', navigated)
-    observer.observe(document.documentElement, { childList: true, subtree: true })
-    observer.observe(frame, { attributes: true, attributeFilter: ['src'] })
-    signal.addEventListener('abort', cancelled, { once: true })
-    if (signal.aborted) { cancelled(); return }
-    target.postMessage({ type: 'tlda-private-page-capture', version: 1, requestId, identity }, expected.origin)
-  })
+    parent.childNodes = retained as typeof parent.childNodes
+  }
+  await visit(tree, base)
+  return { html: serialize(tree), tools }
+}
+
+/** One normal entitled fetch. No document navigation or reusable export identity. */
+export async function capturePrivatePage(rawUrl: string, identity: CaptureIdentity, width: number, callerSignal: AbortSignal): Promise<CapturedPage> {
+  const started = performance.now()
+  const url = new URL(rawUrl, window.location.href)
+  if (!isPrivateTransportUrl(url.href) || url.username || url.password || url.search || url.hash
+    || !decodeURIComponent(url.pathname).startsWith(`/docs/${identity.documentKey}/`) || !Number.isFinite(width) || width <= 0) throw new Error('The submitted capture input is outside its pinned private page.')
+  const controller = new AbortController()
+  const cancel = () => controller.abort(callerSignal.reason)
+  callerSignal.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(() => controller.abort(new Error('Submitted page input preparation timed out.')), 60000)
+  if (callerSignal.aborted) cancel()
+  const signal = controller.signal
+  const stats = { resourceBytes: 0, resources: 0 }
+  try {
+    const response = await fetch(url.href, { credentials: privateCredentials(url.href), signal, redirect: 'error' })
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}))
+      throw new Error(`HTTP ${response.status}, observed ${new Date().toISOString()}: ${typeof body.error === 'string' ? body.error : 'The classroom document request was refused.'}`)
+    }
+    let actual: CaptureIdentity
+    try { actual = JSON.parse(response.headers.get(PRIVATE_PAGE_IDENTITY_HEADER) || '') }
+    catch { throw new Error('The submitted page response has no server-produced capture identity.') }
+    if (!sameCaptureIdentity(actual, identity)) throw new Error('The submitted page changed after the export was prepared.')
+    const input = await response.text()
+    const { html, tools } = await carriedInput(input, url, signal, stats)
+    for (const secret of [getToken(), readClassroomToken()]) {
+      if (secret && (html.includes(secret) || html.includes(encodeURIComponent(secret)))) throw new Error('The submitted input still contains a transport credential.')
+    }
+    // All resource URLs are now carried. Before this point no submitted
+    // markup was parsed by a DOM or attached to a browsing context.
+    const parsed = new DOMParser().parseFromString(html, 'text/html')
+    const check = parsed.cloneNode(true) as Document
+    check.querySelectorAll('source').forEach(node => node.remove())
+    check.querySelectorAll('[srcset]').forEach(node => node.removeAttribute('srcset'))
+    assertRecordedPdfResources(check.documentElement.outerHTML)
+    const policy = parsed.createElement('meta')
+    policy.httpEquiv = 'Content-Security-Policy'; policy.content = CSP
+    parsed.head.prepend(policy)
+    const result = await tools.withDocument(document, '<!doctype html>' + parsed.documentElement.outerHTML, { cssW: width, signal }, async (doc: Document, frame: HTMLIFrameElement) => {
+      const { applyIframeDarkMode } = await import('../shapes/HtmlPageShape')
+      applyIframeDarkMode(frame, document.documentElement.dataset.theme === 'dark')
+      const chrome = doc.createElement('style')
+      chrome.textContent = EMBEDDED_PAGE_CHROME_CSS
+      doc.head.append(chrome)
+      doc.body.style.background = doc.documentElement.style.background = 'transparent'
+      const { prepareCaptureMath } = await import('./captureInputMath')
+      const math = await prepareCaptureMath(doc, signal, tools.dataUri)
+      const snapshot = await serializePrivatePage(doc, signal, snapshotResources)
+      assertRecordedPdfResources(snapshot.html)
+      for (const secret of [getToken(), readClassroomToken()]) {
+        if (secret && (snapshot.html.includes(secret) || snapshot.html.includes(encodeURIComponent(secret)))) throw new Error('The submitted snapshot still contains a transport credential.')
+      }
+      performance.measure('tlda-pdf-capture-input', { start: started, detail: { htmlBytes: new TextEncoder().encode(input).length, ...stats, ...math, snapshotBytes: new TextEncoder().encode(snapshot.html).length } })
+      return snapshot as CapturedPage
+    })
+    return result
+  } catch (failure) {
+    let message = typeof failure === 'object' && failure !== null && 'message' in failure && typeof failure.message === 'string' ? failure.message : 'The submitted input could not be prepared.'
+    for (const secret of [getToken(), readClassroomToken()]) if (secret) message = message.replaceAll(secret, '[credential]').replaceAll(encodeURIComponent(secret), '[credential]')
+    throw new Error(`Submitted page ${identity.file}: ${message} No complete PDF was produced.`)
+  } finally { clearTimeout(timer); callerSignal.removeEventListener('abort', cancel) }
 }

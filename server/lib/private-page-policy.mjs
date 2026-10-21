@@ -1,4 +1,14 @@
 import { createHash } from 'node:crypto'
+import { PRIVATE_PAGE_IDENTITY_HEADER } from '../../shared/private-page-capture.mjs'
+
+/** The same admitted identity for an ordinary configured-Origin page fetch. */
+export function privatePageIdentityHeaders(policy) {
+  return policy ? {
+    [PRIVATE_PAGE_IDENTITY_HEADER]: JSON.stringify(policy.identity),
+    'Access-Control-Expose-Headers': PRIVATE_PAGE_IDENTITY_HEADER,
+    'Cache-Control': 'private, no-store',
+  } : {}
+}
 
 /**
  * General document read permission does not confer export. Capture is admitted to the

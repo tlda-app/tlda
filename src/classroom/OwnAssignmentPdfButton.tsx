@@ -7,12 +7,11 @@ import { STICKY_TRANSPORT_H } from '../sticky/stickyGeometry'
 import type { PdfBounds } from '../sticky/markedPdf'
 import { PDF_EXPORT_OPTIONS, requireReadyPlayers } from '../sticky/playerEditors'
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
-import { feedbackItemHeading, feedbackPageLabels, instructorPdfInput, ownPdfInput, PdfPageLoading, snapshotSubmittedPage, stickyItemHeading, submittedPdfPages, type SubmittedPdfPage } from './ownAssignmentPdf'
+import { feedbackItemHeading, feedbackPageLabels, instructorPdfInput, ownPdfInput, snapshotSubmittedPage, stickyItemHeading, submittedPdfPages } from './ownAssignmentPdf'
 
 interface Section {
   shape: TLShapePartial; bounds: PdfBounds
-  resolve: (result: { editor: Editor; snapshot?: HtmlSnapshot }) => void; reject: (error: Error) => void
-  submitted?: SubmittedPdfPage
+  resolve: (result: { editor: Editor }) => void; reject: (error: Error) => void
 }
 
 function PdfSection({ section }: { section: Section }) {
@@ -23,17 +22,14 @@ function PdfSection({ section }: { section: Section }) {
     if (!store || !utils) { section.reject(new Error('The document renderer has not loaded.')); return }
     if (!editor) return
     let cancelled = false, timer: ReturnType<typeof setTimeout>
-    const controller = new AbortController()
     const deadline = performance.now() + 30000
     const ready = async () => {
       if (cancelled) return
       try {
-        const snapshot = section.submitted ? await snapshotSubmittedPage(editor, section.submitted, controller.signal) : undefined
-        if (!section.submitted) requireReadyPlayers(editor)
-        if (!cancelled) section.resolve({ editor, snapshot })
+        requireReadyPlayers(editor)
+        if (!cancelled) section.resolve({ editor })
       }
       catch (error) {
-        if (section.submitted && !(error instanceof PdfPageLoading)) { section.reject(error as Error); return }
         if (performance.now() >= deadline) { section.reject(error as Error); return }
         timer = setTimeout(() => { void ready() }, 50)
         return
@@ -41,7 +37,7 @@ function PdfSection({ section }: { section: Section }) {
     }
     // Let nested players mount after the parent's final-state seek.
     timer = setTimeout(() => { void ready() }, 0)
-    return () => { cancelled = true; controller.abort(); clearTimeout(timer) }
+    return () => { cancelled = true; clearTimeout(timer) }
   }, [editor, section, store, utils])
   if (!store || !utils) return null
   return <div className="ownAssignmentPdfSection" aria-hidden="true" style={{ position: 'fixed', left: -100000, top: 0, width: section.bounds.w, height: Math.min(1008, section.bounds.h), pointerEvents: 'none' }}>
@@ -112,10 +108,10 @@ function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, lab
       setPlayback({ load: archive.load, fail: message => { failure.current = message; rejectSection.current?.(new Error(message)) } })
       const pdf = await PDFDocument.create()
       pdf.setTitle(documentTitle)
-      const stage = async (next: Pick<Section, 'shape' | 'bounds' | 'submitted'>) => {
+      const stage = async (next: Pick<Section, 'shape' | 'bounds'>) => {
         if (cancelled.current) throw new Error('The PDF download was cancelled because the work view closed.')
         if (failure.current) throw new Error(failure.current)
-        return new Promise<{ editor: Editor; snapshot?: HtmlSnapshot }>((resolve, reject) => {
+        return new Promise<{ editor: Editor }>((resolve, reject) => {
           rejectSection.current = reject
           setSection({ ...next, resolve, reject })
         })
@@ -131,10 +127,7 @@ function AssignmentPdfButton({ assignmentId, contentRef, ready, loadArchive, lab
         return { fromPage, toPage: pdf.getPageCount() }
       }
       for (const page of pages) {
-        const { snapshot } = await stage({ submitted: page,
-          shape: { id: createShapeId(), type: 'html-page', x: 0, y: 0, props: { w: page.width, h: page.height, url: page.url } } as unknown as TLShapePartial,
-          bounds: { x: 0, y: 0, w: page.width, h: page.height } })
-        if (!snapshot) throw new Error(`Submitted page ${page.file} produced no complete snapshot.`)
+        const snapshot = await snapshotSubmittedPage(page, controller.signal)
         await append(snapshotSection(snapshot, `Submitted work: ${page.file}`))
       }
       const answerOrder = pages.flatMap(page => page.answerIds)

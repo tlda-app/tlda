@@ -129,7 +129,7 @@ import { createFleetRouter, RESOLVED_UPLOAD_DIR } from './routes/fleet.mjs'
 import { previewCopyReceiverConfig, startPreviewCopyReceiver } from './routes/preview-copy.mjs'
 import { createStaticPublicationRouter } from './lib/static-publication-router.mjs'
 import { approvedReaderOrigins, classroomReaderCors, classroomReaderUrls, classroomSocketOriginAllowed, requestOrigin } from './lib/classroom-reader-session.mjs'
-import { privatePageCapturePolicy } from './lib/private-page-policy.mjs'
+import { privatePageCapturePolicy, privatePageIdentityHeaders } from './lib/private-page-policy.mjs'
 import { copyAttachmentsToUploadDir } from './lib/chat-attachment-store.mjs'
 import { applyEmailPolicyDelivery, createEmailNotificationTransport, createSmtpTransport, startImapReceiver } from './lib/email-notification-transport.mjs'
 import { buildRuntimeStatus } from './lib/runtime-status.mjs'
@@ -6469,7 +6469,7 @@ app.use('/docs', async (req, res, next) => {
                 parentOrigins, documentKey: name, file: servedFilePath,
                 resolvedFile: relative(await fs.promises.realpath(outputRoot), solutionsPath || projectPath).split(sep).join('/'), bytes: rawPage, pages })
             }
-            if (capturePolicy) res.set('Cache-Control', 'private, no-store')
+            res.set(privatePageIdentityHeaders(capturePolicy))
             const injected = injectBridge(html, `/docs/${name}/`, await ownWorkUrlFor(req, filePath), { privatePageCapture: capturePolicy })
             res.type('html').send(injected)
             return

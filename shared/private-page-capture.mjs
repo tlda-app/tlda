@@ -1,3 +1,5 @@
+export const PRIVATE_PAGE_IDENTITY_HEADER = 'x-tlda-capture-identity'
+
 /** Compare only the settled page-byte/provenance identity, never live HEAD. */
 export function sameCaptureIdentity(a, b) {
   if (!a || !b) return false

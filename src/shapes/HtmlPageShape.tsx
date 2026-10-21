@@ -755,7 +755,7 @@ function HtmlPageBackground({ shape: _shape }: { shape: any }) {
   return null
 }
 
-function applyIframeDarkMode(iframe: HTMLIFrameElement, dark: boolean) {
+export function applyIframeDarkMode(iframe: HTMLIFrameElement, dark: boolean) {
   // Rendered documents are same-origin in the supported app route. Apply the
   // class directly so an iframe cannot miss its initial theme while its bridge
   // script is still starting; keep the message for later embedded runtimes.

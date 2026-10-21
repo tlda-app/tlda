@@ -1,3 +1,5 @@
+export const EMBEDDED_PAGE_CHROME_CSS = '#quarto-sidebar, #quarto-sidebar-glass, #quarto-sidebar-toc-left, #TOC, #quarto-header .quarto-secondary-nav { display: none !important; }'
+
 /** Shared carried-snapshot operations. Self-contained for the admitted iframe. */
 export function snapshotResources(host, loadBlob) {
   // Whether a computed box-shadow or text-shadow value paints outside the element's own box:

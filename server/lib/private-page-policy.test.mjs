@@ -5,9 +5,9 @@ import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { ClassroomStore } from './classroom-store.mjs'
-import { privatePageCapturePolicy } from './private-page-policy.mjs'
+import { privatePageCapturePolicy, privatePageIdentityHeaders } from './private-page-policy.mjs'
 import { resolvePublishedAssetPath } from './site-lib-asset.mjs'
-import { sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
+import { PRIVATE_PAGE_IDENTITY_HEADER, sameCaptureIdentity } from '../../shared/private-page-capture.mjs'
 
 test('capture admission is the submission owner or an instructor of its course, despite ordinary peer access', t => {
   const store = new ClassroomStore(':memory:')
@@ -25,6 +25,11 @@ test('capture admission is the submission owner or an instructor of its course, 
   const args = { store, principal: owner, parentOrigins: ['https://reader.example.test'], documentKey: 'submitted',
     file: 'answer.html', resolvedFile: 'answer.html', bytes: Buffer.from('the actual raw page'), pages: [{ file: 'answer.html' }] }
   const policy = privatePageCapturePolicy(args)
+  const headers = privatePageIdentityHeaders(policy)
+  assert.deepEqual(JSON.parse(headers[PRIVATE_PAGE_IDENTITY_HEADER]), policy.identity)
+  assert.equal(headers['Access-Control-Expose-Headers'], PRIVATE_PAGE_IDENTITY_HEADER)
+  assert.equal(headers['Cache-Control'], 'private, no-store')
+  assert.deepEqual(privatePageIdentityHeaders(null), {})
   assert.deepEqual(policy.parentOrigins, args.parentOrigins)
   assert.deepEqual(policy.identity, { documentKey: 'submitted', file: 'answer.html', resolvedFile: 'answer.html',
     pageSha256: createHash('sha256').update(args.bytes).digest('hex'), build: null })
