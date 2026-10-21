@@ -1,10 +1,10 @@
 import { parseFilter, evalExpr, labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { fleetRosterCategory } from '../../shared/fleet-runtime-status.mjs'
-import { summarizeFleetRosterTruth } from './fleet-roster-truth.mjs'
+import { fleetRosterStatus, summarizeFleetRosterTruth } from './fleet-roster-truth.mjs'
 import { announcePageJson } from '../../shared/pagination-announce.mjs'
 
 export function fleetTableLabelsForAgent(agent) {
-  const labels = labelsForAgent(agent)
+  const labels = rosterTruthLabelsForAgent(agent)
   if (agent?.metadata?.model) labels.push(`model:${agent.metadata.model}`)
   if (agent?.dead && !labels.includes('dead')) labels.push('dead')
   return labels
@@ -16,7 +16,11 @@ export function fleetTableLabelsForAgent(agent) {
 // humans on the live fleet. Said here, at the roster boundary, never in the
 // shared delivery semantics.
 export function rosterTruthLabelsForAgent(agent) {
-  const labels = labelsForAgent(agent)
+  let labels = labelsForAgent(agent)
+  if (fleetRosterStatus(agent) === 'unknown') {
+    labels = labels.filter(label => label !== 'hibernating')
+    if (!labels.includes('unknown')) labels.push('unknown')
+  }
   if (agent?.dead && !labels.includes('dead')) labels.push('dead')
   return labels
 }
@@ -37,7 +41,7 @@ export function compareFleetRosterRows(x, y) {
 // Bare name/id tokens in a filter AST, ignoring negated branches and the
 // pseudo-labels and prefixed selectors that are never agent names. Used only on
 // the zero-match path below.
-const ROSTER_PSEUDO_TOKENS = new Set(['awake', 'hibernating', 'dead', 'human', 'here', 'away', 'me'])
+const ROSTER_PSEUDO_TOKENS = new Set(['awake', 'hibernating', 'unknown', 'dead', 'human', 'here', 'away', 'me'])
 export function collectFilterNameTokens(node, out = [], negated = false) {
   if (!node) return out
   switch (node.t) {

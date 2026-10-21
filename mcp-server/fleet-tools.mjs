@@ -6414,7 +6414,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       // `0 dead` against a server that knew 56,810 until 2026-10-03, because the
       // count came from whichever roster page had been loaded.
       const countOrUnknown = value => (Number.isFinite(Number(value)) ? String(value) : 'not counted');
-      const header = `Fleet: ${t.awake} awake · ${t.hibernating} hibernating · ${t.pending ?? 0} pending · ${countOrUnknown(t.dead)} dead · ${countOrUnknown(t.total)} total`;
+      const header = `Fleet: ${t.awake} awake · ${t.hibernating} hibernating${t.unknown == null ? '' : ` · ${t.unknown} unknown`} · ${t.pending ?? 0} pending · ${countOrUnknown(t.dead)} dead · ${countOrUnknown(t.total)} total`;
       // Keyed on whether a filter was actually passed, not on `matched` differing
       // from the total. `total` is now the whole fleet including the dead, so an
       // unfiltered read differs from it by every dead agent and would otherwise
@@ -6493,7 +6493,10 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
           : `roster({ limit: ${Math.min(rosterTotal, 500)}${args.filter ? `, filter: ${JSON.stringify(args.filter)}` : ''} })`,
       });
       const rosterTail = rosterFooter ? `\n\n⚠️ ${rosterFooter}` : '';
-      return { content: [{ type: 'text', text: `${header}${scope}${summaryText}\n\n${colHead}\n${lines.join('\n')}${rosterTail}` }] };
+      const unknownDetails = rows.filter(row => !row.pending && row.status === 'unknown')
+        .map(row => `${row.name}: unknown — ${row.runtime_status?.evidence?.liveness_reason || row.runtime_status?.reason || 'no runtime evidence received'}. Liveness evidence observed: ${row.runtime_status?.evidence?.liveness_at || 'never received'}; roster checked: ${new Date().toISOString()}.`);
+      const evidenceText = unknownDetails.length ? `\n\n${unknownDetails.join('\n')}` : '';
+      return { content: [{ type: 'text', text: `${header}${scope}${summaryText}\n\n${colHead}\n${lines.join('\n')}${evidenceText}${rosterTail}` }] };
     } catch (e) {
       return { content: [{ type: 'text', text: `roster failed before transport ACK: ${e.message}` }], isError: true };
     }

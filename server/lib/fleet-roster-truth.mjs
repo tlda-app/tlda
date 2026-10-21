@@ -6,6 +6,15 @@ function agentName(agent) {
   return agent.friendly_name || agent.name || agent.id
 }
 
+export function fleetRosterStatus(agent) {
+  if (agent.dead) return 'dead'
+  const runtime = agent.runtime_status
+  if (!agent.human && !agent.metadata?.shell
+    && (!runtime || runtime.status === 'hibernating'
+      && !['alive', 'dead', 'wedged'].includes(runtime.evidence?.liveness))) return 'unknown'
+  return runtimeStatusName(agent)
+}
+
 function rowForAgent(agent, now = Date.now()) {
   const lastSeenMs = agent.last_seen ? now - new Date(agent.last_seen).getTime() : null
   const runtime = agent.runtime_status || null
@@ -15,7 +24,7 @@ function rowForAgent(agent, now = Date.now()) {
     parent_agent_id: agent.parent_agent_id || null,
     human: !!agent.human,
     labels: Array.isArray(agent.labels) ? agent.labels : [],
-    status: agent.dead ? 'dead' : runtimeStatusName(agent),
+    status: fleetRosterStatus(agent),
     // A reserved shell — a mint whose `login()` never completed — projects as
     // `hibernating`, because the projection's shell branch returns that status
     // and carries the distinction in `reason: 'reserved-shell-unclaimed'`
@@ -76,9 +85,9 @@ function rowForAgent(agent, now = Date.now()) {
 // dead, and saying so is the only honest answer -- falling back to a roster
 // count would restore the exact defect this removes.
 export function fleetRosterTotals(roster, wholeFleet = null) {
-  const totals = { awake: 0, hibernating: 0 }
+  const totals = { awake: 0, hibernating: 0, unknown: 0 }
   for (const agent of roster) {
-    const category = fleetRosterCategory(agent)
+    const category = fleetRosterStatus(agent) === 'unknown' ? 'unknown' : fleetRosterCategory(agent)
     if (category === 'dead') continue
     totals[category]++
   }
@@ -126,7 +135,7 @@ export function summarizeFleetRosterTruth({
       machines.set(key, {
         machine_id: key,
         daemon_connected: Object.prototype.hasOwnProperty.call(machineSessions, key),
-        registry: { awake: 0, hibernating: 0, dead: 0, total: 0 },
+        registry: { awake: 0, hibernating: 0, unknown: 0, dead: 0, total: 0 },
         panes: { fleet: 0, stale: 0 },
         registry_without_pane: 0,
         stale_panes: [],
@@ -139,7 +148,7 @@ export function summarizeFleetRosterTruth({
   for (const agent of agentRoster) {
     const e = entry('unassigned')
     e.registry.total++
-    const category = fleetRosterCategory(agent)
+    const category = fleetRosterStatus(agent) === 'unknown' ? 'unknown' : fleetRosterCategory(agent)
     if (category === 'dead') e.registry.dead++
     else e.registry[category]++
   }
