@@ -184,6 +184,8 @@ if [ "$1" = "print" ]; then test -f "$loaded" && cat "$loaded"; exit $?; fi
 if [ "$1" = "bootout" ]; then rm -f "$loaded"; exit 0; fi
 if [ "$1" = "bootstrap" ]; then
   {
+    echo "state = running"
+    echo "pid = ${process.pid}"
     echo "arguments = {"
     /usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$3"
     /usr/libexec/PlistBuddy -c "Print :ProgramArguments:1" "$3"
@@ -257,6 +259,16 @@ NODE_OPTIONS => --require=/Users/you/worktrees/land-tonight/shared/node-dns-alia
   assert.match(loadedDefinition, new RegExp(expectedScript.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(loadedDefinition, new RegExp(dirname(dirname(expectedScript)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
   assert.match(loadedDefinition, new RegExp(join(dirname(dirname(expectedScript)), 'shared', 'node-dns-alias.cjs').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  // A loaded job whose definition still matches but which reports no live
+  // pid must not produce an unqualified completion.
+  writeFileSync(
+    join(applyConfigDir, 'loaded.definition'),
+    loadedDefinition.replace('state = running', 'state = exited').replace(/^pid = .*$/m, ''),
+  )
+  const downApply = runApply()
+  assert.equal(downApply.status, 1, downApply.stdout + downApply.stderr)
+  assert.match(downApply.stderr, /com\.tlda\.fleet-daemon\.stable: loaded but not running \(state = exited/)
+  assert.doesNotMatch(downApply.stdout + downApply.stderr, /tlda config apply complete\./)
   console.log('cli config completion boundary: ok')
 } finally {
   rmSync(applyFixture, { recursive: true, force: true })

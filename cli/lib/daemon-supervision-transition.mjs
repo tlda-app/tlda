@@ -6,6 +6,16 @@ export function parseLaunchdPid(output) {
   return Number.isFinite(pid) && pid > 0 ? pid : null
 }
 
+// The runtime state one `launchctl print` reports for a service: whether the
+// service is loaded at all, its top-level state, and the pid when it has one.
+// Running takes both: an observed `running` state and a reported pid.
+export function parseLaunchdJobState(output) {
+  if (output == null || output === '') return { loaded: false, pid: null, state: null, running: false }
+  const state = /^\s*state\s*=\s*(.+)$/m.exec(String(output))?.[1]?.trim() || null
+  const pid = parseLaunchdPid(output)
+  return { loaded: true, pid, state, running: pid !== null && state === 'running' }
+}
+
 export function parseFleetDaemonPids(psOutput) {
   return String(psOutput || '').split('\n')
     .map(line => line.trim())

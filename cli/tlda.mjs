@@ -50,6 +50,7 @@ import {
   daemonReadyLogEvidence,
   isCompleteTargetDaemonReady,
   parseFleetDaemonPids,
+  parseLaunchdJobState,
   parseLaunchdPid,
   pollTargetDaemonReadiness,
   terminatePidAndWait,
@@ -2638,6 +2639,45 @@ function printApplyGroup(title, jobs) {
   }
 }
 
+// Completion means every declared job in the apply scope is actually up, not
+// just that its plist matches and launchctl accepted a transition. Re-read
+// each job's service state and carry the observed state inline when one is
+// not running; never direct the operator to go look elsewhere for it. The pid
+// launchctl reports must also be live (the liveBotPid probe): a parsed number
+// alone can name a process that already exited.
+function pidIsAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (error?.code === 'ESRCH') return false
+    if (error?.code === 'EPERM') return true
+    throw error
+  }
+}
+
+function verifyDeclaredLaunchdJobsRunning(jobs) {
+  const notRunning = []
+  for (const job of jobs) {
+    const runtime = parseLaunchdJobState(readLoadedLaunchdJob(job.label))
+    if (!runtime.loaded) {
+      notRunning.push(job)
+      console.error(red(`${job.label}: not loaded (launchctl print found no service ${daemonLaunchdTarget(job.label)})`))
+    } else if (runtime.running && pidIsAlive(runtime.pid)) {
+      console.log(green(`Running ${job.label} (pid ${runtime.pid})`))
+    } else {
+      notRunning.push(job)
+      const detail = runtime.pid == null
+        ? 'no pid reported by launchctl print'
+        : runtime.state !== 'running'
+          ? `pid ${runtime.pid} reported`
+          : `pid ${runtime.pid} is not alive`
+      console.error(red(`${job.label}: loaded but not running (state = ${runtime.state || 'unknown'}; ${detail})`))
+    }
+  }
+  return notRunning
+}
+
 async function cmdConfigApply() {
   requireLaunchd()
   const dryRun = hasFlag('dry-run')
@@ -2687,6 +2727,11 @@ async function cmdConfigApply() {
   if (dryRun) return
 
   if (!(plan.add.length || plan.update.length || plan.remove.length)) {
+    const notRunning = verifyDeclaredLaunchdJobsRunning(plan.unchanged)
+    if (notRunning.length) {
+      console.error(red(`tlda config apply incomplete: ${notRunning.length} declared job(s) not running.`))
+      process.exit(1)
+    }
     console.log(green('tlda config apply complete.'))
     return
   }
@@ -2717,6 +2762,12 @@ async function cmdConfigApply() {
 
   for (const job of plan.unchanged) {
     console.log(dim(`Unchanged ${job.label}`))
+  }
+
+  const notRunning = verifyDeclaredLaunchdJobsRunning([...plan.add, ...plan.update, ...plan.unchanged])
+  if (notRunning.length) {
+    console.error(red(`tlda config apply incomplete: ${notRunning.length} declared job(s) not running.`))
+    process.exit(1)
   }
 
   console.log(green('tlda config apply complete.'))
