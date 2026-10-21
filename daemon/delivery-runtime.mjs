@@ -315,7 +315,7 @@ export class DaemonDeliveryRuntime {
 
       // Six priority bands per tick, sharing one budget: control fresh/aged,
       // chat fresh/aged, other fresh/aged. Priority is evaluated by the band
-      // queries from (type, created_at, cutoff) -- nothing about priority is
+      // queries from (type, event time, cutoff) -- nothing about priority is
       // stored, so an unacked row re-competes at its current rank on retry and
       // aging lowers it. When bulk already saturates its share, only the
       // control bands are claimed: bulk rows could not be offered anyway, so

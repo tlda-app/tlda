@@ -1,5 +1,5 @@
 // Dynamic-priority selection for the durable outbox: priority is computed at
-// selection from (type, created_at, now), never stored.
+// selection from (type, event time, now), never stored.
 //
 // Two incidents pin this file. 2026-10-01: the muse-history walk poured 106k
 // historical events into the same FIFO as live tails and live text arrived
@@ -119,6 +119,108 @@ test('bands claim control/chat/other x fresh/aged in order, FIFO inside each', t
   ])
 })
 
+test('newly queued old history cannot take the default bulk window ahead of fresh live activity', t => {
+  const { nowMs, writeClock, delivery, sent, outbox } = harness(t)
+  const oldTime = new Date(BASE_MS - 19 * 86400_000).toISOString()
+  for (let i = 0; i < 100; i++) {
+    delivery.send({ ...bulkActivity(`history-${i}`), historical: true, ts: oldTime })
+  }
+  delivery.send({ ...bulkActivity('live'), ts: new Date(nowMs.ms).toISOString() })
+  delivery.flushDurable()
+
+  assert.equal(sent.length, 90, 'the default reply reserve is preserved')
+  assert.equal(sent[0].marker, 'live', 'old event time keeps newly enqueued history aged')
+  assert.equal(sent[1].marker, 'history-0', 'aged history retains enqueue FIFO')
+  assert.ok(outbox.pending(200).every(row => Date.parse(row.createdAt) >= BASE_MS), 'enqueue age is unchanged')
+  assert.ok(writeClock.ms > BASE_MS)
+})
+
+test('a live row that aged while waiting still precedes later-enqueued old history', t => {
+  const { nowMs, writeClock, delivery, sent } = harness(t)
+  delivery.send({ ...bulkActivity('waiting-live'), ts: new Date(BASE_MS).toISOString() })
+  nowMs.ms = BASE_MS + 111_000
+  writeClock.ms = nowMs.ms - 22_000
+  for (let i = 0; i < 100; i++) {
+    delivery.send({ ...bulkActivity(`history-${i}`), historical: true, ts: new Date(BASE_MS - 19 * 86400_000).toISOString() })
+  }
+  delivery.flushDurable()
+  assert.equal(sent[0].marker, 'waiting-live', 'both are aged, so earlier enqueue wins')
+  assert.equal(sent.length, 90)
+})
+
+test('retry recomputes activity age without changing enqueue-time unanswered retirement', t => {
+  const { nowMs, writeClock, delivery, sent, outbox } = harness(t)
+  delivery.send({ ...bulkActivity('old-history'), historical: true, ts: new Date(BASE_MS - 19 * 86400_000).toISOString() })
+  delivery.flushDurable()
+  const original = outbox.pending()[0]
+  for (let i = 0; i < 5; i++) {
+    nowMs.ms += DEADLINE_MS + 1
+    writeClock.ms = nowMs.ms
+    delivery.send({ ...bulkActivity(`live-${i}`), ts: new Date(nowMs.ms).toISOString() })
+    const before = sent.length
+    delivery.flushDurable()
+    assert.equal(sent[before].marker, `live-${i}`, 'fresh live work leads each retry tick')
+    assert.ok(sent.slice(before).some(row => row.marker === 'old-history'))
+  }
+  const retried = outbox.get(original.id)
+  assert.equal(retried.createdAt, original.createdAt)
+  assert.equal(retried.unansweredCount, 5)
+  assert.equal(retried.deadLetteredAt, null, 'old source time does not satisfy one-hour enqueue-age retirement')
+})
+
+test('source timestamp normalization and explicit fallback preserve existing clocks', t => {
+  const { outbox, nowMs } = harness(t)
+  const created = new Date(BASE_MS).toISOString()
+  const cases = [
+    ['offset', { type: 'activity-event', ts: '2026-10-01T00:00:00-04:00' }, created],
+    ['missing', { type: 'activity-event' }, created],
+    ['invalid', { type: 'activity-event', ts: 'not a timestamp' }, created],
+    ['future', { type: 'activity-event', ts: '2026-10-02T04:00:00.000Z' }, '2026-10-02T04:00:00.000Z'],
+    ['distant-future', { type: 'activity-event', ts: '+010000-01-01T00:00:00.000Z' }, '+010000-01-01T00:00:00.000Z'],
+    ['other', { type: 'terminal-chat', ts: '2026-09-01T00:00:00.000Z' }, created],
+  ]
+  for (const [id, message, expected] of cases) {
+    // Pin the enqueue clock independently for each case.
+    outbox.clock = () => created
+    outbox.enqueue(message, { id })
+    const row = outbox.db.prepare('SELECT created_at, event_time_ms FROM daemon_outbox WHERE id = ?').get(id)
+    assert.equal(row.created_at, created)
+    assert.equal(row.event_time_ms, Date.parse(expected), id)
+  }
+  assert.deepEqual(outbox.pendingBandRefs({ types: ['activity-event'], cutoff: new Date(nowMs.ms + 31_000).toISOString(), fresh: true }).map(row => row.id), ['distant-future', 'future'])
+})
+
+test('age claims use covering references and do not parse payloads', t => {
+  const { outbox } = harness(t)
+  outbox.enqueue({ ...bulkActivity('history'), ts: new Date(BASE_MS - 86400_000).toISOString() }, { id: 'history' })
+  outbox.enqueue({ ...bulkActivity('live'), ts: new Date(BASE_MS).toISOString() }, { id: 'live' })
+  // The retained scalar is sufficient after enqueue. A claim that tries to
+  // re-derive age by parsing payload_json will fail on this control.
+  outbox.db.prepare('UPDATE daemon_outbox SET payload_json = ?').run('invalid JSON')
+  const refs = outbox.pendingBandRefs({ types: ['activity-event'], cutoff: new Date(BASE_MS - 30_000).toISOString(), fresh: true })
+  assert.deepEqual(refs.map(row => row.id), ['live'])
+  const sql = [...outbox._bandRefStmts.values()][0].source
+  const args = ['activity-event', BASE_MS - 30_000, 100]
+  const plan = outbox.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)
+  assert.ok(plan.some(row => /SEARCH.*daemon_outbox_pending_event_time_idx.*event_time_ms/.test(row.detail)), JSON.stringify(plan))
+  // SQLite may label a partial index "USING INDEX" even when every Column
+  // opcode reads the index. Check the actual reads rather than that label.
+  const tableRoot = outbox.db.prepare("SELECT rootpage FROM sqlite_master WHERE type='table' AND name='daemon_outbox'").get().rootpage
+  const tableReads = query => {
+    const ops = outbox.db.prepare(`EXPLAIN ${query}`).all(...args)
+    const cursors = new Set(ops.filter(op => op.opcode === 'OpenRead' && op.p2 === tableRoot).map(op => op.p1))
+    return ops.filter(op => op.opcode === 'Column' && cursors.has(op.p1))
+  }
+  assert.deepEqual(tableReads(sql), [], 'claims read the covering references, not table records')
+  outbox.db.exec(`
+    DROP INDEX daemon_outbox_pending_type_idx;
+    CREATE INDEX daemon_outbox_pending_type_idx ON daemon_outbox(type,created_at,id)
+    WHERE dead_lettered_at IS NULL;
+  `)
+  const oldIndexQuery = sql.replace(/FROM daemon_outbox(?: INDEXED BY [a-z_]+)?/, 'FROM daemon_outbox INDEXED BY daemon_outbox_pending_type_idx')
+  assert.ok(tableReads(oldIndexQuery).length > 0, 'the old index is a positive control for table reads')
+})
+
 test('on retry, rows re-compete at current priority: the reply jumps, aged bulk sinks', t => {
   const { writeClock, nowMs, delivery, sent } = harness(t)
   delivery.send(bulkActivity('bulk-old'))
@@ -200,20 +302,46 @@ test('rows queued before the provenance column existed stay readable and selecta
     );
     INSERT INTO daemon_outbox (id, type, payload_json, attempts, created_at)
     VALUES ('legacy-1', 'activity-event', '{"type":"activity-event"}', 0, '2026-09-20T00:00:00.000Z');
+    INSERT INTO daemon_outbox (id, type, payload_json, attempts, created_at, last_attempt_at)
+    VALUES ('legacy-2', 'activity-event', '{"type":"activity-event","ts":"2026-09-20T00:00:00-04:00"}', 3, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:01.000Z');
+    INSERT INTO daemon_outbox (id, type, payload_json, attempts, created_at)
+    VALUES ('legacy-3', 'activity-event', '{"type":"activity-event","ts":"invalid"}', 0, '2026-10-01T00:00:00.000Z');
+    CREATE INDEX daemon_outbox_pending_idx ON daemon_outbox(created_at,id) WHERE dead_lettered_at IS NULL;
+    CREATE INDEX daemon_outbox_pending_type_idx ON daemon_outbox(type,created_at,id) WHERE dead_lettered_at IS NULL;
   `)
   legacy.close()
 
-  const outbox = new DaemonOutbox(file)
+  let outbox = new DaemonOutbox(file)
   t.after(() => outbox.close())
 
   assert.equal(outbox.get('legacy-1').isHistorical, false)
+  assert.equal(outbox.db.prepare('SELECT event_time_ms FROM daemon_outbox WHERE id = ?').get('legacy-1').event_time_ms, Date.parse('2026-09-20T00:00:00.000Z'))
+  const migrated = outbox.db.prepare('SELECT event_time_ms,created_at,attempts,last_attempt_at FROM daemon_outbox WHERE id = ?').get('legacy-2')
+  assert.deepEqual(migrated, {
+    event_time_ms: Date.parse('2026-09-20T04:00:00.000Z'),
+    created_at: '2026-10-01T00:00:00.000Z', attempts: 3, last_attempt_at: '2026-10-01T00:00:01.000Z',
+  })
+  assert.equal(outbox.db.prepare('SELECT event_time_ms FROM daemon_outbox WHERE id = ?').get('legacy-3').event_time_ms, Date.parse('2026-10-01T00:00:00.000Z'))
+  for (const name of ['daemon_outbox_pending_idx', 'daemon_outbox_pending_type_idx']) {
+    assert.ok(outbox.db.prepare(`PRAGMA index_info(${name})`).all().some(col => col.name === 'event_time_ms'))
+  }
   const refs = outbox.pendingBandRefs({
     excludeTypes: ['rpc-reply', 'terminal-chat', 'terminal_attention'],
     cutoff: '2026-10-01T00:00:00.000Z',
     fresh: false,
     limit: 10,
   })
-  assert.deepEqual(refs.map(r => r.id), ['legacy-1'], 'the legacy row claims in the aged band')
+  assert.deepEqual(refs.map(r => r.id), ['legacy-1', 'legacy-2'], 'valid source time migrates while the missing timestamp keeps enqueue age')
+  // Completed migration is not repeated at the next startup. Simulate an old
+  // binary's later insert too: its NULL scalar must still be migrated once.
+  outbox.db.prepare('UPDATE daemon_outbox SET payload_json = ? WHERE id = ?').run('invalid JSON', 'legacy-2')
+  outbox.db.prepare(`INSERT INTO daemon_outbox (id,type,payload_json,created_at)
+    VALUES ('later-legacy','activity-event',?,'2026-10-02T00:00:00.000Z')
+  `).run('{"type":"activity-event","ts":"2026-09-21T00:00:00.000Z"}')
+  outbox.close()
+  outbox = new DaemonOutbox(file)
+  assert.equal(outbox.db.prepare('SELECT event_time_ms FROM daemon_outbox WHERE id = ?').get('legacy-2').event_time_ms, migrated.event_time_ms)
+  assert.equal(outbox.db.prepare('SELECT event_time_ms FROM daemon_outbox WHERE id = ?').get('later-legacy').event_time_ms, Date.parse('2026-09-21T00:00:00.000Z'))
 })
 
 test('reserve and cutoff misconfiguration fails at construction, not mid-flush', () => {

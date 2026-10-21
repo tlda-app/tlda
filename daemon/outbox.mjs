@@ -32,12 +32,23 @@ const EXTRA_COLUMNS = [
   // historical:true (history-walk output), else 0. Same NULL rule as
   // unanswered_count -- legacy rows predate the column and read as live. This
   // feeds the live/historical split in outboxDepth only; selection orders by
-  // (type, created_at, now) and never reads this column.
+  // (type, event time, now) and never reads this column.
   { name: 'is_historical', definition: 'INTEGER DEFAULT 0' },
+  // Activity freshness follows its original event time. Other messages, and
+  // activity with no valid source time, retain enqueue-time freshness. This
+  // clock never replaces created_at for retries or dead-letter decisions.
+  { name: 'event_time_ms', definition: 'INTEGER' },
 ]
 
 function nowIso() {
   return new Date().toISOString()
+}
+
+function eventTimeMs(message, createdAt) {
+  const sourceMs = message?.type === 'activity-event' && typeof message.ts === 'string'
+    ? Date.parse(message.ts)
+    : NaN
+  return Number.isFinite(sourceMs) ? sourceMs : Date.parse(createdAt)
 }
 
 function parseRow(row) {
@@ -66,7 +77,16 @@ export class DaemonOutbox {
     // before any post-construction migration could run. A missing table needs
     // no migration -- the queue creates it with all columns below.
     if (this.tableExists('daemon_outbox')) {
-      for (const col of EXTRA_COLUMNS) this.ensureColumn('daemon_outbox', col.name, col.definition)
+      this.db.transaction(() => {
+        for (const col of EXTRA_COLUMNS) this.ensureColumn('daemon_outbox', col.name, col.definition)
+        this.migrateEventTimes()
+        for (const index of ['daemon_outbox_pending_idx', 'daemon_outbox_pending_type_idx']) {
+          const columns = this.db.prepare(`PRAGMA index_info(${index})`).all()
+          if (columns.length && !columns.some(col => col.name === 'event_time_ms')) {
+            this.db.exec(`DROP INDEX ${index}`)
+          }
+        }
+      })()
     }
     this.queue = new SqliteTransportOutbox(this.db, {
       tableName: 'daemon_outbox',
@@ -74,10 +94,13 @@ export class DaemonOutbox {
       extraColumns: EXTRA_COLUMNS,
       indexes: [
         `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_idx
-          ON daemon_outbox(created_at, id)
+          ON daemon_outbox(created_at, id, type, event_time_ms)
           WHERE dead_lettered_at IS NULL`,
         `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_type_idx
-          ON daemon_outbox(type, created_at, id)
+          ON daemon_outbox(type, created_at, id, event_time_ms)
+          WHERE dead_lettered_at IS NULL`,
+        `CREATE INDEX IF NOT EXISTS daemon_outbox_pending_event_time_idx
+          ON daemon_outbox(event_time_ms, created_at, id, type)
           WHERE dead_lettered_at IS NULL`,
       ],
       pendingWhere: 'dead_lettered_at IS NULL',
@@ -124,14 +147,41 @@ export class DaemonOutbox {
     }
   }
 
+  migrateEventTimes() {
+    // NULL means not migrated, including rows written by an older binary after
+    // a rollback. Fill even the fallback, so each queued row is parsed once.
+    // Bound payload reads during this startup migration; claims never read them.
+    const read = this.db.prepare(`
+      SELECT id, type, payload_json, created_at FROM daemon_outbox
+      WHERE dead_lettered_at IS NULL AND event_time_ms IS NULL AND id > ?
+      ORDER BY id LIMIT 100
+    `)
+    const write = this.db.prepare('UPDATE daemon_outbox SET event_time_ms = ? WHERE id = ?')
+    let after = ''
+    for (;;) {
+      const rows = read.all(after)
+      if (!rows.length) break
+      for (const row of rows) {
+        const message = row.type === 'activity-event' ? JSON.parse(row.payload_json) : null
+        write.run(eventTimeMs(message, row.created_at), row.id)
+      }
+      after = rows.at(-1).id
+    }
+  }
+
   enqueue(message, { id = null } = {}) {
     const outboxId = id || randomUUID()
     const payload = { ...message, [OUTBOX_ID_FIELD]: outboxId }
+    const createdAt = this.clock()
     this.queue.insert({
       id: outboxId,
       type: message.type || '',
       payload,
-      extra: { is_historical: message?.historical === true ? 1 : 0 },
+      createdAt,
+      extra: {
+        is_historical: message?.historical === true ? 1 : 0,
+        event_time_ms: eventTimeMs(message, createdAt),
+      },
       ignoreDuplicate: true,
     })
     return outboxId
@@ -164,11 +214,10 @@ export class DaemonOutbox {
 
   // Priority-band claim: the same id+type refs as pendingRefs, restricted to
   // one (class, freshness band). Priority is evaluated here at selection from
-  // (type, created_at, cutoff) -- nothing about priority is stored. The cutoff
-  // is an ISO timestamp parameter (now minus the freshness window); `fresh`
-  // selects created_at >= cutoff (oldest among fresh first) or created_at <
-  // cutoff (oldest backlog first). Each call is LIMIT-bounded like the other
-  // claim queries, so an unserved band never costs more than the window.
+  // (type, event time, cutoff) -- no rank is stored. The original activity
+  // timestamp determines freshness, including on retries; created_at still
+  // provides FIFO within each band. A covering index keeps those claims off
+  // the payload, including when a history walk has just enqueued old events.
   //
   // Pass `types` for an IN-list class (control, chat) or `excludeTypes` for
   // the open-ended remainder class (other), which stays correct if new durable
@@ -181,14 +230,26 @@ export class DaemonOutbox {
     }
     if (!include.length && !exclude.length) return []
     const key = `${include.length ? `in:${include.join(',')}` : `notin:${exclude.join(',')}`}:${fresh ? 'fresh' : 'aged'}`
+    const canContainActivity = include.length
+      ? include.includes('activity-event')
+      : !exclude.includes('activity-event')
     let stmt = this._bandRefStmts.get(key)
     if (!stmt) {
       const typePredicate = include.length
         ? `AND type IN (${include.map(() => '?').join(',')})`
         : `AND type NOT IN (${exclude.map(() => '?').join(',')})`
-      const bandPredicate = fresh ? 'AND created_at >= ?' : 'AND created_at < ?'
+      // Control/chat-only bands retain their existing enqueue-time range scan.
+      // Consult original event time only when this band can contain activity.
+      const timeColumn = canContainActivity ? 'event_time_ms' : 'created_at'
+      const bandPredicate = `AND ${timeColumn} ${fresh ? '>=' : '<'} ?`
+      // Fresh activity must not scan an entire historical backlog to find its
+      // references. Range-scan event age, then order only those references by
+      // enqueue FIFO. Aged claims use the FIFO covering index and stop at LIMIT.
+      const index = canContainActivity && fresh
+        ? 'INDEXED BY daemon_outbox_pending_event_time_idx'
+        : ''
       stmt = this.db.prepare(`
-        SELECT id, type FROM daemon_outbox
+        SELECT id, type FROM daemon_outbox ${index}
         WHERE dead_lettered_at IS NULL
           ${typePredicate}
           ${bandPredicate}
@@ -198,7 +259,7 @@ export class DaemonOutbox {
       this._bandRefStmts.set(key, stmt)
     }
     const typeParams = include.length ? include : exclude
-    return stmt.all(...typeParams, cutoff, limit)
+    return stmt.all(...typeParams, canContainActivity ? Date.parse(cutoff) : cutoff, limit)
   }
 
   // Depth telemetry for the ops surface (activity-delivery-metrics) and the
