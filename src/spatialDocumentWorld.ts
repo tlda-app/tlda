@@ -4,6 +4,7 @@ import { dispatchFleetHudWrap } from './wm/editor-host-bridge'
 import { arrivalCameraX, arrivalReadingOffset, cameraYForReadingOffset, readingOffsetOf } from './readingPosition'
 // @ts-ignore — vanilla JS module
 import { horizontalSpatialDocumentPoint } from './spatial-document-layout.mjs'
+import { deckPresentation, keepDeckPresentation, releaseDeckPresentation, type DeckPresentation } from './deckNavHandshake'
 
 export const SPATIAL_MAP_ZOOM = 0.28
 /** Distance between neighbouring documents. One screen at reading zoom is about
@@ -33,7 +34,7 @@ export function spatialLodLevelForZoom(z: number): SpatialLodLevel {
 const DOCUMENT_W = 800
 const DOCUMENT_H = 1200
 
-type SavedSpatialMapView = { camera: TLCamera; sourceNodeId: string | null }
+type SavedSpatialMapView = { camera: TLCamera; sourceNodeId: string | null; presentation?: DeckPresentation | null }
 const savedSpatialMapViews = new WeakMap<Editor, SavedSpatialMapView>()
 
 type SpatialDocumentShape = TLShape & {
@@ -84,6 +85,7 @@ export function zoomToSpatialWorld(
   bounds: { x: number; y: number; w: number; h: number },
   anchorNode?: SpatialDocumentNode | null,
 ) {
+  releaseDeckPresentation(editor)
   const viewport = editor.getViewportScreenBounds()
   const availableW = Math.max(1, viewport.w - 80)
   const availableH = Math.max(1, viewport.h - 80)
@@ -104,7 +106,7 @@ export function zoomToSpatialWorld(
 }
 
 export function saveSpatialMapView(editor: Editor, view: SavedSpatialMapView) {
-  savedSpatialMapViews.set(editor, view)
+  savedSpatialMapViews.set(editor, { ...view, presentation: deckPresentation(editor) })
 }
 
 export function getSavedSpatialMapView(editor: Editor): SavedSpatialMapView | undefined {
@@ -177,6 +179,7 @@ export function activateSpatialDocument(
   target: SpatialDocumentNode,
   camera: { x: number; y: number; z: number },
 ) {
+  if (source.id !== target.id) releaseDeckPresentation(editor)
   const plan = wrapFleetLayoutAroundDocument(editor, source.bounds, target.bounds)
   editor.setCamera({ x: camera.x - plan.dx, y: camera.y - plan.dy, z: camera.z })
   // The anchor compensation exists to hold moved panels in place. Nothing
@@ -214,11 +217,13 @@ export function openSpatialDocument(
     read: (node: SpatialDocumentNode) => number | null
     write: (node: SpatialDocumentNode, offset: number) => void
   },
+  returnPresentation?: DeckPresentation | null,
 ) {
   const plan = wrapFleetLayoutAroundDocument(editor, source.bounds, target.bounds)
   // Opening the document you are already at is the identity, the same way the
   // wrap rule makes it the identity: nothing is stored and nothing moves.
   const sameDocument = source.id === target.id
+  if (!sameDocument) releaseDeckPresentation(editor)
   if (!sameDocument) positions.write(source, readingOffsetOf(camera, source.bounds))
   const arrival = sameDocument
     ? readingOffsetOf(camera, target.bounds)
@@ -240,6 +245,9 @@ export function openSpatialDocument(
     viewportW: viewport.w,
   })
   editor.setCamera({ x: nextX, y: nextY, z: camera.z })
+  if (sameDocument && returnPresentation) {
+    keepDeckPresentation(editor, returnPresentation.shapeId, returnPresentation.ownerShapeId)
+  }
   // The HUD anchor tracks the camera, not the panels — see the wrap handler in
   // FleetHUD, which shifts it by the same delta the camera moved. That delta is
   // no longer plan.dy, so it is measured rather than assumed; the x likewise
@@ -248,6 +256,7 @@ export function openSpatialDocument(
 }
 
 export function focusSpatialDocument(editor: Editor, node: SpatialDocumentNode) {
+  releaseDeckPresentation(editor)
   const viewport = editor.getViewportScreenBounds()
   const z = Math.max(0.1, Math.min(1, (viewport.w - 96) / Math.max(1, node.bounds.w)))
   editor.setCamera({

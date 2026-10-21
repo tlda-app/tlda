@@ -196,6 +196,7 @@ export function SpatialWorldMap({ projectName, projectTitle }: { projectName: st
                   label.node,
                   saved?.camera ?? editor.getCamera(),
                   readingPositionStore(projectName),
+                  saved?.presentation,
                 )
               }}
             >

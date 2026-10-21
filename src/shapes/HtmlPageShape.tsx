@@ -33,7 +33,7 @@ import { spatialLodLevelForZoom } from '../spatialDocumentWorld'
 import { getOptionalVisibilityViewport, useIsInViewport, useVisibilityViewportId } from './useIsInViewport'
 import { PDF_HEIGHT } from '../layoutConstants'
 import { deckLayout, deckArrangementOptions, DECK_FRAME_OUTSET, withMeasuredHeights, type DeckSlideRect } from '../loaders/deckLayout'
-import { isDeckNavActive, postDeckNavActive } from '../deckNavHandshake'
+import { isDeckNavActive, isDeckPresentationActive, postDeckNavActive } from '../deckNavHandshake'
 import { clearHtmlTextSelection, recordHtmlTextSelection } from '../htmlSelection'
 import { attachRglFigureSync } from '../rglFigureSync'
 import { attachCanvasMarksInput } from '../canvasMarksInput'
@@ -692,6 +692,7 @@ function SpatialLodHtmlPage({ shape }: { shape: any }) {
   const level = useValue(
     `spatial-lod-html-${shape.id}`,
     () => {
+      if (!viewportId && isDeckPresentationActive(editor, shape.id)) return 'full' as const
       if (!viewportId) return spatialLodLevelForZoom(editor.getZoomLevel())
       const viewport = getOptionalVisibilityViewport(editor, viewportId)
       if (!viewport) return 'map' as const
@@ -807,7 +808,9 @@ function HtmlPageComponent({ shape, gestalt = false }: { shape: any; gestalt?: b
   const viewportId = useVisibilityViewportId()
   const canvasHasLivePage = useValue(
     `html-page-canvas-layout-${shape.id}`,
-    () => !editor.getCulledShapes().has(shape.id) && spatialLodLevelForZoom(editor.getZoomLevel()) !== 'map',
+    () => !editor.getCulledShapes().has(shape.id) && (
+      isDeckPresentationActive(editor, shape.id) || spatialLodLevelForZoom(editor.getZoomLevel()) !== 'map'
+    ),
     [editor, shape.id],
   )
   const ownsPageLayout = viewportId ? !canvasHasLivePage : canvasHasLivePage

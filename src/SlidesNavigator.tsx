@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useValue, type Editor } from 'tldraw'
-import { postDeckNavActive, setDeckNavActive, slideIframe } from './deckNavHandshake'
+import { keepDeckPresentation, postDeckNavActive, releaseDeckPresentation, setDeckNavActive, slideIframe } from './deckNavHandshake'
 import { isLinearizeRequested, runQueryTriggeredLinearize } from './linearizeDeckExport'
 import { DECK_FRAME_OUTSET, deckLayout, documentForFit, fitZoomForBox, withMeasuredHeights, type DeckSlideRect } from './loaders/deckLayout'
 import type { SvgDocument } from './svgDocumentLoader'
@@ -127,6 +127,7 @@ function navigateToSlide(editor: Editor, document: SvgDocument, index: number, a
   } else {
     editor.setCamera(target)
   }
+  if (page.indexh !== undefined) keepDeckPresentation(editor, page.shapeId, document.pages[0].shapeId)
   return target
 }
 
@@ -242,6 +243,8 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
   // on screen, so every rebuild re-overlaps them. Null until the first
   // navigation, so the first refit always proceeds.
   const lastNavTargetRef = useRef<{ x: number; y: number; z: number } | null>(null)
+  const presentationShapeId = document.pages[0]?.shapeId ?? ''
+  useEffect(() => () => releaseDeckPresentation(editor, presentationShapeId), [editor, presentationShapeId])
   const controlBoxes = useCallback(() => {
     const viewed: unknown = spatialDeckStripInView(editor)?.shape
     if (isDeckWritingShape(viewed) && viewed.meta.canonicalDeckShapeId === document.pages[0]?.shapeId) {
@@ -541,6 +544,10 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
         setCurrentSlide(initial)
         storeSlide(positionKey, initial)
         const initialTarget = writingInView ? null : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), initial, false)
+        if (writingInView) {
+          const writing: unknown = spatialDeckStripInView(editor)?.shape
+          if (isDeckWritingShape(writing)) keepDeckPresentation(editor, writing.id, presentationShapeId)
+        }
         if (initialTarget) lastNavTargetRef.current = initialTarget
       }
     }
@@ -569,6 +576,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       : navigateToSlide(editor, documentForFit(document, grownRectsRef.current), clamped, animate)
     if (writing && navTarget) {
       editor.setCamera(navTarget, animate ? { animation: { duration: 350 } } : undefined)
+      keepDeckPresentation(editor, page.shapeId, document.pages[0].shapeId)
       slideIframe(page.shapeId)?.contentWindow?.postMessage(
         { type: 'tlda-slide-goto', indexh: page.indexh, indexv: page.indexv ?? 0 }, '*',
       )
@@ -732,6 +740,7 @@ export function SlidesNavigator({ editor, document, embedded = false }: SlidesNa
       y: -shape.y - first.y + DECK_FRAME_OUTSET,
       z,
     }, { animation: { duration: 350 } })
+    keepDeckPresentation(editor, shape.id, presentationShapeId)
   }
 
   const showPreview = () => {

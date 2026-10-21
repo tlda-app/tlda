@@ -10,7 +10,42 @@
  * condition someone can regress: no navigator, no hiding.
  */
 
+import { atom, type Atom } from '@tldraw/state'
+import type { Editor } from 'tldraw'
+
 const navActiveDecks = new Set<string>()
+
+export type DeckPresentation = { shapeId: string; ownerShapeId: string }
+const presentations = new WeakMap<Editor, Atom<DeckPresentation | null>>()
+
+function presentationFor(editor: Editor): Atom<DeckPresentation | null> {
+  let presentation = presentations.get(editor)
+  if (!presentation) {
+    presentation = atom<DeckPresentation | null>('presented-deck', null)
+    presentations.set(editor, presentation)
+  }
+  return presentation
+}
+
+export function isDeckPresentationActive(editor: Editor, shapeId: string): boolean {
+  return deckPresentation(editor)?.shapeId === shapeId
+}
+
+export function deckPresentation(editor: Editor): DeckPresentation | null {
+  return presentationFor(editor).get()
+}
+
+/** A navigation fit keeps its live frame, even when a tall slide fits at map zoom. */
+export function keepDeckPresentation(editor: Editor, shapeId: string, ownerShapeId = shapeId): void {
+  if (!shapeId || !ownerShapeId) return
+  presentationFor(editor).set({ shapeId, ownerShapeId })
+}
+
+/** Explicit departure, not a pan/zoom adjustment within the presented slide. */
+export function releaseDeckPresentation(editor: Editor, ownerShapeId?: string): void {
+  const presentation = presentations.get(editor)
+  if (presentation && (ownerShapeId === undefined || presentation.get()?.ownerShapeId === ownerShapeId)) presentation.set(null)
+}
 
 export function setDeckNavActive(shapeId: string, active: boolean): void {
   if (!shapeId) return

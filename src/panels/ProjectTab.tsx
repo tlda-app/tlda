@@ -17,6 +17,7 @@ import {
 import { selectSpatialWorldNode } from '../spatialDocumentWorldUi'
 import { suppressFleetHudCameraTracking } from '../wm/fleet-hud-state'
 import { readingPositionStore } from '../readingPositionStore'
+import { keepDeckPresentation } from '../deckNavHandshake'
 
 type ProjectDocument = { sourceFile: string; outputFile: string; title: string; format: string }
 export function ProjectTab({ query = '' }: { query?: string }) {
@@ -83,6 +84,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
     if (zoom <= SPATIAL_MAP_ZOOM && saved) {
       editor.setCamera(saved.camera, { animation: { duration: 300 } })
       clearSavedSpatialMapView(editor)
+      if (saved.presentation) keepDeckPresentation(editor, saved.presentation.shapeId, saved.presentation.ownerShapeId)
       return
     }
     const bounds = spatialWorldBounds(nodes)
@@ -110,6 +112,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
       node,
       saved?.camera ?? editor.getCamera(),
       readingPositionStore(project?.projectName ?? 'document'),
+      saved?.presentation,
     )
   }, [editor, nodes, project?.projectName])
 
