@@ -26,6 +26,20 @@ test('a server that answers 401 to an uncredentialed request gates by token', as
   assert.equal(mode.mode, 'token')
 })
 
+test('a 401 that is not tlda\'s, or a 200 that is not tlda\'s, is unknown, so no credential link', async () => {
+  const proxy = await detectAuthMode(BASE, { fetchImpl: async () => ({ status: 401, json: async () => { throw new Error('not json') } }) })
+  assert.equal(proxy.mode, 'unknown')
+  const otherApp = await detectAuthMode(BASE, { fetchImpl: answer(401, { message: 'login required' }) })
+  assert.equal(otherApp.mode, 'unknown')
+  const html = await detectAuthMode(BASE, { fetchImpl: async () => ({ status: 200, json: async () => { throw new Error('not json') } }) })
+  assert.equal(html.mode, 'unknown')
+  const gated200 = await detectAuthMode(BASE, { fetchImpl: answer(200, { presenter: true, dev: false }) })
+  assert.equal(gated200.mode, 'unknown')
+  for (const m of [proxy, otherApp, html, gated200]) {
+    assert.equal(shareLinkFor({ base: BASE, docName: 'p', mode: m.mode, readToken: 'rt_secret' }).credential, false)
+  }
+})
+
 test('no answer, or another status, is unknown; it is not read as open', async () => {
   const down = await detectAuthMode(BASE, { fetchImpl: async () => { throw new Error('ECONNREFUSED') } })
   assert.equal(down.mode, 'unknown')

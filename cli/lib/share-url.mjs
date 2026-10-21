@@ -154,13 +154,16 @@ export async function detectAuthMode(base, { fetchImpl = globalThis.fetch, timeo
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const res = await fetchImpl(`${origin}/api/auth/me`, { method: 'GET', redirect: 'manual', signal: controller.signal })
-    if (res.status === 401) return { mode: 'token', status: 401 }
-    if (res.status === 200) {
-      let body = null
-      try { body = await res.json() } catch { /* a 200 without a JSON body is still an answer: the request was admitted with no credential */ }
-      return { mode: 'open', status: 200, dev: body?.dev === true }
-    }
-    return { mode: 'unknown', status: res.status, error: `HTTP ${res.status} from /api/auth/me` }
+    let body = null
+    try { body = await res.json() } catch { /* not JSON: whatever answered is not tlda's auth route, judged below */ }
+    // Only tlda's own two answers count. auth.mjs has one gate, token gating on
+    // or off: off answers every request as the operator (200 with `dev: true`);
+    // on answers a credential-less request `{ error: 'Unauthorized' }` (401).
+    // A 401 from something else (a proxy's basic auth, another app) is not
+    // token login, and a 200 that is not that JSON is not tlda: both unknown.
+    if (res.status === 401 && body?.error === 'Unauthorized') return { mode: 'token', status: 401 }
+    if (res.status === 200 && body?.dev === true) return { mode: 'open', status: 200, dev: true }
+    return { mode: 'unknown', status: res.status, error: `HTTP ${res.status} from /api/auth/me is not a tlda auth answer` }
   } catch (e) {
     return { mode: 'unknown', status: null, error: e?.name === 'AbortError' ? `no response in ${timeoutMs / 1000}s` : (e?.message || String(e)) }
   } finally {
