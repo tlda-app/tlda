@@ -8,7 +8,7 @@
  *   build.log     — last build log
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, unlinkSync, realpathSync, renameSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, unlinkSync, realpathSync, renameSync, statSync } from 'fs'
 import { access, cp, mkdir, open as openFile, readFile, readdir, rename, rm, stat, unlink, writeFile } from 'fs/promises'
 import { join, relative, dirname } from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -563,35 +563,97 @@ export async function recoverProjectPartsManifest(name, options = {}) {
  * Deliberately not folded into `readProject`, which is on every hot path here
  * and would gain two file reads per call. Membership is asked in three places
  * and they all already read the client manifest.
+ *
+ * THE CLOSURE SCAN IS REUSED while nothing it read has changed. This is reached
+ * through `sourceLifecycleStore` from some fifty call sites (admission, build
+ * dispatch, the source room, routes), and each call ran every referenced
+ * root's include graph through the markdown and tex scanners again, on the
+ * server's main thread. Measured on the testing server, 2026-10-20/21, from its
+ * own lag profiles: of 121 s of sampled event-loop stall, 49 s were in
+ * shared/markdown-deps.mjs (withoutInlineCode and its link and fence regexes)
+ * on this path, and those stalls are what made admission replies reach the
+ * daemon after its deadline (136 of 144 timed-out confirmations, median 44 s
+ * late). The result is kept per project and used again only while the roots
+ * are the same and every file the scan read still has the same size and
+ * mtime; an edit, a deletion or a new root scans again.
  */
+const membershipClosureCache = new Map()
+
+function closureStillCurrent(entry, dir) {
+  for (const [rel, { size, mtimeMs }] of entry.stats) {
+    let st
+    try { st = statSync(join(dir, rel)) } catch { return false }
+    if (st.size !== size || st.mtimeMs !== mtimeMs) return false
+  }
+  return true
+}
+
+/** Test seam: forget cached closures, for a test that edits faster than mtime resolution. */
+export function forgetMembershipClosures(name = null) {
+  if (name) membershipClosureCache.delete(name)
+  else membershipClosureCache.clear()
+}
+
+function closureScannerFor(root) {
+  // A `.tex` root took `continue` here and reached nothing, while the push
+  // path has always walked the tex closure. Membership was decided by the
+  // side that could not see a figure: `\includegraphics` is the only edge
+  // that reaches one.
+  //
+  // The same two traversals the push path uses, chosen the same way. No third
+  // walk, and the include-graph/xr distinction is inherited from
+  // `scanTexDependencyClosure` rather than restated here -- `\externaldocument`
+  // is a link, not an edge, so two papers that cite each other stay two.
+  return /\.tex$/i.test(root) ? scanTexDependencyClosure
+    : /\.(?:md|markdown|qmd)$/i.test(root) ? scanMarkdownDependencyClosure
+      : null
+}
+
+/**
+ * Everything the given roots reach in `dir`, from the cache when nothing read
+ * last time has changed, else scanned again and remembered under `name`.
+ */
+export function cachedClosureReach(name, roots, dir, { scan = (scanner, root) => scanner(root, dir) } = {}) {
+  const key = [...roots].sort().join('\n')
+  const cached = membershipClosureCache.get(name)
+  if (cached && cached.key === key && closureStillCurrent(cached, dir)) return new Set(cached.reached)
+  const reached = new Set(roots)
+  const stats = new Map()
+  const remember = rel => {
+    if (stats.has(rel)) return
+    try {
+      const st = statSync(join(dir, rel))
+      stats.set(rel, { size: st.size, mtimeMs: st.mtimeMs })
+    } catch {
+      // Not on disk now: remembered as such, so its appearance scans again.
+      stats.set(rel, { size: -1, mtimeMs: -1 })
+    }
+  }
+  for (const root of roots) {
+    remember(root)
+    const scanner = closureScannerFor(root)
+    if (!scanner) continue
+    try {
+      // `files` is the union of source and assets on both sides.
+      for (const path of scan(scanner, root).files) {
+        reached.add(path)
+        remember(path)
+      }
+    } catch {
+      // A missing root remains a root; the source validator reports absence.
+    }
+  }
+  membershipClosureCache.set(name, { key, reached: new Set(reached), stats })
+  return reached
+}
+
 async function sourceMembershipContext(project, owned) {
   const base = sourceManifestContext(project || {})
   if (!project?.name) return base
   const referenced = await referencedSourcePaths(project.name).catch(() => [])
   if (!referenced.length) return base
   const roots = referencedRootsFromPaths(referenced, owned)
-  const reached = new Set(roots)
-  for (const root of roots) {
-    // A `.tex` root took `continue` here and reached nothing, while the push
-    // path has always walked the tex closure. Membership was decided by the
-    // side that could not see a figure: `\includegraphics` is the only edge
-    // that reaches one.
-    //
-    // The same two traversals the push path uses, chosen the same way. No third
-    // walk, and the include-graph/xr distinction is inherited from
-    // `scanTexDependencyClosure` rather than restated here -- `\externaldocument`
-    // is a link, not an edge, so two papers that cite each other stay two.
-    const closureFor = /\.tex$/i.test(root) ? scanTexDependencyClosure
-      : /\.(?:md|markdown|qmd)$/i.test(root) ? scanMarkdownDependencyClosure
-        : null
-    if (!closureFor) continue
-    try {
-      // `files` is the union of source and assets on both sides.
-      for (const path of closureFor(root, sourceDir(project.name)).files) reached.add(path)
-    } catch {
-      // A missing root remains a root; the source validator reports absence.
-    }
-  }
+  const reached = cachedClosureReach(project.name, roots, sourceDir(project.name))
   return { ...base, referencedRoots: [...reached] }
 }
 
