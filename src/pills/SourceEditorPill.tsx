@@ -30,8 +30,11 @@ export function SourceEditorPill() {
   const open = async () => {
     if (!editor) return
     const myId = getHumanId()
+    // Fleet panel types are registered at runtime, so the editor's shape union
+    // does not name them; compare as strings.
     const mine = editor.getCurrentPageShapes().find(s =>
-      s.type === 'fleet-source-editor' && (!myId || (s.props as any)?.userId === myId))
+      (s.type as string) === 'fleet-source-editor'
+      && (!myId || (s.props as { userId?: string }).userId === myId))
     let id: string | null = mine ? (mine.id as string) : null
     if (!id) {
       const docBounds = getDocumentPageBounds(editor)
