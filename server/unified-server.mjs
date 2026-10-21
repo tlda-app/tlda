@@ -5764,7 +5764,7 @@ async function classroomSolutionOutputPages(req, name, filePath) {
       const project = await readProject(name)
       const { listLazyMarkdownColumns, markdownDocumentColumnForOutputFile } = await import('./lib/document-columns.mjs')
       const srcDir = join(PROJECTS_DIR, name, 'source')
-      const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+      const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
       if (columns.some(column => column.file === filePath)) return []
       if (project?.format === 'markdown'
         && await markdownDocumentColumnForOutputFile(name, filePath, { srcDir })) return []
@@ -6246,7 +6246,7 @@ app.use('/docs', async (req, res, next) => {
         // markdown renderer — the parent project's own format only owns its
         // own main document, not its parts.
         const srcDir = join(PROJECTS_DIR, name, 'source')
-        const columns = await listLazyMarkdownColumns(name, { project, srcDir })
+        const columns = await listLazyMarkdownColumns(name, { project, srcDir, outputFile: filePath })
         // Falling through to the project source is what keeps a linked document
         // reachable now that it is no longer one of this document's pages. "Is
         // this a page of the open document" and "can this project render this

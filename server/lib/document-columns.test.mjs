@@ -73,10 +73,36 @@ test('a tex project serves a markdown part from its parts manifest', async () =>
     srcDir,
   })
   assert.deepEqual(columns.map(c => c.file), ['parts/scratch.html'])
+  const requested = await listLazyMarkdownColumns('tex-parts', {
+    project: { format: 'tex', mainFile: 'main.tex' }, srcDir, outputFile: 'parts/scratch.html',
+  })
+  assert.deepEqual(requested.map(column => column.file), ['parts/scratch.html'])
 })
 
 test('an unknown project serves nothing lazily', async () => {
   assert.deepEqual(await listLazyMarkdownColumns('no-such-project', { project: null }), [])
+})
+
+test('a requested page excludes unrelated Markdown roots and included files', async () => {
+  const srcDir = seedSource('deck-page', {
+    'decks/slides.qmd': '# Deck\n',
+    'notes.md': '# Notes\n\n{{< include included.md >}}\n',
+    'included.md': 'Included content.\n',
+    'upper.MD': '# Uppercase extension\n',
+  })
+  const project = { format: 'qmd', mainFile: 'decks/slides.qmd' }
+  assert.deepEqual(await listLazyMarkdownColumns('deck-page', {
+    project, srcDir, outputFile: 'decks/slides.html',
+  }), [])
+  const roots = await listLazyMarkdownColumns('deck-page', { project, srcDir, outputFile: 'notes.html' })
+  assert.deepEqual(roots.map(column => column.file), ['notes.html'])
+  assert.deepEqual(await listLazyMarkdownColumns('deck-page', {
+    project, srcDir, outputFile: 'included.html',
+  }), [])
+  const uppercase = await listLazyMarkdownColumns('deck-page', {
+    project, srcDir, outputFile: 'upper.html',
+  })
+  assert.deepEqual(uppercase.map(column => column.file), ['upper.html'])
 })
 
 test.after(async () => {

@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readFile, readdir } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { readProject, sourceDir as getSourceDir, projectPartsRoot, projectDocumentRoots } from './project-store.mjs'
 import { readProjectPartsManifestAsync } from './project-parts-scanner.mjs'
@@ -60,15 +60,34 @@ export async function listMarkdownProjectDocuments(name, { project = null, srcDi
 // to compare against, and stating a file that was deliberately never written
 // reads as "never rendered". One list, both readers, so serve and probe
 // cannot disagree about what is lazy.
-export async function listLazyMarkdownColumns(name, { project = null, srcDir = getSourceDir(name) } = {}) {
+export async function listLazyMarkdownColumns(name, { project = null, srcDir = getSourceDir(name), outputFile = null } = {}) {
   project ||= await readProject(name)
   if (!project) return []
-  if (project.format === 'markdown') return listDocumentColumns(name, { project, srcDir })
+  const selected = columns => outputFile === null ? columns : columns.filter(column => column.file === outputFile)
+  if (project.format === 'markdown') return selected(await listDocumentColumns(name, { project, srcDir }))
+  const parts = selected(await listProjectPartColumns(name, { srcDir }))
+  // A built QMD/TeX page usually has no Markdown counterpart. Do not scan
+  // every document's include graph just to establish that absence: a deck
+  // request otherwise reads the whole course before serving its built HTML.
+  if (outputFile !== null) {
+    if (isAbsolute(outputFile) || outputFile.split('/').includes('..')) return parts
+    let siblings
+    try {
+      siblings = await readdir(join(srcDir, dirname(outputFile)))
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return parts
+      throw error
+    }
+    // Match through the same formatter as roots, including .MD/.Markdown.
+    if (!siblings.some(file => /\.(md|markdown)$/i.test(file)
+      && markdownColumnFileForSource(file) === basename(outputFile))) return parts
+  }
   const roots = (await Promise.all((await projectDocumentRoots(name))
     .filter(root => root?.format === 'markdown')
+    .filter(root => outputFile === null || markdownColumnFileForSource(root.path) === outputFile)
     .map(root => markdownProjectRootColumn(name, root.path, { srcDir }))))
     .filter(Boolean)
-  return [...await listProjectPartColumns(name, { srcDir }), ...roots]
+  return [...parts, ...roots]
 }
 
 // An explicitly linked Markdown root is one document, even when its parent
