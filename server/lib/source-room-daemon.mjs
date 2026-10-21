@@ -549,7 +549,7 @@ export function createSourceRoomDaemon({
       room.guardError = null
       room.blocked = merged.conflicted
       persistRoom(room)
-      return { ok: true, conflicted: merged.conflicted, pending: !sameValue(roomValue(room), incoming), incoming }
+      return { ok: true, conflicted: merged.conflicted, pending: !sameValue(roomValue(room), incoming), workingPending: !sameValue(roomValue(room), headValue), incoming }
     } catch (error) {
       holdRoomError(room, error)
       return { ok: false, error: error?.message || String(error) }
@@ -847,7 +847,9 @@ export function createSourceRoomDaemon({
     const accepted = await (await lifecycle.gitRepository()).head(room.project)
     const reconciled = await reconcileRoomToRevision(room, lifecycle, accepted)
     if (!reconciled.ok || room.guardedPending || room.blocked || room.writeError) return
-    if (!reconciled.pending) {
+    // Undo can restore the accepted text while HEAD still holds a failed edit.
+    // Settle that revert through Git so it builds and replaces the failed state.
+    if (!reconciled.pending && !reconciled.workingPending) {
       await clearAlignedRoom(room, reconciled.incoming, accepted)
       return
     }
