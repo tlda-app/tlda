@@ -5,7 +5,8 @@ export const RUNTIME_PROBE_TIMEOUT_MS = 5_000
 export const RUNTIME_PROBE_CONCURRENCY = 2
 
 type ReloadSignal = { type?: unknown; pages?: unknown; timestamp?: unknown }
-type Manifest = { view: { kind: string }; pages: Array<{ file: string }> }
+type ProbeViewport = { width?: number; height?: number }
+type Manifest = { view: { kind: string }; pages: Array<{ file: string } & ProbeViewport> }
 
 export function hasRuntimeProbeBasePath(document: { basePath?: unknown }): document is { basePath: string } {
   return typeof document.basePath === 'string' && document.basePath.length > 0
@@ -36,7 +37,7 @@ type Timer = ReturnType<typeof setTimeout>
 type RuntimeProbe = ReturnType<typeof loadRuntimeProbePage>
 export type RuntimeProbeSubscription = (() => void) & { setPaused: (paused: boolean) => void }
 
-export function loadRuntimeProbePage(url: string, document: FrameDocument = window.document, settleMs = RUNTIME_PROBE_SETTLE_MS, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS) {
+export function loadRuntimeProbePage(url: string, document: FrameDocument = window.document, settleMs = RUNTIME_PROBE_SETTLE_MS, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS, viewport?: ProbeViewport) {
   let frame: HTMLIFrameElement | null = document.createElement('iframe')
   tagPerfFrame(frame, 'runtime-probe')
   let settled = false
@@ -55,7 +56,9 @@ export function loadRuntimeProbePage(url: string, document: FrameDocument = wind
     frame = null
     resolve(didLoad)
   }
-  frame.style.cssText = 'position:fixed;left:-1px;top:-1px;width:1px;height:1px;border:0;opacity:0;pointer-events:none'
+  const width = viewport?.width ?? 1
+  const height = viewport?.height ?? 1
+  frame.style.cssText = `position:fixed;left:-${width}px;top:-${height}px;width:${width}px;height:${height}px;border:0;opacity:0;pointer-events:none`
   frame.setAttribute('aria-hidden', 'true')
   frame.addEventListener('load', () => {
     // Loading late must not consume the post-load capability settle interval.
@@ -73,6 +76,7 @@ export function loadRuntimeProbePage(url: string, document: FrameDocument = wind
 
 export async function loadRuntimeProbePages(urls: string[], options: {
   document?: FrameDocument; concurrency?: number; settleMs?: number; timeoutMs?: number; cancelled?: () => boolean
+  viewport?: ProbeViewport
   onProbe?: (probe: RuntimeProbe) => (() => void) | void
 } = {}) {
   const concurrency = Math.max(1, options.concurrency ?? RUNTIME_PROBE_CONCURRENCY)
@@ -82,7 +86,7 @@ export async function loadRuntimeProbePages(urls: string[], options: {
     while (!options.cancelled?.()) {
       const index = next++
       if (index >= urls.length) return
-      const probe = loadRuntimeProbePage(urls[index], options.document, options.settleMs, options.timeoutMs)
+      const probe = loadRuntimeProbePage(urls[index], options.document, options.settleMs, options.timeoutMs, options.viewport)
       const unregister = options.onProbe?.(probe)
       try {
         if (options.cancelled?.()) probe.dispose()
@@ -133,6 +137,9 @@ export function subscribeRuntimeProbe(document: { basePath: string }, dependenci
           signal,
           dependencies.appendUrlToken,
         ), {
+          // A slides manifest describes one whole deck. Use its authored
+          // viewport: at 1px Reveal recursively switches responsive scroll mode.
+          viewport: manifest.view.kind === 'slides' ? manifest.pages[0] : undefined,
           cancelled: () => controller.signal.aborted,
           onProbe: probe => {
             if (controller.signal.aborted) {

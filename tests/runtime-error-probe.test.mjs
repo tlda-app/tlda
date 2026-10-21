@@ -66,6 +66,28 @@ test('cancelling a hidden runtime probe removes it and never reads as a complete
   assert.equal(doc.frames[0].removed, true)
 })
 
+test('deck diagnostics use the authored viewport and still settle and remove the hidden frame', async () => {
+  let listener
+  const doc = fakeDocument()
+  const stop = subscribeRuntimeProbe({ basePath: '/docs/deck/' }, {
+    onReload: callback => { listener = callback; return () => {} },
+    isConnected: () => true,
+    fetchManifest: async () => ({ view: { kind: 'slides' }, pages: [{ file: 'deck.html', width: 1290, height: 1000 }] }),
+    loadPages: (urls, options) => loadRuntimeProbePages(urls, { ...options, document: doc, settleMs: 0, timeoutMs: 100 }),
+  })
+  listener({ type: 'full', timestamp: 44 })
+  await new Promise(setImmediate)
+  const frame = doc.frames[0]
+  assert.match(frame.style.cssText, /width:1290px;height:1000px/)
+  assert.match(frame.style.cssText, /left:-1290px;top:-1000px/)
+  assert.match(frame.style.cssText, /opacity:0;pointer-events:none/)
+  assert.equal(frame.src, '/docs/deck/deck.html?_tldaReload=44')
+  frame.fire('load')
+  await wait(5)
+  assert.equal(frame.removed, true)
+  stop()
+})
+
 test('a slow load still receives its complete post-load settle interval', async () => {
   const doc = fakeDocument()
   const probe = loadRuntimeProbePage('/docs/book/ch1.html', doc, 50, 100)
