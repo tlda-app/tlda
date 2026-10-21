@@ -441,6 +441,7 @@ export class FleetStore {
       this._backfillNameHistory();
       this._backfillAgentModels();
       this._indexDaemonOutboxProcessedAt();
+      this._indexChatMarkedEvents();
     }
     this._listeners = []; // SSE broadcast callbacks
     this._taskDocMaterializer = !readonly && options.taskDoc === true && process.env.TLDA_TASK_DOC_DISABLE !== '1'
@@ -4068,6 +4069,20 @@ export class FleetStore {
     console.log(`[fleet-store] ${NAME}: built in ${Date.now() - startedAt}ms`);
   }
 
+  // chat-plan must read marked rows without scanning every historical chat on
+  // the worker that also processes daemon ACKs. Keep the existing LIKE
+  // prefilter and cover the plan's projection in timestamp order. DESC keeps
+  // the existing type/timestamp index's reverse-scan order for timestamp ties.
+  _indexChatMarkedEvents() {
+    const name = 'chat-marked-events-index-v1';
+    if (this.db.prepare('SELECT 1 FROM store_migrations WHERE name = ?').get(name)) return;
+    const startedAt = Date.now();
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_events_chat_marks ON events(timestamp DESC, id, metadata)
+      WHERE type = 'chat' AND metadata LIKE '%"chat_marks"%'`);
+    this.db.prepare('INSERT INTO store_migrations (name, ran_at) VALUES (?, ?)').run(name, new Date().toISOString());
+    console.log(`[fleet-store] ${name}: built in ${Date.now() - startedAt}ms`);
+  }
+
   _backfillDefaultSubscriptions() {
     const NAME = 'default-subscriptions-v1';
     if (this.db.prepare('SELECT 1 FROM store_migrations WHERE name = ?').get(NAME)) return;
@@ -6793,10 +6808,14 @@ export class FleetStore {
 
   // Chat messages that carry highlighter marks (metadata.chat_marks), oldest
   // first. The LIKE prefilter keeps json_extract off rows that cannot match.
+  // Pin the covering index: deployed SQLite otherwise chooses the type index
+  // even with this partial index present, scanning every historical chat.
   getChatMarkedEvents({ since = null, limit = 2000 } = {}) {
     const rows = this.db.prepare(`
-      SELECT ${this._EVT}
-      FROM events
+      SELECT id, timestamp,
+        json_extract(metadata, '$.chat_marks') AS chat_marks,
+        json_quote(json_extract(metadata, '$.context.doc')) AS context_doc
+      FROM events INDEXED BY idx_events_chat_marks
       WHERE type = 'chat'
         AND metadata LIKE '%"chat_marks"%'
         AND json_array_length(json_extract(metadata, '$.chat_marks')) > 0
@@ -6804,10 +6823,16 @@ export class FleetStore {
       ORDER BY timestamp ASC
       LIMIT ?
     `).all(since, since, limit);
-    return rows.map(row => {
-      const event = FleetStore.hydrateEvent(row);
-      return { ...event, metadata: event.metadata ? JSON.parse(event.metadata) : null };
-    });
+    // The chat-plan handler consumes only these fields. Avoid fetching text,
+    // recipients and unrelated metadata out of the event table for each mark.
+    return rows.map(row => ({
+      id: row.id,
+      timestamp: row.timestamp,
+      metadata: {
+        chat_marks: JSON.parse(row.chat_marks),
+        context: { doc: JSON.parse(row.context_doc) || null },
+      },
+    }));
   }
 
   getLatestAmendForEvent(eventId) {
