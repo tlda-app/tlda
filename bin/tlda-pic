@@ -1,0 +1,28 @@
+#!/bin/sh
+# tlda-pic: run a tlda command against the pic server, the one the live
+# course site's app talks to, with pic's own bearer token.
+#
+#   tlda-pic classroom login  --course qtm285
+#   tlda-pic classroom repair --course qtm285 --student <login>
+#   tlda-pic classroom assignments --course qtm285
+#   tlda-pic classroom attach --course qtm285 --assignment <id> --solutions <project>
+#   tlda-pic project errors <project>
+#
+# pic's token is its TLDA_TOKEN_RW secret on Fly (app tlda-pic), which is not
+# the mini's token. If ~/.config/tlda/pic-token exists (one line, mode 600) it
+# is used; otherwise the token is read from the running Fly machine each time,
+# which takes a few seconds. To make it instant:
+#
+#   fly ssh console -a tlda-pic --machine 6835461b66dd18 -C "printenv TLDA_TOKEN_RW" | tr -d '\r\n' > ~/.config/tlda/pic-token && chmod 600 ~/.config/tlda/pic-token
+set -e
+SERVER="${TLDA_PIC_SERVER:-https://pic.cormorant-matrix.ts.net}"
+TOKEN_FILE="$HOME/.config/tlda/pic-token"
+if [ -s "$TOKEN_FILE" ]; then
+  TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+else
+  TOKEN="$(fly ssh console -a tlda-pic --machine 6835461b66dd18 -C "printenv TLDA_TOKEN_RW" 2>/dev/null | tr -d '\r\n')"
+  [ -n "$TOKEN" ] || { echo "tlda-pic: could not read pic's token from Fly; see the comment at the top of $0" >&2; exit 1; }
+fi
+# The noun and verb must come first: tlda reads its command from the first
+# arguments and treats --server anywhere after them as the global flag.
+TLDA_TOKEN="$TOKEN" exec tlda "$@" --server "$SERVER"
