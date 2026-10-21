@@ -7,6 +7,7 @@ import { getVoiceRuntimeSummary } from './voice.mjs'
 import { getAppShellFreshnessSummary } from './appShellFreshness'
 import { postLivePerf } from './livePerfUpload'
 import { readLivePerfViewer } from './livePerfViewer'
+import { longTaskFrameRole } from './longTaskFrameRole'
 
 type LivePerfProbeHandle = {
   recordEvent: (type: string, detail?: Record<string, unknown>) => void
@@ -440,6 +441,7 @@ export function installLivePerfProbe(
           name: entry.name,
           startTime: entry.startTime,
           duration: entry.duration,
+          frameRole: longTaskFrameRole(entry),
         })
       }
     })

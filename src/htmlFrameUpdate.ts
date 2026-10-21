@@ -1,3 +1,5 @@
+import { htmlPerfFrameRole, tagPerfFrame } from './longTaskFrameRole'
+
 /** Where a deck frame is: the slide's address and how many of its fragments are showing. */
 export type FrameAddress = { indexh: number; indexv: number; current: number }
 
@@ -80,6 +82,7 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     const isCurrent = () => !disposed && gen === generation
     if (!isCurrent()) return
     const frame = document.createElement('iframe')
+    tagPerfFrame(frame, htmlPerfFrameRole(url, document.baseURI))
     frame.scrolling = 'no'
     frame.allow = 'cross-origin-isolated'
     frame.style.cssText = 'width:100%;height:100%;border:none;background:transparent;display:block;position:absolute;inset:0;'

@@ -1,3 +1,5 @@
+import { stringifyPerfTelemetry } from './perfTelemetry.ts'
+
 export function postLivePerf(data: Record<string, unknown>) {
   const payload = {
     ts: new Date().toISOString(),
@@ -7,7 +9,7 @@ export function postLivePerf(data: Record<string, unknown>) {
     data,
   }
   try {
-    const body = JSON.stringify(payload)
+    const body = stringifyPerfTelemetry(payload)
     if (navigator.sendBeacon) {
       const ok = navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))
       if (ok) return

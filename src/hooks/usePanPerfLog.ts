@@ -20,6 +20,8 @@ import type { RefObject } from 'react'
 import { react, type Editor } from 'tldraw'
 import { log } from '../logger'
 import { isAutomatedBrowser } from '../cameraLink'
+import { longTaskFrameRole } from '../longTaskFrameRole'
+import { stringifyPerfTelemetry } from '../perfTelemetry'
 
 const GESTURE_END_MS = 200 // camera quiet for this long ends the gesture
 const MIN_FRAMES = 12 // ignore tiny nudges
@@ -106,7 +108,7 @@ function postProfile(kind: string, summary: unknown, trace: SelfProfilingTrace) 
   void fetch('/api/client-profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(record),
+    body: stringifyPerfTelemetry(record),
   }).catch(() => {})
 }
 
@@ -163,6 +165,7 @@ export function useLongTaskProfileLog() {
             name: entry.name,
             startTime: Math.round(entry.startTime),
             duration: Math.round(entry.duration),
+            frameRole: longTaskFrameRole(entry),
             threshold: LONGTASK_PROFILE_MS,
           }, trace)
         }

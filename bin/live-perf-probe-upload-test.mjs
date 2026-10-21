@@ -53,6 +53,24 @@ test('postLivePerf contains rejected fallback fetches', async () => {
   }
 })
 
+test('both existing upload transports sanitize nested URL canaries before sending', async () => {
+  const payload = { href: 'https://USER_CANARY:PASS_CANARY@example.test/?token=QUERY_CANARY#HASH_CANARY', trace: { resources: ['/script.js?q=RESOURCE_CANARY'] } }
+  let beaconBody
+  navigator.sendBeacon = (_url, body) => { beaconBody = body; return true }
+  postLivePerf(payload)
+  const beaconText = await beaconBody.text()
+  let fetchBody
+  navigator.sendBeacon = () => false
+  globalThis.fetch = async (_url, init) => { fetchBody = init.body; return new Response('{}') }
+  postLivePerf(payload)
+  await waitForRejectedFetchTurn()
+  for (const body of [beaconText, fetchBody]) {
+    assert.doesNotMatch(body, /USER_CANARY|PASS_CANARY|QUERY_CANARY|HASH_CANARY|RESOURCE_CANARY/)
+    assert.equal(JSON.parse(body).data.href, 'https://example.test/')
+    assert.deepEqual(JSON.parse(body).data.trace.resources, ['/script.js'])
+  }
+})
+
 test('postLivePerf preserves successful fallback POST shape', async () => {
   const calls = []
   navigator.sendBeacon = () => false

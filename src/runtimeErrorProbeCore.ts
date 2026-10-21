@@ -1,3 +1,5 @@
+import { tagPerfFrame } from './longTaskFrameRole.ts'
+
 export const RUNTIME_PROBE_SETTLE_MS = 1_500
 export const RUNTIME_PROBE_TIMEOUT_MS = 5_000
 export const RUNTIME_PROBE_CONCURRENCY = 2
@@ -36,6 +38,7 @@ export type RuntimeProbeSubscription = (() => void) & { setPaused: (paused: bool
 
 export function loadRuntimeProbePage(url: string, document: FrameDocument = window.document, settleMs = RUNTIME_PROBE_SETTLE_MS, timeoutMs = RUNTIME_PROBE_TIMEOUT_MS) {
   let frame: HTMLIFrameElement | null = document.createElement('iframe')
+  tagPerfFrame(frame, 'runtime-probe')
   let settled = false
   let loadTimer: Timer | null = null
   let preloadTimer: Timer | null = null
