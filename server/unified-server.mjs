@@ -11528,14 +11528,20 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
         try { ws.close() } catch {}
         return
       }
-      // decision === 'evict-existing': same install restarting with a newer boot.
-      try {
-        existing.send(JSON.stringify({
-          type: 'daemon-evict',
-          reason: 'same install restarted with a newer boot_id',
-          replaced_by_boot_id: boot_id || 0,
-        }))
-      } catch {}
+      // A same-boot reconnect replaces only the socket. Sending it a process
+      // eviction makes the old socket tell this same daemon to exit.
+      if (boot_id !== existing._bootId) {
+        try {
+          existing.send(JSON.stringify({
+            type: 'daemon-evict',
+            reason: 'same install restarted with a newer boot_id',
+            replaced_by_boot_id: boot_id || 0,
+          }))
+        } catch (e) {
+          console.warn(`[fleet-daemon] replacement notice failed for ${daemonKey}: ${e.message}; terminating obsolete socket`)
+          existing.terminate()
+        }
+      }
       try { existing.close() } catch {}
       daemonConnections.delete(daemonKey)
     }
