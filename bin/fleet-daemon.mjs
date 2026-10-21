@@ -760,7 +760,7 @@ const sourceSync = createGitSyncManager({
     log.warn(`${project}: ${reason}`)
     sendMsg({
       type: 'daemon-warning', project, warning: `sync-refused:${status}`, message: reason, head, revision, workBranch,
-      ...(status === 'not-on-work-branch' || status === 'WrongHead' ? { severity: 'critical' } : {}),
+      ...(status === 'not-on-work-branch' || status === 'WrongHead' || status === 'conflicted' || status === 'unrelated-histories' ? { severity: 'critical' } : {}),
     })
   },
   // And the all-clear, without which the badge above could only ever be raised.

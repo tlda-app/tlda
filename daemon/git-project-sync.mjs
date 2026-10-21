@@ -1249,7 +1249,7 @@ export function createGitProjectSync({
    * `commit-tree`, no recursion. The caller learns the named revision is not
    * publishable and decides what to do, which is not this function's call.
    */
-  async function pushRevision(revision, { forceRebuild = false, members = null, exact = false, pushTarget = null, buildTree = null } = {}) {
+  async function pushRevision(revision, { forceRebuild = false, members = null, exact = false, pushTarget = null, buildTree = null, afterHead = false } = {}) {
     // A per-call push target is one-shot: the proposal push carries it as the
     // remote argument, never as a stored remote. The boundary is that the
     // sync's `remote` is fixed at `initialize` from the daemon's values, so
@@ -1349,9 +1349,24 @@ export function createGitProjectSync({
         return { ok: false, status: 'WrongHead', head: match[1], revision, ...(exact ? { exact: true } : { guarded: true }) }
       }
 
-      // Park the accepted head first. This is unchanged: the person's checkout
-      // is not moved onto it, it simply becomes reachable at fetchedRef.
-      await headChanged(match[1])
+      // Bring the accepted head in: fetched to fetchedRef, and fast-forwarded
+      // or MERGED into the checkout when this is a native checkout whose tree
+      // is clean (it is, right after a settle). A conflict comes back named.
+      const brought = await headChanged(match[1])
+      if (brought?.ok === false) return { ...brought, head: match[1], proposal: revision }
+      if ((brought?.status === 'advanced' || brought?.status === 'merged') && !afterHead) {
+        // The checkout now descends from the accepted head, so the edit that
+        // was just refused can go through NOW, as a fresh settle of the merged
+        // tree: one more attempt, flagged so a second WrongHead is returned as
+        // such rather than looped on. Without this the person waits for their
+        // own next save, which on 2026-10-20 was two and a half hours of
+        // refusals on a deck.
+        const resettled = await commitSettledTree()
+        if (resettled.ok) {
+          return pushRevision(resettled.revision, { forceRebuild, members: resettled.members, pushTarget, buildTree: resettled.buildTree, afterHead: true })
+        }
+        return { ...resettled, head: match[1] }
+      }
 
       // ONE attempt, never a loop. If a proposal built on the accepted head is
       // ALSO rejected, the head moved again while we were working, and the next
@@ -1425,10 +1440,12 @@ export function createGitProjectSync({
     // A push that reports success has to report what it left out in the same
     // breath, so `dropped` rides every settle result a caller can reach.
     const submitted = await pushRevision(committed.revision, { members: committed.members, buildTree: committed.buildTree })
-    // The SETTLED revision, not the pushed one: on the WrongHead path the push
-    // that lands is a combined commit, but the settled content is inside it,
-    // so a later settle yielding this revision is still a duplicate.
-    if (submitted?.ok) lastSubmittedRevision = committed.revision
+    // The revision that was PUSHED. Normally the settled one; on the WrongHead
+    // path it is the re-settle of the merged tree, and that is also what the
+    // next settle of this unchanged checkout yields (filteredProjectCommit
+    // hands back the chain tip when the tree is the same), so it is the value
+    // that makes that next settle 'already-submitted' instead of a duplicate.
+    if (submitted?.ok) lastSubmittedRevision = submitted.revision || committed.revision
     return { ...submitted, dropped: committed.dropped }
   }
 
@@ -2109,23 +2126,92 @@ export function createGitProjectSync({
     if (await fastForwardToAcceptedHead(fetched)) {
       return { ok: true, status: 'advanced', revision: fetched }
     }
-    // An app-owned working tree is a VIEW of the project's source, not a history
-    // of its own. It is created by `git init` with no commits, so a commit built
-    // on its HEAD descends from nothing the server knows, and the pre-receive
-    // check in server/lib/git-proposals.mjs -- "is the project head an ancestor
-    // of this proposal" -- rejects every one of them with WrongHead.
-    //
-    // That rejection is silent all the way up: pushRevision matches WrongHead and
-    // returns it as a VALUE rather than throwing, settle passes the value on, and
-    // git-sync-manager's onSettled discards the return. No log, no retry, no state
-    // change -- the source room sits at `queued` with lastError null forever, which
-    // is what "editing in the app produces no build and no version" was.
-    //
-    // Moving HEAD is enough and is all that is wanted: the tree comes from
-    // `git add -A` over the working directory, so the room's content is untouched
-    // and only the parent changes. A person-owned checkout keeps its own history
-    // and is deliberately not reparented here.
+    // A person-owned checkout keeps its own history: it is never reparented or
+    // reset onto the accepted head. When both it and the accepted head have
+    // moved, the accepted inputs are MERGED into it below, as a merge commit on
+    // its branch, so its next settle descends from the head and its history
+    // stays its own. The room's tree (preserveAcceptedBuildTree) overlays the
+    // accepted build tree in its settle instead and needs none of this.
+    if (!preserveAcceptedBuildTree) {
+      const merged = await mergeAcceptedInputs(fetched)
+      if (merged) return merged
+    }
     return { ok: true, status: 'observed', revision: fetched }
+  }
+
+  /**
+   * The accepted head moved and this checkout's history does not contain it,
+   * so no fast-forward exists. Merge the accepted revision's BUILD INPUTS (the
+   * full settled tree it names) into the work branch, on disk, so the next
+   * settle descends from the accepted head.
+   *
+   * Measured on Skip's deck, 2026-10-20 23:47 to 2026-10-21 02:26: the in-app
+   * editor's revisions were accepted at 23:44 and nothing merged them into his
+   * worktree, so all 96 proposals from it that night were refused WrongHead and
+   * none of his edits built. `fastForwardToAcceptedHead` handles only the case
+   * where his branch is strictly behind; this handles the one where both sides
+   * moved, which is what two editors on one project produce.
+   *
+   * The merge is computed with `merge-tree`, so a conflict touches nothing: no
+   * markers reach the disk, the result names the files, and the person's own
+   * commit stays where it was. Only a clean tree is merged into; a dirty one is
+   * settled first by the caller and this runs again from the WrongHead branch.
+   *
+   * Returns null when there is nothing this can do (not on the work branch, a
+   * dirty tree, an accepted revision that names no reachable inputs), and the
+   * caller reports `observed` as before.
+   */
+  async function mergeAcceptedInputs(fetched) {
+    if (await currentBranchRef() !== workBranchRef) return null
+    const head = await rev('HEAD')
+    if (!head) return null
+    try {
+      await git(['diff', '--quiet', 'HEAD'])
+    } catch {
+      return null
+    }
+    const inputs = parseBuildTreeTrailer((await git(['log', '-1', '--format=%B', fetched])).stdout)
+    if (!inputs) return null
+    try {
+      await git(['cat-file', '-e', `${inputs}^{commit}`])
+    } catch {
+      return null
+    }
+    if (await isAncestor(inputs, head)) return null
+    const merge = await combineWithAcceptedHead(inputs, head)
+    if (!merge.ok) {
+      if (merge.status === 'unrelated-histories') {
+        return {
+          ok: false, status: 'unrelated-histories', head: fetched, revision: head,
+          reason: `${project}: the accepted revision ${fetched.slice(0, 7)} shares no history with this checkout, so nothing saved here can be merged into it. Which lineage the project keeps is a decision, not a sync step: relink this checkout from the accepted revision, or republish from here deliberately.`,
+        }
+      }
+      const files = merge.conflicted || []
+      const shown = files.slice(0, 10).join(', ') + (files.length > 10 ? ', …' : '')
+      return {
+        ok: false, status: 'conflicted', conflicted: files, head: fetched, revision: head,
+        reason: `${project}: your save conflicts with the accepted revision ${fetched.slice(0, 7)}: another editor (the in-app editor or another checkout) changed the same lines of ${shown || 'the same files'}, and both changes cannot be kept automatically. Nothing in this checkout was changed and nothing saved here since then has been built. Resolve it, then save once more:\n\n    git -C ${sourceDir} merge ${inputs}\n`,
+      }
+    }
+    const commit = (await git(['commit-tree', merge.tree, '-p', head, '-p', inputs,
+      '-m', `Merge the accepted revision ${fetched.slice(0, 7)} into this checkout`])).stdout.trim()
+    // The index matches HEAD after a settle (commitSettledTree resets it), and
+    // the tree is clean, so a two-tree read updates exactly the files the merge
+    // changed. It refuses, before writing anything, if an untracked file is in
+    // the way; that refusal is reported as the conflict it is.
+    try {
+      await git(['read-tree', '-u', '-m', 'HEAD', commit])
+    } catch (error) {
+      const detail = String(error.stderr || error.message || '').trim().split('\n')[0]
+      return {
+        ok: false, status: 'conflicted', conflicted: [], head: fetched, revision: head,
+        reason: `${project}: the accepted revision ${fetched.slice(0, 7)} merges cleanly but cannot be written into this checkout: ${detail}. Nothing was changed. Move that file aside, then save once more.`,
+      }
+    }
+    await git(['update-ref', workBranchRef, commit, head])
+    await git(['update-ref', localRef, fetched])
+    log.info?.(`${project}: merged the accepted revision ${fetched.slice(0, 7)} into the checkout as ${commit.slice(0, 7)}`)
+    return { ok: true, status: 'merged', revision: fetched, commit }
   }
 
   function serialized(fn) {
