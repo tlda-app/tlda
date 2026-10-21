@@ -624,7 +624,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     const runtime = await start(item, { prepareOnly: preserveAcceptedBuildTree })
     const result = await runtime.cluster.serializeMirror(
       () => runtime.sync.headChanged(revision),
-      async () => Boolean((await execFile('git', ['status', '--porcelain', '-z'], { cwd: item.sourceDir, encoding: 'utf8' })).stdout),
+      // Ordinary settles capture tracked edits, including staged additions.
+      // Keep missed-watch recovery without arming a settle solely for
+      // untracked files that its git add -u will leave out.
+      async () => Boolean((await execFile('git', ['status', '--porcelain', '-z', '--untracked-files=no'], { cwd: item.sourceDir, encoding: 'utf8' })).stdout),
     )
     await runtime.refreshWatchedMembers()
     if (result?.ok && runtime.remoteBridge && revision) await runtime.remoteBridge.publish(revision)
