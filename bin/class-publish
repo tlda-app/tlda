@@ -67,7 +67,7 @@ $(printf '%s\n' "$NEAR" | sed 's/^/    /')
 # _projects/<slug> ancestor.
 WT=$(cd "$WT" && pwd -P)
 while [ "$WT" != / ] && [ "$(basename "$(dirname "$WT")")" != _projects ]; do WT=$(dirname "$WT"); done
-[ "$WT" != / ] || die "project '$PROJECT' is not checked out under a course's _projects directory"
+[ "$WT" != / ] || die "'$PROJECT' resolved to $(tlda book path "$PROJECT" 2>/dev/null), which is not under a course's _projects directory, so it is not a book item worktree. Book items: class-publish --all lists bound projects; tlda book path --list shows them all"
 SLUG=$(basename "$WT")
 COURSE=$(cd "$WT/../.." && pwd -P)
 [ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no bin/publish-item.sh; $WT is not an item worktree of a course with the publisher"
