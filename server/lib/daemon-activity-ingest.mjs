@@ -75,7 +75,9 @@ export function normalizeDaemonActivityEvent(msg, { serverReceivedAtMs = Date.no
       preambleRef,
       activityLatency,
     }),
-    timestamp: ts || new Date().toISOString(),
+    // Placement follows the event's arrival in the fleet log. The original
+    // tool/session time remains in activityLatency.jsonlTs above.
+    timestamp: new Date(serverReceivedAtMs).toISOString(),
     activityLatency,
   }
 }
