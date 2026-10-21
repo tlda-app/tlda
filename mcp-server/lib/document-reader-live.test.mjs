@@ -7,6 +7,26 @@ import { fileURLToPath } from 'node:url'
 import { createDocumentReader } from './document-reader.mjs'
 import { tldaFetch } from '../../shared/http-client.mjs'
 import { getServerUrl, getActiveEnvName } from '../../shared/config.mjs'
+import { createHash } from 'node:crypto'
+
+const sourceProject = process.env.TLDA_READER_LIVE_SOURCE_PROJECT
+test('pinned source reads resolve the owning project revision', { skip: !sourceProject, timeout: 30000 }, async () => {
+  const file = process.env.TLDA_READER_LIVE_SOURCE_FILE
+  const version = process.env.TLDA_READER_LIVE_SOURCE_REVISION
+  assert.ok(file && version, 'Specify the project-relative source file and immutable revision')
+  const reader = createDocumentReader({ serverFetch: tldaFetch })
+  const result = await reader.readSource({ project: sourceProject, file, version, lines: 12 }, { withIdentity: true })
+  assert.ok(!result.isError, JSON.stringify(result.content))
+  const response = await tldaFetch(`/api/projects/${encodeURIComponent(sourceProject)}/source/${encodeURIComponent(file)}?revision=${encodeURIComponent(version)}`, { raw: true })
+  assert.equal(response.status, 200)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert.equal(result.structuredContent.sourceRevision, version)
+  assert.equal(result.structuredContent.sourceRevision, response.headers.get('X-TLDA-Source-Revision'))
+  assert.equal(result.structuredContent.content, bytes.toString('utf8').split('\n').slice(0, 12).join('\n'))
+  if (process.env.TLDA_READER_LIVE_SOURCE_SHA256) {
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), process.env.TLDA_READER_LIVE_SOURCE_SHA256)
+  }
+})
 
 // Explicit opt-in: read real served teaching content through the app pipeline.
 // No substitute HTML, build, source checkout or project is assembled here.

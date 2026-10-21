@@ -117,9 +117,8 @@ function viewUploadCache(recordPath, artifactId) {
 }
 
   async function readSource(args, { withIdentity = false } = {}) {
-    // Project- and version-aware source read. The store server owns both the
-    // current source and the per-project Git history; the MCP process may be
-    // running on another machine and must not look for a local server checkout.
+    // The store server serves current source and routes revision reads to the
+    // owning daemon. The MCP may run elsewhere; it never reads a local checkout.
     const doc = args?.project;
     if (!doc) return { content: [{ type: 'text', text: 'ref: `project` is required.' }], isError: true };
     let cfg;
@@ -135,13 +134,8 @@ function viewUploadCache(recordPath, artifactId) {
 
     let sourceRevision = null;
     const fetchSource = async (sourceFile) => {
-      if (args.version) {
-        const result = await serverFetch(
-          `/api/projects/${encodeURIComponent(doc)}/history/shadow/source?version=${encodeURIComponent(args.version)}&file=${encodeURIComponent(sourceFile)}`,
-        );
-        return result.content;
-      }
-      const url = `/api/projects/${encodeURIComponent(doc)}/source/${encodeURIComponent(sourceFile)}`;
+      const url = `/api/projects/${encodeURIComponent(doc)}/source/${encodeURIComponent(sourceFile)}`
+        + (args.version ? `?revision=${encodeURIComponent(args.version)}` : '');
       if (!withIdentity) return serverFetch(url);
       const response = await serverFetch(url, { raw: true });
       if (!response.ok) throw new Error(`HTTP ${response.status} reading ${sourceFile}`);
@@ -545,6 +539,19 @@ function viewUploadCache(recordPath, artifactId) {
     let page;
     if (args?.file !== undefined) {
       page = htmlEntries.find(p => p.file === args.file);
+      // A separately declared Markdown root is a document of this project,
+      // not a page of its main manuscript. Resolve it from the same computed
+      // document list the app uses, without changing the manuscript's page list.
+      if (!page) {
+        let documents;
+        try {
+          ({ documents } = await serverFetch(`/api/projects/${encodeURIComponent(project)}/files`));
+        } catch (e) {
+          return { content: [{ type: 'text', text: `view: cannot resolve project document ${JSON.stringify(args.file)} (${e.message}).` }], isError: true };
+        }
+        const document = documents?.find(doc => doc.format === 'markdown' && doc.outputFile === args.file);
+        if (document) page = { file: document.outputFile, source: { file: document.sourceFile } };
+      }
       if (!page) {
         const listing = htmlEntries.length ? htmlEntries.map(p => JSON.stringify(p.file)).join(', ') : 'none';
         return { content: [{ type: 'text', text: `view: project "${project}" has no served HTML page ${JSON.stringify(args.file)} (HTML pages: ${listing}).` }], isError: true };
