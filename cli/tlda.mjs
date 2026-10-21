@@ -3816,9 +3816,12 @@ async function cmdStatus() {
   if (data.log) {
     // Which build this log belongs to is the question people actually have, and
     // `Last build` cannot answer it -- it names the last COMPLETED build, so
-    // while one is running it points at an earlier one. The log's own mtime
-    // does answer it, because a running build appends as it goes.
-    const live = data.logModified && data.lastBuild && data.logModified > data.lastBuild
+    // while one is running it points at an earlier one. The status does answer
+    // it: `building` and `finalizing` are the two in-flight states. The log's
+    // mtime used to be the test, and it labelled every finished build IN
+    // FLIGHT, because the log is written after `lastBuild` is stamped and a
+    // failed build never moves `lastBuild` at all.
+    const live = data.status === 'building' || data.status === 'finalizing'
     console.log(live
       ? `\nBuild log (IN FLIGHT, written ${data.logModified}):`
       : data.logModified
