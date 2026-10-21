@@ -615,6 +615,49 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     if (!presentedBearer(req)) return next()
     return mintRepairLink(req, res)
   })
+  // The course's assignments, read from a shell over the bearer
+  // (`tlda classroom assignments`). A caller without a presented bearer
+  // falls through to the principal-gated route below.
+  router.get('/courses/:courseId/assignments', (req, res, next) => {
+    if (!presentedBearer(req)) return next()
+    if (!store.getCourse(req.params.courseId)) return res.status(404).json({ error: 'Course not found' })
+    res.json({ assignments: store.listAssignments(req.params.courseId) })
+  })
+  // Attach an already-built solutions project to an assignment
+  // (`tlda classroom attach`). The gradebook's marking link needs both a
+  // solutions project and the page in it, and only `classroom setup` ever
+  // wrote them -- for the homework it rendered itself. A homework that was
+  // built as its own project had no way in, so "Open submitted work" was dead
+  // for the course's real homework. The page defaults to the project's only
+  // page; a project with several must have one named, and the refusal lists
+  // them. Everything else on the assignment row is kept as it is.
+  router.post('/courses/:courseId/assignments/:assignmentId/solutions', async (req, res) => {
+    if (!presentedBearer(req)) return res.status(401).json({ error: 'Unauthorized' })
+    const { courseId, assignmentId } = req.params
+    const row = store.getAssignment(assignmentId)
+    if (!row || row.courseId !== courseId) return res.status(404).json({ error: `Assignment "${assignmentId}" is not in course "${courseId}"` })
+    const solutionsDocKey = String(req.body?.solutionsDocKey || '').trim()
+    if (!solutionsDocKey) return res.status(400).json({ error: 'solutionsDocKey is required' })
+    const project = await readProject(solutionsDocKey)
+    if (!project) return res.status(404).json({ error: `Project "${solutionsDocKey}" does not exist` })
+    const pages = Array.isArray(project.pageFiles) ? project.pageFiles : []
+    let bookPageFile = String(req.body?.bookPageFile || '').trim()
+    if (!bookPageFile) {
+      if (pages.length !== 1) {
+        return res.status(400).json({
+          error: pages.length ? `Project "${solutionsDocKey}" has ${pages.length} pages; name one with bookPageFile` : `Project "${solutionsDocKey}" has no built page yet`,
+          pages,
+        })
+      }
+      bookPageFile = pages[0]
+    } else if (bookPageFile.startsWith('/') || bookPageFile.split('/').includes('..') || !bookPageFile.endsWith('.html')) {
+      return res.status(400).json({ error: 'bookPageFile must be a relative HTML path' })
+    } else if (pages.length && !pages.includes(bookPageFile.replace(/^_book\//, ''))) {
+      return res.status(400).json({ error: `"${bookPageFile}" is not a page of project "${solutionsDocKey}"`, pages })
+    }
+    const solutionsVersion = req.body?.solutionsVersion ? String(req.body.solutionsVersion) : row.solutionsVersion
+    res.json(store.upsertAssignment({ ...row, solutionsDocKey, solutionsVersion, bookPageFile }))
+  })
   router.use((req, res, next) => {
     const principal = resolvePrincipal(req, store)
     if (!principal) return res.status(401).json({ error: 'Unauthorized' })

@@ -145,6 +145,8 @@ const CLASSROOM_COMMANDS = [
   ['setup', 'Create/update a course and assignment, then freeze the handout'],
   ['login', 'Print a fresh instructor login link for an existing course'],
   ['repair', 'Print a 7-day link that gets a locked-out student back in'],
+  ['assignments', 'List a course\'s assignments and whether each can be marked'],
+  ['attach', 'Point an assignment at an already-built solutions project, so it can be marked'],
 ]
 const SERVER_COMMANDS = [
   ['start', 'Refuse to override launchd supervision'],
@@ -280,7 +282,7 @@ const VALUE_FLAGS = new Set([
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner',
   'course', 'course-title', 'instructor-preferred-name', 'instructor-pronouns', 'instructor-login', 'assignment', 'assignment-title', 'due',
-  'login', 'student',
+  'login', 'student', 'page',
   'source', 'handout', 'solutions', 'solutions-version', 'handout-filter', 'solution-filter',
   'homework-root', 'homework', 'project-prefix', 'quarto-bin',
   'handout-generator', 'support-file', 'extension', 'work-dir',
@@ -4306,6 +4308,34 @@ async function cmdClassroomRepair() {
   console.log(`  ${result.repairUrl}`)
 }
 
+async function cmdClassroomAssignments() {
+  const courseId = getFlag('course')
+  if (!courseId) { console.error('Usage: tlda classroom assignments --course <id>'); process.exit(1) }
+  const { assignments } = await api('GET', `/api/classroom/courses/${encodeURIComponent(courseId)}/assignments`)
+  if (!assignments.length) { console.log(dim(`Course ${courseId} has no assignments.`)); return }
+  for (const a of assignments) {
+    const markable = a.solutionsDocKey && a.bookPageFile
+    console.log(`${bold(a.id)}  ${a.title}  due ${a.dueAt}`)
+    console.log(markable
+      ? `  marking: ${a.solutionsDocKey} / ${a.bookPageFile}`
+      : dim(`  marking: not attached (run tlda classroom attach --course ${courseId} --assignment ${a.id} --solutions <project>)`))
+  }
+}
+
+async function cmdClassroomAttach() {
+  const courseId = getFlag('course')
+  const assignmentId = getFlag('assignment')
+  const solutions = getFlag('solutions')
+  if (!courseId || !assignmentId || !solutions) {
+    console.error('Usage: tlda classroom attach --course <id> --assignment <id> --solutions <project> [--page <file.html>]')
+    process.exit(1)
+  }
+  const body = { solutionsDocKey: solutions }
+  if (getFlag('page')) body.bookPageFile = getFlag('page')
+  const a = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/assignments/${encodeURIComponent(assignmentId)}/solutions`, body)
+  console.log(`${bold(a.id)} now marks against ${a.solutionsDocKey} / ${a.bookPageFile}`)
+}
+
 async function cmdClassroom() {
   const sub = getPositional(0)
   if (!sub || sub === '--help') {
@@ -4318,6 +4348,8 @@ ${formatCommandRows(CLASSROOM_COMMANDS)}`)
     case 'setup': await cmdClassroomSetup(); break
     case 'login': await cmdClassroomLogin(); break
     case 'repair': await cmdClassroomRepair(); break
+    case 'assignments': await cmdClassroomAssignments(); break
+    case 'attach': await cmdClassroomAttach(); break
     default:
       console.error(`Unknown tlda classroom subcommand: ${sub}`)
       process.exit(1)

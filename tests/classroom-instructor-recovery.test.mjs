@@ -93,3 +93,47 @@ test('repair-link over a presented bearer mints a student transfer; without one 
     server.close()
   }
 })
+
+test('attaching a built solutions project to an assignment over the bearer makes it markable', async () => {
+  const { closeProjectStore, createProject, initProjectStore, updateProject } = await import('../server/lib/project-store.mjs')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-classroom-attach-'))
+  await initProjectStore(path.join(dir, 'projects'))
+  const store = new ClassroomStore(path.join(dir, 'classroom.db'))
+  store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
+  store.upsertAssignment({ id: 'hw3', courseId: 'qtm285', title: 'Homework 3', dueAt: '2026-10-01T20:00:00Z', sourceDocKey: 'hw3-source' })
+  createProject({ name: 'hw3-solutions', title: 'HW3 solutions', mainFile: 'homework/hw3.qmd' })
+  await updateProject('hw3-solutions', { pageFiles: ['homework/hw3.html'] })
+  createProject({ name: 'two-pages', title: 'Two pages', mainFile: 'index.qmd' })
+  await updateProject('two-pages', { pageFiles: ['a.html', 'b.html'] })
+  const { server, base } = await serve(store)
+  try {
+    const listed = await fetch(`${base}/courses/qtm285/assignments`, { headers: { authorization: 'Bearer bearer' } })
+    assert.equal(listed.status, 200)
+    assert.equal((await listed.json()).assignments[0].solutionsDocKey, null)
+    const gatedList = await fetch(`${base}/courses/qtm285/assignments`)
+    assert.equal(gatedList.status, 401)
+
+    const noBearer = await post(`${base}/courses/qtm285/assignments/hw3/solutions`, { solutionsDocKey: 'hw3-solutions' })
+    assert.equal(noBearer.status, 401)
+    const wrongCourse = await post(`${base}/courses/other/assignments/hw3/solutions`, { solutionsDocKey: 'hw3-solutions' }, 'bearer')
+    assert.equal(wrongCourse.status, 404)
+    const noProject = await post(`${base}/courses/qtm285/assignments/hw3/solutions`, { solutionsDocKey: 'nope' }, 'bearer')
+    assert.equal(noProject.status, 404)
+    const ambiguous = await post(`${base}/courses/qtm285/assignments/hw3/solutions`, { solutionsDocKey: 'two-pages' }, 'bearer')
+    assert.equal(ambiguous.status, 400)
+    assert.deepEqual((await ambiguous.json()).pages, ['a.html', 'b.html'])
+    const wrongPage = await post(`${base}/courses/qtm285/assignments/hw3/solutions`, { solutionsDocKey: 'two-pages', bookPageFile: 'c.html' }, 'bearer')
+    assert.equal(wrongPage.status, 400)
+
+    const attached = await post(`${base}/courses/qtm285/assignments/hw3/solutions`, { solutionsDocKey: 'hw3-solutions' }, 'bearer')
+    assert.equal(attached.status, 200)
+    const row = await attached.json()
+    assert.equal(row.solutionsDocKey, 'hw3-solutions')
+    assert.equal(row.bookPageFile, 'homework/hw3.html')
+    assert.equal(row.sourceDocKey, 'hw3-source', 'the rest of the row is kept')
+    assert.equal(store.getAssignment('hw3').bookPageFile, 'homework/hw3.html')
+  } finally {
+    server.close()
+    await closeProjectStore()
+  }
+})
