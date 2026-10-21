@@ -619,6 +619,25 @@ export function createSourceRoomDaemon({
   }
 
 
+  /**
+   * The room's own sync manager refused or failed the room's save. Say so in
+   * every open room of the project, in the status line the editor already
+   * renders ("Not published — your text is saved here. <reason>"), and leave
+   * the room unblocked: the next edit tries again, which is what a refusal
+   * from the server wants, unlike a write error, which `holdRoomError` holds.
+   */
+  function noteSyncRefused(project, reason) {
+    const text = String(reason || 'the server refused the save')
+    let told = 0
+    for (const room of rooms.values()) {
+      if (room.project !== project) continue
+      broadcast(room, { type: 'status', status: 'error', file: room.filePath, sourceRevision: room.heldRevision, error: text })
+      told += 1
+    }
+    log.warn?.(`[source-room] ${project}: save refused, ${told} open room(s) told: ${text}`)
+    return told
+  }
+
   function holdRoomError(room, error) {
     room.writeError = error?.message || String(error)
     room.blocked = true
@@ -1265,6 +1284,7 @@ export function createSourceRoomDaemon({
     headChanged,
     submitFiles,
     flushRoom,
+    noteSyncRefused,
     closeAll() {
       for (const room of rooms.values()) {
         if (room.timer) clearTimeout(room.timer)

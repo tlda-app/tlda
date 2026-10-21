@@ -321,6 +321,12 @@ function sourceRoomGitManager(project) {
       if (!proposal) throw new Error(`${eventProject}: proposal ref is not present`)
       await admitProposal({ project: eventProject, ...proposal })
     },
+    // A refusal or failure of the room's save goes to the open rooms, where the
+    // editor's status line shows it. Without this the manager's report had no
+    // listener and the editor stayed at "Syncing..." (measured 2026-10-21).
+    onSyncRefused: async ({ project: eventProject, reason }) => {
+      sourceRoomDaemon.noteSyncRefused(eventProject, reason)
+    },
   })
   sourceRoomGitManagers.set(project, manager)
   return manager

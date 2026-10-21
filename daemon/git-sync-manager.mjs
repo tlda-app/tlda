@@ -397,6 +397,24 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       } catch (error) {
         // Keep the watcher live after a rejected proposal so a later member edit can repair it.
         log.warn(`${item.project}: proposal failed: ${error.message}`)
+        // A THROWN failure is a refusal too, and it was the silent one. A settle
+        // that threw ("accepted source names no build tree", a push that failed
+        // and could not be reconciled) reached this line and nothing else: the
+        // in-app editor stayed at "Syncing..." and the person at a checkout saw
+        // nothing. Measured 2026-10-21 on the test copy of the multivariate
+        // chapter: the room's save was refused three times in a minute and the
+        // editor never said so. Same dedup and same channel as a returned
+        // refusal, so it is said once, where a person is, and cleared the same
+        // way when a settle succeeds.
+        if (fromEdit) {
+          try {
+            await reportSyncRefusal({ status: 'failed', reason: `${item.project}: your save was not published: ${error.message}` })
+          } catch (reportError) {
+            // Reporting is best effort: the save already failed and is logged
+            // above; a broken report channel must not also stop the watcher.
+            log.warn(`${item.project}: the refusal could not be reported: ${reportError?.message || reportError}`)
+          }
+        }
       } finally {
         runtime.settleInFlight = false
       }
