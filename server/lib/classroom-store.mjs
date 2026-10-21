@@ -342,6 +342,18 @@ export class ClassroomStore {
     return this.getInstructor(id)
   }
 
+  /**
+   * Replace an instructor's per-person token: the named one-time recovery for
+   * a lost token. Browser sessions are rows of their own and survive this;
+   * anything still presenting the old token stops resolving.
+   */
+  rotateInstructorToken({ instructorId, token }) {
+    if (!token) throw new Error('instructor token is required')
+    const result = this.db.prepare('UPDATE instructors SET token_hash=? WHERE id=? AND active=1').run(hashEnrollmentToken(token), instructorId)
+    if (!result.changes) throw new Error('instructor not found in course')
+    return this.getInstructor(instructorId)
+  }
+
   getInstructor(id) { return this.db.prepare('SELECT id, course_id AS courseId, COALESCE(preferred_name,display_name) AS displayName, preferred_name AS preferredName, pronouns, active FROM instructors WHERE id=?').get(id) || null }
 
   instructorForToken(token) {

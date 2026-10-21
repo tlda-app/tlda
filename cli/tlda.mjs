@@ -143,6 +143,8 @@ const PROJECT_COMMANDS = [
 ]
 const CLASSROOM_COMMANDS = [
   ['setup', 'Create/update a course and assignment, then freeze the handout'],
+  ['login', 'Print a fresh instructor login link for an existing course'],
+  ['repair', 'Print a 7-day link that gets a locked-out student back in'],
 ]
 const SERVER_COMMANDS = [
   ['start', 'Refuse to override launchd supervision'],
@@ -4263,6 +4265,43 @@ async function publishClassroomAssignment({
   console.log(`  Instructor login: ${handoff.handoffUrl}`)
 }
 
+// The instructor's way back in after the first setup: the server rotates the
+// instructor's per-person token and mints a single-use handoff with it. Only
+// the handoff URL is printed; no token value is ever shown or stored.
+async function cmdClassroomLogin() {
+  const courseId = getFlag('course')
+  if (!courseId) {
+    console.error('Usage: tlda classroom login --course <id> [--login <instructor university login>]')
+    process.exit(1)
+  }
+  const login = getFlag('login')
+  const result = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-recovery`,
+    login ? { universityLogin: String(login).trim().toLowerCase() } : {})
+  console.log(`Instructor: ${result.instructor.displayName} (${result.instructor.id})`)
+  console.log(`Open this in the browser you want to mark from. Single use; expires ${result.expiresAt}.`)
+  console.log(`  ${result.handoffUrl}`)
+  console.log(dim('The previous instructor token no longer resolves; browsers already signed in stay signed in.'))
+}
+
+async function cmdClassroomRepair() {
+  const courseId = getFlag('course')
+  const student = getFlag('student')
+  if (!courseId || !student) {
+    console.error('Usage: tlda classroom repair --course <id> --student <university login> [--project <project>] [--assignment <id>]')
+    process.exit(1)
+  }
+  // Registered students are keyed `<course>:<login>`; a student id given whole
+  // (it contains the colon) is used as is.
+  const studentId = String(student).includes(':') ? String(student) : `${courseId}:${String(student).trim().toLowerCase()}`
+  const body = {}
+  if (getFlag('project')) body.project = getFlag('project')
+  if (getFlag('assignment')) body.assignmentId = getFlag('assignment')
+  const result = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/students/${encodeURIComponent(studentId)}/repair-link`, body)
+  console.log(`Student: ${result.student.displayName} (${result.student.id})`)
+  console.log(`Send them this link. Single use; expires ${result.expiresAt}.`)
+  console.log(`  ${result.repairUrl}`)
+}
+
 async function cmdClassroom() {
   const sub = getPositional(0)
   if (!sub || sub === '--help') {
@@ -4273,6 +4312,8 @@ ${formatCommandRows(CLASSROOM_COMMANDS)}`)
   }
   switch (sub) {
     case 'setup': await cmdClassroomSetup(); break
+    case 'login': await cmdClassroomLogin(); break
+    case 'repair': await cmdClassroomRepair(); break
     default:
       console.error(`Unknown tlda classroom subcommand: ${sub}`)
       process.exit(1)

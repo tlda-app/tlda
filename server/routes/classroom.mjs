@@ -563,6 +563,58 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     rememberStudentToken(req, res, sessionToken)
     return res.json({ instructor: { id: result.instructor.id, courseId: result.instructor.courseId, displayName: result.instructor.displayName } })
   })
+  // A bearer that is PRESENT and resolves. `resolveIdentity` alone answers
+  // operator for every caller when gating is off; requiring the token to be
+  // carried keeps the two shell routes below off the path a classroom browser
+  // takes, which never sends a bearer.
+  const presentedBearer = req => {
+    const token = extractToken(req)
+    return !!token && !!resolveIdentity(token)
+  }
+  // Named recovery for the instructor who has lost both the per-person token
+  // and every browser session: `tlda classroom login`. Admitted by the bearer,
+  // the way the bootstrap in `POST /courses` is -- the one other place the
+  // bearer authorises anything classroom. It rotates the instructor's token
+  // (the old one stops resolving; browser sessions are separate rows and
+  // survive) and mints a handoff with the new one, so the response carries
+  // the opaque handoff URL and never a token value. Ahead of the principal
+  // gate ON PURPOSE: the caller holds no classroom identity, which is the
+  // condition this exists for.
+  router.post('/courses/:courseId/instructor-recovery', (req, res) => {
+    if (!presentedBearer(req)) return res.status(401).json({ error: 'Unauthorized' })
+    const courseId = req.params.courseId
+    if (!store.getCourse(courseId)) return res.status(404).json({ error: 'Course not found' })
+    const instructors = store.listInstructors(courseId)
+    const login = String(req.body?.universityLogin || '').trim().toLowerCase()
+    const row = login
+      ? instructors.find(instructor => instructor.id === `${courseId}:${login}`) || null
+      : instructors.length === 1 ? instructors[0] : null
+    if (!row) {
+      return res.status(login ? 404 : 400).json({
+        error: login
+          ? `No active instructor "${login}" in course "${courseId}"`
+          : `Course "${courseId}" has ${instructors.length} active instructors; name one with universityLogin`,
+        instructors: instructors.map(instructor => instructor.id.slice(courseId.length + 1)),
+      })
+    }
+    const token = crypto.randomBytes(32).toString('hex')
+    const createdAt = new Date().toISOString()
+    const expiresAt = new Date(Date.parse(createdAt) + INSTRUCTOR_HANDOFF_TTL_MS).toISOString()
+    const transferCode = crypto.randomBytes(32).toString('base64url')
+    let handoffUrl
+    try { handoffUrl = instructorHandoffUrl(req, courseId, transferCode, null) }
+    catch (error) { return res.status(400).json({ error: error.message }) }
+    store.rotateInstructorToken({ instructorId: row.id, token })
+    store.createInstructorBrowserHandoff({ instructorId: row.id, courseId, transferCode, instructorToken: token, createdAt, expiresAt })
+    res.status(201).json({ handoffUrl, expiresAt, instructor: row })
+  })
+  // The repair link minted from a shell (`tlda classroom repair`) over the
+  // bearer, rather than from an instructor's browser. A caller without a
+  // presented bearer falls through to the instructor-gated route below.
+  router.post('/courses/:courseId/students/:studentId/repair-link', (req, res, next) => {
+    if (!presentedBearer(req)) return next()
+    return mintRepairLink(req, res)
+  })
   router.use((req, res, next) => {
     const principal = resolvePrincipal(req, store)
     if (!principal) return res.status(401).json({ error: 'Unauthorized' })
@@ -734,7 +786,7 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
    * store records no project for a course, and inventing a column to hold one
    * would be a schema decision this repair does not need.
    */
-  router.post('/courses/:courseId/students/:studentId/repair-link', instructor, (req, res) => {
+  const mintRepairLink = (req, res) => {
     const student = store.getStudent(req.params.studentId)
     if (!student || student.courseId !== req.params.courseId || !student.active) {
       return res.status(404).json({ error: 'Student not found in this course' })
@@ -764,7 +816,8 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const repairUrl = deviceTransferUrl(req, student.courseId, transferCode, { project: project || null })
     const landedRepairUrl = landingPath ? (() => { const url = new URL(repairUrl); url.searchParams.set('landing', landingPath); return url.toString() })() : repairUrl
     res.status(201).json({ student, repairUrl: landedRepairUrl, qrSvg: classroomTransferQrSvg(landedRepairUrl), expiresAt })
-  })
+  }
+  router.post('/courses/:courseId/students/:studentId/repair-link', instructor, mintRepairLink)
 
   // An instructor enrols the way a student does: per-person token, minted once,
   // hashed at rest, returned once. The first instructor for a course arrives
