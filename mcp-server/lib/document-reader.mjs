@@ -245,6 +245,9 @@ function viewUploadCache(recordPath, artifactId) {
       ...(withIdentity && { structuredContent: { project: doc, file: relFile, sourceRevision, startLine: off + 1, endLine: end, totalLines: total, hasMore: end < total || Boolean(capNote), content: body } }) };
   }
 
+  /** Captures running now, by resolved deck and exact selection: a repeat call attaches, it does not restart. */
+  const deckCapturesInFlight = new Map();
+
   async function runDeckRead(project, args, { forView = false, info } = {}) {
     let resolved;
     try {
@@ -349,6 +352,21 @@ function viewUploadCache(recordPath, artifactId) {
     if (refused) return { content: [{ type: 'text', text: `deck_read: ${refused}` }], isError: true };
     const framesDesc = selection.frames ? `frames ${selection.frames.join(',')}` : 'all fragment states';
     const resDesc = resolution === 'full' ? 'full resolution' : `resolution ${resolution}`;
+    // A repeat of the same call while its capture is still running ATTACHES to
+    // that capture: same mailbox, same receipt, nothing restarted. Measured
+    // 2026-10-21 (qa-deck-recovery, two models independently): the receipt
+    // said "repeat this call when the completion arrives", both repeated at
+    // once, each repeat started a new capture under a new mailbox id and
+    // silently discarded the running one, and both concluded the tool was
+    // broken. The failure looked like success. Keyed on the resolved deck and
+    // the exact selection, which is what the capture is keyed on.
+    const inFlightKey = forView ? null : JSON.stringify([project, resolved.deckFile, identity.deckBytes, wantedSlides, selection.frames || null, resolution]);
+    const inFlight = inFlightKey ? deckCapturesInFlight.get(inFlightKey) : null;
+    if (inFlight) {
+      return operationMailboxStartedResult(inFlight.mailbox, {
+        extra: `project: ${project}\nselection: slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})\nThis capture is already running (started ${Math.round((Date.now() - inFlight.startedAt) / 1000)} s ago) and this call attached to it; nothing was restarted. Do not call again until its completion message arrives in chat; that message says when to repeat this call to read the images.`,
+      });
+    }
     const mailbox = forView ? null : startOperationMailbox('deck-capture', {
       label: `${project} slides ${wantedSlides.join(',')} (${framesDesc}, ${resDesc})`,
       project,
@@ -360,6 +378,7 @@ function viewUploadCache(recordPath, artifactId) {
       return { content: [{ type: 'text', text: 'deck_read: no active agent; mailbox preparation unavailable.' }], isError: true };
     }
     const startedAt = Date.now();
+    if (inFlightKey) deckCapturesInFlight.set(inFlightKey, { mailbox, startedAt });
     const selectionSpec = wantedSlides.join(',');
     const fragmentsSpec = selection.frames ? selection.frames.join(',') : null;
     const preparation = (async () => {
@@ -467,6 +486,7 @@ function viewUploadCache(recordPath, artifactId) {
           error: e.message || String(e),
         });
       } finally {
+        if (inFlightKey && deckCapturesInFlight.get(inFlightKey)?.mailbox === mailbox) deckCapturesInFlight.delete(inFlightKey);
         if (tmpDir) {
           try {
             fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -478,7 +498,7 @@ function viewUploadCache(recordPath, artifactId) {
     })();
     if (forView) return preparation;
     return operationMailboxStartedResult(mailbox, {
-      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nRepeat this same deck_read call when the completion arrives.`,
+      extra: `project: ${project}\nselection: slides ${selectionSpec} (${framesDesc}, ${resDesc})\nThe capture is running. Do not call again until its completion message arrives in chat; a repeat call before then attaches to this capture and starts nothing new. The completion message says when to repeat this call to read the images.`,
     });
   }
 
