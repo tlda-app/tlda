@@ -4784,6 +4784,22 @@ body.phone-mode .fleet-chat-shape .fleet-composer-traffic-toggle { font-size: ca
 .fleet-source-editor-with-status .fleet-source-editor-body {
   bottom: 20px;
 }
+.fleet-source-editor:has(> .fleet-source-editor-status-error) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.fleet-source-editor > .fleet-source-editor-status-error {
+  position: relative;
+  grid-row: 2;
+  overflow-wrap: anywhere;
+}
+.fleet-source-editor:has(> .fleet-source-editor-status-error) > .fleet-source-editor-body {
+  position: relative;
+  inset: auto;
+  grid-row: 1;
+  min-height: 0;
+}
 .fleet-source-editor-cm {
   position: absolute;
   inset: 0;
