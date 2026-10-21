@@ -5382,6 +5382,9 @@ app.post('/api/kill-session', requireRead, async (req, res) => {
   if (!seat) return
   try {
     const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+    if (result?.terminal_unresolved) {
+      throw new Error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
+    }
     await markAgentDeadAndRetire(agent.id, 'kill-session')
     const killEvent = { type: 'kill-session', from: SERVER_OWNER_ID, to: agent.id, text: `Killed ${agent.friendly_name || agent.id}` }
     await fleetStore.share(killEvent)
@@ -10527,6 +10530,10 @@ async function dispatchFleetWsMessage(ws, msg) {
     if (!seat) { error(seatError); return }
     try {
       const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+      if (result?.terminal_unresolved) {
+        error(`${seat.daemon_key} has no terminal binding for ${agent.friendly_name || agent.id}; nothing was killed or retired: ${result.reason}`)
+        return
+      }
       await markAgentDeadAndRetire(agent.id, 'kill-session')
       // Killing the parent ends its native subagents too, but this handler has
       // not observed that — it has observed that it asked. The daemon's next

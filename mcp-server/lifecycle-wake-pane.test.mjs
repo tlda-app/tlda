@@ -47,14 +47,44 @@ writeFileSync(join(CONFIG_DIR_FIXTURE, 'daemon.yaml'), [
 
 const { __setFleetTransportForTest, handleFleetTool } = await import('./fleet-tools.mjs')
 
+let lifecycleReply = { agent: 'agent-x' }
 __setFleetTransportForTest({
   // The wake RPC itself succeeds — the pane read is what fails.
   durable: async (operation, payload) => {
-    assert.equal(operation, 'spawn')
+    assert.ok(['spawn', 'hibernate-session', 'kill-session', 'reanimate'].includes(operation))
     assert.equal(payload.agent, 'agent-x')
-    return { agent: 'agent-x' }
+    return lifecycleReply
   },
   ephemeral: async (operation) => { throw new Error(`unexpected ephemeral operation ${operation}`) },
+})
+
+test('queued lifecycle actions report an unconfirmed operation rather than completion', async () => {
+  lifecycleReply = { ok: true, queued: true, operation_id: 'lifecycle-queued-control' }
+  try {
+    for (const action of ['wake', 'hibernate', 'kill', 'reanimate']) {
+      const result = await handleFleetTool('lifecycle', { action, agent: 'agent-x' })
+      assert.equal(result.isError, true, `${action} must not confirm a queued action`)
+      assert.match(result.content[0].text, /queued.*completion.*unconfirmed/i)
+      assert.match(result.content[0].text, /lifecycle-queued-control/)
+      assert.match(result.content[0].text, /Do not re-send/)
+      assert.doesNotMatch(result.content[0].text, new RegExp(`^${action} agent-x\\.`))
+    }
+  } finally {
+    lifecycleReply = { agent: 'agent-x' }
+  }
+})
+
+test('confirmed absent sessions are described as already absent', async () => {
+  lifecycleReply = { ok: true, already_unavailable: true, reason: 'tmux session already absent' }
+  try {
+    for (const action of ['hibernate', 'kill']) {
+      const result = await handleFleetTool('lifecycle', { action, agent: 'agent-x' })
+      assert.equal(result.isError, undefined)
+      assert.match(result.content[0].text, /session was already absent/)
+    }
+  } finally {
+    lifecycleReply = { agent: 'agent-x' }
+  }
 })
 
 test('a wake whose terminal cannot be read is unverified, not confirmed', async () => {

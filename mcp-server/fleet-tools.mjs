@@ -5141,6 +5141,12 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const payload = args.action === 'wake' ? { agent: args.agent, fresh: false } : { agent: args.agent };
       const data = await mcpFleetTransport.durable(transportType, payload);
       const label = data.agent || data.agent_id || args.agent;
+      if (data.queued) {
+        return {
+          content: [{ type: 'text', text: `Lifecycle ${args.action} for ${label} is queued; completion is unconfirmed as of ${new Date().toISOString()}.\noperation_id: ${data.operation_id}\nThe durable transport has not returned the handler's result. It will retry under this operation id and the action may execute later. Do not re-send.` }],
+          isError: true,
+        };
+      }
       if (data.error) {
         // A wake that did not work is where the parked-kickoff failure surfaces,
         // so this is exactly where the reader must be shown the terminal rather
@@ -5160,7 +5166,8 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       // agent with a live process that had never produced a turn, which is the
       // report that stopped people looking. Show the terminal.
       if (args.action !== 'wake') {
-        return { content: [{ type: 'text', text: `${args.action} ${label}.` }] };
+        const absent = data.already_unavailable ? ' The daemon confirmed the session was already absent.' : '';
+        return { content: [{ type: 'text', text: `${args.action} ${label}.${absent}` }] };
       }
       const pane = await capturePaneText(args.agent, 60);
       if (!pane.ok) {
