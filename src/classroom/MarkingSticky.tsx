@@ -220,6 +220,18 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     try { await action() } catch (failure) { setError((failure as Error).message) }
     finally { setBusy(false) }
   }
+  // "Save & next" is the moment a submission becomes Marked. Stepping alone
+  // moved the sticky on and left the gradebook row at Handed in: the server's
+  // grade route existed and nothing in the browser called it, so "Marked" was
+  // a status no action could reach. Save first, then record the status only
+  // when a marking was actually placed for this student, then step.
+  const saveAndNext = async () => {
+    if (pair) {
+      if (!await saveSticky()) return
+      if (hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) await classroomApi.grade(pair.assignmentId, pair.studentId)
+    }
+    await nav!.step(1)
+  }
   const returnWork = async () => {
     if (!pair || !await saveSticky()) return
     const saved = wrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)
@@ -250,7 +262,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     <div className="tlda-marking-panel-actions">
       <button type="button" disabled={disabled || index <= 0} onClick={() => void run(() => nav.step(-1))}>Previous</button>
       <span>{index + 1}/{total}</span>
-      <button type="button" disabled={disabled || index >= total - 1} onClick={() => void run(() => nav.step(1))}>Save &amp; next</button>
+      <button type="button" disabled={disabled || index >= total - 1} onClick={() => void run(saveAndNext)}>Save &amp; next</button>
       <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current) }}>Students</button>
     </div>
     <div ref={listHost} className="tlda-marking-panel-list tlda-scroll" />
