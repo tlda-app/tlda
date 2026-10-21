@@ -71,11 +71,12 @@ test('nowhere-found reports every base searched', () => {
   assert.equal(searched[1], fallback.projects)
 })
 
-// A launch in a project that declares no `agentConfigDir` inherits the
-// minter's CLAUDE_CONFIG_DIR, so its transcript lands in a lane the project
-// never names while the resume searched only the default base — a false
-// `cannot resume <agent>: session <id> is in no config base`. The transcript
-// existed the whole time; only the search was too narrow.
+// A launch in a project that declares no `agentConfigDir` inherits its
+// launcher's CLAUDE_CONFIG_DIR (the daemon process's own env), so its
+// transcript lands in a lane the project never names while the resume
+// searched only the default base — a false `cannot resume <agent>: session
+// <id> is in no config base`. The transcript existed the whole time; only the
+// search was too narrow.
 test('a session in an undeclared lane is found by the lane sweep', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-lane-sweep-'))
   const lane = path.join(home, '.tlda', 'configs', 'app')

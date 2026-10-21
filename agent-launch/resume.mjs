@@ -24,13 +24,13 @@ export function claudeProjectsBaseForConfig(config = {}) {
 }
 
 // Every lane bundle that holds claude transcripts, in both centers. A launch
-// whose project declares no `agentConfigDir` inherits the minter's
-// CLAUDE_CONFIG_DIR (spawnEnv only sets it when the project names a lane), so
-// its transcript lands in whatever lane the minter was on -- a lane the
-// project itself never names. The session is there; only the search was too
-// narrow. Read-only presence scan, same as every other candidate: nothing is
-// copied between bases, and this runs last so a configured or default hit
-// always wins.
+// whose project declares no `agentConfigDir` inherits its launcher's
+// CLAUDE_CONFIG_DIR (spawnEnv starts from the daemon process's own env and
+// only sets it when the project names a lane), so its transcript lands in
+// whatever lane the launcher was on -- a lane the project itself never names.
+// The session is there; only the search was too narrow. Read-only presence
+// scan, same as every other candidate: nothing is copied between bases, and
+// this runs last so a configured or default hit always wins.
 function laneSweepCandidates(home) {
   const out = []
   for (const configsRoot of ['configs', 'configs-team']) {
