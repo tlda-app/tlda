@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ClassroomStore, hashEnrollmentToken } from './classroom-store.mjs'
-import { classroomPrincipal } from '../routes/classroom.mjs'
+import { classroomPrincipal, requireClassroomDocumentAccess } from '../routes/classroom.mjs'
 import { CLASSROOM_SESSION_MS, EMBEDDED_CLASSROOM_COOKIE, classroomReaderCors, classroomSocketOriginAllowed,
   installClassroomReaderSessionRoutes, validatedReaderReturn } from './classroom-reader-session.mjs'
 
@@ -120,4 +120,37 @@ test('credentialed CORS is exact and cookie writes/socket origins are independen
   const sameOrigin = response(); let sameOriginNext = false; middleware(request, sameOrigin, () => { sameOriginNext = true })
   assert.ok(sameOriginNext)
   request.headers.origin = new URL(reader).origin; assert.equal(classroomSocketOriginAllowed(request), true)
+})
+
+test('denied configured HTML reader receives a 403 capture error; other callers retain JSON', () => {
+  const request = req({ referer: `${reader}app.html`, 'sec-fetch-dest': 'iframe' })
+  request.originalUrl = '/docs/submitted-control/homework.html?_tldaShape=shape:control'
+  request.params.name = 'submitted-control'
+  request.app.locals.classroomStore = { documentAccess: () => ({ restricted: true, allowed: false, submission: true }) }
+  request.app.locals.resolveClassroomPrincipal = () => null
+  const denied = response()
+  requireClassroomDocumentAccess(request, denied, () => assert.fail('denied page admitted'))
+  assert.equal(denied.code, 403)
+  assert.equal(denied.headers['Cache-Control'], 'private, no-store')
+  assert.match(denied.headers['Content-Security-Policy'], /^frame-ancestors https:\/\/reader.example.test;/)
+  assert.match(denied.body, /HTTP 403 from the classroom document access check, observed \d{4}-\d\d-\d\dT/)
+  assert.match(denied.body, /A submitted assignment is readable by the student who handed it in and by an instructor/)
+  assert.match(denied.body, /tlda-private-page-captured/)
+  for (const change of [
+    () => { request.headers.referer = 'https://attacker.example.test/app.html' },
+    () => { request.headers.referer = reader; request.headers['sec-fetch-dest'] = 'document' },
+    () => { request.headers['sec-fetch-dest'] = 'iframe'; request.originalUrl = '/docs/submitted-control/figure.svg' },
+  ]) {
+    change()
+    const ordinary = response()
+    requireClassroomDocumentAccess(request, ordinary, () => assert.fail('denied request admitted'))
+    assert.equal(ordinary.code, 403)
+    assert.equal(typeof ordinary.body.error, 'string')
+  }
+  request.app.locals.classroomStore.documentAccess = () => ({ restricted: true, allowed: true })
+  let admitted = false
+  const allowed = response()
+  requireClassroomDocumentAccess(request, allowed, () => { admitted = true })
+  assert.equal(admitted, true)
+  assert.equal(allowed.body, undefined)
 })

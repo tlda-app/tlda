@@ -5,13 +5,38 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { randomUUID } from 'node:crypto'
 import ts from 'typescript'
-import { privatePageCaptureScript } from '../server/lib/private-page-capture.mjs'
+import { privatePageCaptureScript, privatePageRefusalScript } from '../server/lib/private-page-capture.mjs'
 import { installPrivatePageCapture, sameCaptureIdentity, serializePrivatePage } from '../shared/private-page-capture.mjs'
 import { snapshotResources } from '../shared/html-snapshot-resources.mjs'
 
 const identity = { documentKey: 'submitted-control', file: 'homework.html', resolvedFile: 'homework.html', pageSha256: 'a'.repeat(64), build: null }
 const requestId = '01234567-89ab-4cde-8fab-0123456789ab'
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+test('refused page answers only its configured parent and page with one error and no snapshot', () => {
+  const host = new JSDOM('', { url: 'https://private.example/docs/submitted-control/homework.html', runScripts: 'outside-only' }).window
+  const replies = [], parent = { postMessage: (data, origin) => replies.push({ data, origin }) }
+  Object.defineProperty(host, 'parent', { value: parent })
+  const error = 'HTTP 403 from the classroom document access check, observed 2026-01-01T00:00:00.000Z: Access refused'
+  const script = privatePageRefusalScript({ parentOrigins: ['https://reader.example'], documentKey: identity.documentKey, file: identity.file, error })
+  host.eval(script.slice('<script>'.length, -'</script>'.length))
+  const send = (overrides = {}, origin = 'https://reader.example', source = parent) => host.dispatchEvent(new host.MessageEvent('message', {
+    source, origin, data: { type: 'tlda-private-page-capture', version: 1, requestId, identity, ...overrides },
+  }))
+  try {
+    send({}, 'https://attacker.example'); send({}, 'https://reader.example', {})
+    send({ requestId: 'bad' }); send({ identity: { ...identity, documentKey: 'another-submission' } })
+    send({ identity: { ...identity, file: 'another.html' } })
+    assert.equal(replies.length, 0)
+    send(); send()
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0].origin, 'https://reader.example')
+    assert.equal(replies[0].data.ok, false)
+    assert.equal(replies[0].data.error, error)
+    assert.equal(replies[0].data.snapshot, undefined)
+    assert.equal(sameCaptureIdentity(replies[0].data.identity, identity), true)
+  } finally { host.close() }
+})
 
 test('normal snapshots carry stylesheet font bytes and report missing resources', async () => {
   const host = new JSDOM('', { url: 'https://reader.example/' }).window
@@ -102,6 +127,9 @@ test('parent accepts only its frame/request identity and retires navigation/canc
     await tick(); assert.equal(settled, false)
     reply(request); assert.equal((await result).html, snapshot.html)
     reply(request); await tick(); assert.equal(settled, true)
+    const denied = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
+    reply(sent.at(-1).data, { ok: false, snapshot: undefined, error: 'HTTP 403 from the classroom document access check, observed 2026-01-01T00:00:00.000Z: Access refused' })
+    await assert.rejects(denied, /HTTP 403.*observed 2026-01-01.*Access refused.*No complete PDF was produced/)
     const moved = exported.capturePrivatePage(frame, identity, new host.AbortController().signal)
     reply(sent.at(-1).data, { identity: { ...identity, pageSha256: 'b'.repeat(64) } })
     await assert.rejects(moved, /no longer matches/)

@@ -12,3 +12,28 @@ export function privatePageCaptureScript(policy) {
   const json = JSON.stringify({ parentOrigins: policy.parentOrigins, identity }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
   return `<script>(${installPrivatePageCapture.toString()})(${json},${serializePrivatePage.toString()},${snapshotResources.toString()},${sameCaptureIdentity.toString()});</script>`
 }
+
+/** Report a denied navigation through the same capture error response, never a snapshot. */
+function installPrivatePageRefusal(policy) {
+  function receive(event) {
+    const message = event.data
+    if (event.source !== window.parent || !policy.parentOrigins.includes(event.origin)
+      || message?.type !== 'tlda-private-page-capture' || message.version !== 1
+      || typeof message.requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(message.requestId)
+      || message.identity?.documentKey !== policy.documentKey || message.identity?.file !== policy.file) return
+    window.removeEventListener('message', receive)
+    window.removeEventListener('pagehide', stop)
+    // Echoing the requested identity correlates only this error. No page bytes
+    // were admitted, and this response cannot satisfy a successful capture.
+    event.source.postMessage({ type: 'tlda-private-page-captured', version: 1,
+      requestId: message.requestId, identity: message.identity, ok: false, error: policy.error }, event.origin)
+  }
+  const stop = () => window.removeEventListener('message', receive)
+  window.addEventListener('message', receive)
+  window.addEventListener('pagehide', stop, { once: true })
+}
+
+export function privatePageRefusalScript(policy) {
+  const json = JSON.stringify(policy).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+  return `<script>(${installPrivatePageRefusal.toString()})(${json});</script>`
+}

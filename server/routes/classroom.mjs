@@ -1,7 +1,7 @@
 import { Router, urlencoded } from 'express'
 import { ClassroomStore } from '../lib/classroom-store.mjs'
 import { extractToken, resolveIdentity, requireRead } from '../lib/auth.mjs'
-import { embeddedClassroomToken, installClassroomReaderSessionRoutes, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
+import { embeddedClassroomToken, installClassroomReaderSessionRoutes, sendClassroomReaderRefusal, validatedReaderReturn } from '../lib/classroom-reader-session.mjs'
 import { join } from 'node:path'
 import { zipSync } from 'fflate'
 import { buildClassroomExport } from '../lib/classroom-export.mjs'
@@ -276,13 +276,12 @@ export function requireClassroomDocumentAccess(req, res, next) {
     rememberCarrierAsCookie(req, res, principal)
     return next()
   }
-  // One refusal, one shape; the message names which of the two it is, because
-  // the next action differs — hand something in, or ask the student whose work
-  // this is.
   logClassroomRefusal(req, principal, req.params.name)
-  return res.status(403).json({ error: access.submission
+  const error = access.submission
     ? 'A submitted assignment is readable by the student who handed it in and by an instructor'
-    : 'Classroom solution access requires instructor access or a submitted assignment' })
+    : 'Classroom solution access requires instructor access or a submitted assignment'
+  if (sendClassroomReaderRefusal(req, res, error)) return
+  return res.status(403).json({ error })
 }
 
 // Rendered classroom work and its page metadata are read as the entitled

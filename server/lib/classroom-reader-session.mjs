@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { privatePageRefusalScript } from './private-page-capture.mjs'
 
 export const EMBEDDED_CLASSROOM_COOKIE = '__Host-tlda_classroom_embedded'
 export const CLASSROOM_SESSION_MS = 30 * 86400 * 1000
@@ -89,11 +90,29 @@ export function classroomSocketOriginAllowed(req) {
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char])
 const jsonScript = value => JSON.stringify(value).replace(/</g, '\\u003c')
 
-function privatePage(res, html, ancestors = "'none'", referrerPolicy = 'no-referrer', formAction = "'self'") {
+function privatePage(res, html, ancestors = "'none'", referrerPolicy = 'no-referrer', formAction = "'self'", title = 'Classroom login') {
   res.set('Cache-Control', 'private, no-store')
   res.set('Referrer-Policy', referrerPolicy)
   res.set('Content-Security-Policy', `frame-ancestors ${ancestors}; base-uri 'none'; form-action ${formAction}`)
-  return res.type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Classroom login</title>${html}`)
+  return res.type('html').send(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title>${html}`)
+}
+
+/** A configured reader can hear why capture failed without gaining document access. */
+export function sendClassroomReaderRefusal(req, res, reason) {
+  if (req.method !== 'GET' || req.headers?.['sec-fetch-dest'] !== 'iframe') return false
+  const parentOrigins = approvedReaderOrigins(req)
+  let parent, parts
+  try {
+    parent = new URL(req.headers.referer).origin
+    parts = new URL(req.originalUrl || req.url, requestOrigin(req)).pathname.split('/').map(decodeURIComponent)
+  } catch { return false }
+  const file = parts.slice(3).join('/')
+  if (!parentOrigins.includes(parent) || parts[1] !== 'docs' || parts[2] !== req.params?.name || !file.endsWith('.html')) return false
+  const error = `HTTP 403 from the classroom document access check, observed ${new Date().toISOString()}: ${reason}`
+  const policy = { parentOrigins: [parent], documentKey: req.params.name, file, error }
+  res.status(403)
+  privatePage(res, `<h1>Classroom document refused (HTTP 403)</h1><p>${escapeHtml(error)}</p>${privatePageRefusalScript(policy)}`, parent, 'no-referrer', "'none'", 'Classroom document refused')
+  return true
 }
 
 /** Mounted ahead of the principal gate; GET never spends the handoff. */
