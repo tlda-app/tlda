@@ -6,6 +6,7 @@ import { execFile as execFileCb, spawnSync } from 'child_process'
 import { promisify } from 'util'
 import { atomicWrite } from '../../shared/atomic-write.mjs'
 import * as Y from 'yjs'
+import { diff } from '@codemirror/merge'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
 
 const execFileAsync = promisify(execFileCb)
@@ -161,9 +162,16 @@ function mergeText({ base, current, incoming, project, filePath }) {
 }
 
 function replaceYText(ytext, text) {
+  // Keep unchanged Yjs items: disconnected editors can still have deletions
+  // and insertions anchored to them. Recreating the whole file resurrects
+  // deleted text and moves offline insertions to a different place.
+  const changes = diff(ytext.toString(), text)
   ytext.doc?.transact(() => {
-    ytext.delete(0, ytext.length)
-    ytext.insert(0, text)
+    for (let i = changes.length - 1; i >= 0; i -= 1) {
+      const change = changes[i]
+      if (change.toA > change.fromA) ytext.delete(change.fromA, change.toA - change.fromA)
+      if (change.toB > change.fromB) ytext.insert(change.fromA, text.slice(change.fromB, change.toB))
+    }
   }, SERVER_ORIGIN)
 }
 
