@@ -12,7 +12,6 @@ import {
 } from 'tldraw'
 import { fleetSourceEditorProps } from '../../shared/shapes/fleet-panel-schema.mjs'
 import { normalizeSourceManifest, referencedRootsFromPaths } from '../../shared/source-manifest.mjs'
-import { log } from '../logger'
 import { remoteEditsStayOutOfHistory, viewSelectionGuard, vimEscapeBeforeCompletion, vimUndoRedoKeepingMode } from './source-editor-history'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { ChangeSet, Compartment, EditorState, Prec, Text } from '@codemirror/state'
@@ -20,6 +19,8 @@ import { EditorView, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, redo, undo } from '@codemirror/commands'
 import { getOriginalDoc, unifiedMergeView, updateOriginalDoc } from '@codemirror/merge'
 import * as Y from 'yjs'
+// @ts-expect-error — sync-core exports this at runtime but omits its internal API from declarations.
+import { ReconnectManager } from '@tldraw/sync-core'
 import { yCollab } from 'y-codemirror.next'
 import { vim, getCM, Vim, CodeMirror as CM5 } from '@replit/codemirror-vim'
 import { latex } from 'codemirror-lang-latex'
@@ -690,7 +691,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   const voiceStopRef = useRef<(() => void) | null>(null)
   const queueWriteRef = useRef<((text: string) => void) | null>(null)
   const flushWriteRef = useRef<(() => void) | null>(null)
-  const sourceRoomSocketRef = useRef<WebSocket | null>(null)
+  const sourceRoomSocketRef = useRef<{ send: (data: string) => boolean; close: () => void; readonly readyState: number } | null>(null)
+  const sourceRoomDisconnectReasonRef = useRef('Source room is not connected')
   const sourceRoomApplyingRemoteRef = useRef(false)
   // True only while a collaborator's update is being applied to the Y.Doc, which
   // dispatches it into the editor synchronously.
@@ -1223,16 +1225,28 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   // Writes are checkpoints, not a stream. Typing arms the idle boundary; the
   // click-out and leave-insert-mode boundaries flush it immediately.
+  const showSourceRoomDisconnected = () => {
+    setStatus('error')
+    setStatusText(`Not connected — new edits remain in this editor until it reconnects. ${sourceRoomDisconnectReasonRef.current}`)
+  }
+  const flushSourceRoom = () => {
+    if (!sourceRoomSocketRef.current?.send(JSON.stringify({ type: 'flush' }))) {
+      showSourceRoomDisconnected()
+      return
+    }
+    setStatus('syncing')
+    setStatusText('Syncing...')
+  }
   const queueWrite = () => {
     saveSeqRef.current += 1
     if (writeTimerRef.current) window.clearTimeout(writeTimerRef.current)
-    setStatus('dirty')
-    setStatusText('Sync pending...')
+    if (sourceRoomSocketRef.current?.readyState === WebSocket.OPEN) {
+      setStatus('dirty')
+      setStatusText('Sync pending...')
+    } else showSourceRoomDisconnected()
     writeTimerRef.current = window.setTimeout(() => {
       writeTimerRef.current = null
-      sourceRoomSocketRef.current?.send(JSON.stringify({ type: 'flush' }))
-      setStatus('syncing')
-      setStatusText('Syncing...')
+      flushSourceRoom()
     }, idleWriteMs())
   }
   queueWriteRef.current = queueWrite
@@ -1245,9 +1259,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     const text = fullSourceRef.current
     if (text === undefined) return
     saveSeqRef.current += 1
-    sourceRoomSocketRef.current?.send(JSON.stringify({ type: 'flush' }))
-    setStatus('syncing')
-    setStatusText('Syncing...')
+    flushSourceRoom()
   }
   flushWriteRef.current = flushWrite
 
@@ -1295,7 +1307,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
   useEffect(() => {
     if (!doc?.projectName || !cmHostRef.current || !file) return
     let cancelled = false
-    let roomSocket: WebSocket | null = null
+    let roomSocket: typeof sourceRoomSocketRef.current = null
     let roomDoc: Y.Doc | null = null
 
     async function loadSource() {
@@ -1353,72 +1365,111 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
         }
         const ydoc = new Y.Doc()
         const ytext = ydoc.getText('source')
-        const socket = new WebSocket(sourceSyncPath(doc!.projectName, sourcePath))
         roomDoc = ydoc
+        let synced = false
+        let initialized = false
+        let handleRoomMessage: (event: MessageEvent) => void = () => {}
+        let resolveInitial: (revision: string | null) => void
+        let rejectInitial: (error: Error) => void
+        const initialSync = new Promise<string | null>((resolve, reject) => {
+          resolveInitial = resolve
+          rejectInitial = reject
+        })
+        const timeout = window.setTimeout(() => {
+          if (!cancelled && !initialized) setStatusText(`Waiting for source room: ${file}...`)
+        }, 10000)
+        const disconnected = (reason: string) => {
+          synced = false
+          sourceRoomDisconnectReasonRef.current = `${reason} at ${new Date().toLocaleTimeString()}. Reconnecting.`
+          if (!cancelled) showSourceRoomDisconnected()
+        }
+        // Reuse the browser's existing reconnect policy. The room protocol is
+        // plain JSON, so it must not use the tldraw adapter's chunked framing.
+        const socket = {
+          _ws: null as WebSocket | null,
+          get readyState() { return synced ? this._ws?.readyState ?? WebSocket.CLOSED : WebSocket.CONNECTING },
+          send(data: string) {
+            if (!synced || this._ws?.readyState !== WebSocket.OPEN) return false
+            this._ws.send(data)
+            return true
+          },
+          close() {
+            reconnect.close()
+            window.clearTimeout(timeout)
+            this._ws?.close()
+            this._ws = null
+            rejectInitial(new Error('Source room closed'))
+          },
+          _closeSocket() {
+            this._ws?.close()
+            this._ws = null
+            disconnected('Source connection interrupted')
+            reconnect.disconnected()
+          },
+          _setNewSocket(ws: WebSocket) {
+            this._ws = ws
+            synced = false
+            let roomError: string | null = null
+            ws.addEventListener('open', () => reconnect.connected())
+            ws.addEventListener('close', event => {
+              if (cancelled || this._ws !== ws) return
+              disconnected(`${roomError ? `${roomError}. ` : ''}Source socket closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`)
+              reconnect.disconnected()
+            })
+            ws.addEventListener('error', () => {
+              if (cancelled || this._ws !== ws) return
+              disconnected('Source connection failed')
+              ws.close()
+              reconnect.disconnected()
+            })
+            ws.addEventListener('message', event => {
+              if (cancelled || this._ws !== ws) return
+              let message: any
+              try { message = JSON.parse(String(event.data)) } catch { return }
+              if (message?.type === 'error' && typeof message.message === 'string') roomError = message.message
+              if (message?.type === 'error' && !initialized) {
+                window.clearTimeout(timeout)
+                rejectInitial(new Error(typeof message.message === 'string' ? message.message : 'source room unavailable'))
+                socket.close()
+                return
+              }
+              if (message?.type !== 'sync' || typeof message.update !== 'string') {
+                handleRoomMessage(event)
+                return
+              }
+              window.clearTimeout(timeout)
+              const update = base64ToUint8(message.update)
+              const serverVector = Y.encodeStateVectorFromUpdate(update)
+              sourceRoomApplyingRemoteRef.current = true
+              sourceRoomRemoteUpdateRef.current = true
+              try { Y.applyUpdate(ydoc, update, 'source-room') } finally {
+                sourceRoomRemoteUpdateRef.current = false
+                sourceRoomApplyingRemoteRef.current = false
+              }
+              synced = true
+              if (!initialized) {
+                initialized = true
+                resolveInitial(typeof message.sourceRevision === 'string' ? message.sourceRevision : null)
+              } else {
+                // The same Y.Doc retains offline edits, including deletions.
+                // Exchange its missing state after merging the room snapshot;
+                // replacing the buffer here would lose local work and undo.
+                socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(Y.encodeStateAsUpdate(ydoc, serverVector)) }))
+                flushSourceRoom()
+              }
+            })
+          },
+        }
+        const reconnect = new ReconnectManager(socket, () => sourceSyncPath(doc!.projectName, sourcePath))
         roomSocket = socket
         sourceRoomSocketRef.current?.close()
         sourceRoomSocketRef.current = socket
-        const sourceRevision = await new Promise<string | null>((resolve, reject) => {
-          // A cold native checkout can outlive this notice. Keep listening so
-          // its eventual sync opens the editor instead of leaving it blank
-          // until the person reloads the page.
-          const timeout = window.setTimeout(() => {
-            if (!cancelled) setStatusText(`Waiting for source room: ${file}...`)
-          }, 10000)
-          const initialMessage = (event: MessageEvent) => {
-            let message: any
-            try { message = JSON.parse(String(event.data)) } catch { return }
-            if (message?.type === 'error') {
-              window.clearTimeout(timeout)
-              socket.removeEventListener('message', initialMessage)
-              reject(new Error(typeof message.message === 'string' ? message.message : 'source room unavailable'))
-              return
-            }
-            if (message?.type === 'sync' && typeof message.update === 'string') {
-              window.clearTimeout(timeout)
-              socket.removeEventListener('message', initialMessage)
-              sourceRoomApplyingRemoteRef.current = true
-              Y.applyUpdate(ydoc, base64ToUint8(message.update), 'source-room')
-              requestAnimationFrame(() => { sourceRoomApplyingRemoteRef.current = false })
-              resolve(typeof message.sourceRevision === 'string' ? message.sourceRevision : null)
-            }
-          }
-          socket.addEventListener('open', () => {
-            const sendLocalUpdate = (update: Uint8Array, origin: unknown) => {
-              if (origin === 'source-room') return
-              if (socket.readyState === WebSocket.OPEN) {
-                socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(update) }))
-                return
-              }
-              // The only place in this path that discards a keystroke without a
-              // trace. It should be unreachable: the editor is built after the
-              // room syncs, and the unmount closes the socket and destroys the
-              // doc in one synchronous block a keystroke cannot interleave with.
-              //
-              // But "I cannot construct it" is weaker than "it cannot happen",
-              // so it says so rather than being argued about. If this never
-              // fires, the argument is confirmed by the running system; if it
-              // ever fires, that is an edit which reached nowhere, from a real
-              // session, and we have the case nobody could construct.
-              log.warn('source-room', 'dropped a local update: socket not open', {
-                file, readyState: socket.readyState, bytes: update.length,
-              })
-            }
-            ydoc.on('update', sendLocalUpdate)
-          }, { once: true })
-          socket.addEventListener('message', initialMessage)
-          socket.addEventListener('error', () => {
-            window.clearTimeout(timeout)
-            socket.removeEventListener('message', initialMessage)
-            reject(new Error('source room unavailable'))
-          }, { once: true })
-          socket.addEventListener('close', (event) => {
-            window.clearTimeout(timeout)
-            socket.removeEventListener('message', initialMessage)
-            reject(new Error(`source room closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`))
-          }, { once: true })
+        ydoc.on('update', (update: Uint8Array, origin: unknown) => {
+          if (origin === 'source-room') return
+          if (!socket.send(JSON.stringify({ type: 'update', update: uint8ToBase64(update) }))) showSourceRoomDisconnected()
         })
-        const handleRoomMessage = (event: MessageEvent) => {
+        const sourceRevision = await initialSync
+        handleRoomMessage = (event: MessageEvent) => {
           let message: any
           try { message = JSON.parse(String(event.data)) } catch { return }
           if (message?.type === 'error' && typeof message.message === 'string') {
@@ -1456,10 +1507,8 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
             }
           }
         }
-        socket.addEventListener('message', handleRoomMessage)
         const text = ytext.toString()
         if (cancelled || !cmHostRef.current) {
-          socket.removeEventListener('message', handleRoomMessage)
           socket.close()
           ydoc.destroy()
           return
@@ -1636,7 +1685,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
 	  useEffect(() => {
 	    const view = cmViewRef.current
-	    if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing'
+    if (!view || !fullSourceRef.current || statusRef.current === 'dirty' || statusRef.current === 'syncing' || statusRef.current === 'error'
         || Date.now() < sourceScrollUntilRef.current || sourceDrivenPositionRef.current !== null) return
     const sourceWindow = sourceWindowForText(fullSourceRef.current, trackedAnchor.line || shape.props.line || 1)
     sourceWindowRef.current = sourceWindow
@@ -1662,7 +1711,7 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
 
   useEffect(() => {
     const nextFile = normalizeFile(trackedAnchor.file)
-    if (nextFile && nextFile !== file && statusRef.current !== 'dirty' && statusRef.current !== 'syncing') {
+    if (nextFile && nextFile !== file && statusRef.current !== 'dirty' && statusRef.current !== 'syncing' && statusRef.current !== 'error') {
       setFile(nextFile)
     }
   }, [file, trackedAnchor.file])

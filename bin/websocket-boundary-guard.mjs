@@ -335,15 +335,6 @@ const ALLOWED = {
       'and the Deepgram relay. Neither carries durable operations, so the outbox and ' +
       'request-response machinery in the library have nothing to do here.',
   },
-  'src/shapes/FleetSourceEditorShape.tsx': {
-    count: 1,
-    category: 'exception',
-    reason:
-      'Source editor Yjs protocol. This socket carries y-codemirror.next Y.Text ' +
-      'updates and an initial Yjs state update for one source file; it is not a ' +
-      'fleet operation stream and must not replay durable outbox messages through ' +
-      'the fleet request-response transport.',
-  },
   'server/lib/build-transport.mjs': {
     count: 1,
     category: 'exception',
