@@ -2693,6 +2693,34 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // The distance is reveal's own configured viewDistance rather than a
     // literal -- and when reveal does not state one we load the target alone
     // rather than inventing a number. Unloading is deliberately left to reveal.
+    // Run done once every img in the current slide has finished loading
+    // (or failed), promoting a still-lazy data-src first, within maxMs.
+    function whenCurrentSlideImagesLoaded(maxMs, done) {
+      var section = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+      var imgs = section ? Array.prototype.slice.call(section.querySelectorAll('img')) : [];
+      var pending = 0;
+      var finished = false;
+      var timer = null;
+      function finish() {
+        if (finished) return;
+        finished = true;
+        if (timer) clearTimeout(timer);
+        done();
+      }
+      function one() { pending -= 1; if (pending <= 0) finish(); }
+      for (var i = 0; i < imgs.length; i++) {
+        var img = imgs[i];
+        if (!img.getAttribute('src') && img.getAttribute('data-src')) img.setAttribute('src', img.getAttribute('data-src'));
+        if (!img.getAttribute('src')) continue;
+        if (img.complete && img.naturalWidth > 0) continue;
+        pending += 1;
+        img.addEventListener('load', one, { once: true });
+        img.addEventListener('error', one, { once: true });
+      }
+      if (pending <= 0) { finish(); return; }
+      timer = setTimeout(finish, maxMs);
+    }
+
     function loadSlidesNear(pages, index) {
       if (!Reveal.loadSlide || !pages || !pages.length) return;
       var config = Reveal.getConfig ? Reveal.getConfig() : null;
@@ -2824,8 +2852,27 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             });
           } catch (scrollError) { /* report still goes out; the box shows where we are */ }
         }
-        setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
-        setTimeout(reportSlideHeight, 50);
+        // Capture hold only (the scrollIntoView flag is walk-only): answer
+        // when the addressed slide's images have loaded, not 50 ms after the
+        // address. The walk publishes the frame for a native screenshot as
+        // soon as this report arrives, and a lazily loaded figure that is
+        // still in flight screenshots as an empty body under its bullets.
+        // Measured 2026-10-21 on Skip's quality-assurance deck: the 1 MB
+        // coverage figure (sb-5-3, 9,608 points) came back empty in capture
+        // after capture while the 11 KB one beside it rendered; both are
+        // complete on disk and served. Bounded: a figure that never loads
+        // still gets its report, with whatever is there.
+        if (e.data.scrollIntoView === true) {
+          var gotoRequestId = e.data.requestId;
+          whenCurrentSlideImagesLoaded(10000, function() {
+            restoreStretchFigures();
+            reportFragmentState(gotoRequestId);
+            reportSlideHeight();
+          });
+        } else {
+          setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
+          setTimeout(reportSlideHeight, 50);
+        }
       }
       if (e.data.type === 'tlda-deck-layout') {
         // Arrives whenever the parent recomputes placement, including before
