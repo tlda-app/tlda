@@ -522,7 +522,12 @@ export async function runPreviewIntegration({
         linkedBookDir,
         courseDir,
         assets,
-        staticDir: join(staging, 'static'), log,
+        staticDir: join(staging, 'static'),
+        // The receiver serves exactly the tree it is sent, so a selection that
+        // stops naming an issued page would withdraw it. Carry the served static
+        // half, as the prepared installer does.
+        previousStaticDir: existsSync(join(staticDir, 'static')) ? join(staticDir, 'static') : null,
+        log,
       })
       // The app carries metadata and a shell, not another copy of the book.
       mkdirSync(join(staging, 'app'), { recursive: true })

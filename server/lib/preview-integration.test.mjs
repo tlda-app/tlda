@@ -360,6 +360,52 @@ test('static half regenerates the landing, carries selected outputs and zips, an
   assert.match(readFileSync(join(h.staticDir, 'static/book/chapters/a.html'), 'utf8'), /v3 after restart/)
 })
 
+// The watcher's receiver path delivers a complete tree: the receiver removes
+// every file the copy omits. A selection that stops naming an issued page must
+// still not withdraw it, so the served static half is carried into the next
+// publication, as the prepared installer already does.
+test('a selection change through the watcher keeps issued reference pages, their records and app entries', async t => {
+  assert.ok(existsSync(join(DIST, 'index.html')), 'run the client build before this integration test')
+  const h = harness()
+  const app = express()
+  app.use(createPreviewCopyReceiver({ staticDir: h.staticDir, secret: 'shhh', isPeer: () => true, log: { log() {}, warn() {} } }))
+  const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
+  t.after(() => server.close())
+  const base = {
+    courseDir: h.courseDir, projectsDir: h.projectsDir, storeRoot: h.storeRoot,
+    staticDir: h.staticDir, distDir: DIST, configDir: CONFIG,
+    receiverUrl: `http://127.0.0.1:${server.address().port}/api/preview-copy`, secret: 'shhh',
+    statePath: join(h.root, 'state.json'), log() {},
+  }
+  const reference = 'book/homework/hw-solutions.html'
+  const issued = await runPreviewIntegration(base)
+  assert.equal(issued.delivered, true)
+  const read = path => readFileSync(join(h.staticDir, path), 'utf8')
+  const pages = () => JSON.parse(read('static/page-info.json'))
+  const issuedReference = read(`static/${reference}`)
+  const issuedEntry = read(`app/${reference}`)
+  const issuedRecord = pages().find(page => page.file === reference)
+  assert.ok(issuedRecord, 'the first publication issues the reference page')
+  const issuedFiles = readdirSync(join(h.staticDir, 'static'), { recursive: true }).sort()
+
+  // The selection changes: the solutions are no longer selected, and a chapter moves.
+  const specPath = join(h.courseDir, 'bin', 'book-spec.json')
+  const spec = JSON.parse(readFileSync(specPath, 'utf8'))
+  spec.outputs = spec.outputs.filter(output => output.variant !== 'solutions')
+  writeFileSync(specPath, JSON.stringify(spec))
+  retainPage(h.storeRoot, 'a', 'chapters/a.qmd', 'v2', { buildId: 'v2build-1' })
+  assert.match(await firstWatcherPass(h, base), /pass: delivered/)
+
+  assert.match(read('static/book/chapters/a.html'), /a v2/, 'the selected chapter still moves')
+  assert.equal(read(`static/${reference}`), issuedReference, 'issued reference bytes persist')
+  assert.deepEqual(pages().find(page => page.file === reference), issuedRecord, 'its page record persists')
+  assert.equal(read(`app/${reference}`), issuedEntry, 'its app shell entry persists')
+  assert.deepEqual(JSON.parse(read('app/page-info.json')), pages())
+  assert.ok(JSON.parse(read('document-manifest.json')).pages.some(page => page.file === `static/${reference}`))
+  assert.deepEqual(readdirSync(join(h.staticDir, 'static'), { recursive: true }).sort(), issuedFiles,
+    'nothing withdrawn and nothing added beyond the selection')
+})
+
 test('unknown baseline and failed producers preserve exact state and leave inputs pending', async t => {
   const h = harness()
   t.after(() => rmSync(h.root, { recursive: true, force: true }))
