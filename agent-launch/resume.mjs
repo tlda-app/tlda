@@ -23,6 +23,35 @@ export function claudeProjectsBaseForConfig(config = {}) {
   return claudeProjectsBase()
 }
 
+// Every lane bundle that holds claude transcripts, in both centers. A launch
+// whose project declares no `agentConfigDir` inherits the minter's
+// CLAUDE_CONFIG_DIR (spawnEnv only sets it when the project names a lane), so
+// its transcript lands in whatever lane the minter was on -- a lane the
+// project itself never names. The session is there; only the search was too
+// narrow. Read-only presence scan, same as every other candidate: nothing is
+// copied between bases, and this runs last so a configured or default hit
+// always wins.
+function laneSweepCandidates(home) {
+  const out = []
+  for (const configsRoot of ['configs', 'configs-team']) {
+    const root = path.join(home, '.tlda', configsRoot)
+    let entries
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+      const agentConfigDir = path.join(root, entry.name)
+      const projectsBase = path.join(agentConfigDir, 'claude', 'projects')
+      if (!fs.existsSync(projectsBase)) continue
+      out.push({ kind: 'bundle', name: entry.name, agentConfigDir, projectsBase })
+    }
+  }
+  return out
+}
+
 // Which config base owns a session id: the configured one, the default one,
 // or neither. Per-lane agentConfigDir (live from the 2026-09-26 changeover)
 // moved new sessions into bundle trees while pre-changeover sessions stay
@@ -31,7 +60,7 @@ export function claudeProjectsBaseForConfig(config = {}) {
 // find the owning base and launch there, never copy transcripts between
 // bases. Presence (not content) is the test — the harness is the authority
 // on whether a file resumes, and this only answers where it would look.
-export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir = null, defaultBase = null } = {}) {
+export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir = null, defaultBase = null, laneSweepHome = null } = {}) {
   const configuredDir = typeof configuredAgentConfigDir === 'string' && configuredAgentConfigDir.trim()
     ? configuredAgentConfigDir.trim()
     : null
@@ -62,6 +91,7 @@ export function resolveClaudeSessionBase(sessionId, { configuredAgentConfigDir =
     agentConfigDir: null,
     projectsBase: claudeProjectsBase(defaultBase),
   })
+  candidates.push(...laneSweepCandidates(laneSweepHome || os.homedir()))
   const searched = []
   const seen = new Set()
   for (const candidate of candidates) {

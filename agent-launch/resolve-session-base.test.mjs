@@ -59,14 +59,54 @@ test('falls back to the default base when the configured base lacks the session'
 test('nowhere-found reports every base searched', () => {
   const agentConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-base-empty-'))
   const fallback = makeBase()
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-no-lanes-'))
   const { found, searched } = resolveClaudeSessionBase(SID, {
     configuredAgentConfigDir: agentConfigDir,
     defaultBase: fallback.projects,
+    laneSweepHome: emptyHome,
   })
   assert.equal(found, null)
   assert.equal(searched.length, 2)
   assert.ok(searched[0].endsWith(path.join('claude', 'projects')))
   assert.equal(searched[1], fallback.projects)
+})
+
+// A launch in a project that declares no `agentConfigDir` inherits the
+// minter's CLAUDE_CONFIG_DIR, so its transcript lands in a lane the project
+// never names while the resume searched only the default base — a false
+// `cannot resume <agent>: session <id> is in no config base`. The transcript
+// existed the whole time; only the search was too narrow.
+test('a session in an undeclared lane is found by the lane sweep', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-lane-sweep-'))
+  const lane = path.join(home, '.tlda', 'configs', 'app')
+  const laneProjects = path.join(lane, 'claude', 'projects', '-workspace-project')
+  fs.mkdirSync(laneProjects, { recursive: true })
+  const sessionPath = path.join(laneProjects, `${SID}.jsonl`)
+  fs.writeFileSync(sessionPath, '{"type":"session","sessionId":"x"}\n')
+  const fallback = makeBase()
+  const { found, searched } = resolveClaudeSessionBase(SID, {
+    defaultBase: fallback.projects,
+    laneSweepHome: home,
+  })
+  assert.ok(found, 'the session is present on disk and must be found')
+  assert.equal(found.kind, 'bundle')
+  assert.equal(found.name, 'app')
+  assert.equal(found.agentConfigDir, lane)
+  assert.equal(found.sessionPath, sessionPath)
+  assert.equal(searched[0], fallback.projects)
+})
+
+test('the lane sweep never outranks the default base', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-lane-sweep-order-'))
+  const laneProjects = path.join(home, '.tlda', 'configs', 'app', 'claude', 'projects', '-workspace-project')
+  fs.mkdirSync(laneProjects, { recursive: true })
+  fs.writeFileSync(path.join(laneProjects, `${SID}.jsonl`), '{"type":"session","sessionId":"x"}\n')
+  const fallback = makeBase()
+  const sessionPath = writeSession(fallback.projects, SID)
+  const { found } = resolveClaudeSessionBase(SID, { defaultBase: fallback.projects, laneSweepHome: home })
+  assert.ok(found)
+  assert.equal(found.kind, 'default')
+  assert.equal(found.sessionPath, sessionPath)
 })
 
 function centerTrees() {
@@ -120,10 +160,11 @@ test('findClaudeSession finds a default-tree session when projectsBase is omitte
   assert.equal(found.jsonlPath, sessionPath)
 })
 
-test('no configured dir searches only the default base', () => {
+test('no configured dir searches the default base first', () => {
   const fallback = makeBase()
   writeSession(fallback.projects, SID)
-  const { found, searched } = resolveClaudeSessionBase(SID, { defaultBase: fallback.projects })
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-no-lanes-'))
+  const { found, searched } = resolveClaudeSessionBase(SID, { defaultBase: fallback.projects, laneSweepHome: emptyHome })
   assert.ok(found)
   assert.equal(found.kind, 'default')
   assert.equal(searched.length, 1)
