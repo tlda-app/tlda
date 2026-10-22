@@ -2590,6 +2590,8 @@ function disconnectWhisperBridge() {
 
 let _deepgramWs = null
 let _deepgramReconnectTimer = null
+let _deepgramConnectDeadline = null
+const DEEPGRAM_CONNECT_TIMEOUT_MS = 10000
 let _deepgramRelayGeneration = 0
 let _deepgramRelayConnected = false
 let _deepgramRecognizerStatus = null // authoritative connected|idle|error from the bridge
@@ -3470,10 +3472,17 @@ function deepgramRelayAuthorityIsCurrent(generation) {
 
 function invalidateDeepgramRelayAuthority() {
   _deepgramRelayGeneration++
+  clearDeepgramConnectDeadline()
   if (_deepgramReconnectTimer !== null) {
     clearTimeout(_deepgramReconnectTimer)
     _deepgramReconnectTimer = null
   }
+}
+
+function clearDeepgramConnectDeadline(relay) {
+  if (!_deepgramConnectDeadline || (relay && _deepgramConnectDeadline.relay !== relay)) return
+  clearTimeout(_deepgramConnectDeadline.timer)
+  _deepgramConnectDeadline = null
 }
 
 function scheduleDeepgramReconnect(generation) {
@@ -3500,6 +3509,7 @@ function connectDeepgramBridge(generation) {
   if (_deepgramWs && (_deepgramWs.readyState === WebSocket.CONNECTING ||
                       _deepgramWs.readyState === WebSocket.OPEN)) return
   if (_deepgramWs) {
+    clearDeepgramConnectDeadline(_deepgramWs)
     _deepgramWs.onclose = null
     try { _deepgramWs.close() } catch {}
     _deepgramWs = null
@@ -3507,10 +3517,30 @@ function connectDeepgramBridge(generation) {
   try {
     _voiceHealthLabel = 'holding speech; not sending'
     if (_recording) showRecordingHud()
-    const relay = new WebSocket(deepgramBridgeUrl())
+    const bridgeUrl = deepgramBridgeUrl()
+    const relay = new WebSocket(bridgeUrl)
+    // The origin identifies the failing route without logging auth query params.
+    vlog('bridge WS connecting', { origin: new URL(bridgeUrl).origin, timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS })
     _timedAudioSupported = false
     _deepgramWs = relay
+    const timer = setTimeout(() => {
+      if (_deepgramConnectDeadline?.timer !== timer || _deepgramWs !== relay ||
+          !deepgramRelayAuthorityIsCurrent(generation)) return
+      clearDeepgramConnectDeadline(relay)
+      if (relay.readyState === WebSocket.OPEN) return
+      // Retire before close: a stalled handshake need not emit onclose promptly.
+      // Keep the mic and PCM backlog alive for the replacement connection.
+      _deepgramWs = null
+      _deepgramRelayConnected = false
+      relay.onclose = null
+      try { relay.close() } catch {}
+      vlog('bridge WS handshake timed out', { timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS })
+      showDontSpeak('holding speech; not sending')
+      scheduleDeepgramReconnect(generation)
+    }, DEEPGRAM_CONNECT_TIMEOUT_MS)
+    _deepgramConnectDeadline = { relay, timer }
     relay.onopen = () => {
+      clearDeepgramConnectDeadline(relay)
       if (_deepgramWs !== relay || !deepgramRelayAuthorityIsCurrent(generation)) {
         if (_deepgramWs === relay) _deepgramWs = null
         relay.onclose = null
@@ -3527,6 +3557,7 @@ function connectDeepgramBridge(generation) {
     }
     relay.onmessage = (event) => onDeepgramMessage(event, relay)
     relay.onclose = () => {
+      clearDeepgramConnectDeadline(relay)
       if (_deepgramWs !== relay) return
       _deepgramRelayConnected = false
       _deepgramWs = null
@@ -3540,7 +3571,9 @@ function connectDeepgramBridge(generation) {
     }
     relay.onerror = (err) => { vlog('bridge WS error', { message: err?.message || 'unknown' }) }
   } catch {
+    clearDeepgramConnectDeadline(_deepgramWs)
     _deepgramWs = null
+    scheduleDeepgramReconnect(generation)
   }
 }
 

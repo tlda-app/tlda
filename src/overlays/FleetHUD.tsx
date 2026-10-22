@@ -7,7 +7,7 @@
  * the main canvas (pans with the document); vertical position is fixed.
  * Pointer events pass through to the main canvas for non-fleet areas.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { react, useValue } from 'tldraw'
 import type { Editor, TLShape, TLShapeId, TLViewportId } from 'tldraw'
 import { CanvasClipPanel, syncCanvasClipPanelViewportCamera, type ClipBounds } from '../CanvasClipPanel'
@@ -525,6 +525,35 @@ export function FleetHUD({
   const hudCameraDivergedRef = useRef(false)
   const fleetBoundsTrackerRef = useRef<ReturnType<typeof createFleetBoundsTracker<any>> | null>(null)
   const gesturesEnabled = expanded && !!fleetBounds && docShapesReady && cameraReady
+
+  // A missing overlay is different from empty chat rows. Record committed root
+  // transitions immediately: the ten-second sampler can miss the whole outage.
+  // This observes the existing gates; it does not retain a HUD across an owner,
+  // page, or intentional visibility change.
+  const lastHudRenderStateRef = useRef('')
+  useLayoutEffect(() => {
+    const state = {
+      mounted: !!hudRef.current,
+      expanded,
+      hasBounds: !!fleetBounds,
+      docShapesReady,
+      cameraReady,
+      hasAnchor: !!hudAnchorRef.current,
+      deviceReady,
+      hasIdentity: !!identityId,
+    }
+    const signature = JSON.stringify(state)
+    if (signature === lastHudRenderStateRef.current) return
+    lastHudRenderStateRef.current = signature
+    log.metric('fleet-hud', 'committed HUD root state', state)
+    window.__livePerfProbe?.recordEvent('hud-root-state', state)
+  })
+  // Layout cleanup also observes a parent removing this entire component, before
+  // passive cleanup can stop the document's live-performance probe.
+  useLayoutEffect(() => () => {
+    log.metric('fleet-hud', 'HUD component unmounted', {})
+    window.__livePerfProbe?.recordEvent('hud-component-unmounted')
+  }, [])
 
   useEffect(() => {
     if (!identityId || !guideDeviceId) {
