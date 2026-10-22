@@ -524,8 +524,7 @@ function bufferActivity(agentId, evts) {
   // tmux_session so rpcCheckAlive / wake read "alive" from observed activity,
   // without a fleet-wide background demotion sweep.
   const activeDaemonKey = `${MACHINE_ID}:${ACTIVE_ENV}`
-  const activeBinding = permissionLedger.listProcessBindings().find(row =>
-    row.id === agentId && row.daemonKey === activeDaemonKey)
+  const activeBinding = permissionLedger.getProcessBinding(agentId, activeDaemonKey)
   if (activeBinding?.tmuxSession) alivenessCache.set(activeBinding.tmuxSession, true)
   const toolActivity = [...stampedEvents].reverse().find(event =>
     event?.tool && !String(event.tool).startsWith('_'))

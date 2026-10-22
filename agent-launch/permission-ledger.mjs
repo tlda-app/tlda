@@ -511,6 +511,13 @@ export class PermissionLedger {
       WHERE tmux_session IS NOT NULL AND dead = 0
       ORDER BY id
     `)
+    this._getProcessBinding = this.db.prepare(`
+      SELECT id, permission_grant, updated_at, source,
+        friendly_name, session_id, session_kind, session_path, tmux_session, model,
+        machine_id, env_name, daemon_key, terminal_capability, cwd, last_seen
+      FROM permission_grants
+      WHERE id = ? AND daemon_key = ? AND tmux_session IS NOT NULL AND dead = 0
+    `)
     this._upsert = this.db.prepare(`
       INSERT INTO permission_grants (id, permission_grant, updated_at, source)
       VALUES (?, ?, ?, ?)
@@ -540,6 +547,13 @@ export class PermissionLedger {
 
   listProcessBindings() {
     return this._list.all().map(row => this.parseRow(row))
+  }
+
+  getProcessBinding(id, daemonKey) {
+    // parseRow maps an empty daemon key to null; it cannot match a string key.
+    if (typeof id !== 'string' || typeof daemonKey !== 'string' || !daemonKey) return null
+    // Decode only the selected binding, so unrelated corrupt grants cannot fail this lookup.
+    return this.parseRow(this._getProcessBinding.get(id, daemonKey))
   }
 
   parseRow(row) {
