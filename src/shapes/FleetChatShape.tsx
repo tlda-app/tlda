@@ -76,7 +76,7 @@ import { TERMINAL_GLYPH_PATHS, TERMINAL_GLYPH_UNAVAILABLE_PATH, TERMINAL_GLYPH_V
 import { labelsForAgent } from '../../shared/fleet-labels.mjs'
 import { runtimeStatusName } from '../../shared/fleet-runtime-status.mjs'
 import { ACTIVITY_DELIVERY_STAGES } from '../../shared/activity-delivery-counters.mjs'
-import { formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
+import { formatFleetAgentModel, formatFleetAgentSpawnOptions } from './FleetAgentDirectoryModel'
 import { useFleetAgents, useFleetChatAgents, useFleetEvents, useFleetIdentity, useFleetTasks, useFleetThinking, useFleetCompacting, useFleetContext, useFleetStatusTargets, useFleetFilterHasMatchingAgent, useSuggestions, clearGroup, sendMessage, receiveFilterEvents, resolveFleetAgentLabelIds, injectOptimisticEvent, updateOptimisticEvent, removeOptimisticEvent, searchFleet } from '../fleet-data-adapter'
 import { rankSearchResults } from '../fleet/search-query'
 import { semanticSearchRequest, threadSearchRequest, threadWindow } from '../fleet/thread-search-request.mjs'
@@ -1015,15 +1015,18 @@ function drillGradeIcon(g: string | null): string {
   return '🔴' // drifts / drifts-at-<stage> / anything else
 }
 
-function SkillHoverPane({ agentId, agentName, anchorRect, onMouseEnter, onMouseLeave }: {
+function SkillHoverPane({ agentId, agentName, agentMetadata, anchorRect, onMouseEnter, onMouseLeave }: {
   agentId: string
   agentName: string
+  agentMetadata?: any
   anchorRect: { left: number; bottom: number; top: number }
   onMouseEnter: () => void
   onMouseLeave: () => void
 }) {
   const [data, setData] = useState<SkillState | null>(null)
   const [loading, setLoading] = useState(true)
+  const model = formatFleetAgentModel(agentMetadata?.model)
+  const spawnOptions = formatFleetAgentSpawnOptions(agentMetadata)
 
   useEffect(() => {
     let cancelled = false
@@ -1065,6 +1068,10 @@ function SkillHoverPane({ agentId, agentName, anchorRect, onMouseEnter, onMouseL
       onPointerDown={stopEventPropagation}
     >
       <div className="fleet-skill-hover-head">{agentName}</div>
+      <div className="fleet-skill-hover-section">
+        <div>model: {model || 'not recorded'}</div>
+        <div>options: {spawnOptions.length ? spawnOptions.join(' · ') : 'not recorded'}</div>
+      </div>
       {loading && <div className="fleet-skill-hover-empty">…</div>}
       {empty && <div className="fleet-skill-hover-empty">no skill activity yet</div>}
       {cards.length > 0 && (
@@ -1988,6 +1995,7 @@ function agentRenderSignature(agent: any) {
     agent.metadata?.inPlanMode,
     agent.metadata?.permission_mode,
     agent.metadata?.planModeType,
+    agent.metadata?.model,
     agent.metadata?.modelOptions,
     agent.metadata?.effort,
     agent.metadata?.launchWarnings,
@@ -8006,6 +8014,7 @@ function FleetChatInner({ shape }: { shape: any }) {
             <SkillHoverPane
               agentId={skillHover.agentId}
               agentName={skillHover.agentName}
+              agentMetadata={agentById.get(skillHover.agentId)?.metadata}
               anchorRect={skillHover.rect}
               onMouseEnter={() => { if (skillHideTimerRef.current) { clearTimeout(skillHideTimerRef.current); skillHideTimerRef.current = null } }}
               onMouseLeave={() => setSkillHover(null)}

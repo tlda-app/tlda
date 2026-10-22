@@ -10,6 +10,7 @@ export function chatAgentSignature(agents: any[]): string {
     a.metadata?.inPlanMode,
     a.metadata?.permission_mode,
     a.metadata?.planModeType,
+    a.metadata?.model,
     a.metadata?.modelOptions,
     a.metadata?.effort,
     a.metadata?.launchWarnings,
