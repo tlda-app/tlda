@@ -710,6 +710,44 @@ export function createSourceRoomDaemon({
       if (mode === '120000') throw new Error(`${project}:${filePath}: materialized symbolic link cannot become a regular live-room file`)
       const current = present ? workingValue(room.paths.working) : { present: false, text: '' }
       if (current.present !== present) throw new Error(`${project}:${filePath}: materialized presence changed before room adoption`)
+      // TYPING IN AN OPEN EDITOR IS NOT OVERWRITTEN HERE. A requested write
+      // through the accept carrier — an agent's push, another editor's 'theirs',
+      // a CLI save — is materialized unconditionally by `submitRoomFiles`: it
+      // writes the file and calls this, and `canMaterialize` is not consulted
+      // for a requested path. The `replaceYText` below then replaces the shared
+      // document, and for a CONNECTED editor that is destruction: its edits are
+      // already in this shared text, so there is no second copy to merge them
+      // back from. (A disconnected client is different, and is why the replace
+      // exists: its edits live in its own Y.Doc and return on reconnect with
+      // their positions intact — `source-room-offline-merge.test.mjs`.)
+      //
+      // Measured on 2026-10-22 on `stale-editor-concentration-0330`, twice: a
+      // sentence typed into an open editor — confirmed present in the room's
+      // working file, so the room had it — was gone from the buffer seconds
+      // after a carrier write to the same file, and appeared in no commit and
+      // no reflog of the room's repository.
+      //
+      // So with someone connected, the room's text is dropped only when the
+      // bytes arriving ARE that text, or when the room has already published
+      // what it holds — then the writing is in history and the newer accepted
+      // content is the right thing to show. Otherwise the room keeps its text,
+      // says it is holding, and its armed flush publishes or merges it against
+      // the new head through `reconcileRoomToRevision`, which is the path the
+      // editor's conflict controls already exist for.
+      const held = roomValue(room)
+      const unsaved = !temporary && room.clients.size > 0 && present
+        && !sameValue(held, current) && !roomPublished(room, held)
+      if (unsaved) {
+        room.workingPresent = held.present
+        if (acceptedRevision !== undefined) room.heldRevision = acceptedRevision
+        // Put the room's own text back in its working file: the bytes just
+        // written there are already in the accepted revision, so nothing is
+        // lost by restoring what the person is looking at.
+        persistRoom(room)
+        void noteRoomIsHolding(room, `${filePath} was written elsewhere while the live editor held unsaved text; the editor's text is retained`)
+        announcePending(room, `the live editor retains unpublished changes to ${filePath}`)
+        return
+      }
       if (room.timer) clearTimeout(room.timer)
       room.timer = null
       room.submission = null
