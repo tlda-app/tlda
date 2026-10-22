@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 5
+export const WALK_VERSION = 6
 
 export interface LinearLayoutRect {
   top: number
@@ -569,6 +569,16 @@ declare global {
 export function isLinearizeRequested(): boolean {
   try {
     return new URLSearchParams(window.location.search).get('linearize') === '1'
+  } catch {
+    return false
+  }
+}
+
+/** A capture uses only the walk's clone, so other HTML pages are unused. */
+export function isLinearizeCaptureRequested(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('linearize') === '1' && params.get('captureHold') === '1'
   } catch {
     return false
   }

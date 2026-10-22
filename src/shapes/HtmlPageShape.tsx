@@ -43,6 +43,7 @@ import { documentBase, FILES_BASE } from '../pageSource'
 import { resolveShapeUrlForCurrentPage, resolveShapeUrlForServeBase } from '../shapeUrlBase'
 import { ProjectContext, PanelContext } from '../PanelContext'
 import { previewShapeUrl } from '../hooks/docVersionReload'
+import { isLinearizeCaptureRequested } from '../linearizeDeckExport'
 import { ExportPlayback } from '../recording/exportPlayback'
 import { presentationPath } from '../presentationRoute'
 import { clearHtmlHeadingOutline, setHtmlHeadingOutline } from '../htmlHeadingOutline'
@@ -669,6 +670,9 @@ export class HtmlPageShapeUtil extends BaseBoxShapeUtil<any> {
   }
 
   component(shape: any) {
+    // The capture walks its own clone. Loading the canvas and writing decks
+    // as well repeats Reveal layout and can starve the clone's navigation reply.
+    if (isLinearizeCaptureRequested()) return null
     return <SpatialLodHtmlPage shape={shape} />
   }
 
