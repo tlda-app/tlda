@@ -135,6 +135,17 @@ const ALLOWED = {
   // shipped both ends of a severed wire more than once while every unit test
   // stayed green.
 
+  'bin/room-conflict-repro.mjs': {
+    count: 1,
+    category: 'wire test',
+    reason: 'Opens /source-sync/<project>/<file> and speaks the source room\'s own protocol — the Yjs '
+      + 'update frames and the `flush` and `status` messages the browser editor exchanges — to count the '
+      + 'conflict statuses one typist provokes with nobody else in the file. Fleet transport carries the '
+      + 'fleet envelope and acknowledgment protocol, not this one, and the subject here is exactly what '
+      + 'the room sends back over this socket: routed through the library, the check could no longer fail '
+      + 'for the defect it exists to measure.',
+  },
+
   'server/lib/lexical-name-search-wire.test.mjs': {
     count: 1,
     category: 'wire test',
