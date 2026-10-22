@@ -59,7 +59,6 @@ import { buildModel, assertRoundTrip } from '../lib/outline/model.mjs'
 import { findTextNearSourceLine, sourceTextSpanToPdfSpans } from '../lib/synctex-query.mjs'
 import { compareHighlightFeedbackBySource, highlightFeedbackFromShape } from '../lib/highlight-feedback.mjs'
 import { inventoryPublicationHalves, inventoryRenderedDocuments } from '../lib/publication-inventory.mjs'
-import { resolveLiveProjectDocument } from '../lib/project-artifact-materializer.mjs'
 import { TASK_DOC_FILENAME, TASK_DOC_PROJECT_ID, STATUS_TASK_DOC_ROW_LIMIT, materializeTaskDocs } from '../lib/task-doc-materializer.mjs'
 import { clearCompilerCache } from '../lib/clear-compiler-cache.mjs'
 import { isCacheFailure } from '../../shared/cache-failure.mjs'
@@ -618,20 +617,23 @@ router.get('/:name', async (req, res) => {
 })
 
 // Resolve checkout files through their owning daemon; never infer identity from
-// a filename suffix. Stage a new local file before the ordinary settle carries it.
-async function stageClickedProjectFile(req, name, sourcePath) {
+// a filename suffix or replace current checkout bytes with an older upload.
+async function submitClickedProjectFile(req, name, sourcePath) {
   const absolute = String(sourcePath || '')
   if (!absolute.startsWith('/') || !/\.(md|markdown)$/i.test(absolute)) return null
   const send = req.app?.locals?.sendProjectSourceDaemon
   if (!send) return null
-  const answer = await send(name, 'project-git-remote', { operation: 'repo-path', path: absolute })
+  const answer = await send(name, 'project-git-remote', { operation: 'repo-path', path: absolute }).catch(error => {
+    console.warn(`[projects] clicked-file checkout lookup failed for ${name}, trying uploaded copy: ${error?.message || error}`)
+    return null
+  })
   if (!answer?.inRepo) return null
-  const staged = !answer.tracked || !answer.path
-  const tracked = staged
-    ? await send(name, 'project-git-remote', { operation: 'track-path', path: absolute })
-    : answer
-  if (!tracked?.tracked || !tracked.path) throw new Error(`${name}: could not stage clicked file ${absolute}`)
-  return { path: tracked.path, staged }
+  const adopted = await send(name, 'project-git-remote', { operation: 'adopt-document', path: absolute })
+  const submission = adopted?.submission
+  if (!adopted?.tracked || !adopted.path || !submission?.ok || !submission.revision) {
+    throw new Error(`${name}: clicked checkout document ${absolute} was not submitted: ${JSON.stringify(submission || adopted)}`)
+  }
+  return { path: adopted.path, staged: !answer.tracked, revision: submission.revision }
 }
 
 // An attachment's stored upload name is its stable identity in the destination
@@ -663,30 +665,7 @@ async function addClickedAttachment(req, name, body) {
   return { projectPath, added: true, revision: submitted.body.revision }
 }
 
-// A queued source transaction is not yet a document the reader can open. Wait
-// for the existing publication path and report its failure without opening a
-// placeholder or substituting a frozen copy.
-async function waitForClickedDocument(name, projectPath, revision, options) {
-  const lifecycle = await sourceLifecycleStore(name)
-  const git = await lifecycle.gitRepository()
-  const deadline = Date.now() + 120000
-  while (Date.now() < deadline) {
-    const head = await git.head(name)
-    const published = head && (!revision || head === revision || await git.isAncestor(revision, head))
-    if (published) {
-      const result = await resolveLiveProjectDocument({ project: name, projectPath, ...options })
-      if (result.ready) return result
-    }
-    const outcome = revision && lifecycle.listRevisionLifecycles(name).find(row => row.sourceRevision === revision)?.build
-    if (outcome && ['build_failed', 'partial', 'cancelled', 'superseded'].includes(outcome.state)) {
-      throw new Error(`${name}: adding ${projectPath} ended ${outcome.state}: ${JSON.stringify(outcome.result)}`)
-    }
-    await new Promise(resolve => setTimeout(resolve, 500))
-  }
-  throw new Error(`${name}: ${projectPath} did not become a live document within 120 seconds (submitted revision ${revision || 'checkout settle'})`)
-}
-
-// The filed-upload leg answers with the reader's contract: the column it
+// Both checkout and filed-upload legs answer with the reader's contract: the column
 // produces opens `/docs/<name>/<outputFile>`, and the docs route serves that
 // address from the project's live source through the same two resolvers this
 // waits on. The response must not answer on source occupancy alone, so it
@@ -814,12 +793,9 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
   try {
     const name = req.params.name
     if (!await readProject(name)) return res.status(404).json({ ok: false, error: `No project "${name}"` })
-    // A local-adopt failure (no binding, no daemon, a file git cannot
-    // stage) must not abort the request before the uploaded copy is filed.
-    const local = await stageClickedProjectFile(req, name, req.body?.sourcePath).catch(error => {
-      console.warn(`[projects] clicked-file local adopt failed for ${name}, trying uploaded copy: ${error?.message || error}`)
-      return null
-    })
+    // Once the checkout identifies the file, a failed submission is an error;
+    // falling back to the upload would silently replace the reader's source.
+    const local = await submitClickedProjectFile(req, name, req.body?.sourcePath)
     if (!local) {
       const filed = await submitClickedUploadToBranch(req, name, req.body)
       if (filed.ok) {
@@ -847,12 +823,15 @@ router.post('/:name/parts', requireOperatorWrite, async (req, res) => {
     }
     const attachment = local ? null : await addClickedAttachment(req, name, req.body)
     const projectPath = local?.path || attachment.projectPath
-    const result = await waitForClickedDocument(name, projectPath, attachment?.revision, {
-      sourcePath: req.body?.sourcePath,
+    const outputFile = markdownColumnFileForSource(projectPath)
+    await waitForServedDocument(name, projectPath, outputFile, local?.revision || attachment?.revision)
+    const result = liveDocumentForBranchPath({
+      project: name,
+      projectPath,
       title: req.body?.title,
       provenance: req.body?.provenance,
     })
-    res.json({ ok: true, ...result, adoption: local, branchAdd: attachment, outputFile: markdownColumnFileForSource(projectPath) })
+    res.json({ ok: true, ...result, adoption: local, branchAdd: attachment, outputFile })
   } catch (error) {
     res.status(error.status || 500).json({ ok: false, error: error?.message || String(error) })
   }

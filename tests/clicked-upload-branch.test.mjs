@@ -133,6 +133,26 @@ test('a non-markdown upload is refused before the branch is touched', async () =
   assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
 })
 
+test('a refused checkout submission never substitutes the older uploaded bytes', async () => {
+  const { app, calls } = stubApp()
+  const upload = writeUpload('1791406522606-current-notes.md', '# Older uploaded contents\n')
+  app.locals.sendProjectSourceDaemon = async (_name, _method, params) => {
+    if (params.operation === 'repo-path') return { inRepo: true, tracked: false, path: null }
+    if (params.operation === 'adopt-document') {
+      return { inRepo: true, tracked: true, path: 'scratch/current-notes.md', submission: { ok: false, status: 'WrongHead', head: 'newer-head' } }
+    }
+    throw new Error('checkout submission refused')
+  }
+  const res = await postParts(app, {
+    sourcePath: '/author/scratch/current-notes.md',
+    title: 'current-notes.md',
+    sourceUrl: upload.url,
+  })
+  assert.equal(res.status, 500)
+  assert.match(res.body.error, /WrongHead/)
+  assert.equal(calls.filter(([op]) => op === 'submitFiles').length, 0)
+})
+
 test('an upload outside the upload directory falls through to the legacy leg with a clear error', async () => {
   const { app, calls } = stubApp()
   const res = await postParts(app, {

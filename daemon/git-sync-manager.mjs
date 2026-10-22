@@ -834,6 +834,27 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     // can stage a file, so the request comes here. Skip's ruling on the untracked
     // click — `git add` it, then open it live.
     if (operation === 'track-path') return remotes.trackPath(params.path)
+    if (operation === 'adopt-document') {
+      if (item.sourceOwner) throw new Error(`projection ${project} cannot adopt a checkout document`)
+      if (!/\.(md|markdown)$/i.test(String(params.path || ''))) {
+        throw new Error(`${project}: clicked document is not Markdown`)
+      }
+      const tracked = await remotes.trackPath(params.path)
+      if (!tracked.inRepo || !tracked.tracked || !tracked.path) {
+        throw new Error(`${project}: could not stage clicked document ${params.path}`)
+      }
+      // Extend only this checkout's existing link-time selection. The server
+      // still derives its documents from the submitted branch; no stored
+      // server root list is introduced. Stage before selecting the new root.
+      const roots = record(project).documentRoots || []
+      if (roots.length && !roots.some(root => (root.path || root) === tracked.path)) {
+        bindSource(project, item.sourceDir, { documentRoots: [...roots, { path: tracked.path, format: 'markdown' }] })
+      }
+      // A staged addition outside the old closure has no watcher event. The
+      // click must submit it explicitly and return that transaction's result.
+      const submission = await submit(project)
+      return { ...tracked, submission }
+    }
     if (params.name === 'tlda') throw new Error('The tlda transport remote is not a project remote')
     if (operation === 'add') return remotes.add(params.name, params.url)
     if (operation === 'delete') return remotes.delete(params.name)
