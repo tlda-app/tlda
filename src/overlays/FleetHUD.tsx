@@ -526,6 +526,132 @@ export function FleetHUD({
   const fleetBoundsTrackerRef = useRef<ReturnType<typeof createFleetBoundsTracker<any>> | null>(null)
   const gesturesEnabled = expanded && !!fleetBounds && docShapesReady && cameraReady
 
+  // Both helpers live outside the sampler below so that block stays plain
+  // JavaScript: `tests/fleet-hud-panel-visibility.test.mjs` compiles the
+  // production source of it verbatim into React's lifecycle, and a type
+  // annotation inside it would not run there.
+  const readHudViewportCamera = (): CameraLike | null => {
+    try { return mainEditor.getViewport(viewportId as TLViewportId).camera } catch { return null }
+  }
+  const hudFinite = (value: number | null | undefined) => (
+    typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : null
+  )
+  const hudFine = (value: number | null | undefined) => (
+    typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 10000) / 10000 : null
+  )
+  // Pan components round to whole pixels; the zoom keeps four decimals, because
+  // rounding it reports every camera as z:1 and the zoom is half of what a
+  // displacement means.
+  const hudCameraSample = (camera: CameraLike | null) => (camera ? {
+    x: hudFinite(camera.x), y: hudFinite(camera.y), z: hudFine(camera.z),
+  } : null)
+  // The numbers out of the layer's computed transform, not a matrix string: the
+  // point is to compare what the layer is painted at against the two cameras,
+  // and `matrix(a,b,c,d,e,f)` / `matrix3d(...)` carry that as scale and translate.
+  const hudLayerTransform = (value: string | null) => {
+    if (!value || value === 'none') return null
+    const parts = value.slice(value.indexOf('(') + 1, -1).split(',').map(part => Number(part.trim()))
+    if (parts.some(part => !Number.isFinite(part))) return null
+    if (value.startsWith('matrix3d') && parts.length === 16) {
+      return { scale: hudFine(parts[0]), x: hudFinite(parts[12]), y: hudFinite(parts[13]) }
+    }
+    if (parts.length === 6) return { scale: hudFine(parts[0]), x: hudFinite(parts[4]), y: hudFinite(parts[5]) }
+    return null
+  }
+  // WHETHER THE PANELS ARE ON THE SCREEN, ON A CLOCK OF ITS OWN.
+  //
+  // The other HUD instruments sample on triggers that stay true when the HUD is
+  // reported missing -- the committed-root record fires on gate transitions, the
+  // `fleet-hud-anchor` detector only re-evaluates when the main camera moves --
+  // so none of them can say whether the panels were on the screen. This asks
+  // that, on its own interval, alongside both cameras and the painted
+  // transform, so a stale viewport record and an actual displacement are
+  // distinguishable in one sample rather than inferred from two instruments.
+  //
+  // It writes a line only when the semantics change, so a pan writes nothing.
+  const lastHudVisibilityRef = useRef('')
+  useEffect(() => {
+    if (!expanded) return
+    const MAX_PANELS = 12
+    const sample = () => {
+      if (document.hidden) return
+      const root = hudRef.current
+      // Top-level panels only. Every shape node carries `data-shape-id`, and a
+      // panel can contain more of them (a document page inside one), so a flat
+      // query counts one panel several times and the visible count stops
+      // meaning anything. Keep nodes that are not inside another shape node.
+      const all = root ? [...root.querySelectorAll('[data-shape-id]')] : []
+      const top = all.filter(node => !node.parentElement?.closest('[data-shape-id]'))
+      const panels = top.slice(0, MAX_PANELS)
+      const rects = []
+      let onScreen = 0
+      for (const panel of panels) {
+        const rect = panel.getBoundingClientRect()
+        const visible = rect.width > 0 && rect.height > 0
+          && rect.left < window.innerWidth && rect.top < window.innerHeight
+          && rect.right > 0 && rect.bottom > 0
+        if (visible) onScreen += 1
+        // Bounded: at most MAX_PANELS entries of four rounded numbers, so the
+        // intersection verdict can be read back rather than taken on trust.
+        rects.push({ x: hudFinite(rect.left), y: hudFinite(rect.top), w: hudFinite(rect.width), h: hudFinite(rect.height), on: visible })
+      }
+      const expectedCamera = readFleetHudOverlayLayer(hudWm).camera
+      const actualCamera = readHudViewportCamera()
+      const comparable = !!actualCamera
+        && [actualCamera.x, actualCamera.y, actualCamera.z, expectedCamera.x, expectedCamera.y, expectedCamera.z].every(Number.isFinite)
+      const gap = comparable && actualCamera
+        ? Math.max(Math.abs(actualCamera.x - expectedCamera.x), Math.abs(actualCamera.y - expectedCamera.y))
+        : null
+      const gapZ = comparable && actualCamera ? Math.abs(actualCamera.z - expectedCamera.z) : null
+      // Zoom counts. The anchor detector next door treats dz past its own
+      // threshold as divergence, and a zoom-only mismatch displaces every panel
+      // just as thoroughly as a pan one. A missing or non-finite camera is
+      // unknown, not "fine".
+      const mismatch = gap === null || gapZ === null
+        ? null
+        : gap > HUD_CAMERA_DIVERGENCE_PX || gapZ > HUD_CAMERA_DIVERGENCE_Z
+      // The layer `applyViewportCameraToDom` writes, not the root: the root is
+      // untransformed, so reading it cannot tell a stale viewport record from a
+      // correctly painted layer.
+      const layer = root ? root.querySelector('.tl-html-layer.tl-shapes') : null
+      const layerTransform = hudLayerTransform(layer ? getComputedStyle(layer).transform : null)
+      const state = {
+        rootPresent: !!root,
+        panels: panels.length,
+        panelsTotal: top.length,
+        panelsTruncated: top.length > panels.length,
+        onScreen,
+        rects,
+        cameraGapPx: hudFinite(gap),
+        cameraGapZ: hudFine(gapZ),
+        cameraMismatch: mismatch,
+        expectedCamera: hudCameraSample(expectedCamera),
+        actualCamera: hudCameraSample(actualCamera),
+        layerPresent: !!layer,
+        layerTransform,
+      }
+      // Presence, counts and the threshold verdict only. Camera pixels and rect
+      // coordinates are reported but kept out of the signature, or a pan would
+      // write a line every second.
+      const signature = [state.rootPresent, state.panels, state.panelsTotal, state.onScreen, state.cameraMismatch, state.layerPresent].join('|')
+      if (signature === lastHudVisibilityRef.current) return
+      lastHudVisibilityRef.current = signature
+      // `log.metric` is the only sink here, on purpose. The live-performance
+      // probe's `recordEvent` posts immediately (`postLivePerf` in
+      // src/livePerfProbe.ts), so calling it per transition would upload from
+      // this timer; `log.metric` enqueues into the batched, queue-capped sink.
+      log.metric('fleet-hud', 'HUD panel visibility', state)
+    }
+    sample()
+    const timer = window.setInterval(sample, 1000)
+    const onVisibility = () => { if (!document.hidden) sample() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [expanded, hudWm, mainEditor, viewportId])
+
   // A missing overlay is different from empty chat rows. Record committed root
   // transitions immediately: the ten-second sampler can miss the whole outage.
   // This observes the existing gates; it does not retain a HUD across an owner,
