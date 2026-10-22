@@ -1912,6 +1912,16 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
     const rawText = conflictRawTextRef.current || view.state.doc.toString()
     const mergeDocs = conflictMergeDocs(rawText, side)
     if (!mergeDocs) {
+      // Held, with no markers in the document: there are no sides to split, so
+      // 'ours' is the plain statement "keep what I have" — publish this text
+      // against the head the room is holding against, which is what the
+      // 'resolved' control does. Without this the button did nothing at all:
+      // it fell through to the 'theirs' branch below and returned on the first
+      // test.
+      if (side === 'ours' && heldConflictFile === normalizeFile(file) && !choosingIncoming) {
+        resolveConflict()
+        return
+      }
       if (side !== 'theirs' || heldConflictFile !== normalizeFile(file) || choosingIncoming || !doc?.projectName) return
       const heldText = view.state.doc.toString()
       const generation = sourceLoadGenerationRef.current
@@ -2069,7 +2079,13 @@ function FleetSourceEditorComponent({ shape }: { shape: any }) {
       )}
       {currentFileConflicted && (
         <div className="fleet-source-editor-conflict" onPointerDown={stopEventPropagation}>
-          <button type="button" onClick={() => applyConflictSide('ours')} disabled={!sourceHasConflictMarkers && !conflictMergeActive}>ours</button>
+          {/* Enabled in the held state too, where there are no markers to split
+              and 'ours' means "publish what is in front of me" — the same
+              condition 'theirs' already uses. Measured on 2026-10-22 in the real
+              editor, held on a real collision: ours:disabled, theirs:enabled,
+              resolved:enabled. Skip, the same morning: "the 'ours' button is
+              unresponsive". */}
+          <button type="button" onClick={() => applyConflictSide('ours')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && heldConflictFile !== normalizeFile(file))}>ours</button>
           <button type="button" onClick={() => applyConflictSide('theirs')} disabled={choosingIncoming || (!sourceHasConflictMarkers && !conflictMergeActive && heldConflictFile !== normalizeFile(file))}>theirs</button>
           <button type="button" onClick={resolveConflict} disabled={choosingIncoming || !canResolveConflict}>resolved</button>
         </div>
