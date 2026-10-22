@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -21,7 +21,7 @@ assert.ok(construction)
 const shutdown = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'shutdown')
 assert.ok(shutdown)
 
-test('actual daemon construction wires ordinary Git to the worker without setting runGit', async t => {
+async function verifyDaemonArchiveExecution(t, documentFile) {
   const directory = await mkdtemp(path.join(tmpdir(), 'tlda-git-wiring-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const executor = createDaemonGitExecutor()
@@ -51,29 +51,54 @@ test('actual daemon construction wires ordinary Git to the worker without settin
 
   // Exercise the copied Git index/env and immutable proposal through the same
   // factory, rather than proving only that read-only commands can be delegated.
-  const git = args => observed('git', args, { cwd: directory, encoding: 'utf8' })
+  const git = (args, options = {}) => observed('git', args, { cwd: directory, encoding: 'utf8', ...options })
   const remote = path.join(directory, 'remote.git')
+  const before = '# Document\n\nBefore.\n\n![Figure](figure.svg)\n'
+  const after = '# Document\n\nAfter.\n\n![Figure](figure.svg)\n'
+  const figure = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><text>π</text></svg>\n')
   await git(['config', 'user.name', 'executor control'])
   await git(['config', 'user.email', 'executor@example.test'])
-  await writeFile(path.join(directory, 'main.md'), '# Document\n\nBefore.\n')
+  await writeFile(path.join(directory, documentFile), before)
+  await writeFile(path.join(directory, 'figure.svg'), figure)
   await writeFile(path.join(directory, 'notes.txt'), 'Unrelated tracked bytes.\n')
-  await git(['add', 'main.md', 'notes.txt'])
+  await git(['add', documentFile, 'figure.svg', 'notes.txt'])
   await git(['commit', '-qm', 'base'])
   await git(['init', '--bare', remote])
-  const edit = options.createProjectSync({ sourceDir: directory, project: 'document', daemonId: 'daemon', bindingId: 'document', remote, documentRoots: ['main.md'] })
+  const edit = options.createProjectSync({ sourceDir: directory, project: 'document', daemonId: 'daemon', bindingId: 'document', remote, documentRoots: [documentFile] })
   await edit.standOnWorkBranch()
-  await writeFile(path.join(directory, 'main.md'), '# Document\n\nAfter.\n')
+  await writeFile(path.join(directory, documentFile), after)
+  const settleCallStart = calls.length
   const proposed = await edit.editClusterSettled()
   assert.equal(proposed.ok, true)
-  assert.equal((await git(['--git-dir', remote, 'show', `${proposed.revision}:main.md`])).stdout, '# Document\n\nAfter.\n')
+  const settleCalls = calls.slice(settleCallStart)
+  const archiveCalls = settleCalls.filter(([file, args]) => file === 'git' && args[0] === 'archive')
+  const tarCalls = settleCalls.filter(([file]) => file === 'tar')
+  assert.ok(archiveCalls.length > 0)
+  assert.ok(tarCalls.length > 0, 'actual extraction must reach the existing worker')
+  for (const [, args] of archiveCalls) assert.equal(args.includes('--'), documentFile.endsWith('.qmd'), 'selective archives use an explicit pathspec; bulk archives do not')
+  for (const [, args, opts] of tarCalls) {
+    assert.equal(args.length, 4)
+    assert.equal(args[0], '-xf')
+    assert.equal(path.basename(args[1]), 'tree.tar')
+    assert.equal(args[2], '-C')
+    assert.equal(path.basename(args[3]), 'tree')
+    assert.deepEqual(opts, { timeout: 30000 })
+  }
+  assert.equal((await git(['--git-dir', remote, 'show', `${proposed.revision}:${documentFile}`])).stdout, after)
+  assert.deepEqual((await git(['--git-dir', remote, 'show', `${proposed.revision}:figure.svg`], { encoding: 'buffer' })).stdout, figure)
+  assert.deepEqual((await git(['--git-dir', remote, 'ls-tree', '-r', '--name-only', proposed.revision])).stdout.trim().split('\n').sort(), [documentFile, 'figure.svg'].sort())
   assert.equal((await git(['show', 'HEAD:notes.txt'])).stdout, 'Unrelated tracked bytes.\n')
+  assert.equal(await readFile(path.join(directory, 'notes.txt'), 'utf8'), 'Unrelated tracked bytes.\n')
   assert.equal((await git(['status', '--porcelain', '--untracked-files=no'])).stdout, '')
   assert.ok(calls.some(([, , opts]) => opts.env?.GIT_INDEX_FILE), 'the actual settle uses its copied index in the worker')
   // Proposal submission leaves the shared head unchanged; admission advances it.
   await git(['--git-dir', remote, 'update-ref', 'refs/tlda/source/document', proposed.revision])
   await edit.headChanged(proposed.revision)
   assert.equal((await git(['rev-parse', 'refs/tlda/fetched/document'])).stdout.trim(), proposed.revision)
-})
+}
+
+test('actual daemon factory uses the worker for bulk extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.md'))
+test('actual daemon factory uses the worker for selective extraction and preserves immutable source', t => verifyDaemonArchiveExecution(t, 'main.qmd'))
 
 test('actual shutdown closes the executor before stopping source watchers and exiting, without a drain claim', () => {
   const events = []

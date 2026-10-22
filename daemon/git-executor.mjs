@@ -63,7 +63,7 @@ export function createDaemonGitExecutor({
 
   function unavailable(dispatched, observed = failure) {
     const effect = dispatched
-      ? 'The invocation was dispatched; whether Git completed is unknown.'
+      ? 'The invocation was dispatched; whether the child process completed is unknown.'
       : 'This invocation was not dispatched.'
     const error = new Error(`Daemon Git executor ${observed.reason}, observed ${observed.observedAt} (thread ${observed.threadId ?? 'not started'})`
       + `${observed.detail ? `: ${observed.detail}` : ''}. ${effect} No automatic replay or fallback was performed; further executor calls are refused.`)

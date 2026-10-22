@@ -450,7 +450,7 @@ export function createGitProjectSync({
     try {
       if (!selectiveEligible) {
         await git(['archive', '--format=tar', `--output=${archive}`, workingCommit])
-        await execFile('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+        await execFileImpl('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
       }
       // Read the immutable tree once. The projection used to spawn `git
       // ls-tree <commit> -- <path>` twice per member below. A book-sized tree
@@ -526,7 +526,7 @@ export function createGitProjectSync({
           // archive without at least one path inside the selective path.
           if (!fresh.length) return
           await git(['archive', '--format=tar', `--output=${archive}`, workingCommit, '--', ...fresh])
-          await execFile('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+          await execFileImpl('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
           // A requested directory archives recursively: record every
           // descendant the extraction places, so the set — and the log count
           // below — stays exact instead of claiming only the directory.

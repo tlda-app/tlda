@@ -102,7 +102,7 @@ for (const failure of ['error', 'exit-zero', 'exit-nonzero', 'port-close', 'mess
     for (const result of results) {
       assert.equal(result.status, 'rejected')
       assert.equal(result.reason.outcomeUnknown, true)
-      assert.match(result.reason.message, /whether Git completed is unknown/)
+      assert.match(result.reason.message, /whether the child process completed is unknown/)
       assert.equal(result.reason.workerThreadId, 17)
     }
     worker.emit('exit', 23)
