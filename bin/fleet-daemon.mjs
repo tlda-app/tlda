@@ -2827,6 +2827,8 @@ async function handleServerMessage(msg, wsAttemptId) {
       echoed_connection_attempt_id: msg.connection_attempt_id || null,
     })
     _serverReady = true
+    // Reset old-connection offers before an await can let this connection send.
+    daemonDelivery.noteReady()
     serverProjects = await loadLocallyBoundProjects()
     applyProjectWorldOwnership('daemon-welcome')
     for (const project of msg.projects || msg.project_heads || []) {
@@ -2836,7 +2838,6 @@ async function handleServerMessage(msg, wsAttemptId) {
     }
     applyDaemonGrants(permissionLedger, daemonSpawnConfig)
     log.info(`connected work received: ${projects.length} projects`)
-    daemonDelivery.noteReady()
     sendActivityDeliveryMetrics('daemon-welcome')
     await reconcileJsonlProcessBindings('daemon-welcome')
     agentLiveness.declareAll()
