@@ -24,7 +24,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join } from 'node:path'
 import { reasonWithStack } from './child-output.mjs'
 import { boundPreviewIntegrationOptions, refreshPreviewFromIntegration } from './preview-integration.mjs'
-import { broadcastSignal, putShape, updateShape, emitGlobalEvent } from './sync-rooms.mjs'
+import { broadcastSignal, putShape, updateShape, emitGlobalEvent, getOrCreateRoom } from './sync-rooms.mjs'
 import { parse as parseYaml } from 'yaml'
 import { updateProject, getProjectsDir, listProjects, sourceLifecycleStore, projectDir, deleteProject, readProject } from './project-store.mjs'
 import { listArtifactCacheMisses } from './build-artifacts.mjs'
@@ -46,6 +46,45 @@ import { assemblePreviewCopy, copyBuildOutputToPreview, sendPreviewCopy } from '
 import { parseActorTrailers } from '../../shared/revision-actor-trailers.mjs'
 import { parseBuildTreeTrailer } from '../../shared/build-tree-trailers.mjs'
 import { parseGuardedSourcePinTrailer } from '../../shared/guarded-source-pin-trailers.mjs'
+import { markdownColumnFileForSource } from './document-columns.mjs'
+
+// Lazy Markdown has no compiled build to advance the doc-version sentinel.
+// After its source publishes, reload only existing live columns for that diff.
+// The room write reaches connected viewers and survives a later reconnect.
+async function refreshSourceOnlyMarkdownColumns(name, git, previousHead, sourceRevision) {
+  const { changed, deleted } = await git.diffRevisions(previousHead, sourceRevision)
+  const files = new Set([...changed, ...deleted]
+    .filter(path => /\.(md|markdown)$/i.test(path))
+    .map(path => markdownColumnFileForSource(path)))
+  if (!files.size) return
+  const room = await getOrCreateRoom(`doc-${name}`)
+  const timestamp = Date.now()
+  room.storage.transaction(txn => {
+    for (const id of txn.keys()) {
+      const shape = txn.get(id)
+      if (shape.typeName !== 'shape' || shape.type !== 'html-page'
+        || shape.meta?.temporaryMarkdownColumn !== true
+        || shape.meta.materializedDoc !== name
+        || !files.has(shape.meta.materializedFile)) continue
+      const url = shape.props.url
+      // A historical URL can retain the same materialized-file metadata.
+      // Only the live, project-relative route may follow the new source.
+      if (typeof url !== 'string' || !url.startsWith('/docs/')) continue
+      let pathname
+      try { pathname = decodeURIComponent(new URL(url, 'https://example.invalid').pathname) } catch { continue }
+      if (pathname !== `/docs/${name}/${shape.meta.materializedFile}`) continue
+      const hashIndex = url.indexOf('#')
+      const fragment = hashIndex < 0 ? '' : url.slice(hashIndex)
+      const base = hashIndex < 0 ? url : url.slice(0, hashIndex)
+      const queryIndex = base.indexOf('?')
+      const path = queryIndex < 0 ? base : base.slice(0, queryIndex)
+      const query = queryIndex < 0 ? '' : base.slice(queryIndex + 1)
+      const params = new URLSearchParams(query)
+      params.set('_tldaReload', String(timestamp))
+      txn.set(id, { ...shape, props: { ...shape.props, url: `${path}?${params}${fragment}` } })
+    }
+  })
+}
 
 /**
  * The actor a revision commit recorded about itself, read at publish.
@@ -973,6 +1012,15 @@ export async function publishBuildInstance(name, sourceRevision, acceptSeq, inst
       if (!incremental) {
         const rendered = replacedItems.includes('output')
         lifecycle.recordRevisionPhase(name, sourceRevision, 'build', rendered ? 'built' : 'not_required', { ok: true })
+        if (!rendered) {
+          try {
+            await refreshSourceOnlyMarkdownColumns(name, git, expectedHead, sourceRevision)
+          } catch (error) {
+            // Source already published. A viewer notification failure cannot
+            // honestly turn that successful publication into a build failure.
+            console.error(`[publish:${name}] Source ${sourceRevision} published, but live Markdown refresh from ${expectedHead || 'initial source'} failed at ${new Date().toISOString()}: ${error.message}`)
+          }
+        }
       }
       return { published: true, sourceRevision, previousHead: expectedHead }
     } catch (error) {

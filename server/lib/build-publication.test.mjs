@@ -7,6 +7,8 @@ import test from 'node:test'
 import { publishBuildInstance } from './build-dispatch.mjs'
 import { closeProjectStore, createProject, initProjectStore, sourceLifecycleStore } from './project-store.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
+import { closeAllRooms, getRecord, initSyncRooms, putShape } from './sync-rooms.mjs'
+import { DOC_VERSION_SENTINEL_ID, writeSentinel } from './sentinel.mjs'
 
 function instance(root, name, text) {
   const project = join(root, name)
@@ -87,6 +89,7 @@ test('a source-only publication advances the head without touching the published
   const skippedRoot = mkdtempSync(join(tmpdir(), 'tlda-build-so-skipped-'))
   const wipeRoot = mkdtempSync(join(tmpdir(), 'tlda-build-so-wipe-'))
   const name = 'paper'
+  initSyncRooms(root, { evictIdleRooms: false })
   try {
     await initProjectStore(root)
     createProject({ name, mainFile: 'main.md', format: 'markdown' })
@@ -98,6 +101,25 @@ test('a source-only publication advances the head without touching the published
     })
     await publishBuildInstance(name, rendered, 1, instance(builtRoot, name, 'the render'), [])
     assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'the render')
+
+    const roomName = `doc-${name}`
+    const live = {
+      id: 'shape:live-notes', typeName: 'shape', type: 'html-page',
+      parentId: 'page:page', index: 'a1', x: 120, y: -340, rotation: 0,
+      isLocked: true, opacity: 1,
+      props: { w: 800, h: 15431, source: 'notes.md', url: '/docs/paper/notes.html?t=17&view=wide?section=2#section%20one' },
+      meta: { temporaryMarkdownColumn: true, materializedDoc: name, materializedFile: 'notes.html', owner: 'reader' },
+    }
+    const untouched = [
+      { ...live, id: 'shape:pinned', props: { ...live.props, url: '/docs/paper/history/shadow-1234567/quarto/notes.html#section' } },
+      { ...live, id: 'shape:unchanged', props: { ...live.props, source: 'main.md', url: '/docs/paper/main.html' }, meta: { ...live.meta, materializedFile: 'main.html' } },
+      { ...live, id: 'shape:other-project', props: { ...live.props, url: '/docs/other/notes.html' }, meta: { ...live.meta, materializedDoc: 'other' } },
+      { ...live, id: 'shape:deck', meta: { ...live.meta, temporaryMarkdownColumn: false } },
+      { ...live, id: 'shape:external', props: { ...live.props, url: 'https://example.com/docs/paper/notes.html' } },
+    ]
+    for (const shape of [live, ...untouched]) await putShape(roomName, shape)
+    await writeSentinel(roomName, { commitHash: 'rendered', sourceRevision: rendered, acceptSeq: 1 })
+    const sentinel = await getRecord(roomName, DOC_VERSION_SENTINEL_ID)
 
     // The next revision changes only a file the render never reads.
     const notes = await git.acceptRevision({
@@ -123,6 +145,19 @@ test('a source-only publication advances the head without touching the published
     assert.equal(lifecycle.listRevisionLifecycles(name).find(item => item.sourceRevision === notes)?.build?.state,
       'not_required', 'a revision that did not render must not record itself as built')
 
+    const refreshed = await getRecord(roomName, live.id)
+    const refreshUrl = new URL(refreshed.props.url, 'https://example.invalid')
+    assert.match(refreshUrl.searchParams.get('_tldaReload'), /^\d+$/,
+      'the existing column must receive the reload token after its source publishes')
+    assert.equal(refreshUrl.searchParams.get('t'), '17')
+    assert.equal(refreshUrl.searchParams.get('view'), 'wide?section=2')
+    assert.equal(refreshUrl.hash, '#section%20one')
+    assert.deepEqual({ ...refreshed, props: { ...refreshed.props, url: live.props.url } }, live,
+      'refresh must preserve the existing shape, lock, metadata and geometry')
+    for (const shape of untouched) assert.deepEqual(await getRecord(roomName, shape.id), shape)
+    assert.deepEqual(await getRecord(roomName, DOC_VERSION_SENTINEL_ID), sentinel,
+      'source-only refresh must not advance the compiled build identity')
+
     // Counterfactual, closed 2026-09-29: the same publication with the default
     // item set used to wipe the live render — an empty staged output swapped
     // wholesale over it. The end-assembly-marker refusal now stops exactly
@@ -141,7 +176,20 @@ test('a source-only publication advances the head without touching the published
     assert.equal(refused.refused, true)
     assert.equal(readFileSync(join(root, name, 'output', 'artifact.txt'), 'utf8'), 'the render',
       'a marker-less full publish must refuse rather than wipe the live render')
+    assert.deepEqual(await getRecord(roomName, live.id), refreshed,
+      'a refused publication must not refresh the column')
+
+    // The actual source-only deletion does publish and must invalidate the
+    // old open page too; a late ancestor must then leave that URL alone.
+    const removed = await publishBuildInstance(name, after, 3, wiped, [], ['source'])
+    assert.equal(removed.published, true)
+    const deletedPage = await getRecord(roomName, live.id)
+    assert.notEqual(deletedPage.props.url, refreshed.props.url)
+    const stale = await publishBuildInstance(name, notes, 2, skipped, [], ['source'])
+    assert.equal(stale.published, false)
+    assert.deepEqual(await getRecord(roomName, live.id), deletedPage)
   } finally {
+    closeAllRooms()
     await closeProjectStore()
     for (const dir of [root, builtRoot, skippedRoot, wipeRoot]) rmSync(dir, { recursive: true, force: true })
   }
