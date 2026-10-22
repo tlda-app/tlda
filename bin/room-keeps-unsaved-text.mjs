@@ -116,11 +116,20 @@ const raced = inPage(`() => {
       const end = view.state.doc.length
       view.dispatch({ changes: { from: end, to: end, insert: ' ${MARKER} typed in the editor.' } })
       const peer = published.replace(/\\n*$/, '') + ' PEER-${MARKER} wrote the same line.\\n'
-      return fetch(api('/source-head')).then(r => r.json()).then(({ revision }) =>
+      // The head can move between reading it and pushing — the room may still
+      // be publishing an earlier edit — and a stale-base refusal is that race,
+      // not the behaviour under test. Re-read and try again.
+      const push = attempt => fetch(api('/source-head')).then(r => r.json()).then(({ revision }) =>
         fetch(api('/source-room/files'), {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ files: [{ path: ${JSON.stringify(FILE)}, content: peer }], sourceManifest: [${JSON.stringify(FILE)}], editedBy: 'peer-writer', expectedRevision: revision }),
-        }).then(res => res.json().then(body => ({ pushStatus: res.status, body, typedAt: end }))))
+        }).then(res => res.json().then(body => {
+          if (res.status === 409 && body && body.status === 'stale-base' && attempt < 4) {
+            return new Promise(r => setTimeout(r, 3000)).then(() => push(attempt + 1))
+          }
+          return { pushStatus: res.status, body, typedAt: end, attempts: attempt }
+        })))
+      return push(1)
     })
 }`)
 assert.ok(!raced.noView, 'the EditorView is not reachable from the DOM on this build, so nothing could be typed into the room')
