@@ -30,8 +30,8 @@ test('an old in-flight reload cannot release the new project hold; unmount drops
   const React = await import('react')
   const { createRoot } = await import('react-dom/client')
   const { useYjsSignals } = await import('../src/hooks/useYjsSignals')
-  const calls: Array<{ before: () => boolean | void; resolve: (value: { failedPages: number[] }) => void }> = []
-  Object.assign(globalThis, { __previewHookTest: { reloadPages: (...args: unknown[]) => new Promise(resolve => calls.push({ before: args[4] as () => boolean | void, resolve })) } })
+  const calls: Array<{ before: () => boolean | void; request: (id: string, url: string, sourceUrl: string) => void; resolve: (value: { failedPages: number[] }) => void }> = []
+  Object.assign(globalThis, { __previewHookTest: { reloadPages: (...args: unknown[]) => new Promise(resolve => calls.push({ before: args[4] as () => boolean | void, request: args[5] as (id: string, url: string, sourceUrl: string) => void, resolve })) } })
   function project(name: string) {
     let hash = `${name}-A`
     const listeners = new Set<() => void>()
@@ -84,9 +84,20 @@ test('an old in-flight reload cannot release the new project hold; unmount drops
   assert.equal(controls!.previewUpdatesPaused, true)
   assert.equal(controls!.pendingPreviewVersion, 'current-B')
   assert.ok(controls!.heldPreviewUrls)
+  await React.act(async () => controls.togglePreviewUpdates())
+  assert.equal(calls.length, 2)
+  await React.act(async () => {
+    assert.equal(calls[1].before(), true)
+    calls[1].request('shape:current-deck', '/current.html?_tldaReload=2', '/current.html?_tldaReload=1')
+    calls[1].resolve({ failedPages: [] })
+  })
+  assert.equal(controls!.previewUrls.get('shape:current-deck')?.url, '/current.html?_tldaReload=2')
+  assert.equal(current.editor.store.allRecords()[0].props.url, '/current.html?_tldaReload=1', 'reload URLs never reach the shared store')
+  await React.act(async () => controls.togglePreviewUpdates())
+  assert.equal(controls!.heldPreviewUrls?.get('shape:current-deck'), '/current.html?_tldaReload=2', 'pause captures the locally rendered URL')
   await React.act(async () => root.unmount())
   mounted = false
   assert.equal(current.listeners.size, 0)
   current.receive('current-C')
-  assert.equal(calls.length, 1, 'unmounted held updates must not start a replacement')
+  assert.equal(calls.length, 2, 'unmounted held updates must not start a replacement')
 })

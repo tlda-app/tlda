@@ -79,6 +79,9 @@ export function createHtmlFrameController(host: HTMLElement, options: {
     wanted = url
     const gen = ++generation
     discardStaging()
+    // Pausing an update requests the visible URL again. Cancel the hidden
+    // replacement and keep that frame, its state and its loaded resources.
+    if (active?.getAttribute('src') === url) return
     const isCurrent = () => !disposed && gen === generation
     if (!isCurrent()) return
     const frame = document.createElement('iframe')

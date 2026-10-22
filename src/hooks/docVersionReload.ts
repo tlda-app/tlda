@@ -1,4 +1,5 @@
 export type RenderedPage = { shapeId: string }
+export type PreviewUrl = { sourceUrl: string; url: string }
 
 type DocVersionReloadObserverOptions = {
   readHash: () => string | null
@@ -8,12 +9,15 @@ type DocVersionReloadObserverOptions = {
 }
 
 export type DocVersionReloadObserver = (() => void) & {
-  setPaused: (paused: boolean) => boolean
+  setPaused: (paused: boolean, replayCurrent?: boolean) => boolean
   dispose: () => void
 }
 
-export function previewShapeUrl(shapeId: string, url: string | undefined, heldUrls?: ReadonlyMap<string, string> | null) {
-  return heldUrls?.get(shapeId) ?? url
+export function previewShapeUrl(shapeId: string, url: string | undefined, heldUrls?: ReadonlyMap<string, string> | null, previewUrls?: ReadonlyMap<string, PreviewUrl>) {
+  const local = previewUrls?.get(shapeId)
+  // A server publication or an explicit Retry can advance the shared URL
+  // without a build sentinel. That advance supersedes the local override.
+  return heldUrls?.get(shapeId) ?? (local?.sourceUrl === url ? local?.url : url)
 }
 
 export function docVersionHashFromRecord(record: unknown): string | null {
@@ -87,10 +91,15 @@ export function createDocVersionReloadObserver({
   }
 
   return Object.assign(observe, {
-    setPaused(nextPaused: boolean) {
+    setPaused(nextPaused: boolean, replayCurrent = false) {
       if (!active) return false
       if (paused === nextPaused) return false
       paused = nextPaused
+      if (paused && replayCurrent && previousHash) {
+        pendingHash = previousHash
+        lastRequestedHash = null
+        onPendingChange?.(pendingHash)
+      }
       if (paused || pendingHash === null) return false
       const hash = pendingHash
       pendingHash = null

@@ -10,8 +10,8 @@ import type { ReloadResult } from '../editorSetup'
 import { deckReloadNowMs, deckReloadWallMs, emitDeckReloadTelemetry, type DeckReloadTrigger } from '../deckReloadTelemetry'
 import type { SvgDocument } from '../svgDocumentLoader'
 import { getPageRenderHash, getSvgText } from '../stores'
-import { createDocVersionReloadObserver, docVersionHashFromRecord, hasRenderedPageMismatch } from './docVersionReload'
-import type { DocVersionReloadObserver } from './docVersionReload'
+import { createDocVersionReloadObserver, docVersionHashFromRecord, hasRenderedPageMismatch, previewShapeUrl } from './docVersionReload'
+import type { DocVersionReloadObserver, PreviewUrl } from './docVersionReload'
 // @ts-ignore — vanilla JS module
 import { getDeviceId, getHumanId, whenDeviceReady } from '../fleet/fleet-data.mjs'
 import {
@@ -19,6 +19,8 @@ import {
   dispatchManagedAnnotationViewerRequest,
 } from '../wm/annotation-viewer-surface'
 import { HTML_PAGE_FORMATS } from '../../shared/document-formats.mjs'
+import { htmlIframeElements } from '../htmlIframeRegistry'
+import { htmlPageReloadUrl, withoutReloadToken } from '../html-page-navigation-helpers'
 
 type ProjectPartMarkdownShape = TLShape & {
   props: TLShape['props'] & { url?: string }
@@ -108,6 +110,14 @@ export function useYjsSignals({
   const [previewUpdatesPaused, setPreviewUpdatesPaused] = useState(false)
   const [pendingPreviewVersion, setPendingPreviewVersion] = useState<string | null>(null)
   const [heldPreviewUrls, setHeldPreviewUrls] = useState<ReadonlyMap<string, string> | null>(null)
+  const [previewUrls, setPreviewUrls] = useState<ReadonlyMap<string, PreviewUrl>>(new Map())
+  const previewUrlsRef = useRef(previewUrls)
+  const previewReloadGenerationRef = useRef(0)
+  const requestHtmlReload = useCallback((shapeId: string, url: string, sourceUrl: string) => {
+    const next = new Map(previewUrlsRef.current).set(shapeId, { sourceUrl, url })
+    previewUrlsRef.current = next
+    setPreviewUrls(next)
+  }, [])
   const [previewResuming, setPreviewResuming] = useState(false)
   const [previewProjectName, setPreviewProjectName] = useState(document.name)
   const currentDocumentRef = useRef(document)
@@ -117,14 +127,17 @@ export function useYjsSignals({
     setPreviewUpdatesPaused(false)
     setPendingPreviewVersion(null)
     setHeldPreviewUrls(null)
+    const urls = new Map<string, PreviewUrl>()
+    setPreviewUrls(urls)
     setPreviewResuming(false)
   }
 
+  useEffect(() => { previewUrlsRef.current = previewUrls }, [previewUrls])
   useEffect(() => { currentDocumentRef.current = document }, [document])
   useEffect(() => { previewPausedRef.current = false }, [document.name])
 
   const togglePreviewUpdates = useCallback(() => {
-    if (document.format !== 'slides' || previewResuming) return
+    if (document.format !== 'slides') return
     const paused = !previewPausedRef.current
     if (paused) {
       const pageIds = new Set(document.pages.map(page => page.shapeId))
@@ -132,13 +145,26 @@ export function useYjsSignals({
       for (const record of editorRef.current?.store.allRecords() ?? []) {
         const shape = record as unknown as { id: string; type?: string; props?: { url?: string }; meta?: { canonicalDeckShapeId?: string } }
         if (shape.type === 'html-page' && shape.props?.url &&
-          (pageIds.has(shape.id as TLShapeId) || pageIds.has(shape.meta?.canonicalDeckShapeId as TLShapeId))) urls.set(shape.id, shape.props.url)
+          (pageIds.has(shape.id as TLShapeId) || pageIds.has(shape.meta?.canonicalDeckShapeId as TLShapeId))) {
+          let url = previewShapeUrl(shape.id, shape.props.url, null, previewUrlsRef.current)!
+          // Hold the visible frame, including when a newer one is staging.
+          const frame = htmlIframeElements.get(shape.id)
+          if (frame?.src) {
+            const token = new URL(frame.src, window.location.href).searchParams.get('_tldaReload')
+            url = token ? htmlPageReloadUrl(url, Number(token)) : withoutReloadToken(url)
+          }
+          urls.set(shape.id, url)
+        }
       }
       setHeldPreviewUrls(urls)
     }
     previewPausedRef.current = paused
     setPreviewUpdatesPaused(paused)
-    const reloading = reloadObserverRef.current?.setPaused(paused) ?? false
+    const reloading = reloadObserverRef.current?.setPaused(paused, previewResuming) ?? false
+    if (paused) {
+      ++previewReloadGenerationRef.current
+      setPreviewResuming(false)
+    }
     if (!paused) {
       setPreviewResuming(reloading)
       if (!reloading) setHeldPreviewUrls(null)
@@ -159,6 +185,8 @@ export function useYjsSignals({
   }, [hasSynctex, document.name])
 
   const runFullDocumentReload = (editor: Editor, document: SvgDocument, firedHash: string, isCurrent: () => boolean) => {
+    const generation = ++previewReloadGenerationRef.current
+    const isLatest = () => isCurrent() && generation === previewReloadGenerationRef.current
     setPreviewResuming(true)
     clearLookupCache(document.name)
     sourceMap.clear()
@@ -170,17 +198,17 @@ export function useYjsSignals({
     // best-effort at fire handling and may postdate the firing advance when
     // builds land back to back.
     const telemetry = readReloadTriggerTelemetry(editor, firedHash)
-    reloadPages(editor, document, null, telemetry, () => {
-      if (!isCurrent()) return false
+    reloadPages(editor, document, null, telemetry,
+    () => isLatest() && !previewPausedRef.current, (shapeId, url, sourceUrl) => {
       setHeldPreviewUrls(null)
-      return true
+      requestHtmlReload(shapeId, url, sourceUrl)
     }).then(async result => {
-      if (!isCurrent()) return
+      if (!isLatest()) return
       setPreviewResuming(false)
       onReloadResult?.(result)
       lookupSnapshotRef.current = hasSynctex ? await loadLookup(document.name) : null
     }).catch((e) => {
-      if (!isCurrent()) return
+      if (!isLatest()) return
       setHeldPreviewUrls(null)
       setPreviewResuming(false)
       const message = e instanceof Error ? e.message : String(e)
@@ -495,5 +523,5 @@ export function useYjsSignals({
     }
   }, [])
 
-  return { previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewResuming, togglePreviewUpdates }
+  return { previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewUrls, previewResuming, togglePreviewUpdates }
 }

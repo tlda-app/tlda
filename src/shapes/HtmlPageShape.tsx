@@ -239,7 +239,7 @@ export function reconcileFigureReportsAfterHydration(shapeIds: TLShapeId[]) {
 // What the served page said about its own health, keyed by shape. Reported even
 // when healthy, so "checked and fine" is distinguishable from "never checked".
 export type DocHealthProbe = {
-  state: 'ok' | 'broken' | 'absent'
+  state: 'ok' | 'broken' | 'absent' | 'pending' | 'unknown'
   why?: string
   [key: string]: unknown
 }
@@ -247,6 +247,7 @@ export type DocHealthReport = {
   math: DocHealthProbe
   webr: DocHealthProbe
   reveal: DocHealthProbe
+  images?: DocHealthProbe
   broken: string[]
   // A probe that threw. Kept apart from `broken`: "it is wrong" and "I could
   // not tell" are different answers, and neither one is healthy.
@@ -787,7 +788,7 @@ function applyIframeGestalt(iframe: HTMLIFrameElement, on: boolean) {
 
 function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any; gestalt?: boolean }) {
   const panel = useContext(PanelContext)
-  const url = previewShapeUrl(storedShape.id, storedShape.props.url, panel?.heldPreviewUrls)
+  const url = previewShapeUrl(storedShape.id, storedShape.props.url, panel?.heldPreviewUrls, panel?.previewUrls)
   const shape = url === storedShape.props.url ? storedShape : { ...storedShape, props: { ...storedShape.props, url } }
   const exporting = useContext(ExportPlayback)
   const project = useContext(ProjectContext)
@@ -2166,7 +2167,7 @@ function HtmlPageComponent({ shape: storedShape, gestalt = false }: { shape: any
           <div
             title={[...(docHealth.broken ?? []), ...(docHealth.unknown ?? [])]
               .map((k) => {
-                const probe = docHealth[k as 'math' | 'webr' | 'reveal']
+                const probe = docHealth[k as 'math' | 'webr' | 'reveal' | 'images']
                 return `${k}: ${probe?.why || 'broken'}${probe?.detail ? ` — ${probe.detail}` : ''}${probe?.error ? ` — ${probe.error}` : ''}`
               })
               .join('\n')}

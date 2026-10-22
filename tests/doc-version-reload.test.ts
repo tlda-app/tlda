@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDocVersionReloadObserver, previewShapeUrl } from '../src/hooks/docVersionReload'
+import { retryHtmlPageLoad } from '../src/html-page-navigation-helpers'
 
 function viewer(initial: string | null = 'A') {
   let hash = initial
@@ -45,6 +46,15 @@ test('resuming without a newer pending version does not replace the preview', ()
   assert.deepEqual(v.reloads, [])
 })
 
+test('pausing an in-flight update queues that version for an explicit resume', () => {
+  const v = viewer()
+  v.receive('B')
+  v.observer.setPaused(true, true)
+  assert.deepEqual(v.pending, ['B'])
+  assert.equal(v.observer.setPaused(false), true)
+  assert.deepEqual(v.reloads, ['B', 'B'])
+})
+
 test('each view owns its hold; another view and a newly opened view stay live', () => {
   const held = viewer(), live = viewer()
   held.observer.setPaused(true)
@@ -80,6 +90,30 @@ test('held iframe URLs survive another viewer writing shared replacement URLs', 
   assert.equal(previewShapeUrl('other', '/other.html', held), '/other.html')
   assert.equal(previewShapeUrl('deck', remote.deck, null), remote.deck)
   assert.deepEqual(remote, { deck: '/deck.html?_tldaReload=3', writing: '/deck.html?_tldaWriting=1&_tldaReload=3' })
+})
+
+test('local reload URLs do not mask a different document or change shared URLs', () => {
+  const shared = '/deck.html?_tldaReload=1'
+  const local = new Map([['deck', {sourceUrl: shared, url: '/deck.html?_tldaReload=2'}]])
+  assert.equal(previewShapeUrl('deck', shared, null, local), '/deck.html?_tldaReload=2')
+  assert.equal(shared, '/deck.html?_tldaReload=1')
+  assert.equal(previewShapeUrl('deck', '/renamed.html', null, local), '/renamed.html')
+  assert.equal(previewShapeUrl('deck', shared, new Map([['deck', shared]]), local), shared)
+})
+
+test('failed-page Retry supersedes an existing local override', () => {
+  let shape = { id: 'deck', typeName: 'shape', type: 'html-page', props: { url: '/deck.html?_tldaReload=1' } }
+  const local = new Map([['deck', { sourceUrl: shape.props.url, url: '/deck.html?_tldaReload=2' }]])
+  const editor = { store: { get: () => shape, put: (records: never[]) => { shape = records[0] } } }
+  assert.equal(previewShapeUrl('deck', shape.props.url, null, local), '/deck.html?_tldaReload=2')
+  assert.deepEqual(retryHtmlPageLoad(editor, 'deck', shape.props.url, 3), { wrote: true })
+  assert.equal(previewShapeUrl('deck', shape.props.url, null, local), '/deck.html?_tldaReload=3')
+})
+
+test('a source-only Markdown publication URL supersedes a local override without a sentinel', () => {
+  const local = new Map([['notes', { sourceUrl: '/notes.html?_tldaReload=1', url: '/notes.html?_tldaReload=2' }]])
+  assert.equal(previewShapeUrl('notes', '/notes.html?_tldaReload=3', null, local), '/notes.html?_tldaReload=3')
+  assert.equal(previewShapeUrl('notes', '/notes.html?_tldaReload=3', new Map([['notes', '/notes.html?_tldaReload=2']]), local), '/notes.html?_tldaReload=2')
 })
 
 test('switching projects discards the old held update and starts the next project live', () => {

@@ -430,14 +430,7 @@ function isHtmlPageShapeRecord(record: unknown): record is HtmlPageShapeRecord {
   return candidate.typeName === 'shape' && candidate.type === 'html-page' && !!candidate.props && typeof candidate.props === 'object'
 }
 
-function putHtmlPageShapeRecord(editor: Editor, shape: HtmlPageShapeRecord) {
-  // tldraw's Editor type is compiled against its built-in shape union, while
-  // this app registers html-page at runtime. Keep the cast at that API boundary.
-  editor.store.put([shape as unknown as Parameters<Editor['store']['put']>[0][number]])
-}
-
-
-async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<ReloadResult> {
+async function reloadHtmlPages(editor: Editor, document: SvgDocument, requestReload: (shapeId: string, url: string, sourceUrl: string) => void, isCurrent?: () => boolean | void): Promise<ReloadResult> {
   const timestamp = Date.now()
 
   const pageShapeIds = new Set(document.pages.map(page => page.shapeId))
@@ -465,13 +458,9 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
     const watch = watchHtmlPageReload(shape.id, nextUrl)
     watches.push(watch)
     reloads.push(watch.bounded)
-    putHtmlPageShapeRecord(editor, {
-      ...shape,
-      props: {
-        ...shape.props,
-        url: nextUrl,
-      },
-    })
+    // A reload belongs to this viewer. A nonce in the shared shape makes
+    // every observer, including a reader tool, reload everybody's frames.
+    requestReload(shape.id, nextUrl, currentUrl)
     puts.push({ shapeId: shape.id, token: nextUrl.match(/_tldaReload=(\d+)/)?.[1] ?? null })
     refreshed += 1
   }
@@ -492,7 +481,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
 
   // The editor can go during the bound. The late continuation is guarded, but
   // this first remap runs before any of that, so it needs the same check.
-  if (editor.isDisposed) {
+  if (editor.isDisposed || isCurrent?.() === false) {
     cancelWatches()
     releaseCancel()
     return { failedPages: [], puts, refreshed, tPuts }
@@ -505,7 +494,7 @@ async function reloadHtmlPages(editor: Editor, document: SvgDocument): Promise<R
   const late = remapOnLateHtmlLoad(
     watches,
     () => { void remapAnnotations(editor, document) },
-    () => !editor.isDisposed,
+    () => !editor.isDisposed && isCurrent?.() !== false,
   )
   // Stop holding the editor's disposable once every wait has settled, so a long
   // session does not accumulate one per reload.
@@ -611,10 +600,11 @@ async function refreshSvgProjectParts(editor: Editor, document: SvgDocument) {
  * object is mutated in place so every later reader, including the URL swap
  * immediately after, sees the new page set.
  */
-async function reconcileSlideLayout(editor: Editor, document: SvgDocument): Promise<void> {
+async function reconcileSlideLayout(editor: Editor, document: SvgDocument, beforeReplacement?: () => boolean | void): Promise<void> {
   try {
     const basePath = document.basePath || `${import.meta.env.BASE_URL || '/'}docs/${document.name}/`
     const fresh = await loadSlidesDocument(document.name, basePath)
+    if (editor.isDisposed || beforeReplacement?.() === false) return
     if (fresh.pages.length <= 0) return
     const previousCount = document.pages.length
     document.pages.length = 0
@@ -638,6 +628,7 @@ export async function reloadPages(
   pageNumbers: number[] | null, // null = all pages
   telemetry?: DeckReloadTrigger,
   beforeHtmlReplacement?: () => boolean | void,
+  requestHtmlReload?: (shapeId: string, url: string, sourceUrl: string) => void,
 ): Promise<ReloadResult> {
   // A deck's pages are iframes too, so it reloads the same way: swap each
   // shape's URL and let the iframe re-fetch. document-formats.mjs keeps `slides`
@@ -669,9 +660,10 @@ export async function reloadPages(
     // Same shape as the count refresh the SVG path does below, and for the same
     // reason.
     const previousCount = document.pages.length
-    await reconcileSlideLayout(editor, document)
+    await reconcileSlideLayout(editor, document, beforeHtmlReplacement)
     if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
-    const result = await reloadHtmlPages(editor, document)
+    if (!requestHtmlReload) throw new Error('No local HTML reload handler is mounted')
+    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement)
     if (telemetry) {
       try {
         const puts = result.puts ?? []
@@ -702,7 +694,8 @@ export async function reloadPages(
     const reconciled = await reconcileHtmlPageLayout(editor, document, gen)
     if (editor.isDisposed || htmlLayoutGeneration.get(editor) !== gen) return { failedPages: [] }
     if (beforeHtmlReplacement?.() === false) return { failedPages: [] }
-    const result = await reloadHtmlPages(editor, document)
+    if (!requestHtmlReload) throw new Error('No local HTML reload handler is mounted')
+    const result = await reloadHtmlPages(editor, document, requestHtmlReload, beforeHtmlReplacement)
     return reconciled ? { ...result, layoutChanged: true } : result
   }
 

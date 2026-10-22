@@ -679,7 +679,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
   // names what is eating it instead of it being inferred (no UI; capped + rate-limited)
   useLongTaskProfileLog()
 
-  const { previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewResuming, togglePreviewUpdates } = useYjsSignals({
+  const { previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewUrls, previewResuming, togglePreviewUpdates } = useYjsSignals({
     editorRef, editorMounted, document,
     proofDataRef, setProofDataReady, setProofFetchSeq,
     panelsLocalRef,
@@ -898,6 +898,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     previewUpdatesPaused,
     pendingPreviewVersion,
     heldPreviewUrls,
+    previewUrls,
     previewResuming,
     onTogglePreviewUpdates: document.format === 'slides' ? togglePreviewUpdates : undefined,
     proofPairs: proofDataReady ? proofDataRef.current?.pairs : undefined,
@@ -929,7 +930,7 @@ export function SvgDocumentEditor({ document, roomId, initialCamera, controls, a
     bridgeToHash,
     bridgeUpperPinned,
     onPinBridgeUpper: bridgeVisible ? pinUpperToCompare : undefined,
-  }), [previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewResuming, togglePreviewUpdates, document.format, proofMode, proofLoading, proofDataReady, toggleProof, role, panelsLocal, togglePanelsLocal, buildErrors, buildWarnings, timelineActive, toggleTimeline, shadowVisible, shadowActiveVersion, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError, toggleWholeDocumentDiff, bridgeVisible, bridgeLoading, bridgeError, bridgeBuilds.length, toggleEditBridge, handOffCleanup, bridgeFromHash, bridgeToHash, bridgeUpperPinned, pinUpperToCompare])
+  }), [previewUpdatesPaused, pendingPreviewVersion, heldPreviewUrls, previewUrls, previewResuming, togglePreviewUpdates, document.format, proofMode, proofLoading, proofDataReady, toggleProof, role, panelsLocal, togglePanelsLocal, buildErrors, buildWarnings, timelineActive, toggleTimeline, shadowVisible, shadowActiveVersion, wholeDocumentDiffVisible, wholeDocumentDiffLoading, wholeDocumentDiffError, toggleWholeDocumentDiff, bridgeVisible, bridgeLoading, bridgeError, bridgeBuilds.length, toggleEditBridge, handOffCleanup, bridgeFromHash, bridgeToHash, bridgeUpperPinned, pinUpperToCompare])
 
   // Hide non-owned fleet shapes (belong to another user or orphans). Owned fleet
   // shapes must remain visible to custom WM viewports; the HUD renders from the

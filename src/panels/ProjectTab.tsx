@@ -18,6 +18,9 @@ import { selectSpatialWorldNode } from '../spatialDocumentWorldUi'
 import { suppressFleetHudCameraTracking } from '../wm/fleet-hud-state'
 import { readingPositionStore } from '../readingPositionStore'
 import { keepDeckPresentation } from '../deckNavHandshake'
+import { htmlIframeElements } from '../htmlIframeRegistry'
+import { htmlDocHealth } from '../shapes/HtmlPageShape'
+import type { DocHealthReport } from '../shapes/HtmlPageShape'
 
 type ProjectDocument = { sourceFile: string; outputFile: string; title: string; format: string }
 export function ProjectTab({ query = '' }: { query?: string }) {
@@ -125,10 +128,9 @@ export function ProjectTab({ query = '' }: { query?: string }) {
             type="button"
             className="project-document-row"
             aria-pressed={!!panel.previewUpdatesPaused}
-            disabled={panel.previewResuming}
             onClick={panel.onTogglePreviewUpdates}
           >
-            {panel.previewResuming ? 'Updating preview…' : panel.previewUpdatesPaused ? 'Resume preview updates' : 'Pause preview updates'}
+            {panel.previewUpdatesPaused ? 'Resume preview updates' : 'Pause preview updates'}
           </button>
           {panel.previewUpdatesPaused && (
             <p role="status">
@@ -137,6 +139,7 @@ export function ProjectTab({ query = '' }: { query?: string }) {
           )}
         </>
       )}
+      <ImageRecovery />
       {nodes.length > 0 && (
         <ProjectMapButton
           returning={zoom <= SPATIAL_MAP_ZOOM && !!getSavedSpatialMapView(editor)}
@@ -158,6 +161,44 @@ export function ProjectTab({ query = '' }: { query?: string }) {
         </button>
       ))}
     </div>
+  )
+}
+
+function ImageRecovery() {
+  const editor = useEditor()
+  const shapeIds = useValue('image-recovery-pages', () => editor.getCurrentPageShapes()
+    .filter(shape => String(shape.type) === 'html-page').map(shape => shape.id), [editor])
+  const [reports, setReports] = useState(() => new Map<string, DocHealthReport>(shapeIds.flatMap(id => {
+      const report = htmlDocHealth.get(id)
+      return report ? [[id, report] as const] : []
+  })))
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      const { type, shapeId, report } = event.data ?? {}
+      if (type !== 'tlda-doc-health' || !shapeIds.includes(shapeId)) return
+      if (event.source !== htmlIframeElements.get(shapeId)?.contentWindow) return
+      setReports(previous => new Map(previous).set(shapeId, report))
+    }
+    window.addEventListener('message', receive)
+    for (const id of shapeIds) {
+      htmlIframeElements.get(id)?.contentWindow?.postMessage({ type: 'tlda-request-doc-health' }, '*')
+    }
+    return () => window.removeEventListener('message', receive)
+  }, [shapeIds])
+  const failedIds = shapeIds.filter(id => Number(reports.get(id)?.images?.failed) > 0)
+  if (!failedIds.length) return null
+  return (
+    <button
+      type="button"
+      className="project-document-row"
+      onClick={() => {
+        for (const id of failedIds) {
+          htmlIframeElements.get(id)?.contentWindow?.postMessage({ type: 'tlda-retry-images' }, '*')
+        }
+      }}
+    >
+      Retry failed images
+    </button>
   )
 }
 

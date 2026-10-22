@@ -168,6 +168,21 @@ test('a page with no maths reports absent, never ok', () => {
   assert.deepEqual(Array.from(report.broken), [])
 })
 
+test('image health distinguishes failed requests, pending requests and unrequested Reveal images', () => {
+  const image = (src, complete, naturalWidth) => ({ currentSrc: src, getAttribute: name => name === 'src' ? src : null, complete, naturalWidth })
+  const lazy = image('', true, 0)
+  assert.equal(runProbes({ selectors: { img: [lazy] } }).images.state, 'absent')
+  const pending = image('/figure.svg', false, 0)
+  assert.equal(runProbes({ selectors: { img: [pending, lazy] } }).images.state, 'pending')
+  const failed = image('/failed.svg', true, 0)
+  const loaded = image('/loaded.svg', true, 100)
+  const report = runProbes({ selectors: { img: [failed, loaded, lazy] } })
+  assert.equal(report.images.state, 'broken')
+  assert.equal(report.images.failed, 1)
+  assert.equal(report.images.loaded, 1)
+  assert.deepEqual(Array.from(report.broken), ['images'])
+})
+
 test('a probe that throws reports unknown, and does not take the report down with it', () => {
   // Run bare, one throwing probe kills check(): no report, no badge, and a page
   // that reads exactly like a healthy one. That is this whole mechanism's own

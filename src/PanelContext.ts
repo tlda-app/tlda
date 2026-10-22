@@ -2,6 +2,7 @@ import { createContext, type ReactNode } from 'react'
 import type { PageTextData } from './TextSelectionLayer'
 import type { ProofPair } from './svgDocumentLoader'
 import type { BuildError, BuildWarning } from './useYjsSync'
+import type { PreviewUrl } from './hooks/docVersionReload'
 
 /** Stable project info — set once per project load, never changes during session. */
 export interface ProjectContextValue {
@@ -31,6 +32,7 @@ export interface PanelContextValue {
   pendingPreviewVersion?: string | null
   onTogglePreviewUpdates?: () => void
   heldPreviewUrls?: ReadonlyMap<string, string> | null
+  previewUrls?: ReadonlyMap<string, PreviewUrl>
   previewResuming?: boolean
   proofPairs?: ProofPair[]
   proofMode?: boolean

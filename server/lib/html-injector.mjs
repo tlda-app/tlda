@@ -42,7 +42,13 @@ const FAULT_BEACON_SCRIPT = `
       level: 'error',
       ns: ns,
       msg: msg,
-      data: Object.assign({ url: location.href, shapeId: shapeId }, data),
+      data: Object.assign({
+        url: location.href,
+        shapeId: shapeId,
+        userAgent: navigator.userAgent,
+        online: navigator.onLine,
+        embedded: window.parent !== window,
+      }, data),
     };
     try {
       var body = JSON.stringify(payload);
@@ -151,6 +157,7 @@ const FAULT_BEACON_SCRIPT = `
           source: clip(src),
           tag: target.tagName,
         });
+        if (target.tagName === 'IMG') scheduleImageCheck();
         return;
       }
       send('doc-fault', event.message || 'error', {
@@ -244,6 +251,68 @@ const FAULT_BEACON_SCRIPT = `
     return { state: 'ok', slides: document.querySelectorAll('.reveal .slides section').length };
   }
 
+  function requestedImages() {
+    return Array.from(document.querySelectorAll('img')).filter(function (img) {
+      // Reveal keeps future pictures in data-src. They have not failed: the
+      // browser has not been asked to load them yet.
+      return !!(img.currentSrc || img.getAttribute('src'));
+    });
+  }
+
+  function failedImage(img) { return img.complete && img.naturalWidth === 0; }
+
+  function probeImages() {
+    var images = requestedImages();
+    var failed = images.filter(failedImage).length;
+    var pending = images.filter(function (img) { return !img.complete; }).length;
+    return {
+      state: failed ? 'broken' : pending ? 'pending' : images.length ? 'ok' : 'absent',
+      why: failed ? failed + ' images failed to load' : pending ? 'images are still loading' : undefined,
+      failed: failed,
+      pending: pending,
+      loaded: images.length - failed - pending,
+    };
+  }
+
+  var imageCheckTimer = null;
+  function scheduleImageCheck() {
+    // Initial failures are included in the existing after-load health check.
+    // Do not diagnose Reveal or math before their startup has finished.
+    if (document.readyState !== 'complete') return;
+    if (imageCheckTimer !== null) return;
+    imageCheckTimer = setTimeout(function () {
+      imageCheckTimer = null;
+      check();
+    }, 150);
+  }
+
+  function retryFailedImages() {
+    requestedImages().filter(failedImage).forEach(function (img) {
+      // Keep the current document, its Reveal state and the canvas overlay.
+      // A fresh request for this failed resource must not reload the iframe.
+      var url = new URL(img.currentSrc || img.src, location.href);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+      url.searchParams.set('_tldaImageRetry', String(Date.now()));
+      // currentSrc may have come from srcset. Keep its chosen resource on this
+      // retry so the unchanged srcset cannot select the failed request again.
+      var picture = img.closest('picture');
+      if (picture) picture.querySelectorAll('source[srcset]').forEach(function (source) {
+        source.removeAttribute('srcset');
+      });
+      img.removeAttribute('srcset');
+      img.addEventListener('load', scheduleImageCheck, { once: true });
+      img.addEventListener('error', scheduleImageCheck, { once: true });
+      img.src = url.href;
+    });
+    check();
+  }
+
+  window.addEventListener('message', function (event) {
+    if (window.parent === window || event.source !== window.parent) return;
+    if (event.data && event.data.type === 'tlda-retry-images') retryFailedImages();
+    if (event.data && event.data.type === 'tlda-request-doc-health') check();
+  });
+
   // Without this a throwing probe takes check() down: no report, no badge, and
   // a page that reads as healthy. 'unknown' never folds into 'ok'.
   function attempt(name, probe) {
@@ -259,8 +328,9 @@ const FAULT_BEACON_SCRIPT = `
       math: attempt('math', probeMath),
       webr: attempt('webR', probeWebR),
       reveal: attempt('reveal', probeReveal),
+      images: attempt('images', probeImages),
     };
-    var names = ['math', 'webr', 'reveal'];
+    var names = ['math', 'webr', 'reveal', 'images'];
     var broken = names.filter(function (k) { return report[k].state === 'broken'; });
     var unknown = names.filter(function (k) { return report[k].state === 'unknown'; });
     report.broken = broken;

@@ -19,6 +19,22 @@ function setup() {
   return { dom, host, commits, errors, controller, frame, load, close() { controller.dispose(); dom.window.close() } }
 }
 
+test('holding the visible URL cancels a staging reload without replacing the frame', async () => {
+  const s = setup()
+  try {
+    const first = s.controller.setUrl('/one.html'); s.load(); await first
+    const visible = s.controller.getFrame()
+    void s.controller.setUrl('/one.html?_tldaReload=2')
+    const staging = s.frame()
+    assert.notEqual(staging, visible)
+    await s.controller.setUrl('/one.html')
+    assert.equal(s.controller.getFrame(), visible)
+    assert.equal(staging.isConnected, false)
+    assert.equal(s.host.children.length, 1)
+    assert.equal(s.commits.length, 1)
+  } finally { s.close() }
+})
+
 test('replacement is hidden until loaded; a failed update leaves the previous frame visible', async () => {
   const s = setup()
   try {
