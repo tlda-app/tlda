@@ -2490,7 +2490,7 @@ const daemonOutbox = new DaemonOutbox(DAEMON_OUTBOX_FILE)
 migrateLegacyDeadLetters()
 const daemonDelivery = new DaemonDeliveryRuntime({
   outbox: daemonOutbox,
-  send: message => _rws?.send(message) === true,
+  send: (message, observe) => _rws?.send(message, observe) === true,
   isConnected: () => _rws?.connected === true,
   isReady: () => _serverReady === true,
   log,
@@ -2795,6 +2795,7 @@ function applyAgentStatusEvents(events = []) {
 }
 
 async function handleServerMessage(msg, wsAttemptId) {
+  if (msg.type === DAEMON_OUTBOX_ACK_TYPE && msg.outbox_id) daemonDelivery.noteAckDecoded(msg.outbox_id)
   if (machineRpc.handleReply(msg)) return
   if (msg.type === 'head-changed' || msg.type === 'HeadChanged') {
     await sourceSync.headChanged(msg.project, msg.revision || msg.sourceRevision || null)

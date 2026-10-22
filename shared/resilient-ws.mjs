@@ -9,6 +9,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import { WebSocket } from 'ws'
+import { sendWithTransportDiagnostics } from './ws-transport-diagnostics.mjs'
 
 export class ResilientWS {
   /**
@@ -94,11 +95,15 @@ export class ResilientWS {
   // dying while `send()` keeps reporting success.
   get bufferedAmount() { return this._ws?.bufferedAmount ?? 0 }
 
-  send(obj) {
+  send(obj, observe = null) {
     if (!this.connected) return false
     const ws = this._ws
     const attemptId = this._lastAttemptId
-    try { ws.send(JSON.stringify(obj)); return true }
+    try {
+      if (observe) sendWithTransportDiagnostics(ws, JSON.stringify(obj), event => observe({ ...event, connectionAttemptId: attemptId }))
+      else ws.send(JSON.stringify(obj))
+      return true
+    }
     catch (e) {
       this._log(`[${this._label}] send error: ${e.message}`)
       if (this._cleanup(ws, 'send-error', attemptId)) this._scheduleRetry(attemptId)

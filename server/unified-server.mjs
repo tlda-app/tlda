@@ -202,6 +202,7 @@ import {
 import { buildVoicePipelineSnapshot } from './lib/observability/voice-pipeline.mjs'
 import { daemonEventFailureIncident } from './lib/daemon-event-failures.mjs'
 import { buildDaemonActivityRecord, configuredAgentPreambleRef, shouldStoreDaemonActivity } from './lib/daemon-activity-ingest.mjs'
+import { DAEMON_TRANSPORT_TRACE_FIELD } from '../shared/daemon-delivery.mjs'
 import {
   agentLivenessTraceResponse,
   createAgentLivenessTraceStore,
@@ -7285,10 +7286,13 @@ server.on('upgrade', async (req, socket, head) => {
         // here and dispatch start is the queue wait — the head-of-line
         // signal. performance.now, not Date.now: wall clock can jump.
         const daemonMessageReceivedAt = performance.now()
+        const frameReceivedAtMs = msg[DAEMON_TRANSPORT_TRACE_FIELD] ? Date.now() : null
         const dispatch = async () => {
           await handleDaemonOutboxEnvelope(ws, msg, handleDaemonWsMessage, {
             onHandlerError: e => console.error('[daemon-ws] handler error:', e?.message),
             queueWaitMs: performance.now() - daemonMessageReceivedAt,
+            frameReceivedAtMs,
+            frameReceivedMonoMs: frameReceivedAtMs === null ? null : daemonMessageReceivedAt,
           })
         }
         if (msg.type === 'source-bindings-set') {
@@ -11420,6 +11424,10 @@ const {
 const SLOW_DAEMON_DISPATCH_HANDLER_MS = 100
 const SLOW_DAEMON_DISPATCH_QUEUE_MS = 1000
 function recordDaemonDispatchDiag(diag) {
+  if (diag.transport) {
+    recordServerPerfEvent('daemon-ws-transport', { type: diag.type, outboxId: diag.outboxId, ...diag.transport })
+    return
+  }
   const queueWaitMs = diag.queueWaitMs ?? 0
   const workMs = (diag.handlerMs || 0) + (diag.markProcessedMs || 0)
   if (diag.kind !== 'error' && workMs < SLOW_DAEMON_DISPATCH_HANDLER_MS && queueWaitMs < SLOW_DAEMON_DISPATCH_QUEUE_MS) return

@@ -8,7 +8,7 @@ import {
   daemonDeliveryPolicy,
   daemonMessageClass,
 } from './delivery-policy.mjs'
-import { DAEMON_OUTBOX_ID_FIELD } from '../shared/daemon-delivery.mjs'
+import { DAEMON_OUTBOX_ID_FIELD, DAEMON_TRANSPORT_TRACE_FIELD } from '../shared/daemon-delivery.mjs'
 import { OUTBOX_BACKPRESSURE_PAUSE_AT, OUTBOX_BACKPRESSURE_RESUME_AT } from './outbox.mjs'
 
 // Silence is measured in releases, but a human reads the dead-letter reason in
@@ -95,6 +95,8 @@ export class DaemonDeliveryRuntime {
     this._depthWarned = false
     this._depthWarnCheckedAt = 0
     this.lastAckAt = null
+    // One naturally fresh activity per process; a healthy sample never rearms.
+    this.transportOutboxId = null
   }
 
   send(message) {
@@ -137,6 +139,8 @@ export class DaemonDeliveryRuntime {
     // a frame we sent arrived and was processed.
     this.lastAckAt = this.now()
     const row = this.outbox.get(outboxId)
+    const transport = this.inflight.get(outboxId)?.transport
+    if (transport) this.recordTransport(transport, 'ackHandled', { atMs: this.now(), monoMs: performance.now() })
     this.recordActivityDelivery('daemonAcked', row?.payload || { type: row?.type || 'unknown' })
     if (row?.type === 'rpc-reply') {
       const was = this.inflight.get(outboxId)
@@ -297,9 +301,11 @@ export class DaemonDeliveryRuntime {
           // about to be handed to the socket.
           const row = this.outbox.getWithSize(ref.id)
           if (!row) continue
-          this.inflight.set(row.id, { sentAt: this.now(), type: row.type || '' })
+          const transport = this.observeEnvelope(row)
+          this.inflight.set(row.id, { sentAt: this.now(), type: row.type || '', ...(transport ? { transport } : {}) })
           this.outbox.markAttempt(row.id)
-          if (!this.trySend(row.payload)) {
+          const payload = transport ? { ...row.payload, [DAEMON_TRANSPORT_TRACE_FIELD]: { attempt: transport.attempt } } : row.payload
+          if (!this.trySend(payload, transport ? event => this.recordTransport(transport, event.phase, event) : null)) {
             this.inflight.delete(row.id)
             this.outbox.markTransientError(row.id, 'websocket not open')
             return true
@@ -424,10 +430,42 @@ export class DaemonDeliveryRuntime {
     }
   }
 
-  trySend(message) {
+  observeEnvelope(row) {
+    if (!this.activityDeliveryCounters || row.type !== 'activity-event' || row.payload?.historical === true) return null
+    const sourceAtMs = Date.parse(row.payload?.ts)
+    if (!this.transportOutboxId && Number.isFinite(sourceAtMs) && this.now() - sourceAtMs <= 30000) {
+      this.transportOutboxId = row.id
+    }
+    if (row.id !== this.transportOutboxId) return null
+    const transport = {
+      outboxId: row.id, operationId: row.payload?.operation_id || null,
+      attempt: (row.attempts || 0) + 1,
+      sourceAtMs: Number.isFinite(sourceAtMs) ? sourceAtMs : null,
+      constructedAtMs: row.payload?.daemon_sent_at_ms ?? null,
+      enqueuedAtMs: Date.parse(row.createdAt),
+    }
+    this.recordTransport(transport, 'offer', { atMs: this.now(), monoMs: performance.now() })
+    return transport
+  }
+
+  recordTransport(transport, phase, timing) {
+    transport[phase] = { ...timing }
+    try {
+      this.activityDeliveryCounters.record('daemonTransport', { type: 'activity-event' }, 1, { transport })
+    } catch {
+      this.log?.warn?.('Daemon transport observation failed; its timing is unavailable')
+    }
+  }
+
+  noteAckDecoded(outboxId) {
+    const transport = this.inflight.get(outboxId)?.transport
+    if (transport) this.recordTransport(transport, 'ackDecoded', { atMs: this.now(), monoMs: performance.now() })
+  }
+
+  trySend(message, observe = null) {
     try {
       this.beforeSend?.(message)
-      return this.sendDirect(message) === true
+      return (observe ? this.sendDirect(message, observe) : this.sendDirect(message)) === true
     } catch (e) {
       this.log?.warn?.(`daemon delivery send failed for ${message?.type || 'unknown'}: ${e.message}`)
       return false

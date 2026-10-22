@@ -28,6 +28,25 @@ function fixture(overrides = {}) {
 
 const HANDLER = async () => {}
 
+test('selected diagnostic keeps the same handler, processed write and ACK with no payload recording', async () => {
+  const f = fixture()
+  f.ws.send = (data, callback) => { f.sent.push(JSON.parse(data)); callback?.(null) }
+  await f.plane.handleDaemonOutboxEnvelope(f.ws, {
+    type: 'activity-event', __daemon_outbox_id: 'observed',
+    __daemon_transport_trace: { attempt: 2 }, operation_id: 'operation-control', input: 'private content',
+  }, HANDLER, { queueWaitMs: 3, frameReceivedAtMs: 999, frameReceivedMonoMs: 997 })
+  assert.deepEqual(f.calls.map(c => c[0]), ['wasProcessed', 'markProcessed'])
+  assert.deepEqual(f.sent, [{ type: 'daemon-outbox-ack', outbox_id: 'observed' }])
+  const records = f.diags.filter(d => d.kind === 'transport')
+  const last = records.at(-1).transport
+  assert.equal(last.attempt, 2)
+  assert.deepEqual(last.frameDecoded, { atMs: 999, monoMs: 997 })
+  assert.ok(last.handlerStarted && last.handlerCompleted && last.processedMarkCompleted)
+  assert.ok(last.ack_socketWriteComplete)
+  assert.equal(records[0].transport.handlerStarted, undefined, 'earlier performance records remain immutable')
+  assert.ok(!JSON.stringify(records).includes('private content'))
+})
+
 test('processed envelope records type, outbox id, handler and mark durations, then ACKs', async () => {
   const f = fixture()
   let handlerSaw

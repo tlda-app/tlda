@@ -2,9 +2,11 @@ import {
   DAEMON_OUTBOX_ACK_TYPE,
   DAEMON_OUTBOX_ERROR_TYPE,
   DAEMON_OUTBOX_ID_FIELD,
+  DAEMON_TRANSPORT_TRACE_FIELD,
   SERVER_DAEMON_OUTBOX_ACK_TYPE,
   SERVER_DAEMON_OUTBOX_ERROR_TYPE,
 } from '../../shared/daemon-delivery.mjs'
+import { sendWithTransportDiagnostics } from '../../shared/ws-transport-diagnostics.mjs'
 
 export function daemonOutboxId(msg) {
   return msg?.[DAEMON_OUTBOX_ID_FIELD] || null
@@ -62,10 +64,26 @@ export function createDaemonWsControlPlane({
     await fleetStore.markDaemonOutboxProcessed(outboxId, msg.type || 'unknown', clock())
   }
 
-  function ackDaemonOutboxMessage(ws, msg) {
+  function ackDaemonOutboxMessage(ws, msg, transport = null) {
     const outboxId = daemonOutboxId(msg)
     if (!outboxId || ws.readyState !== 1) return
-    ws.send(JSON.stringify({ type: DAEMON_OUTBOX_ACK_TYPE, outbox_id: outboxId }))
+    const data = JSON.stringify({ type: DAEMON_OUTBOX_ACK_TYPE, outbox_id: outboxId })
+    if (!transport) ws.send(data)
+    else {
+      transport.ackOffered = { atMs: Date.now(), monoMs: performanceNow() }
+      sendWithTransportDiagnostics(ws, data, event => {
+        transport[`ack_${event.phase}`] = event
+        recordTransportDiagnostic(msg.type, outboxId, transport)
+      })
+    }
+  }
+
+  function recordTransportDiagnostic(type, outboxId, transport) {
+    try {
+      onDispatchDiag?.({ type, outboxId, kind: 'transport', transport: structuredClone(transport) })
+    } catch {
+      log.error?.('Daemon transport observation failed; its timing is unavailable')
+    }
   }
 
   function errorDaemonOutboxMessage(ws, msg, error) {
@@ -194,9 +212,20 @@ export function createDaemonWsControlPlane({
     }
   }
 
-  async function handleDaemonOutboxEnvelope(ws, msg, handleMessage, { onHandlerError = null, queueWaitMs = null } = {}) {
+  async function handleDaemonOutboxEnvelope(ws, msg, handleMessage, { onHandlerError = null, queueWaitMs = null, frameReceivedAtMs = null, frameReceivedMonoMs = null } = {}) {
     const type = msg?.type ?? null
     const outboxId = daemonOutboxId(msg)
+    const attempt = msg?.[DAEMON_TRANSPORT_TRACE_FIELD]?.attempt
+    const transport = outboxId && Number.isInteger(attempt) && attempt > 0 ? {
+      outboxId, operationId: msg.operation_id || null, attempt,
+      frameDecoded: { atMs: frameReceivedAtMs, monoMs: frameReceivedMonoMs },
+      dispatchStarted: { atMs: Date.now(), monoMs: performanceNow() },
+    } : null
+    const observe = phase => {
+      if (!transport) return
+      transport[phase] = { atMs: Date.now(), monoMs: performanceNow() }
+      recordTransportDiagnostic(type, outboxId, transport)
+    }
     const diag = (kind, extra = {}) => {
       onDispatchDiag?.({ type, outboxId, kind, queueWaitMs, handlerMs: 0, markProcessedMs: 0, ...extra })
     }
@@ -228,22 +257,29 @@ export function createDaemonWsControlPlane({
         diag('server-daemon-outbox-error')
         return { handled: true, kind: 'server-daemon-outbox-error' }
       }
-      if (await isProcessedDaemonOutboxMessage(msg)) {
+      observe('processedLookupStarted')
+      const alreadyProcessed = await isProcessedDaemonOutboxMessage(msg)
+      observe('processedLookupCompleted')
+      if (alreadyProcessed) {
         await replayProcessedDaemonMessage?.(ws, msg)
-        ackDaemonOutboxMessage(ws, msg)
+        ackDaemonOutboxMessage(ws, msg, transport)
         diag('duplicate-daemon-outbox')
         return { handled: true, kind: 'duplicate-daemon-outbox' }
       }
       const handlerStartedAt = performanceNow()
+      observe('handlerStarted')
       await handleMessage(ws, msg)
       const handlerMs = performanceNow() - handlerStartedAt
+      observe('handlerCompleted')
       const markStartedAt = performanceNow()
       await markDaemonOutboxMessageProcessed(msg)
       const markProcessedMs = performanceNow() - markStartedAt
-      ackDaemonOutboxMessage(ws, msg)
+      observe('processedMarkCompleted')
+      ackDaemonOutboxMessage(ws, msg, transport)
       diag('processed', { handlerMs, markProcessedMs })
       return { handled: true, kind: 'processed' }
     } catch (e) {
+      observe('dispatchError')
       onHandlerError?.(e)
       errorDaemonOutboxMessage(ws, msg, e)
       diag('error', { error: e?.message || String(e) })

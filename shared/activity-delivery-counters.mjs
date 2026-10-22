@@ -30,6 +30,7 @@ function cloneByStage(byStage) {
     out[stage] = {
       total: value.total || 0,
       byType: { ...(value.byType || {}) },
+      ...(value.lastTransport ? { lastTransport: structuredClone(value.lastTransport) } : {}),
     }
   }
   return out
@@ -56,6 +57,8 @@ export function createActivityDeliveryCounters({
     bucket.byType[type] = (bucket.byType[type] || 0) + amount
     total += amount
     lastUpdatedAt = clock()
+    // One selected envelope's latest timing survives ordinary recent eviction.
+    if (detail.transport) bucket.lastTransport = structuredClone(detail.transport)
     recent.push({
       ts: lastUpdatedAt,
       origin: origin || null,
