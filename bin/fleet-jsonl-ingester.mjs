@@ -34,6 +34,25 @@ const watchers = new Map()
 const pendingJobAcks = new Map()
 const activeJobs = new Map()
 
+export function rawNotificationMatchesTail(filename, event, eventPath, details) {
+  if ((event !== 'change' && event !== 'rename') ||
+      typeof details?.watchedPath !== 'string' || !path.isAbsolute(details.watchedPath)) return false
+  const target = path.resolve(filename)
+  const parent = path.dirname(target)
+  const watched = path.normalize(details.watchedPath)
+  if (watched !== details.watchedPath) return false
+  if (watched !== target && watched !== parent) return false
+  // A native filename may be absent even for a valid file notification.
+  // The exact watched file identifies the target; a directory alone cannot.
+  if (eventPath == null) return watched === target
+  if (typeof eventPath !== 'string' || !eventPath.length) return false
+  // Installed Chokidar reports a file or its immediate directory as watchedPath
+  // and a basename (or absolute file path) when eventPath is present. Never
+  // read for a sibling or an ambiguous relative path.
+  if (path.isAbsolute(eventPath)) return eventPath === target
+  return eventPath === path.basename(target)
+}
+
 export class WatchReadTailFile extends PassThrough {
   constructor(filename, {
     startPos = null,
@@ -85,7 +104,13 @@ export class WatchReadTailFile extends PassThrough {
       alwaysStat: false,
     })
       .on('add', () => this.requestRead())
-      .on('change', () => this.requestRead())
+      // Normalized change drops events within Chokidar's throttle window and
+      // never emits a trailing change. A final append can remain unread until
+      // another append. Keep the same watcher and serialize exact-target
+      // native notifications through the existing pendingRead loop.
+      .on('raw', (event, eventPath, details) => {
+        if (rawNotificationMatchesTail(this.filename, event, eventPath, details)) this.requestRead()
+      })
       .on('error', e => this.emit('tail_error', e))
     await this.readAvailable()
   }
