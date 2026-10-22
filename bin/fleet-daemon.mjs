@@ -98,6 +98,8 @@ import {
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
 import { createGitSyncManager } from '../daemon/git-sync-manager.mjs'
+import { createGitProjectSync } from '../daemon/git-project-sync.mjs'
+import { createDaemonGitExecutor } from '../daemon/git-executor.mjs'
 import { rebuildLinkedProject } from '../daemon/project-rebuild.mjs'
 import { resolveMintCwd } from '../daemon/mint-cwd.mjs'
 import { createJsonlIngestor } from '../daemon/jsonl-ingestor.mjs'
@@ -677,12 +679,15 @@ function resolveProposalEditor(sourceDir, members) {
 }
 
 // ---------- source watching ----------
+const daemonGitExecutor = createDaemonGitExecutor()
 const sourceSync = createGitSyncManager({
   bindingsFile: SOURCE_BINDINGS_FILE,
   daemonId: `${MACHINE_ID}:${ACTIVE_ENV}`,
   server: SERVER,
   token: TOKEN,
   log,
+  execFile: daemonGitExecutor.execFile,
+  createProjectSync: options => createGitProjectSync({ ...options, execFileImpl: daemonGitExecutor.execFile }),
   // Worlds ownership, read fresh per check: sync() starts every locally-bound
   // record, and this is the gate that keeps another environment's checkouts
   // stopped. Unmapped directories belong everywhere, as before.
@@ -2960,6 +2965,7 @@ try { fs.writeFileSync(PID_FILE, String(process.pid)) } catch (e) { log.warn(`fa
 function shutdown(signal) {
   // Log WHY we're dying so the next post-mortem isn't a scavenger hunt.
   log.info(`shutdown via ${signal || 'unknown'} signal; saving cursors and exiting`)
+  void daemonGitExecutor.close(signal || 'shutdown')
   jsonlIngestor.shutdown()
   editOperationStore.close()
   teardownWatchers({ jsonl: false, reason: 'shutdown' })

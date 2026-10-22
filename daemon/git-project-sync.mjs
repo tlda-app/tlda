@@ -129,6 +129,7 @@ export function createGitProjectSync({
   onSubmitted = null,
   onMirrorArrived = () => {},
   runGit = null,
+  execFileImpl = execFile,
   resolveActor = null,
   preserveAcceptedBuildTree = false,
 } = {}) {
@@ -196,7 +197,7 @@ export function createGitProjectSync({
   async function git(args, options = {}) {
     try {
       if (runGit) return await runGit(args, options)
-      return await execFile('git', args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
+      return await execFileImpl('git', args, { cwd: sourceDir, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, ...options })
     } catch (error) {
       throw redactProcessError(error)
     }

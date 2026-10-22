@@ -17,19 +17,22 @@
  * sleeps, proving the refusal survives the kill instead of becoming a
  * timeout.
  */
-import test from 'node:test'
+import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { createDaemonGitExecutor } from './git-executor.mjs'
 process.env.TLDA_PROPOSAL_PUSH_TIMEOUT_MS = '10000'
 const { createGitProjectSync, describeProposalPushTimeout } = await import('./git-project-sync.mjs')
 
 const execFile = promisify(execFileCb)
 const git = (cwd, args, opts = {}) => execFile('git', args, { cwd, encoding: 'utf8', timeout: 30000, ...opts })
 const quiet = { info() {}, warn() {}, error() {} }
+const executor = createDaemonGitExecutor()
+after(() => executor.close('push timeout controls finished'))
 
 async function checkoutWithRevision() {
   const root = mkdtempSync(join(tmpdir(), 'tlda-push-timeout-'))
@@ -96,6 +99,7 @@ test('a push that times out with no server output states no server response was 
   const sync = createGitProjectSync({
     sourceDir: dir, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-timeout-silent',
     remote, log: quiet,
+    execFileImpl: executor.execFile,
   })
   await assert.rejects(
     () => sync.pushRevision(revision),
@@ -116,6 +120,7 @@ test('a push that times out after the server answered states the server responde
   const sync = createGitProjectSync({
     sourceDir: dir, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-timeout-chatty',
     remote, log: quiet,
+    execFileImpl: executor.execFile,
   })
   await assert.rejects(
     () => sync.pushRevision(revision),
@@ -136,6 +141,7 @@ test('a WrongHead printed before the kill survives as WrongHead, not a timeout',
   const sync = createGitProjectSync({
     sourceDir: dir, project: 'paper', daemonId: 'daemon-a', bindingId: 'binding-timeout-wronghead',
     remote, log: quiet,
+    execFileImpl: executor.execFile,
   })
   const result = await sync.pushRevision(revision, { exact: true })
   assert.equal(result.status, 'WrongHead')
