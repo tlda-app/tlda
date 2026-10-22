@@ -1,7 +1,7 @@
 // Tool contracts shared by the local and hosted document readers.
 export const SOURCE_TOOL = {
       name: 'ref',
-      description: 'Read a tlda project\'s source (read-only) — project- and version-aware. Resolves the project name to a source file and reads a paginated line window (default 400 lines). Pass `version` (a git hash) to read a past version from the project\'s history, or `ref` (a label/theorem number like "thm:main" or "2.1") to jump straight to that location. Header reports the window + total lines, with a hint to page. For annotations use annotations.',
+      description: 'Read a tlda project\'s source (read-only) — project- and version-aware. Resolves the project name to a source file and reads a paginated line window (default 400 lines). Pass `version` (a git hash) to read a past version from the project\'s snapshot history, or `sourceRevision` to pin a source commit in the owning checkout. These selectors are mutually exclusive; omit both for current synchronized source. Pass `ref` (a label/theorem number like "thm:main" or "2.1") to jump straight to that location. Header reports the window + total lines, with a hint to page. For annotations use annotations.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -10,7 +10,8 @@ export const SOURCE_TOOL = {
           startLine: { type: 'number', description: '1-based start line for a plain read (optional).' },
           endLine: { type: 'number', description: 'Explicit end line (optional; otherwise a window of `lines` is read).' },
           lines: { type: 'number', description: 'Window height: how many lines to read (default 400 for a plain read, 80 for a ref).' },
-          version: { type: 'string', description: 'Git hash to read a past version of the source (optional).' },
+          version: { type: 'string', description: 'Project snapshot-history Git hash, such as the version recorded by a build (optional; excludes sourceRevision).' },
+          sourceRevision: { type: 'string', description: 'Source Git commit in the owning checkout, distinct from a build/history version (optional; excludes version).' },
           ref: { type: 'string', description: 'Label or theorem number to jump to, e.g. "thm:main" or "2.1" (optional).' },
           include: { type: 'string', enum: ['location', 'source'], description: 'For a ref lookup, return only its resolved location or include surrounding source. Defaults to source.' },
           before: { type: 'number', description: 'With `ref`: how many lines above the anchor to start (default 3).' },

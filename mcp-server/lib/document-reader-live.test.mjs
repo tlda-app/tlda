@@ -10,17 +10,36 @@ import { getServerUrl, getActiveEnvName } from '../../shared/config.mjs'
 import { createHash } from 'node:crypto'
 
 const sourceProject = process.env.TLDA_READER_LIVE_SOURCE_PROJECT
+const historyVersion = process.env.TLDA_READER_LIVE_HISTORY_VERSION
+test('recorded history and current source read through their existing app endpoints', { skip: !sourceProject || !historyVersion, timeout: 30000 }, async () => {
+  const file = process.env.TLDA_READER_LIVE_SOURCE_FILE
+  assert.ok(file, 'Specify the project-relative source file')
+  const reader = createDocumentReader({ serverFetch: tldaFetch })
+  const history = await reader.readSource({ project: sourceProject, file, version: historyVersion, lines: 12 }, { withIdentity: true })
+  assert.ok(!history.isError, JSON.stringify(history.content))
+  const recorded = await tldaFetch(`/api/projects/${encodeURIComponent(sourceProject)}/history/shadow/source?version=${encodeURIComponent(historyVersion)}&file=${encodeURIComponent(file)}`)
+  assert.equal(history.structuredContent.version, recorded.version)
+  assert.equal(Object.hasOwn(history.structuredContent, 'sourceRevision'), false)
+  assert.equal(history.structuredContent.content, recorded.content.split('\n').slice(0, 12).join('\n'))
+  const current = await reader.readSource({ project: sourceProject, file, lines: 12 }, { withIdentity: true })
+  assert.ok(!current.isError, JSON.stringify(current.content))
+  const response = await tldaFetch(`/api/projects/${encodeURIComponent(sourceProject)}/source/${encodeURIComponent(file)}`, { raw: true })
+  assert.equal(response.status, 200)
+  assert.equal(current.structuredContent.sourceRevision, response.headers.get('X-TLDA-Source-Revision'))
+  assert.equal(current.structuredContent.content, (await response.text()).split('\n').slice(0, 12).join('\n'))
+})
+
 test('pinned source reads resolve the owning project revision', { skip: !sourceProject, timeout: 30000 }, async () => {
   const file = process.env.TLDA_READER_LIVE_SOURCE_FILE
-  const version = process.env.TLDA_READER_LIVE_SOURCE_REVISION
-  assert.ok(file && version, 'Specify the project-relative source file and immutable revision')
+  const sourceRevision = process.env.TLDA_READER_LIVE_SOURCE_REVISION
+  assert.ok(file && sourceRevision, 'Specify the project-relative source file and immutable revision')
   const reader = createDocumentReader({ serverFetch: tldaFetch })
-  const result = await reader.readSource({ project: sourceProject, file, version, lines: 12 }, { withIdentity: true })
+  const result = await reader.readSource({ project: sourceProject, file, sourceRevision, lines: 12 }, { withIdentity: true })
   assert.ok(!result.isError, JSON.stringify(result.content))
-  const response = await tldaFetch(`/api/projects/${encodeURIComponent(sourceProject)}/source/${encodeURIComponent(file)}?revision=${encodeURIComponent(version)}`, { raw: true })
+  const response = await tldaFetch(`/api/projects/${encodeURIComponent(sourceProject)}/source/${encodeURIComponent(file)}?revision=${encodeURIComponent(sourceRevision)}`, { raw: true })
   assert.equal(response.status, 200)
   const bytes = Buffer.from(await response.arrayBuffer())
-  assert.equal(result.structuredContent.sourceRevision, version)
+  assert.equal(result.structuredContent.sourceRevision, sourceRevision)
   assert.equal(result.structuredContent.sourceRevision, response.headers.get('X-TLDA-Source-Revision'))
   assert.equal(result.structuredContent.content, bytes.toString('utf8').split('\n').slice(0, 12).join('\n'))
   if (process.env.TLDA_READER_LIVE_SOURCE_SHA256) {

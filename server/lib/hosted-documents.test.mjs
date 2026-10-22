@@ -83,6 +83,9 @@ test('accepted source remains discoverable and readable when checkout inventory 
   const result = await f.service.toolResult(binding, 'ref', { project, file: 'chapter.qmd', lines: 2 })
   assert.equal(result.structuredContent.sourceRevision, 'exact-response-revision')
   assert.equal(result.structuredContent.content, source.split('\n').slice(0, 2).join('\n'))
+  for (const selector of ['version', 'sourceRevision']) {
+    await assert.rejects(f.service.tool(binding, 'ref', { project, [selector]: 'a'.repeat(40) }), /Invalid document arguments/)
+  }
 })
 
 test('source window returns exact response revision and complete line pagination', async t => {

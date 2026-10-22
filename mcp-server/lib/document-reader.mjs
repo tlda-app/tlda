@@ -117,10 +117,16 @@ function viewUploadCache(recordPath, artifactId) {
 }
 
   async function readSource(args, { withIdentity = false } = {}) {
-    // The store server serves current source and routes revision reads to the
-    // owning daemon. The MCP may run elsewhere; it never reads a local checkout.
+    // History versions belong to the server's snapshot repository; explicit
+    // source revisions belong to the owning checkout. Neither reads local files.
     const doc = args?.project;
     if (!doc) return { content: [{ type: 'text', text: 'ref: `project` is required.' }], isError: true };
+    if (args.version !== undefined && args.sourceRevision !== undefined) {
+      return { content: [{ type: 'text', text: 'ref: choose version (project history) or sourceRevision (checkout source), not both.' }], isError: true };
+    }
+    if (args.sourceRevision !== undefined && (typeof args.sourceRevision !== 'string' || !/^[0-9a-f]{7,40}$/i.test(args.sourceRevision))) {
+      return { content: [{ type: 'text', text: 'ref: sourceRevision must be a source Git commit hash (7–40 hexadecimal characters).' }], isError: true };
+    }
     let cfg;
     try { cfg = await serverFetch(`/api/projects/${encodeURIComponent(doc)}`); }
     catch (e) { return { content: [{ type: 'text', text: `ref: unknown project "${doc}" (${e.message}).` }], isError: true }; }
@@ -133,10 +139,16 @@ function viewUploadCache(recordPath, artifactId) {
     }
 
     let sourceRevision = null;
+    let historyVersion = null;
     const fetchSource = async (sourceFile) => {
+      if (args.version) {
+        const result = await serverFetch(`/api/projects/${encodeURIComponent(doc)}/history/shadow/source?version=${encodeURIComponent(args.version)}&file=${encodeURIComponent(sourceFile)}`);
+        historyVersion = result.version;
+        return result.content;
+      }
       const url = `/api/projects/${encodeURIComponent(doc)}/source/${encodeURIComponent(sourceFile)}`
-        + (args.version ? `?revision=${encodeURIComponent(args.version)}` : '');
-      if (!withIdentity) return serverFetch(url);
+        + (args.sourceRevision ? `?revision=${encodeURIComponent(args.sourceRevision)}` : '');
+      if (!withIdentity && !args.sourceRevision) return serverFetch(url);
       const response = await serverFetch(url, { raw: true });
       if (!response.ok) throw new Error(`HTTP ${response.status} reading ${sourceFile}`);
       sourceRevision = response.headers.get('X-TLDA-Source-Revision');
@@ -191,7 +203,7 @@ function viewUploadCache(recordPath, artifactId) {
       refNote = ` (ref "${q}" → ${e.number || e.label} @ ${found.file}:${found.line})`;
     }
     if (args.include === 'location' && resolvedRef) {
-      return { content: [{ type: 'text', text: JSON.stringify({ project: doc, version: args.version || null, ...resolvedRef }, null, 2) }] };
+      return { content: [{ type: 'text', text: JSON.stringify({ project: doc, version: args.version || null, ...(args.sourceRevision && { sourceRevision }), ...resolvedRef }, null, 2) }] };
     }
 
     // Read current source or a past source directly from the store server.
@@ -200,7 +212,7 @@ function viewUploadCache(recordPath, artifactId) {
       data = await fetchSource(relFile);
       if (args.version) versionNote = ` @${args.version}`;
     } catch (e) {
-      return { content: [{ type: 'text', text: `read_project: couldn't read ${relFile}${args.version ? ` @${args.version}` : ''}: ${e.message}` }], isError: true };
+      return { content: [{ type: 'text', text: `read_project: couldn't read ${relFile}${args.version ? ` @${args.version}` : ''}${args.sourceRevision ? ` revision ${args.sourceRevision}` : ''}: ${e.message}` }], isError: true };
     }
 
     const allLines = data.split('\n');
@@ -235,8 +247,8 @@ function viewUploadCache(recordPath, artifactId) {
     } else if (body.length > MAX) { body = body.slice(0, MAX); capNote = `\n→ output capped at ${MAX} chars — narrow the range with endLine.`; }
     const pageNote = end < total ? `\n→ ${total - end} more lines — call again with startLine=${end + 1}.` : '';
     const header = `${doc}/${relFile}${versionNote}${refNote} — lines ${off + 1}–${end} of ${total}:`;
-    return { content: [{ type: 'text', text: `${header}${withIdentity ? ` revision ${sourceRevision}` : ''}\n${body}${capNote}${pageNote}` }],
-      ...(withIdentity && { structuredContent: { project: doc, file: relFile, sourceRevision, startLine: off + 1, endLine: end, totalLines: total, hasMore: end < total || Boolean(capNote), content: body } }) };
+    return { content: [{ type: 'text', text: `${header}${sourceRevision ? ` revision ${sourceRevision}` : ''}\n${body}${capNote}${pageNote}` }],
+      ...(withIdentity && { structuredContent: { project: doc, file: relFile, ...(args.version ? { version: historyVersion } : { sourceRevision }), startLine: off + 1, endLine: end, totalLines: total, hasMore: end < total || Boolean(capNote), content: body } }) };
   }
 
   /** Captures running now, by resolved deck and exact selection: a repeat call attaches, it does not restart. */
