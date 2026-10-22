@@ -15,6 +15,12 @@ const SERVER_ORIGIN = Symbol('tlda-source-room-server')
 const CLIENT_ORIGIN = Symbol('tlda-source-room-client')
 const SOURCE_ROOM_DAEMON_PREFIX = 'source-room'
 const MAX_RETRY_DELAY_MS = 30_000
+// How many of a room's own published texts it remembers, so that an accepted
+// revision carrying one of them is recognised as the room's own writing rather
+// than merged against as a peer's. A typing session publishes every couple of
+// seconds and several revisions can be accepted before the room hears about
+// the first, so this is a short history, not just the last one.
+const PUBLISHED_HASH_MEMORY = 16
 
 function readJson(path) {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null
@@ -344,6 +350,7 @@ export function createSourceRoomDaemon({
         workingRevision: Object.hasOwn(state, 'workingRevision') ? state.workingRevision : (state.heldRevision || null),
         sourceManifest: Array.isArray(state.sourceManifest) ? state.sourceManifest : null,
         submission: state.submission || null, queued: state.submission?.state === 'dirty',
+        publishedHashes: Array.isArray(state.publishedHashes) ? state.publishedHashes.slice(-PUBLISHED_HASH_MEMORY) : [],
         blocked: Boolean(state.blocked), workingPresent: state.workingPresent !== false,
         writeError: state.writeError || null, guardedPending: false, guardError: null, timer: null,
       }
@@ -489,7 +496,12 @@ export function createSourceRoomDaemon({
     try {
       const repository = await lifecycle.gitRepository()
       const incoming = await revisionValue(repository, revision, room.filePath)
-      const base = await workingRevisionValue(room, room.workingRevision)
+      // The room's own published text is its base, not something to merge
+      // against. `rememberPublishedText` says why the working revision cannot
+      // serve: it never moves, so after the first save the text at it is older
+      // than everything on both sides of the merge.
+      const authored = roomPublished(room, incoming)
+      const base = authored ? incoming : await workingRevisionValue(room, room.workingRevision)
       const guard = await workingGuard(room)
       const headValue = await workingRevisionValue(room, guard.revision)
       const behind = await acceptedIsBehind(room, revision, guard.revision)
@@ -537,8 +549,20 @@ export function createSourceRoomDaemon({
       else if (sameValue(current, base)) {
         merged = { ok: true, text: incoming.text, conflicted: false }
         present = incoming.present
-      } else if (sameValue(incoming, base)) merged = { ok: true, text: current.text, conflicted: Boolean(room.blocked && !room.guardedPending) }
-      else if (base.present && current.present && incoming.present) {
+      } else if (sameValue(incoming, base)) {
+        // A block carried over from an earlier round is kept, because a room
+        // whose text really is in conflict must not look resolved just because
+        // this round's merge was a no-op. The exception is the room's own
+        // published text arriving back: nothing about that is a conflict, so
+        // the honest test is whether the text in the room carries markers.
+        // Without the exception, one stale-base conflict held the room for the
+        // rest of the session and across restarts, since the block persists.
+        merged = {
+          ok: true,
+          text: current.text,
+          conflicted: authored ? hasConflictMarkers(current.text) : Boolean(room.blocked && !room.guardedPending),
+        }
+      } else if (base.present && current.present && incoming.present) {
         merged = mergeText({ base: base.text, current: current.text, incoming: incoming.text, project: room.project, filePath: room.filePath })
       } else merged = { ok: true, text: current.text, conflicted: true }
       if (!merged.ok) throw new Error(merged.error)
@@ -574,6 +598,7 @@ export function createSourceRoomDaemon({
       sourceManifest: room.sourceManifest,
       blocked: room.blocked,
       submission: room.submission,
+      publishedHashes: room.publishedHashes,
       yjs: yjs.toString('base64'),
       working,
       workingPresent: room.workingPresent,
@@ -769,6 +794,40 @@ export function createSourceRoomDaemon({
     return createHash('sha256').update(content).digest('hex')
   }
 
+  /**
+   * Remember a text this room handed to Git, so that the revision it becomes is
+   * recognised later as the room's own writing.
+   *
+   * The room needs this because its working branch deliberately does not
+   * advance: `commitSettledTree`'s `preserveAcceptedBuildTree` leg overlays the
+   * room's delta onto the accepted build tree and "keeps both the room branch
+   * and revision membership as they were", and `headChanged` skips
+   * `mergeAcceptedInputs` for the same reason. So `room.workingRevision` stays
+   * at the commit the room was standing on when it opened, and the text at that
+   * commit is what `reconcileRoomToRevision` otherwise uses as a three-way base
+   * for the whole session.
+   *
+   * That base goes stale on the first save, and then every accepted revision —
+   * including the room's OWN, coming back around — differs from it on exactly
+   * the line being typed, which is a textbook conflict for `git merge-file`.
+   * Measured on `stale-editor-concentration-0330` 2026-10-22 14:41, one typist
+   * and no other writer: ten submissions, every one of them parented on the
+   * same `372dbaf`, and three `conflict` statuses — the editor's "Held —
+   * someone else changed the same lines", with nobody else there.
+   */
+  function rememberPublishedText(room, hash) {
+    if (!hash) return
+    if (!Array.isArray(room.publishedHashes)) room.publishedHashes = []
+    if (room.publishedHashes.includes(hash)) return
+    room.publishedHashes = [...room.publishedHashes, hash].slice(-PUBLISHED_HASH_MEMORY)
+  }
+
+  /** The room published this exact text, so it is not a peer's change. */
+  function roomPublished(room, value) {
+    if (!value.present) return false
+    return Array.isArray(room.publishedHashes) && room.publishedHashes.includes(contentHash(value.text))
+  }
+
   function newSubmission(room) {
     const content = room.ytext.toString()
     return {
@@ -883,6 +942,7 @@ export function createSourceRoomDaemon({
       if (room.workingPresent) await trackRoomFile(room.project, room.paths.working)
       gitSync.queuePaths(room.project, [room.filePath])
       submission.state = 'queued'
+      rememberPublishedText(room, submission.contentHash)
       persistRoom(room)
       broadcast(room, { type: 'status', status: 'queued', sourceRevision: room.heldRevision, building: true })
     } catch (error) {
