@@ -2842,7 +2842,7 @@ async function emitBuildFailureCard(name, message, options = {}) {
     errors: errors.slice(0, 5),
     warnings: warnings.slice(0, 5),
     buildFiles,
-    lastBuildSuccess: (await readProject(name))?.lastBuild || null,
+    lastBuildSuccess: (await readProject(name))?.lastBuildSuccess || null,
     editedBy: await resolveEditedBy(name),
   })
 }

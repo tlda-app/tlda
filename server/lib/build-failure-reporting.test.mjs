@@ -5,12 +5,15 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { reportBuildFailure, setBuildReporter } from './build-runner.mjs'
-import { closeProjectStore, createProject, initProjectStore, projectDir } from './project-store.mjs'
+import { closeProjectStore, createProject, initProjectStore, projectDir, updateProject } from './project-store.mjs'
 
 test('failed-build reporting reaches the reader signal and conversation event', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-build-failure-report-'))
   await initProjectStore(root)
   createProject({ name: 'failed-project', mainFile: 'main.tex' })
+  const priorSuccess = '2026-01-01T10:00:00.000Z'
+  const failedAttempt = '2026-01-01T11:00:00.000Z'
+  await updateProject('failed-project', { lastBuild: failedAttempt, lastBuildSuccess: priorSuccess })
   mkdirSync(projectDir('failed-project'), { recursive: true })
   writeFileSync(join(projectDir('failed-project'), 'latex.log'), '! Undefined control sequence.\nl.4 \\pr\n')
   writeFileSync(join(projectDir('failed-project'), 'build.log'), '[build] LaTeX produced 1 error(s)\n')
@@ -39,9 +42,18 @@ test('failed-build reporting reaches the reader signal and conversation event', 
 
   const card = calls.find(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card')
   assert.equal(card?.[2]?.buildFailed, 'LaTeX produced 1 error(s)')
+  assert.equal(card?.[2]?.lastBuildSuccess, priorSuccess)
   assert.match(card?.[2]?.errors?.[0]?.message || '', /Undefined control sequence/)
 
   const sentinel = calls.find(call => call[0] === 'writeSentinel')
   assert.equal(sentinel?.[2]?.sourceRevision, 'bad-revision')
   assert.match(sentinel?.[2]?.errorsJson || '', /Undefined control sequence/)
+
+  for (const unknownSuccess of [null, '']) {
+    await updateProject('failed-project', { lastBuildSuccess: unknownSuccess })
+    calls.length = 0
+    await reportBuildFailure('failed-project', 'LaTeX produced 1 error(s)', 'bad-revision', 2)
+    const unknownCard = calls.find(call => call[0] === 'emitGlobalEvent' && call[1] === 'build-card')
+    assert.equal(unknownCard?.[2]?.lastBuildSuccess, null)
+  }
 })
