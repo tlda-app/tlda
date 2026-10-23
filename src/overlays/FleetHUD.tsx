@@ -33,7 +33,7 @@ import { isDocumentPageShape, spatialDeckStripInView } from '../shapes/document-
 import { isDeckWritingShape } from '../loaders/deckWriting'
 import { documentPageFlowAxis, getDocumentPageBounds } from '../shapes/fleet-layout-context'
 import { crossAxis, type Axis } from '../shapes/document-flow-axis'
-import { ANCHOR_RULES, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops } from './fleet-hud-anchor-rule'
+import { ANCHOR_RULES, hudAnchorBoundsOnScreen, readStoredAnchor, resolveAnchorAfterFlowFlip, shouldTrackDeckTops } from './fleet-hud-anchor-rule'
 import { fleetTouchGestureActiveRef, postTouchTelemetry, setTouchDiagStatus, useFleetGestures } from './useFleetGestures'
 import { shouldRenderLockedFleetViewportShape } from './fleet-viewport-predicate'
 import { SuggestionTip } from '../shapes/FleetChatShape'
@@ -138,6 +138,32 @@ function saveAnchorOffsets(editor: Editor, panOffset: number, cameraY: number, f
       deviceId,
       panOffset,
       cameraY,
+    })
+    return
+  }
+  // Never persist an anchor that leaves the whole fleet box outside the
+  // viewport. Navigation along the ride axis counts as a deliberate
+  // reposition and would otherwise overwrite a good saved position with the
+  // displaced one — the recorded deck anchor (panOffset 13467, cameraY
+  // -40131.79) maps its fleet box to bottom -166 at 1200x834. A deliberate
+  // HUD placement is always made while looking at it, so an off-screen save
+  // is never chosen. The bounds computation is total (getFleetBounds runs it
+  // unguarded), so a failure here propagates rather than silently saving.
+  // When bounds are null (no shapes, or none computable) there is no verdict
+  // and the save proceeds.
+  const viewport = { w: window.innerWidth, h: window.innerHeight }
+  const held = computeFleetBoundsFromShapes(
+    editor.getCurrentPageShapes().filter(ownerFleetPredicate()),
+    id => editor.getShapePageBounds(id as any),
+  )
+  if (held.bounds && !hudAnchorBoundsOnScreen({ panOffset, cameraY }, held.bounds, viewport)) {
+    log.metric(HUD_ANCHOR_METRIC_NS, 'save rejected: anchor leaves bounds off screen', {
+      anchorId: getMyAnchorId(),
+      panOffset,
+      cameraY,
+      flowAxis,
+      bounds: held.bounds,
+      viewport,
     })
     return
   }
@@ -987,8 +1013,31 @@ export function FleetHUD({
         documentPageFlowAxis(mainEditor),
       )
       if (anchored) {
-        applyHudAnchor(anchored, { syncViewport: false })
-        hudAnchorPositionedRef.current = true
+        // A stored anchor that maps the current fleet box fully outside the
+        // viewport while a fresh default would be on is the stuck state, not
+        // a position: skip it and fall through to the default below. When
+        // both are off (the document leaves no room) the stored tuning is
+        // kept. Without bounds there is no verdict, so the anchor applies
+        // provisionally and the heals below re-check once bounds load.
+        const viewport = { w: window.innerWidth, h: window.innerHeight }
+        let applyStored = true
+        if (fleetBounds && !hudAnchorBoundsOnScreen(anchored, fleetBounds, viewport)) {
+          const fresh = defaultAnchorForBounds(fleetBounds)
+          if (fresh && hudAnchorBoundsOnScreen(fresh, fleetBounds, viewport)) {
+            applyStored = false
+            log.metric(HUD_ANCHOR_METRIC_NS, 'restore rejected: stored anchor leaves bounds off screen', {
+              site: 'render-initial',
+              panOffset: anchored.panOffset,
+              cameraY: anchored.cameraY,
+              bounds: fleetBounds,
+              viewport,
+            })
+          }
+        }
+        if (applyStored) {
+          applyHudAnchor(anchored, { syncViewport: false })
+          hudAnchorPositionedRef.current = true
+        }
       }
     }
   }
@@ -1212,11 +1261,34 @@ export function FleetHUD({
     // flow axis. Across the flow the HUD rides the document, so being off screen
     // there just means the document is scrolled away — that is the layout being
     // right, not lost, and re-deriving would throw away a position the user set.
-    if (hudStillReachable(latestBounds, hudCameraAnchor, documentPageFlowAxis(mainEditor))) return
+    const pinnedLost = !hudStillReachable(latestBounds, hudCameraAnchor, documentPageFlowAxis(mainEditor))
+    let lost = pinnedLost
+    // A POSITIONED anchor that maps the whole box outside the viewport in 2D
+    // while a fresh default would be on is the stuck state, not a scrolled
+    // document: the pinned check above cannot see it on a deck, where the
+    // loss is on the ride axis. Unpositioned defaults keep the pinned-only
+    // verdict — their off-screen-while-presenting state is correct.
+    if (!pinnedLost && hudAnchorPositionedRef.current) {
+      const healViewport = { w: window.innerWidth, h: window.innerHeight }
+      if (!hudAnchorBoundsOnScreen(hudCameraAnchor, latestBounds, healViewport)) {
+        const healDefault = defaultAnchorForBounds(latestBounds)
+        if (healDefault && hudAnchorBoundsOnScreen(healDefault, latestBounds, healViewport)) {
+          log.metric(HUD_ANCHOR_METRIC_NS, 'heal: positioned anchor off screen while default on', {
+            site: 'bounds-effect',
+            panOffset: hudCameraAnchor.panOffset,
+            cameraY: hudCameraAnchor.cameraY,
+            bounds: latestBounds,
+            viewport: healViewport,
+          })
+          lost = true
+        }
+      }
+    }
+    if (!lost) return
     if (userPannedRef.current) return
     ignoreSavedAnchorRef.current = true
     recenterHudForBounds(latestBounds)
-  }, [expanded, fleetBounds?.x, fleetBounds?.y, fleetBounds?.w, fleetBounds?.h, docShapesReady, mainEditor, readHudCameraAnchor, readMaintainedFleetBounds, recenterHudForBounds])
+  }, [expanded, fleetBounds?.x, fleetBounds?.y, fleetBounds?.w, fleetBounds?.h, docShapesReady, mainEditor, readHudCameraAnchor, readMaintainedFleetBounds, recenterHudForBounds, defaultAnchorForBounds])
 
   // Touch fleet shapes to invalidate getShapeVisibility cache — only when
   // expanded state actually changes, not on every fleetBounds update.
@@ -1430,6 +1502,27 @@ export function FleetHUD({
           if (!cameraReady) break
           const saved = anchorMeta(r.meta, documentPageFlowAxis(mainEditor))
           if (!saved) break
+          // A late-arriving stored anchor that maps the fleet box fully
+          // outside the viewport while a fresh default would be on is the
+          // stuck state: keep the provisional default rather than adopting
+          // it. When both are off (the document leaves no room) the stored
+          // tuning replaces the provisional. Without bounds there is no
+          // verdict, so it applies and the heals re-check once bounds load.
+          const arrivalBounds = getFleetBounds(mainEditor)
+          const arrivalViewport = { w: window.innerWidth, h: window.innerHeight }
+          if (arrivalBounds && !hudAnchorBoundsOnScreen(saved, arrivalBounds, arrivalViewport)) {
+            const arrivalDefault = defaultAnchorForBounds(arrivalBounds)
+            if (arrivalDefault && hudAnchorBoundsOnScreen(arrivalDefault, arrivalBounds, arrivalViewport)) {
+              log.metric(HUD_ANCHOR_METRIC_NS, 'restore rejected: stored anchor leaves bounds off screen', {
+                site: 'adopt-on-arrival',
+                panOffset: saved.panOffset,
+                cameraY: saved.cameraY,
+                bounds: arrivalBounds,
+                viewport: arrivalViewport,
+              })
+              break
+            }
+          }
           const hudCameraAnchor = readHudCameraAnchor()
           if (hudCameraAnchor?.panOffset !== saved.panOffset || hudCameraAnchor?.cameraY !== saved.cameraY) {
             applyHudAnchor(saved)
@@ -1440,7 +1533,7 @@ export function FleetHUD({
       }
     }, { source: 'all', scope: 'document' })
     return unsub
-  }, [applyHudAnchor, cameraReady, mainEditor, readHudCameraAnchor, recenterHudForBounds])
+  }, [applyHudAnchor, cameraReady, mainEditor, readHudCameraAnchor, recenterHudForBounds, defaultAnchorForBounds])
 
   // Block HTML5 file/chip drops on fleet shapes (except chat input areas).
   // With the full-viewport overlay, we check if the drop target is inside
@@ -1768,19 +1861,40 @@ export function FleetHUD({
   if (lastHudFlowAxisRef.current !== null && lastHudFlowAxisRef.current !== renderFlowAxis) {
     const storedMeta = mainEditor.getShape(getMyAnchorId() as TLShapeId)?.meta
     const enteringWriting = isDeckWritingShape(spatialDeckStripInView(mainEditor)?.shape)
+    const flipDefault = defaultAnchorForBounds(activeFleetBounds)
     const resolved = resolveAnchorAfterFlowFlip({
       // A saved writing offset belongs to its previous camera framing. On
       // entry from preview, frame the margin against this view's live edge.
       // A reload within the same arrangement still restores its saved anchor.
       storedMeta: enteringWriting ? undefined : storedMeta,
       flowAxis: renderFlowAxis,
-      defaultAnchor: defaultAnchorForBounds(activeFleetBounds),
+      defaultAnchor: flipDefault,
     })
     if (resolved) {
-      applyHudAnchor(resolved.anchor, { syncViewport: false })
-      ignoreSavedAnchorRef.current = !resolved.adopted
+      // An adopted stored anchor that maps the fleet box fully outside the
+      // viewport while the fresh default would be on is the stuck state
+      // carried across the flip: take the default instead. When both are off
+      // (the newly entered document leaves no room) the stored tuning is kept.
+      let flipAnchor = resolved.anchor
+      let flipAdopted = resolved.adopted
+      const flipViewport = { w: window.innerWidth, h: window.innerHeight }
+      if (resolved.adopted && flipDefault
+        && !hudAnchorBoundsOnScreen(resolved.anchor, activeFleetBounds, flipViewport)
+        && hudAnchorBoundsOnScreen(flipDefault, activeFleetBounds, flipViewport)) {
+        log.metric(HUD_ANCHOR_METRIC_NS, 'restore rejected: stored anchor leaves bounds off screen', {
+          site: 'flow-flip',
+          panOffset: resolved.anchor.panOffset,
+          cameraY: resolved.anchor.cameraY,
+          bounds: activeFleetBounds,
+          viewport: flipViewport,
+        })
+        flipAnchor = flipDefault
+        flipAdopted = false
+      }
+      applyHudAnchor(flipAnchor, { syncViewport: false })
+      ignoreSavedAnchorRef.current = !flipAdopted
       userPannedRef.current = false
-      hudAnchorPositionedRef.current = resolved.adopted
+      hudAnchorPositionedRef.current = flipAdopted
     }
   }
   lastHudFlowAxisRef.current = renderFlowAxis
@@ -1799,7 +1913,29 @@ export function FleetHUD({
   if (!renderHudCameraAnchor) return null
 
   if (renderHudCameraAnchor !== null) {
-    if (!userPannedRef.current && !hudStillReachable(activeFleetBounds, renderHudCameraAnchor, renderFlowAxis)) {
+    const renderPinnedLost = !hudStillReachable(activeFleetBounds, renderHudCameraAnchor, renderFlowAxis)
+    let renderLost = renderPinnedLost
+    // Same 2D positioned-anchor check as the bounds effect above: a stored
+    // position that maps the whole box outside the viewport while the fresh
+    // default would be on is the stuck restore, and this render-body pass is
+    // what catches it on the arrival frame itself.
+    if (!renderPinnedLost && hudAnchorPositionedRef.current) {
+      const renderViewport = { w: window.innerWidth, h: window.innerHeight }
+      if (!hudAnchorBoundsOnScreen(renderHudCameraAnchor, activeFleetBounds, renderViewport)) {
+        const renderDefault = defaultAnchorForBounds(activeFleetBounds)
+        if (renderDefault && hudAnchorBoundsOnScreen(renderDefault, activeFleetBounds, renderViewport)) {
+          log.metric(HUD_ANCHOR_METRIC_NS, 'heal: positioned anchor off screen while default on', {
+            site: 'render-body',
+            panOffset: renderHudCameraAnchor.panOffset,
+            cameraY: renderHudCameraAnchor.cameraY,
+            bounds: activeFleetBounds,
+            viewport: renderViewport,
+          })
+          renderLost = true
+        }
+      }
+    }
+    if (!userPannedRef.current && renderLost) {
       const anchor = defaultAnchorForBounds(activeFleetBounds)
       if (anchor) {
         applyHudAnchor(anchor, { syncViewport: false })
