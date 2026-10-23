@@ -1,12 +1,14 @@
 // Webhook emitter — notifies fleet dashboard of tlda events
 // Events: build-complete, shape-changed, annotation-added
 
-const FLEET_WEBHOOK_URL = process.env.FLEET_WEBHOOK_URL || 'http://localhost:5199/api/webhook/tlda';
+// Explicit empty disables dashboard delivery for disposable previews.
+const FLEET_WEBHOOK_URL = process.env.FLEET_WEBHOOK_URL ?? 'http://localhost:5199/api/webhook/tlda';
 
 // Annotation shape types — shapes that represent user feedback
 const ANNOTATION_TYPES = new Set(['math-note', 'understanding-line', 'reading-assist-bar', 'highlight']);
 
 export async function emitWebhook(eventType, data) {
+  if (!FLEET_WEBHOOK_URL) return;
   try {
     const res = await fetch(FLEET_WEBHOOK_URL, {
       method: 'POST',

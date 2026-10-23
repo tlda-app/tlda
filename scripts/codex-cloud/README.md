@@ -47,9 +47,13 @@ if npm reports it missing; this script does not install system packages.
 The start command reuses `tlda-dev serve start --loopback --state-dir
 <checkout>/.tlda-codex/previews`. It builds the SPA, starts an HTTP listener only
 on 127.0.0.1, and uses the supported scratch-project API. Actual shell/HTTP
-validation passed for launch, health, app-shell serving, stop and cleanup;
-browser and document-sync acceptance remain separate gates. State, home,
-config, databases and leases stay under that directory. No source course tree
+validation passed for launch, health, app-shell serving, source updates through
+rendered HTML, stop and cleanup. Browser acceptance remains separate. State, home,
+config, databases, temporary build instances and leases stay under that directory.
+Git discovery stops at the disposable state root, so an empty source room cannot
+mistake the surrounding app checkout for its own repository. Dashboard webhook
+delivery is explicitly disabled; an unset webhook URL retains existing behavior.
+No source course tree
 is copied. Stop deletes the preview's disposable documents. Builds still write
 the checkout's usual ignored build output. Preview state is disposable, not a
 place to retain real work. The mode is process configuration isolation, not an
@@ -98,5 +102,31 @@ exited 0 in 87.49 seconds; final start exited 0 in 46.80 seconds. The owning
 process listened only on 127.0.0.1:5190, health and app shell returned HTTP 200,
 and status/url/stop exited 0. Stop left no listener, preview state or lease.
 Peak sampled checkout usage was 1,411,776,512 bytes, below 6 GiB. No browser
-was used. The server logged a scratch source-room `checkout-refused` warning;
-document synchronization/rendering is not accepted by these lifecycle checks.
+was used. These initial lifecycle checks exposed a source-room checkout refusal.
+
+The follow-up found Git discovery escaping from the nested empty source room
+into the app checkout. `GIT_CEILING_DIRECTORIES` now confines discovery to the
+disposable state, leaving normal sync initialization to create its own repository.
+Scratch seeding also no longer treats a refused source-write HTTP 409 as success.
+
+Real source acceptance then passed in 6.34 seconds using retained dependencies
+and SPA output (`--no-build`), at 1,413,210,112 bytes of checkout usage:
+
+* Wait for the scratch project's accepted `/api/projects/:name/source-head`.
+* POST two successive tiny Markdown edits to `/:name/source-room/files`, each
+  pinned with `expectedRevision` and `files: [{path: "main.md", content: ...}]`.
+* Observe HTTP 202 separately from admission/build completion. Poll
+  `/:name/build/status` for success; fetch `/docs/:name/index.html` and
+  `/:name/source/main.md` and verify the new content after each edit.
+* Sync can advance to an identical-tree descendant before a status poll. The
+  check proved Git ancestry and identical trees rather than assuming the
+  submitted SHA must remain the newest head.
+* Submit the original stale pin: HTTP 409 `stale-base`, accepted head unchanged,
+  latest HTML preserved. Verify the room has its own Git root and the review
+  checkout's branch/remotes are unchanged.
+* Stop: exit 0; process, listener, disposable state and leases removed. The final
+  log contained no sync refusal or webhook delivery attempt.
+
+This verifies single-client HTTP source-to-render behavior, not browser editing,
+independent fleet identities or two-writer concurrency. Reflinks are unsupported
+on this filesystem; the existing build publisher successfully falls back to copy.

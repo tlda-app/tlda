@@ -77,6 +77,10 @@ function loopbackRuntimeEnv(branch, base) {
   const config = previewConfigDir(branch)
   return {
     HOME: join(stateDir(branch), 'home'), HOST: '127.0.0.1', TLDA_ENV: configName(branch), TLDA_CONFIG_DIR: config,
+    // Empty source rooms live below this checkout. Git must not discover the
+    // app's .git and mistake it for the room's repository during initialization.
+    GIT_CEILING_DIRECTORIES: stateDir(branch),
+    TMPDIR: join(stateDir(branch), 'tmp'), FLEET_WEBHOOK_URL: '',
     TLDA_DEV_SERVER: '1', PROJECTS_DIR: projectsDir(branch), TLDA_FLEET_DB: fleetDb(branch),
     TLDA_CLASSROOM_DB: join(stateDir(branch), 'classroom.db'),
     TLDA_FLEET_SERVER: base, TLDA_SELF_BASE_URL: base,
@@ -753,6 +757,7 @@ export async function cmdServeWorktree(args) {
   mkdirSync(stateDir(branch), { recursive: true })
   mkdirSync(projectsDir(branch), { recursive: true })
   if (loopback) mkdirSync(join(stateDir(branch), 'home', '.config', 'tlda'), { recursive: true })
+  if (loopback) mkdirSync(join(stateDir(branch), 'tmp'), { recursive: true })
 
   // Build and runtime use the same disposable authority; never consult the
   // caller's active server configuration in loopback mode.
@@ -1251,7 +1256,7 @@ export async function seedScratchProject(base, branch, rwToken = null) {
         headers: { 'content-type': 'application/json', ...authHeaders },
         body: JSON.stringify(body),
       })
-      if (r.ok || r.status === 409) return r
+      if (r.ok || (path === '/api/projects' && r.status === 409)) return r
       console.error(`  scratch project: ${path} → HTTP ${r.status} ${(await r.text()).slice(0, 160)}`)
       return null
     } catch (e) { console.error(`  scratch project: ${path} threw ${e?.message || e}`); return null }

@@ -32,7 +32,7 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
     requests.push({ url, options })
     return new Response('{}', { status: 200 })
   })
-  const { cmdServeWorktree, worktreeBranch } = await import('../../cli/lib/dev-worktree.mjs')
+  const { cmdServeWorktree, worktreeBranch, seedScratchProject } = await import('../../cli/lib/dev-worktree.mjs')
   const branch = worktreeBranch()
   for (const option of ['--sandbox', '--real-fleet', '--gated', '--project=x']) {
     await assert.rejects(cmdServeWorktree(['start', '--loopback', '--state-dir', state, option]), /refuses/)
@@ -44,6 +44,16 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
   rmSync(join(root, '.env'))
   await cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--no-build', '--json'])
   assert.equal(spawned.env.HOST, '127.0.0.1')
+  assert.equal(spawned.env.GIT_CEILING_DIRECTORIES, join(state, branch))
+  assert.equal(spawned.env.FLEET_WEBHOOK_URL, '')
+  assert.equal(spawned.env.TMPDIR, join(state, branch, 'tmp'))
+  const working = join(spawned.env.PROJECTS_DIR, 'nested', '.source-room', 'working')
+  mkdirSync(working, { recursive: true })
+  assert.equal(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: working, encoding: 'utf8' }).trim(), root)
+  const gitEnv = { ...process.env, GIT_CEILING_DIRECTORIES: spawned.env.GIT_CEILING_DIRECTORIES }
+  assert.throws(() => execFileSync('git', ['rev-parse', '--git-dir'], { cwd: working, env: gitEnv, stdio: 'pipe' }))
+  execFileSync('git', ['init', '-b', 'main'], { cwd: working, env: gitEnv, stdio: 'pipe' })
+  assert.equal(execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: working, env: gitEnv, encoding: 'utf8' }).trim(), working)
   assert.equal(spawned.reclaimPort, false)
   assert.deepEqual(Object.keys(spawned.baseEnv).filter(k => !['PATH', 'LANG', 'LC_ALL', 'TMPDIR'].includes(k)), [])
   for (const key of ['HOME', 'TLDA_CONFIG_DIR', 'PROJECTS_DIR', 'TLDA_FLEET_DB', 'TLDA_CLASSROOM_DB', 'TLDA_TLS_CERT', 'TLDA_TLS_KEY', 'TLDA_TLS_CERT_TAILNET', 'TLDA_TLS_KEY_TAILNET']) {
@@ -59,4 +69,11 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
   await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
   assert.equal(existsSync(join(state, branch)), false)
   assert.equal(JSON.parse(readFileSync(join(state, 'leases.json'))).leases.length, 0)
+  const rejected = []
+  mock.method(globalThis, 'fetch', async url => {
+    rejected.push(url)
+    return new Response('{}', { status: url.endsWith('/api/projects') ? 201 : 409 })
+  })
+  assert.equal(await seedScratchProject('http://127.0.0.1:5192', 'rejected'), null)
+  assert.equal(rejected.length, 2, 'a refused source edit is not reported seeded or archived')
 })
