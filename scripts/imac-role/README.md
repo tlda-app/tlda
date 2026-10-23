@@ -24,6 +24,24 @@ request; settings read at startup take effect at the next boot, and a testing
 change always needs one. Preview delivery reads the
 private preview directory. Secrets remain in `config/imac.env`.
 
+For an approved additional Claude session under an existing owner's credential,
+run the installed CLI from the role's canonical checkout:
+
+```sh
+tlda config apply --only imac-role --config /private/path/reviewed-server.yaml --dry-run
+tlda config apply --only imac-role --config /private/path/reviewed-server.yaml
+```
+
+The file is the proposed testing server configuration. This path accepts only
+new hosted bindings using an existing Claude account and credential variable;
+it preserves every existing binding and all other configuration. It writes the
+authority inside the apply operation, retains its exact previous bytes in the
+private apply log directory, and uses the installed role stop/start scripts.
+All six service loops restart. Failed startup or verification restores the old
+authority before recovery startup and verifies recovery. It does not change
+code, secrets, network exposure or supervision. A dry run changes no role file
+or process. Code deployment remains the existing guarded Git deployment.
+
 Write `~/apps/tlda/config/deploy.json` with the actual tailnet HTTPS origins
 and verification window. These domains are placeholders:
 

@@ -1,0 +1,192 @@
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, openSync, closeSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { fileURLToPath } from 'node:url'
+import { execFileSync, spawn } from 'node:child_process'
+import { createConnection } from 'node:net'
+import YAML from 'yaml'
+import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
+
+const loops = ['testing', 'preview', 'static', 'executor', 'preview-integration', 'voice']
+const delay = ms => new Promise(done => setTimeout(done, ms))
+const json = file => JSON.parse(readFileSync(file, 'utf8'))
+
+export function validateHostedRoleAddition(before, after) {
+  validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+  const { hostedEvents: oldHosted, ...oldRest } = before
+  const { hostedEvents: newHosted, ...newRest } = after
+  if (!isDeepStrictEqual(oldRest, newRest) || !oldHosted || !newHosted) throw new Error('Role apply accepts only additions to existing hosted bindings')
+  const { bindings: oldBindings, ...oldSettings } = oldHosted
+  const { bindings: newBindings, ...newSettings } = newHosted
+  if (!isDeepStrictEqual(oldSettings, newSettings)) throw new Error('Role apply cannot change hosted namespace or callback settings')
+  for (const binding of oldBindings) {
+    if (!newBindings.some(row => isDeepStrictEqual(row, binding))) throw new Error(`Role apply must preserve existing binding ${binding.recipientId}`)
+  }
+  const added = newBindings.filter(binding => !oldBindings.some(row => row.recipientId === binding.recipientId))
+  for (const binding of added) {
+    if (!binding.claudeCloud || !oldBindings.some(row => row.tokenEnv === binding.tokenEnv && isDeepStrictEqual(row.claudeCloud, binding.claudeCloud))) throw new Error('Role apply additions must use an existing Claude owner account and credential variable')
+  }
+  return added
+}
+
+export async function transitionMacRoleConfig({ install, stop, start, verify, restore }) {
+  await install()
+  try {
+    await stop()
+    await start()
+    await verify(false)
+  } catch (error) {
+    try {
+      await stop()
+      await restore()
+      await start()
+      await verify(true)
+    } catch (rollback) {
+      throw new Error(`${error.message}; role configuration rollback failed: ${rollback.message}`)
+    }
+    throw new Error(`${error.message}; previous role configuration restored and verified`)
+  }
+}
+
+function runScript(role, name) {
+  return new Promise((accept, reject) => {
+    const child = spawn('/bin/sh', [join(role, 'bin', name)], { stdio: 'inherit' })
+    child.once('error', reject)
+    child.once('exit', (code, signal) => code === 0 ? accept() : reject(new Error(`${name} exited ${code ?? signal}`)))
+  })
+}
+
+function pids(role) {
+  return Object.fromEntries(loops.flatMap(name => ['', '.child'].map(suffix => {
+    const file = join(role, 'run', `${name}${suffix}.pid`)
+    const pid = existsSync(file) ? Number(readFileSync(file, 'utf8')) : null
+    if (!Number.isInteger(pid) || pid <= 1) throw new Error(`${name}${suffix}: no valid pid in ${file}`)
+    process.kill(pid, 0)
+    return [`${name}${suffix}`, pid]
+  })))
+}
+
+async function fetchJSON(url, options = {}) {
+  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(5000) })
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
+  return response.json()
+}
+
+async function verifyBindings(origin, config, environment) {
+  for (const binding of config.hostedEvents?.bindings || []) {
+    const version = '2026-07-28', name = 'hosted_binding'
+    const result = await fetchJSON(origin + '/mcp/hosted', { method: 'POST', headers: {
+      authorization: 'Bearer ' + environment[binding.tokenEnv], 'content-type': 'application/json',
+      'mcp-protocol-version': version, 'mcp-method': 'tools/call', 'mcp-name': name,
+      'x-tlda-hosted-thread': binding.hostedThreadId,
+    }, body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: {}, _meta: {
+      'io.modelcontextprotocol/protocolVersion': version,
+      'io.modelcontextprotocol/clientInfo': { name: 'tlda-config-apply', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    } } }) })
+    const value = result.result?.structuredContent
+    if (result.error || result.result?.isError || value?.recipient_id !== binding.recipientId || value?.hosted_thread_id !== binding.hostedThreadId) throw new Error(`Hosted binding not confirmed for ${binding.recipientId} / ${binding.hostedThreadId}`)
+    console.log(`Verified hosted binding ${binding.recipientId} / ${binding.hostedThreadId}`)
+  }
+}
+
+async function verifyRole(role, sha, configs, environment, priorPids = null) {
+  const current = pids(role)
+  for (const [name, pid] of Object.entries(current)) {
+    if (priorPids?.[name] === pid) throw new Error(`${name} still has old pid ${pid}`)
+    const command = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).trim()
+    const expected = name.startsWith('testing') || name.startsWith('preview.') || name === 'preview'
+      ? 'unified-server.mjs' : name.startsWith('preview-integration') ? 'preview-integration-watch.mjs'
+      : name.startsWith('static') ? 'serve-static-dir.mjs' : name.startsWith('executor') ? 'build-executor.mjs' : 'deepgram-sdk-bridge.mjs'
+    if (!command.includes(expected)) throw new Error(`${name} pid ${pid} runs an unexpected command: ${command}`)
+  }
+  const cfg = json(join(role, 'config/deploy.json'))
+  for (const origin of ['http://127.0.0.1:5176', 'http://127.0.0.1:5179', cfg.testingOrigin, cfg.previewOrigin]) {
+    const info = await fetchJSON(origin + '/api/build-info')
+    if (info.gitSha !== sha || info.branch !== 'main') throw new Error(`${origin} serves ${info.gitSha} on ${info.branch}; expected main ${sha}`)
+    const health = await fetchJSON(origin + '/api/health')
+    if (health.ok !== true || health.store !== 'up') throw new Error(`${origin} store is not healthy`)
+  }
+  const executor = await fetchJSON('http://127.0.0.1:7711/health')
+  if (executor.ok !== true || executor.revision !== sha) throw new Error(`Executor is not healthy at ${sha}`)
+  const staticResponse = await fetch('http://127.0.0.1:5180/', { signal: AbortSignal.timeout(5000) })
+  await staticResponse.body?.cancel()
+  if (!staticResponse.ok) throw new Error(`Static reader returned HTTP ${staticResponse.status}`)
+  await new Promise((accept, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port: 8180 })
+    socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('Voice port 8180 timed out')) })
+    socket.once('error', reject)
+    socket.once('connect', () => { socket.destroy(); accept() })
+  })
+  for (const [origin, config] of configs) await verifyBindings(origin, config, environment)
+  console.log(`Verified all six role loops, stores, executor, static reader, voice listener and configured hosted bindings at ${sha}`)
+  return current
+}
+
+export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environment = process.env }) {
+  const checkout = realpathSync(join(role, 'checkout'))
+  const runningRoot = realpathSync(fileURLToPath(new URL('../..', import.meta.url)))
+  if (runningRoot !== checkout) throw new Error(`Role configuration must run from its canonical checkout ${checkout}; this CLI runs from ${runningRoot}`)
+  const git = args => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8' }).trim()
+  if (git(['symbolic-ref', '--short', 'HEAD']) !== 'main') throw new Error('Role checkout must be on main')
+  const sha = git(['rev-parse', 'HEAD'])
+  if (existsSync(join(role, 'run/deploy.json'))) throw new Error('An unresolved role deployment prevents config apply')
+  for (const script of ['role-stop.sh', 'role-start.sh', 'role-ports.sh']) {
+    if (!existsSync(join(role, 'bin', script))) throw new Error(`Installed role script is missing: ${script}`)
+  }
+  const source = join(role, 'config/deployments/imac-testing/server.yaml')
+  const installed = join(role, 'data/tlda-config/server.yaml')
+  const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
+  const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
+  const added = validateHostedRoleAddition(oldConfig, newConfig)
+  const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
+  if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
+  const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
+  const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
+  for (const binding of newConfig.hostedEvents.bindings) {
+    if (typeof environment[binding.tokenEnv] !== 'string' || environment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
+  }
+  const rows = added.length ? [{ source, installed, before, after }] : []
+  console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
+  for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
+  for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
+  console.log('Restart scope: testing, preview, static, executor, preview-integration, voice. No launchd or network changes.')
+  if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }
+  const lock = join(role, 'run/config-apply.lock')
+  const fd = openSync(lock, 'wx', 0o600)
+  try {
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    if (existsSync(join(role, 'run/deploy.json'))) throw new Error('A role deployment started before config apply acquired its lock')
+    const previous = await verifyRole(role, sha, beforeConfigs, environment)
+    if (!rows.length) return
+    const retained = join(applyLog.directory, `${applyLog.id}-role-prior.json`)
+    writeFileSync(retained, JSON.stringify(rows), { mode: 0o600, flag: 'wx' })
+    console.log(`Prior configuration retained: ${retained}`)
+    const publish = text => {
+      const pending = source + `.apply-${process.pid}`
+      writeFileSync(pending, text, { mode: 0o600, flag: 'wx' })
+      renameSync(pending, source)
+    }
+    const verify = async rollback => {
+      const deadline = Date.now() + 60000
+      let last
+      do {
+        try { await verifyRole(role, sha, rollback ? beforeConfigs : afterConfigs, environment, previous); return }
+        catch (error) { last = error; console.error(`Role verification: ${error.message}`) }
+        await delay(500)
+      } while (Date.now() < deadline)
+      throw last
+    }
+    await transitionMacRoleConfig({
+      install: async () => {
+        if (readFileSync(source, 'utf8') !== before || (file && readFileSync(file, 'utf8') !== after)) throw new Error('Role configuration changed after its plan was read')
+        publish(after)
+      },
+      stop: () => runScript(role, 'role-stop.sh'), start: () => runScript(role, 'role-start.sh'), verify,
+      restore: async () => {
+        publish(before)
+        console.error('Previous authority restored before restarting the role.')
+      },
+    })
+  } finally { closeSync(fd); unlinkSync(lock) }
+}
