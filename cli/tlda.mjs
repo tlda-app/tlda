@@ -45,6 +45,7 @@ import {
   launchdDomain,
   launchdTarget,
   launchctlCommand,
+  waitForLaunchdRemoval,
 } from './lib/launchd-supervision.mjs'
 import {
   DEFAULT_SUPERVISED_START_TIMEOUT_MS,
@@ -2617,13 +2618,25 @@ function writeLaunchdJob(job) {
 async function applyLaunchdOperation(job, operation) {
   const logOffsets = new Map()
   const bootoutIfLoaded = async targetJob => {
+    const target = daemonLaunchdTarget(targetJob.label)
+    const previousPid = parseLaunchdPid(readLoadedLaunchdJob(targetJob.label))
     try {
-      await runLaunchctl(['bootout', daemonLaunchdTarget(targetJob.label)], { allowManagedRemoval: true })
+      await runLaunchctl(['bootout', target], { allowManagedRemoval: true })
     } catch (e) {
       const text = e?.message || String(e)
-      if (/No such process/i.test(text) || /Could not find service/i.test(text)) return
-      throw e
+      if (!/No such process|Could not find service/i.test(text)) throw e
     }
+    await waitForLaunchdRemoval({
+      target, previousPid, isPidAlive: pidIsAlive,
+      readState: async () => {
+        try { return parseLaunchdJobState(await runLaunchctl(['print', target])) }
+        catch (error) {
+          if (/No such process|Could not find service/i.test(error.message)) return {loaded: false}
+          throw error
+        }
+      },
+    })
+    console.log(`Removed ${target}; previous pid ${previousPid || 'absent'} has exited.`)
   }
   const bootstrapAndKickstart = async targetJob => {
     const logFile = plistValue(targetJob.content, 'StandardOutPath')
@@ -2633,6 +2646,7 @@ async function applyLaunchdOperation(job, operation) {
       label: targetJob.label,
       domain: daemonLaunchdDomain(),
       runLaunchctl,
+      log: message => console.error(message),
     })
   }
   try {
@@ -2793,7 +2807,7 @@ async function cmdConfigApply() {
     }
   }
 
-  if (dryRun) console.log(yellow('Dry run: no plists written and no launchctl commands run.'))
+  if (dryRun) console.log(yellow('Dry run: installed plists unchanged; no launchctl commands run.'))
   console.log(`Declaration: ${CONFIG_DIR}`)
   console.log(`LaunchAgents: ${launchAgentsDir()}`)
   printApplyGroup('Add', plan.add)

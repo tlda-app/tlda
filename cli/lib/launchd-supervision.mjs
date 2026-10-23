@@ -54,30 +54,46 @@ export async function bootstrapLaunchdJob({
   label,
   domain,
   runLaunchctl,
+  timeoutMs = 10_000,
+  retryIntervalMs = 250,
+  now = () => Date.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  log = () => {},
 }) {
-  try {
-    await runLaunchctl(['bootstrap', domain, plist])
-  } catch (e) {
-    if (isLaunchdAlreadyLoaded(e)) {
-      // already loaded — kickstart below is the whole job
-    } else if (isLaunchdBootstrapIoError(e)) {
-      // One retry, immediately. There is no interval here on purpose: an
-      // interval would be a number nobody chose, and the failure Skip saw
-      // cleared on a plain re-run. Twice is loud.
-      try {
-        await runLaunchctl(['bootstrap', domain, plist])
-      } catch (retryError) {
-        if (!isLaunchdAlreadyLoaded(retryError)) {
-          throw new Error(
-            `${launchctlFailureMessage(retryError)} (retried once after: ${launchctlFailureMessage(e)})`
-          )
-        }
-      }
-    } else {
-      throw new Error(launchctlFailureMessage(e))
+  const started = now()
+  let attempts = 0
+  for (;;) {
+    attempts++
+    try {
+      await runLaunchctl(['bootstrap', domain, plist])
+      break
+    } catch (error) {
+      if (isLaunchdAlreadyLoaded(error)) break
+      if (!isLaunchdBootstrapIoError(error)) throw new Error(launchctlFailureMessage(error))
+      const elapsed = now() - started
+      if (elapsed >= timeoutMs) throw new Error(`${launchctlFailureMessage(error)}; bootstrap ${domain}/${label} failed after ${elapsed}ms (${attempts} attempts)`)
+      log(`Bootstrap ${domain}/${label}: EIO at ${elapsed}ms (attempt ${attempts}); retrying within ${timeoutMs}ms deadline.`)
+      await sleep(Math.min(retryIntervalMs, timeoutMs - elapsed))
     }
   }
   await runLaunchctl(['kickstart', `${domain}/${label}`])
+}
+
+export async function waitForLaunchdRemoval({
+  target, previousPid, readState, isPidAlive,
+  timeoutMs = 10_000, pollMs = 250, now = () => Date.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+}) {
+  const started = now()
+  let last
+  for (;;) {
+    const state = await readState()
+    const alive = previousPid != null && isPidAlive(previousPid)
+    if (!state.loaded && !alive) return
+    last = `loaded=${state.loaded}, state=${state.state || 'absent'}, old pid ${previousPid || 'absent'} alive=${alive}`
+    if (now() - started >= timeoutMs) throw new Error(`${target}: teardown incomplete after ${timeoutMs}ms: ${last}`)
+    await sleep(pollMs)
+  }
 }
 
 export function capcheckPlistContent({ label }) {
