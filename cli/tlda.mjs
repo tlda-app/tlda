@@ -5034,8 +5034,13 @@ export async function attachToAgent(name, {
   }
   const ledger = openLedger()
   let agent = null
+  let sameNameAgents = []
   try {
     agent = ledger.resolve(name)
+    if (agent && name !== agent.mintId && name !== agent.fleetId) {
+      sameNameAgents = (ledger.getAllByFriendlyName(name) || [])
+        .filter(row => row.envName === agent.envName && row.fleetId && !row.processState?.retired)
+    }
   } finally {
     ledger.close()
   }
@@ -5044,13 +5049,32 @@ export async function attachToAgent(name, {
     exitImpl(1)
     return { ok: false, error: 'agent-not-found' }
   }
+  const spawnSync = spawnSyncImpl || (await import('child_process')).spawnSync
+  const terminalPresent = row => {
+    const session = row.processState?.tmux_session
+    if (!session) return false
+    const result = spawnSync('tmux', [...tmuxBase(), 'has-session', '-t', exactTmuxTarget(session)], { stdio: 'ignore' })
+    return result?.status === 0
+  }
+  // A newer unfinished mint can carry the same requested name as an agent
+  // already running. Attach resolves a terminal, so that empty row must not
+  // hide the bound terminal. Keep exact mint/fleet identifiers exact, and
+  // refuse to guess if more than one bound terminal answers to the name.
+  if (!agent.processState?.tmux_session && sameNameAgents.length) {
+    const present = sameNameAgents.filter(terminalPresent)
+    if (present.length > 1) {
+      log.error(`Multiple local agents named "${name}" have terminals: ${present.map(row => `${row.fleetId} (${row.processState.tmux_session})`).join(', ')}. Attach using a fleet id.`)
+      exitImpl(1)
+      return { ok: false, error: 'ambiguous-name' }
+    }
+    if (present.length === 1) agent = present[0]
+  }
   const tmuxSession = agent.processState?.tmux_session || null
   if (!tmuxSession) {
     log.error(`Cannot attach to ${agent.friendlyName || agent.fleetId || agent.mintId}: local mint has no terminal process.`)
     exitImpl(1)
     return { ok: false, error: 'process-missing', agent }
   }
-  const spawnSync = spawnSyncImpl || (await import('child_process')).spawnSync
   // A mint record can name a session that is no longer running — which is what
   // an agent still marked awake with no process behind it looks like from here.
   // Without this check the caller gets tmux's own `can't find session: fleet-x`,
