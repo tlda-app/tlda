@@ -11,14 +11,16 @@
  * (PATCH /document-roots and the propagation it fed) is deleted. It must not
  * unlink or reseed either — the project's tlda branch and its history are what
  * `tlda project merge` maps back out — and it must stage an untracked file,
- * because the settle carries tracked changes only. And an explicit root change
+ * because the settle carries tracked changes only. An existing local selection
+ * must retain its roots and include each added document. And an explicit root change
  * on the already-existing project must be REFUSED, not silently ignored.
  *
- * REAL EVERYTHING. The express router from server/routes/projects.mjs is
+ * The express router from server/routes/projects.mjs is
  * mounted and listening, the project store is initialised the way a server
  * initialises it, the checkout is a real git repository with a real
  * `tlda/<project>` branch, a socket answers the daemon lifecycle protocol at
- * the path the CLI computes, and the CLI is the real binary as a subprocess.
+ * the path the CLI computes, recording submissions and local selections, and
+ * the CLI is the real binary as a subprocess.
  * Calling the append helper directly would prove the append and nothing about
  * whether the command reaches it.
  *
@@ -28,7 +30,7 @@
 import express from 'express'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer as createNetServer } from 'node:net'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { hostname, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -128,6 +130,12 @@ const daemon = createNetServer({ allowHalfOpen: true }, socket => {
     let request = {}
     try { request = JSON.parse(raw) } catch { /* recorded below as an unparseable op */ }
     daemonOps.push({ op: request.op || null, params: request.params || {} })
+    if (request.op === 'project-source-link' && Array.isArray(request.params?.documentRoots)) {
+      const file = join(config, `source-bindings${daemonStateSuffix(ENV_NAME)}.json`)
+      const bindings = JSON.parse(readFileSync(file, 'utf8'))
+      bindings[projectName].documentRoots = request.params.documentRoots
+      writeFileSync(file, JSON.stringify(bindings))
+    }
     socket.end(`${JSON.stringify({ ok: true, result: { ok: true, submission: { revision: 'a'.repeat(40), dropped: [] } } })}\n`)
   })
 })
@@ -195,7 +203,8 @@ try {
   ok('it submitted through the daemon', /Submitted/.test(added.stdout), added.stdout)
   ok('nothing wrote the stored declaration', documentRootPatches === 0,
     `${documentRootPatches} patch(es) reached the record`)
-  ok('the daemon was never handed a root list', daemonOps.every(op => op.params.documentRoots == null),
+  ok('the existing local selection includes the new document',
+    JSON.stringify(daemonOps.at(-1)?.params.documentRoots) === JSON.stringify(['main.tex', 'appendix.tex']),
     JSON.stringify(daemonOps.map(o => o.params.documentRoots)))
   ok('the stored record is untouched — the branch is the record now',
     (await roots()).join(', ') === 'main.tex:svg', (await roots()).join(', '))
@@ -229,6 +238,9 @@ try {
   ok('the file is in the working tree and tracked', tracked().includes('notes.md'), tracked().join(' '))
   ok('the tlda branch still has not moved',
     git(authorRepo, 'rev-parse', 'refs/heads/tlda/a-throwaway-project') === branchTipBefore)
+  ok('adding another document preserves the previous local selection',
+    JSON.stringify(daemonOps.at(-1)?.params.documentRoots) === JSON.stringify(['main.tex', 'appendix.tex', 'notes.md']),
+    JSON.stringify(daemonOps.at(-1)?.params.documentRoots))
 
   console.log('\nwhat it refuses')
   const patchesBeforeRefusals = documentRootPatches

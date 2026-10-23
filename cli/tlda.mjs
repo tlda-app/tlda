@@ -1853,6 +1853,7 @@ async function cmdProjectAdd() {
   }
 
   const fromBranch = getFlag('from')
+  const addedRoots = []
   const git = (...gitArgs) => execFileSync('git', ['-C', repoRoot, ...gitArgs], { encoding: 'utf8' }).trim()
   const isTracked = path => {
     try {
@@ -1905,6 +1906,7 @@ async function cmdProjectAdd() {
       console.error(dim('  Figures, .bib, .sty and other assets travel automatically as part of a document\'s closure.'))
       process.exit(1)
     }
+    addedRoots.push(path)
 
     if (!isTracked(path)) {
       git('add', '--', path)
@@ -1923,10 +1925,21 @@ async function cmdProjectAdd() {
   // so the retry goes around it and nothing else.
   const linked = await finishCliOperation('project add submission', async () => {
     const projectMetadata = await api('GET', `/api/projects/${encodeURIComponent(name)}`)
+    // A linked checkout can select only part of its branch. Explicitly adding
+    // a document extends that local selection so settle includes the new root.
+    // An empty selection already discovers the branch's documents.
+    const bindingsFile = join(CONFIG_DIR, `source-bindings${DAEMON_WORLD_SUFFIX}.json`)
+    const selection = existsSync(bindingsFile)
+      ? JSON.parse(readFileSync(bindingsFile, 'utf8'))[name]?.documentRoots
+      : null
+    const documentRoots = Array.isArray(selection) && selection.length
+      ? [...new Set([...selection.map(root => typeof root === 'string' ? root : root.path), ...addedRoots])]
+      : null
     return callLocalDaemonLifecycle('project-source-link', {
       project: name,
       sourceDir: repoRoot,
       projectMetadata,
+      ...(documentRoots ? { documentRoots } : {}),
     })
   })
   printSubmittedRevision(linked.submission)
