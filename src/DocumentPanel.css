@@ -2608,6 +2608,34 @@ body.phone-mode .phone-hl-btn.active::before {
   gap: 2px;
 }
 
+.phone-hl-slider-pen-tab {
+  align-self: flex-end;
+  width: 28px;
+  height: 14px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex: none;
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(38, 38, 45, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 6px 6px 0 0;
+}
+
+.phone-hl-slider-pen-tab-arrow {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.phone-hl-slider-pen-tab-pencil {
+  display: block;
+  width: 10px;
+  height: 10px;
+  background-color: currentColor;
+}
+
 .phone-hl-slider .phone-hl-current-pen {
   position: absolute;
   left: calc(100% + 3px);

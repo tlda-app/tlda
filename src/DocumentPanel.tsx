@@ -619,6 +619,7 @@ function PhoneHighlighterButton() {
     ? (HL_SLOTS.find(s => s.id === activeColorName)?.color || '#1d1d1d')
     : (btnSlotDef?.color || HL_SLOTS[1].color)
   const isActive = mode !== 'hand'
+  const visibleRows = dragPen ? ['pen', 'highlight'] as const : ['highlight'] as const
 
   return (
     <>
@@ -634,11 +635,21 @@ function PhoneHighlighterButton() {
           onPointerDown={stopEventPropagation}
           onTouchStart={stopEventPropagation}
         >
-          <div
-            className={`phone-hl-slot color phone-hl-current-pen${dragPen && dragSlot === colorIdxRef.current ? ' active' : ''}`}
+          {dragPen && <div
+            className={`phone-hl-slot color phone-hl-current-pen${dragSlot === colorIdxRef.current ? ' active' : ''}`}
             style={{ '--hl-color': HL_SLOTS[colorIdxRef.current].color } as React.CSSProperties}
-          ><span style={{ width: 20, height: 20, backgroundColor: 'currentColor', mask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat`, WebkitMask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat` }} /></div>
-          {(['pen', 'highlight'] as const).map(row => <div className="phone-hl-slider-row" key={row}>
+          ><span style={{ width: 20, height: 20, backgroundColor: 'currentColor', mask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat`, WebkitMask: `url("${TLDRAW_ICON_BASE}#tool-pencil") center / 100% no-repeat` }} /></div>}
+          {!dragPen && <div className="phone-hl-slider-pen-tab" aria-hidden="true">
+            <span className="phone-hl-slider-pen-tab-arrow">↑</span>
+            <span className="phone-hl-slider-pen-tab-pencil" style={{
+              WebkitMaskImage: `url("${TLDRAW_ICON_BASE}#tool-pencil")`,
+              maskImage: `url("${TLDRAW_ICON_BASE}#tool-pencil")`,
+              WebkitMaskSize: '100%', maskSize: '100%',
+              WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+              WebkitMaskPosition: 'center', maskPosition: 'center',
+            }} />
+          </div>}
+          {visibleRows.map(row => <div className="phone-hl-slider-row" key={row}>
           {PHONE_HL_SLOTS.map((slot, i) => {
             if (i === colorIdxRef.current) return null // current color is the button
             const isToolSlot = !!slot.svgIcon // eraser, select, draw — ring style like inactive button
