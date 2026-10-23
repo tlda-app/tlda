@@ -361,8 +361,12 @@ function getPositionals() {
   }
 }
 
-// Per-command --help
-if (command && hasFlag('help') && COMMAND_HELP[command]) {
+// Per-command --help. A classroom verb dispatches help per verb inside
+// cmdClassroom, and this lookup would otherwise print the setup help for
+// every `tlda classroom <verb> --help`; without a verb this lookup still
+// prints it, as before.
+if (command && hasFlag('help') && COMMAND_HELP[command]
+  && !(command === 'classroom' && CLASSROOM_COMMANDS.some(([verb]) => verb === getPositional(0)))) {
   console.log(COMMAND_HELP[command])
   process.exit(0)
 }
@@ -4071,6 +4075,10 @@ async function linkClassroomGitProject({ name, title, mainFile, format, sourceDi
 }
 
 async function cmdClassroomSetup() {
+  if (hasFlag('help')) {
+    console.log(COMMAND_HELP.classroom)
+    return
+  }
   const courseId = requiredClassroomSetupFlag('course')
   const courseTitle = requiredClassroomSetupFlag('course-title')
   const instructorPreferredName = requiredClassroomSetupFlag('instructor-preferred-name')
@@ -4336,6 +4344,10 @@ async function publishClassroomAssignment({
 // instructor's per-person token and mints a single-use handoff with it. Only
 // the handoff URL is printed; no token value is ever shown or stored.
 async function cmdClassroomLogin() {
+  if (hasFlag('help')) {
+    console.log('Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]')
+    return
+  }
   const courseId = getFlag('course')
   if (!courseId) {
     console.error('Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]')
@@ -4355,6 +4367,10 @@ async function cmdClassroomLogin() {
 }
 
 async function cmdClassroomRepair() {
+  if (hasFlag('help')) {
+    console.log('Usage: tlda classroom repair --course <id> --student <university login> [--project <project>] [--assignment <id>]')
+    return
+  }
   const courseId = getFlag('course')
   const student = getFlag('student')
   if (!courseId || !student) {
@@ -4374,6 +4390,10 @@ async function cmdClassroomRepair() {
 }
 
 async function cmdClassroomAssignments() {
+  if (hasFlag('help')) {
+    console.log('Usage: tlda classroom assignments --course <id>')
+    return
+  }
   const courseId = getFlag('course')
   if (!courseId) { console.error('Usage: tlda classroom assignments --course <id>'); process.exit(1) }
   const { assignments } = await api('GET', `/api/classroom/courses/${encodeURIComponent(courseId)}/assignments`)
@@ -4388,6 +4408,10 @@ async function cmdClassroomAssignments() {
 }
 
 async function cmdClassroomAttach() {
+  if (hasFlag('help')) {
+    console.log('Usage: tlda classroom attach --course <id> --assignment <id> --solutions <project> [--page <file.html>]')
+    return
+  }
   const courseId = getFlag('course')
   const assignmentId = getFlag('assignment')
   const solutions = getFlag('solutions')
