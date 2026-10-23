@@ -54,7 +54,7 @@ export function createCloudFleetClient({ server, recipient, thread, token, fetch
     if (typeof token !== 'string' || token.length < 32 || /[\r\n]/.test(token)) throw new Error('An existing scoped adapter credential must be injected as TLDA_HOSTED_TOKEN')
     const id = randomUUID()
     const body = { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-cloud-fleet', version: '1.0.0' }, [META + 'clientCapabilities']: {} } } }
-    const response = await request('/mcp/hosted', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': 'tools/call', 'MCP-Name': name }, body: JSON.stringify(body) })
+    const response = await request('/mcp/hosted', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': 'tools/call', 'MCP-Name': name, ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) }, body: JSON.stringify(body) })
     if (!response.ok) throw new Error(`Hosted ${name} returned HTTP ${response.status}; no automatic retry was made`)
     const value = await boundedJSON(response)
     if (value.jsonrpc !== '2.0' || value.id !== id || value.error || value.result?.isError || value.result?.resultType !== 'complete' || !value.result?.structuredContent || value.result.structuredContent.ok === false) throw new Error(`Hosted ${name} did not return a matching successful result`)

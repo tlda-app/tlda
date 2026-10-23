@@ -33,9 +33,9 @@ for (const event of ['UserPromptSubmit', 'Stop']) {
 writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
 EOF
 
-# The bridge inherits the binding (TLDA_FLEET_SERVER, TLDA_HOSTED_RECIPIENT,
-# TLDA_HOSTED_TOKEN) from the environment's secrets and its thread from the
-# session's own id. Only its proxy is fixed here: it talks to the tailnet
+# The bridge inherits TLDA_FLEET_SERVER and TLDA_HOSTED_TOKEN from the
+# environment's secrets and resolves its binding through the session's own id.
+# Only its proxy is fixed here: it talks to the tailnet
 # server alone, through tailscaled, not through the sandbox's egress proxy.
 claude mcp remove tlda --scope user >/dev/null 2>&1 || true
 claude mcp add tlda --scope user \

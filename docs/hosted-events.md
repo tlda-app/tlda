@@ -84,10 +84,13 @@ hostedEvents:
 
 The example is not a runnable platform configuration. Keep `namespace` stable
 for the lifetime of this deployment's fleet database. Each binding needs a
-different existing nonhuman, nondead fleet identity, hosted thread, environment
-variable, and secret value. Provision a randomly generated secret of at least
-32 bytes through the deployment's secret store. The server rejects values
-shorter than 32 characters, duplicates, and reuse of the ordinary read, write,
+different existing nonhuman, nondead fleet identity and hosted thread. Token
+variables and secret values must also be distinct except for one owner's
+Claude cloud sessions sharing an `accountContext`; see
+[Claude cloud workers](claude-cloud-workers.md). Shared tokens require the
+session header to select an explicitly configured binding. Provision a randomly
+generated secret of at least 32 bytes through the deployment's secret store.
+The server rejects values shorter than 32 characters, unauthorized sharing, and reuse of the ordinary read, write,
 or agent token. Authentication is enforced even when general TLDA token gating
 is disabled. The client receives only its configured recipient's capabilities.
 

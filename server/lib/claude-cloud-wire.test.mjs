@@ -13,6 +13,7 @@ import test from 'node:test'
 import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedBridge } from '../../scripts/hosted-mcp-bridge.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
+import { reportHook } from '../../scripts/claude-cloud-worker/turn-hook.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -69,7 +70,7 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
   }
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
   const configure = bindings => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}) }))
-  const binding = recipientId => ({ recipientId, hostedThreadId: SESSION, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
+  const binding = (recipientId, session = SESSION) => ({ recipientId, hostedThreadId: session, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
   const recorded = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   async function waitForCalls(count) {
     for (let i = 0; i < 100 && recorded().length < count; i++) await sleep(50)
@@ -359,6 +360,45 @@ test('a worker minted with `tlda agent mint-cloud` is woken through its binding 
   } finally { await d.cleanup() }
 })
 
+test('one owner token routes two sessions, preserves the old seat and refuses unknown or absent sessions', { timeout: 60000 }, async () => {
+  const d = await deployment()
+  const agents = [[WORKER, SESSION], ['fleet:second-worker', 'session_second']]
+  try {
+    d.configure(agents.map(([id, session]) => ({ ...d.binding(id, session), fleetChat: { mode: 'local' }, fleetRead: true })))
+    await d.seed(async store => {
+      for (const [id] of agents) {
+        await store.upsertAgent({ id, friendly_name: id.slice(6), human: false, dead: false })
+        await store.ensureSubscription({ owner: id, query: 'to:me', notificationPolicy: 'immediate' })
+      }
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    const rpc = await d.start()
+    for (const [id, session] of agents) {
+      const bridge = createHostedBridge({ server: d.base, thread: session, token: d.env.CLOUD_WORKER_TOKEN })
+      await bridge.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } })
+      const call = (name, args = {}) => bridge.handle({ method: 'tools/call', params: { name, arguments: args } })
+      assert.deepEqual((await call('hosted_binding')).structuredContent, { recipient_id: id, hosted_thread_id: session })
+      const sent = (await call('chat', { to: 'fleet:test-sender', message: 'Own session ' + session, request_id: 'session-send' })).structuredContent
+      const received = await rpc('my-task', { agent: 'fleet:test-sender' })
+      assert.equal(received.messages.find(row => row.id === sent.event_ids[0])?.from, id)
+      const input = await rpc('chat', { from: 'fleet:test-sender', to: id, message: 'Own inbox ' + session, _tempId: session })
+      const inbox = (await call('inbox')).structuredContent
+      assert.ok(inbox.messages.some(row => row.id === input.event_ids[0]))
+      assert.deepEqual((await call('ack_inbox', { fetched_receipt: inbox.fetched_receipt, event_ids: input.event_ids })).structuredContent.event_ids, input.event_ids)
+      const turn = await reportHook({ hook_event_name: 'Stop', prompt_id: 'session-prompt' }, { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: session, TLDA_FLEET_SERVER: d.base, TLDA_HOSTED_RECIPIENT: WORKER, TLDA_HOSTED_TOKEN: d.env.CLOUD_WORKER_TOKEN })
+      assert.equal(turn.recipient_id, id)
+    }
+    const calls = await d.waitForCalls(2)
+    assert.deepEqual(calls.map(call => call.argv[2]), agents.map(([, session]) => session))
+    for (const thread of [undefined, 'session_unknown']) {
+      const refused = await fetch(d.base + '/mcp/hosted', { method: 'POST', signal: AbortSignal.timeout(5000), headers: { authorization: 'Bearer ' + d.env.CLOUD_WORKER_TOKEN, 'content-type': 'application/json', ...(thread ? { 'X-Tlda-Hosted-Thread': thread } : {}) }, body: '{}' })
+      assert.equal(refused.status, 401)
+    }
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
+  } finally { await d.cleanup() }
+})
+
 test('a claudeCloud binding is validated where the server reads its configuration', async () => {
   const { validateHostedEventsConfig } = await import('../../shared/hosted-events-config.mjs')
   const config = claudeCloud => ({ namespace: 'n', callbackOrigins: [], bindings: [{ recipientId: WORKER, hostedThreadId: SESSION, tokenEnv: 'T', claudeCloud }] })
@@ -367,4 +407,10 @@ test('a claudeCloud binding is validated where the server reads its configuratio
   assert.throws(() => validateHostedEventsConfig(config({ mode: 'cli', accountContext: 'relative/dir' })), /absolute path/)
   assert.throws(() => validateHostedEventsConfig(config({ mode: 'cli', accountContext: '/a', token: 'x' })), /invalid claudeCloud route/)
   assert.throws(() => validateHostedEventsConfig({ ...config({ mode: 'cli', accountContext: '/a' }), bindings: [{ recipientId: WORKER, hostedThreadId: 'some-thread', tokenEnv: 'T', claudeCloud: { mode: 'cli', accountContext: '/a' } }] }), /cloud session id/)
+  const pair = (accountContext, cloud = true) => ({ namespace: 'n', callbackOrigins: [], bindings: [
+    { recipientId: 'fleet:a', hostedThreadId: 'session_a', tokenEnv: 'SHARED', claudeCloud: { mode: 'cli', accountContext: '/owner' } },
+    { recipientId: 'fleet:b', hostedThreadId: 'session_b', tokenEnv: 'SHARED', ...(cloud ? { claudeCloud: { mode: 'cli', accountContext } } : {}) }] })
+  assert.ok(validateHostedEventsConfig(pair('/owner')))
+  assert.throws(() => validateHostedEventsConfig(pair('/other')), /shared only/)
+  assert.throws(() => validateHostedEventsConfig(pair('/owner', false)), /shared only/)
 })

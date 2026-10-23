@@ -19,13 +19,13 @@ export function cloudNotice({ recipientId, recipientName, senderId, senderName, 
 
 export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fireRoutine }) {
   const routes = new Map()
-  const accounts = new Set(), routines = new Set(), tokenRefs = new Set()
+  const sessions = new Set(), routines = new Set(), tokenRefs = new Set()
   for (const binding of bindings) {
     if (!/^fleet:[\w-]+$/.test(binding.recipientId) || routes.has(binding.recipientId)) throw new Error('Distinct canonical collaborator identities are required')
     if (binding.mode === 'cli') {
       if (!sessionId(binding.sessionId) || !binding.accountContext || typeof queueCli !== 'function') throw new Error('CLI route requires a configured session and isolated account context')
-      if (accounts.has(binding.accountContext)) throw new Error('Collaborators require distinct isolated account contexts')
-      accounts.add(binding.accountContext)
+      if (sessions.has(canonicalSession(binding.sessionId))) throw new Error('Each cloud session belongs to one binding')
+      sessions.add(canonicalSession(binding.sessionId))
     } else if (binding.mode === 'routine') {
       if (!/^trig_[A-Za-z0-9]+$/.test(binding.routineId) || !binding.tokenRef || typeof fireRoutine !== 'function') throw new Error('Routine route requires its configured trigger and secret reference')
       if (routines.has(binding.routineId) || tokenRefs.has(binding.tokenRef)) throw new Error('Collaborators require distinct routines and secret references')

@@ -48,6 +48,7 @@ test('worker client sends versioned protocol and verifies binding on each call',
     const b = JSON.parse(options.body); requests.push(b)
     assert.equal(options.headers.Authorization, 'Bearer ' + token)
     assert.equal(options.headers['MCP-Name'], b.params.name)
+    assert.equal(options.headers['X-Tlda-Hosted-Thread'], thread)
     assert.equal(b.params._meta['io.modelcontextprotocol/protocolVersion'], '2026-07-28')
     const data = b.params.name === 'hosted_binding' ? binding : { ...binding, messages: [], fetched_receipt: 'test-receipt' }
     return json({ jsonrpc: '2.0', id: b.id, result: { resultType: 'complete', structuredContent: data } })

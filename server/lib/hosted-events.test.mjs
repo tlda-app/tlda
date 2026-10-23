@@ -58,6 +58,15 @@ async function fixture(t, options = {}) {
   return { store, service, binding, calls, reads, insert }
 }
 
+test('different owners cannot share token values even through distinct variable names', async t => {
+  const f = await fixture(t)
+  const bindings = ['/owner-a', '/owner-b'].map((accountContext, i) => ({ recipientId: `fleet:owner${i}`, hostedThreadId: `session_owner${i}`, tokenEnv: `OWNER_${i}`, claudeCloud: { mode: 'cli', accountContext } }))
+  const options = { fleetStore: f.store, environment: { OWNER_0: token, OWNER_1: token }, queueCli() {} }
+  assert.throws(() => createHostedEvents({ ...config, bindings }, options))
+  delete bindings[1].claudeCloud
+  assert.throws(() => createHostedEvents({ ...config, bindings }, options))
+})
+
 test('turn reports are authenticated and confined to the bound cloud session, without read or chat grants', async t => {
   const f = await fixture(t)
   const runtime = createAgentRuntimeStatusStore()

@@ -21,12 +21,26 @@ test('documented common hook prompt_id correlates both phases; one scoped reques
     assert.equal(c.body.params.arguments.prompt_id, 'same-prompt-uuid')
     assert.equal(c.body.params.arguments.hosted_thread_id, 'session_example')
     assert.equal(c.options.headers.Authorization, 'Bearer ' + environment.TLDA_HOSTED_TOKEN)
+    assert.equal(c.options.headers['X-Tlda-Hosted-Thread'], 'session_example')
     assert.doesNotMatch(c.options.body, /private input|private output|transcript|recipient_id/)
     assert.equal(c.options.redirect, 'error')
   }
   await assert.rejects(reportHook({ hook_event_name: 'Stop' }, environment, fetch), /prompt_id/)
   assert.equal(calls.length, 2)
   assert.deepEqual(await reportHook(null, {}, () => { throw Error('must not fetch') }), { skipped: true })
+})
+
+test('turn hook resolves its own session despite an inherited recipient and refuses a wrong session', async () => {
+  const input = { hook_event_name: 'Stop', prompt_id: 'one' }
+  for (const TLDA_HOSTED_RECIPIENT of ['fleet:parent', undefined]) {
+    const env = { ...environment, TLDA_HOSTED_RECIPIENT }
+    const response = thread => async (_url, options) => {
+      assert.equal(options.headers['X-Tlda-Hosted-Thread'], 'session_example')
+      return new Response(JSON.stringify({ id: JSON.parse(options.body).id, result: { resultType: 'complete', structuredContent: { recipient_id: 'fleet:own-session', hosted_thread_id: thread, applied: true } } }), { headers: { 'content-type': 'application/json' } })
+    }
+    assert.equal((await reportHook(input, env, response('session_example'))).recipient_id, 'fleet:own-session')
+    await assert.rejects(reportHook(input, env, response('session_parent')), /not confirmed/)
+  }
 })
 
 test('refused reports do not retry and hook diagnostics never echo secrets or block the turn', async () => {

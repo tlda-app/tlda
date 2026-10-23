@@ -59,7 +59,13 @@ hostedEvents:
 
 `accountContext` is a Claude Code configuration directory (`CLAUDE_CONFIG_DIR`)
 on the server host, logged in with `claude auth login` as the session's owner.
-Each binding needs its own. The server runs `claude` from its `PATH` with that
+One owner may use that same directory and token variable for several explicitly
+bound sessions. Different owners and non-Claude bindings cannot share tokens.
+The bridge sends its own session in `X-Tlda-Hosted-Thread`; the server selects
+the binding by token and session. A shared token without a session, or with an
+unknown session, is refused. The bridge discovers the recipient from that
+verified session and pins it for subsequent calls, so an inherited recipient
+does not select another seat. The server runs `claude` from its `PATH` with that
 directory and only `PATH`, `HOME`, locale, temporary-directory, proxy and
 certificate variables: a server started from a Claude session would otherwise
 hand that session's identity to the CLI. Whether a separate configuration
@@ -120,11 +126,13 @@ connection. These pieces give a session the tlda tools over the tailnet:
 - `scripts/hosted-mcp-bridge.mjs`, a stdio MCP bridge. Claude Code's
   `initialize` handshake is answered locally, and `tools/list` and `tools/call`
   go to `/mcp/hosted` under one binding, confirmed with `hosted_binding` before
-  every tool call. It reads `TLDA_FLEET_SERVER`, `TLDA_HOSTED_RECIPIENT` and
-  `TLDA_HOSTED_TOKEN` from its environment; its thread is
-  `TLDA_HOSTED_THREAD_ID` or, in a cloud session, that session's own id
+  every tool call. It reads `TLDA_FLEET_SERVER` and `TLDA_HOSTED_TOKEN`
+  from its environment. In a cloud session its thread is
+  that session's own id
   (`CLAUDE_CODE_REMOTE_SESSION_ID`, as `session_…`). A token used from a
-  session the server did not bind is refused before any tool runs.
+  session the server did not bind is refused before any tool runs. Outside a
+  Claude cloud session, explicit `TLDA_HOSTED_THREAD_ID` and
+  `TLDA_HOSTED_RECIPIENT` retain their existing binding checks.
 - `scripts/claude-cloud-worker/tailnet-hook.sh`, a SessionStart hook. It starts
   userspace `tailscaled` with in-memory state and a proxy on `localhost:1055`,
   joins with `TS_AUTHKEY`, and prints one status line with the server's health

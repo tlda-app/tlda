@@ -66,7 +66,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     // servers ahead of a session hook's network; its thread comes from the
     // cloud session id rather than TLDA_HOSTED_THREAD_ID.
     const { TLDA_HOSTED_THREAD_ID: _explicit, ...sessionEnv } = bridgeEnv
-    const early = startBridge({ ...sessionEnv, CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_bridgetest' }); bridges.push(early)
+    const early = startBridge({ ...sessionEnv, TLDA_HOSTED_RECIPIENT: 'fleet:inherited-parent', TLDA_HOSTED_THREAD_ID: 'session_inherited', CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_bridgetest' }); bridges.push(early)
     const earlyInit = early.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
     await sleep(1500)
     pid = Number(execFileSync(process.execPath, ['--input-type=module', '-e', start], { cwd: repo, env, encoding: 'utf8', timeout: 10000 }).trim())
@@ -128,7 +128,7 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     // Controls: a binding the server does not hold, and a credential it rejects.
     const mismatched = startBridge({ ...bridgeEnv, TLDA_HOSTED_THREAD_ID: 'session_someoneelse' }); bridges.push(mismatched)
     const refusedInit = await mismatched.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
-    assert.match(refusedInit.error.message, /not the injected fleet:bridge-worker \/ session_someoneelse; no tool was called/)
+    assert.match(refusedInit.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)
     const wrongToken = startBridge({ ...bridgeEnv, TLDA_HOSTED_TOKEN: randomBytes(32).toString('hex') }); bridges.push(wrongToken)
     const unauthorized = await wrongToken.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'test' } })
     assert.match(unauthorized.error.message, /refused \(HTTP 401\): Unauthorized hosted recipient/)
@@ -150,6 +150,24 @@ test('Claude-style stdio client reads, acknowledges and replies through the host
     }
     rmSync(state, { recursive: true, force: true })
   }
+})
+
+test('cloud recipient discovery pins the own-session result and refuses a mismatched old server', async () => {
+  const { createHostedBridge } = await import('./hosted-mcp-bridge.mjs')
+  assert.throws(() => createHostedBridge({ server: 'https://example.ts.net', recipient: WORKER, token: 'x'.repeat(64) }), /No hosted thread/)
+  let returnedRecipient = WORKER, returnedThread = THREAD
+  const names = []
+  const bridge = createHostedBridge({ server: 'https://example.ts.net', thread: THREAD, token: 'x'.repeat(64), fetchImpl: async (_url, options) => {
+    assert.equal(options.headers['X-Tlda-Hosted-Thread'], THREAD)
+    const body = JSON.parse(options.body); names.push(body.params.name)
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete', structuredContent: { recipient_id: returnedRecipient, hosted_thread_id: returnedThread } } }), { headers: { 'content-type': 'application/json' } })
+  } })
+  assert.equal((await bridge.handle({ method: 'tools/call', params: { name: 'hosted_binding' } })).structuredContent.recipient_id, WORKER)
+  returnedRecipient = 'fleet:other'
+  await assert.rejects(bridge.handle({ method: 'tools/call', params: { name: 'inbox' } }), /no tool was called/)
+  returnedRecipient = WORKER; returnedThread = 'session_old'
+  await assert.rejects(bridge.handle({ method: 'tools/call', params: { name: 'inbox' } }), /no tool was called/)
+  assert.deepEqual(names, ['hosted_binding', 'hosted_binding', 'hosted_binding'])
 })
 
 test('an unreachable server is waited out to the deadline, then reported; a refusal is not retried', async () => {

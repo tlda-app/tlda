@@ -31,15 +31,16 @@ export const HOSTED_TOOLS = [
 export function createHostedEvents(config, { fleetStore, environment = process.env, post = postWebhook, now = Date.now, wait = delay, onRead = () => {}, onClaim = () => {}, onTurn, sendChat, documents, queueCli }) {
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
-  const bindings = new Map(), tokens = new Set(), inflight = new Map(), mutations = new Map()
+  const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
   // A bearer holder must not be able to mint proof of fetching an item. This
   // server-only key intentionally expires all outstanding receipts on restart.
   const receiptKey = randomBytes(32)
   for (const entry of config.bindings) {
     const token = environment[entry.tokenEnv]
-    if (typeof token !== 'string' || token.length < 32 || tokens.has(token)) throw new Error('hostedEvents requires distinct secret environment values of at least 32 characters')
+    const owner = entry.claudeCloud ? `claude:${entry.claudeCloud.accountContext}` : `binding:${entry.recipientId}`
+    if (typeof token !== 'string' || token.length < 32 || (tokens.has(token) && tokens.get(token) !== owner)) throw new Error('hostedEvents requires secret environment values of at least 32 characters, shared only by one owner\'s Claude cloud sessions')
     if (['TLDA_TOKEN_READ', 'TLDA_TOKEN_RW', 'TLDA_TOKEN_AGENT'].some(key => environment[key] === token)) throw new Error('hostedEvents must not reuse an operator token')
-    tokens.add(token)
+    tokens.set(token, owner)
     bindings.set(entry.recipientId, { ...entry, token, key: digest(JSON.stringify([config.namespace, entry.recipientId, entry.hostedThreadId, token])) })
   }
   // A Claude cloud binding is woken by queueing into its session; webhook
@@ -71,9 +72,10 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     return (await fleetStore.listHostedEventSubscriptions(binding.recipientId, binding.key)).filter(row => row.expires_at > now())
   }
   const messaging = createHostedMessaging({ fleetStore, sendChat, active: allowed })
-  async function authenticate(header) {
+  async function authenticate(header, thread) {
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
-    const binding = [...bindings.values()].find(value => equal(token, value.token))
+    const holders = [...bindings.values()].filter(value => equal(token, value.token))
+    const binding = thread ? holders.find(value => value.hostedThreadId === thread) : holders.length === 1 ? holders[0] : null
     if (!await allowed(binding)) return null
     // A worker minted as a shell has no daemon login; its first authenticated
     // contact here is that login. Rows that are not reserved shells are untouched.

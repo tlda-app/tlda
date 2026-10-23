@@ -49,13 +49,13 @@ async function boundedJSON(response) {
 export function createHostedBridge({ server, recipient, thread, token, fetchImpl = fetch, clientVersion = '1.0.0', connectWaitMs = DEFAULT_CONNECT_WAIT_MS, now = Date.now, sleep = ms => new Promise(done => setTimeout(done, ms)) }) {
   const origin = validateServer(server)
   if (typeof token !== 'string' || token.length < 32 || /[\r\n]/.test(token)) throw new Error('TLDA_HOSTED_TOKEN must hold the binding\'s scoped credential (at least 32 characters)')
-  if (typeof recipient !== 'string' || !/^fleet:[\w-]+$/.test(recipient)) throw new Error(`TLDA_HOSTED_RECIPIENT must be a canonical fleet:<id>; got ${JSON.stringify(recipient ?? null)}`)
+  if (recipient !== undefined && (typeof recipient !== 'string' || !/^fleet:[\w-]+$/.test(recipient))) throw new Error(`TLDA_HOSTED_RECIPIENT must be a canonical fleet:<id>; got ${JSON.stringify(recipient ?? null)}`)
   if (typeof thread !== 'string' || !thread.trim()) throw new Error('No hosted thread: set TLDA_HOSTED_THREAD_ID, or run inside a cloud session, whose CLAUDE_CODE_REMOTE_SESSION_ID supplies it')
 
   async function rpc(method, params = {}, timeoutMs = 60000) {
     const id = randomUUID()
     const body = { jsonrpc: '2.0', id, method, params: { ...params, _meta: { [META + 'protocolVersion']: VERSION, [META + 'clientInfo']: { name: 'tlda-hosted-bridge', version: clientVersion }, [META + 'clientCapabilities']: {} } } }
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': method }
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: 'Bearer ' + token, 'MCP-Protocol-Version': VERSION, 'MCP-Method': method, 'X-Tlda-Hosted-Thread': thread }
     if (method === 'tools/call') headers['MCP-Name'] = params.name
     let response
     try {
@@ -76,13 +76,15 @@ export function createHostedBridge({ server, recipient, thread, token, fetchImpl
   }
 
   // Each tool call first confirms the server still maps this credential to the
-  // injected recipient/thread, as scripts/cloud-fleet.mjs does.
+  // session. Discover a cloud recipient once from that verified session, then
+  // pin it so a later binding change cannot silently change this bridge's seat.
   async function verifyBinding() {
     const result = await rpc('tools/call', { name: 'hosted_binding', arguments: {} })
     const bound = result.structuredContent
-    if (bound?.recipient_id !== recipient || bound?.hosted_thread_id !== thread) {
+    if (!/^fleet:[\w-]+$/.test(bound?.recipient_id || '') || (recipient !== undefined && bound.recipient_id !== recipient) || bound?.hosted_thread_id !== thread) {
       throw new BridgeError(`Server binds this credential to ${JSON.stringify(bound?.recipient_id ?? null)} / ${JSON.stringify(bound?.hosted_thread_id ?? null)}, not the injected ${recipient} / ${thread}; no tool was called`)
     }
+    recipient ??= bound.recipient_id
     return result
   }
 
@@ -145,7 +147,8 @@ export function serveStdio(bridge, { input = process.stdin, output = process.std
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     checkRuntime(process.env)
-    const bridge = createHostedBridge({ server: process.env.TLDA_FLEET_SERVER, recipient: process.env.TLDA_HOSTED_RECIPIENT, thread: process.env.TLDA_HOSTED_THREAD_ID || cloudSessionThread(), token: process.env.TLDA_HOSTED_TOKEN })
+    const ownSession = cloudSessionThread()
+    const bridge = createHostedBridge({ server: process.env.TLDA_FLEET_SERVER, recipient: ownSession ? undefined : process.env.TLDA_HOSTED_RECIPIENT, thread: ownSession || process.env.TLDA_HOSTED_THREAD_ID, token: process.env.TLDA_HOSTED_TOKEN })
     await serveStdio(bridge)
   } catch (error) {
     console.error(`tlda hosted bridge: ${error.message}`)
