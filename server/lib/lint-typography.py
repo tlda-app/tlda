@@ -44,6 +44,25 @@ DISPLAY_CLOSE = re.compile(r'^\s*\\\]')
 # the leading \[ is already stripped, so the \] sits at the end of the body, not
 # the start. The anchored DISPLAY_CLOSE would miss it; use this to detect it.
 DISPLAY_CLOSE_ANY = re.compile(r'\\\]')
+# A `$$` alone on its line opens and closes a display block, exactly as `\[`
+# and `\]` do. Without this the delimiter lines fell through to INLINE_MATH_RE,
+# whose `\$[^$\n]*\$` alternative matches a bare `$$` as an EMPTY span, and the
+# equation between them was never scanned at all -- so every comma inside a
+# multi-line `$$` block was invisible to check_comma_splice while the module
+# docstring claimed `$$...$$` coverage. Measured 2026-10-22 on the three
+# layouts of one equation: same-line `$$` gave 1 span with the body,
+# multi-line `$$` gave 2 empty spans and no body, multi-line `\[` gave 1 span
+# with the body.
+DOLLAR_DISPLAY = re.compile(r'^\s*\$\$\s*$')
+# Fenced code is not math. `$$` inside a fence must not open a display block,
+# or an unclosed one swallows the rest of the document as a single math span.
+#
+# The marker is CAPTURED, not merely matched, because a fence closes only on the
+# same character at the same length or longer. A boolean toggle gets this wrong
+# in both directions: ``` inside a ```` fence reads as a close, so quoted math
+# after it is extracted as real math and the real math further down is skipped
+# as though it were code. Same for ~~~ inside a ``` fence.
+CODE_FENCE_RE = re.compile(r'^\s*(`{3,}|~{3,})\s*(.*)$')
 COMMENT_RE    = re.compile(r'(?<!\\)%.*$')
 
 # Inline math — greedily matches $...$ and $$...$$
@@ -431,13 +450,48 @@ def _iter_math_spans(raw_lines):
     display_start = 0
     display_buf = []
     bracket_depth = 0
+    # Which delimiter opened the current block, because they close differently:
+    # 'dollar' closes on the next lone `$$`, everything else on \] or \end{}.
+    display_kind = None
+    # The open fence's marker (character and length), or None outside a fence.
+    fence_marker = None
     for i, raw in enumerate(raw_lines, start=1):
+        # FENCES ARE DETECTED ON THE RAW LINE, BEFORE COMMENT STRIPPING.
+        # `strip_comment` removes a TeX `%` comment, so a literal fence line
+        # carrying one -- ``` % not a closing fence -- came through stripping as
+        # a bare ``` and closed the fence early, after which the quoted math
+        # below it was scanned as real math. A Markdown fence is a property of
+        # the line as written, not of the line after TeX comments are removed.
+        fence = CODE_FENCE_RE.match(raw)
+        if fence:
+            marker, info = fence.group(1), fence.group(2)
+            if fence_marker is None:
+                # An opening fence may carry an info string (```python).
+                fence_marker = marker
+                continue
+            # A closing fence uses the same character, is at least as long, and
+            # carries no info string. Anything else is content inside the fence.
+            if marker[0] == fence_marker[0] and len(marker) >= len(fence_marker) and not info:
+                fence_marker = None
+            continue
+        if fence_marker is not None:
+            continue
         line = strip_comment(raw)
+        if in_display and display_kind == 'dollar':
+            if DOLLAR_DISPLAY.match(line):
+                in_display = False
+                display_kind = None
+                yield (display_start, ' '.join(display_buf))
+                display_buf = []
+                continue
+            display_buf.append(line)
+            continue
         if in_display:
             if ENV_END_RE.search(line) or DISPLAY_CLOSE.match(line.strip()):
                 bracket_depth = max(0, bracket_depth - 1)
                 if ENV_END_RE.search(line) or bracket_depth == 0:
                     in_display = False
+                    display_kind = None
                     body = line
                     body = ENV_END_RE.sub(' ', body)
                     body = DISPLAY_CLOSE.sub(' ', body)
@@ -447,8 +501,15 @@ def _iter_math_spans(raw_lines):
                 continue
             display_buf.append(line)
             continue
+        if DOLLAR_DISPLAY.match(line):
+            in_display = True
+            display_kind = 'dollar'
+            display_start = i
+            display_buf = []
+            continue
         if ENV_BEGIN_RE.search(line) or DISPLAY_OPEN.match(line.strip()):
             in_display = True
+            display_kind = 'bracket'
             display_start = i
             bracket_depth = 1
             body = ENV_BEGIN_RE.sub(' ', line)
@@ -459,6 +520,7 @@ def _iter_math_spans(raw_lines):
             bracket_close = DISPLAY_CLOSE_ANY.search(body)
             if env_close or bracket_close:
                 in_display = False
+                display_kind = None
                 # The display span ends at its first same-line close delimiter.
                 # Do not include prose after \] in the math body.
                 close = min(
