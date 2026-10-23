@@ -8,7 +8,7 @@
  */
 
 import { resolve, relative, basename, dirname, extname, join, delimiter } from 'path'
-import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, unlinkSync, statSync, appendFileSync, realpathSync, renameSync, openSync, closeSync, rmSync } from 'fs'
+import { copyFileSync, cpSync, existsSync, readFileSync, readSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, unlinkSync, statSync, appendFileSync, realpathSync, renameSync, openSync, closeSync, rmSync } from 'fs'
 import { fileURLToPath } from 'url'
 import { homedir, hostname, tmpdir } from 'os'
 import { createHash, randomBytes, randomUUID } from 'crypto'
@@ -34,6 +34,8 @@ import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, findQuartoProjectConfigSync, isAnyProjectConfig } from '../shared/quarto-project-config.mjs'
 import { planLaunchdApply } from './lib/config-apply-plan.mjs'
 import { assertOwnerCapableLaunchdManager, transitionLaunchdJob } from './lib/config-apply-transition.mjs'
+import { appliedJobState, plistValue, restoredDaemonRuntimeText } from './lib/config-apply-verification.mjs'
+import { beginConfigApplyLog } from './lib/config-apply-log.mjs'
 import { declaredLaunchdEnvNames, formatMissingLaunchdEnvWarning, renderEnvironmentPlist, resolveLaunchdEnv } from './lib/config-apply-env.mjs'
 import { botServicePaths as declaredBotServicePaths, parseBotMintId, resolveBotScript } from '../shared/bot-declaration.mjs'
 import { formatSystemStatus } from './lib/system-status.mjs'
@@ -2613,6 +2615,7 @@ function writeLaunchdJob(job) {
 }
 
 async function applyLaunchdOperation(job, operation) {
+  const logOffsets = new Map()
   const bootoutIfLoaded = async targetJob => {
     try {
       await runLaunchctl(['bootout', daemonLaunchdTarget(targetJob.label)], { allowManagedRemoval: true })
@@ -2623,6 +2626,8 @@ async function applyLaunchdOperation(job, operation) {
     }
   }
   const bootstrapAndKickstart = async targetJob => {
+    const logFile = plistValue(targetJob.content, 'StandardOutPath')
+    logOffsets.set(targetJob.label, logFile && existsSync(logFile) ? statSync(logFile).size : 0)
     await bootstrapLaunchdJob({
       plist: targetJob.plist,
       label: targetJob.label,
@@ -2638,10 +2643,63 @@ async function applyLaunchdOperation(job, operation) {
       },
       bootout: bootoutIfLoaded,
       bootstrap: bootstrapAndKickstart,
+      verify: targetJob => verifyAppliedLaunchdJob(targetJob, logOffsets.get(targetJob.label)),
+      beforeRollback: previous => restoreDaemonRuntimeDeclaration(job, previous),
     })
   } catch (e) {
     return { ok: false, error: e?.message || String(e) }
   }
+}
+
+function restoreDaemonRuntimeDeclaration(job, previous) {
+  if (!previous || !job.label.startsWith('com.tlda.fleet-daemon')) return
+  const oldRoot = plistValue(previous.content, 'WorkingDirectory')
+  const proposedRoot = plistValue(job.content, 'WorkingDirectory')
+  if (!oldRoot || oldRoot === proposedRoot) return
+  const file = defaultDaemonConfigPath(CONFIG_DIR)
+  const envName = job.name || (job.label === 'com.tlda.fleet-daemon' ? 'default' : job.label.slice('com.tlda.fleet-daemon.'.length))
+  writeFileSync(file, restoredDaemonRuntimeText(readFileSync(file, 'utf8'), {envName, proposedRoot, oldRoot}))
+  console.error(`Restored ${envName} runtimeRoot to ${oldRoot} before restarting the previous daemon.`)
+}
+
+function readApplyLogSince(file, offset = 0) {
+  if (!file || !existsSync(file)) return ''
+  const size = statSync(file).size
+  const start = size < offset ? 0 : offset
+  const buffer = Buffer.alloc(size - start)
+  const fd = openSync(file, 'r')
+  try { return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, start)).toString('utf8') }
+  finally { closeSync(fd) }
+}
+
+async function verifyAppliedLaunchdJob(job, logOffset = 0) {
+  const daemon = job.label.startsWith('com.tlda.fleet-daemon')
+  const expectedRoot = plistValue(job.content, 'WorkingDirectory')
+  const script = expectedRoot && join(expectedRoot, 'bin', 'fleet-daemon.mjs')
+  const root = expectedRoot && realpathSync(expectedRoot)
+  const deadline = Date.now() + DEFAULT_SUPERVISED_START_TIMEOUT_MS
+  let last = 'not observed'
+  do {
+    const printed = readLoadedLaunchdJob(job.label)
+    const runtime = parseLaunchdJobState(printed)
+    let command = '', cwd = null
+    const alive = runtime.pid != null && pidIsAlive(runtime.pid)
+    if (daemon && alive) {
+      try {
+        command = execFileSync('ps', ['-p', String(runtime.pid), '-o', 'command='], {encoding: 'utf8'}).trim()
+        cwd = execFileSync('lsof', ['-a', '-p', String(runtime.pid), '-d', 'cwd', '-Fn'], {encoding: 'utf8'}).split('\n').find(line => line.startsWith('n'))?.slice(1)
+      } catch (error) { last = error.message }
+    }
+    const state = appliedJobState({printed, definitionMatches: launchdDefinitionMatches(job.content, printed || ''), alive,
+      daemon, command, cwd, root, script, logText: daemon ? readApplyLogSince(plistValue(job.content, 'StandardOutPath'), logOffset) : ''})
+    if (state.ready) {
+      console.log(`Verified ${job.label}: pid ${state.pid}${daemon ? `, command ${script}, cwd ${cwd}, daemon welcome, ${state.projects} projects` : ''}`)
+      return
+    }
+    last = state.reason || last
+    await new Promise(resolve => setTimeout(resolve, 500))
+  } while (Date.now() < deadline)
+  throw new Error(`${job.label}: verification failed after ${DEFAULT_SUPERVISED_START_TIMEOUT_MS}ms: ${last}`)
 }
 
 async function requireOwnerLaunchdConfigurationContext() {
@@ -2697,6 +2755,7 @@ function verifyDeclaredLaunchdJobsRunning(jobs) {
 }
 
 async function cmdConfigApply() {
+  const applyLog = beginConfigApplyLog(CONFIG_DIR)
   requireLaunchd()
   const dryRun = hasFlag('dry-run')
   const only = getFlag('only')
@@ -2741,6 +2800,13 @@ async function cmdConfigApply() {
   printApplyGroup('Update', plan.update)
   printApplyGroup('Remove', plan.remove)
   printApplyGroup('Unchanged', plan.unchanged)
+
+  for (const job of [...plan.add, ...plan.update, ...plan.unchanged]) {
+    const rendered = join(applyLog.directory, `${applyLog.id}-${job.label}.plist`)
+    writeFileSync(rendered, job.content, {mode: 0o600, flag: 'wx'})
+    console.log(`Rendered ${job.label}: ${rendered}`)
+    if (job.kind === 'daemon') console.log(`Desired runtime: ${plistValue(job.content, 'WorkingDirectory')}`)
+  }
 
   if (dryRun) return
 

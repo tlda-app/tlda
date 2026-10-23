@@ -16,6 +16,8 @@ export async function transitionLaunchdJob(job, operation, {
   remove,
   bootout,
   bootstrap,
+  verify = async () => {},
+  beforeRollback = async () => {},
 }) {
   const previous = operation === 'remove' ? job : (job.previous || null)
 
@@ -23,10 +25,12 @@ export async function transitionLaunchdJob(job, operation, {
     if (operation === 'add') {
       await install(job)
       await bootstrap(job)
+      await verify(job)
     } else if (operation === 'update') {
       await install(job)
       await bootout(job)
       await bootstrap(job)
+      await verify(job)
     } else if (operation === 'remove') {
       await bootout(job)
       await remove(job)
@@ -38,17 +42,26 @@ export async function transitionLaunchdJob(job, operation, {
     try {
       if (operation === 'add') {
         await bootout(job)
+        await beforeRollback(previous)
         if (previous) await install(previous)
         else await remove(job)
-        if (previous?.loaded) await bootstrap(previous)
+        if (previous?.loaded) {
+          await bootstrap(previous)
+          await verify(previous)
+        }
       } else if (operation === 'update') {
         await bootout(job)
         if (!previous) throw new Error(`missing previous launchd job for ${job.label}`)
+        await beforeRollback(previous)
         await install(previous)
         await bootstrap(previous)
+        await verify(previous)
       } else if (operation === 'remove') {
         await install(previous)
-        if (previous?.loaded) await bootstrap(previous)
+        if (previous?.loaded) {
+          await bootstrap(previous)
+          await verify(previous)
+        }
       }
     } catch (rollbackError) {
       throw new Error(
