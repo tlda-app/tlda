@@ -29,6 +29,15 @@ function bindingId(project, sourceDir) {
 
 const SYNC_REFUSAL_REMINDER_MS = 30 * 60 * 1000
 
+// Recovery-probe backoff for a project whose checkout cannot be read. The
+// first retry waits the base, each further failure doubles it, and the cap
+// bounds the steady-state probe rate. Proposed values: 30 s base, 5 min cap.
+// A repair is a human-timescale act, so noticing it within minutes is prompt
+// enough, and one git status per broken binding per 5 min is cheap enough to
+// run forever. The chief settles the numbers; these are the proposal.
+const RECOVERY_BACKOFF_BASE_MS = 30_000
+const RECOVERY_BACKOFF_CAP_MS = 300_000
+
 /**
  * The sentence a refused settle puts in front of a person: what the server
  * answered, what it means for the edit they just made, and what to do.
@@ -58,7 +67,21 @@ export function describeSyncRefusal({ project, sourceDir, result }) {
   return `${project}: proposal not accepted: ${status}`
 }
 
-export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
+/**
+ * The sentence a broken binding puts in front of a person: the project, the
+ * bound directory, the git error the probe actually got, and when it was
+ * observed. All four are in the process at that moment, so all four go in the
+ * message; anything less sends the reader to the log for what the daemon
+ * already held.
+ */
+export function describeRecoveryProbeFailure({ project, sourceDir, error, observedAt }) {
+  const when = observedAt instanceof Date ? observedAt.toISOString() : String(observedAt)
+  const detail = (error?.message ? String(error.message) : String(error)).trim()
+  return `${project}: the checkout bound at ${sourceDir} cannot be read, so nothing saved there is reaching the project `
+    + `(recovery probe failed at ${when}): ${detail}`
+}
+
+export function createGitSyncManager({ bindingsFile, daemonId, server, token = null, log = console, watch = watchSourceTree, execFile: rawExecFile = defaultExecFile, createProjectSync = createGitProjectSync, remoteUrlFor = null, quietMs = 250, recoverySweepMs = 1500, recoveryBackoffBaseMs = RECOVERY_BACKOFF_BASE_MS, recoveryBackoffCapMs = RECOVERY_BACKOFF_CAP_MS, fetchViewing = null, ownsSourceDir = null, onProposalSubmitted = async () => {}, onDocumentsDropped = async () => {}, onSyncRefused = async () => {}, onSyncRecovered = async () => {}, onRemotePublishFailed = async () => {}, resolveProposalActor = null, preserveAcceptedBuildTree = false, syncRefusalReminderMs = SYNC_REFUSAL_REMINDER_MS } = {}) {
   if (!bindingsFile || !daemonId || !server) throw new Error('bindingsFile, daemonId, and server are required')
 
   // The project remote carries this daemon's token as URL userinfo, and it is
@@ -106,19 +129,102 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
   // bound viewed project per period — zero subprocesses when nothing bound is
   // viewed. A failed fetch logs and skips the round: fs.watch behavior is
   // unchanged, and the sweep never broadens to all bindings as a fallback.
+
+  // Per-project recovery-probe failure state: project -> { signature,
+  // observedAt, failures, nextProbeAt, reported }. A probe that fails
+  // structurally — the bound directory is not a usable git repository — would
+  // fail identically on every sweep, so the failure is recorded once and the
+  // project's probes back off exponentially to the cap. The binding itself is
+  // never touched: this state suppresses the retry, not an unbind, and a
+  // binding change or a successful probe resets it.
+  const recoveryProbeFailures = new Map()
+  const recoveryBackoffBase = Number(recoveryBackoffBaseMs) > 0 ? Number(recoveryBackoffBaseMs) : RECOVERY_BACKOFF_BASE_MS
+  const recoveryBackoffCap = Number(recoveryBackoffCapMs) > 0 ? Number(recoveryBackoffCapMs) : RECOVERY_BACKOFF_CAP_MS
+
   let recoverySweepInFlight = false
+
+  // Record a failed recovery probe: one log line and one refusal report for a
+  // new failure, silence for an identical repeat. The repeat carries no new
+  // information — the failure is already on record and the backoff below is
+  // already suppressing the retry — so logging it again is how one broken
+  // binding produced thousands of identical sweep lines.
+  async function noteRecoveryProbeFailure(runtime, error) {
+    const { project, sourceDir } = runtime.item
+    const observedAt = new Date().toISOString()
+    const message = error?.message || String(error)
+    const signature = `broken-binding\n${sourceDir}\n${message}`
+    const prior = recoveryProbeFailures.get(project)
+    const isRepeat = Boolean(prior && prior.signature === signature)
+    const failures = (isRepeat ? prior.failures : 0) + 1
+    const delay = Math.min(recoveryBackoffBase * 2 ** (failures - 1), recoveryBackoffCap)
+    recoveryProbeFailures.set(project, {
+      signature,
+      observedAt,
+      failures,
+      nextProbeAt: Date.now() + delay,
+      reported: isRepeat ? prior.reported : false,
+    })
+    // An identical repeat stays silent only when the failure was actually
+    // reported: a broken report channel must not convert one missed report
+    // into a failure that is never surfaced.
+    if (isRepeat && prior.reported) return
+    log.warn(`${project}: recovery sweep failed in ${sourceDir} (observed ${observedAt}): ${message}`)
+    try {
+      // The existing sync-refusal path: the same report a refused settle
+      // makes, so the failure is said where a person is instead of only in
+      // this log. The reason is unique per observation (it carries the time),
+      // so this never dedups against an earlier report.
+      await runtime.reportSyncRefusal({
+        status: 'broken-binding',
+        reason: describeRecoveryProbeFailure({ project, sourceDir, error, observedAt }),
+      })
+      runtime.recoveryProbeRefused = true
+      const current = recoveryProbeFailures.get(project)
+      if (current && current.signature === signature) current.reported = true
+    } catch (reportError) {
+      // Reporting is best effort: the failure is logged above, and a broken
+      // report channel must not wedge the sweep.
+      log.warn(`${project}: the refusal could not be reported: ${reportError?.message || reportError}`)
+    }
+  }
+
+  // Clear a recorded probe failure after the probe succeeds. Only when the
+  // visible refusal is ours: a settle refusal recorded later (a wrong head, a
+  // branch the daemon does not manage) is that settle's to clear, and a probe
+  // that merely reads the tree must not lower it.
+  async function clearRecoveryProbeFailure(runtime) {
+    recoveryProbeFailures.delete(runtime.item.project)
+    if (!runtime.recoveryProbeRefused) return
+    try {
+      await runtime.clearSyncRefusal()
+      runtime.recoveryProbeRefused = false
+    } catch (clearError) {
+      // Best effort like the report above: the probe already succeeded, the
+      // flag stays set so the next success retries the all-clear, and a
+      // broken report channel must not wedge the sweep.
+      log.warn(`${runtime.item.project}: the recovery could not be reported: ${clearError?.message || clearError}`)
+    }
+  }
+
   async function recoverySweep() {
     if (recoverySweepInFlight || !fetchViewing) return
     recoverySweepInFlight = true
     try {
       const viewed = liveViewedDocs(await fetchViewing())
+      const now = Date.now()
       for (const project of viewed) {
         const runtime = runtimes.get(project)
         if (!runtime || runtime.item.remote || runtime.settleInFlight) continue
-        const dirty = await runtime.sync.dirtyTrackedMembers().catch(error => {
-          log.warn(`${project}: recovery sweep failed: ${error.message}`)
-          return []
-        })
+        const failure = recoveryProbeFailures.get(project)
+        if (failure && now < failure.nextProbeAt) continue
+        let dirty
+        try {
+          dirty = await runtime.sync.dirtyTrackedMembers()
+        } catch (error) {
+          await noteRecoveryProbeFailure(runtime, error)
+          continue
+        }
+        await clearRecoveryProbeFailure(runtime)
         // Recheck after the git-status await: a watch settle may have started
         // while it was in flight, and noting now would duplicate its submit.
         if (runtime.settleInFlight) continue
@@ -305,6 +411,9 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       if (signature === reportedRefusal && now - reportedRefusalAt < syncRefusalReminderMs) return
       reportedRefusal = signature
       reportedRefusalAt = now
+      // A settle refusal overwrites whatever was visible, including a recovery
+      // probe's: the visible refusal is no longer the probe's to clear.
+      runtime.recoveryProbeRefused = false
       await onSyncRefused({
         project: item.project,
         sourceDir: item.sourceDir,
@@ -325,12 +434,20 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
      * feature: a settle that succeeded says so, once, to whoever was told.
      *
      * Only when something WAS refused. `reportedRefusal` is the record of that,
-     * and it is nulled by the caller straight after this runs, so a project
+     * and `clearSyncRefusal` nulls it straight after this runs, so a project
      * that has been fine all along stays silent in both directions.
      */
     async function reportSyncRecovered() {
       if (reportedRefusal === null) return
       await onSyncRecovered({ project: item.project, sourceDir: item.sourceDir })
+    }
+    // The all-clear with its bookkeeping in one place: the refusal is nulled
+    // only once the recovery has been reported, so a failed report retries
+    // instead of going silent.
+    async function clearSyncRefusal() {
+      await reportSyncRecovered()
+      reportedRefusal = null
+      runtime.recoveryProbeRefused = false
     }
     async function refreshWatchedMembers() {
       const next = new Set((await sync.members()).map(file => path.join(item.sourceDir, file)))
@@ -395,8 +512,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
         }
         if (result?.ok) {
           if (result.revision) await publishProjections(item.project, result.revision)
-          await reportSyncRecovered()
-          reportedRefusal = null
+          await clearSyncRefusal()
           await reportDroppedDocuments(result.dropped || [])
         }
         await refreshWatchedMembers()
@@ -454,7 +570,10 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Math.max(15, Number(item.pollSeconds) || 60) * 1000,
     ) : null
     remoteTimer?.unref?.()
-    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false }
+    // The refusal reporters ride on the runtime so the recovery sweep can use
+    // the same path a refused settle does. `recoveryProbeRefused` says the
+    // visible refusal is the probe's, so only the probe clears it.
+    runtime = { item, sync, cluster, watcher, remoteBridge, remoteTimer, refreshWatchedMembers, settleInFlight: false, reportSyncRefusal, clearSyncRefusal, recoveryProbeRefused: false }
     runtimes.set(item.project, runtime)
     // Prepare-only startup for explicit room transactions: the runtime exists
     // (binding, watcher, cluster) but neither recover() nor the startup settle
@@ -560,6 +679,12 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       Object.assign(runtime.item, value)
       runtime.sync.setDocumentRoots(value.documentRoots || [])
     }
+    // A binding change resets the recovery-probe backoff timing, so the next
+    // sweep re-probes promptly instead of waiting out a window computed for
+    // the old binding. The failure record itself stands: an identical failure
+    // on re-probe is a repeat, not a new observation, and stays silent.
+    const probeFailure = recoveryProbeFailures.get(project)
+    if (probeFailure) probeFailure.nextProbeAt = 0
     return { linked: !existing, project, ...value }
   }
 
@@ -578,6 +703,7 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
     runtime?.watcher.close()
     if (runtime?.remoteTimer) clearInterval(runtime.remoteTimer)
     runtimes.delete(project)
+    recoveryProbeFailures.delete(project)
     delete all[project]
     save(all)
     return { unlinked: true, project, sourceDir: existingDir }

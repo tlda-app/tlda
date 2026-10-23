@@ -158,6 +158,13 @@ branch with nobody editing is an inventory question rather than lost work. That
 narrowing is deliberate — reporting from the sweep put 42 messages in one chat in
 90 seconds.
 
+A broken binding is the one exception to the edit trigger: when the recovery
+sweep's probe cannot read the checkout at all, that failure reports once through
+the same path even with nobody editing, because an unreadable checkout loses
+every future edit. The project's probes then back off exponentially to a cap
+instead of retrying every sweep, and a successful probe or a binding change
+resets the state. The binding itself is never unbound by this.
+
 Server-side, build output is relayed to the server process log as
 `[build:<project>] <line>`, and the browser-editor leg logs under
 `[source-room] <project>`, again on failure paths. **The durable per-revision
