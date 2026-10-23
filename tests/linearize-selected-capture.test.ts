@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { collectDeckLinear } from '../src/linearizeDeckExport'
 
-async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1, staleReports = false) {
+async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1, staleReports = false, tall = false) {
   const priorWindow = globalThis.window
   const priorDocument = globalThis.document
   const priorRaf = globalThis.requestAnimationFrame
@@ -26,19 +26,19 @@ async function run(options: Parameters<typeof collectDeckLinear>[1], stalled = 1
     else {
       if (staleReports) emit({ type: 'tlda-fragment-state', indexh: 0, indexv: 0, current: 0, total: 0 })
       emit({ type: 'tlda-fragment-state', requestId: msg.requestId, indexh: msg.indexh, indexv: msg.indexv,
-        current: frame, total: 3, slideBox: { x: 0, y: 0, w: 100, h: 100 } })
+        current: frame, total: 3, slideBox: { x: 0, y: tall ? (parseFloat(fakeFrame.style.height || '1000') - 1000) / 2 : 0, w: 100, h: tall ? 1400 : 100 } })
     }
   } }
   const parent = { location: { href: 'https://example.test/', search: '' }, __tldaLinearizeFrames: [] as Array<{ key: number }>, __tldaLinearizeRelease: 0,
     addEventListener: (_: string, fn: (e: unknown) => void) => listeners.add(fn),
     removeEventListener: (_: string, fn: (e: unknown) => void) => listeners.delete(fn) }
-  const fakeFrame = { style: {}, setAttribute() {}, contentWindow: clone, remove() {} }
+  const fakeFrame = { style: {} as { height?: string }, setAttribute() {}, contentWindow: clone, remove() {} }
   Object.assign(globalThis, { window: parent, document: { createElement: () => fakeFrame, body: { appendChild() {} } } })
   const release = setInterval(() => { parent.__tldaLinearizeRelease = parent.__tldaLinearizeFrames.at(-1)?.key || 0 }, 1)
   try {
     const job = collectDeckLinear('https://example.test/deck.html', options)
     emit({ type: 'tlda-deck-extent', slides: [0, 1].map(i => ({ index: i, indexh: i, indexv: 0, id: `s${i}`, contentHeight: 500 })) })
-    return { linear: await job, calls }
+    return { linear: await job, calls, captures: parent.__tldaLinearizeFrames as Array<{ key: number; cloneH: number; slideBox: { y: number; h: number } }> }
   } finally {
     clearInterval(release)
     Object.assign(globalThis, { window: priorWindow, document: priorDocument, requestAnimationFrame: priorRaf })
@@ -71,4 +71,14 @@ test('full export still measures and serializes every slide and fragment', async
   assert.equal(linear.frames.length, 8)
   assert.equal(calls.filter(c => c.type === 'tlda-serialize-figures').length, 8)
   assert.equal(calls.filter(c => c.type === 'tlda-measure-rendered-lines').length, 8)
+})
+
+test('late picture growth is captured whole without changing the selected fragment', async () => {
+  const { linear, captures, calls } = await run({ captureHold: true, captureSlides: [1], captureFrames: [2] }, -1, false, true)
+  assert.deepEqual(linear.frames.map(f => [f.slideIndex, f.frame]), [[1, 2]])
+  assert.equal(linear.frames[0].blocks[0].text, 's0f1', 'measurement observes the selected fragment after resize')
+  assert.equal(captures.length, 1)
+  assert.equal(captures[0].slideBox.h, 1400)
+  assert.ok(captures[0].slideBox.y + captures[0].slideBox.h <= captures[0].cloneH, 'the content bottom fits the resized clone')
+  assert.equal(calls.filter(c => c.type === 'tlda-fragment-next').length, 1)
 })

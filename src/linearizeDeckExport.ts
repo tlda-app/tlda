@@ -39,7 +39,7 @@
  * ran, and reuse refuses a manifest whose version differs. Review discipline,
  * enforced by reading the diff — there is no automated staleness check.
  */
-export const WALK_VERSION = 6
+export const WALK_VERSION = 7
 
 export interface LinearLayoutRect {
   top: number
@@ -423,6 +423,15 @@ export async function collectDeckLinear(
         opts.onProgress?.({ slide: s + 1, totalSlides: slides.length, frame: f + 1, totalFrames })
         const selected = !wantedFrames || wantedFrames.has(f + 1)
         if (selected) {
+          if (hold && slideBox && slideBox.y + slideBox.h > cloneH) {
+            // Late-loaded pictures can outgrow the initial extent. Reveal
+            // centers the fixed section, so add room above and below its
+            // overflow, then re-address the same fragment after native resize.
+            cloneH = Math.min(6000, Math.ceil(cloneH + 2 * (slideBox.y + slideBox.h - cloneH)) + 64)
+            frame.style.height = `${cloneH}px`
+            await stage('capture-resize', () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+            slideBox = (await stage('capture-readdress', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: f }))).slideBox
+          }
           // A native screenshot already includes rendered Quarto/knitr figures.
           // Export still serializes them; screenshot mode never rasterizes twice.
           const measured = await stage('measure', () => measureFrame(driver))

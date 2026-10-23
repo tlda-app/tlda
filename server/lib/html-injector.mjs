@@ -2603,7 +2603,8 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // outer document while Reveal sees scrollTop=0 and reselects slide one.
     if (captureHold) styleRules.push(
       'html { height: 100%; overflow: hidden !important; }',
-      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; }'
+      'body.reveal-viewport.reveal-scroll { height: 100%; overflow-y: auto !important; }',
+      '.reveal-scroll .scroll-page-content { overflow: visible !important; }'
     );
     if (!deckMode) styleRules = styleRules.concat(tldaNavHideRules);
     var style = document.createElement('style');
@@ -2703,7 +2704,14 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
       var slideBox = null;
       try {
         var rect = slide.getBoundingClientRect();
-        if (rect) slideBox = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+        if (rect) {
+          // Reveal pins the section to the authored slide height even when
+          // its content is taller. The reader must capture that overflow too.
+          var captureHeight = captureHold && slide.offsetHeight > 0
+            ? Math.max(rect.height, slide.scrollHeight * rect.height / slide.offsetHeight)
+            : rect.height;
+          slideBox = { x: rect.left, y: rect.top, w: rect.width, h: captureHeight };
+        }
       } catch (boxError) { slideBox = null; }
       window.parent.postMessage({
         type: 'tlda-fragment-state',
