@@ -2,8 +2,19 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const { ANCHOR_RULES, hudAnchorBoundsOnScreen, readStoredAnchor } = await import('../src/overlays/fleet-hud-anchor-rule.ts')
+const { ANCHOR_RULES, hudAnyPanelOnScreen, readStoredAnchor } = await import('../src/overlays/fleet-hud-anchor-rule.ts')
 const { computeFleetBoundsFromShapes } = await import('../src/overlays/fleet-bounds.ts')
+
+// Retained only so slices of the BOX-verdict production source (the stashed
+// old code in the counterfactual run) still evaluate: that source calls the
+// box predicate by name. New-code slices ignore it (per-panel deps below).
+function hudAnchorBoundsOnScreen(anchor, bounds, viewport) {
+  if (!Number.isFinite(anchor.panOffset) || !Number.isFinite(anchor.cameraY)) return false
+  if (!(bounds.w > 0) || !(bounds.h > 0) || !(viewport.w > 0) || !(viewport.h > 0)) return false
+  const left = bounds.x + anchor.panOffset
+  const top = bounds.y + anchor.cameraY
+  return left < viewport.w && top < viewport.h && left + bounds.w > 0 && top + bounds.h > 0
+}
 
 // Stored-anchor restore and save through the real path.
 //
@@ -14,19 +25,20 @@ const { computeFleetBoundsFromShapes } = await import('../src/overlays/fleet-bou
 // `fleet-hud-panel-visibility.test.mjs`, the production source is compiled and
 // run verbatim — type syntax erased, which is exactly what the compiler
 // erases; logic untouched — with the browser services (editor, identity,
-// viewport) mocked. `hudAnchorBoundsOnScreen`, `readStoredAnchor`, and
-// `computeFleetBoundsFromShapes` are the real implementations.
+// viewport) mocked. `hudAnyPanelOnScreen` and `readStoredAnchor` are the real
+// implementations; panel collection mirrors production `ownedPanelBounds`.
 //
-// The scenario is the recorded stuck anchor, verbatim:
-//   shape:fleet-hud-anchor--fleet_8a8a3c44--b6e71e5a
-//   meta { panOffset: 13467, cameraY: -40131.788436886, rule: 'deck-above-1', axis: 'x' }
-// measured on `normality-chip-review-45d6` at 1200x834 with 0 of 6 panels on
-// screen across 3 arrival-only reloads while the main camera restored to y204.8.
+// Two measured scenarios on `normality-chip-review-45d6` at 1200x834:
+//   recorded anchor { panOffset: 13467, cameraY: -40131.788436886 } — 0 of 6
+//   panels on screen across 3 arrival-only reloads at camera y204.8;
+//   framed arrival persisted cameraY -39974.761874386 with the tallest panel
+//   bottom at -9.76 (still 0 inside) because the padded box intersected.
 
 const ANCHOR_ID = 'shape:fleet-hud-anchor--fleet_8a8a3c44--b6e71e5a'
 const HUMAN_ID = 'fleet:8a8a3c44'
 const DEVICE_ID = 'b6e71e5a'
 const RECORDED_META = { panOffset: 13467, cameraY: -40131.788436886, rule: 'deck-above-1', axis: 'x' }
+const FRAMING_ANCHOR = { panOffset: 13467, cameraY: -39974.761874386 }
 const HEALTHY_ANCHOR = { panOffset: 13467, cameraY: -39853.2 }
 const HEALTHY_META = { ...HEALTHY_ANCHOR, rule: 'deck-above-1', axis: 'x' }
 const VIEWPORT = { innerWidth: 1200, innerHeight: 834 }
@@ -74,6 +86,14 @@ function loadSaveAnchorOffsets(metrics) {
     computeFleetBoundsFromShapes,
     ownerFleetPredicate: () => (shape) => shape.props?.userId === HUMAN_ID && shape.props?.deviceId === DEVICE_ID,
     hudAnchorBoundsOnScreen,
+    // Panel collection mirrors production `ownedPanelBounds` (ownership
+    // filter + computable bounds); the verdict itself is the real predicate.
+    ownedPanelBounds: (editor) =>
+      editor.getCurrentPageShapes()
+        .filter((shape) => shape.props?.userId === HUMAN_ID && shape.props?.deviceId === DEVICE_ID)
+        .map((shape) => editor.getShapePageBounds(shape.id))
+        .filter((bounds) => bounds && bounds.w > 0 && bounds.h > 0),
+    hudAnyPanelOnScreen,
     window: VIEWPORT,
   }
   return new Function(...Object.keys(deps), `return (${code})`)(...Object.values(deps))
@@ -103,6 +123,7 @@ function runRenderInitial({ meta, defaultAnchor }) {
   const applied = []
   const metrics = []
   const positioned = { current: false }
+  const panelRects = PANELS.map((p) => p.bounds)
   const deps = {
     cameraReady: true,
     ignoreSavedAnchorRef: { current: false },
@@ -116,6 +137,8 @@ function runRenderInitial({ meta, defaultAnchor }) {
     fleetBounds: PADDED_BOUNDS,
     defaultAnchorForBounds: () => defaultAnchor,
     hudAnchorBoundsOnScreen,
+    ownedPanelBounds: () => panelRects,
+    hudAnyPanelOnScreen,
     window: VIEWPORT,
     log: { metric: (ns, msg, payload) => metrics.push({ ns, msg, payload }) },
     HUD_ANCHOR_METRIC_NS: 'fleet-hud-anchor',
@@ -133,7 +156,22 @@ test('save: the recorded off-screen anchor is not persisted', () => {
   const saveAnchorOffsets = loadSaveAnchorOffsets(metrics)
   const { editor, writes } = mockEditor({ anchorMeta: {} })
   saveAnchorOffsets(editor, RECORDED_META.panOffset, RECORDED_META.cameraY, 'x')
-  assert.equal(writes.length, 0, 'an anchor mapping the fleet box to bottom -146.79 must not be written')
+  assert.equal(writes.length, 0, 'an anchor leaving every panel outside (tallest bottom -166.79) must not be written')
+  assert.ok(
+    metrics.some((m) => m.msg === 'save rejected: anchor leaves bounds off screen'),
+    'expected the save-rejected metric',
+  )
+})
+
+test('save: the framed anchor cannot move the saved anchor while no panel is inside', () => {
+  // The framed arrival's failure: cameraY -39974.76 leaves the tallest panel
+  // bottom at -9.76 (0 inside) while the padded box still intersects at
+  // +10.24. The saved anchor must not move to it.
+  const metrics = []
+  const saveAnchorOffsets = loadSaveAnchorOffsets(metrics)
+  const { editor, writes } = mockEditor({ anchorMeta: { ...RECORDED_META } })
+  saveAnchorOffsets(editor, FRAMING_ANCHOR.panOffset, FRAMING_ANCHOR.cameraY, 'x')
+  assert.equal(writes.length, 0, 'the saved anchor must not move while no panel is inside the viewport')
   assert.ok(
     metrics.some((m) => m.msg === 'save rejected: anchor leaves bounds off screen'),
     'expected the save-rejected metric',
@@ -173,6 +211,15 @@ test('restore: the healthy anchor is adopted as positioned', () => {
   assert.equal(applied.length, 1, 'the healthy anchor must be applied on arrival')
   assert.deepEqual(applied[0].anchor, HEALTHY_ANCHOR)
   assert.equal(positioned, true)
+})
+
+test('restore: the framed anchor is skipped for the on-screen default', () => {
+  // Same trap on restore: the framed anchor (tallest bottom -9.76) must not be
+  // kept as visible just because the padded box intersects.
+  const framedMeta = { ...FRAMING_ANCHOR, rule: 'deck-above-1', axis: 'x' }
+  const { applied, positioned } = runRenderInitial({ meta: framedMeta, defaultAnchor: HEALTHY_ANCHOR })
+  assert.equal(applied.length, 0, 'the framed anchor must not be applied on arrival')
+  assert.equal(positioned, false, 'a rejected restore must not mark the HUD positioned')
 })
 
 test('restore: when the default is off screen too, the stored tuning is kept', () => {

@@ -121,48 +121,56 @@ export interface HudAnchorViewport {
 }
 
 /**
- * Whether an anchor leaves the fleet bounding box intersecting the viewport.
+ * Whether an anchor leaves any fleet panel intersecting the viewport.
  *
  * The overlay zoom is locked at 1, so the screen position is additive: a shape
  * at page (x, y) paints at (x + panOffset, y + cameraY). Measured on the
  * proof-deck copy at 1200x834: hudCamera +32px moved every panel bottom +32px.
  *
+ * Per panel, not per bounding box. The fleet box carries 20px of padding
+ * (`computeFleetBoundsFromShapes`), so a box verdict counts an intersection
+ * while every panel is still outside: the framed arrival measured anchor
+ * cameraY -39974.76 with the tallest panel bottom at -9.76 — padded box
+ * bottom +10.24, 0 of 6 panels inside — and the box verdict let that anchor
+ * move and then kept it. Holes fail the same way (a both-margins layout's
+ * document gap intersects while no panel does). "No panel inside" is the
+ * contract, so panels are what is tested.
+ *
  * This is the restore/save guard for the stuck off-screen anchor. The recorded
  * record `shape:fleet-hud-anchor--fleet_8a8a3c44--b6e71e5a` carries
  * panOffset 13467, cameraY -40131.79 under rule `deck-above-1`/axis `x`: on
- * arrival the main camera restores correctly to y204.8 while the anchor maps
- * the 970x584 fleet box to top -750, bottom -166 — 0 of 6 panels on screen, 3
- * of 3 arrival-only reloads. The pinned-axis heal (`hudStillReachable`) cannot
- * see it: on a deck the pinned axis is x and the loss is on y, which it
- * deliberately ignores as "the document scrolled away".
- *
- * Bounding-box intersection is a sufficient condition for "no panel inside":
- * when the whole box is outside, every panel is outside. When the box
- * intersects, at least the box is visible; per-panel holes (a both-margins
- * layout's document gap) are not a loss and must not trigger a re-derive.
+ * arrival the main camera restores correctly to y204.8 while every panel sits
+ * above the viewport — 0 of 6 on screen, 3 of 3 arrival-only reloads. The
+ * pinned-axis heal (`hudStillReachable`) cannot see it: on a deck the pinned
+ * axis is x and the loss is on y, which it deliberately ignores as "the
+ * document scrolled away".
  *
  * Restore callers compare against a freshly derived default before rejecting:
  * when the document genuinely leaves no room (deck strip filling the viewport,
  * paper scrolled away) the default is off screen too, and the stored tuning is
  * kept. Only a stored anchor that is off screen while the default would be on
- * is stale. The save caller skips unconditionally: a deliberate placement is
- * always made while looking at it, so an off-screen save is never chosen and
- * there is nothing to compare. Unpositioned derived defaults never pass
- * through here — their off-screen-while-presenting state is the documented
- * behaviour, not a loss.
+ * is stale. The save caller skips unconditionally — in particular the saved
+ * anchor cannot move while no panel is inside the viewport: a deliberate
+ * placement is always made while looking at it, so an off-screen save is
+ * never chosen and there is nothing to compare. Unpositioned derived defaults
+ * never pass through here — their off-screen-while-presenting state is the
+ * documented behaviour, not a loss.
  */
-export function hudAnchorBoundsOnScreen(
+export function hudAnyPanelOnScreen(
   anchor: StoredAnchor,
-  bounds: HudAnchorBounds,
+  panels: readonly HudAnchorBounds[],
   viewport: HudAnchorViewport,
 ): boolean {
   if (!Number.isFinite(anchor.panOffset) || !Number.isFinite(anchor.cameraY)) return false
-  if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) return false
-  if (!(bounds.w > 0) || !(bounds.h > 0)) return false
   if (!(viewport.w > 0) || !(viewport.h > 0)) return false
-  const left = bounds.x + anchor.panOffset
-  const top = bounds.y + anchor.cameraY
-  const right = left + bounds.w
-  const bottom = top + bounds.h
-  return left < viewport.w && top < viewport.h && right > 0 && bottom > 0
+  for (const panel of panels) {
+    if (!Number.isFinite(panel.x) || !Number.isFinite(panel.y)) continue
+    if (!(panel.w > 0) || !(panel.h > 0)) continue
+    const left = panel.x + anchor.panOffset
+    const top = panel.y + anchor.cameraY
+    const right = left + panel.w
+    const bottom = top + panel.h
+    if (left < viewport.w && top < viewport.h && right > 0 && bottom > 0) return true
+  }
+  return false
 }
