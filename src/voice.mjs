@@ -3534,13 +3534,18 @@ function connectDeepgramBridge(generation) {
       _deepgramRelayConnected = false
       relay.onclose = null
       try { relay.close() } catch {}
-      vlog('bridge WS handshake timed out', { timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS })
+      vlog('bridge WS handshake timed out', { timeoutMs: DEEPGRAM_CONNECT_TIMEOUT_MS, ageMs: Date.now() - attemptStartedAt })
       showDontSpeak('holding speech; not sending')
       scheduleDeepgramReconnect(generation)
     }, DEEPGRAM_CONNECT_TIMEOUT_MS)
     _deepgramConnectDeadline = { relay, timer }
+    // When this attempt started, so a close can say whether it ever opened and
+    // how long it waited. Without it the log shows 41 identical closes.
+    const attemptStartedAt = Date.now()
+    let openedAt = null
     relay.onopen = () => {
       clearDeepgramConnectDeadline(relay)
+      openedAt = Date.now()
       if (_deepgramWs !== relay || !deepgramRelayAuthorityIsCurrent(generation)) {
         if (_deepgramWs === relay) _deepgramWs = null
         relay.onclose = null
@@ -3550,26 +3555,50 @@ function connectDeepgramBridge(generation) {
       _deepgramRelayConnected = true
       _voiceHealthLabel = deepgramHealthLabel()
       showRecordingHud()
-      vlog('bridge WS open')
+      vlog('bridge WS open', { handshakeMs: openedAt - attemptStartedAt })
       _dgUpstreamPaused = false   // fresh bridge session starts streaming
       relay.send(JSON.stringify({ type: 'speech_epoch', epoch: _speechEpoch }))
       relay.send(dgStartMsg())
     }
     relay.onmessage = (event) => onDeepgramMessage(event, relay)
-    relay.onclose = () => {
+    relay.onclose = (event) => {
       clearDeepgramConnectDeadline(relay)
       if (_deepgramWs !== relay) return
       _deepgramRelayConnected = false
       _deepgramWs = null
       recordingTranscriptError('The voice connection interrupted transcription; the recording is still available.')
-      vlog('bridge WS closed', { recording: _recording })
+      // WHICH KIND OF CLOSE. Every close logged `{recording}` and nothing else,
+      // so a refused connection, an upstream drop after a working session and a
+      // clean shutdown were one indistinguishable line -- 41 of them in Skip's
+      // 2026-10-22 22:37-23:43 window, with no way to tell them apart.
+      //
+      // `code` and `wasClean` are the browser's own verdict; `openedMs` says
+      // whether the socket ever reached OPEN and for how long, and `ageMs` how
+      // long the attempt lasted. A never-opened close after a long age is the
+      // stalled handshake; a never-opened close in milliseconds is a refusal; an
+      // opened-then-closed socket is the upstream going away. No `reason` text:
+      // it is server-supplied free text and this log is not the place for it.
+      vlog('bridge WS closed', {
+        recording: _recording,
+        code: typeof event?.code === 'number' ? event.code : null,
+        wasClean: typeof event?.wasClean === 'boolean' ? event.wasClean : null,
+        ageMs: Date.now() - attemptStartedAt,
+        openedMs: openedAt === null ? null : Date.now() - openedAt,
+        everOpened: openedAt !== null,
+      })
       showDontSpeak('holding speech; not sending')
       if (deepgramRelayAuthorityIsCurrent(generation)) {
         vlog('bridge auto-reconnect in 1s')
         scheduleDeepgramReconnect(generation)
       }
     }
-    relay.onerror = (err) => { vlog('bridge WS error', { message: err?.message || 'unknown' }) }
+    relay.onerror = (err) => {
+      vlog('bridge WS error', {
+        message: err?.message || 'unknown',
+        ageMs: Date.now() - attemptStartedAt,
+        everOpened: openedAt !== null,
+      })
+    }
   } catch {
     clearDeepgramConnectDeadline(_deepgramWs)
     _deepgramWs = null
