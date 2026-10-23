@@ -4,6 +4,9 @@ import express from 'express'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFile as execFileCallback } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { ClassroomStore } from '../server/lib/classroom-store.mjs'
 import { createClassroomRouter } from '../server/routes/classroom.mjs'
 
@@ -24,12 +27,14 @@ const post = (url, body, bearer) => fetch(url, {
   headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
   body: JSON.stringify(body),
 })
+const execFile = promisify(execFileCallback)
 
 test('instructor-recovery over a presented bearer rotates the token and mints a redeemable handoff', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-classroom-recovery-'))
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
   store.registerInstructor({ courseId: 'qtm285', displayName: 'Skip', universityLogin: 'skip', token: 'old-secret' })
+  store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-10-01T20:00:00Z', solutionsDocKey: 'hw1-solutions', bookPageFile: 'homework/hw1.html' })
   const { server, base } = await serve(store)
   try {
     const noBearer = await post(`${base}/courses/qtm285/instructor-recovery`, {})
@@ -44,6 +49,8 @@ test('instructor-recovery over a presented bearer rotates the token and mints a 
     const body = await minted.json()
     assert.equal(body.instructor.id, 'qtm285:skip')
     assert.equal(body.token, undefined, 'no token value leaves the server')
+    assert.equal(new URL(body.handoffUrl).pathname, '/docs/hw1-solutions/app/homework/hw1.html')
+    assert.equal(new URL(body.handoffUrl).searchParams.has('workspace'), false)
     assert.equal(store.instructorForToken('old-secret'), null, 'the old token no longer resolves')
     const code = new URL(body.handoffUrl).searchParams.get('handoff')
     assert.ok(code, `handoff URL carries the code: ${body.handoffUrl}`)
@@ -66,6 +73,42 @@ test('instructor-recovery over a presented bearer rotates the token and mints a 
     assert.equal(missing.status, 404)
   } finally {
     server.close()
+  }
+})
+
+test('recovery names ambiguous marking destinations before rotating identity, and CLI assignment selects one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-classroom-recovery-choice-'))
+  const store = new ClassroomStore(path.join(dir, 'classroom.db'))
+  store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
+  store.registerInstructor({ courseId: 'qtm285', displayName: 'Skip', universityLogin: 'skip', token: 'old-secret' })
+  const { server, base } = await serve(store)
+  try {
+    const none = await post(`${base}/courses/qtm285/instructor-recovery`, {}, 'bearer')
+    assert.equal(none.status, 400)
+    assert.match((await none.json()).error, /0 assignments with a solution book destination/)
+    store.upsertAssignment({ id: 'hw0', courseId: 'qtm285', title: 'Unbuilt', dueAt: '2026-09-01T20:00:00Z' })
+    for (const id of ['hw1', 'hw2']) store.upsertAssignment({ id, courseId: 'qtm285', title: id, dueAt: '2026-10-01T20:00:00Z', solutionsDocKey: `${id}-solutions`, bookPageFile: `homework/${id}.html` })
+    const ambiguous = await post(`${base}/courses/qtm285/instructor-recovery`, {}, 'bearer')
+    assert.equal(ambiguous.status, 400)
+    const refused = await ambiguous.json()
+    for (const id of ['hw1', 'hw2']) assert.ok(refused.error.includes(`tlda classroom login --course qtm285 --assignment ${id}`))
+    for (const [assignment, status] of [['hw0', 409], ['elsewhere', 400]]) {
+      const invalid = await post(`${base}/courses/qtm285/instructor-recovery`, { assignment }, 'bearer')
+      assert.equal(invalid.status, status)
+    }
+    assert.ok(store.instructorForToken('old-secret'), 'destination refusals do not rotate the token')
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM instructor_browser_handoffs').get().n, 0)
+    const { stdout } = await execFile(process.execPath, [fileURLToPath(new URL('../cli/tlda.mjs', import.meta.url)),
+      'classroom', 'login', '--server', base.replace(/\/api\/classroom$/, ''), '--token', 'bearer', '--course', 'qtm285', '--assignment', 'hw2'], { timeout: 30000 })
+    const destination = new URL(stdout.match(/https?:\/\/\S+/)[0])
+    assert.equal(destination.pathname, '/docs/hw2-solutions/app/homework/hw2.html')
+    assert.equal(destination.searchParams.has('workspace'), false)
+    assert.ok(destination.searchParams.get('handoff'))
+    assert.equal(store.instructorForToken('old-secret'), null)
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    store.db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 

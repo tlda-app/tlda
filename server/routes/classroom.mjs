@@ -601,8 +601,8 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     const expiresAt = new Date(Date.parse(createdAt) + INSTRUCTOR_HANDOFF_TTL_MS).toISOString()
     const transferCode = crypto.randomBytes(32).toString('base64url')
     let handoffUrl
-    try { handoffUrl = instructorHandoffUrl(req, courseId, transferCode, null) }
-    catch (error) { return res.status(400).json({ error: error.message }) }
+    try { handoffUrl = instructorHandoffUrl(req, courseId, transferCode, instructorMarkingAssignment(courseId, req.body?.assignment)) }
+    catch (error) { return res.status(error.status || 400).json({ error: error.message }) }
     store.rotateInstructorToken({ instructorId: row.id, token })
     store.createInstructorBrowserHandoff({ instructorId: row.id, courseId, transferCode, instructorToken: token, createdAt, expiresAt })
     res.status(201).json({ handoffUrl, expiresAt, instructor: row })
@@ -696,7 +696,31 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
   // a race he kept losing. Still single-use, still bound to one browser session,
   // still never returns a token value; only the window to spend it is longer.
   const INSTRUCTOR_HANDOFF_TTL_MS = 60 * 60 * 1000
-  function instructorHandoffUrl(req, courseId, transferCode, assignment = null) {
+  function instructorMarkingAssignment(courseId, requested) {
+    const id = String(requested || '').trim()
+    let assignment
+    if (id) {
+      assignment = store.getAssignment(id)
+      if (!assignment || assignment.courseId !== courseId) throw new Error('assignment is not in this course')
+    } else {
+      const assignments = store.listAssignments(courseId)
+      const markable = assignments.filter(row => row.solutionsDocKey && row.bookPageFile)
+      if (markable.length !== 1) {
+        const shellArg = value => /^[\w.:-]+$/.test(value) ? value : `'${String(value).replace(/'/g, "'\\''")}'`
+        const detail = markable.length
+          ? markable.map(row => `tlda classroom login --course ${shellArg(courseId)} --assignment ${shellArg(row.id)}`).join('\n')
+          : assignments.map(row => `${row.id}: missing ${['solutionsDocKey', 'bookPageFile'].filter(field => !row[field]).join(', ')}`).join('\n') || 'No assignments are recorded.'
+        throw new Error(`Course "${courseId}" has ${markable.length} assignments with a solution book destination. ${markable.length ? 'Name the assignment:' : 'No marking destination is available:'}\n${detail}`)
+      }
+      assignment = markable[0]
+    }
+    const missing = ['solutionsDocKey', 'bookPageFile'].filter(field => !assignment[field])
+    if (missing.length) throw Object.assign(new Error(
+      `Assignment "${assignment.id}" in course "${courseId}" has no solution book destination: missing ${missing.join(', ')}`,
+    ), { status: 409 })
+    return assignment
+  }
+  function instructorHandoffUrl(req, courseId, transferCode, assignment) {
     const protocol = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim()
     const origin = `${protocol}://${req.get('host')}`
     const readerBases = req.app?.locals?.classroomReaderUrls || []
@@ -719,7 +743,6 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
           target.searchParams.set('marking', '1')
         } else target.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
       }
-      else target.searchParams.set('workspace', 'classroom-problems')
       const url = new URL(`/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-handoff/confirm`, origin)
       url.searchParams.set('returnTo', validatedReaderReturn(target.href, readerBases))
       url.searchParams.set('code', transferCode)
@@ -740,8 +763,6 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
         url.pathname = ['docs', assignment.solutionsDocKey, 'app', ...page.split('/').filter(Boolean)]
           .map(encodeURIComponent).join('/')
       }
-    } else {
-      url.searchParams.set('workspace', 'classroom-problems')
     }
     url.searchParams.set('course', courseId)
     url.searchParams.set('handoff', transferCode)
@@ -754,22 +775,12 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
       ? embeddedToken : studentToken(req)
     const instructor = principal?.role === 'instructor' ? store.getInstructor(principal.instructorId) : null
     if (!instructor || instructor.courseId !== req.params.courseId) return res.status(401).json({ error: 'Unauthorized' })
-    const assignment = String(req.body?.assignment || '').trim()
-    let row = null
-    if (assignment) {
-      row = store.getAssignment(assignment)
-      if (!row || row.courseId !== req.params.courseId) return res.status(400).json({ error: 'assignment is not in this course' })
-      const missing = ['solutionsDocKey', 'bookPageFile'].filter(field => !row[field])
-      if (missing.length) return res.status(409).json({
-        error: `Assignment "${assignment}" in course "${req.params.courseId}" has no solution book destination: missing ${missing.join(', ')}`,
-      })
-    }
     const createdAt = new Date().toISOString()
     const expiresAt = new Date(Date.parse(createdAt) + INSTRUCTOR_HANDOFF_TTL_MS).toISOString()
     const transferCode = crypto.randomBytes(32).toString('base64url')
     let handoffUrl
-    try { handoffUrl = instructorHandoffUrl(req, req.params.courseId, transferCode, row) }
-    catch (error) { return res.status(400).json({ error: error.message }) }
+    try { handoffUrl = instructorHandoffUrl(req, req.params.courseId, transferCode, instructorMarkingAssignment(req.params.courseId, req.body?.assignment)) }
+    catch (error) { return res.status(error.status || 400).json({ error: error.message }) }
     store.createInstructorBrowserHandoff({
       instructorId: instructor.id,
       courseId: req.params.courseId,

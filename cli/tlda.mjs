@@ -274,6 +274,7 @@ const COMMAND_HELP = {
 }
 
 COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-name  Required. Course-owned classroom display name.\n    --instructor-pronouns        Optional free-text pronouns; pass an empty value to clear.\n    --instructor-login           Required. University login the first instructor row is minted under.'
+COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]\n    Omit --assignment only when the course has one assignment with a solution book destination.'
 
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
@@ -4337,12 +4338,16 @@ async function publishClassroomAssignment({
 async function cmdClassroomLogin() {
   const courseId = getFlag('course')
   if (!courseId) {
-    console.error('Usage: tlda classroom login --course <id> [--login <instructor university login>]')
+    console.error('Usage: tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]')
     process.exit(1)
   }
   const login = getFlag('login')
+  const assignment = getFlag('assignment')
   const result = await api('POST', `/api/classroom/courses/${encodeURIComponent(courseId)}/instructor-recovery`,
-    login ? { universityLogin: String(login).trim().toLowerCase() } : {})
+    {
+      ...(login ? { universityLogin: String(login).trim().toLowerCase() } : {}),
+      ...(assignment ? { assignment } : {}),
+    })
   console.log(`Instructor: ${result.instructor.displayName} (${result.instructor.id})`)
   console.log(`Open this in the browser you want to mark from. Single use; expires ${result.expiresAt}.`)
   console.log(`  ${result.handoffUrl}`)

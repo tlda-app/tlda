@@ -262,7 +262,7 @@ test('missing assignment book coordinates fail before minting any handoff', asyn
   })
 })
 
-test('a handoff without an assignment retains its existing destination', async () => {
+test('a handoff without an assignment opens the course\'s sole marking destination', async () => {
   await withSetup(async (store, token) => {
     const minted = await routerCall(store, {
       method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
@@ -270,8 +270,8 @@ test('a handoff without an assignment retains its existing destination', async (
     })
     assert.equal(minted.status, 201)
     const destination = new URL(minted.body.handoffUrl)
-    assert.equal(destination.pathname, '/')
-    assert.equal(destination.searchParams.get('workspace'), 'classroom-problems')
+    assert.equal(destination.pathname, '/docs/hw-solutions/app/homework/hw.html')
+    assert.equal(destination.searchParams.has('workspace'), false)
     assert.equal(destination.searchParams.has('assignment'), false)
     assert.equal(destination.searchParams.get('course'), COURSE)
     assert.ok(destination.searchParams.get('handoff'))
