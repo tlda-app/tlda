@@ -31,7 +31,7 @@ import type { BookMember, DerivedCollectionMember } from './BookContext'
 import { resolveBookMembers } from './bookCollection'
 import { LOG_AGE_CURVE, SpaceTimeDots, type ChangelogCommit } from './overlays/SpaceTimeDots'
 import { useFleetTheme } from './hooks/useFleetTheme'
-import { presentationRoute } from './presentationRoute'
+import { presentationLocationMatchesPage, presentationRoute } from './presentationRoute'
 // @ts-ignore — vanilla JS module
 import { buildFleetAgentFilter } from '../shared/filter-semantics.mjs'
 // @ts-ignore — vanilla JS module
@@ -152,6 +152,7 @@ type State =
   | { phase: 'error'; message: string; errorType?: ErrorType; detail?: string; cacheFailure?: boolean; projectName?: string }
   | { phase: 'picker'; manifest: Record<string, DocConfig> }
   | { phase: 'svg'; document: SvgDoc; roomId: string }
+  | { phase: 'markdown-preview'; file: string; title: string; html: string }
   | { phase: 'book'; bookName: string; members: BookMember[]; collection?: DerivedCollectionMember[]; manifestRev?: string }
 
 // What the development environment asks its own server about itself. Pages do
@@ -446,6 +447,19 @@ function DocumentApp() {
         : joinServedBase(import.meta.env.BASE_URL, config.basePath)
 
       const manifest = await fetchDocumentManifest(fullBasePath, signal)
+      const route = presentationRoute(window.location.pathname, window.location.search)
+      if (PAGES_FROM !== 'files' && route?.mode === 'app' && route.project === projectName && route.location
+        && !manifest.pages.some(page => presentationLocationMatchesPage(route, page.source?.file, `${fullBasePath}${page.file}`))) {
+        const response = await fetch(`${ASSET_BASE}/api/projects/${encodeURIComponent(projectName)}/markdown-preview?page=${encodeURIComponent(route.location)}`, { signal })
+        if (!response.ok) {
+          const result = await response.json()
+          throw new Error(result.error || `Could not open ${route.location}: HTTP ${response.status}`)
+        }
+        const preview = await response.json()
+        if (gen !== loadGeneration) return
+        setState({ phase: 'markdown-preview', file: preview.file, title: preview.title, html: preview.html })
+        return
+      }
       const targets = config.targets?.map(t => ({
         name: t.texBase,
         title: t.texBase.replace(/_/g, ' '),
@@ -543,6 +557,15 @@ function DocumentApp() {
   }
 
   switch (state.phase) {
+    case 'markdown-preview':
+      return (
+        <div className="App markdown-preview">
+          <div className="markdown-preview-notice" role="status">
+            <strong>Read-only</strong> — {state.file}. This file is outside the document's rendered pages; editing and annotations are unavailable.
+          </div>
+          <iframe title={state.title} sandbox="" srcDoc={state.html} />
+        </div>
+      )
     case 'loading':
       return (
         <div className="App">

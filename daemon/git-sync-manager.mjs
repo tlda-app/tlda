@@ -826,6 +826,16 @@ export function createGitSyncManager({ bindingsFile, daemonId, server, token = n
       return listed
     }
     if (operation === 'read-file') return remotes.readFile(params.revision, params.file)
+    if (operation === 'read-checkout-markdown') {
+      const file = String(params.file || '')
+      if (!file || path.isAbsolute(file) || file.split(/[\\/]/).includes('..') || !/\.(md|markdown)$/i.test(file)) {
+        throw new Error('a project-relative Markdown file is required')
+      }
+      const root = await fs.promises.realpath(item.sourceDir)
+      const absolute = await fs.promises.realpath(path.join(root, file))
+      if (!absolute.startsWith(`${root}${path.sep}`)) throw new Error('Markdown file is outside the bound checkout')
+      return { file, content: await fs.promises.readFile(absolute, 'utf8') }
+    }
     // Not a remote operation, and neither is `read-file` beside it. Both are
     // questions only the machine holding the checkout can answer, and this is
     // the route that reaches it. See docs/naming-errata.md.

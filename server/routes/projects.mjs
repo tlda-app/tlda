@@ -10,6 +10,7 @@
  *   DELETE /:name               Remove project
  *   GET    /:name/files         List source files
  *   GET    /:name/source/:file  Read source file content
+ *   GET    /:name/markdown-preview  Read-only Markdown outside rendered pages
  *   GET    /:name/build/status  Build status + log
  *   POST   /:name/cache/clear   Delete carried compiler caches (dryRun=1 to list)
  */
@@ -1210,6 +1211,44 @@ router.delete('/:name/remotes/:remote', requireOperatorWrite, async (req, res) =
  * carries the refused ref too, because a proposer that wants to show somebody
  * what was refused needs the commit, not the sha.
  */
+// A reader entry may name Markdown outside the synchronized document closure.
+// Read it without adoption: viewing must not stage, submit or extend roots.
+router.get('/:name/markdown-preview', requireRead, async (req, res) => {
+  const project = await readProject(req.params.name)
+  if (!project) return res.status(404).json({ error: 'Project not found' })
+  const page = String(req.query.page || '')
+  if (!page || page.startsWith('/') || page.includes('\\') || page.split('/').some(part => !part || part === '..' || part === '.') || !/\.(html|md|markdown)$/i.test(page)) {
+    return res.status(400).json({ error: 'a project-relative Markdown page is required' })
+  }
+  const candidates = /\.html$/i.test(page)
+    ? ['.md', '.markdown'].map(extension => page.replace(/\.html$/i, extension))
+    : [page]
+  try {
+    const lifecycle = await sourceLifecycleStore(req.params.name)
+    const send = req.app?.locals?.sendProjectSourceDaemon
+    for (const file of candidates) {
+      const current = await lifecycle.readCurrentFile(file)
+      let source = current?.content?.toString('utf8') ?? null
+      if (source === null && send) {
+        try {
+          source = (await send(req.params.name, 'project-git-remote', { operation: 'read-checkout-markdown', file })).content
+        } catch (error) {
+          if (error.code !== 'ENOENT' && !/ENOENT/.test(error.message)) throw error
+        }
+      }
+      if (source === null) continue
+      const { renderMarkdownColumnHtml } = await import('../lib/build-markdown.mjs')
+      const { titleFromMarkdown } = await import('../lib/document-columns.mjs')
+      const title = titleFromMarkdown(source) || file
+      res.set('Cache-Control', 'no-store')
+      return res.json({ file, title, html: renderMarkdownColumnHtml({ source, title, isTaskDoc: false }) })
+    }
+    return res.status(404).json({ error: `No Markdown source for ${page} in ${req.params.name}` })
+  } catch (error) {
+    return res.status(503).json({ error: `${req.params.name}: could not read ${page}: ${error.message}` })
+  }
+})
+
 // Read a specific source file's content
 router.get('/:name/source/:file', requireRead, async (req, res) => {
   const project = await readProject(req.params.name)

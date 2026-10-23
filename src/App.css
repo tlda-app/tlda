@@ -1672,3 +1672,25 @@ html[data-theme="dark"] .identity-auto-notice {
   line-height: 10px;
   color: var(--color-text-3, #888);
 }
+
+.markdown-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--tlda-canvas-background);
+  color: var(--text-bright);
+}
+
+.markdown-preview-notice {
+  padding: 12px 20px;
+  border-bottom: 1px solid #ccc;
+  font-size: 14px;
+}
+
+.markdown-preview iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #d2dfe3;
+}
