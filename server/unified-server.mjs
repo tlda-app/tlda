@@ -6590,6 +6590,7 @@ if (existsSync(katexDir)) {
 // The authoring store retains its project routes and classroom boundary.
 if (resolveConfig().pages === 'files' && process.env.TLDA_STATIC_DIR) {
   app.locals.classroomPublicationBase = '/publication/'
+  app.locals.classroomPublicationDir = process.env.TLDA_STATIC_DIR
   app.use('/publication', createStaticPublicationRouter({
     dir: process.env.TLDA_STATIC_DIR,
     shellConfigForRequest: req => ({ ...configForRequest(req), basePath: '/publication/' }),

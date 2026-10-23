@@ -19,7 +19,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ClassroomStore, hashEnrollmentToken } from '../lib/classroom-store.mjs'
@@ -44,9 +44,10 @@ function cookieValue(response) {
   return match ? decodeURIComponent(match[1]) : null
 }
 
-async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null, publicationBase = null, readerUrls = [] }) {
+async function routerCall(store, { method, path, body = null, classroomToken = null, cookie = null, bearer = null, publicationBase = null, publicationDir = null, readerUrls = [] }) {
   const app = express()
   if (publicationBase) app.locals.classroomPublicationBase = publicationBase
+  if (publicationDir) app.locals.classroomPublicationDir = publicationDir
   app.locals.classroomReaderUrls = readerUrls
   app.use(express.json())
   app.use('/api/classroom', createClassroomRouter({ store, readerUrls }))
@@ -54,6 +55,7 @@ async function routerCall(store, { method, path, body = null, classroomToken = n
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
     const headers = { 'content-type': 'application/json' }
+    if (bearer) headers.authorization = `Bearer ${bearer}`
     if (classroomToken) headers['x-tlda-student-token'] = classroomToken
     if (cookie) headers.cookie = `tlda_classroom_token=${encodeURIComponent(cookie)}`
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
@@ -65,6 +67,16 @@ async function routerCall(store, { method, path, body = null, classroomToken = n
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+}
+
+// Routing diagnostics only: these metadata rows do not stand in for browser
+// acceptance against an actual published book and the fresh solutions project.
+async function withPublicationPages(pages, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-handoff-page-info-'))
+  try {
+    writeFileSync(join(dir, 'page-info.json'), JSON.stringify(pages))
+    return await fn(dir)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
 async function withSetup(fn) {
@@ -141,22 +153,79 @@ test('reader location cannot replace the approved reader or escape its relative 
 
 test('the configured publication handoff opens the shared book without changing instructor identity', async () => {
   await withSetup(async (store, token) => {
-    const minted = await routerCall(store, {
-      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
-      body: { assignment: ASSIGNMENT }, classroomToken: token, publicationBase: '/publication/',
+    await withPublicationPages([
+      { file: 'static/book/homework/hw-solutions.html', variant: 'solutions', source: { file: 'homework/hw.qmd' } },
+    ], async publicationDir => {
+      const minted = await routerCall(store, {
+        method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+        body: { assignment: ASSIGNMENT }, classroomToken: token, publicationBase: '/publication/', publicationDir,
+      })
+      assert.equal(minted.status, 201)
+      const destination = new URL(minted.body.handoffUrl)
+      assert.equal(destination.pathname, '/publication/app.html')
+      assert.equal(destination.searchParams.get('location'), 'static/book/homework/hw-solutions.html')
+      assert.equal(destination.searchParams.get('course'), COURSE)
+      const redeemed = await routerCall(store, {
+        method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff/redeem`,
+        body: { transferCode: destination.searchParams.get('handoff') },
+      })
+      assert.equal(redeemed.status, 200)
+      assert.equal(redeemed.body.instructor.id, `${COURSE}:prof`)
+      assert.ok(redeemed.cookie)
     })
-    assert.equal(minted.status, 201)
-    const destination = new URL(minted.body.handoffUrl)
-    assert.equal(destination.pathname, '/publication/app.html')
-    assert.equal(destination.searchParams.get('location'), 'book/homework/hw.html')
-    assert.equal(destination.searchParams.get('course'), COURSE)
-    const redeemed = await routerCall(store, {
-      method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff/redeem`,
-      body: { transferCode: destination.searchParams.get('handoff') },
+  })
+})
+
+for (const endpoint of ['instructor-handoff', 'instructor-recovery']) {
+  test(`a local publication without the assignment keeps ${endpoint} on its declared project`, async () => {
+    await withSetup(async (store, token) => {
+      store.upsertAssignment({
+        ...store.getAssignment(ASSIGNMENT),
+        solutionsDocKey: 'fresh-assignment-solutions', bookPageFile: 'descriptive-solution.html',
+      })
+      await withPublicationPages([
+        { file: 'static/book/homework/hw-solutions.html', variant: 'solutions', source: { file: 'homework/hw.qmd' } },
+      ], async publicationDir => {
+        const minted = await routerCall(store, {
+          method: 'POST', path: `/api/classroom/courses/${COURSE}/${endpoint}`,
+          body: { assignment: ASSIGNMENT },
+          ...(endpoint === 'instructor-recovery' ? { bearer: 'test-operator' } : { classroomToken: token }),
+          publicationBase: '/publication/', publicationDir,
+        })
+        assert.equal(minted.status, 201, endpoint)
+        const destination = new URL(minted.body.handoffUrl)
+        assert.equal(destination.pathname, '/docs/fresh-assignment-solutions/app/descriptive-solution.html', endpoint)
+        assert.equal(destination.searchParams.get('course'), COURSE, endpoint)
+        assert.equal(destination.searchParams.has('location'), false, endpoint)
+        assert.equal(destination.searchParams.has('marking'), false, endpoint)
+        const redeemed = await routerCall(store, {
+          method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff/redeem`,
+          body: { transferCode: destination.searchParams.get('handoff') },
+        })
+        assert.equal(redeemed.status, 200, endpoint)
+        assert.equal(redeemed.body.instructor.id, `${COURSE}:prof`, endpoint)
+        assert.ok(redeemed.cookie, endpoint)
+      })
     })
-    assert.equal(redeemed.status, 200)
-    assert.equal(redeemed.body.instructor.id, `${COURSE}:prof`)
-    assert.ok(redeemed.cookie)
+  })
+}
+
+test('a local publication needs a unique solution association before replacing the project route', async () => {
+  await withSetup(async (store, token) => {
+    const solution = { file: 'static/book/homework/hw-solutions.html', variant: 'solutions', source: { file: 'homework/hw.qmd' } }
+    for (const pages of [
+      [{ ...solution, variant: 'handout' }],
+      [solution, { ...solution, file: 'static/book/another-solution.html' }],
+    ]) {
+      await withPublicationPages(pages, async publicationDir => {
+        const minted = await routerCall(store, {
+          method: 'POST', path: `/api/classroom/courses/${COURSE}/instructor-handoff`,
+          body: { assignment: ASSIGNMENT }, classroomToken: token, publicationBase: '/publication/', publicationDir,
+        })
+        assert.equal(minted.status, 201)
+        assert.equal(new URL(minted.body.handoffUrl).pathname, '/docs/hw-solutions/app/homework/hw.html')
+      })
+    }
   })
 })
 

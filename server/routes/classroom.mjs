@@ -11,6 +11,7 @@ import { rerunFailedRevision } from '../lib/build-dispatch.mjs'
 import { inspectSubmissionArchive } from '../lib/classroom-submission.mjs'
 import { deriveClassroomHandout, frozenClassroomTemplate, remoteFrozenClassroomTemplate } from '../lib/classroom-handout.mjs'
 import { classroomPublicationLocation } from '../../shared/classroom-publication-route.mjs'
+import { publishedSolutionForAssignment } from '../../shared/classroom-publication-page.mjs'
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -755,9 +756,15 @@ export function createClassroomRouter({ store = new ClassroomStore(), resolvePri
     url.searchParams.delete('pw')
     if (assignment) {
       const publicationBase = req.app?.locals?.classroomPublicationBase
-      if (publicationBase) {
+      const publicationDir = req.app?.locals?.classroomPublicationDir
+      // Use the publication's existing solution association, just as its
+      // reader does. A mounted book alone does not contain every assignment.
+      const publishedSolution = publicationBase && publicationDir
+        ? publishedSolutionForAssignment(JSON.parse(readFileSync(join(publicationDir, 'page-info.json'), 'utf8')), assignment)
+        : null
+      if (publishedSolution) {
         url.pathname = `${publicationBase}app.html`
-        url.searchParams.set('location', classroomPublicationLocation(assignment.bookPageFile))
+        url.searchParams.set('location', publishedSolution.file)
       } else {
         const page = assignment.bookPageFile.replace(/^_book\//, '')
         url.pathname = ['docs', assignment.solutionsDocKey, 'app', ...page.split('/').filter(Boolean)]
