@@ -53,7 +53,10 @@ unknown type is positively acked.
 - the server→daemon outbox (`server-daemon-outbox.mjs`) has no producer, so it
   is dormant.
 
-**Is SQLite involved?** Not as contention on this path.
+**Is SQLite involved?** Not as contention on this path, going by this source.
+This is a reading of `e85763bf3`, not a measurement of production. Whether
+production shows contention needs the deployed revision and its logs, which
+are listed below as needing owners' facts.
 
 - `fleet.db` has exactly one connection, on a worker thread
   (`fleet-store.worker.mjs`). The 178s stalls in the record were synchronous
@@ -211,6 +214,17 @@ peers. These are bounded stages, not a standing compatibility layer.
 3. **Old path removed** from the server, daemon and MCP. This is the deletion
    diff, with line counts.
 
+**Retirement gates.** The dual path exists only between stage 1 and stage 3.
+Stage 3 starts as soon as all of these hold, and is not deferred:
+
+- every connected daemon and MCP reports the NATS transport;
+- the server has served no old-path frame for 7 days (counted, not inferred);
+- acceptance tests 1-10 pass on the stage-2 release;
+- the owner signs off on the deletion diff.
+
+If any gate fails, the response is to fix the new path. Old-path behaviour is
+never re-extended.
+
 **History.**
 
 - Nothing in `fleet.db` is migrated or rewritten.
@@ -236,9 +250,28 @@ clients) in isolation, never against the live classroom services:
    handled before the backlog, and distinct user requests are all delivered.
 4. **History.** A copy of a real `fleet.db` keeps its history, distinct requests
    and tasks across migration.
-5. **Clean install.** A fresh daemon and MCP install on a machine without NATS
+5. **Commit windows, each killed at the exact point:**
+   - The server dies after the `fleet.db` insert and before the PubAck. The
+     sender's offline buffer replays with the same temp id. The message is
+     delivered exactly once to the agent's harness and stored once.
+   - The sender itself crashes or goes offline mid-send, then replays from its
+     buffer after a restart.
+   - The broker accepts and then the database write fails. The publish happens
+     only after the insert, so this order cannot occur. The test proves the
+     publish never runs when the insert throws.
+6. **Duplicates past the dedupe window.** A message republished after the
+   broker's duplicate window has expired is dropped by the client's event-id
+   check and never surfaced twice.
+7. **Stop while busy.** A stop sent while the agent is in the middle of a long
+   turn, not merely queued behind other messages, reaches the harness as an
+   interrupt within a bounded time.
+8. **Restart and status history.** After a broker and server restart, every
+   original status is still in `fleet.db` history, even though delivery
+   coalesced them to the latest. Coalescing applies to delivery only, never to
+   the record.
+9. **Clean install.** A fresh daemon and MCP install on a machine without NATS
    works end to end across two machines.
-6. **Deletion.** A diff and line counts of the removed machinery, and the
+10. **Deletion.** A diff and line counts of the removed machinery, and the
    operational footprint (one process, one volume directory, memory measured).
 
 ## Needs owners' facts or approval
