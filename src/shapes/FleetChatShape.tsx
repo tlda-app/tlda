@@ -2716,8 +2716,11 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
           followOffSettleTimerRef.current = 0
           pendingDepartureRef.current = false
           if (!tailModeRef.current) return
-          const stillAway = tailTop() - modelTopRef.current > departEpsRef.current
-          if (stillAway) setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
+          // Returning gestures and explicit tail jumps cancel this timer above.
+          // If it survives, commit the departure: row-size compensation can
+          // put the model past the tail geometry captured when it was armed,
+          // without the reader returning to the bottom.
+          setTailMode(false, () => scrollSnapshot(modelTopRef.current, modelTopRef.current))
         }, ANCHORED_FOLLOW_OFF_SETTLE_MS)
       }
       // After the re-engage decision above, so a re-engaging sample resets
@@ -3035,7 +3038,7 @@ export const AnchoredChatList = forwardRef<AnchoredChatListHandle, AnchoredChatL
       // straddling the top edge, which used to grow down and shove what he was
       // reading. The row he just pressed is the exception: it grows down so
       // what he pressed stays under his hand.
-      if (!tailModeRef.current && rowTop < modelTop - 0.5 && !pressed) {
+      if ((!tailModeRef.current || pendingDepartureRef.current) && rowTop < modelTop - 0.5 && !pressed) {
         topAdjustment += nextHeight - previousHeight
       }
       heightByKeyRef.current.set(key, nextHeight)

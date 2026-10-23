@@ -164,6 +164,24 @@ async function mountList({ rowCount = 50 } = {}) {
   })
   await act(async () => { root.render(renderList()) })
 
+  // These cases specify whether a gesture happens before or after departure
+  // settles. Drive only that timer explicitly: on a loaded host, a single
+  // render can exceed 250ms and silently turn an intended bounce into a later
+  // return. All other application and React timers run normally.
+  const departures = new Map()
+  let nextDeparture = -1
+  const realWindowTimeout = dom.window.setTimeout.bind(dom.window)
+  const realWindowClearTimeout = dom.window.clearTimeout.bind(dom.window)
+  dom.window.setTimeout = (callback, delay, ...args) => {
+    if (delay !== SETTLE_MS) return realWindowTimeout(callback, delay, ...args)
+    const id = nextDeparture--
+    departures.set(id, () => callback(...args))
+    return id
+  }
+  dom.window.clearTimeout = id => {
+    if (!departures.delete(id)) realWindowClearTimeout(id)
+  }
+
   const scroller = () => document.querySelector('.fleet-chat-log-anchored')
   // modelTop is sensorTop minus the slice translation the component renders.
   const readModelTop = () => {
@@ -201,7 +219,16 @@ async function mountList({ rowCount = 50 } = {}) {
       await sleep(10)
     })
   }
-  const quiet = async (ms) => { await act(async () => { await sleep(ms) }) }
+  const quiet = async (ms) => {
+    await act(async () => {
+      if (ms >= SETTLE_MS) {
+        const callbacks = [...departures.values()]
+        departures.clear()
+        for (const callback of callbacks) callback()
+      }
+      await sleep(0)
+    })
+  }
   const unmount = async () => {
     await act(async () => root.unmount())
     dom.window.close()
