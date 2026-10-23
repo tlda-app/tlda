@@ -32,9 +32,13 @@ async function portFreeOn(port, host) {
   })
 }
 
-export async function findFreePort(startPort) {
+export async function findFreePort(startPort, hosts = ['0.0.0.0', '::']) {
   for (let port = startPort; port < startPort + 200; port++) {
-    if (await portFreeOn(port, '0.0.0.0') && await portFreeOn(port, '::')) return port
+    let free = true
+    for (const host of hosts) {
+      if (!await portFreeOn(port, host)) { free = false; break }
+    }
+    if (free) return port
   }
   throw new Error(`no free port in ${startPort}–${startPort + 199}`)
 }

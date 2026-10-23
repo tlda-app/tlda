@@ -24,7 +24,8 @@ import { resolveServerIsolation } from '../../shared/server-identity.mjs'
 //   serverScript  absolute path to server/unified-server.mjs (this checkout's)
 //   port          PORT to bind
 //   logFile       stdout+stderr go here (created if missing); null → /dev/null
-//   env           extra env merged over process.env (e.g. TLDA_ENV, PROJECTS_DIR)
+//   env           extra env merged over baseEnv (e.g. TLDA_ENV, PROJECTS_DIR)
+//   baseEnv       defaults to process.env; disposable previews pass an allowlist
 //   extraCaPath   NODE_EXTRA_CA_CERTS to set when TLS is on and it isn't already
 //   nodeArgs      optional Node argv before the script (empty by default)
 //   reclaimPort   SIGKILL a stale LISTENer on `port` first (true for the fixed
@@ -36,10 +37,10 @@ import { resolveServerIsolation } from '../../shared/server-identity.mjs'
 //                 caller that wants to know WHICH death it got has to be
 //                 listening from spawn time, and this is the only moment that
 //                 exists. The pid alone cannot carry those facts back.
-export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, extraCaPath = null, nodeArgs = [], reclaimPort = false, pidFile = null, onSpawn = null }) {
+export function spawnDetachedServer({ serverScript, port, logFile = null, env = {}, baseEnv = process.env, extraCaPath = null, nodeArgs = [], reclaimPort = false, pidFile = null, onSpawn = null }) {
   if (!existsSync(serverScript)) throw new Error(`server script not found: ${serverScript}`)
   const childEnv = {
-    ...process.env,
+    ...baseEnv,
     ...env,
     PORT: String(port),
     // Sever any tmux-pane association so a hibernating agent's SIGHUP can't
@@ -47,7 +48,7 @@ export function spawnDetachedServer({ serverScript, port, logFile = null, env = 
     // zombie that `node … &` produces.
     TMUX: undefined,
     TMUX_PANE: undefined,
-    ...(extraCaPath && !process.env.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: extraCaPath } : {}),
+    ...(extraCaPath && !baseEnv.NODE_EXTRA_CA_CERTS ? { NODE_EXTRA_CA_CERTS: extraCaPath } : {}),
   }
   const isolation = resolveServerIsolation({ env: childEnv, scriptPath: serverScript })
   if (isolation.refuseReason) throw new Error(isolation.refuseReason)

@@ -63,6 +63,7 @@ telemetry/.stack/
 .playwright-cli/
 .playwright-mcp/
 .tlda-dev/
+.tlda-codex/
 .python-deps/
 venv/
 venj/

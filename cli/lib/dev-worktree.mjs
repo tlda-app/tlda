@@ -36,7 +36,7 @@
 
 import { spawn, spawnSync, execFileSync } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSync, cpSync, rmSync, readdirSync, statSync } from 'fs'
-import { basename, join } from 'path'
+import { basename, join, isAbsolute, resolve } from 'path'
 import { homedir } from 'os'
 import { X509Certificate, createHash, randomBytes } from 'crypto'
 import { hasTls, resolveConfig, loadServerConfig, CONFIG_DIR } from '../../shared/config.mjs'
@@ -47,7 +47,44 @@ import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
 
-const BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
+const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
+let BASE_DIR = DEFAULT_BASE_DIR
+let loopback = false
+const leaseOptions = () => loopback ? { file: join(BASE_DIR, 'leases.json') } : {}
+function configurePreviewMode(flags, values) {
+  loopback = flags.has('loopback')
+  BASE_DIR = DEFAULT_BASE_DIR
+  if (values.has('loopback')) throw new Error('--loopback is a flag; put the subcommand first')
+  if (!loopback) {
+    if (values.has('state-dir') || flags.has('state-dir')) throw new Error('--state-dir requires --loopback')
+    return
+  }
+  for (const key of ['real-fleet', 'sandbox', 'gated', 'project']) {
+    if (flags.has(key) || values.has(key)) throw new Error(`--loopback refuses --${key}`)
+  }
+  const dir = values.get('state-dir')
+  if (!dir || !isAbsolute(dir) || resolve(dir) === '/' || resolve(dir) === DEFAULT_BASE_DIR || resolve(dir) === worktreeRoot()) {
+    throw new Error('--loopback requires a dedicated absolute --state-dir')
+  }
+  BASE_DIR = resolve(dir)
+}
+
+function loopbackProcessEnv() {
+  return Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
+}
+
+function loopbackRuntimeEnv(branch, base) {
+  const config = previewConfigDir(branch)
+  return {
+    HOME: join(stateDir(branch), 'home'), HOST: '127.0.0.1', TLDA_ENV: configName(branch), TLDA_CONFIG_DIR: config,
+    TLDA_DEV_SERVER: '1', PROJECTS_DIR: projectsDir(branch), TLDA_FLEET_DB: fleetDb(branch),
+    TLDA_CLASSROOM_DB: join(stateDir(branch), 'classroom.db'),
+    TLDA_FLEET_SERVER: base, TLDA_SELF_BASE_URL: base,
+    // Explicit absent paths prevent fallback to the host's certificates.
+    TLDA_TLS_CERT: join(config, 'no-tls', 'cert'), TLDA_TLS_KEY: join(config, 'no-tls', 'key'),
+    TLDA_TLS_CERT_TAILNET: join(config, 'no-tls', 'tail-cert'), TLDA_TLS_KEY_TAILNET: join(config, 'no-tls', 'tail-key'),
+  }
+}
 const TLS_CERT = join(CONFIG_DIR, 'localhost+2.pem')
 const PREVIEW_PORT_MIN = 5190
 const PREVIEW_PORT_MAX = 5299
@@ -60,6 +97,10 @@ Usage:
   tlda-dev serve status [--all] [--json]
   tlda-dev serve url [--project NAME]
   tlda-dev serve reap-orphans [--json]
+
+  Add --loopback --state-dir ABSOLUTE_DIRECTORY to start, stop, status or url
+  for an HTTP-only disposable preview on 127.0.0.1, without a daemon or credentials.
+  This mode refuses --real-fleet, --sandbox, --gated, --project and reap-orphans.
 
 Notes:
   tlda-dev serve is worktree-relative. It serves the branch checked out in the
@@ -276,7 +317,7 @@ function previewTokens() {
 }
 
 function writePreviewConfig(branch, base, { realFleet = false, tokens = null } = {}) {
-  const source = resolveConfig()
+  const source = loopback ? { licenseKey: '' } : resolveConfig()
   const database = realFleet ? source.database.http : base
   // Preview servers get an isolated copy. Writing the shared config would both
   // corrupt the real daemon's authority surface and violate the app-dev fence.
@@ -285,7 +326,7 @@ function writePreviewConfig(branch, base, { realFleet = false, tokens = null } =
   // A preview server runs the same backend-list path as a real one. Copy the
   // configured Deepgram bridge when this machine has one, and leave it absent
   // otherwise so the preview picker follows configuration the same way.
-  const { deepgramBridgeUrl } = loadServerConfig()
+  const { deepgramBridgeUrl } = loopback ? {} : loadServerConfig()
   const serverYaml = []
   if (deepgramBridgeUrl) serverYaml.push(`deepgramBridgeUrl: ${JSON.stringify(deepgramBridgeUrl)}`)
   if (tokens) {
@@ -660,9 +701,18 @@ export async function cmdServeWorktree(args) {
     process.exit(2)
   }
 
+  configurePreviewMode(flags, values)
+  if (loopback && verb === 'reap-orphans') throw new Error('--loopback refuses machine-wide reaping; use serve stop for this preview')
+
   const json = flags.has('json')
   const branch = worktreeBranch()
   const worktreeDir = worktreeRoot()
+  if (loopback) {
+    const existing = readManifest(branch)
+    if (existing && (!existing.loopback || existing.worktreeDir !== worktreeDir || !/^http:\/\/127\.0\.0\.1:\d+$/.test(existing.base))) {
+      throw new Error('State directory belongs to a different preview; refusing to reuse it')
+    }
+  }
 
   if (verb === 'stop') return stopPreview(branch, json)
   if (verb === 'status') return statusPreview(branch, json, flags)
@@ -674,6 +724,9 @@ export async function cmdServeWorktree(args) {
   }
 
   // start
+  if (loopback && ['.env', '.env.local', '.env.production', '.env.production.local'].some(file => existsSync(join(worktreeDir, file)))) {
+    throw new Error('Loopback preview refuses checkout .env files; use a clean isolated checkout')
+  }
   if (readPid(branch)) {
     const m = readManifest(branch)
     console.log(`preview already running for ${branch} (pid ${readPid(branch)}) — tlda-dev serve stop first`)
@@ -681,15 +734,16 @@ export async function cmdServeWorktree(args) {
     return
   }
 
-  const reach = resolveReachableHost()
-  if (!reach.shareable) {
+  const reach = loopback ? { scheme: 'http', host: '127.0.0.1', shareable: false, kind: 'loopback' } : resolveReachableHost()
+  if (!loopback && !reach.shareable) {
     console.error(`Can't build a reachable URL: ${reach.reason}`)
     console.error('Install/auth Tailscale on this machine, then retry.')
     process.exit(1)
   }
   if (reach.warn) console.error(`warning: ${reach.warn}`)
 
-  const port = values.has('port') ? parseInt(values.get('port'), 10) : await findFreePort(5190)
+  const port = values.has('port') ? (loopback ? Number(values.get('port')) : parseInt(values.get('port'), 10)) : await findFreePort(5190, loopback ? ['127.0.0.1'] : undefined)
+  if (loopback && (!Number.isInteger(port) || port < 5190 || port > 5389)) throw new Error('preview port must be an integer in 5190–5389')
   const base = `${reach.scheme}://${reach.host}:${port}`
   const project = values.get('project') || null
 
@@ -698,6 +752,11 @@ export async function cmdServeWorktree(args) {
 
   mkdirSync(stateDir(branch), { recursive: true })
   mkdirSync(projectsDir(branch), { recursive: true })
+  if (loopback) mkdirSync(join(stateDir(branch), 'home', '.config', 'tlda'), { recursive: true })
+
+  // Build and runtime use the same disposable authority; never consult the
+  // caller's active server configuration in loopback mode.
+  if (loopback) writePreviewConfig(branch, base)
 
   // Seed a real project (copy the project so its assets exist; room snapshot stays
   // isolated under the preview's own projects dir).
@@ -718,7 +777,10 @@ export async function cmdServeWorktree(args) {
       join(resolveRepoRoot(), 'node_modules', '.bin', 'vite'),
     ].find(p => existsSync(p))
     if (!viteBin) { console.error('vite binary not found'); process.exit(1) }
-    const b = spawnSync(viteBin, ['build'], { cwd: worktreeDir, stdio: 'inherit' })
+    const b = spawnSync(viteBin, ['build'], {
+      cwd: worktreeDir, stdio: 'inherit',
+      ...(loopback ? { env: { ...loopbackProcessEnv(), ...loopbackRuntimeEnv(branch, base) } } : {}),
+    })
     if (b.status !== 0) { console.error('vite build failed'); process.exit(1) }
   } else if (!existsSync(join(worktreeDir, 'dist', 'index.html'))) {
     console.error('--no-build but no dist/index.html — build first'); process.exit(1)
@@ -751,6 +813,7 @@ export async function cmdServeWorktree(args) {
     reclaimPort: false,
     pidFile: pidFile(branch),
     onSpawn: child => { serverFacts = watchSpawnedChild(child) },
+    ...(loopback ? { baseEnv: loopbackProcessEnv() } : {}),
     env: {
       ...serverEntry.traceEnv,
       HOST: '0.0.0.0',
@@ -770,6 +833,7 @@ export async function cmdServeWorktree(args) {
       // Only meaningful alongside `tokenGating: true` in the config written
       // above; on their own these do nothing.
       ...(tokens ? { TLDA_TOKEN_READ: tokens.read, TLDA_TOKEN_RW: tokens.rw } : {}),
+      ...(loopback ? loopbackRuntimeEnv(branch, base) : {}),
     },
   })
 
@@ -894,23 +958,23 @@ export async function cmdServeWorktree(args) {
     : viewerUrl(base, previewProject)
   const manifest = {
     branch, worktreeDir, base, project: previewProject, port, host: reach.host, kind: reach.kind,
-    url, pid, daemonPid, sandbox: flags.has('sandbox'), realFleet, tokenless: !tokens, config: configName(branch),
+    url, pid, daemonPid, sandbox: flags.has('sandbox'), realFleet, tokenless: !tokens, config: configName(branch), loopback,
     ...(tokens ? { tokens } : {}),
     projectsDir: projectsDir(branch), fleetDb: fleetDb(branch),
   }
   writeFileSync(manifestFile(branch), JSON.stringify(manifest, null, 2))
   acquireLease({
     kind: 'preview-server', resource_id: previewLeaseId(branch),
-    owner: { id: process.env.FLEET_ID || process.env.USER || 'local', type: process.env.FLEET_ID ? 'agent' : 'human' },
+    owner: loopback ? { id: 'disposable-preview', type: 'human' } : { id: process.env.FLEET_ID || process.env.USER || 'local', type: process.env.FLEET_ID ? 'agent' : 'human' },
     metadata: { pid, ports: [port], cwd: process.cwd(), worktree: worktreeDir, branch, base, daemon_pid: daemonPid },
     policy: { ttl_ms: 30 * 60_000, idle_policy: 'expire-kill-preview' },
-  })
+  }, leaseOptions())
   // `tlda-dev dev-url` reads <cwd>/.dev-url — keep it the URL that actually
   // opens, which on a gated preview is the one carrying the read token.
   try { writeFileSync(join(worktreeDir, '.dev-url'), url) } catch { /* non-fatal */ }
 
   if (json) { console.log(JSON.stringify(manifest, null, 2)); return }
-  console.log(tokens
+  console.log(loopback ? '\nworktree preview up — loopback only, no browser acceptance claimed:' : tokens
     ? `\nworktree preview up — reachable from your other devices, token gating ON:`
     : `\nworktree preview up — reachable from your other devices, no token:`)
   console.log(`  branch:  ${branch}`)
@@ -923,12 +987,14 @@ export async function cmdServeWorktree(args) {
     console.log(`\n  A student also needs their enrolment token: &classroomToken=<token>`)
     console.log(`  Both stay on the URL — they are read from it on every request.\n`)
   }
-  await printQr(url)
-  console.log(`\n  stop with: tlda-dev serve stop`)
+  if (!loopback) await printQr(url)
+  console.log(`\n  stop with: tlda-dev serve stop${loopback ? ` --loopback --state-dir ${JSON.stringify(BASE_DIR)}` : ''}`)
 }
 
 export async function cmdShareWorktree(args) {
-  const { values } = parseArgs(args)
+  const { flags, values } = parseArgs(args)
+  configurePreviewMode(flags, values)
+  if (loopback) throw new Error('A loopback preview cannot be shared; use serve url --loopback --state-dir DIRECTORY locally')
   const branch = worktreeBranch()
   const m = readManifest(branch)
   if (!m || !readPid(branch)) {
@@ -962,14 +1028,14 @@ function stopPreview(branch, json) {
     if (Number.isInteger(dpid)) { try { process.kill(dpid) } catch { /* gone */ } }
   }
   removePreviewConfig(branch)
-  releaseLease(previewLeaseId(branch))
+  releaseLease(previewLeaseId(branch), leaseOptions())
   for (const f of [pidFile(branch), manifestFile(branch)]) if (existsSync(f)) unlinkSync(f)
   // Drop the isolated projects + fleet DB so a stopped preview leaves nothing behind.
   try { rmSync(stateDir(branch), { recursive: true, force: true }) } catch { /* best effort */ }
   if (json) console.log(JSON.stringify({ status: 'down', stopped: !!pid, branch }))
   else {
     console.log(pid ? `preview stopped (${branch}, pid ${pid})` : `no preview running for ${branch}`)
-    if (!pid && !hadManifest) printOrphanHint(orphanPreviewListeners())
+    if (!loopback && !pid && !hadManifest) printOrphanHint(orphanPreviewListeners())
   }
 }
 
@@ -984,7 +1050,7 @@ async function statusPreview(branch, json, flags = new Set()) {
   if (json) { console.log(JSON.stringify(state, null, 2)); return }
   if (up) {
     console.log(`preview: up (${branch})`)
-    console.log(`  ${viewerUrl(m.base, m.project)}  (reachable, no token)`)
+    console.log(`  ${viewerUrl(m.base, m.project)}  (${m.loopback ? 'loopback only' : 'reachable'}, no token)`)
     console.log(`  log: ${logFile(branch)}`)
   } else if (pid) {
     console.log(`preview: pid ${pid} alive but not answering — see ${logFile(branch)}`)
@@ -995,8 +1061,8 @@ async function statusPreview(branch, json, flags = new Set()) {
 
 async function statusAllPreviews(json) {
   const states = listPreviewStates()
-  const orphans = orphanPreviewListeners(states)
-  const leases = listLeases().filter(l => l.kind === 'preview-server')
+  const orphans = loopback ? [] : orphanPreviewListeners(states)
+  const leases = listLeases(leaseOptions()).filter(l => l.kind === 'preview-server')
   if (json) {
     console.log(JSON.stringify({ previews: states, leases, orphanListeners: orphans }, null, 2))
     return
