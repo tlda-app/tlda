@@ -9,7 +9,7 @@ import path from 'node:path'
 import { normalizeSpawnModelKwargs } from './models.mjs'
 import { getMachineId } from '../shared/config.mjs'
 import { checkFreshNameAvailable, ensureServer, findAgent, markAgentDead, resolveApi, wsMintShell, wsReserveShell } from './register.mjs'
-import { injectClaudePrompt, injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName } from './tmux.mjs'
+import { injectClaudePrompt, injectCodexPrompt, rendezvousAgyKickoff, sessionHasRuntime, sessionRuntimeState, spawnTmux, submitParkedKickoff, terminateTmuxSession, uniqueSessionName, privateLaunchCommand } from './tmux.mjs'
 import { wrapSandboxCmd } from './fence.mjs'
 import { resolveLaunchPolicy, permissionMetadata } from './permissions.mjs'
 import { resolveCodexResumeHandle } from '../agent-runtime/codex-resume-resolver.mjs'
@@ -407,6 +407,12 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
       botEnv,
     })
   }
+  let cleanupCommand = null
+  if (requestedKind === 'claude') {
+    const prepared = privateLaunchCommand(cmd)
+    cmd = prepared.cmd
+    cleanupCommand = prepared.cleanup
+  }
   const commandBeforeFence = cmd
   // Enforce the seatbelt whenever the lease declares secret denies. With the
   // permissive seatbelt runner (allow-all except secrets + scoped writes) this is
@@ -414,10 +420,16 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
   // leases stay unwrapped, so the wide-open (no-fence) case is unchanged.
   const leaseHasDenies = !!(leasePolicy && ((leasePolicy.deny_read_roots || []).length || (leasePolicy.deny_write_roots || []).length))
   const effectiveEnforce = enforceFence || leaseHasDenies
-  if (leasePolicy) cmd = wrapSandboxCmd(cmd, leasePolicy, { api, dnsAlias, enforce: effectiveEnforce })
+  try {
+    if (leasePolicy) cmd = wrapSandboxCmd(cmd, leasePolicy, { api, dnsAlias, enforce: effectiveEnforce })
+  } catch (error) {
+    cleanupCommand?.()
+    throw error
+  }
   return {
     cmd,
     sendKeys,
+    cleanupCommand,
     commandTrace: {
       hasLeasePolicy: !!leasePolicy,
       wrappedByFence: !!leasePolicy && !!effectiveEnforce,
@@ -427,6 +439,16 @@ async function buildCommand({ requestedKind, adapter, fleetId, localAgentId, tmu
       harnessOptions,
       commandBeforeFence,
     },
+  }
+}
+
+async function spawnPreparedCommand(spawnFn, cleanupCommand, ...args) {
+  let launched = false
+  try {
+    launched = await spawnFn(...args)
+    return launched
+  } finally {
+    if (!launched) cleanupCommand?.()
   }
 }
 
@@ -523,7 +545,7 @@ export async function launchMintProcess(params) {
       launchConfig = { ...config, agentConfigDir: sessionBase.agentConfigDir }
     }
   }
-  const { cmd, sendKeys } = await buildCommand({
+  const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
     fleetId,
@@ -555,7 +577,7 @@ export async function launchMintProcess(params) {
     botWaitChannel: params.botWaitChannel || params.bot_wait_channel || declaredLaunch?.botWaitChannel || null,
     botEnv: params.botEnv || params.bot_env || declaredLaunch?.botEnv || null,
   })
-  const launched = await (params._deps?.spawnTmux || spawnTmux)(
+  const launched = await spawnPreparedCommand(params._deps?.spawnTmux || spawnTmux, cleanupCommand,
     tmuxSession,
     cwd,
     cmd,
@@ -742,7 +764,7 @@ async function spawnFresh(params) {
           .then(registration => registration)
           .catch(error => ({ error: error?.message || String(error) }))
     const freshSessionId = requestedKind === 'claude' ? (deps.randomUUID || randomUUID)() : null
-    const { cmd, sendKeys, commandTrace } = await buildCommand({
+    const { cmd, sendKeys, commandTrace, cleanupCommand } = await buildCommand({
       requestedKind,
       adapter,
       fleetId,
@@ -781,7 +803,7 @@ async function spawnFresh(params) {
       projection: commandTrace.projection,
       cmd,
     })
-    const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+    const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
     if (!launched) {
       librarian.failPending(fleetId, 'launch-failed')
       throw new SpawnError('launch-failed', `tmux session ${tmuxSession} already has a live harness runtime`, { tmuxSession })
@@ -1259,7 +1281,7 @@ async function spawnRespawn(params) {
     const sessionConfigDir = agentConfigDirForSessionPath(handle.jsonlPath)
     if (sessionConfigDir && sessionConfigDir !== config?.agentConfigDir) wakeConfig = { ...config, agentConfigDir: sessionConfigDir }
   }
-  const { cmd, sendKeys } = await buildCommand({
+  const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
     fleetId,
@@ -1288,7 +1310,7 @@ async function spawnRespawn(params) {
     // — so nothing had to be threaded through to get here.
     ...(botLaunch || {}),
   })
-  const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) {
     const occupiedRuntimeState = await readRuntimeState()
     if (occupiedRuntimeState.runtime) return await liveRuntimeResult(occupiedRuntimeState)
@@ -1401,7 +1423,7 @@ async function spawnRefresh(params) {
     api,
     ...shellReservationOptions(params),
   })
-  const { cmd, sendKeys } = await buildCommand({
+  const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
     fleetId,
@@ -1422,11 +1444,16 @@ async function spawnRefresh(params) {
     config,
     env: spawnEnv(params, config, requestedKind),
   })
-  const terminated = await (deps.terminateTmuxSession || terminateTmuxSession)(tmuxSession, { tmuxSocket: params.tmuxSocket })
-  if (!terminated) {
-    throw new SpawnError('launch-failed', `Refresh could not terminate ${tmuxSession}; refusing to launch a replacement.`, { fleetId, tmuxSession })
+  try {
+    const terminated = await (deps.terminateTmuxSession || terminateTmuxSession)(tmuxSession, { tmuxSocket: params.tmuxSocket })
+    if (!terminated) {
+      throw new SpawnError('launch-failed', `Refresh could not terminate ${tmuxSession}; refusing to launch a replacement.`, { fleetId, tmuxSession })
+    }
+  } catch (error) {
+    cleanupCommand?.()
+    throw error
   }
-  const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: requestedKind, model, alreadyAlive: true }
   if (requestedKind === 'codex') {
     const injected = await (deps.injectCodexPrompt || injectCodexPrompt)(tmuxSession, codex.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket })
@@ -1534,7 +1561,7 @@ export async function launchDoctorYolo(params = {}) {
   const tmuxSession = await (deps.uniqueSessionName || uniqueSessionName)(`fleet-${sanitizeSessionName(name)}`, { tmuxSocket: params.tmuxSocket })
   const ownedLocalLedger = params.localAgentLedger ? null : createLocalAgentLedger(params.localAgentLedgerPath || undefined)
   const localAgentLedger = params.localAgentLedger || ownedLocalLedger
-  const { cmd, sendKeys, commandTrace } = await buildCommand({
+  const { cmd, sendKeys, commandTrace, cleanupCommand } = await buildCommand({
     requestedKind,
     adapter,
     fleetId: null,
@@ -1580,6 +1607,7 @@ export async function launchDoctorYolo(params = {}) {
     commandContainsCodexYolo: commandTrace.commandContainsCodexYolo,
     commandContainsDangerSandbox: commandTrace.commandContainsDangerSandbox,
   })
+  let tmuxLaunched = false
   try {
     localAgentLedger.create({
       localAgentId,
@@ -1607,12 +1635,13 @@ export async function launchDoctorYolo(params = {}) {
         ...(envName ? { envName } : {}),
       },
     })
-    const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, {
+    const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, {
       autoDismiss: requestedKind === 'claude',
       sendKeys,
       tmuxSocket: params.tmuxSocket,
       crashLogPath: params.crashLogPath,
     })
+    tmuxLaunched = launched
     if (!launched) throw new SpawnError('launch-failed', `tmux session ${tmuxSession} already has a live harness runtime`, { tmuxSession })
     const promptDeliveryPromise = requestedKind === 'codex'
       ? Promise.resolve((deps.injectCodexPrompt || injectCodexPrompt)(tmuxSession, codex.kickoffPrompt(name), { tmuxSocket: params.tmuxSocket }))
@@ -1710,6 +1739,7 @@ export async function launchDoctorYolo(params = {}) {
       ...(promptDelivery ? { promptDelivery } : {}),
     }
   } finally {
+    if (!tmuxLaunched) cleanupCommand?.()
     ownedLocalLedger?.close()
   }
 }
@@ -1791,7 +1821,7 @@ async function spawnCodexSession(params, { api, sessionId, codexPath, deps = {} 
     api,
     ...shellReservationOptions(params),
   })
-  const { cmd, sendKeys } = await buildCommand({
+  const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind: 'codex',
     adapter: codex,
     fleetId,
@@ -1812,7 +1842,7 @@ async function spawnCodexSession(params, { api, sessionId, codexPath, deps = {} 
     config,
     env: spawnEnv(params, config, requestedKind),
   })
-  const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'codex', model, resumeId: sessionId, alreadyAlive: true }
   await (deps.injectCodexPrompt || injectCodexPrompt)(tmuxSession, codex.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket })
   return { ok: true, fleetId, tmuxSession, harness: 'codex', model, resumeId: sessionId, enrolled: !!params.enroll }
@@ -1874,7 +1904,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     api,
     ...shellReservationOptions(params),
   })
-  const { cmd, sendKeys } = await buildCommand({
+  const { cmd, sendKeys, cleanupCommand } = await buildCommand({
     requestedKind: 'claude',
     adapter: claude,
     fleetId,
@@ -1896,7 +1926,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     config,
     env: spawnEnv(params, config, requestedKind, { resume: true }),
   })
-  const launched = await (deps.spawnTmux || spawnTmux)(tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
+  const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
   await (deps.injectClaudePrompt || injectClaudePrompt)(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket })
   return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, enrolled: !!params.enroll }

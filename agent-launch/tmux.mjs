@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { promisify } from 'util'
+import { randomUUID } from 'node:crypto'
 import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
 import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT } from './harness/agy.mjs'
@@ -29,6 +30,17 @@ function shellQuote(s) {
 
 export function nicedAgentCommand(cmd) {
   return `exec /usr/bin/nice -n ${AGENT_NICE_INCREMENT} /bin/zsh -lc ${shellQuote(cmd)}`
+}
+
+// Prepare before fence wrapping: neither the outer login shell nor a nested
+// fence shell should receive provider credentials in its command argument.
+export function privateLaunchCommand(cmd) {
+  const script = path.join(os.tmpdir(), `tlda-launch-command-${randomUUID()}.sh`)
+  fs.writeFileSync(script, `/bin/rm -f -- ${shellQuote(script)} || return $?\n${cmd}\n`, { mode: 0o600, flag: 'wx' })
+  return {
+    cmd: `source ${shellQuote(script)}`,
+    cleanup: () => fs.rmSync(script, { force: true }),
+  }
 }
 
 async function enableCrashCapture(session, logPath, { tmuxSocket = process.env.TMUX_SOCKET || null } = {}) {

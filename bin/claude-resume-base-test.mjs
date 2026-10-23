@@ -6,6 +6,7 @@
 // fails permanent before anything spawns.
 
 import assert from 'node:assert/strict'
+import { readFileSync, rmSync } from 'node:fs'
 
 import { launchMintProcess } from '../agent-launch/index.mjs'
 
@@ -49,7 +50,10 @@ function launchParams({ found, searched }, overrides = {}) {
       resolveDnsAlias: async () => null,
       resolveClaudeSessionBase: () => ({ found, searched }),
       spawnTmux: async (tmuxSession, cwd, cmd, options) => {
-        spawned = { tmuxSession, cwd, cmd, options }
+        const script = cmd.match(/^source '([^']+)'$/)?.[1]
+        assert.ok(script, 'Claude launch is transported through a private source script')
+        spawned = { tmuxSession, cwd, cmd: readFileSync(script, 'utf8'), options }
+        rmSync(script)
         return true
       },
     },
