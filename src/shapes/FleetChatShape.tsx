@@ -102,6 +102,7 @@ import { getPageRenderHash, getBuiltPageCount } from '../stores'
 import { loadLookup, type LookupData } from '../synctexLookup'
 import { getSourceAnchor } from '../synctexAnchor'
 import { log } from '../logger'
+import { allowNativeLinkContextMenu } from '../nativeLinkContextMenu'
 import { linkifyDocRefs, linkifyArrowRefs, linkifyAtRefs, linkifyLabelRefs, linkifyRefCommands, buildRefResolver, refToCanvas, type DocRef, type ResolvedRef, type LabelRegionInfo, type TheoremMapEntry } from '../docLinks'
 import { prettyFoldKey } from './fleet-chat-fold-key.mjs'
 import { fetchProofInfo, fetchTheoremMap } from '../docInfoCache'
@@ -7845,6 +7846,12 @@ function FleetChatInner({ shape }: { shape: any }) {
     >
       <div
         ref={setShapeContainer}
+        // A right-click on a chat link belongs to the browser, not to the
+        // canvas menu. tldraw wraps the canvas in a Radix ContextMenu.Trigger
+        // that preventDefaults every contextmenu in its subtree, so without
+        // this a real `<a href>` loses Copy Link. Stopping here, inside the
+        // panel, leaves tldraw's menu untouched everywhere else.
+        onContextMenu={allowNativeLinkContextMenu}
         className={`fleet-shape fleet-chat-shape${shape.type === MINI_CHAT_TYPE ? ' mini-chat-shape' : ''}${readabilityProfile.faint ? ' fleet-faint' : ''}${penActive ? ' fleet-pen-mode' : ''}${highlighterActive ? ' fleet-highlight-mode' : ''}`}
         style={{
           ...fleetStyleVars,
