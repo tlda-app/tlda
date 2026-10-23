@@ -104,7 +104,7 @@ test('a course with no tooling at all still produces a fixture', () => {
   }
 })
 
-test('declared book filters carry into the generated config and routing is rebound', () => {
+test('declared book filters carry once even when the solution filter is also supplied explicitly', () => {
   const source = tempDir('tlda-classroom-carry-source-')
   const dir = tempDir('tlda-classroom-carry-')
   try {
@@ -144,6 +144,7 @@ test('declared book filters carry into the generated config and routing is rebou
     const fixture = generateClassroomFixture({
       sourceRoot: source,
       outDir: dir,
+      solutionFilter: 'homework/solution-callout.lua',
       routing: { server: 'https://new.example', assignmentId: 'new-assignment' },
     })
     // One filter declared at two layers runs once: the shortname keeps its

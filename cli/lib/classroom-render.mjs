@@ -223,7 +223,8 @@ function bindRoutingKeys(text, { server, assignmentId }) {
 
 function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixture.homeworkPath } = {}) {
   const filters = [...fixture.extensions, ...(fixture.carriedFilters || [])]
-  if (filter) filters.push(filter)
+  // Keep the course metadata's position when the same filter is supplied by CLI.
+  if (filter && !filters.includes(path.normalize(filter))) filters.push(filter)
   const html = {
     sidebar: false,
     filters,
