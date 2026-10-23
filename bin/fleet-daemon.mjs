@@ -1252,6 +1252,7 @@ const agentStatus = createAgentStatus({
       daemonKey: row.daemonKey,
       friendly_name: row.friendlyName,
       tmux_session: row.tmuxSession,
+      session_id: row.sessionId,
       runtimeKind: row.sessionKind,
       metadata: { kind: row.sessionKind, model: row.model },
     })),
@@ -1337,6 +1338,19 @@ terminalRpc = createTerminalRpc({
   log,
   sendMsg,
   resolveMuseServeSend,
+  guardAutomaticHibernation: async ({ agentId, tmuxSession, thresholdSeconds }) => {
+    const hold = (reason, detail = {}) => ({ held: true, reason, observedAtMs: Date.now(), ...detail })
+    if (!_serverReady) return hold('transport-reconciling')
+    const transport = sendStallWatchdog.inspect()
+    if (!transport.usable) return hold(transport.reason, { transport })
+    const process = await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })
+    if (!process.probed || !process.runtime) return hold('working-process-unconfirmed')
+    const activity = await agentStatus.inspectIdle(agentId, thresholdSeconds, tmuxSession)
+    if (activity.held) return activity
+    const latestTransport = sendStallWatchdog.inspect()
+    if (!_serverReady || !latestTransport.usable) return hold(latestTransport.reason, { transport: latestTransport })
+    return activity
+  },
   detectPrompt: promptPlan.detectPrompt,
   stripAnsi: promptPlan.stripAnsi,
   promptCooldowns: promptPlan.promptCooldowns,
@@ -2732,6 +2746,7 @@ function connect() {
       )
       _serverReady = false
       alivenessCache.clear()
+      agentStatus.invalidateIdle()
       teardownWatchers({ reason: `connection-lost:${reason || 'unknown'}` })
     },
   })

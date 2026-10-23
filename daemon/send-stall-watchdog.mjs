@@ -45,6 +45,34 @@ export function createSendStallWatchdog({
 
   const sinceOrNull = (at) => (at == null ? null : Math.max(0, now() - at))
 
+  // The automatic-hibernation boundary reads the same facts as recovery.
+  // Quiet with no outbound work is healthy; silence alone is not a stall.
+  function inspect() {
+    let state
+    try { state = getState() } catch (error) {
+      return { usable: false, reason: 'transport-unknown', observedAtMs: now(), error: error.message }
+    }
+    if (!state || state.connected !== true) return { usable: false, reason: 'transport-disconnected', observedAtMs: now() }
+    if (![state.inflight, state.pendingRpcs, state.bufferedAmount].every(value => Number.isFinite(value) && value >= 0)) {
+      return { usable: false, reason: 'transport-unknown', observedAtMs: now() }
+    }
+    const pending = (state.inflight || 0) > 0 || (state.pendingRpcs || 0) > 0 || (state.bufferedAmount || 0) > 0
+    const baseline = Math.max(
+      state.lastAckAt ?? Number.NEGATIVE_INFINITY,
+      state.lastMatchedReplyAt ?? Number.NEGATIVE_INFINITY,
+      lastIdleAt ?? Number.NEGATIVE_INFINITY,
+      startedAt,
+    )
+    const drought = now() - baseline
+    return {
+      usable: !pending || drought <= droughtMs,
+      reason: pending && drought > droughtMs ? 'transport-send-stalled' : 'transport-usable',
+      observedAtMs: now(),
+      pending,
+      droughtMs: drought,
+    }
+  }
+
   function tick() {
     try {
       const state = getState()
@@ -59,19 +87,14 @@ export function createSendStallWatchdog({
         lastIdleAt = now()
         return
       }
-      const baseline = Math.max(
-        state.lastAckAt ?? Number.NEGATIVE_INFINITY,
-        state.lastMatchedReplyAt ?? Number.NEGATIVE_INFINITY,
-        lastIdleAt ?? Number.NEGATIVE_INFINITY,
-        startedAt,
-      )
-      if (now() - baseline <= droughtMs) return
+      const health = inspect()
+      if (health.usable || health.reason !== 'transport-send-stalled') return
       if (lastRecycleAt != null && now() - lastRecycleAt < cooldownMs) return
       lastRecycleAt = now()
       const sinceAckMs = sinceOrNull(state.lastAckAt) ?? 'never'
       const sinceReplyMs = sinceOrNull(state.lastMatchedReplyAt) ?? 'never'
       const sinceInboundMs = sinceOrNull(state.lastInboundAt) ?? 'never'
-      log(`send stall: no ack or matched reply for ${now() - baseline}ms with outbound pending `
+      log(`send stall: no ack or matched reply for ${health.droughtMs}ms with outbound pending `
         + `(inflight=${state.inflight || 0} pendingRpcs=${state.pendingRpcs || 0} `
         + `bufferedAmount=${state.bufferedAmount || 0} sinceAckMs=${sinceAckMs} `
         + `sinceReplyMs=${sinceReplyMs} sinceInboundMs=${sinceInboundMs}) — recycling the daemon socket`)
@@ -95,5 +118,6 @@ export function createSendStallWatchdog({
       timer = null
     },
     tick,
+    inspect,
   }
 }

@@ -10632,7 +10632,19 @@ async function dispatchFleetWsMessage(ws, msg) {
     const { seat, error: seatError } = await agentRouteOrError(agent)
     if (!seat) { error(seatError); return }
     try {
-      const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', terminalRpcPayload(agent, seat))
+      const condition = msg.automatic_hibernation
+      if (condition !== undefined && (!Number.isSafeInteger(condition?.idle_seconds) || condition.idle_seconds <= 0)) {
+        error('automatic hibernation requires a positive integer idle_seconds threshold')
+        return
+      }
+      const result = await sendDaemonDurable(seat.daemon_key, 'kill-session', {
+        ...terminalRpcPayload(agent, seat),
+        ...(condition !== undefined ? { automatic_hibernation: { idle_seconds: condition.idle_seconds } } : {}),
+      })
+      if (result?.held || result?.unknown) {
+        reply({ agent: agent.friendly_name || agent.id, ...result })
+        return
+      }
       // `ok` alone does not mean the session was killed: kill-session answers ok
       // when the daemon has no terminal binding for this agent, having done
       // nothing at all. Replying success to that leaves the caller believing the

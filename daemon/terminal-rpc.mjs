@@ -93,6 +93,7 @@ export function createTerminalRpc({
   daemonKey = null,
   resolveMintSession = null,
   resolveMuseServeSend = null,
+  guardAutomaticHibernation = null,
   terminalInputAllowed = false,
   execFileImpl = execFileP,
 }) {
@@ -526,6 +527,24 @@ export function createTerminalRpc({
       resolvedViaMintRow = true
     }
     checkSession(tmuxSession)
+    if (args.automatic_hibernation !== undefined) {
+      const thresholdSeconds = args.automatic_hibernation?.idle_seconds
+      if (!Number.isSafeInteger(thresholdSeconds) || thresholdSeconds <= 0 || !guardAutomaticHibernation) {
+        return { ok: true, held: true, reason: 'automatic-hibernation-condition-unavailable', observedAtMs: Date.now() }
+      }
+      let decision
+      try {
+        decision = await guardAutomaticHibernation({ agentId: agentId || args.agent_id || args.agentId, tmuxSession, thresholdSeconds })
+      } catch (error) {
+        return { ok: true, held: true, reason: 'automatic-hibernation-probe-failed', error: error.message, observedAtMs: Date.now() }
+      }
+      if (!decision || decision.held !== false) return { ok: true, held: true, ...decision }
+      const current = resolveTerminalEndpoint(args, { allowUnavailable: true })
+      if (current.unavailable || current.tmuxSession !== tmuxSession || current.sessionId !== endpoint.sessionId) {
+        return { ok: true, held: true, reason: 'terminal-binding-changed', observedAtMs: Date.now() }
+      }
+      checkTmuxOwner(current.agentId, current.sessionId, tmuxSession)
+    }
     try {
       await tmux('kill-session', '-t', tmuxSession)
     } catch (e) {
@@ -536,6 +555,13 @@ export function createTerminalRpc({
     }
     alivenessCache.set(tmuxSession, false)
     await onSessionInventoryChanged('kill-session')
+    if (args.automatic_hibernation !== undefined) {
+      const inventory = await rpcListSessions()
+      if (inventory.sessions.includes(tmuxSession)) {
+        return { ok: false, unknown: true, reason: 'automatic-hibernation-process-still-observed', observedAtMs: Date.now() }
+      }
+      return { ok: true, hibernated: true, observedAtMs: Date.now() }
+    }
     return resolvedViaMintRow ? { ok: true, resolved_via: 'mint-row' } : { ok: true }
   }
 

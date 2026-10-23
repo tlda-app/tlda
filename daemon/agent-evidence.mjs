@@ -76,7 +76,12 @@ export function createEvidenceAdmission({ liveness, activity, log, now = () => D
     if (!agentId || typeof agentId !== 'string') return drop('no agent', envelope)
     if (!SOURCES.has(source)) return drop('unknown source', envelope)
     if (!Number.isFinite(atMs)) return drop('no observation time', envelope)
-    if (now() - atMs > EVIDENCE_STALE_MS) return drop('stale', envelope)
+    if (now() - atMs > EVIDENCE_STALE_MS) {
+      // A missed old work edge cannot authorize a destructive decision from
+      // an older idle fact. It remains stale for status, and idle is unknown.
+      if (activityValue !== undefined) activity?.invalidateIdle?.(agentId)
+      return drop('stale', envelope)
+    }
     if (process !== undefined && !PROCESSES.has(process)) return drop('bad process claim', envelope)
     if (activityValue !== undefined && !ACTIVITIES.has(activityValue)) return drop('bad activity claim', envelope)
     if (source === EVIDENCE_SOURCE.PANE_SCRAPE && process !== undefined) {
@@ -84,7 +89,11 @@ export function createEvidenceAdmission({ liveness, activity, log, now = () => D
       process = undefined
     }
     if (tool !== undefined && typeof tool !== 'string') return drop('bad tool', envelope)
-    const meta = { source, atMs, tool: tool ?? null }
+    const meta = {
+      source, atMs, tool: tool ?? null,
+      ...(source === EVIDENCE_SOURCE.PANE_SCRAPE && typeof envelope.ready === 'boolean' ? { ready: envelope.ready } : {}),
+      ...(source === EVIDENCE_SOURCE.TRANSCRIPT && typeof envelope.turnId === 'string' ? { turnId: envelope.turnId } : {}),
+    }
     const processResult = process !== undefined ? liveness?.consumeProcess?.(agentId, process, meta) : undefined
     if (process === 'dead' && processResult === BINDING_STATE.HIBERNATING) activity?.closeTurn?.(agentId)
     return {

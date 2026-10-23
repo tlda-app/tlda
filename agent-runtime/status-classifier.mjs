@@ -246,6 +246,26 @@ export function composerState(harnessKind, pane = '', marker = '', { escapes = f
   }
 }
 
+// Positive idle evidence for a destructive automatic-hibernation decision.
+// Recognize the whole captured idle frame, not two substrings among unknown
+// output. Unparsed text (including dim text) is not positive idle evidence.
+export function paneReadyForInput(harnessKind, pane = '') {
+  const lines = String(pane).replace(ANSI_RE, '').split('\n').map(line => line.trim())
+    .filter(line => line && !/^─+$/.test(line))
+  if (dialogAwaitingKeypress(pane)) return false
+  if (harnessKind === 'goose') return lines.length === 1 && /^🪿\s+Enter to send$/.test(lines[0])
+  // Codex keeps its composer/context footer visible mid-turn. Its explicit
+  // task_complete can close a turn, but this pane alone cannot confirm idle.
+  if (harnessKind === 'codex') return false
+  if (lines.length !== 2) return false
+  if (harnessKind === 'claude' || harnessKind === 'muse') {
+    return lines[0] === '❯'
+      && /^(?:\? for shortcuts|(?:⏵⏵ )?(?:bypass permissions on|accept edits on)|plan mode on)$/i.test(lines[1])
+  }
+  if (harnessKind === 'agy') return lines[0] === '>' && lines[1] === '? for shortcuts'
+  return false
+}
+
 // agy keeps submitted prompts in scrollback as `> text` lines, so "the last
 // `>` line holds our text" is true both parked AND submitted. The difference
 // is what follows it: a parked kickoff sits in the live composer (only the

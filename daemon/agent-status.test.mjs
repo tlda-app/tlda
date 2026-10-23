@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
 
-function scanner({ panes, turnHoldTimeoutMs }) {
+function scanner({ panes, now }) {
   const sent = []
   const agents = [{ id: 'fleet:a', tmux_session: 'fleet-a', sessionKind: 'claude' }]
   const status = createAgentStatus({
@@ -18,7 +18,7 @@ function scanner({ panes, turnHoldTimeoutMs }) {
     statusScanMs: 1000,
     setIntervalFn: () => ({ unref() {} }),
     capturePane: async () => ({ stdout: panes.shift() || '' }),
-    ...(turnHoldTimeoutMs == null ? {} : { turnHoldTimeoutMs }),
+    ...(now ? { now } : {}),
   })
   const admit = createEvidenceAdmission({ activity: status, log: { info() {}, warn() {} } })
   return { status, admit, sent }
@@ -52,8 +52,8 @@ test('finished prompt becomes idle only after the quiet pane is confirmed', asyn
   const { status, sent } = scanner({
     panes: [
       'Working…\nEsc to interrupt',
-      'done\n❯ ',
-      'done\n❯ ',
+      '❯\n? for shortcuts',
+      '❯\n? for shortcuts',
     ],
   })
 
@@ -78,7 +78,7 @@ test('an open transcript turn holds pane idle across scans', async () => {
 })
 
 test('transcript turn-close releases the hold; the next pane idle resolves', async () => {
-  const { status, admit, sent } = scanner({ panes: ['done\n❯ ', 'done\n❯ '] })
+  const { status, admit, sent } = scanner({ panes: ['done\n❯ ', '❯\n? for shortcuts'] })
 
   admit({ ...TRANSCRIPT_THINKING })
   status.armAgent('fleet:a')
@@ -113,7 +113,7 @@ test('pane unknown is held while a turn is open', () => {
 })
 
 test('closeTurn releases the hold without voting', async () => {
-  const { status, admit, sent } = scanner({ panes: ['done\n❯ ', 'done\n❯ ', 'done\n❯ '] })
+  const { status, admit, sent } = scanner({ panes: ['done\n❯ ', '❯\n? for shortcuts', '❯\n? for shortcuts'] })
 
   admit({ ...TRANSCRIPT_THINKING })
   status.armAgent('fleet:a')
@@ -127,13 +127,26 @@ test('closeTurn releases the hold without voting', async () => {
   assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
 })
 
-test('a lost turn-close releases after the hold timeout; pane idle resolves', async () => {
-  // turnHoldTimeoutMs 0 compresses the 5s backstop: the first held scan arms
-  // the clock, the second finds it elapsed and force-closes. Same code path
-  // as production, no sleeping.
+test('25 minutes without a spinner does not close a working transcript turn', async () => {
+  let atMs = Date.now()
   const { status, admit, sent } = scanner({
-    panes: ['done\n❯ ', 'done\n❯ ', 'done\n❯ '],
-    turnHoldTimeoutMs: 0,
+    panes: ['reasoning quietly', 'reasoning quietly', 'reasoning quietly'],
+    now: () => atMs,
+  })
+
+  admit({ ...TRANSCRIPT_THINKING })
+  status.armAgent('fleet:a')
+  await status.scanStatus()
+  atMs += 25 * 60_000
+  await status.scanStatus()
+  await status.scanStatus()
+
+  assert.deepEqual(sent.map(msg => msg.activity), ['thinking'])
+})
+
+test('a positive ready pane recovers a missed turn-close', async () => {
+  const { status, admit, sent } = scanner({
+    panes: ['reasoning quietly', '❯\n? for shortcuts', '❯\n? for shortcuts'],
   })
 
   admit({ ...TRANSCRIPT_THINKING })
@@ -145,24 +158,8 @@ test('a lost turn-close releases after the hold timeout; pane idle resolves', as
   assert.deepEqual(sent.map(msg => msg.activity), ['thinking', 'idle'])
 })
 
-test('pane thinking mid-hold resets the hold clock', async () => {
-  const { status, admit, sent } = scanner({
-    panes: ['done\n❯ ', 'Working…\nEsc to interrupt', 'done\n❯ ', 'done\n❯ '],
-    turnHoldTimeoutMs: 0,
-  })
-
-  admit({ ...TRANSCRIPT_THINKING })
-  status.armAgent('fleet:a')
-  await status.scanStatus()
-  await status.scanStatus()
-  await status.scanStatus()
-  await status.scanStatus()
-
-  assert.deepEqual(sent.map(msg => msg.activity), ['thinking'])
-})
-
 test('non-transcript thinking does not open a turn', async () => {
-  const { status, admit, sent } = scanner({ panes: ['done\n❯ ', 'done\n❯ '] })
+  const { status, admit, sent } = scanner({ panes: ['❯\n? for shortcuts', '❯\n? for shortcuts'] })
 
   admit({ agentId: 'fleet:a', source: 'hook', atMs: Date.now(), activity: 'thinking' })
   status.armAgent('fleet:a')

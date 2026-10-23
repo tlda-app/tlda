@@ -1,7 +1,7 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
-import { classifyPane, shouldDisarm, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
+import { classifyPane, paneReadyForInput, shouldDisarm, stripGhostSpans, THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
 
 const execFileP = promisify(execFile)
@@ -44,14 +44,10 @@ export function createAgentStatus({
   statusScanMs,
   statusLingerMs = 30_000,
   idleConfirmScans = 2,
-  // Backstop for a lost transcript turn-close (stale-dropped when the
-  // ingestor runs behind, or never emitted): a pane that reads idle while a
-  // turn is open for longer than this force-closes the turn instead of
-  // holding forever. A real turn paints its spinner within a scan or two.
-  turnHoldTimeoutMs = 5000,
+  now = () => Date.now(),
   setIntervalFn = setInterval,
   capturePane = (tmuxSession) => execFileP('tmux',
-    [...(tmuxArgs || []), 'capture-pane', '-t', exactTmuxWindowTarget(tmuxSession), '-p', '-S', `-${THINKING_SCAN_LINES}`],
+    [...(tmuxArgs || []), 'capture-pane', '-t', exactTmuxWindowTarget(tmuxSession), '-e', '-p', '-S', `-${THINKING_SCAN_LINES}`],
     { timeout: 3000, encoding: 'utf8' }),
 } = {}) {
   if (!Number.isFinite(statusScanMs) || statusScanMs <= 0) {
@@ -74,15 +70,30 @@ export function createAgentStatus({
   // While a turn is open, pane non-busy readings are held, not voted:
   // reasoning phases show no pane spinner at all, so the pane would
   // otherwise flip a mid-turn verdict idle within two scans.
-  const openTurn = new Set()
-  const heldIdleSince = new Map()
+  const openTurn = new Map()
+  // Local work/idle evidence belongs to this activity machine. Delivery to
+  // the server and passive liveness probes never advance the work clock.
+  const local = new Map()
+
+  function factsFor(agentId) {
+    const agent = getAgents().find(row => row.id === agentId)
+    if (!isObservableDaemonProcessBinding(agent)) return null
+    const binding = `${agent.tmux_session}\0${agent.session_id || ''}`
+    let facts = local.get(agentId)
+    if (facts?.binding !== binding) {
+      openTurn.delete(agentId)
+      facts = { binding, activity: STATUS.UNKNOWN, atMs: 0, evidenceAtMs: 0, idleSince: null, lastWorkAt: null, confirmedIdle: false, revision: 0 }
+      local.set(agentId, facts)
+    }
+    return facts
+  }
 
   function isArmed(agentId) {
     return armedSince.has(agentId)
   }
 
   function armAgent(agentId) {
-    if (agentId) armedSince.set(agentId, Date.now())
+    if (agentId) armedSince.set(agentId, now())
   }
 
   function armBySession(tmuxSession) {
@@ -96,23 +107,36 @@ export function createAgentStatus({
     if (agentId && tool) latestTool.set(agentId, tool)
   }
 
-  function disarmAgent(agentId) {
+  function disarmAgent(agentId, { forget = false } = {}) {
     armedSince.delete(agentId)
     pendingActivity.delete(agentId)
     classifierState.delete(agentId)
     prevActivity.delete(agentId)
     latestTool.delete(agentId)
-    openTurn.delete(agentId)
-    heldIdleSince.delete(agentId)
+    if (forget) {
+      openTurn.delete(agentId)
+      local.delete(agentId)
+    }
   }
 
   // Close an open turn without voting. Called on confirmed process death
   // (admitEvidence, when the liveness machine reaches hibernating): a dead
   // process ends the turn, so a crashed agent cannot pin thinking forever.
   // Idempotent; closing a turn that was never opened is a no-op.
-  function closeTurn(agentId) {
-    if (agentId) openTurn.delete(agentId)
-    heldIdleSince.delete(agentId)
+  function closeTurn(agentId, turnId = null) {
+    if (turnId != null && openTurn.get(agentId) != null && openTurn.get(agentId) !== turnId) return false
+    openTurn.delete(agentId)
+    return true
+  }
+
+  function invalidateIdle(agentId = null) {
+    const entries = agentId ? [local.get(agentId)].filter(Boolean) : local.values()
+    for (const facts of entries) {
+      facts.idleSince = null
+      facts.confirmedIdle = false
+      facts.activity = STATUS.UNKNOWN
+      facts.revision++
+    }
   }
 
   function emitActivityEdge(agentId, next) {
@@ -128,7 +152,7 @@ export function createAgentStatus({
     if (decision.emit !== null) {
       const tool = LIVE.has(decision.emit) ? latestTool.get(agentId) || null : null
       log?.info?.(`agent activity transition: agent=${agentId} activity=${decision.emit}`)
-      sendMsg({ type: 'agent-status', agent_id: agentId, activity: decision.emit, tool, ts: new Date().toISOString() })
+      sendMsg({ type: 'agent-status', agent_id: agentId, activity: decision.emit, tool, ts: new Date(now()).toISOString() })
     }
     return decision.prev
   }
@@ -144,59 +168,78 @@ export function createAgentStatus({
   // agree with the open turn. Returns whether the agent reads busy.
   function consumeActivity(agentId, activity, meta = {}) {
     if (!agentId) return false
+    const facts = factsFor(agentId)
+    const atMs = Number.isFinite(meta.atMs) ? meta.atMs : now()
+    // A delayed harness edge may precede a newer pane observation. Order it
+    // against other harness evidence, not against the scanner's clock.
+    if (facts && atMs < (meta.source === 'pane-scrape' ? facts.lastWorkAt ?? 0 : facts.evidenceAtMs)) {
+      return LIVE.has(facts.activity) || openTurn.has(agentId)
+    }
+    if (meta.source === 'transcript' && activity === STATUS.IDLE && !closeTurn(agentId, meta.turnId)) return true
+    if (facts) {
+      facts.atMs = Math.max(facts.atMs, atMs)
+      if (meta.source !== 'pane-scrape') facts.evidenceAtMs = atMs
+      facts.revision++
+      if (activity === 'active' || LIVE.has(activity)) {
+        facts.lastWorkAt = atMs
+        facts.idleSince = null
+        facts.confirmedIdle = false
+        facts.activity = activity
+      } else if (activity === STATUS.IDLE && (meta.ready === true || meta.source === 'transcript' || meta.source === 'hook')) {
+        facts.confirmedIdle = true
+        facts.idleSince ??= atMs
+        facts.activity = STATUS.IDLE
+      } else {
+        facts.activity = STATUS.UNKNOWN
+        facts.idleSince = null
+        facts.confirmedIdle = false
+      }
+    }
     if (activity === 'active') {
       armAgent(agentId)
       noteToolActivity(agentId, meta?.tool)
       return false
     }
     if (meta?.source === 'transcript' && activity === STATUS.THINKING) {
-      openTurn.add(agentId)
-      heldIdleSince.delete(agentId)
+      openTurn.set(agentId, meta.turnId || null)
     }
-    if (meta?.source === 'transcript' && activity === STATUS.IDLE) closeTurn(agentId)
     if (meta?.source === 'pane-scrape' && openTurn.has(agentId)
       && (activity === STATUS.IDLE || activity === STATUS.UNKNOWN)) {
-      const heldSince = heldIdleSince.get(agentId)
-      if (heldSince == null) {
-        heldIdleSince.set(agentId, Date.now())
-        return true
-      }
-      if (Date.now() - heldSince < turnHoldTimeoutMs) return true
-      // The turn-close edge was lost (stale-dropped or never emitted) while
-      // the pane sits idle: release the hold and let this vote through, or
-      // thinking pins until the next cleanly-closed turn (Skip, 9/30: idle
-      // codex agents "listed as thinking forever").
+      // No spinner is not a turn end. Only a positive ready observation can
+      // recover a missed close; silent reasoning and failed captures hold.
+      if (meta.ready !== true) return true
       closeTurn(agentId)
     }
-    if (LIVE.has(activity)) heldIdleSince.delete(agentId)
     const effective = emitActivityEdge(agentId, activity)
     return LIVE.has(activity) || LIVE.has(effective)
   }
 
   async function scanAgent(agent) {
-    const atMs = Date.now()
+    const atMs = now()
     let pane = null
     try {
       ;({ stdout: pane } = await capturePane(agent.tmux_session))
     } catch {
-      getAdmit()({ agentId: agent.id, source: 'pane-scrape', atMs, activity: STATUS.UNKNOWN })
-      armedSince.delete(agent.id)
-      return false
+      const admitted = getAdmit()({ agentId: agent.id, source: 'pane-scrape', atMs, activity: STATUS.UNKNOWN })
+      return admitted?.activity === true
     }
 
     const classified = paneActivity(
       harnessForAgent(agent).kind,
-      pane,
+      stripGhostSpans(pane),
       classifierState.get(agent.id) || null,
       atMs,
     )
     if (classified.state) classifierState.set(agent.id, classified.state)
     else classifierState.delete(agent.id)
+    const ready = paneReadyForInput(harnessForAgent(agent).kind, pane)
     const admitted = getAdmit()({
       agentId: agent.id,
       source: 'pane-scrape',
       atMs,
-      activity: classified.activity,
+      // A previous idle observation cannot classify a new unknown frame.
+      activity: classified.activity === STATUS.IDLE && !ready ? STATUS.UNKNOWN : classified.activity,
+      ready,
     })
     return admitted?.activity === true
   }
@@ -212,18 +255,18 @@ export function createAgentStatus({
     try {
       do {
         scanAgain = false
-        const now = Date.now()
+        const atMs = now()
         const agents = getAgents()
         for (const agentId of [...armedSince.keys()]) {
           const agent = agents.find(row => row.id === agentId)
           if (!isObservableDaemonProcessBinding(agent)) {
-            disarmAgent(agentId)
+            disarmAgent(agentId, { forget: true })
             continue
           }
           let busy = false
           try { busy = await scanAgent(agent) } catch { busy = false }
-          if (busy) armedSince.set(agentId, now)
-          else if (shouldDisarm(now, armedSince.get(agentId) || 0, false, statusLingerMs)) disarmAgent(agentId)
+          if (busy) armedSince.set(agentId, atMs)
+          else if (shouldDisarm(atMs, armedSince.get(agentId) || 0, false, statusLingerMs)) disarmAgent(agentId)
         }
       } while (scanAgain && isConnected?.() && armedSince.size)
     } finally {
@@ -239,5 +282,29 @@ export function createAgentStatus({
     interval?.unref?.()
   }
 
-  return { armAgent, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start }
+  // Called after a fresh process probe, even for a disarmed candidate. Work
+  // admitted while capture is in flight must win over that capture's answer.
+  async function inspectIdle(agentId, thresholdSeconds, tmuxSession) {
+    const agent = getAgents().find(row => row.id === agentId)
+    const facts = factsFor(agentId)
+    const hold = reason => ({
+      held: true, reason, observedAtMs: now(),
+      activity: facts?.activity || STATUS.UNKNOWN,
+      turnOpen: openTurn.has(agentId),
+      lastWorkAtMs: facts?.lastWorkAt ?? null,
+      idleSinceMs: facts?.idleSince ?? null,
+    })
+    if (!facts || agent.tmux_session !== tmuxSession) return hold('activity-binding-unknown')
+    const revision = facts.revision
+    await scanAgent(agent)
+    if (factsFor(agentId) !== facts) return hold('activity-binding-changed')
+    if (facts.revision > revision + 1) return hold('activity-changed-during-probe')
+    if (openTurn.has(agentId)) return hold('harness-turn-open')
+    if (facts.activity !== STATUS.IDLE || !facts.confirmedIdle || facts.idleSince == null) return hold('local-idle-unconfirmed')
+    const idleSeconds = Math.max(0, Math.floor((now() - Math.max(facts.idleSince, facts.lastWorkAt ?? 0)) / 1000))
+    if (idleSeconds < thresholdSeconds) return { ...hold('local-idle-threshold'), idleSeconds, thresholdSeconds }
+    return { held: false, reason: 'local-idle-confirmed', observedAtMs: now(), idleSeconds, thresholdSeconds }
+  }
+
+  return { armAgent, armBySession, isArmed, noteToolActivity, consumeActivity, closeTurn, scanStatus, start, inspectIdle, invalidateIdle }
 }

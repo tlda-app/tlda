@@ -81,7 +81,7 @@ test('turn open maps to a thinking envelope on the transcript source', () => {
     AGENT,
   )
   assert.deepEqual(envelope, {
-    agentId: AGENT, source: EVIDENCE_SOURCE.TRANSCRIPT, atMs: Date.parse(TS), activity: 'thinking',
+    agentId: AGENT, source: EVIDENCE_SOURCE.TRANSCRIPT, atMs: Date.parse(TS), activity: 'thinking', turnId: 'turn-1',
   })
 })
 
@@ -91,7 +91,7 @@ test('turn close maps to an idle envelope', () => {
     AGENT,
   )
   assert.deepEqual(envelope, {
-    agentId: AGENT, source: EVIDENCE_SOURCE.TRANSCRIPT, atMs: Date.parse(TS), activity: 'idle',
+    agentId: AGENT, source: EVIDENCE_SOURCE.TRANSCRIPT, atMs: Date.parse(TS), activity: 'idle', turnId: 'turn-1',
   })
 })
 

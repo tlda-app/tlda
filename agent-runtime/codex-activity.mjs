@@ -396,10 +396,10 @@ export function codexFactsToEnvelope(facts, agentId) {
   const atMs = typeof facts.ts === 'string' ? Date.parse(facts.ts) : NaN
   if (!Number.isFinite(atMs)) return null
   if (facts.turn === 'open' && typeof facts.turnId === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'thinking' }
+    return { agentId, source: 'transcript', atMs, activity: 'thinking', turnId: facts.turnId }
   }
   if (facts.turn === 'close' && typeof facts.turnId === 'string') {
-    return { agentId, source: 'transcript', atMs, activity: 'idle' }
+    return { agentId, source: 'transcript', atMs, activity: 'idle', turnId: facts.turnId }
   }
   if (facts.tool === 'open' && typeof facts.toolName === 'string') {
     return { agentId, source: 'transcript', atMs, activity: 'active', tool: facts.toolName }
