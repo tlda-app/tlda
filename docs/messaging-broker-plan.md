@@ -2,9 +2,53 @@
 
 Plan for [tlda-sandbox/tlda#17](https://github.com/tlda-sandbox/tlda/issues/17).
 It covers the bounded audit, whether NATS JetStream fits, a keep/replace/delete
-map, migration and rollback, and the acceptance tests. Line references are to
-`e85763bf3` (sandbox `main`). Which revision is deployed has not been measured
-here, and the facts about it are owned by the app owner.
+map, migration and rollback, and the acceptance tests.
+
+## Baseline
+
+| ref | what it is |
+|---|---|
+| `e85763bf3` | sandbox `main`. The audit was read here, and its line references point here. |
+| `da108f865` | `canonical-main`, the current app source. This plan's branch is based on it. |
+| `8bc28552e` | deployed on testing and preview (app owner). It is an ancestor of `canonical-main`, 8 commits back. |
+
+`canonical-main` does not descend from `e85763bf3`: they diverge at
+`75131e699`, 216 commits on one side and 8 on the other.
+
+**Reconciliation.** Across the transport files the delta from `e85763bf3` to
+`canonical-main` is +532/-140 lines in 10 files. From `8bc28552e` to
+`canonical-main` it is 1 line. What changed:
+
+- **chat:** a reused `request_id` with different arguments is now refused as a
+  conflict (`client_request_key`/`client_request_hash`), one more application
+  dedupe layer, kept;
+- **hosted chat:** the recipient set is authorised before insert and delivery
+  (`_authorizeFleetRecipients`);
+- **hosted messaging:** moved into `server/lib/hosted-messaging.mjs`, with
+  tools `chat` and `roster`;
+- **daemon reconnect:** a same-boot reconnect no longer receives a process
+  eviction;
+- **daemon outbox:** bands now judge freshness by the activity's own event time
+  (`event_time_ms`, with a startup migration);
+- **diagnostics:** transport timing on both the daemon (`observeEnvelope`) and
+  the server (`ws-transport-diagnostics.mjs`).
+
+Unchanged:
+
+- the notify, ack and symptom path, i.e. `attemptMcpWakeNotification`, the
+  in-memory ack map, `WAKE_MCP_ACK_DEADLINE_MS` and `reportNotificationSymptom`
+  (no hunks in that region);
+- the MCP's `_flushUnread` and `inbox()` ack;
+- the daemon outbox flush, bands and ack protocol;
+- `ResilientWS` (+9 lines).
+
+So the audit's conclusions hold on current source. The keep/replace/delete map
+below stands. Its line numbers are `e85763bf3`'s and shift on
+`canonical-main`.
+
+**Integration gate.** Implementation starts from `canonical-main`, and nothing
+is finalized against `e85763bf3`. If `canonical-main` moves again, the delta
+is checked the same way before implementation is merged.
 
 ## What the audit found
 
@@ -53,10 +97,20 @@ unknown type is positively acked.
 - the server→daemon outbox (`server-daemon-outbox.mjs`) has no producer, so it
   is dormant.
 
-**Is SQLite involved?** Not as contention on this path, going by this source.
-This is a reading of `e85763bf3`, not a measurement of production. Whether
-production shows contention needs the deployed revision and its logs, which
-are listed below as needing owners' facts.
+**Is SQLite involved?** The source shows no contention by design. Production
+does not rule out storage latency:
+
+- `fleet.db` has one connection, on a worker thread. The app owner confirmed
+  that worker is live in the deployed server process.
+- The app owner measured a store queue depth of 0 (max 39) in the sample.
+- The slowest recorded store call, `getFleetEventsPage`, took **28,959 ms**.
+
+So storage and queue latency stay a live factor. The broker does not remove
+it: delivery no longer waits on the store, but history views still do.
+
+The measured delivery symptoms are not lost messages. Over the last 24h there
+were 229 daemon symptom reports, which are 214 distinct observations: 204
+`no-channel` and 10 `channel-silent`. The mail rows for those were stored.
 
 - `fleet.db` has exactly one connection, on a worker thread
   (`fleet-store.worker.mjs`). The 178s stalls in the record were synchronous
@@ -274,15 +328,46 @@ clients) in isolation, never against the live classroom services:
 10. **Deletion.** A diff and line counts of the removed machinery, and the
    operational footprint (one process, one volume directory, memory measured).
 
+## Capacity, retention and exposure (proposal for chief)
+
+Measured free space (app owner): Fly app volume 3.52 GiB free of 20 GB, Mini
+about 18 GiB, iMac about 7.27 GiB. None is reserved for JetStream.
+
+JetStream holds delivery state only. `fleet.db` stays the history, and broker
+retention never authorizes deleting application history. Proposed hard caps:
+
+| stream | retention | max_bytes | max_age | when full |
+|---|---|---|---|---|
+| `INBOX` | limits | 512 MiB | 14 days | refuse new (publish fails, the sender's buffer retries, the error is reported); never drop a stored user message |
+| `STATUS` | last value per source | 16 MiB | 1 day | replace (that is the semantics) |
+| `UP` | work queue (removed on ack) | 256 MiB | 7 days | refuse new; the daemon buffers locally |
+| `DOWN` | work queue | 64 MiB | 7 days | refuse new |
+| `DLQ` | limits | 128 MiB | 30 days | refuse new, with an alert; payloads kept |
+
+The total is a 1 GiB cap, under a third of the Fly volume's free space. The
+`nats-server` process adds about 20 MB of binary and tens of MB of memory;
+measured figures come with the acceptance run.
+
+Exposure:
+
+- no new ports;
+- one WebSocket upgrade path (`/nats`) on the existing HTTPS origin, proxied by
+  the tlda server to a loopback listener;
+- authentication through auth callout against the tokens clients already hold;
+- one new server-side secret: the NATS account signing key.
+
 ## Needs owners' facts or approval
 
-- **App owner:** the deployed revision, whether the fleet-store worker is live,
-  and logs for the current delivery failures, so the before/after compares like
-  with like.
-- **Deployment:**
-  - running nats-server on the Fly machine and the Mini (process group or
-    sidecar), and a JetStream directory on the existing volume;
-  - the `/nats` upgrade route;
-  - the NATS account signing key.
-  These need the deployment owner's and the user's approval. Nothing is cut
-  over without it.
+- **Answered (app owner, read-only):**
+  - the deployed revision is `8bc28552e`;
+  - the store worker is live;
+  - the symptom counts and store latency above;
+  - free space;
+  - no NATS listener and no `/nats` route exist on any machine.
+- **Still needed before any non-sandbox stage, through chief:**
+  - the hosting choice (Fly process group or sidecar; Mini and iMac for
+    testing);
+  - the volume directory and caps above;
+  - the `/nats` route;
+  - the signing key.
+  None of these is granted. Deployment acceptance stays with the local owner.
