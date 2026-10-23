@@ -6923,6 +6923,9 @@ export class FleetStore {
     const E = 'id, timestamp';
     const parts = [];
     const params = [];
+    // Pin the ordered agent indexes. On the live store SQLite instead chose
+    // idx_events_type_id for both event branches and idx_recipients_agent for
+    // recipients, sorting whole histories and blocking roster reads for minutes.
     for (const block of usable) {
       const ids = [...new Set(block.agentIds)];
       const ph = ids.map(() => '?').join(',');
@@ -6939,7 +6942,7 @@ export class FleetStore {
       // instead and merge, exactly as the agent branch of queryChatHistory does
       // and for the same reason.
       parts.push(`SELECT * FROM (
-          SELECT ${E} FROM events
+          SELECT ${E} FROM events INDEXED BY idx_events_from
            WHERE type IN (${typePh}) AND from_id IN (${ph})${range}
            ORDER BY timestamp DESC LIMIT ?)`);
       params.push(...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit);
@@ -6971,7 +6974,7 @@ export class FleetStore {
       // exactly what failed here. It changes no rows — only which side drives.
       parts.push(`SELECT * FROM (
           SELECT events.id, events.timestamp FROM (
-            SELECT event_id FROM recipients
+            SELECT event_id FROM recipients INDEXED BY idx_recipients_agent_ts
              WHERE agent_id IN (${ph})${block.to ? ' AND timestamp < ?' : ''}${block.from ? ' AND timestamp >= ?' : ''}
              ORDER BY timestamp DESC LIMIT ?
           ) r
@@ -6983,7 +6986,7 @@ export class FleetStore {
       // `agent_id` is the actor on an activity-shaped row, which is neither
       // sender nor recipient and has its own index.
       parts.push(`SELECT * FROM (
-          SELECT ${E} FROM events
+          SELECT ${E} FROM events INDEXED BY idx_events_agent
            WHERE type IN (${typePh}) AND agent_id IN (${ph})${range}
            ORDER BY timestamp DESC LIMIT ?)`);
       params.push(...CHAT_HISTORY_EVENT_TYPES, ...ids, ...rangeParams, limit);

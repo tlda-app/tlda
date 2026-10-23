@@ -39,3 +39,44 @@ test('global subscription-history reads force the timestamp index', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('block history keeps sender, recipient and actor reads on ordered agent indexes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tlda-fleet-block-plan-'));
+  const store = new FleetStore(join(dir, 'fleet.db'), { taskDoc: false });
+  const db = store.db;
+  const prepare = db.prepare.bind(db);
+  let checked = 0;
+  try {
+    db.prepare = sql => {
+      const stmt = prepare(sql);
+      return {
+        all(...args) {
+          const details = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => row.detail);
+          for (const index of ['idx_events_from', 'idx_recipients_agent_ts', 'idx_events_agent']) {
+            assert.ok(details.some(detail => detail.includes(`USING INDEX ${index} (`)),
+              `missing ordered ${index}:\n${details.join('\n')}`);
+          }
+          assert.ok(!details.some(detail => /idx_events_type(?:_id)?\b/.test(detail)),
+            `history must not scan by type:\n${details.join('\n')}`);
+          checked++;
+          return stmt.all(...args);
+        },
+      };
+    };
+    for (const agentIds of [['fleet:a'], ['fleet:a', 'fleet:b']]) {
+      for (const from of [null, '2026-07-01T00:00:00.000Z']) {
+        store.queryChatHistoryBlocks({
+          blocks: [{ agentIds, from, to: null }],
+          before: from ? '2026-08-01T00:00:00.000Z' : null,
+          limit: 100,
+          order: 'desc',
+        });
+      }
+    }
+    assert.equal(checked, 4);
+  } finally {
+    db.prepare = prepare;
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
