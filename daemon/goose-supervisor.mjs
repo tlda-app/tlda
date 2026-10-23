@@ -2,7 +2,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { THINKING_SCAN_LINES } from '../agent-runtime/status-classifier.mjs'
 import { gooseActivityTick } from '../agent-runtime/goose-activity.mjs'
-import { maybeKickGoose, resolveGooseStatus } from '../agent-runtime/goose-kick.mjs'
+import { GOOSE_SESSIONS_DB, maybeKickGoose, resolveGooseStatus } from '../agent-runtime/goose-kick.mjs'
 import { isObservableDaemonProcessBinding } from '../agent-runtime/daemon-process-binding.mjs'
 import { exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
 
@@ -17,6 +17,7 @@ export function createGooseSupervisor({
   isNoise,
   sendText,
   activityMs = 3000,
+  transcriptPathAllowed = () => true,
 }) {
   const TMUX_ARGS = tmuxArgs || []
   const activityLastSeen = new Map()
@@ -27,6 +28,7 @@ export function createGooseSupervisor({
   function startActivityPolling() {
     if (activityInterval) return
     activityInterval = setInterval(() => {
+      if (!transcriptPathAllowed(GOOSE_SESSIONS_DB)) return
       gooseActivityTick(getAgents(), {
         bufferActivity,
         log,
@@ -37,6 +39,7 @@ export function createGooseSupervisor({
   }
 
   async function kickSweep(candidateAgents) {
+    if (!transcriptPathAllowed(GOOSE_SESSIONS_DB)) return
     for (const agent of candidateAgents) {
       if (!isObservableDaemonProcessBinding(agent)) continue
       if (harnessForAgent(agent).kind !== 'goose') continue

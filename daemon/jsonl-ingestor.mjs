@@ -409,6 +409,23 @@ export function createJsonlIngestor({
   backpressurePollMs = 1000,
   backpressureSleep = (ms) => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
+  const configuredTranscriptRoots = jsonlTranscriptRoots == null ? null : [...new Set(jsonlTranscriptRoots.map(root => path.resolve(root)))]
+  if (configuredTranscriptRoots && !configuredTranscriptRoots.length) {
+    throw new Error('jsonlTranscriptRoots must contain at least one transcript directory')
+  }
+
+  function transcriptPathAllowed(candidate) {
+    if (configuredTranscriptRoots === null) return true
+    let actual
+    try { actual = fs.realpathSync(candidate) } catch { return false }
+    return configuredTranscriptRoots.some(root => {
+      let actualRoot
+      try { actualRoot = fs.realpathSync(root) } catch { return false }
+      const relative = path.relative(actualRoot, actual)
+      return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
+    })
+  }
+
   // ---------- cursor persistence ----------
 
   function loadCursors() {
@@ -842,9 +859,7 @@ export function createJsonlIngestor({
   }
 
   function transcriptRoots() {
-    if (Array.isArray(jsonlTranscriptRoots) && jsonlTranscriptRoots.length) {
-      return [...new Set(jsonlTranscriptRoots.filter(Boolean).map(p => path.resolve(p)))]
-    }
+    if (configuredTranscriptRoots !== null) return configuredTranscriptRoots
     // Lanes launch codex with CODEX_HOME=<agentConfigDir>/codex
     // (agent-launch/index.mjs), so each lane's sessions live under
     // ~/.tlda/configs/<lane>/codex/sessions — outside the default root.
@@ -1016,6 +1031,9 @@ export function createJsonlIngestor({
 
     jsonlLoop: for (const jsonlPath of requestedPaths || knownJsonlPaths(agentList)) {
       const resolvedPath = path.resolve(jsonlPath)
+      // Bindings, directory notifications and reconnect reconciliation all
+      // enter here. None may widen a deployment's explicit transcript roots.
+      if (!transcriptPathAllowed(resolvedPath)) continue
       const agent = agentsByPath.get(resolvedPath) || null
       let harness
       try {
@@ -1313,6 +1331,7 @@ export function createJsonlIngestor({
       }
       watcher.on?.('error', e => log.error(`recursive JSONL root watcher failed for ${root}: ${e?.message || e}`))
       jsonlRootWatchers.set(root, watcher)
+      log.info(`watching JSONL root ${root}`)
     }
     for (const [root, watcher] of jsonlRootWatchers) {
       if (roots.has(root)) continue
@@ -1811,6 +1830,7 @@ export function createJsonlIngestor({
   function startMuseHistoricalBackfill() {
     const jobId = 'muse-history:v1'
     if (!harnessAdapters.muse || searchBackfillJobs.has(jobId)) return false
+    if (!transcriptPathAllowed(museSessionsRoot) || !transcriptPathAllowed(museSessionIndexPath)) return false
     startJsonlBackfillJob({
       jobId,
       kind: 'muse-history',
@@ -1884,6 +1904,7 @@ export function createJsonlIngestor({
   }
 
   return {
+    transcriptPathAllowed,
     sync: syncSessionWatchers,
     reconcileDesiredTails,
     startMuseHistoricalBackfill,

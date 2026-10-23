@@ -24,6 +24,9 @@ export const DAEMON_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // a zero-byte log, so nothing pointed at the cause.
   'statusScanSeconds',
   'jsonlTailIdleSeconds',
+  // Omitted keeps normal harness/lane discovery. Explicit roots bound every
+  // transcript watch and history read for an isolated deployment daemon.
+  'jsonlTranscriptRoots',
   // Read by getMintRegistrationDeadlineMs().
   'mintRegistrationDeadlineSeconds',
   // Read by getSourceChangeSettleDeadlineMs().
@@ -224,6 +227,11 @@ function validateTopLevelKeys(root, allowedKeys, label) {
 
 export function validateDaemonConfigTopLevel(root, label = 'daemon config') {
   const config = validateTopLevelKeys(root, DAEMON_CONFIG_TOP_LEVEL_KEYS, label)
+  if (config.jsonlTranscriptRoots !== undefined &&
+      (!Array.isArray(config.jsonlTranscriptRoots) || !config.jsonlTranscriptRoots.length ||
+       config.jsonlTranscriptRoots.some(root => !isAbsoluteRoot(root)))) {
+    throw new Error(`${label}: "jsonlTranscriptRoots" must be a nonempty list of absolute directory paths`)
+  }
   if (config.terminalInputAllowed !== undefined && typeof config.terminalInputAllowed !== 'boolean') {
     throw new Error(`${label}: "terminalInputAllowed" must be a boolean`)
   }

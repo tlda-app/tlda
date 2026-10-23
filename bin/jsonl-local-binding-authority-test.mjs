@@ -122,7 +122,7 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
         },
       },
     },
-    jsonlTranscriptRoots: [projectsDir],
+    jsonlTranscriptRoots: outsideTranscriptRoot ? [projectsDir, projectDir] : [projectsDir],
     permissionLedger,
     recordMintMarker,
     resolveMintFacts,
@@ -193,7 +193,7 @@ function createHarness({ kind = 'codex', permissionLedger = null, resolveMintFac
         sessionPath: harness.jsonlPath,
       }),
     }])
-    await harness.sync('bound-muse-session-outside-roots')
+    await harness.sync('bound-muse-session-in-explicit-additional-root')
     const watch = harness.sentToChild.find(message => message.type === 'watch')
     assert.ok(watch)
     assert.equal(watch.startOffset, 3)

@@ -7,6 +7,7 @@ export function createAgySupervisor({
   isNoise,
   activityMs = 3000,
   home,
+  transcriptPathAllowed,
 }) {
   const activityLastSeen = new Map()
   let activityInterval = null
@@ -20,6 +21,7 @@ export function createAgySupervisor({
         lastSeen: activityLastSeen,
         isNoise,
         home,
+        transcriptPathAllowed,
       })
     }, activityMs)
   }

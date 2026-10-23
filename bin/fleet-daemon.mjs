@@ -572,6 +572,7 @@ jsonlIngestor = createJsonlIngestor({
   configDir: CONFIG_DIR,
   cursorsFile: CURSORS_FILE,
   projectsDir: PROJECTS_DIR,
+  jsonlTranscriptRoots: daemonSpawnConfig.jsonlTranscriptRoots,
   daemonDir: path.dirname(fileURLToPath(import.meta.url)),
   log,
   sendMsg,
@@ -1386,6 +1387,7 @@ terminalRpc = createTerminalRpc({
 })
 
 gooseSupervisor = createGooseSupervisor({
+  transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   tmuxArgs: TMUX_ARGS,
   log,
   getAgents: () => agents,
@@ -1395,6 +1397,7 @@ gooseSupervisor = createGooseSupervisor({
   sendText: gooseKickSend,
 })
 agySupervisor = createAgySupervisor({
+  transcriptPathAllowed: jsonlIngestor.transcriptPathAllowed,
   log,
   getAgents: () => agents,
   bufferActivity,

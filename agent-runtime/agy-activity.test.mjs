@@ -74,6 +74,17 @@ test('the tick snapshots on first sight and emits only newer steps', t => {
   insert.run(1, 15, 3, Buffer.from(ASSISTANT_HEX, 'hex'))
   db.close()
   const agent = { id: 'fleet:agy-1', cwd, tmux_session: 's', metadata: { kind: 'agy' } }
+  const deniedSeen = new Map()
+  const checked = []
+  const boundedDeps = { home, lastSeen: deniedSeen, transcriptPathAllowed: file => { checked.push(file); return false } }
+  agyActivityTick([agent], boundedDeps)
+  assert.deepEqual(checked, [path.join(cacheDir, 'last_conversations.json')])
+  assert.equal(deniedSeen.size, 0, 'denied pointer cannot discover or read session history')
+  checked.length = 0
+  boundedDeps.transcriptPathAllowed = file => { checked.push(file); return file.endsWith('last_conversations.json') }
+  agyActivityTick([agent], boundedDeps)
+  assert.deepEqual(checked, [path.join(cacheDir, 'last_conversations.json'), path.join(convDir, `${convId}.db`)])
+  assert.equal(deniedSeen.size, 0, 'an allowed pointer cannot widen the database boundary')
   assert.equal(agyConversationIdForCwd(cwd, home), convId)
   const seen = new Map()
   const buffered = []

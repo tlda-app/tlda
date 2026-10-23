@@ -158,11 +158,13 @@ export function agyStepEvents(step, isNoise, now = () => new Date().toISOString(
 // wins across concurrent agents sharing one workspace (the same race the
 // identity resolver documents); fleet seats normally have distinct
 // checkouts. No pointer, no crash: the tick skips the agent.
-export function agyConversationIdForCwd(cwd, home = os.homedir()) {
+export function agyConversationIdForCwd(cwd, home = os.homedir(), transcriptPathAllowed = () => true) {
   if (!cwd) return null
+  const pointerPath = path.join(home, '.gemini', 'antigravity-cli', 'cache', 'last_conversations.json')
+  if (!transcriptPathAllowed(pointerPath)) return null
   let parsed
   try {
-    const text = fs.readFileSync(path.join(home, '.gemini', 'antigravity-cli', 'cache', 'last_conversations.json'), 'utf8')
+    const text = fs.readFileSync(pointerPath, 'utf8')
     parsed = JSON.parse(text)
   } catch {
     return null
@@ -192,13 +194,14 @@ function agyConversationsDir(home = os.homedir()) {
 // across ticks.
 //   deps: { bufferActivity, log, lastSeen, isNoise, home }
 export function agyActivityTick(agents, deps) {
-  const { bufferActivity, log = console, lastSeen, isNoise, home = os.homedir() } = deps
+  const { bufferActivity, log = console, lastSeen, isNoise, home = os.homedir(), transcriptPathAllowed = () => true } = deps
   for (const agent of agents || []) {
     const kind = agent?.metadata?.kind
     if (!agent || kind !== 'agy' || !isObservableDaemonProcessBinding(agent)) continue
-    const convId = agyConversationIdForCwd(agent.cwd, home)
+    const convId = agyConversationIdForCwd(agent.cwd, home, transcriptPathAllowed)
     if (!convId) continue
     const dbPath = path.join(agyConversationsDir(home), `${convId}.db`)
+    if (!transcriptPathAllowed(dbPath)) continue
     let db = null
     try {
       db = new Database(dbPath, { readonly: true })

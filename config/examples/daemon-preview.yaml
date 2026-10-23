@@ -1,0 +1,19 @@
+# Preview-role example. Replace reserved hosts and /path/to paths in the
+# deployment-owned configuration. Tokens belong in its private tokens file.
+machineId: preview-host
+statusScanSeconds: 3
+jsonlTranscriptRoots:
+  - /path/to/preview-private-sessions
+
+environments:
+  default: preview-store
+  values:
+    preview-store:
+      database: https://preview.example.test:8443
+      store: https://preview.example.test:8443
+      licenseKey: ""
+      pages: files
+      runtimeRoot: /path/to/preview-runtime
+
+taskDoc:
+  globalDir: /path/to/preview-private-config/fleet-task-doc
