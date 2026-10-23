@@ -12,7 +12,7 @@ const children = new Map([
   ['shell', ['node-wrapper']],
   ['node-wrapper', ['native-codex', 'mcp-server']],
 ])
-const runtimes = new Set(['node-wrapper', 'native-codex'])
+const runtimes = new Set(['node-wrapper', 'native-codex', 'another-pane-codex'])
 
 assert.deepEqual(
   codexRuntimeCandidates({ panePids: ['pane'], children, runtimes }),
@@ -65,6 +65,39 @@ try {
   assert.equal(codexRolloutBelongsToAgent(topLevel, { id: 'fleet:expected' }), true)
   assert.equal(codexRolloutIsTopLevel(subagent), false)
   assert.equal(codexRolloutBelongsToAgent(subagent, { id: 'fleet:expected' }), false)
+
+  assert.equal(await resolveTranscript({
+    pid: 'native-codex', kind: 'codex', processOwnedOnly: true,
+    findOpenTranscript: async () => null,
+    findFallbackTranscript: async () => topLevel,
+  }), null, 'a correct-owner rollout not held by the process must not bind')
+
+  for (const root of ['.codex', '.tlda/configs/app/codex', '.tlda/configs-team/app/codex', 'custom-codex-home']) {
+    const sessionDir = path.join(fixtureDir, root, 'sessions', '2026', '10', '23')
+    fs.mkdirSync(sessionDir, { recursive: true })
+    const owned = path.join(sessionDir, 'rollout-owned.jsonl')
+    const wrong = path.join(sessionDir, 'rollout-wrong.jsonl')
+    const child = path.join(sessionDir, 'rollout-child.jsonl')
+    fs.copyFileSync(topLevel, owned)
+    fs.copyFileSync(wrongTopLevel, wrong)
+    fs.copyFileSync(subagent, child)
+    const found = await resolveTranscript({
+      pid: 'native-codex', kind: 'codex', processOwnedOnly: true,
+      acceptTranscript: candidate => codexRolloutBelongsToAgent(candidate, { id: 'fleet:expected' }),
+      findOpenTranscript: async (_pid, matches, accept) =>
+        [wrong, child, owned].find(candidate => matches(candidate) && accept(candidate)) || null,
+      findFallbackTranscript: async () => { throw new Error('process-owned resolution must not scan directories') },
+    })
+    assert.equal(found, owned, `the runtime's writable rollout must resolve under ${root}`)
+    for (const rejected of [wrong, child]) {
+      assert.equal(await resolveTranscript({
+        pid: 'native-codex', kind: 'codex', processOwnedOnly: true,
+        acceptTranscript: candidate => codexRolloutBelongsToAgent(candidate, { id: 'fleet:expected' }),
+        findOpenTranscript: async (_pid, matches, accept) =>
+          matches(rejected) && accept(rejected) ? rejected : null,
+      }), null, `a wrong-owner or subagent rollout must not bind under ${root}`)
+    }
+  }
 
   const fallbackResolved = await resolveTranscript({
     pid: 'native-codex',

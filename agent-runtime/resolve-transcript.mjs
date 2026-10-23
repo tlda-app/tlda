@@ -118,7 +118,7 @@ const claudeAdapter = {
 // ---------------------------------------------------------------------------
 // Adapter: OpenAI Codex CLI
 // ---------------------------------------------------------------------------
-// Path scheme (confirmed): ~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl
+// Path scheme: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl
 // PRIMARY (open-fd) already works via the shared resolver + isTranscriptPath below.
 // The launch-window fallback must prove ownership from the rollout contents.
 // A global "newest rollout" fallback misroutes live agents whenever several
@@ -192,7 +192,10 @@ export function resolveCodexTranscriptByKnownRollout(agent, { root = join(HOME, 
 const codexAdapter = {
   label: 'codex',
   isTranscriptPath(p) {
-    return p.includes('/.codex/sessions/') && p.includes('/rollout-') && p.endsWith('.jsonl')
+    // CODEX_HOME varies by account and lane. The writable descriptor proves
+    // the process owns this file; acceptTranscript still checks seat ownership
+    // and excludes collaboration subagents before it can become a resume id.
+    return p.includes('/sessions/') && /\/rollout-[^/]+\.jsonl$/.test(p)
   },
   findByLaunchWindow({ agent, launchTs }) {
     const root = join(HOME, '.codex', 'sessions')
