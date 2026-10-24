@@ -21,14 +21,15 @@ test('a server starts on the documented broker section and reads nothing from it
     '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""', '',
   ].join('\n'))
   const saved = { ...process.env }
-  // Plain HTTP whatever certificate this machine has, and this config.
-  Object.assign(process.env, { TLDA_CONFIG_DIR: configDir, TLDA_TLS_CERT: join(dir, 'no-cert.pem'), TLDA_TLS_KEY: join(dir, 'no-key.pem') })
+  // Plain HTTP whatever certificate this machine has, and this config and its
+  // one environment, whatever the caller's.
+  Object.assign(process.env, { TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'wire-test', TLDA_TLS_CERT: join(dir, 'no-cert.pem'), TLDA_TLS_KEY: join(dir, 'no-key.pem') })
   const port = await unusedPort()
   let server
   try {
     server = await startServer({ port, projectsDir: join(dir, 'projects'), fleetDb: join(dir, 'fleet.db') })
   } finally {
-    for (const key of ['TLDA_CONFIG_DIR', 'TLDA_TLS_CERT', 'TLDA_TLS_KEY']) {
+    for (const key of ['TLDA_CONFIG_DIR', 'TLDA_ENV', 'TLDA_TLS_CERT', 'TLDA_TLS_KEY']) {
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]
     }
   }
