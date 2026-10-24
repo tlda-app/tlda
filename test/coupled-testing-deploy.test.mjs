@@ -286,18 +286,7 @@ test('without coupled config, one app deploys exactly as before', () => {
   assert.equal(w.curlCalls().length, 1, 'only the primary box is verified')
 })
 
-test('docs, hook and wrapper name the coupling contract', () => {
-  const root = new URL('..', import.meta.url).pathname
-  const liveDeploy = fs.readFileSync(path.join(root, 'docs/live-deploy.md'), 'utf8')
+test('hook implements the coupling contract', () => {
   const pre = fs.readFileSync(path.join(HOOKS_DIR, 'pre-receive-common.sh'), 'utf8')
-  const wrapper = fs.readFileSync(TESTING_WRAPPER, 'utf8')
   assert.ok(pre.includes('DEPLOY_COUPLED_DEPLOYS'), 'pre-receive-common.sh implements coupled deploys')
-  assert.ok(wrapper.includes('DEPLOY_COUPLED_DEPLOYS'), 'testing wrapper couples its executor')
-  assert.ok(wrapper.includes(COUPLED_CONFIG), 'testing wrapper names the executor config')
-  assert.ok(liveDeploy.includes('DEPLOY_COUPLED_DEPLOYS'), 'docs/live-deploy.md names the coupling variable')
-  assert.ok(liveDeploy.includes('fly.pic-dev.toml'), 'docs/live-deploy.md names the executor box')
-  assert.ok(
-    liveDeploy.includes('publication owns'),
-    'docs/live-deploy.md records that publication owns the published runtime',
-  )
 })

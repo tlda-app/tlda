@@ -370,8 +370,8 @@ ways, and knowing which one you are looking at decides what evidence exists:
   with no attempt cap and no dead-letter path in
   `server/lib/server-daemon-outbox.mjs`.
 
-**Tolerating an unknown type is correct and must stay.** §"A deploy ships the
-server. It does not ship the daemons" in [Push-to-deploy](live-deploy.md) is why:
+**Tolerating an unknown type is correct and must stay.** §"Server and daemons do not land
+atomically" in [Push-to-deploy](live-deploy.md) is why:
 the two halves version-skew on every deploy, in an order nobody chooses, and both
 directions of skew have shipped. A dispatcher that rejected an unrecognised type
 would turn each deploy window into an outage. The comment is original to the

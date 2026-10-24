@@ -275,7 +275,7 @@ TLS mode. Outbound callback HTTPS and DNS must be available. A `callbackOrigins`
 entry is an exact HTTPS origin, not a suffix, wildcard, or path permission. Do not
 broaden the allowlist to make a failed destination work. Resolve and approve the
 exact target before activating callbacks. A Mac role uses [guarded role deployment](../scripts/imac-role/README.md);
-[Fly deployment](live-deploy.md) does not update that role.
+[Push-to-deploy](live-deploy.md) of `testing` forwards to that role's receiver; the Fly deploys it still documents (`pic` and the other `pic-*` boxes) do not update it.
 
 ## Optional read-only fleet inspection
 
