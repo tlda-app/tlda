@@ -9,7 +9,7 @@ import { buildTreeMessageBody, parseBuildTreeTrailer } from '../shared/build-tre
 import { scanMarkdownDependencyClosure } from '../shared/markdown-deps.mjs'
 import { documentRootsIn } from '../shared/document-roots.mjs'
 import { redactProcessError, redactUrlCredentials } from '../shared/redact-url-credentials.mjs'
-import { isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
+import { isGeneratedSourceHistoryPath, isQuartoRenderOutput, isSourceFilePath } from '../shared/source-manifest.mjs'
 import { computeDocClosure } from '../shared/qmd-doc-closure.mjs'
 import { deriveCourseBookSpec } from '../shared/course-book-spec.mjs'
 import { DECK_PROFILE, qmdChunkSourcedFiles, qmdDeckRenderRoots } from '../shared/qmd-deck-roots.mjs'
@@ -505,8 +505,8 @@ export function createGitProjectSync({
       // `isQuartoRenderOutput` already keeps it out of the qmd closure; this is the
       // same rule applied one step earlier, to roothood. A project with no qmd root
       // has an empty `qmdRoots` and is untouched.
-      const candidates = computedRoots.filter(file =>
-        !(/\.html?$/i.test(file) && qmdRoots.some(root => isQuartoRenderOutput(file, root))))
+      const candidates = computedRoots.filter(file => configuredRoots.includes(file)
+        || !(/\.html?$/i.test(file) && qmdRoots.some(root => isQuartoRenderOutput(file, root))))
       const htmlRoots = candidates.filter(file => /\.html?$/i.test(file))
       const htmlFiles = htmlRoots.length
         ? paths.filter(file => isSourceFilePath(file, { format: 'html', mainFile: htmlRoots[0] }))
@@ -901,6 +901,7 @@ export function createGitProjectSync({
         indexArgs.push('--cacheinfo', `${entry.mode},${entry.sha},${member}`)
       }
       await git(indexArgs, { env })
+      await discardGeneratedOutputs(env, computedRoots)
       const tree = (await git(['write-tree'], { env })).stdout.trim()
       // Fetched server history is never proposal ancestry. This chain used to
       // fall through to the fetched and applied refs, so on a FIRST sync — when
@@ -998,6 +999,38 @@ export function createGitProjectSync({
   //
   // The person's index is the starting point rather than HEAD, so paths they have
   // already staged are carried exactly as `commit -a` would carry them.
+  async function discardGeneratedOutputs(env, roots = configuredRoots) {
+    const paths = (await git(['ls-files', '-z'], { env })).stdout.split('\0').filter(Boolean)
+    const sourcePaths = new Set(paths)
+    const documentRoots = new Set(roots)
+    const generatedRoots = roots.filter(root => isGeneratedSourceHistoryPath(root, sourcePaths))
+    if (generatedRoots.length) {
+      // A declared input can itself live in an output-named directory. Keep
+      // the inputs its existing dependency walker needs as well as the root.
+      // This rare exception reads the immutable index, never a dirty checkout.
+      const scratch = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tlda-declared-inputs-'))
+      try {
+        const archive = path.join(scratch, 'tree.tar')
+        const extracted = path.join(scratch, 'source')
+        await fs.promises.mkdir(extracted)
+        const tree = (await git(['write-tree'], { env })).stdout.trim()
+        await git(['archive', '--format=tar', `--output=${archive}`, tree])
+        await execFileImpl('tar', ['-xf', archive, '-C', extracted], { timeout: 30000 })
+        for (const root of generatedRoots) {
+          if (/\.pdf$/i.test(root)) continue
+          const closure = /\.tex$/i.test(root)
+            ? scanTexDependencyClosure(root, extracted)
+            : scanMarkdownDependencyClosure(root, extracted)
+          for (const file of closure.files) documentRoots.add(file)
+        }
+      } finally {
+        await fs.promises.rm(scratch, { recursive: true, force: true })
+      }
+    }
+    const generated = paths.filter(file => isGeneratedSourceHistoryPath(file, sourcePaths, documentRoots))
+    if (generated.length) await git(['update-index', '--force-remove', '--', ...generated], { env })
+  }
+
   async function settledCommit({ extraAdd = [] } = {}) {
     const head = await rev('HEAD')
     const indexPath = path.resolve(sourceDir, (await git(['rev-parse', '--git-path', 'index'])).stdout.trim())
@@ -1033,6 +1066,7 @@ export function createGitProjectSync({
       // along exactly as `commit -a` would carry staged ones.
       if (extraAdd.length) await git(['add', '--', ...extraAdd], { env })
       await git(['add', '-u'], { env })
+      await discardGeneratedOutputs(env)
       // Attribution needs the paths in THIS edit, not every member of the
       // project. The temporary index already contains exactly the settle Git is
       // about to commit, so compare it with HEAD while it is available. Listing
@@ -1539,6 +1573,7 @@ export function createGitProjectSync({
         }
       }
       for (const filePath of deletedFiles) await git(['update-index', '--force-remove', '--', filePath], { env })
+      await discardGeneratedOutputs(env)
       const tree = (await git(['write-tree'], { env })).stdout.trim()
       if (tree === (await git(['rev-parse', `${base}^{tree}`])).stdout.trim()) return { commit: base, base }
       return {

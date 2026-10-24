@@ -5,7 +5,21 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { collectProjectSourceHashes, splitServerSourcePathsByManifest } from '../cli/lib/source-files.mjs'
-import { isManagedSourcePath, isQuartoRenderOutput, isSourceFilePath, normalizeSourceManifest } from '../shared/source-manifest.mjs'
+import { isGeneratedSourceHistoryPath, isManagedSourcePath, isQuartoRenderOutput, isSourceFilePath, normalizeSourceManifest } from '../shared/source-manifest.mjs'
+
+test('source history excludes the named generated classes and keeps the input exceptions', () => {
+  const sources = new Set(['main.qmd', 'notes.md', 'notebook.ipynb', 'reports/paper.tex'])
+  const excluded = [
+    ...['_book', '_site', '_freeze', '_output', '.quarto', 'main_files', 'main_cache'].flatMap(dir => [`${dir}/result.bin`, `nested/${dir}/result.bin`]),
+    'main.html', 'main.pdf', 'notes.html', 'notebook.html',
+    ...['pdf', 'aux', 'log', 'out', 'toc', 'bbl', 'blg', 'bcf', 'run.xml', 'lof', 'lot', 'dvi', 'fls', 'fdb_latexmk', 'synctex.gz', 'nav', 'snm', 'vrb'].map(ext => `reports/paper.${ext}`),
+  ]
+  for (const file of excluded) assert.equal(isGeneratedSourceHistoryPath(file, sources), true, file)
+  const kept = ['_extensions/filter/main_files/input.js', '_projects/item/_book/main.qmd', '_quarto.yml',
+    '_reader/main.html', '_notes/authored.md', 'authored.csv', 'hand-drawn.svg', 'reference.pdf', 'reference.html', 'notes.pdf', 'notebook.pdf', 'main.qmd']
+  for (const file of kept) assert.equal(isGeneratedSourceHistoryPath(file, sources), false, file)
+  for (const file of excluded) assert.equal(isGeneratedSourceHistoryPath(file, sources, new Set([file])), false, `declared root ${file}`)
+})
 
 test('named Quarto book output directories are render output', () => {
   assert.equal(isQuartoRenderOutput('_book-ctd/lectures/chapter.html', 'index.qmd'), true)

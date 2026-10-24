@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile as execFileCb } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -12,7 +12,7 @@ const execFile = promisify(execFileCb)
 const quiet = { info() {}, warn() {}, error() {} }
 const original = '# Deck\n\n{{< include part.qmd >}}\n\n![Picture](picture.png)\n'
 
-async function setup(t, { room = true, namesBuildTree = true } = {}) {
+async function setup(t, { room = true, namesBuildTree = true, rendered = false, files = {}, documentRoots = ['main.qmd'] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tlda-native-build-tree-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const checkout = join(root, 'checkout')
@@ -37,10 +37,25 @@ async function setup(t, { room = true, namesBuildTree = true } = {}) {
   symlinkSync('assets/style.scss', join(checkout, 'theme.scss'))
   writeFileSync(join(checkout, 'bin/pre-render.mjs'), 'process.exit(0)\n')
   chmodSync(join(checkout, 'bin/pre-render.mjs'), 0o755)
+  if (rendered) {
+    for (const file of ['_freeze/main/execute-results/html.json', '_reader/main.html', '_book/main.html', '.quarto/idx/main.json', 'main_files/figure-html/plot.svg', 'main.html', 'main.pdf']) {
+      mkdirSync(join(checkout, file, '..'), { recursive: true })
+      writeFileSync(join(checkout, file), `old render: ${file}\n`)
+    }
+    mkdirSync(join(checkout, 'authored_files'))
+    writeFileSync(join(checkout, 'authored_files/figure.svg'), '<svg>authored</svg>')
+    writeFileSync(join(checkout, 'authored.pdf'), 'authored PDF without a source sibling')
+    mkdirSync(join(checkout, 'scratch'))
+    writeFileSync(join(checkout, 'scratch/notes.md'), 'Authored scratch notes')
+  }
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(join(checkout, file, '..'), { recursive: true })
+    writeFileSync(join(checkout, file), content)
+  }
   await git(['add', '.'])
   await git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'Full build inputs'])
   const full = (await git(['rev-parse', 'HEAD'])).trim()
-  const sourceFiles = ['_quarto.yml', 'main.qmd', 'part.qmd', 'picture.png']
+  const sourceFiles = [...new Set(['_quarto.yml', 'main.qmd', 'part.qmd', 'picture.png', ...documentRoots])].sort()
   const env = { ...process.env, GIT_INDEX_FILE: join(root, 'source.index') }
   await git(['read-tree', '--empty'], { env })
   const entries = await git(['ls-tree', '-r', '-z', full, '--', ...sourceFiles])
@@ -59,7 +74,7 @@ async function setup(t, { room = true, namesBuildTree = true } = {}) {
   const submitted = []
   const sync = createGitProjectSync({
     sourceDir: checkout, project: 'deck', daemonId: 'test-daemon', bindingId: 'test-binding',
-    documentRoots: ['main.qmd'], log: quiet, preserveAcceptedBuildTree: room,
+    documentRoots, log: quiet, preserveAcceptedBuildTree: room,
     onSubmitted: event => submitted.push(event),
   })
   await sync.headChanged(accepted)
@@ -120,6 +135,53 @@ test('ordinary checkout settle keeps its own full branch as build inputs', async
   assert.equal(result.status, 'SubmittedToBuildQueue')
   assert.equal(result.buildTree, (await git(['rev-parse', 'HEAD'])).trim())
   assert.equal(await git(['show', `${result.buildTree}:assets/style.scss`]), 'body { color: red; }\n')
+})
+
+for (const room of [false, true]) {
+  test(`${room ? 'room' : 'ordinary'} settle excludes regenerated output from new build trees and preserves authored inputs`, async t => {
+    const { checkout, git, sync, full } = await setup(t, { room, rendered: true })
+    writeFileSync(join(checkout, 'main.qmd'), `${original}\nSource edit.\n`)
+    if (!room) writeFileSync(join(checkout, '_freeze/main/execute-results/html.json'), 'new render cache\n')
+    const result = await sync.editClusterSettled()
+    assert.equal(result.status, 'SubmittedToBuildQueue')
+    const paths = (await git(['ls-tree', '-r', '--name-only', result.buildTree])).trim().split('\n')
+    for (const output of ['_freeze/', '_book/', '.quarto/', 'main_files/', 'authored_files/', 'main.html', 'main.pdf']) {
+      assert.equal(paths.some(file => file.startsWith(output)), false, output)
+    }
+    for (const authored of ['authored.pdf', 'scratch/notes.md', 'picture.png', 'bin/pre-render.mjs', '_reader/main.html', '_quarto.yml']) {
+      assert.equal(await git(['ls-tree', result.buildTree, '--', authored]), await git(['ls-tree', full, '--', authored]), authored)
+    }
+    await git(['merge-base', '--is-ancestor', full, result.revision])
+    assert.match(await git(['show', `${full}:_freeze/main/execute-results/html.json`]), /old render/)
+    if (!room) {
+      assert.equal(readFileSync(join(checkout, '_freeze/main/execute-results/html.json'), 'utf8'), 'new render cache\n')
+    }
+  })
+}
+
+test('generated-path exclusion keeps declared roots and the named input exceptions', async t => {
+  const files = {
+    '_book/declared.qmd': '# Declared input\n\n{{< include part.qmd >}}\n',
+    '_book/part.qmd': 'Required include\n\n```{r}\nread.csv("_book/data.csv")\n```\n',
+    '_book/data.csv': 'x,y\n1,2\n',
+    '_book/generated.html': '<html>unreferenced output</html>',
+    'reports/reference.tex': 'Authored TeX',
+    'reports/reference.pdf': 'Declared PDF',
+    'main.html': '<html>Declared HTML input</html>',
+    '_extensions/filter/cache_files/input.js': 'extension input',
+    '_projects/item/_book/input.qmd': 'project input',
+    '_notes/handwritten.qmd': 'Other underscore directory',
+  }
+  const documentRoots = ['main.qmd', '_book/declared.qmd', 'reports/reference.pdf', 'main.html']
+  const { checkout, git, sync, full } = await setup(t, { room: false, files, documentRoots })
+  writeFileSync(join(checkout, 'main.qmd'), `${original}\nSource edit.\n`)
+  const result = await sync.editClusterSettled()
+  assert.equal(result.status, 'SubmittedToBuildQueue')
+  for (const [file, content] of Object.entries(files).filter(([file]) => file !== '_book/generated.html')) {
+    assert.equal(await git(['ls-tree', result.buildTree, '--', file]), await git(['ls-tree', full, '--', file]), file)
+    assert.equal(readFileSync(join(checkout, file), 'utf8'), content)
+  }
+  assert.equal((await git(['ls-tree', result.buildTree, '--', '_book/generated.html'])).trim(), '')
 })
 
 test('a wider accepted projection does not turn absent room inputs into deletions', async t => {

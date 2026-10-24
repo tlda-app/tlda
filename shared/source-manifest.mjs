@@ -56,6 +56,27 @@ export function isBuildJunkPath(path) {
   return BUILD_JUNK_SUFFIXES.some(suffix => rel.endsWith(suffix) || rel.includes('_fmt.'))
 }
 
+// Source-history policy: generated caches and compiler output are rebuilt, not
+// versioned. These are the named generated classes, not every underscore name.
+export function isGeneratedSourceHistoryPath(file, sourcePaths, documentRoots = new Set()) {
+  const rel = normalizePath(file)
+  const parts = rel.split('/')
+  const dirs = parts.slice(0, -1)
+  if (documentRoots.has(rel) || parts.at(-1) === '_quarto.yml'
+    || dirs.includes('_extensions') || dirs.includes('_projects')) return false
+  if (dirs.some(dir => ['_book', '_site', '_freeze', '_output', '.quarto'].includes(dir)
+    || dir.endsWith('_files') || dir.endsWith('_cache'))) return true
+  if (/\.html$/i.test(rel)) {
+    const stem = rel.replace(/\.html$/i, '')
+    if (['.qmd', '.md', '.ipynb'].some(ext => sourcePaths.has(`${stem}${ext}`))) return true
+  }
+  if (/\.pdf$/i.test(rel) && sourcePaths.has(rel.replace(/\.pdf$/i, '.qmd'))) return true
+  for (const suffix of ['.pdf', '.aux', '.log', '.out', '.toc', '.bbl', '.blg', '.bcf', '.run.xml', '.lof', '.lot', '.dvi', '.fls', '.fdb_latexmk', '.synctex.gz', '.nav', '.snm', '.vrb']) {
+    if (rel.endsWith(suffix) && sourcePaths.has(`${rel.slice(0, -suffix.length)}.tex`)) return true
+  }
+  return false
+}
+
 /**
  * Is this path something a local `quarto render` produced?
  *
