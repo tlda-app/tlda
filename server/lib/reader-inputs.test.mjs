@@ -90,6 +90,45 @@ test('link chains and directory ancestor cycles refuse explicitly', async t => {
   })
 })
 
+test('configured output alias excludes its canonical directory and refuses inverse aliases', async t => {
+  for (const inverseAlias of [false, true]) await t.test(String(inverseAlias), t => {
+    const f = fixture(t)
+    f.put('_quarto.yml', 'project:\n  output-dir: rendered\n')
+    f.put('actual-output/page.html', 'must not enter reader inputs')
+    f.put('deck.qmd', 'approved source')
+    f.link('rendered', 'actual-output')
+    if (inverseAlias) {
+      f.link('alias-page.html', 'actual-output/page.html')
+      assert.throws(() => copyReaderInputs(f.source, f.dest), /link targets excluded input: actual-output/)
+      assert.equal(existsSync(join(f.dest, 'alias-page.html')), false)
+    } else {
+      copyReaderInputs(f.source, f.dest)
+      assert.equal(readFileSync(join(f.dest, 'deck.qmd'), 'utf8'), 'approved source')
+    }
+    assert.equal(existsSync(join(f.dest, 'rendered')), false)
+    assert.equal(existsSync(join(f.dest, 'actual-output')), false)
+  })
+})
+
+test('an absent configured output directory permits the first reader build', t => {
+  const f = fixture(t)
+  f.put('_quarto.yml', 'project:\n  output-dir: not-created/yet\n')
+  f.put('deck.qmd', 'approved source')
+  copyReaderInputs(f.source, f.dest)
+  assert.equal(readFileSync(join(f.dest, 'deck.qmd'), 'utf8'), 'approved source')
+  assert.equal(existsSync(join(f.dest, 'not-created')), false)
+})
+
+test('configured output aliases must remain contained and cycle-free', async t => {
+  for (const target of ['../outside', 'rendered', '.']) await t.test(target, t => {
+    const f = fixture(t)
+    mkdirSync(join(f.root, 'outside'))
+    f.put('_quarto.yml', 'project:\n  output-dir: rendered\n')
+    f.link('rendered', target)
+    assert.throws(() => copyReaderInputs(f.source, f.dest), /escapes build source|link cycle|build source itself/)
+  })
+})
+
 test('an escaping project-config link refuses before YAML content is read', t => {
   const f = fixture(t)
   writeFileSync(join(f.root, 'outside.yml'), ': [invalid YAML')

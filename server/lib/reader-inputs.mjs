@@ -57,7 +57,21 @@ export function copyReaderInputs(sourceDir, destination) {
     const value = parseYaml(readFileSync(real, 'utf8'))?.project?.['output-dir']
     if (typeof value === 'string' && value && value !== '.') {
       const rel = inside(resolve(base, value))
-      if (rel) outputDirs.add(rel)
+      if (rel) {
+        outputDirs.add(rel)
+        // The configured spelling may itself be an alias. Exclude its
+        // contained target too, including other aliases into that target.
+        let canonical
+        try { canonical = realpathSync(join(base, rel)) }
+        catch (error) {
+          if (error.code === 'ENOENT') continue // first build: no output yet
+          if (error.code === 'ELOOP') throw new Error(`reader output directory link cycle: ${rel}`, { cause: error })
+          throw error
+        }
+        const target = inside(canonical)
+        if (!target) throw new Error(`reader output directory resolves to the build source itself: ${rel}`)
+        outputDirs.add(target)
+      }
     }
   }
 
