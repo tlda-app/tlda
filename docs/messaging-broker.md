@@ -142,13 +142,13 @@ holds 5000 records and resumes below 1000.
 durable consumer per record class (`control`, `chat`, `other`) and one for
 states, each handing it one message at a time and acknowledging after the
 handler returns. A handler that throws is redelivered after 1s, 5s, 30s and
-60s, then given up on with a log line naming the stream sequence; the record
-stays in the stream. Replies to the server's own requests have their own
+60s, then given up on: the record, its error and its `UP` sequence are kept
+in `UP_FAILED` before it leaves `UP`, and the log line names both. Replies to the server's own requests have their own
 class, so a backlog of activity never holds up a reply. `UP` is a work queue:
 the server's acknowledgement removes a record, so its capacity is what is
 waiting, not what has passed through. It refuses new records when full rather
 than discarding unhandled ones; the daemon keeps a refused record in its
-buffer. A record given up on is never acknowledged and stays until `maxAge`.
+buffer.
 
 **Presence.** A daemon is present while it is heard: it publishes a heartbeat
 every 15s, and the server marks it gone after 45s of silence or on its
@@ -172,7 +172,7 @@ over a daemon address sends the older one `daemon-evict` naming its own boot.
 | the tlda server | Records and states wait in `UP` and `STATUS`; notifications already published wait in `NOTIFY`. On restart the server's consumers resume and it asks heard daemons for a hello. |
 | a daemon | Its records wait in its buffer; the server marks it gone after 45s. |
 | an MCP | Its notices wait on its consumers; the server reports `no-channel` to its daemon on the next notice. |
-| a handler | The record is redelivered with backoff, then given up on and logged, still in the stream. |
+| a handler | The record is redelivered with backoff, then given up on, logged, and kept in `UP_FAILED`. |
 
 ## Cutover
 
@@ -217,12 +217,27 @@ server:
    notified. Mail is still stored and readable with `inbox()`.
 
 **Rollback** is a redeploy of the stage-0 release, whose file is still valid,
-and the old daemon on each machine. Before rolling a daemon back, stop it and
-run `node bin/daemon-cutover-check.mjs new`: the old daemon cannot read the
-broker buffer, so records waiting there must reach the server first. If the
-broker is down and the buffer cannot drain, the check refuses; leave that
-daemon on the broker release until the broker is back. Neither the buffer nor
-the old outbox is ever deleted by this procedure.
+and the old daemon on each machine, in this order:
+
+1. On each daemon machine, stop the daemon and run
+   `node bin/daemon-cutover-check.mjs new`. The old daemon cannot read the
+   broker buffer, so records waiting there must reach the broker first. If the
+   broker is down and the buffer cannot drain, the check refuses; leave that
+   daemon on the broker release until the broker is back.
+2. On the serving machine, with the broker release still serving, run
+   `node bin/broker-drain-check.mjs`. An empty buffer means the broker stored
+   the records, not that the server handled them: the check refuses while `UP`
+   holds records the server has not handled, or `NOTIFY_CTL` holds urgent
+   notices or delegates no agent has taken, and names those agents. Let the
+   server drain `UP`; start or wake the named agents so they take their notices.
+   It also refuses when the broker cannot be reached. Ordinary notices and
+   records in `UP_FAILED` are reported but do not hold a rollback: the mail
+   behind a notice is in `fleet.db`, and a given-up record is already out of
+   the delivery path.
+3. Redeploy the stage-0 release, then start the old daemon on each machine.
+
+Neither the daemon buffer, the old outbox nor the broker's store is deleted by
+this procedure.
 
 **After**, once nothing will roll back: remove `notifications:` from
 `server.yaml` with config apply, then drop its tolerance from the schema.
