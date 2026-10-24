@@ -5,30 +5,18 @@
 // path keeps running beside this one until stage 3 removes it.
 //
 // Absent `broker:` in server.yaml, nothing here is constructed.
+import net from 'node:net'
 import { connect } from '@nats-io/transport-node'
-import { jetstream, jetstreamManager, JetStreamApiError } from '@nats-io/jetstream'
+import { jetstream, jetstreamManager, JetStreamApiError, AckPolicy, DeliverPolicy } from '@nats-io/jetstream'
 import { parseDurationMs } from '../../shared/inbox-attention.mjs'
+import { INBOX_CLASSES, INBOX_STREAM, inboxDurable, inboxFilter, inboxMsgId, inboxSubject } from '../../shared/fleet-inbox-subjects.mjs'
 
-export const INBOX_STREAM = 'INBOX'
+export { INBOX_STREAM }
 
-// One subject token per agent id. Ids are `fleet:<hex>` today; anything outside
-// the plain set is %-escaped (and so is `%`), which keeps the mapping injective
-// and keeps `.`, `*`, `>` and whitespace out of the subject.
-export function subjectToken(agentId) {
-  const id = String(agentId)
-  if (!id) throw new Error('empty agent id has no inbox subject')
-  return id.replace(/[^A-Za-z0-9_:-]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0'))
-}
-
-// Control is drained before ordinary mail by the consumer. Urgent covers the
-// owner's messages, which the chat handler already marks urgent.
-export function inboxClass(priority) {
-  return priority === 'urgent' ? 'ctl' : 'msg'
-}
-
-export function inboxSubject(agentId, priority) {
-  return `inbox.${subjectToken(agentId)}.${inboxClass(priority)}`
-}
+// How long a consumer waits for the MCP to acknowledge a message before
+// delivering it again. The MCP acknowledges once the harness has the notice,
+// and asks for a later redelivery itself when it could not surface it.
+export const INBOX_ACK_WAIT_NS = 30e9
 
 // Built from the stored row, never from the request, so a retry republishes
 // exactly what fleet.db holds.
@@ -46,10 +34,6 @@ export function inboxPayload(event, recipient) {
   }
 }
 
-export function inboxMsgId(eventId, recipient) {
-  return `${Number(eventId)}:${recipient}`
-}
-
 export function inboxStreamConfig({ inboxMaxBytes, inboxMaxAge, duplicateWindow }) {
   return {
     name: INBOX_STREAM,
@@ -60,6 +44,20 @@ export function inboxStreamConfig({ inboxMaxBytes, inboxMaxAge, duplicateWindow 
     max_bytes: inboxMaxBytes,
     max_age: parseDurationMs(inboxMaxAge) * 1e6,
     duplicate_window: parseDurationMs(duplicateWindow) * 1e6,
+  }
+}
+
+// One durable per agent per class. Created by the server before the first
+// publish to that agent, so mail queues for an agent that has never connected;
+// the MCP only binds to it. Adding an identical config is a no-op.
+export function inboxConsumerConfig(agentId, cls) {
+  return {
+    durable_name: inboxDurable(agentId, cls),
+    filter_subject: inboxFilter(agentId, cls),
+    ack_policy: AckPolicy.Explicit,
+    deliver_policy: DeliverPolicy.All,
+    ack_wait: INBOX_ACK_WAIT_NS,
+    max_deliver: -1,
   }
 }
 
@@ -74,22 +72,37 @@ export async function ensureInboxStream(jsm, config) {
   return (await jsm.streams.update(INBOX_STREAM, wanted)).config
 }
 
+export function brokerCredentials(config, environment = process.env) {
+  if (!config.user) return {}
+  const pass = environment[config.passwordEnv]
+  if (!pass) throw new Error(`broker.passwordEnv names ${config.passwordEnv}, which is not set in this server's environment`)
+  return { user: config.user, pass }
+}
+
 /**
  * Connects once at startup and keeps reconnecting. A publish made while the
  * broker is unreachable fails after the client's own timeout and is reported
  * per recipient; it never blocks the old delivery path.
  */
-export async function createFleetBroker(config, { connectImpl = connect, log = console } = {}) {
+export async function createFleetBroker(config, { connectImpl = connect, log = console, environment = process.env } = {}) {
   const nc = await connectImpl({
     servers: config.url,
     name: 'tlda-server',
     waitOnFirstConnect: true,
     maxReconnectAttempts: -1,
+    ...brokerCredentials(config, environment),
   })
   const jsm = await jetstreamManager(nc)
   const stream = await ensureInboxStream(jsm, config)
   const js = jetstream(nc)
+  const ensured = new Set()
   log.log?.(`[broker] connected to ${config.url}; ${INBOX_STREAM} max_bytes=${stream.max_bytes} max_age=${config.inboxMaxAge} duplicate_window=${config.duplicateWindow}`)
+
+  async function ensureConsumers(recipient) {
+    if (ensured.has(recipient)) return
+    for (const cls of INBOX_CLASSES) await jsm.consumers.add(INBOX_STREAM, inboxConsumerConfig(recipient, cls))
+    ensured.add(recipient)
+  }
 
   return {
     /**
@@ -101,6 +114,7 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
       const published = [], duplicate = [], failed = []
       await Promise.all(recipients.map(async recipient => {
         try {
+          await ensureConsumers(recipient)
           const ack = await js.publish(inboxSubject(recipient, event.metadata?.priority), JSON.stringify(inboxPayload(event, recipient)), { msgID: inboxMsgId(event.id, recipient) })
           ;(ack.duplicate ? duplicate : published).push({ recipient, seq: ack.seq })
         } catch (error) {
@@ -113,4 +127,42 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
       await nc.close()
     },
   }
+}
+
+// Hop-by-hop and credential headers are not forwarded: the bearer token and
+// cookies authenticated the caller to tlda (the upgrade handler's token check)
+// and mean nothing to the broker, which treats every connection on its
+// loopback WebSocket listener as the restricted `agents` user.
+const DROPPED_UPGRADE_HEADERS = new Set(['host', 'authorization', 'cookie', 'proxy-authorization', 'x-forwarded-for', 'forwarded'])
+
+/**
+ * Forward an already-authenticated `/nats` WebSocket upgrade to the broker's
+ * loopback listener and pipe the two sockets together. The request line names
+ * `/`, so a `?token=` in the caller's URL is not passed on either.
+ */
+export function proxyBrokerUpgrade(req, socket, head, upstreamUrl, { log = console } = {}) {
+  const upstreamTarget = new URL(upstreamUrl)
+  const lines = [`GET / HTTP/1.1`, `Host: ${upstreamTarget.host}`]
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (!DROPPED_UPGRADE_HEADERS.has(req.rawHeaders[i].toLowerCase())) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`)
+  }
+  let connected = false
+  const upstream = net.connect(Number(upstreamTarget.port || 80), upstreamTarget.hostname, () => {
+    connected = true
+    upstream.write(lines.join('\r\n') + '\r\n\r\n')
+    if (head?.length) upstream.write(head)
+    upstream.pipe(socket)
+    socket.pipe(upstream)
+  })
+  upstream.on('error', error => {
+    if (!connected) {
+      log.error?.(`[broker] /nats: broker WebSocket listener ${upstreamUrl} refused the connection: ${error.message}`)
+      socket.end(`HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nbroker WebSocket listener ${upstreamUrl} is not accepting connections: ${error.message}\n`)
+      return
+    }
+    socket.destroy()
+  })
+  upstream.on('close', () => socket.destroy())
+  socket.on('error', () => upstream.destroy())
+  socket.on('close', () => upstream.destroy())
 }

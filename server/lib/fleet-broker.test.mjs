@@ -11,7 +11,8 @@ import { createServer } from 'node:net'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager, AckPolicy } from '@nats-io/jetstream'
 
-import { createFleetBroker, ensureInboxStream, inboxSubject, subjectToken, INBOX_STREAM } from './fleet-broker.mjs'
+import { createFleetBroker, ensureInboxStream, INBOX_STREAM } from './fleet-broker.mjs'
+import { inboxSubject, subjectToken } from '../../shared/fleet-inbox-subjects.mjs'
 import { validateServerConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
 const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'

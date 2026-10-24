@@ -111,7 +111,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
-import { createFleetBroker } from './lib/fleet-broker.mjs'
+import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
@@ -7027,6 +7027,19 @@ server.on('upgrade', async (req, socket, head) => {
       socket.destroy()
       return
     }
+  }
+
+  // The broker's WebSocket, for MCP inbox consumers. Behind the token check
+  // above like every other non-exempt path; exists only when server.yaml names
+  // the loopback listener it forwards to.
+  if (url.pathname === '/nats') {
+    const upstreamUrl = serverRuntimeConfig.broker?.clientWebsocketUrl
+    if (!upstreamUrl) {
+      socket.end('HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nthis server has no broker client route (server.yaml broker.clientWebsocketUrl is not set)\n')
+      return
+    }
+    proxyBrokerUpgrade(req, socket, head, upstreamUrl)
+    return
   }
 
   // @tldraw/sync protocol for shape CRDT sync + signal custom messages

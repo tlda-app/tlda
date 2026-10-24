@@ -268,37 +268,106 @@ peers. These are bounded stages, not a standing compatibility layer.
 3. **Old path removed** from the server, daemon and MCP. This is the deletion
    diff, with line counts.
 
-**Stage 1, server publish: implemented, off by default.**
+**Stage 1, agent inbox over the broker: implemented, off by default.**
 
-- `server.yaml` key `broker: { url, inboxMaxBytes, inboxMaxAge, duplicateWindow }`.
-  Every field is required, because the limits are the capacity decision below.
-  Absent means off, and the chat reply then carries no `broker` field.
-- `server/lib/fleet-broker.mjs` creates or updates the `INBOX` stream.
-- After the `fleet.db` insert and before the reply, the chat handler
-  publishes one message per live, non-human recipient:
-  - subject `inbox.<agent>.ctl` for urgent, `inbox.<agent>.msg` otherwise;
+Server (`server/lib/fleet-broker.mjs`):
+
+- The `server.yaml` key is
+  `broker: { url, inboxMaxBytes, inboxMaxAge, duplicateWindow }`. Every field
+  is required, because the limits are the capacity decision below. Optional
+  fields:
+  - `user` and `passwordEnv`: the server's own broker login;
+  - `clientWebsocketUrl`: the loopback listener that `/nats` forwards to.
+- Without the key, nothing is constructed, and the chat reply has no `broker`
+  field.
+- After the `fleet.db` insert and before the reply, the chat handler publishes
+  one message per live, non-human recipient:
+  - subject `inbox.<agent>.ctl` for urgent mail, `inbox.<agent>.msg` otherwise;
   - `Nats-Msg-Id` `<event>:<recipient>`;
   - the payload is built from the stored row.
-- Both idempotent-retry paths publish again, from the memory cache and from
-  `fleet.db`. So a send that the broker missed is delivered by the sender's
-  retry, and one it already holds comes back as a duplicate.
-- The old path is untouched. A failed publish is reported in the reply
-  (`broker.failed`) and the trace, never raised.
-- The server connects in the background, so an unreachable broker cannot
-  hold up startup.
-- The payload carries text, sender, priority and trace id. Attachments stay
-  readable through `inbox()`.
-- Tests:
-  - `server/lib/fleet-broker.test.mjs` runs against a real nats-server.
-  - `test/chat-broker-wire.test.mjs` runs through the real server. It covers
-    the broker down then up, retry republish, the retry after a restart,
-    dead and human recipients, urgent mail on `ctl`, and the key absent.
-  - Each has a counterfactual that fails it.
-- Not yet built:
-  - the MCP durable consumer;
-  - the `/nats` WebSocket route and auth callout;
-  - the hosted-binding bridge consumer;
-  - the daemon streams (`STATUS`, `UP`, `DOWN`, `DLQ`).
+- Before the first publish to an agent, the server creates that agent's two
+  durable consumers. Mail therefore queues for an agent that has never
+  connected.
+- Both idempotent-retry paths publish again. So a send the broker missed is
+  delivered by the sender's retry, and one it already holds comes back as a
+  duplicate.
+- A failed publish is reported in the reply (`broker.failed`) and in the
+  trace. It is never raised. The old path is untouched.
+- `/nats` is a WebSocket upgrade route.
+  - It sits behind the same token check as every other non-exempt path.
+  - It forwards to the loopback listener without the caller's token or
+    cookies.
+  - If `clientWebsocketUrl` is not set, it answers 404.
+
+Broker configuration (`config/examples/nats-server.conf`):
+
+- Both listeners are on loopback.
+- The tlda server logs in as `tlda-server`.
+- Every connection through `/nats` is the `agents` user. That user may only
+  read and acknowledge `INBOX` consumers.
+- **This replaces the auth callout proposed above.** The fleet socket already
+  lets a token holder name any agent, so per-agent broker logins would add a
+  signing-key secret without adding real protection. Scoping each connection
+  to its agent needs per-agent credentials on both sockets, and that is
+  separate work.
+
+MCP (`mcp-server/lib/broker-inbox.mjs`, wired in `fleet-tools.mjs`):
+
+- When its channel logs in, the MCP connects to `/nats`. If the server has no
+  broker, it stays on the old path.
+- It binds the agent's `ctl` and `msg` consumers separately, so a stop is
+  never queued behind a backlog.
+- It surfaces each message through the existing `deliverChannelNotice`.
+  - It acknowledges a message only after the harness has it; that
+    acknowledgement is "delivered".
+  - It hands a message it could not surface back for redelivery 30s later.
+- Both paths go through `surfaceChannelEventOnce`, so each event reaches the
+  harness once, whichever path brings it first.
+  - A delivery in flight is claimed, and the other path waits for it.
+  - Surfaced ids are kept for the life of the process, which covers a
+    republish past the duplicate window.
+  - Residual: a republish that arrives after both the duplicate window and an
+    MCP restart is surfaced a second time.
+- The NATS client is loaded only when `/nats` answers.
+
+Tests:
+
+- `server/lib/fleet-broker.test.mjs` runs against a real nats-server.
+- `test/chat-broker-wire.test.mjs` runs through the real server. It covers:
+  - the broker down, then up;
+  - a retry republishing what was missed, and the retry after a restart;
+  - dead and human recipients;
+  - the key absent.
+- `test/broker-inbox-wire.test.mjs` runs the shipped broker config, the real
+  server with token gating on, and the real MCP. It covers:
+  - `/nats` refusing a caller with no token;
+  - the `agents` user unable to publish mail or delete the stream;
+  - mail queued while the agent was away, delivered without an `inbox()`
+    call;
+  - a stop ahead of a backlog;
+  - one notice per message with both paths racing;
+  - a refused surface coming back;
+  - redelivery after a consumer died holding a message;
+  - a republish past the window, dropped.
+- Each check has a counterfactual that fails it:
+  - no claim: two notices;
+  - no long-lived record: the late copy is surfaced;
+  - an unrestricted `agents` user;
+  - urgent mail sent on `msg`;
+  - an acknowledgement where the hand-back should be;
+  - no retry republish;
+  - a random msg id.
+
+Not in this stage:
+
+- Deployment: running nats-server beside the server on Fly, its volume
+  directory, and the `TLDA_BROKER_PASSWORD` secret. That needs the
+  deployment owner's approval, as does the capacity proposal below.
+- Hosted (cloud and ChatGPT) agents. They stay on HTTP.
+- The daemon's streams (`STATUS`, `UP`, `DOWN`, `DLQ`). These are the
+  daemon-transport half of the plan.
+- Removing the old path, which is stage 3. Until then an agent that reconnects
+  also gets the old "N unread" summary.
 
 **Retirement gates.** The dual path exists only between stage 1 and stage 3.
 Stage 3 starts as soon as all of these hold, and is not deferred:

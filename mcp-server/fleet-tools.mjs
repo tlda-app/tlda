@@ -127,6 +127,7 @@ import { resolveMintFacts } from '../daemon/mint-store.mjs';
 import { matchesLocalParentThread, parentTranscriptContainsToolUse } from './lib/native-parent-thread.mjs';
 import { normalizeThreadFilterExpression } from './lib/thread-filter-normalize.mjs';
 import { regionTransferDiff, transferRegion } from './lib/region-transfer.mjs';
+import { brokerSocketUrl, createBrokerInbox } from './lib/broker-inbox.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN = path.join(__dirname, 'bin');
@@ -7241,6 +7242,12 @@ function armOrFlushUnread() {
 
 const _deliveredChannelIds = new Set();
 const CHANNEL_DEDUP_TTL_MS = 60_000;
+// Event ids surfaced by either path, kept for this process rather than the
+// minute above: a retried send can be republished by the broker after its own
+// duplicate window, and it must not reach the harness twice. Bounded; the
+// oldest go first.
+const _surfacedEventIds = new Set();
+const SURFACED_EVENT_IDS_MAX = 10_000;
 
 export function classifyChannelNoticeDedupe({ eventId, deliveredIds, wakeAckId, isDirectTarget } = {}) {
   const duplicate = !!(eventId && deliveredIds?.has?.(eventId));
@@ -7499,10 +7506,10 @@ async function handleChannelMessage(msg) {
   let delivered = false;
   let deliveryError = null;
   try {
-    delivered = await deliverChannelNotice(content, {
+    ({ delivered } = await surfaceChannelEventOnce(eventId, () => deliverChannelNotice(content, {
       event_type: isWiretapTarget && !isDirectTarget ? 'wiretap' : eventType,
       from: fromId,
-    });
+    })));
   } catch (e) {
     deliveryError = e;
   }
@@ -7520,6 +7527,83 @@ async function handleChannelMessage(msg) {
     _deliveredChannelIds.add(eventId);
     setTimeout(() => _deliveredChannelIds.delete(eventId), CHANNEL_DEDUP_TTL_MS).unref?.();
   }
+}
+
+// The agent's inbox over the broker, beside the old notification path. Started
+// when the channel logs in; a server without /nats refuses the connection and
+// this MCP stays on the old path until its next channel open tries again.
+let _brokerInbox = null;
+let _brokerInboxAgentId = null;
+
+// One event, one notice, whichever path brings it first. The old path and the
+// broker inbox both carry a live message within moments of each other, and each
+// used to record an id only after delivering it, so two in flight together
+// both got through. A delivery in flight is now claimed; the other path waits
+// for it, and delivers itself only if that one failed. Throws what `deliver`
+// throws.
+const _surfacingChannelIds = new Map();
+export async function surfaceChannelEventOnce(eventId, deliver) {
+  if (eventId == null) return { delivered: await deliver(), duplicate: false };
+  if (_deliveredChannelIds.has(eventId) || _surfacedEventIds.has(eventId)) return { delivered: true, duplicate: true };
+  const inFlight = _surfacingChannelIds.get(eventId);
+  if (inFlight) {
+    if (await inFlight.catch(() => false)) return { delivered: true, duplicate: true };
+    return surfaceChannelEventOnce(eventId, deliver);
+  }
+  const attempt = Promise.resolve().then(deliver);
+  _surfacingChannelIds.set(eventId, attempt);
+  try {
+    const delivered = await attempt;
+    if (delivered) {
+      _deliveredChannelIds.add(eventId);
+      setTimeout(() => _deliveredChannelIds.delete(eventId), CHANNEL_DEDUP_TTL_MS).unref?.();
+      _surfacedEventIds.add(eventId);
+      if (_surfacedEventIds.size > SURFACED_EVENT_IDS_MAX) _surfacedEventIds.delete(_surfacedEventIds.values().next().value);
+    }
+    return { delivered, duplicate: false };
+  } finally {
+    _surfacingChannelIds.delete(eventId);
+  }
+}
+
+export function brokerInboxNotice(payload, inboxStatus = _inboxStatus) {
+  const fromLabel = String(payload.from || 'unknown').replace(/^fleet:/, '');
+  const label = inboxStatus[0].toUpperCase() + inboxStatus.slice(1);
+  return `📬 ${label} message from ${fromLabel}: ${previewForChannel(payload.text)} — ${inboxCallText('read and respond')}`;
+}
+
+async function ensureBrokerInbox() {
+  const agentId = activeAgentId();
+  if (!agentId || (_brokerInbox && _brokerInboxAgentId === agentId)) return;
+  if (_brokerInbox) {
+    const previous = _brokerInbox;
+    _brokerInbox = null;
+    await previous.stop();
+  }
+  const inbox = createBrokerInbox({
+    url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
+    agentId,
+    surface: async payload => (await surfaceChannelEventOnce(payload.event_id,
+      () => deliverChannelNotice(brokerInboxNotice(payload), { event_type: 'chat', from: payload.from }))).delivered,
+    log: line => process.stderr.write(line + '\n'),
+  });
+  _brokerInbox = inbox;
+  _brokerInboxAgentId = agentId;
+  try {
+    await inbox.start();
+  } catch (e) {
+    if (_brokerInbox === inbox) _brokerInbox = null;
+    await inbox.stop();
+    process.stderr.write(`[broker-inbox] not consuming over the broker (old path only): ${e.message}\n`);
+  }
+}
+
+export async function __stopBrokerInboxForTest() {
+  const inbox = _brokerInbox;
+  _brokerInbox = null;
+  _brokerInboxAgentId = null;
+  _surfacedEventIds.clear();
+  await inbox?.stop();
 }
 
 // Register this channel's socket under the current agent id. Called from
@@ -7591,6 +7675,7 @@ function startChannelWS({ bootstrap = false } = {}) {
       loginPromise
         ?.then(() => flushFleetTransport({ limit: 100 }))
         ?.catch(e => process.stderr.write(`[fleet-channel] re-login/flush failed: ${e.message}\n`));
+      void ensureBrokerInbox();
       process.stderr.write(`[fleet-channel] ${reconnect ? 're-' : ''}logged-in ${activeAgentId()}\n`);
     },
     onActivity: () => {
