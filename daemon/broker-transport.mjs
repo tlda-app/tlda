@@ -152,7 +152,24 @@ export function createDaemonBrokerTransport({
     flush,
     async start() {
       const { wsconnect, jetstream } = await loadClient()
-      nc = await wsconnect({ servers: url, name: `tlda-daemon ${daemonKey}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000, waitOnFirstConnect: true })
+      // The first connection is retried here rather than inside the client, so
+      // a daemon that cannot reach the broker says why (refused, TLS, 401 from
+      // /nats) instead of waiting in silence. Said once per distinct reason.
+      let lastError = null
+      for (let attempt = 1; ; attempt++) {
+        if (closed) return
+        try {
+          nc = await wsconnect({ servers: url, name: `tlda-daemon ${daemonKey}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000 })
+          break
+        } catch (error) {
+          if (closed) throw error
+          const message = error?.message || String(error)
+          const delayMs = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000)
+          if (message !== lastError) log.warn?.(`[broker] cannot reach ${redacted} (attempt ${attempt}): ${message}; retrying every ${Math.round(delayMs / 1000)}s up to 30s`)
+          lastError = message
+          await new Promise(resolve => setTimeout(resolve, delayMs))
+        }
+      }
       js = jetstream(nc)
       log.info?.(`[broker] connected to ${redacted} as ${daemonKey}`)
       const frames = nc.subscribe(downSubject(daemonKey))
