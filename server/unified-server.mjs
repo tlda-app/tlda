@@ -8305,8 +8305,12 @@ async function dispatchFleetWsMessage(ws, msg) {
         })
         if (docMatch) tldaFeedback.arm(docMatch[1])
       }
+      // The whole row, not just the mark: the upsert writes `human`, `dead` and
+      // `last_seen` as given, so a partial row turned every new human browser
+      // identity into an agent, and mail to that person was then refused as
+      // having no daemon route.
       await fleetStore.upsertAgent({
-        id: agentId,
+        ...agent,
         metadata: { ...(agent.metadata || {}), mintSubscriptionsWrittenAt: now },
       })
     }
