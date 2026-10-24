@@ -66,6 +66,8 @@ import { log } from './logger'
 import {
   dotOwner,
   figureScreenCorners,
+  type OjsVariableLike,
+  publishOjsValue,
   waitForValue,
   FIGURE_DESCRIPTORS,
   type FigureDescriptor,
@@ -991,13 +993,11 @@ function attachResolvedFigure(
 
     const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId, fig.key))
     let lastPushedJson = ''
+    // Carries our variable between calls, so a re-attach reuses it rather
+    // than declaring the name a second time.
+    const ownMarks: { variable: OjsVariableLike | null } = { variable: null }
     const defineFresh = (value: DotRow[]) => {
-      try {
-        mainModule.define(marksName, [], () => value)
-      } catch {
-        // A previous attach in this same runtime already defined it.
-        mainModule.redefine(marksName, value)
-      }
+      publishOjsValue(mainModule, marksName, value, ownMarks)
       lastPushedJson = JSON.stringify(value)
     }
     try {
@@ -1054,17 +1054,16 @@ function attachResolvedFigure(
         const json = JSON.stringify(value)
         if (json === lastPushedJson) return
         lastPushedJson = json
+        // One path: publishOjsValue already redefines when the name is
+        // held and takes it when it is not. The redefine-then-define pair
+        // that used to live here was the same decision made twice.
         try {
-          mainModule.redefine(marksName, value)
-        } catch {
-          try {
-            defineFresh(value)
-          } catch (error: unknown) {
-            console.error(`[canvas-marks] ${marksName} push failed`, {
-              shapeId,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
+          defineFresh(value)
+        } catch (error: unknown) {
+          console.error(`[canvas-marks] ${marksName} push failed`, {
+            shapeId,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
       }
     }

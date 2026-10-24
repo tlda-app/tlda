@@ -29,6 +29,7 @@ const {
   dotOwner,
   waitForValue,
   figureScreenCorners,
+  publishOjsValue,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -537,6 +538,86 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     cancel()
     c.tick(60)
     equal(attached, false, 'a torn-down wait never attaches to a dead frame')
+  }
+}
+
+// --- taking an OJS name without poisoning it -------------------------
+// Observable does not throw on a duplicate name: it resolves BOTH
+// variables to "defined more than once". So a resolver that calls define
+// on a name the page already holds breaks it rather than taking it over,
+// which is why the Candy slide could not carry its own candy_marks = []
+// empty state and had to hide every OJS error instead.
+{
+  // A stub with Observable's actual semantics: define appends (duplicates
+  // are allowed and are the bug), redefine throws when nothing holds the
+  // name, and a variable from variable() appends when first defined.
+  const makeModule = () => {
+    const defs: { name: string; value: unknown }[] = []
+    return {
+      defs,
+      define(name: string, _inputs: string[], definition: () => unknown) {
+        defs.push({ name, value: definition() })
+      },
+      redefine(name: string, value: unknown) {
+        const hit = defs.find(d => d.name === name)
+        if (!hit) throw new Error(name + ' is not defined')
+        hit.value = value
+      },
+      variable() {
+        return {
+          define(name: string, _inputs: string[], definition: () => unknown) {
+            defs.push({ name, value: definition() })
+          },
+        }
+      },
+    }
+  }
+  const live = (m: { defs: { name: string }[] }, name: string) =>
+    m.defs.filter(d => d.name === name).length
+
+  // THE REGRESSION TEST: the page carries a fallback, then the resolver
+  // attaches. Exactly one definition must survive, holding the rows.
+  {
+    const mod = makeModule()
+    mod.define('candy_marks', [], () => [])
+    equal(live(mod, 'candy_marks'), 1, 'page fallback is the only definition')
+    const rows = [{ j: 1, x: 9, y: 1, w: 1 }]
+    publishOjsValue(mod, 'candy_marks', rows, { variable: null })
+    equal(live(mod, 'candy_marks'), 1, 'still exactly one definition -- not poisoned')
+    equal(mod.defs.find(d => d.name === 'candy_marks')!.value, rows, 'and it holds the rows')
+  }
+
+  // No page fallback: the resolver takes the name itself.
+  {
+    const mod = makeModule()
+    const own: { variable: unknown } = { variable: null }
+    const rows = [{ j: 1, x: 2, y: 0, w: 0 }]
+    publishOjsValue(mod, 'candy_marks', rows, own as never)
+    equal(live(mod, 'candy_marks'), 1, 'took the free name')
+    equal(own.variable !== null, true, 'kept its own variable handle')
+  }
+
+  // Re-attach must reuse the handle, never declare the name twice.
+  {
+    const mod = makeModule()
+    const own: { variable: unknown } = { variable: null }
+    publishOjsValue(mod, 'candy_marks', [{ j: 1, x: 1, y: 0, w: 0 }], own as never)
+    const first = own.variable
+    publishOjsValue(mod, 'candy_marks', [{ j: 2, x: 5, y: 1, w: 1 }], own as never)
+    publishOjsValue(mod, 'candy_marks', [{ j: 3, x: 7, y: 1, w: 0 }], own as never)
+    equal(live(mod, 'candy_marks'), 1, 'three pushes, still one definition')
+    equal(own.variable, first, 'reused the same variable handle')
+    const held = mod.defs.find(d => d.name === 'candy_marks')!.value as { j: number }[]
+    equal(held[0].j, 3, 'holds the latest value')
+  }
+
+  // Two figures on one page keep separate names.
+  {
+    const mod = makeModule()
+    publishOjsValue(mod, 'berkeley_marks', [{ j: 1 }], { variable: null })
+    publishOjsValue(mod, 'candy_marks', [{ j: 2 }], { variable: null })
+    equal(live(mod, 'berkeley_marks'), 1, 'berkeley has one')
+    equal(live(mod, 'candy_marks'), 1, 'candy has one')
   }
 }
 

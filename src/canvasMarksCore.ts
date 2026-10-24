@@ -355,6 +355,50 @@ export function figureScreenCorners(
   }
 }
 
+/**
+ * The slice of Observable's runtime this file needs. Declared here rather
+ * than cast away, so the two calls below are checked.
+ */
+export type OjsVariableLike = {
+  define: (name: string, inputs: string[], definition: () => unknown) => unknown
+}
+export type OjsModuleLike = {
+  define: (name: string, inputs: string[], definition: () => unknown) => unknown
+  redefine: (name: string, value: unknown) => unknown
+  variable: () => OjsVariableLike
+}
+
+/**
+ * Put a value under an OJS name, superseding whatever holds it.
+ *
+ * REDEFINE FIRST. Observable does not throw when a name is declared twice:
+ * it resolves BOTH variables to "defined more than once", so a second
+ * `define` poisons the name rather than taking it over. Defining first and
+ * falling back to redefine -- which this replaces -- therefore had its
+ * cases backwards, and the catch it relied on never ran. It is why a page
+ * could not carry its own `<figure>_marks = []` empty state: the resolver
+ * broke it on attach instead of superseding it.
+ *
+ * `redefine` DOES throw when nothing holds the name, which is the signal
+ * that this caller owns it. `own` carries that variable between calls so a
+ * re-attach reuses it instead of declaring a second one.
+ */
+export function publishOjsValue(
+  mod: OjsModuleLike,
+  name: string,
+  value: unknown,
+  own: { variable: OjsVariableLike | null },
+): void {
+  try {
+    mod.redefine(name, value)
+    return
+  } catch {
+    // Nothing holds the name yet; fall through and take it.
+  }
+  if (!own.variable) own.variable = mod.variable()
+  own.variable.define(name, [], () => value)
+}
+
 export function waitForValue<T>(
   probe: () => T | null | undefined,
   onReady: (value: T) => void,
