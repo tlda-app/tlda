@@ -81,9 +81,12 @@ machine's account context, with the prompt on stdin, and claims the agent the
 new session will join as, under `<name>`. It prints the agent id and the session
 URL. The session joins as above when it starts, which needs an account default
 environment that sets `TLDA_CLOUD_MACHINE` and runs `setup.sh`. A refusal
-(unconfigured machine, a name already held) starts no session, and a CLI that
-reports no new session claims no row; the error carries its exit status and
-output.
+(unconfigured machine, a name already held or being launched) starts no
+session, and a CLI that reports no new session claims no row; the error carries
+its exit status and its error field, or a bounded excerpt of its output. A CLI
+that gives no answer is reported as an unknown outcome, and a created session
+whose claim fails is reported with its session URL and agent id. Nothing is
+retried.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:

@@ -389,7 +389,7 @@ test('`tlda agent mint-cloud` starts a session under the machine account, names 
     assert.equal(d.recorded().length, 2, 'a refused launch never reaches the CLI')
     const failed = cli('failed-worker', '--machine', MACHINE, '--prompt', 'FAIL please')
     assert.notEqual(failed.status, 0)
-    assert.match(failed.stderr + failed.stdout, /did not report a new session \(exit 1; stdout "\{\\"ok\\":false,\\"error\\":\\"stand-in refused\\"\}\\n"; stderr ""\)/)
+    assert.match(failed.stderr + failed.stdout, /did not report a new session \(exit 1; ok=false error="stand-in refused"\)/)
     await d.seed(async store => assert.deepEqual(await store.getLiveAgentsByFriendlyName('failed-worker'), [], 'a failed launch claims no row'))
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
