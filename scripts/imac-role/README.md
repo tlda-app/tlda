@@ -32,9 +32,15 @@ tlda config apply --only imac-role --from /private/path/reviewed-server.yaml --d
 tlda config apply --only imac-role --from /private/path/reviewed-server.yaml
 ```
 
-The file is the proposed testing server configuration. This path accepts only
-new hosted bindings using an existing Claude account and credential variable;
-it preserves every existing binding and all other configuration. It writes the
+The file is the proposed testing server configuration. This path accepts the
+guarded hosted additions/enrollment and staged cloud migration, or a separate
+`diskHealth`-only change. Disk health changes preserve every other parsed field,
+including all hosted bindings and cloud machines; mixing changes is refused.
+Only `alertsEnabled` and `intervalMs` are supported (30,000–3,600,000 milliseconds);
+thresholds and recipients remain fixed. Removing `diskHealth` restores defaults:
+alerts disabled, 60,000 milliseconds. Declared/installed disk settings must match
+before apply, and full installed configuration readback remains required after
+startup and rollback. It writes the
 authority inside the apply operation, retains its exact previous bytes in the
 private apply log directory, and uses the installed role stop/start scripts.
 All six service loops restart. Failed startup or verification restores the old

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateHostedRoleAddition, validateCloudRoleMigration, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -125,6 +125,55 @@ test('role apply refuses changes outside the approved owner binding addition', (
     d => { delete d.hostedEvents.bindings[1].claudeCloud },
   ]
   for (const change of cases) { const d = desired(); change(d); assert.throws(() => validateHostedRoleAddition(before, d)) }
+})
+
+test('disk-only apply admits enable, disable, interval bounds and removal to defaults', () => {
+  const enabled = { ...structuredClone(before), diskHealth: { alertsEnabled: true, intervalMs: 60_000 } }
+  for (const [old, next] of [
+    [before, enabled],
+    [enabled, { ...enabled, diskHealth: { alertsEnabled: false } }],
+    [enabled, { ...enabled, diskHealth: { intervalMs: 30_000 } }],
+    [enabled, { ...enabled, diskHealth: { intervalMs: 3_600_000 } }],
+    [enabled, before],
+  ]) assert.deepEqual(validateMacRoleConfigChange(old, next), { added: [], diskHealthChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(enabled, structuredClone(enabled)), { added: [] })
+})
+
+test('disk-only apply rejects invalid settings and configurable thresholds or recipients', () => {
+  for (const diskHealth of [null, [], { alertsEnabled: 'true' }, { intervalMs: 29_999 },
+    { intervalMs: 3_600_001 }, { intervalMs: 30_000.5 }, { intervalMs: null },
+    { thresholds: [10e9, 5e9] }, { recipients: ['app-owner-night', 'chief-mini-opus'] }]) {
+    assert.throws(() => validateMacRoleConfigChange(before, { ...before, diskHealth }), /diskHealth/)
+  }
+})
+
+test('disk changes cannot accompany any unrelated field, hosted additions or migration stage', () => {
+  const old = cloudDesired()
+  for (const mutate of [
+    c => { c.tokenGating = false },
+    c => { c.appName = 'changed' },
+    c => { c.hostedEvents.bindings.push(binding('fleet:extra', 'session_extra')) },
+    c => { c.hostedEvents.bindings.shift() },
+    c => { delete c.cloudMachines },
+    c => { c.hostedEvents.callbackOrigins.push('https://example.com') },
+  ]) {
+    const next = { ...structuredClone(old), diskHealth: { alertsEnabled: true } }
+    mutate(next)
+    assert.throws(() => validateMacRoleConfigChange(old, next), /preserve every unrelated/)
+  }
+  assert.throws(() => validateMacRoleConfigChange(openaiDesired(), {
+    ...cloudDesired(), diskHealth: { alertsEnabled: true },
+  }), /preserve every unrelated/)
+})
+
+test('apply dispatcher preserves hosted and staged migration decisions', () => {
+  assert.deepEqual(validateMacRoleConfigChange(before, desired()), { added: validateHostedRoleAddition(before, desired()) })
+  const old = openaiDesired(), machine = cloudDesired()
+  // cloudDesired also carries the existing endpoint exposure flag.
+  old.exposeHostedEndpoint = machine.exposeHostedEndpoint
+  assert.deepEqual(validateMacRoleConfigChange(old, machine), validateCloudRoleMigration(old, machine))
+  const removed = structuredClone(machine); removed.hostedEvents.bindings.shift()
+  assert.deepEqual(validateMacRoleConfigChange(machine, removed), validateCloudRoleMigration(machine, removed))
 })
 
 test('role apply verifies the requested state before claiming success', async () => {

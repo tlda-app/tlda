@@ -72,6 +72,21 @@ export function validateCloudRoleMigration(before, after) {
   return { added: [], removed, addedMachines }
 }
 
+export function validateMacRoleConfigChange(before, after) {
+  if (!isDeepStrictEqual(before.diskHealth, after.diskHealth)) {
+    validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+    const { diskHealth: _oldDisk, ...oldRest } = before
+    const { diskHealth: _newDisk, ...newRest } = after
+    if (!isDeepStrictEqual(oldRest, newRest)) throw new Error('Disk health apply must preserve every unrelated role setting')
+    return { added: [], diskHealthChanged: true }
+  }
+  const cloudMigration = !isDeepStrictEqual(before.cloudMachines, after.cloudMachines)
+    || before.hostedEvents?.bindings.some(binding => !after.hostedEvents?.bindings.some(row => row.recipientId === binding.recipientId))
+  return cloudMigration
+    ? validateCloudRoleMigration(before, after)
+    : { added: validateHostedRoleAddition(before, after) }
+}
+
 export async function transitionMacRoleConfig({ install, stop, start, verify, restore }) {
   await install()
   try {
@@ -186,14 +201,11 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const installed = join(role, 'data/tlda-config/server.yaml')
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const cloudMigration = !isDeepStrictEqual(oldConfig.cloudMachines, newConfig.cloudMachines)
-    || oldConfig.hostedEvents?.bindings.some(binding => !newConfig.hostedEvents?.bindings.some(row => row.recipientId === binding.recipientId))
-  const { added, removed = [], addedMachines = [] } = cloudMigration
-    ? validateCloudRoleMigration(oldConfig, newConfig)
-    : { added: validateHostedRoleAddition(oldConfig, newConfig) }
+  const { added, removed = [], addedMachines = [], diskHealthChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
+  if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
   const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
   const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
   for (const binding of newConfig.hostedEvents.bindings) {
@@ -202,6 +214,7 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const rows = !isDeepStrictEqual(oldConfig, newConfig) ? [{ source, installed, before, after }] : []
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
+  if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
   for (const binding of newConfig.hostedEvents.bindings) {
     if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
