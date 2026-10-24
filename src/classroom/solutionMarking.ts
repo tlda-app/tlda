@@ -129,6 +129,8 @@ export interface SolutionMarkingOptions {
   onContext?: (exerciseId: string, navigation: MarkingNavigation) => void
   /** Refuse a user switch while marked work is still being recorded/saved. */
   canSelectStudent?: () => boolean | Promise<boolean>
+  /** Grade completion may advance only the still-active, idle marking context. */
+  canAdvance?: (navigation: MarkingNavigation) => boolean
   /**
    * The pick itself, called INSIDE the click, before anything is fetched.
    *
@@ -719,7 +721,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
         if (disposed || selecting || selectedId !== studentId) return
         selecting = true
         try {
-          if (!await save() || disposed || selectedId !== studentId) return
+          if (!await save() || disposed || selectedId !== studentId || options.canAdvance?.(navigation) === false) return
           const submitted = choiceRows().filter(row => row.has)
           const index = submitted.findIndex(row => row.studentId === studentId)
           const next = index >= 0 ? submitted[index + 1] : undefined

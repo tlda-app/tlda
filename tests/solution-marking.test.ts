@@ -1045,3 +1045,44 @@ for (const status of [200, 500]) {
     }
   })
 }
+
+test('grade completion cannot advance an old exercise after the same student starts writing on another', async () => {
+  const doc = chapter()
+  const panel = doc.createElement('div')
+  doc.body.append(panel)
+  let context: MarkingNavigation | undefined
+  let writing = false
+  const picked: string[] = []
+  const hidden: string[] = []
+  const { remove } = installSolutionMarking(doc, {
+    answersFor: answersFor(doc, ['ana', 'bo']),
+    onContext: (_id, nav) => { context = nav },
+    canSelectStudent: () => !writing,
+    canAdvance: nav => context === nav && !writing,
+    onPick: (id, answer) => { picked.push(`${id}/${answer.studentId}`) },
+    onHide: id => { hidden.push(id) },
+  })
+  chromeFor(doc, 0).querySelector<HTMLButtonElement>('.tlda-marking-pick-button')!.click()
+  const first = context!
+  await first.openList(panel)
+  await pickRow(panel, 'ana')
+  let finish!: (saved: boolean) => void
+  const grading = first.saveAndNext('ana', () => new Promise(resolve => { finish = resolve }))
+  chromeFor(doc, 1).querySelector<HTMLButtonElement>('.tlda-marking-pick-button')!.click()
+  const second = context!
+  await second.openList(panel)
+  // The list is rehosted into the panel; choose the second list's actual row.
+  const lists = panel.querySelectorAll('.tlda-marking-pick-list')
+  await pickRow(lists[lists.length - 1] as HTMLElement, 'ana')
+  writing = true
+  const hiddenBeforeGrade = [...hidden]
+  finish(true)
+  await grading
+  await settle()
+  assert.deepEqual(picked, ['exr-a/ana', 'exr-b/ana'])
+  assert.deepEqual(hidden, hiddenBeforeGrade, 'new writing must not be hidden by old grade completion')
+  assert.deepEqual(first.position(), { index: 0, total: 2 })
+  assert.deepEqual(second.position(), { index: 0, total: 2 })
+  assert.equal(context, second)
+  remove()
+})

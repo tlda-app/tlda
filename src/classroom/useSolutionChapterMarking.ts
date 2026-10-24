@@ -122,6 +122,7 @@ export function useSolutionChapterMarking(
   // exercise's entry; picking the shown student again removes it.
   const [activePairs, setActivePairs] = useState<ActiveMarkingPair[]>([])
   const [context, setContext] = useState<{ exerciseId: string; navigation: MarkingNavigation } | null>(null)
+  const contextRef = useRef<typeof context>(null)
   const [error, setError] = useState('')
   const [waiting, setWaiting] = useState(false)
   const retryRef = useRef<() => void>(() => {})
@@ -210,11 +211,15 @@ export function useSolutionChapterMarking(
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForExercise,
             canSelectStudent: saveSticky,
+            canAdvance: navigation => contextRef.current?.navigation === navigation && getStickySession().status === 'idle',
             onContext: (exerciseId, navigation) => {
               void (async () => {
                 const current = getStickySession()
                 if (current.status !== 'idle' && current.marks?.problemId !== `ans-${exerciseId}` && !await saveSticky()) return
-                if (!cancelled) setContext({ exerciseId, navigation })
+                if (!cancelled) {
+                  contextRef.current = { exerciseId, navigation }
+                  setContext(contextRef.current)
+                }
               })()
             },
             // A pick shows saved feedback, or opens writable copies.
@@ -225,6 +230,7 @@ export function useSolutionChapterMarking(
             },
             onHide: exerciseId => {
               showMarkingStudent(`ans-${exerciseId}`, null)
+              if (contextRef.current?.exerciseId === exerciseId) contextRef.current = null
               setContext(current => current?.exerciseId === exerciseId ? null : current)
             },
             onSelectStudent: studentId => {
@@ -313,6 +319,7 @@ export function useSolutionChapterMarking(
       retryRef.current = () => {}
       window.removeEventListener(CLASSROOM_SESSION_READY, refresh)
       setActivePairs([])
+      contextRef.current = null
       setContext(null)
       stop?.()
       for (const remove of removers) remove()
