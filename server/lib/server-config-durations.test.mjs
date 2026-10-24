@@ -58,9 +58,9 @@ test('the deployment configs this repo ships actually load', () => {
 })
 
 // `notifications.ackTimeout` was the deadline of the old acknowledged notice,
-// which the broker replaced. A config still carrying it is refused, so a stale
-// copy cannot sit there looking like it does something.
-test('the retired notifications key is refused', () => {
-  assert.throws(() => validateServerConfigTopLevel({ notifications: { ackTimeout: '5s' } }, 'server.yaml'), /unknown key\(s\): notifications/)
-  assert.doesNotThrow(() => validateServerConfigTopLevel({ uploadDir: '/tmp/x' }, 'server.yaml'))
+// which the broker replaced. For one release a config still carrying it loads,
+// so the file in place at the cutover starts the new server; nothing reads it.
+test('the retired notifications key is tolerated, with its old shape, for one release', () => {
+  assert.doesNotThrow(() => validateServerConfigTopLevel({ notifications: { ackTimeout: '5s' } }, 'server.yaml'))
+  assert.throws(() => validateServerConfigTopLevel({ notifications: { ackTimeout: 5 } }, 'server.yaml'), /ackTimeout/)
 })

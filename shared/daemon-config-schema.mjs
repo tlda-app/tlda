@@ -127,10 +127,10 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // daemon.yaml because the server is not allowed to read daemon.yaml, and
   // minting happens on the server.
   'subscriptions',
-  // How long the server waits for an agent's MCP to acknowledge a notification
-  // before reporting the symptom to that agent's daemon. `{ ackTimeout: '5s' }`.
-  // The one rule the notification path runs, and a server setting, so it lives
-  // here rather than in a source constant or an environment variable.
+  // Retired with the acknowledged notice the broker replaced
+  // (docs/messaging-broker.md): nothing reads it. Accepted for one release so
+  // the server.yaml in place at the broker cutover still loads; removed once
+  // that file no longer carries it.
   'notifications',
   // Optional server-owned email notification transport. Contact bindings stay
   // private here; roster and chat APIs expose only delivery state.
@@ -179,17 +179,6 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // wiped markdown-chip files out from under their chips. Absent = this machine's
   // ~/.config/tlda/uploads, which is correct where nothing is ephemeral.
   'uploadDir',
-  // The one rule the notification path runs: no MCP ack within
-  // notifications.ackTimeout -> report the symptom to that agent's daemon. It is
-  // a server setting, so it lives here rather than in code or an environment
-  // variable — see docs/notifications-and-liveness.md §"The timeout is
-  // configuration, not code".
-  //
-  // THIS ENTRY IS LOAD-BEARING AND WAS MISSING THE FIRST TIME. Unknown top-level
-  // keys throw in validateTopLevelKeys, and loadServerConfig() runs at module
-  // scope in unified-server.mjs, so a deployment declaring `notifications:`
-  // without this line does not misbehave — the server does not start at all.
-  'notifications',
   // Turn token auth off entirely. True where the server is gated at the NETWORK
   // layer instead — the Fly boxes sit behind Tailscale, and the tailnet IS the
   // auth posture (Skip's chosen model).
@@ -358,12 +347,8 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
       throw new Error(`${label}: "${key}" must be a boolean`)
     }
   }
-  // Refused at load, for the same reason `subscriptions` is: a typo here makes
-  // the server wait a length of time nobody chose before it reports a symptom,
-  // and the unit rule is the whole point of the value — a bare `2` is an error,
-  // not a default in some unit the reader has to guess. The grammar is checked
-  // here rather than only at the point of use so a bad value cannot reach a
-  // running server.
+  // The retired `notifications` section keeps its old shape check while it is
+  // tolerated, so a file that loaded before the cutover loads after it.
   if (config.notifications !== undefined) {
     if (!isRecord(config.notifications)) {
       throw new Error(`${label}: "notifications" must be an object, e.g. { ackTimeout: 2s }`)
