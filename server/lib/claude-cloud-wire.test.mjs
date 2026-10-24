@@ -27,7 +27,7 @@ const parseCloudNotice = text => {
 }
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
-async function deployment({ mockDocumentView = false } = {}) {
+async function deployment({ mockDocumentView = false, preload = null } = {}) {
   const state = mkdtempSync(join(tmpdir(), 'tlda-claude-cloud-wire-'))
   const configDir = join(state, 'config'); mkdirSync(configDir)
   const account = join(state, 'account'); mkdirSync(account)
@@ -71,6 +71,11 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
 }
 `)
     nodeArgs = ['--experimental-test-module-mocks', '--import=' + preload]
+  }
+  if (preload) {
+    const file = join(state, 'preload.mjs')
+    writeFileSync(file, preload)
+    nodeArgs = [...nodeArgs, '--import=' + file]
   }
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
   const configure = (bindings, extra = {}) => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}), ...extra }))
@@ -440,6 +445,32 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     for (const child of children) child.kill('SIGTERM')
     await d.cleanup()
   }
+})
+
+test('a login that lands while a person register is pending does not survive the register', { timeout: 60000 }, async () => {
+  // The register's store write is held so the login runs inside it; frames on
+  // one socket are handled concurrently, so this ordering occurs in production.
+  const d = await deployment({ preload: `import { FleetStore } from ${JSON.stringify(join(repo, 'server/lib/fleet-store.mjs'))}
+const upsert = FleetStore.prototype.upsertAgent
+FleetStore.prototype.upsertAgent = async function (agent, ...rest) {
+  if (agent?.id === 'fleet:slow-human' && agent.human) await new Promise(done => setTimeout(done, 1500))
+  return upsert.call(this, agent, ...rest)
+}
+` })
+  const MACHINE = 'claude-cloud-wire'
+  try {
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    await d.seed(store => store.upsertAgent({ id: 'fleet:person', friendly_name: 'person', human: true, dead: false }))
+    const rpc = await d.start()
+    const register = rpc('register', { agent_id: 'fleet:slow-human', name: 'slow-human', human: true })
+    await sleep(300)
+    await rpc('login', { name: 'person' })
+    await register
+    await assert.rejects(rpc('cloud-launch', { machine: MACHINE, name: 'raced-worker', prompt: 'x' }), /refused: cloud-launch requires a connection logged in/)
+    assert.equal(d.recorded().length, 0, 'no session was started')
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log(); throw error
+  } finally { await d.cleanup() }
 })
 
 test('one owner token routes two sessions, preserves the old seat and refuses unknown or absent sessions', { timeout: 60000 }, async () => {

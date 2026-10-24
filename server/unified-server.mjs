@@ -8638,6 +8638,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       if (agent.human) {
         ws._tldaAgentId = null
+        // Cleared again at the rebinding itself: a login that ran while the
+        // store write above was pending set a principal this socket no longer
+        // speaks for.
+        ws._tldaLaunchPrincipal = null
         humanPresence.attach(ws, agent.id)
       }
     } catch (e) {
