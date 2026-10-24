@@ -124,6 +124,10 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   mkdirSync(configDir, { recursive: true })
   const natsPort = await unusedPort()
   const natsUrl = `nats://127.0.0.1:${natsPort}`
+  writeFileSync(join(configDir, 'daemon.yaml'), [
+    'environments:', '  default: notification-symptom-test', '  values:', '    notification-symptom-test:',
+    '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""', '',
+  ].join('\n'))
   writeFileSync(join(configDir, 'server.yaml'), ['broker:', `  url: ${natsUrl}`, '  maxBytes: 8388608', '  maxAge: 2h', '  duplicateWindow: 2m', ''].join('\n'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
@@ -198,8 +202,10 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
     reader?.stop()
     await nc?.close().catch(() => {})
     daemonWs?.close(); senderWs?.close()
-    child.kill('SIGTERM')
-    await new Promise(resolve => child.once('exit', resolve))
+    if (child.exitCode == null && child.signalCode == null) {
+      child.kill('SIGTERM')
+      await new Promise(resolve => child.once('exit', resolve))
+    }
     nats.kill('SIGKILL')
     removeTempDir(dir)
   }
