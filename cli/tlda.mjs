@@ -278,7 +278,7 @@ const COMMAND_HELP = {
 
 COMMAND_HELP.classroom += '\n\n  Identity options:\n    --instructor-preferred-name  Required. Course-owned classroom display name.\n    --instructor-pronouns        Optional free-text pronouns; pass an empty value to clear.\n    --instructor-login           Required. University login the first instructor row is minted under.'
 COMMAND_HELP.classroom += '\n\n  Return to marking:\n    tlda classroom login --course <id> [--assignment <id>] [--login <instructor university login>]\n    Omit --assignment only when the course has one assignment with a solution book destination.'
-COMMAND_HELP.config += '\n\n  On the installed iMac role, --only imac-role --config <reviewed-server.yaml>\n  applies additional Claude hosted bindings with the existing owner credential.\n  --dry-run shows the plan. Applying restarts all six installed role loops.'
+COMMAND_HELP.config += '\n\n  On the installed iMac role, --only imac-role --from <reviewed-server.yaml>\n  applies additional Claude hosted bindings with the existing owner credential.\n  --dry-run shows the plan. Applying restarts all six installed role loops.'
 
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
@@ -2773,7 +2773,7 @@ async function cmdConfigApply() {
   const applyLog = beginConfigApplyLog(CONFIG_DIR)
   if (getFlag('only') === 'imac-role') {
     const { applyMacRoleConfig } = await import('./lib/config-apply-mac-role.mjs')
-    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('config'), dryRun: hasFlag('dry-run'), applyLog })
+    await applyMacRoleConfig({ role: join(homedir(), 'apps/tlda'), file: getFlag('from'), dryRun: hasFlag('dry-run'), applyLog })
     return
   }
   requireLaunchd()

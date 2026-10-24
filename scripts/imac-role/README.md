@@ -28,8 +28,8 @@ For an approved additional Claude session under an existing owner's credential,
 run the installed CLI from the role's canonical checkout:
 
 ```sh
-tlda config apply --only imac-role --config /private/path/reviewed-server.yaml --dry-run
-tlda config apply --only imac-role --config /private/path/reviewed-server.yaml
+tlda config apply --only imac-role --from /private/path/reviewed-server.yaml --dry-run
+tlda config apply --only imac-role --from /private/path/reviewed-server.yaml
 ```
 
 The file is the proposed testing server configuration. This path accepts only
