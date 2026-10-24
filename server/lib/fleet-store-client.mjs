@@ -28,6 +28,7 @@ const AGENT_RESULT_SHAPE = {
   getAgent: 'one',
   findAgent: 'one',
   getAgentsByIds: 'many',
+  getAgentsByCloudSession: 'many',
   getAgentsByDaemonKey: 'many',
   getLiveAgentsByFriendlyName: 'many',
   getAliveAgents: 'many',

@@ -34,8 +34,7 @@ writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
 EOF
 
 # join.mjs reads TLDA_FLEET_SERVER and TLDA_CLOUD_MACHINE from the environment
-# and joins the fleet as an ordinary agent under the session's own id; without
-# TLDA_CLOUD_MACHINE it runs the hosted bridge, which uses TLDA_HOSTED_TOKEN.
+# and joins the fleet as an ordinary agent under the session's own id.
 # Only its proxy is fixed here: it talks to the tailnet
 # server alone, through tailscaled, not through the sandbox's egress proxy.
 claude mcp remove tlda --scope user >/dev/null 2>&1 || true

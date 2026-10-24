@@ -56,18 +56,17 @@ async function waitForServer(server, { waitMs = CONNECT_WAIT_MS, now = Date.now,
 
 export async function joinFleet(settings, { register } = {}) {
   const { wsCloudIdentity, wsMintShell } = register || await import('../../agent-launch/register.mjs')
-  const { fleetId, joined } = await wsCloudIdentity(settings.sessionId)
-  // A session's first join mints its row (with the default subscriptions);
-  // every later join only logs in, so its subscriptions stay as it left them.
-  if (!joined) await wsMintShell({ fleetId, name: settings.name, kind: 'claude', machineId: settings.machine, envName: settings.envName, metadata: { cloud_session_id: settings.sessionId } })
+  const { fleetId, joined } = await wsCloudIdentity(settings.sessionId, settings.machine)
+  // A session's first join reserves its row under its machine, with the default
+  // subscriptions; every later join only logs in, so its subscriptions stay as
+  // it left them.
+  if (!joined) await wsMintShell({ fleetId, name: settings.name, kind: 'claude', machineId: settings.machine, envName: settings.envName,
+    metadata: { cloud_session_id: settings.sessionId, cloud_machine: settings.machine } })
   return { fleetId, joined }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // Without an account cloud machine this session keeps its configured hosted
-  // binding, unchanged, until it is given one.
-  if (!process.env.TLDA_CLOUD_MACHINE) await (await import('../hosted-mcp-bridge.mjs')).runBridge()
-  else try {
+  try {
     const settings = cloudJoinSettings()
     const configDir = join(homedir(), '.config', 'tlda-cloud')
     writeCloudConfig(configDir, settings)

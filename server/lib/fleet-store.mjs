@@ -1919,6 +1919,7 @@ export class FleetStore {
     this._AGENT_JOIN = AGENT_JOIN;
     this._getAgent = this.db.prepare(`SELECT ${AGENT_SELECT} ${AGENT_JOIN} WHERE agents.id = ?`);
     // A daemon's agents are the ones it most recently reported as its own.
+    this._getAgentsByCloudSession = this.db.prepare(`SELECT ${AGENT_SELECT} ${AGENT_JOIN} WHERE json_extract(agents.metadata, '$.cloud_session_id') = @session`);
     this._getAgentsByDaemonKey = this.db.prepare(`SELECT ${AGENT_SELECT} ${AGENT_JOIN} WHERE agents.dead = 0 AND agents.id IN (SELECT agent_id FROM agent_daemon_routes WHERE daemon_key = @daemonKey)`);
     // No ORDER BY: among several dead rows sharing one friendly_name (death frees
     // the name, so repeats accumulate) `.get()` returns whichever row the query
@@ -3931,6 +3932,13 @@ export class FleetStore {
   getAgentsByDaemon(machineId, envName) {
     if (!machineId || !envName) return [];
     return this.getAgentsByDaemonKey(`${machineId}:${envName}`);
+  }
+
+  // Every row, live or dead, that recorded joining from this cloud session.
+  getAgentsByCloudSession(session) {
+    if (!session) return [];
+    return this._getAgentsByCloudSession.all({ session: String(session) })
+      .map(r => this.projectAgentDaemonRoute(this._hydrateAgent(r)));
   }
 
   getAgentsByDaemonKey(daemonKey) {

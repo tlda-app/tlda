@@ -394,11 +394,11 @@ async function assignMintedSubscriptions(reserved, subscriptions, { api, timeout
 }
 
 // The fleet identity a Claude cloud session joins under (server: cloud-identity).
-export async function wsCloudIdentity(sessionId, { api = resolveApi(), timeoutMs = 5000 } = {}) {
+export async function wsCloudIdentity(sessionId, machine, { api = resolveApi(), timeoutMs = 5000 } = {}) {
   const requestId = `cloud-identity:${randomUUID()}`
   const peer = 'unbound-cloud-session'
   const wsUrl = `${wsForm(api)}/ws/fleet?agent=${peer}`
-  const result = await wsIdentityAttempt('cloud-identity', requestId, peer, wsUrl, { type: 'cloud-identity', id: requestId, session_id: sessionId }, { api, timeoutMs, attempt: 1 })
+  const result = await wsIdentityAttempt('cloud-identity', requestId, peer, wsUrl, { type: 'cloud-identity', id: requestId, session_id: sessionId, machine }, { api, timeoutMs, attempt: 1 })
   if (!/^fleet:[\w-]+$/.test(result?.agent_id || '')) throw new Error(`cloud-identity returned no fleet id: ${JSON.stringify(result)}`)
   return { fleetId: result.agent_id, joined: result.joined === true }
 }

@@ -13,14 +13,19 @@ export function createCloudMachineWake({ machines = {}, fleetStore, queueCli }) 
     const daemonRoute = await fleetStore.getAgentDaemonRoute(agentId)
     const machine = typeof daemonRoute?.daemon_key === 'string' ? daemonRoute.daemon_key.split(':')[0] : null
     if (!machine || !Object.hasOwn(machines, machine)) return null
-    const session = (await fleetStore.getAgent(agentId))?.metadata?.cloud_session_id
-    return { machine, accountContext: machines[machine].accountContext, sessionId: isCloudSessionId(session) ? session : null }
+    const metadata = (await fleetStore.getAgent(agentId))?.metadata || {}
+    // The route is whatever the agent last logged in with; the account is only
+    // the one its row joined under. A mismatch is reported, never followed.
+    const problem = !isCloudSessionId(metadata.cloud_session_id) ? `agent routed to cloud machine ${machine} carries no joined cloud session`
+      : metadata.cloud_machine !== machine ? `agent routed to cloud machine ${machine} joined under ${JSON.stringify(metadata.cloud_machine ?? null)}`
+        : null
+    return { machine, accountContext: machines[machine].accountContext, sessionId: problem ? null : metadata.cloud_session_id, problem }
   }
 
   async function notify(agentId, source = {}) {
     const target = await route(agentId)
     if (!target) return { ok: false, delivered: false, reason: 'not-a-cloud-machine-agent' }
-    if (!target.sessionId) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: `agent routed to cloud machine ${target.machine} carries no joined cloud session` }
+    if (target.problem) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: target.problem }
     const eventId = await newestUnreadEvent(fleetStore, agentId, source)
     if (!eventId) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: 'no-unread-event' }
     let dispatch

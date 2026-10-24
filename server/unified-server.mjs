@@ -112,7 +112,7 @@ import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireR
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
-import { cloudSessionFleetId, isCloudSessionId, canonicalCloudSession } from '../shared/cloud-session-identity.mjs'
+import { createCloudJoin } from './lib/cloud-join.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
@@ -4075,6 +4075,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
+const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
@@ -8439,17 +8440,11 @@ async function dispatchFleetWsMessage(ws, msg) {
   // The identity a Claude cloud session joins under: the legacy hosted binding
   // that already names it, else the one derived from its session id.
   if (type === 'cloud-identity') {
-    if (!isCloudSessionId(msg.session_id)) { error('cloud-identity requires a cloud session id (session_…)'); return }
-    const legacy = hostedEvents?.recipientForThread(msg.session_id) || null
-    const agentId = legacy || cloudSessionFleetId(msg.session_id)
-    const holder = await fleetStore.getAgent?.(agentId)
-    const held = holder?.metadata?.cloud_session_id
-    const own = !!holder && (agentId === legacy || (typeof held === 'string' && canonicalCloudSession(held) === canonicalCloudSession(msg.session_id)))
-    if (holder && !own) { error(`${agentId} is an existing agent that did not join from cloud session ${msg.session_id}`); return }
-    if (holder?.dead) { error(`${agentId} for cloud session ${msg.session_id} was retired; reanimate it to rejoin`); return }
-    // `joined`: the row is already this session's, so the session logs in
-    // without minting again (a mint re-sends the default subscriptions).
-    reply({ ok: true, agent_id: agentId, joined: !!holder })
+    let identity
+    try { identity = await cloudJoin.identity(msg.session_id, msg.machine) } catch (e) { error(e.message); return }
+    // `joined`: the row is already this session's under this machine, so the
+    // session logs in without a reservation (which re-sends subscriptions).
+    reply({ ok: true, ...identity })
     return
   }
 
@@ -8473,19 +8468,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       agentId = agent_id || mintFleetId()
     }
     if (!agentId) { error('missing id'); return }
-    // A cloud session may only reserve the identity cloud-identity gives it, and
-    // only while that row is its own: a derived id must never take over an
-    // unrelated agent, and a retired one is not revived by its session returning.
-    const cloudSession = isShellReservation ? metadata?.cloud_session_id : undefined
-    if (cloudSession !== undefined) {
-      if (!isCloudSessionId(cloudSession)) { error('metadata.cloud_session_id must be a cloud session id (session_…)'); return }
-      const expectedId = hostedEvents?.recipientForThread(cloudSession) || cloudSessionFleetId(cloudSession)
-      if (agentId !== expectedId) { error(`cloud session ${cloudSession} joins as ${expectedId}, not ${agentId}`); return }
-      const holder = await fleetStore.getAgent?.(agentId)
-      if (holder?.dead) { error(`${agentId} for cloud session ${cloudSession} was retired; reanimate it to rejoin`); return }
-      const held = holder?.metadata?.cloud_session_id
-      if (holder && held !== undefined && held !== null && canonicalCloudSession(String(held)) !== canonicalCloudSession(cloudSession)) { error(`${agentId} belongs to another cloud session`); return }
-      if (holder && (held === undefined || held === null) && agentId !== hostedEvents?.recipientForThread(cloudSession)) { error(`${agentId} is an existing agent that did not join from cloud session ${cloudSession}`); return }
+    // A cloud session may only reserve the identity cloud-identity gives it,
+    // under the machine it joined with; see createCloudJoin.
+    if (isShellReservation && metadata?.cloud_session_id !== undefined) {
+      try { await cloudJoin.claim(agentId, metadata.cloud_session_id, metadata.cloud_machine) } catch (e) { error(e.message); return }
     }
     // Duplicate clients are allowed to coexist. Closing an existing socket here
     // is unsafe because fleet clients such as Todd auto-reconnect on close; two

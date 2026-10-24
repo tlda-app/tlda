@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { hostedBindingOwner, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
-import { canonicalCloudSession } from '../../shared/cloud-session-identity.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
 import { createClaudeCloudDispatcher, newestUnreadEvent } from './claude-cloud-dispatch.mjs'
 
@@ -312,9 +311,6 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
-  // The legacy binding that already names a cloud session, so a session that
-  // later joins as an ordinary agent keeps the identity it was configured under.
-  const recipientForThread = thread => [...bindings.values()].find(binding => binding.claudeCloud && canonicalCloudSession(binding.hostedThreadId) === canonicalCloudSession(thread))?.recipientId || null
-  return { authenticate, authenticateOwner, resolveRequest, recipientForThread, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
+  return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
     tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

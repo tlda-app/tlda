@@ -46,27 +46,43 @@ names the route's environment (default `cloud`).
 
 On startup `scripts/claude-cloud-worker/join.mjs`:
 
-1. asks the server for this session's identity (`cloud-identity`): the legacy
-   `hostedEvents` binding that already names the session, else an id derived
-   from the session id, so every join of one session lands on one row;
+1. asks the server for this session's identity (`cloud-identity`, with its
+   machine): the row that recorded this session, else an id derived from the
+   session id, so every join of one session lands on one row;
 2. on the session's first join, reserves that row with the ordinary
-   `mint-shell` (kind `claude`, `metadata.cloud_session_id`); later joins skip
-   this, so subscriptions stay as the agent left them;
+   `mint-shell` (kind `claude`, `metadata.cloud_session_id` and
+   `metadata.cloud_machine`); later joins skip this, so subscriptions stay as
+   the agent left them;
 3. sets `FLEET_ID` and `FLEET_DAEMON_KEY=claude-cloud-example:cloud` and loads
    the ordinary `mcp-server`, whose login sets the agent's daemon route.
 
-The server refuses a reservation that would put a derived id on a row that
-did not join from that session, and does not revive a retired one.
+The server refuses an unconfigured machine, a rejoin under a different machine
+than the row recorded, a derived id on a row that did not join from that
+session, a session recorded on more than one row, and a retired row. The first
+claim of a derived id is serialized, so two sessions whose ids collide cannot
+both take it.
 
 A chat to the agent queues one notice into its session under the account's
 context, as for a hosted Claude binding, and the receipt reports `queued`. The
 in-session MCP channel is not tried first: a socket can be open while the
-session sits between turns. A cloud route whose row carries no session fails
-with that reason.
+session sits between turns. A cloud route whose row carries no session, or whose
+route names a machine other than the one it joined under, fails with that
+reason.
 
-Without `TLDA_CLOUD_MACHINE`, `join.mjs` runs `scripts/hosted-mcp-bridge.mjs`
-unchanged, so existing bindings keep working until their environment is given
-an account machine.
+Workers that were configured as `hostedEvents` bindings move once, when
+`cloudMachines` is added:
+
+```sh
+node scripts/claude-cloud-worker/migrate-hosted-bindings.mjs          # plan
+node scripts/claude-cloud-worker/migrate-hosted-bindings.mjs --apply  # record
+```
+
+run with the server's `TLDA_CONFIG_DIR`, `TLDA_ENV` and `TLDA_FLEET_DB`. It
+records each Claude binding's session and matching machine on the binding's
+existing agent row, so the session rejoins under the identity it has. Then
+remove those bindings from `server.yaml` and set `TLDA_CLOUD_MACHINE` in their
+environment. `/mcp/hosted` remains the transport for hosted connections that
+are not on the tailnet, such as ChatGPT conversations.
 
 ## Configuration
 

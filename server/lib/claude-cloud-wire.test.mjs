@@ -419,7 +419,7 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
   const d = await deployment()
   const { spawn } = await import('node:child_process')
   const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
-  const MACHINE = 'claude-cloud-wire', JOIN = 'session_joinwire', id = cloudSessionFleetId(JOIN)
+  const MACHINE = 'claude-cloud-wire', OTHER = 'claude-cloud-other', JOIN = 'session_joinwire', id = cloudSessionFleetId(JOIN)
   const children = []
   // The real launcher and the real ordinary MCP server it loads, as setup.sh
   // registers them, against this disposable server. Gating off, as deployed.
@@ -435,7 +435,7 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     assert.fail(`${what} never happened`)
   }
   try {
-    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account }, [OTHER]: { provider: 'claude', accountContext: '/accounts/other' } } })
     await d.seed(async store => {
       await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
       await store.upsertAgent({ id: cloudSessionFleetId('session_taken'), friendly_name: 'unrelated', human: false, dead: false })
@@ -443,7 +443,7 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     })
     const rpc = await d.start()
 
-    assert.deepEqual(await rpc('cloud-identity', { session_id: JOIN }), { ok: true, agent_id: id, joined: false })
+    assert.deepEqual(await rpc('cloud-identity', { session_id: JOIN, machine: MACHINE }), { ok: true, agent_id: id, joined: false })
     const first = launch()
     const read = async () => d.seed(async store => ({ agent: await store.getAgent(id), route: await store.getAgentDaemonRoute(id) }))
     const joined = await until('the session joining and logging in', async () => { const row = await read(); return row.route && !row.agent?.metadata?.shell ? row : null })
@@ -451,6 +451,7 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
     assert.equal(joined.route.daemon_key, `${MACHINE}:cloud`)
     assert.equal(joined.agent.metadata.cloud_session_id, JOIN)
     assert.equal(joined.agent.metadata.kind, 'claude')
+    assert.equal(joined.agent.metadata.cloud_machine, MACHINE)
 
     // A chat queues a turn into the session itself, under the account, even
     // though the agent's MCP socket is open; the receipt says queued, not notified.
@@ -470,10 +471,75 @@ test('a Claude cloud session joins as an ordinary agent over the fleet socket an
 
     // A derived id never takes over a row that is not that session's, and a
     // retired one is not revived by its session coming back.
-    await assert.rejects(rpc('cloud-identity', { session_id: 'not-a-session' }), /cloud session id/)
-    await assert.rejects(rpc('cloud-identity', { session_id: 'session_taken' }), /did not join from cloud session/)
-    await assert.rejects(rpc('cloud-identity', { session_id: 'session_retired' }), /was retired/)
-    await assert.rejects(rpc('mint-shell', { agent_id: 'fleet:test-sender', kind: 'claude', shell: true, metadata: { cloud_session_id: 'session_other' } }), /joins as/)
+    await assert.rejects(rpc('cloud-identity', { session_id: 'not-a-session', machine: MACHINE }), /cloud session id/)
+    await assert.rejects(rpc('cloud-identity', { session_id: JOIN, machine: 'claude-cloud-typo' }), /claude-cloud-typo\W* is not a configured cloud machine/)
+    await assert.rejects(rpc('cloud-identity', { session_id: 'session_taken', machine: MACHINE }), /did not join from cloud session/)
+    await assert.rejects(rpc('cloud-identity', { session_id: 'session_retired', machine: MACHINE }), /was retired/)
+    await assert.rejects(rpc('mint-shell', { agent_id: 'fleet:test-sender', kind: 'claude', shell: true, metadata: { cloud_session_id: 'session_other', cloud_machine: MACHINE } }), /joins as/)
+    // A rejoin cannot move the agent to another account.
+    await assert.rejects(rpc('cloud-identity', { session_id: JOIN, machine: OTHER }), new RegExp(`joined under cloud machine ${MACHINE}, not ${OTHER}`))
+    await assert.rejects(rpc('mint-shell', { agent_id: id, kind: 'claude', shell: true, metadata: { cloud_session_id: JOIN, cloud_machine: OTHER } }), /joined under cloud machine/)
+  } catch (error) {
+    error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally {
+    for (const child of children) child.kill('SIGTERM')
+    await d.cleanup()
+  }
+})
+
+test('a row migrated from a hosted binding rejoins under its own id and is woken as an ordinary cloud agent', { timeout: 120000 }, async () => {
+  const d = await deployment()
+  const { spawn } = await import('node:child_process')
+  const MACHINE = 'claude-cloud-wire', MIGRATED = 'fleet:migrated-worker', SESSION_M = 'session_migratedwire'
+  const children = []
+  const launch = () => {
+    const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: join(d.state, 'home'), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: SESSION_M, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
+    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
+    children.push(child)
+    return child
+  }
+  const until = async (what, check) => {
+    for (let i = 0; i < 200; i++) { const value = await check(); if (value) return value; await sleep(100) }
+    assert.fail(`${what} never happened`)
+  }
+  try {
+    // As migrate-hosted-bindings.mjs --apply leaves it, with the binding removed.
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    await d.seed(async store => {
+      await store.upsertAgent({ id: MIGRATED, friendly_name: 'migrated-worker', human: false, dead: false, metadata: { kind: 'claude', mintSubscriptionsWrittenAt: '2026-10-23T00:00:00.000Z' } })
+      await store.ensureSubscription({ owner: MIGRATED, query: 'to:me', notificationPolicy: 'immediate' })
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+      const { migrateHostedBindings } = await import('../../scripts/claude-cloud-worker/migrate-hosted-bindings.mjs')
+      await migrateHostedBindings({ apply: true, fleetStore: store, log: () => {}, serverConfig: { cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } },
+        hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings: [d.binding(MIGRATED, SESSION_M)] } } })
+    })
+    const subscriptions = async () => d.seed(async store => (await store.getSubscriptionsByOwner(MIGRATED)).map(row => row.query).sort())
+    const before = await subscriptions()
+    const rpc = await d.start()
+
+    assert.deepEqual(await rpc('cloud-identity', { session_id: SESSION_M, machine: MACHINE }), { ok: true, agent_id: MIGRATED, joined: true })
+    const first = launch()
+    const routed = await until('the migrated row logging in', async () => {
+      const route = await d.seed(store => store.getAgentDaemonRoute(MIGRATED))
+      return route?.daemon_key === `${MACHINE}:cloud` ? route : null
+    })
+    assert.ok(routed)
+    assert.match(first.stderrText, new RegExp(`rejoined as ${MIGRATED}`), first.stderrText)
+    assert.equal((await d.seed(store => store.getAgent(MIGRATED))).friendly_name, 'migrated-worker')
+    assert.deepEqual(await subscriptions(), before, 'a rejoin does not re-send default subscriptions')
+
+    const chat = await rpc('chat', { from: 'fleet:test-sender', to: MIGRATED, message: 'Migrated wake.', _tempId: 'cloud-migrated-chat' })
+    const [call] = await d.waitForCalls(1)
+    assert.deepEqual(call.argv, ['-p', '--cloud', SESSION_M, '--output-format', 'json'])
+    assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
+    let traced = []
+    for (let i = 0; i < 100 && !traced.some(entry => /notify$/.test(entry.operation)); i++) {
+      traced = (await (await fetch(d.base + '/api/diagnostics/control-plane-traces?trace_id=' + encodeURIComponent(chat.trace_id), { headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW } })).json()).trace.events
+      await sleep(50)
+    }
+    assert.ok(traced.some(entry => entry.operation === 'cloud-machine.notify'), JSON.stringify(traced.map(entry => entry.operation)))
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error

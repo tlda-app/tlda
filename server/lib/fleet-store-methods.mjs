@@ -70,6 +70,7 @@ export const FLEET_STORE_METHODS = Object.freeze([
   'getAgentNameMap',
   'getAgentSummary',
   'getAgentsByDaemon',
+  'getAgentsByCloudSession',
   'getAgentsByDaemonKey',
   'getAgentsByIds',
   'getAliveAgentCounts',
