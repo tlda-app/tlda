@@ -24,6 +24,7 @@ import {
   readAgentCap, saveAgentCap,
 } from '../shared/config.mjs'
 import { tldaFetch } from '../shared/http-client.mjs'
+import { BOOK_OWNED_REASON, BOOK_OWNED_REMEDY, partitionDropped } from '../shared/dropped-documents.mjs'
 import { daemonLifecycleSocketPath, daemonStateSuffix } from '../shared/daemon-socket-path.mjs'
 import { DEV_COMMANDS } from './lib/dev-commands.mjs'
 import { checkoutRemoteUrl, classSiteRefusal, configuredPublicationTarget, publicationWorkflowInputs, publishFilePreview, publishReviewedClassSite, pushTreeToPreviewBox, remoteIsConfiguredTarget, resolvePreviewMachine, stagePublishedTree } from './lib/publish-class-site.mjs'
@@ -399,11 +400,17 @@ const cyan  = (s) => isTTY ? `\x1b[36m${s}\x1b[0m` : s
 // looking: without it they staged the file, were told the push succeeded, and
 // find out when the document never appears.
 export function printDocumentsNotInRevision(submission) {
-  const dropped = submission?.dropped || []
-  if (!dropped.length) return
-  console.log(yellow(`Not in the revision — tracked, but no document root reaches ${dropped.length === 1 ? 'it' : 'them'}:`))
-  for (const file of dropped) console.log(yellow(`  ${file}`))
-  console.log(dim('  Reference from a document root, or add to the project\'s document roots.'))
+  const { bookOwned, unreached } = partitionDropped(submission?.dropped)
+  if (unreached.length) {
+    console.log(yellow(`Not in the revision — tracked, but no document root reaches ${unreached.length === 1 ? 'it' : 'them'}:`))
+    for (const file of unreached) console.log(yellow(`  ${file}`))
+    console.log(dim('  Reference from a document root, or add to the project\'s document roots.'))
+  }
+  if (bookOwned.length) {
+    console.log(yellow(`Not in the revision — ${BOOK_OWNED_REASON}:`))
+    for (const file of bookOwned) console.log(yellow(`  ${file}`))
+    console.log(dim(`  ${BOOK_OWNED_REMEDY}`))
+  }
 }
 
 function printSubmittedRevision(submission) {

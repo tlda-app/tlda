@@ -880,7 +880,18 @@ export function createGitProjectSync({
         const entry = baseTreeEntries.get(file)
         if (entry && entry.type !== 'tree') revisionEntries.set(file, entry)
       }
-      const dropped = paths.filter(file => DOCUMENT_FILE.test(file) && !revisionEntries.has(file))
+      // Report every path the revision does not carry as the room has it. A
+      // book-owned file of any type (a generator script, `_quarto.yml`) is
+      // dropped when it is new to the item or differs from its base; only
+      // documents are reported for other paths, since a stray data file is not
+      // something a person expected to sync.
+      const dropped = paths.filter(file => {
+        if (isBookLevelPath(file)) {
+          const kept = revisionEntries.get(file)
+          return !kept || kept.sha !== treeEntries.get(file).sha
+        }
+        return DOCUMENT_FILE.test(file) && !revisionEntries.has(file)
+      })
       const index = path.join(archiveDir, 'index')
       const env = { ...process.env, GIT_INDEX_FILE: index }
       await git(['read-tree', '--empty'], { env })

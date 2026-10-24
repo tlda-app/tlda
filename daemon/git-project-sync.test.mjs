@@ -327,10 +327,19 @@ test('project revisions carry base build requirements while filtering ordinary c
   write('_quarto.yml', 'project:\n  type: website\n')
   write('bin/check-book.mjs', 'room edit\n')
   write('shared/book-only.qmd', 'room edit\n')
-  await git(checkout, ['add', '_quarto.yml', 'bin/check-book.mjs', 'shared/book-only.qmd'])
+  write('bin/generate-handout.py', 'print("room only")\n')
+  await git(checkout, ['add', '_quarto.yml', 'bin/check-book.mjs', 'shared/book-only.qmd', 'bin/generate-handout.py'])
   await git(checkout, ['commit', '-m', 'room config edit'])
   const configPresentRoom = (await git(checkout, ['rev-parse', 'HEAD'])).stdout.trim()
-  const configPresentRevision = (await sync.projectRevision(configPresentRoom)).commit
+  const configPresentSubmission = await sync.projectRevision(configPresentRoom)
+  const configPresentRevision = configPresentSubmission.commit
+  // The report names every dropped book-owned path whatever its type: a new
+  // generator script and an edited config, not only .tex/.md/.qmd documents.
+  assert.deepEqual(
+    [...configPresentSubmission.dropped].sort(),
+    ['_quarto.yml', 'bin/check-book.mjs', 'bin/generate-handout.py', 'shared/book-only.qmd'],
+    'dropped book-owned paths are all named, of any file type',
+  )
   assert.equal((await git(checkout, ['show', `${configPresentRevision}:_quarto.yml`])).stdout, 'project:\n  type: book\n')
   assert.equal((await git(checkout, ['show', `${configPresentRevision}:bin/check-book.mjs`])).stdout, 'book checker\n')
   assert.equal((await git(checkout, ['show', `${configPresentRevision}:shared/book-only.qmd`])).stdout, 'book-only shared source\n')

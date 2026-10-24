@@ -54,6 +54,7 @@
 
 import { WebSocket } from 'ws'
 import { ResilientWS } from '../shared/fleet-transport.mjs'
+import { describeDropped } from '../shared/dropped-documents.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -728,8 +729,7 @@ const sourceSync = createGitSyncManager({
   // not raise the per-document sync-error sentinel — nothing is broken, a file
   // is simply not in the project.
   onDocumentsDropped: ({ project, dropped }) => {
-    const them = dropped.length === 1 ? 'it' : 'them'
-    const message = `not in the revision — tracked in the checkout, but no document root reaches ${them}: ${dropped.join(', ')}. Reference ${them} from a document root, or add ${them} to the project's document roots.`
+    const message = describeDropped(dropped)
     log.warn(`${project}: ${message}`)
     sendMsg({ type: 'daemon-warning', project, warning: 'document-not-in-revision', message, dropped })
   },
