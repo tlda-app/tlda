@@ -10931,7 +10931,10 @@ async function dispatchFleetWsMessage(ws, msg) {
       error('unsupported batch notification_policy; use a duration like batch(5m), batch(30s), or batch(1h)'); return
     }
     const docMatch = query.match(/^doc:([^\s]+)$/i)
-    if (!docMatch && (/\b(doc|event|type|since|after|before|agent):/i.test(query) || /\bto:me\b/i.test(query))) {
+    // `to:me` is accepted: the subscription matcher resolves `me` to the owner,
+    // and it is the first slot every new agent is given (MINT_SLOTS). Refusing it
+    // here left identities minted through agent-launch without direct mail.
+    if (!docMatch && /\b(doc|event|type|since|after|before|agent):/i.test(query)) {
       error('unsupported subscription query term: stage-1 supports directional fleet labels or a single doc:<name> query'); return
     }
     if (!docMatch) {
