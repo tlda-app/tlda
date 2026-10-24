@@ -34,7 +34,14 @@ tlda config apply --only imac-role --from /private/path/reviewed-server.yaml
 
 The file is the proposed testing server configuration. This path accepts the
 guarded hosted additions/enrollment and staged cloud migration, or a separate
-`diskHealth`-only change. Disk health changes preserve every other parsed field,
+`diskHealth`-only or `hostedEvents.ownerLabelEnrollment`-only change. The owner
+label policy uses the existing schema and preserves every other hosted setting,
+binding and top-level setting. Its labels are unverified: a bearer holder can
+select another same-owner label or create fresh labels after revocation while
+capacity remains. Source support does not authorize activation; explicit trust
+acknowledgment and action-time approval remain required. See
+[owner label enrollment](../../docs/hosted-owner-label-enrollment.md).
+Disk health changes preserve every other parsed field,
 including all hosted bindings and cloud machines; mixing changes is refused.
 Only `alertsEnabled` and `intervalMs` are supported (30,000–3,600,000 milliseconds);
 thresholds and recipients remain fixed. Removing `diskHealth` restores defaults:

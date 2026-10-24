@@ -63,9 +63,13 @@ Do not delete audit rows to reclaim slots: that would remove revocation evidence
 
 Before activation, independently review the selected template's existing owner,
 credential reference and every scope; obtain acknowledgment of the trust text
-above; select the cap; and use an approved configuration transition. The current
-guarded imac-role apply intentionally does not admit this new policy delta; any
-activation-path extension requires separate review, not a direct-file bypass.
+above; select the cap; and use an approved configuration transition. Guarded
+imac-role apply accepts an isolated `hostedEvents.ownerLabelEnrollment` delta:
+all existing bindings, callback settings and unrelated role settings must remain
+identical. Mixed changes are refused. Existing installed-config drift checks,
+source race checks, full readback and rollback still apply. Review with
+`tlda config apply --only imac-role --from /private/path/reviewed-server.yaml --dry-run`
+before a separately approved actual apply; do not bypass the guard with direct edits.
 This source change edits no deployment configuration and enrolls no real label.
 
 Run `node --test server/lib/hosted-openai-routing.test.mjs` for isolated HTTP,

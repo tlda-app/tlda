@@ -176,6 +176,43 @@ test('apply dispatcher preserves hosted and staged migration decisions', () => {
   assert.deepEqual(validateMacRoleConfigChange(machine, removed), validateCloudRoleMigration(machine, removed))
 })
 
+test('owner label policy apply admits only schema-valid enable, disable, cap and removal changes', () => {
+  const old = openaiDesired()
+  const policy = { enabled: true, templateRecipientId: 'fleet:pm', maxMembers: 50 }
+  const enabled = { ...structuredClone(old), hostedEvents: { ...structuredClone(old.hostedEvents), ownerLabelEnrollment: policy } }
+  const withPolicy = value => ({ ...structuredClone(old), hostedEvents: { ...structuredClone(old.hostedEvents), ownerLabelEnrollment: value } })
+  for (const [before, after] of [
+    [old, enabled], [enabled, withPolicy({ ...policy, enabled: false })],
+    [enabled, withPolicy({ ...policy, maxMembers: 1 })], [enabled, old],
+    [old, withPolicy({ enabled: false, templateRecipientId: 'fleet:pm' })],
+  ]) assert.deepEqual(validateMacRoleConfigChange(before, after), { added: [], ownerLabelEnrollmentChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(enabled, structuredClone(enabled)), { added: [] })
+  for (const invalid of [null, { ...policy, enabled: 'true' }, { ...policy, maxMembers: 0 },
+    { ...policy, maxMembers: 51 }, { ...policy, templateRecipientId: 'fleet:absent' },
+    { ...policy, tokenEnv: 'NEW_TOKEN' }, { ...policy, fleetRead: true }]) {
+    assert.throws(() => validateMacRoleConfigChange(old, withPolicy(invalid)))
+  }
+})
+
+test('owner label policy apply refuses mixed settings, binding changes and cloud migration', () => {
+  const old = openaiDesired()
+  for (const mutate of [
+    c => { c.tokenGating = false },
+    c => { c.diskHealth = { alertsEnabled: true } },
+    c => { c.hostedEvents.namespace = 'other' },
+    c => { c.hostedEvents.callbackOrigins.push('https://example.com') },
+    c => { c.hostedEvents.bindings.push(extraOpenai('extra', 'c')) },
+    c => { c.hostedEvents.bindings[2].fleetRead = false },
+    c => { c.hostedEvents.bindings.shift() },
+    c => { c.cloudMachines = cloudDesired().cloudMachines },
+  ]) {
+    const next = structuredClone(old)
+    next.hostedEvents.ownerLabelEnrollment = { enabled: true, templateRecipientId: 'fleet:pm' }
+    mutate(next)
+    assert.throws(() => validateMacRoleConfigChange(old, next), /preserve every unrelated/)
+  }
+})
+
 test('role apply verifies the requested state before claiming success', async () => {
   const calls = []
   const record = name => async () => { calls.push(name) }
