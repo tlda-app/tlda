@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -44,7 +44,7 @@ function machine(t) {
     for (const state of sockets.values()) for (const launch of state.launches) if (launch.readyFile) rmSync(launch.readyFile, { force: true })
   })
   const socket = (name) => {
-    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], panePids: [], onCapture: null })
+    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], panePids: [], onCapture: null, composer: '', probe: null, onEnter: null, captureFailsAfterEnter: false, entered: false })
     return sockets.get(name)
   }
   return {
@@ -59,7 +59,7 @@ function machine(t) {
         resolveDnsAlias: async () => null,
         wsReserveShell: async () => {},
         kickoffPendingDir: pendingDir,
-        sessionPaneAlive: async () => ({ probed: true, alive: state.panePids.length > 0, pids: state.panePids }),
+        sessionPaneAlive: async () => state.probe?.() ?? ({ probed: true, alive: state.panePids.length > 0, pids: state.panePids }),
         spawnTmux: async (tmuxSession, cwd, cmd) => {
           const script = /^source '([^']+)'$/.exec(cmd)?.[1]
           const text = script && existsSync(script) ? readFileSync(script, 'utf8') : cmd
@@ -72,12 +72,23 @@ function machine(t) {
           timeoutMs: 400,
           dialogGraceMs: 0,
           sleep: async () => {},
+          // Claude's composer: typed text sits after the prompt until Enter
+          // submits it.
           tmuxExec: async (_socket, command, ...args) => {
             if (command === 'capture-pane') {
               state.onCapture?.()
-              return { stdout: state.typed.includes(prompt) ? '❯ \n\n✻ Thinking… (esc to interrupt)' : '❯ ' }
+              if (state.captureFailsAfterEnter && state.entered) throw new Error('capture failed')
+              return { stdout: `❯ ${state.composer}` }
             }
-            state.typed.push(args.at(-1))
+            const keys = args.at(-1)
+            state.typed.push(keys)
+            if (keys === 'C-u') state.composer = ''
+            else if (keys === 'Enter') {
+              if (state.composer) state.onEnter?.(state.composer)
+              state.entered = true
+              state.composer = ''
+            } else state.composer += keys
+            await new Promise((resolve) => setImmediate(resolve))
             return { stdout: '' }
           },
         }),
@@ -174,4 +185,95 @@ test('a kickoff owed to one runtime is dropped when another runtime holds the se
   assert.equal(woken.alreadyAlive, true)
   assert.equal(woken.kickoff, undefined)
   assert.equal(seat.typed.some((keys) => KICKOFF.test(keys)), false, 'nothing typed into a runtime the kickoff was not owed to')
+})
+
+const typedKickoffs = (seat) => seat.typed.filter((keys) => KICKOFF.test(keys)).length
+
+async function owedKickoff(t, sessionId) {
+  const fx = fixture(t)
+  const box = machine(t)
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.panePids = [601]
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }), (error) => error.detail?.pendingRecorded === true)
+  return { fx, box, seat }
+}
+
+test('concurrent wakes deliver an owed kickoff exactly once', async (t) => {
+  const sessionId = '66666666-6666-4666-8666-666666666666'
+  const { fx, box, seat } = await owedKickoff(t, sessionId)
+  markMcpToolsListed(seat.launches[0].readyFile)
+  const wakes = await Promise.allSettled([1, 2].map(() => enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })))
+  assert.equal(typedKickoffs(seat), 1, `typed once, not once per wake: ${JSON.stringify(wakes.map((wake) => wake.status === 'fulfilled' ? wake.value.kickoff : wake.reason.detail?.stage))}`)
+  const delivered = wakes.filter((wake) => wake.status === 'fulfilled' && wake.value.kickoff === 'delivered-owed')
+  const refused = wakes.filter((wake) => wake.status === 'rejected')
+  assert.equal(delivered.length, 1)
+  assert.equal(refused.length, 1)
+  assert.equal(refused[0].reason.detail.stage, 'kickoff-claimed', 'the other wake says another wake holds the kickoff')
+})
+
+function ambiguousSubmit(seat, transcript, { submits }) {
+  // Enter takes, but no capture after it can be read: the injector cannot
+  // confirm the submission either way.
+  seat.captureFailsAfterEnter = true
+  seat.onEnter = (text) => {
+    if (submits) writeFileSync(transcript, `${JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: text } })}\n`, { flag: 'a' })
+  }
+}
+
+test('an unconfirmed submission that reached the transcript is not typed again', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '77777777-7777-4777-8777-777777777777'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.panePids = [701]
+  seat.onCapture = () => { if (seat.launches[0]) markMcpToolsListed(seat.launches[0].readyFile) }
+  ambiguousSubmit(seat, path.join(fx.projectsBase, '-work', `${sessionId}.jsonl`), { submits: true })
+  const launched = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) })
+  assert.equal(launched.ok, true, 'the transcript shows the kickoff was submitted')
+  seat.captureFailsAfterEnter = false
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
+  assert.equal(woken.kickoff, undefined, 'nothing is owed')
+  assert.equal(typedKickoffs(seat), 1)
+})
+
+test('an unconfirmed submission absent from the transcript is owed and typed once more', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '88888888-8888-4888-8888-888888888888'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.panePids = [801]
+  seat.onCapture = () => { if (seat.launches[0]) markMcpToolsListed(seat.launches[0].readyFile) }
+  ambiguousSubmit(seat, path.join(fx.projectsBase, '-work', `${sessionId}.jsonl`), { submits: false })
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', fx) }),
+    (error) => error.detail?.stage === 'submit-not-found' && error.detail.pendingRecorded === true)
+  seat.captureFailsAfterEnter = false
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
+  assert.equal(woken.kickoff, 'delivered-owed')
+  assert.equal(typedKickoffs(seat), 2, 'typed again because the first was never submitted')
+})
+
+test('a wake that cannot probe the owed runtime refuses instead of reporting it awake', async (t) => {
+  const sessionId = '99999999-9999-4999-8999-999999999999'
+  const { fx, box, seat } = await owedKickoff(t, sessionId)
+  markMcpToolsListed(seat.launches[0].readyFile)
+  seat.probe = () => ({ probed: false, alive: false, pids: [] })
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) }),
+    (error) => error.detail?.stage === 'kickoff-owed-unknown' && /pane probe could not say/.test(error.message))
+  assert.equal(typedKickoffs(seat), 0)
+  seat.probe = null
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) })
+  assert.equal(woken.kickoff, 'delivered-owed', 'still owed after the unknown read')
+})
+
+test('an unreadable owed-kickoff record refuses instead of reporting the runtime awake', async (t) => {
+  const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const { fx, box, seat } = await owedKickoff(t, sessionId)
+  const [record] = readdirSync(fx.pendingDir)
+  writeFileSync(path.join(fx.pendingDir, record), '{"tmuxSession": ')
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a', { ...fx, live: true }) }),
+    (error) => error.detail?.stage === 'kickoff-owed-unknown' && /is not JSON/.test(error.message))
+  assert.equal(typedKickoffs(seat), 0)
 })

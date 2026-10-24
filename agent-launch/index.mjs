@@ -1152,7 +1152,7 @@ async function spawnRespawn(params) {
     if (requestedKind === 'claude') {
       const owed = await retryPendingClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName) })
       if (owed && !owed.delivered) throw claudeKickoffNotDelivered(owed, { tmuxSession, friendlyName, fleetId, params, path: 'respawn-owed' })
-      if (owed) return { ok: true, fleetId, tmuxSession, harness: requestedKind, model, alreadyAlive: true, kickoff: 'delivered-owed' }
+      if (owed) return { ok: true, fleetId, tmuxSession, harness: requestedKind, model, alreadyAlive: true, kickoff: 'delivered-owed', ...(owed.recordError ? { kickoffRecordError: owed.recordError } : {}) }
     }
     const composer = await recoverParkedKickoff()
     if (composer?.parked) {
@@ -1346,7 +1346,7 @@ async function spawnRespawn(params) {
       throw new SpawnError('launch-failed', `agy kickoff rendezvous did not complete in ${tmuxSession}${detail.stage ? ` (stage: ${detail.stage})` : ''}`, { fleetId, tmuxSession, stage: detail.stage, paneTail: detail.paneTail })
     }
   } else if (requestedKind === 'claude' && resumeId) {
-    const kickoff = await deliverClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName), mcpReadyFile: claudeReadyFile })
+    const kickoff = await deliverClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName), mcpReadyFile: claudeReadyFile, transcriptPath: handle?.jsonlPath || null })
     if (!kickoff.delivered) throw claudeKickoffNotDelivered(kickoff, { tmuxSession, friendlyName, fleetId, params, path: 'respawn' })
   }
   let reconciliation = null
@@ -1884,7 +1884,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
   if (await (deps.sessionHasRuntime || sessionHasRuntime)(tmuxSession, { tmuxSocket: params.tmuxSocket })) {
     const owed = await retryPendingClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName) })
     if (owed && !owed.delivered) throw claudeKickoffNotDelivered(owed, { tmuxSession, friendlyName, fleetId, params, path: 'session-owed' })
-    return { ok: true, fleetId, localAgentId: identity.localAgentId || null, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true, ...(owed ? { kickoff: 'delivered-owed' } : {}) }
+    return { ok: true, fleetId, localAgentId: identity.localAgentId || null, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true, ...(owed ? { kickoff: 'delivered-owed', ...(owed.recordError ? { kickoffRecordError: owed.recordError } : {}) } : {}) }
   }
   if (params.enroll) await (deps.checkFreshNameAvailable || checkFreshNameAvailable)(friendlyName, { api, serverUp: true })
   stripSyntheticTail(sessionId, { projectsBase: params.claudeProjectsBase })
@@ -1943,7 +1943,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
   })
   const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
-  const kickoff = await deliverClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName), mcpReadyFile: claudeReadyFile })
+  const kickoff = await deliverClaudeKickoff({ ...claudeKickoffDeps(deps, params), tmuxSession, prompt: claude.kickoffPrompt(friendlyName), mcpReadyFile: claudeReadyFile, transcriptPath: identity.jsonlPath || null })
   if (!kickoff.delivered) throw claudeKickoffNotDelivered(kickoff, { tmuxSession, friendlyName, fleetId, params, path: 'session' })
   return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, enrolled: !!params.enroll }
 }
