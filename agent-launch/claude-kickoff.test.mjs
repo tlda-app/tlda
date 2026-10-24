@@ -44,7 +44,7 @@ function machine(t) {
     for (const state of sockets.values()) for (const launch of state.launches) if (launch.readyFile) rmSync(launch.readyFile, { force: true })
   })
   const socket = (name) => {
-    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], live: false, stops: [], stopResult: null, onCapture: null, composer: '', captureFailsAfterEnter: false, entered: false })
+    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], live: false, stops: [], stopResult: null, mark: null, onCapture: null, composer: '', captureFailsAfterEnter: false, sendFails: false, entered: false })
     return sockets.get(name)
   }
   return {
@@ -58,10 +58,16 @@ function machine(t) {
         checkFreshNameAvailable: async () => {},
         resolveDnsAlias: async () => null,
         wsReserveShell: async () => {},
-        stopSessionRuntime: async (session) => {
-          state.stops.push(session)
+        captureSessionRuntime: async (session) => ({ session, sessionId: `$${state.launches.length}`, paneId: `%${state.launches.length}`, panePid: 900, panePidStart: 'start' }),
+        setKickoffMark: async (_owned, value) => { state.mark = value },
+        readKickoffMark: async () => state.mark,
+        stopSessionRuntime: async (owned) => {
+          state.stops.push(owned.sessionId)
           const result = state.stopResult || { stopped: true, pids: [900, 901], remaining: [] }
-          if (result.stopped) state.live = false
+          if (result.stopped) {
+            state.live = false
+            state.mark = null
+          }
           return result
         },
         spawnTmux: async (tmuxSession, cwd, cmd) => {
@@ -70,6 +76,7 @@ function machine(t) {
           if (script) rmSync(script, { force: true })
           state.launches.push({ tmuxSession, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
           state.live = true
+          state.mark = null
           state.composer = ''
           state.entered = false
           return true
@@ -88,6 +95,7 @@ function machine(t) {
               return { stdout: `❯ ${state.composer}` }
             }
             const keys = args.at(-1)
+            if (state.sendFails && keys !== 'C-u') throw new Error('server exited unexpectedly')
             state.typed.push(keys)
             if (keys === 'C-u') state.composer = ''
             else if (keys === 'Enter') {
@@ -154,7 +162,7 @@ test('tools never listed: the runtime is stopped, the wake fails, and the next w
   const seat = box.socket('a')
   await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
     (error) => error.detail?.stage === 'mcp-tools-not-listed' && error.detail.stopped === true && /was stopped \(pids 900, 901 gone\); the next wake starts it again/.test(error.message))
-  assert.deepEqual(seat.stops, ['fleet-enlisted'], 'the runtime this launch started was stopped')
+  assert.deepEqual(seat.stops, ['$1'], 'the runtime this launch started was stopped')
   assert.equal(typedKickoffs(seat), 0)
 
   // The next wake finds no runtime and launches again; this MCP lists in time.
@@ -171,9 +179,25 @@ test('a stop that leaves processes behind fails the wake naming them', async (t)
   const box = machine(t)
   const sessionId = '55555555-5555-4555-8555-555555555555'
   writeSession(fx.projectsBase, sessionId, fx.root)
-  box.socket('a').stopResult = { stopped: false, pids: [900, 901], remaining: [901], error: 'tmux kill-session failed: no server' }
+  const seat = box.socket('a')
+  seat.stopResult = { stopped: false, pids: [900, 901], remaining: [901], error: 'tmux kill-session failed: no server' }
   await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
     (error) => error.detail?.stopped === false && /pids 901 still running \(tmux kill-session failed: no server\)/.test(error.message))
+
+  // The runtime is still there; the next wake does not call it awake.
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.kickoff === 'pending' && /has not delivered its kickoff; runtime still present: \{"session":"fleet-enlisted","sessionId":"\$1"/.test(error.message))
+  assert.equal(typedKickoffs(seat), 0, 'and types nothing')
+})
+
+test('a stop refused for a replaced seat fails the wake with what was found', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '57575757-5757-4757-8757-575757575757'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  box.socket('a').stopResult = { stopped: false, refused: true, pids: [], remaining: [], error: 'pane %1 no longer holds the runtime this launch started (session $1, pid 900 started start)', found: { sessionId: '$4', paneId: '%1', panePid: 950 } }
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.refused === true && /The runtime was not stopped: pane %1 no longer holds .*; found \{"sessionId":"\$4"/.test(error.message))
 })
 
 test('an unconfirmed submission leaves the runtime running and is not typed again', async (t) => {
@@ -187,8 +211,8 @@ test('an unconfirmed submission leaves the runtime running and is not typed agai
   seat.captureFailsAfterEnter = true
   const launched = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
   assert.equal(launched.ok, true)
-  assert.equal(launched.kickoff, 'submitted-unconfirmed')
-  assert.match(launched.kickoffNote, /left running and nothing was typed again/)
+  assert.equal(launched.kickoff, 'submission-outcome-unknown')
+  assert.match(launched.kickoffNote, /^Submission of the kickoff was attempted in fleet-enlisted, outcome unknown: the pane never showed it leave the composer.*left running and nothing was typed again/)
   assert.deepEqual(seat.stops, [], 'a possibly working agent is not stopped')
   assert.equal(typedKickoffs(seat), 1)
 
@@ -196,4 +220,24 @@ test('an unconfirmed submission leaves the runtime running and is not typed agai
   const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
   assert.equal(woken.alreadyAlive, true)
   assert.equal(typedKickoffs(seat), 1, 'the next wake types nothing')
+})
+
+test('a send-keys failure while typing is an unknown outcome, never typed again', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '67676767-6767-4767-8767-676767676767'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
+  seat.sendFails = true
+  let attempts = 0
+  const deps = box.deps('a')
+  const inject = deps.injectClaudePrompt
+  deps.injectClaudePrompt = (...args) => { attempts += 1; return inject(...args) }
+  const launched = await enlist(fx, { sessionId, socket: 'a', deps })
+  assert.equal(launched.kickoff, 'submission-outcome-unknown')
+  assert.match(launched.kickoffNote, /^Submission of the kickoff was attempted in fleet-enlisted, outcome unknown: tmux send-keys failed: server exited unexpectedly\./)
+  assert.deepEqual(seat.stops, [], 'not stopped')
+  assert.equal(seat.mark, null, 'not left marked as undelivered')
+  assert.equal(attempts, 1)
 })

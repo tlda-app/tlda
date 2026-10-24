@@ -241,55 +241,121 @@ export async function terminateTmuxSession(session, { tmuxSocket = process.env.T
   }
 }
 
-// Stop the runtime in a tmux session and confirm its processes are gone: the
-// pane processes and everything under them, read before the kill. Survivors of
-// the session kill get SIGTERM. Reports what was there and what is left.
-export async function stopSessionRuntime(session, {
+const listProcessStarts = async () => (await execFileP('ps', ['-eo', 'pid=,ppid=,lstart='], { timeout: 5000, encoding: 'utf8' })).stdout
+
+// pid -> { ppid, start } from `ps -eo pid=,ppid=,lstart=`. The start time is
+// what tells a process from a later one that reused its pid.
+function processStarts(text) {
+  const table = new Map()
+  for (const line of String(text || '').split('\n')) {
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)
+    if (match) table.set(Number(match[1]), { ppid: Number(match[2]), start: match[3].trim() })
+  }
+  return table
+}
+
+function subtreeOf(root, table) {
+  const out = [root]
+  for (let i = 0; i < out.length; i += 1) {
+    for (const [pid, entry] of table) if (entry.ppid === out[i] && !out.includes(pid)) out.push(pid)
+  }
+  return out
+}
+
+const RUNTIME_FORMAT = '#{session_id} #{pane_id} #{pane_pid}'
+
+async function readRuntime(target, { tmuxSocket, tmuxExec, listProcesses }) {
+  const { stdout } = await tmuxExec(tmuxSocket, 'display-message', '-p', '-t', target, RUNTIME_FORMAT)
+  const [sessionId, paneId, pid] = stdout.trim().split(/\s+/)
+  if (!/^\$\d+$/.test(sessionId || '') || !/^%\d+$/.test(paneId || '') || !/^\d+$/.test(pid || '')) {
+    throw new Error(`tmux described ${target} as ${JSON.stringify(stdout.trim())}`)
+  }
+  const table = processStarts(await listProcesses())
+  return { sessionId, paneId, panePid: Number(pid), panePidStart: table.get(Number(pid))?.start || null, table }
+}
+
+// What a launch started, named so that nothing else can be mistaken for it:
+// tmux's session and pane ids (a later session of the same name gets new
+// ones) and the pane process with its start time.
+export async function captureSessionRuntime(session, {
   tmuxSocket = process.env.TMUX_SOCKET || null,
   tmuxExec = tmux,
-  listProcesses = async () => (await execFileP('ps', ['-eo', 'pid,ppid,args'], { timeout: 5000, encoding: 'utf8' })).stdout,
+  listProcesses = listProcessStarts,
+} = {}) {
+  const { table: _table, ...runtime } = await readRuntime(exactTmuxTarget(session), { tmuxSocket, tmuxExec, listProcesses })
+  if (!runtime.panePidStart) throw new Error(`pane process ${runtime.panePid} of ${session} is not in the process table`)
+  return { session, ...runtime }
+}
+
+// Stop the runtime a launch started (captureSessionRuntime) and confirm its
+// processes are gone. It acts only on that runtime: the pane must still be
+// the same pane of the same session with the same process, or nothing is
+// touched. Survivors of the session kill get SIGTERM only while their start
+// time still matches.
+export async function stopSessionRuntime(owned, {
+  tmuxSocket = process.env.TMUX_SOCKET || null,
+  tmuxExec = tmux,
+  listProcesses = listProcessStarts,
+  signal = (pid, sig) => process.kill(pid, sig),
   waitMs = 5000,
 } = {}) {
-  let pids = []
-  try {
-    const panes = await tmuxExec(tmuxSocket, 'list-panes', '-t', exactTmuxTarget(session), '-F', '#{pane_pid}')
-    const panePids = panes.stdout.trim().split(/\s+/).filter(Boolean)
-    const { children } = parseProcessTree(await listProcesses())
-    pids = walkSubtree(panePids, children).map(Number).filter((pid) => Number.isInteger(pid) && pid > 0)
-  } catch (error) {
-    return { stopped: false, pids, remaining: [], error: `could not read the session's processes before stopping it: ${error.message}` }
+  const refuse = (error, found = null) => ({ stopped: false, refused: true, pids: [], remaining: [], error, ...(found ? { found } : {}) })
+  if (!owned?.sessionId || !owned.paneId || !owned.panePid || !owned.panePidStart) {
+    return refuse(`the runtime this launch started was never identified${owned?.error ? ` (${owned.error})` : ''}`)
   }
-  const alive = (pid) => {
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch (error) {
-      return error.code === 'EPERM'
-    }
+  let now
+  try {
+    now = await readRuntime(owned.paneId, { tmuxSocket, tmuxExec, listProcesses })
+  } catch (error) {
+    return refuse(`pane ${owned.paneId} of session ${owned.sessionId} could not be read: ${error.message}`)
+  }
+  const found = { sessionId: now.sessionId, paneId: now.paneId, panePid: now.panePid, panePidStart: now.panePidStart }
+  if (now.sessionId !== owned.sessionId || now.panePid !== owned.panePid || now.panePidStart !== owned.panePidStart) {
+    return refuse(`pane ${owned.paneId} no longer holds the runtime this launch started (session ${owned.sessionId}, pid ${owned.panePid} started ${owned.panePidStart})`, found)
+  }
+  const starts = new Map(subtreeOf(owned.panePid, now.table).map((pid) => [pid, now.table.get(pid).start]))
+  const pids = [...starts.keys()]
+  const stillOurs = async () => {
+    const table = processStarts(await listProcesses())
+    return pids.filter((pid) => table.get(pid)?.start === starts.get(pid))
   }
   const settle = async (ms) => {
     const until = Date.now() + ms
-    let remaining = pids.filter(alive)
+    let remaining = await stillOurs()
     while (remaining.length && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-      remaining = remaining.filter(alive)
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      remaining = await stillOurs()
     }
     return remaining
   }
   let error = null
   try {
-    await tmuxExec(tmuxSocket, 'kill-session', '-t', exactTmuxTarget(session))
+    await tmuxExec(tmuxSocket, 'kill-session', '-t', owned.sessionId)
   } catch (killError) {
-    error = `tmux kill-session failed: ${killError.message}`
+    error = `tmux kill-session -t ${owned.sessionId} failed: ${killError.message}`
   }
   let remaining = await settle(waitMs)
   if (remaining.length) {
-    for (const pid of remaining) {
-      try { process.kill(pid, 'SIGTERM') } catch { /* gone in between */ }
+    for (const pid of await stillOurs()) {
+      try { signal(pid, 'SIGTERM') } catch { /* gone in between */ }
     }
     remaining = await settle(2000)
   }
   return { stopped: remaining.length === 0, pids, remaining, ...(error ? { error } : {}) }
+}
+
+// Whether the launch that started a Claude runtime has delivered its kickoff,
+// kept on the tmux session itself so it goes when the runtime goes.
+const KICKOFF_OPTION = '@tlda-kickoff'
+
+export async function setKickoffMark(owned, value, { tmuxSocket = process.env.TMUX_SOCKET || null, tmuxExec = tmux } = {}) {
+  const args = value ? ['set-option', '-t', owned.sessionId, KICKOFF_OPTION, value] : ['set-option', '-u', '-t', owned.sessionId, KICKOFF_OPTION]
+  await tmuxExec(tmuxSocket, ...args)
+}
+
+export async function readKickoffMark(session, { tmuxSocket = process.env.TMUX_SOCKET || null, tmuxExec = tmux } = {}) {
+  const { stdout } = await tmuxExec(tmuxSocket, 'show-options', '-qv', '-t', exactTmuxTarget(session), KICKOFF_OPTION)
+  return stdout.trim() || null
 }
 
 export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null } = {}) {
@@ -693,12 +759,20 @@ export async function injectClaudePrompt(session, prompt, {
         continue
       }
       if (promptReady && !busy) {
-        report.stage = 'submit-unconfirmed'
         await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u')
         await sleep(200)
-        await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), prompt)
-        await sleep(300)
-        await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
+        // From the first key of the prompt on, a failure cannot say how much
+        // reached the pane, so nothing here types again.
+        report.stage = 'submit-unconfirmed'
+        try {
+          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), prompt)
+          await sleep(300)
+          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
+        } catch (error) {
+          report.error = `tmux send-keys failed: ${error.message}`
+          await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u').catch(() => {})
+          return false
+        }
         // Confirm the submission instead of assuming it. This used to `return
         // true` here, having looked at nothing after the keypress -- so a
         // kickoff parked in Claude's composer reported as delivered and every
