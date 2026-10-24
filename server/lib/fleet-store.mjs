@@ -3343,6 +3343,7 @@ export class FleetStore {
       this.upsertAgent({ id: recipientId, friendly_name: recipientId.slice(6), human: false, dead: false,
         registered_at: createdAt, metadata: { owner_controlled_label: { namespace, owner, selectorHash, templateRecipientId: template.recipientId, attested: false } } });
       if (!this.getAgent(recipientId)) throw new Error('Owner label registration failed');
+      this._reseedMandatoryDeliverySlots(recipientId);
       return recipientId;
     }).immediate();
   }

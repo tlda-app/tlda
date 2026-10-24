@@ -120,6 +120,10 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
           const token = environment[labelTemplate.tokenEnv]
           const hostedThreadId = `owner-label-${labelDigest}`
           conversation = bindings.get(enrolled)
+          if (conversation && (!conversation.ownerControlledLabel
+            || conversation.tokenEnv !== labelTemplate.tokenEnv
+            || conversation.openaiCloud.owner !== labelTemplate.openaiCloud.owner
+            || conversation.openaiCloud.sessionHash !== fingerprint)) return deny('owner-label-conflict')
           if (!conversation) {
             conversation = { ...labelTemplate, recipientId: enrolled, hostedThreadId, token,
               ownerControlledLabel: true, openaiCloud: { ...labelTemplate.openaiCloud, sessionHash: fingerprint },

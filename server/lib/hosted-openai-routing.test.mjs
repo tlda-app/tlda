@@ -85,6 +85,35 @@ test('owner-controlled labels enroll once over concurrent HTTP and inherit exact
   assert.ok(!JSON.stringify(rows).includes(f.environment.OWNER_TOKEN))
 })
 
+test('new owner label has canonical inbound delivery and receives chat through HTTP inbox', async t => {
+  const f = await setup(t, enableLabels)
+  const conversation = 'inbound-label'
+  const first = (await f.call('hosted_binding', {}, { conversation })).body.result.structuredContent
+  // The fixture's ordinary unseeded peer is a control: direct addressing does
+  // not invent a subscription in the canonical delivery resolver.
+  assert.deepEqual(await f.store.resolveSubscriptionDeliveries('fleet:parent', 'fleet:peer', 'chat'), [])
+  const deliveries = await f.store.resolveSubscriptionDeliveries('fleet:peer', first.recipient_id, 'chat')
+  assert.ok(deliveries.some(d => d.recipient === first.recipient_id && d.direct && d.query === 'to:me'))
+  const recipients = [...new Set(deliveries.map(d => d.recipient))]
+  const event = await f.store.chat('fleet:peer', recipients, 'synthetic inbound delivery')
+  const inbox = await f.call('inbox', {}, { conversation })
+  assert.equal(inbox.status, 200)
+  assert.ok(inbox.body.result.structuredContent.messages.some(row => row.id === event.id && row.text === 'synthetic inbound delivery'))
+})
+
+test('restart configuration cannot rebind a persisted dynamic ID to explicit owner or scopes', async t => {
+  const f = await setup(t, enableLabels)
+  const enrolled = (await f.call('hosted_binding', {}, { conversation: 'collision-label' })).body.result.structuredContent
+  for (const source of ['pm', 'foreign']) {
+    const changed = structuredClone(f.config)
+    const explicit = { ...binding(source), recipientId: enrolled.recipient_id, hostedThreadId: 'conflicting-explicit-route',
+      openaiCloud: { ...binding(source).openaiCloud, sessionHash: hash('different-selector') }, fleetChat: { mode: 'local' } }
+    changed.bindings.push(explicit)
+    assert.throws(() => createHostedEvents(changed, { fleetStore: f.store, environment: f.environment }), /reserved owner-label/)
+  }
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'collision-label' })).status, 200)
+})
+
 test('enrollment refuses foreign owners, invalid credentials, malformed selectors and default-off', async t => {
   const f = await setup(t, enableLabels)
   for (const options of [

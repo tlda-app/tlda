@@ -29,6 +29,10 @@ thread, inactive template or exhausted cap fails closed.
 On an otherwise valid authenticated MCP request carrying a new selector, the
 existing fleet SQLite worker atomically creates one `chatgpt-<24 hex digest>`
 agent. The digest includes namespace, owner and the full selector digest. Its
+canonical mandatory direct/group delivery subscriptions are seeded in the same
+transaction, so roster registration also supports ordinary inbound delivery. The
+`fleet:chatgpt-<24 hex digest>` ID pattern is reserved: explicit hosted bindings
+cannot occupy it, including after restart or under another owner. Its
 stable opaque route key is `owner-label-<full digest>`; it is not a provider
 conversation or session ID. Registry creation makes the member visible in the
 ordinary roster. `hosted_binding` reports
