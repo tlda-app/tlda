@@ -88,6 +88,11 @@ async function makeHarness(root, label, files) {
     await fs.promises.writeFile(path.join(checkout, file), content)
   }
   await commitAll(checkout, 'the project so far')
+  // A settle only runs for a checkout standing on its daemon-managed work
+  // branch (2026-08-25: "if you have a daemon-managed branch checked out — it
+  // commits, and pushes, and all that shit. otherwise it doesn't."); on any
+  // other branch it is refused `not-on-work-branch`.
+  await git(checkout, ['checkout', '-b', `tlda/${PROJECT}`])
   return { checkout, remote }
 }
 
@@ -149,7 +154,9 @@ async function droppedDocumentIsNamed(root) {
 
   // Positive control: the defect is real in this fixture. Without this the rest
   // measures a report about nothing.
-  check(submission.status === 'SubmittedToBuildQueue' && submission.ok === true,
+  // `already-submitted` is the same success: the initial sync on the work
+  // branch has submitted this revision before the explicit submit asks.
+  check(['SubmittedToBuildQueue', 'already-submitted'].includes(submission.status) && submission.ok === true,
     `the push still reports success — status=${submission.status} ok=${submission.ok}`)
   check(await revisionContains(remote, submission.revision, 'main.tex'),
     'the revision contains main.tex')
