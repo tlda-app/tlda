@@ -1,7 +1,8 @@
 /** Actual sticky component/session, tldraw input and playback; loopback delivery.
  * DOM layout, microphone hardware and physical pen acceptance are not tested. */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after } from 'node:test'
+import { createPortal } from 'react-dom'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -190,10 +191,128 @@ test('two complete eighteen-problem ink-only assignments return final marked sta
     session.endStickySession()
     editor.dispose()
     await feedback.close()
+
+  }
+})
+
+after(async () => {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
     for (const timer of intervals) clearInterval(timer)
     globalThis.setInterval = originalInterval
     dom.window.close()
+})
+
+test('native solution opening reaches real foreground controls, custom ink, Wrap and Next', async () => {
+  feedback = await harness({ students: ['ana', 'bo'], problems: ['exr-ui'] })
+  const room = studentOverlayRoomId(BOOK_ROOM, feedback.instructorId)
+  const { PenTool } = await import('../src/tools/PenTool/PenTool')
+  const { RibbonHighlightTool } = await import('../src/tools/RibbonHighlightTool')
+  const { BrowseTool } = await import('../src/tools/BrowseTool/BrowseTool')
+  const selection = await import('../src/classroom/markingSelection')
+  const solutionModule = await import('../src/classroom/solutionMarking')
+  const { markingSaveAction } = await import('../src/classroom/saveMarking')
+  const editor = new td.Editor({ store: td.createTLStore({ shapeUtils }), shapeUtils, bindingUtils: td.defaultBindingUtils,
+    tools: [...[...td.defaultTools, ...td.defaultShapeTools].filter(tool => !['draw', 'highlight', 'select'].includes(tool.id)), PenTool, RibbonHighlightTool, BrowseTool],
+    getContainer: () => document.getElementById('editor'), initialState: 'select' })
+  selection.setMarkingLayerEditor(editor)
+  const frame = document.createElement('iframe')
+  document.body.append(frame)
+  Object.defineProperty(frame, 'offsetWidth', { value: 800 })
+  frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 600 })
+  const chapter = frame.contentDocument
+  chapter.body.innerHTML = '<div id="exr-ui" class="callout-exercise">Question</div><details class="callout-solution"><summary>Solution</summary><p>Worked solution</p></details>'
+  const disclosure = chapter.querySelector('details')
+  disclosure.getBoundingClientRect = () => ({ left: 0, top: 0, width: 280, height: 200 })
+  const uiSource = ts.createSourceFile('MarkingSticky.tsx', readFileSync(new URL('../src/classroom/MarkingSticky.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const uiCode = uiSource.statements.filter(node => ts.isFunctionDeclaration(node) || ts.isVariableStatement(node) && node.getText(uiSource).includes('GAP_CSS')).map(node => node.getText(uiSource).replace(/^export /, '')).join('\n')
+  let snapshots = 0
+  // jsdom does not lay out the offscreen snapshot iframe. Only this rendering
+  // boundary supplies measured synthetic copies; no session or seed is injected.
+  const buildHtmlSnapshot = async ({ markup, cssW }) => { snapshots++; return { html: markup, cssW, cssH: 200, linked: [] } }
+  const uiPool = { ...dependencies, ...React, React, createPortal, ...td, ...session, ...recorder, ...selection, ...solutionModule,
+    buildHtmlSnapshot, markingSaveAction, saveMarking,
+    classroomApi: { grade: async (_assignment, student) => {
+      const response = await feedback.request(`/assignments/hw1/submissions/${encodeURIComponent(student)}/grade`, 'instructor', {})
+      assert.equal(response.status, 200)
+    } } }
+  const names = new Set(['React', ...uiSource.statements.filter(ts.isImportDeclaration).flatMap(statement =>
+    statement.importClause?.namedBindings && ts.isNamedImports(statement.importClause.namedBindings)
+      ? statement.importClause.namedBindings.elements.filter(binding => !binding.isTypeOnly).map(binding => binding.name.text) : [])])
+  const uiDependencies = Object.fromEntries(Object.entries(uiPool).filter(([name]) => names.has(name)))
+  const MarkingSticky = new Function(...Object.keys(uiDependencies), compile(`${uiCode}\nreturn MarkingSticky`))(...Object.values(uiDependencies))
+  const hookSource = ts.createSourceFile('hook.tsx', readFileSync(new URL('../src/classroom/useSolutionChapterMarking.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const callbacks = {}
+  const visit = node => {
+    if (ts.isPropertyAssignment(node) && ['onContext', 'onShow'].includes(node.name.getText(hookSource))) callbacks[node.name.getText(hookSource)] = node.initializer.getText(hookSource)
+    ts.forEachChild(node, visit)
+  }
+  visit(hookSource)
+  const callback = (name, env) => new Function(...Object.keys(env), compile(`return (${callbacks[name]})`))(...Object.values(env))
+  function Harness() {
+    const [context, setContext] = React.useState(null)
+    const [pairs, setActivePairs] = React.useState([])
+    const contextRef = React.useRef(null)
+    React.useEffect(() => {
+      const installed = installSolutionMarking(chapter, { contextControls: true, canSelectStudent: session.saveSticky,
+        canAdvance: nav => contextRef.current?.navigation === nav && session.getStickySession().status === 'idle',
+        answersFor: async () => ['ana', 'bo'].map(name => ({ studentId: `qtm285:${name}`, displayName: name, contentRef: name,
+          load: async () => { const answer = chapter.createElement('div'); answer.textContent = `${name}'s full answer`; return answer } })),
+        onContext: callback('onContext', { ...session, contextRef, setContext, cancelled: false }),
+        onShow: callback('onShow', { setActivePairs, frameDocument: chapter, assignment: { id: 'hw1' }, solutionsDocKey: SOLUTIONS }),
+      })
+      return installed.remove
+    }, [])
+    return React.createElement(React.Fragment, null,
+      React.createElement(MarkingSticky, { pairs, context, editor }),
+      React.createElement(StickyBar, { roomId: BOOK_ROOM, documentEditor: editor, targetEditor: editor, targetRoomId: room,
+        mineEditor: editor, mineRoomId: room, targetMine: () => editor.updateInstanceState({ isReadonly: false }), readerRole: 'instructor' }))
+  }
+  const root = createRoot(document.getElementById('react'))
+  const waitFor = async predicate => { for (let i = 0; i < 60 && !predicate(); i++) await settle(); assert.ok(predicate(), 'DOM flow reached the expected state') }
+  const click = async label => {
+    const button = [...document.querySelectorAll('.tlda-marking-panel button')].find(button => button.textContent === label)
+    assert.ok(button, `foreground ${label} button exists`); assert.equal(button.disabled, false)
+    await React.act(async () => button.click())
+  }
+  const mediaBefore = mediaRequests
+  try {
+    await React.act(async () => root.render(React.createElement(Harness)))
+    assert.equal(document.querySelector('.tlda-marking-panel'), null)
+    await React.act(async () => disclosure.querySelector('summary').click())
+    await waitFor(() => document.querySelector('.tlda-marking-panel'))
+    await click('Students')
+    await waitFor(() => document.querySelector('[data-tlda-student="qtm285:ana"]'))
+    await React.act(async () => document.querySelector('[data-tlda-student="qtm285:ana"]').click())
+    await waitFor(() => session.getStickySession().status === 'writing')
+    assert.equal(snapshots, 2, 'the actual MarkingAnswer prepared both copies')
+    assert.equal(session.getStickySession().marks.studentId, 'qtm285:ana')
+    for (const tool of ['draw', 'highlight']) {
+      editor.setCurrentTool(tool)
+      const y = tool === 'draw' ? 60 : 100
+      for (const [name, x] of [['pointer_down', 340], ['pointer_move', 370], ['pointer_up', 400]]) {
+        editor.dispatch({ type: 'pointer', name, target: 'canvas', point: new td.Vec(x, y, .5), pointerId: 1, button: 0, isPen: true,
+          shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, accelKey: false })
+        editor.dispatch({ type: 'misc', name: 'tick', elapsed: 16 })
+      }
+    }
+    await settle()
+    assert.equal(editor.getCurrentPageShapes().filter(shape => ['draw', 'highlight'].includes(shape.type)).length, 2)
+    await click('Wrap / save') // Custom highlighter remains selected.
+    await waitFor(() => session.getStickySession().status === 'idle')
+    assert.ok(selection.hasWrappedMarking('ans-exr-ui', 'qtm285:ana'))
+    editor.setCurrentTool('select') // Actual Browse tool; no navigation helper call.
+    await click('Save & next')
+    await waitFor(() => session.getStickySession().status === 'writing' && session.getStickySession().marks?.studentId === 'qtm285:bo')
+    assert.equal(feedback.status('ana'), 'graded')
+    assert.equal(snapshots, 4)
+    assert.equal(mediaRequests, mediaBefore)
+    assert.match(document.querySelector('.tlda-marking-panel').textContent, /bo/)
+  } finally {
+    await React.act(async () => root.unmount())
+    session.discardSticky()
+    selection.setMarkingLayerEditor(null)
+    editor.dispose(); frame.remove()
+    await feedback.close()
   }
 })

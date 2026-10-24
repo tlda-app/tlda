@@ -324,6 +324,8 @@ function takeHeaderToggle(solution: HTMLElement): (() => void) | null {
  * open state picking itself made.
  */
 function openSolution(solution: HTMLElement) {
+  const details = solution.matches('details') ? solution : solution.querySelector(':scope > details')
+  details?.setAttribute('open', '')
   const collapsible = solution.querySelector<HTMLElement>('.callout-collapse')
   if (!collapsible || collapsible.classList.contains('show')) return
   collapsible.classList.add('show')
@@ -871,6 +873,12 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       if (!(event.target as Element | null)?.closest('.callout-header')) return
       onNativeOpen(event)
     }
+    const details = solution.matches('details') ? solution : solution.querySelector(':scope > details')
+    const onDetailsToggle = (event: Event) => {
+      if (event.target === details && details?.hasAttribute('open')) onNativeOpen(event)
+    }
+    // Native details toggle is non-bubbling, unlike Bootstrap's shown event.
+    solution.addEventListener('toggle', onDetailsToggle, true)
     solution.addEventListener('shown.bs.collapse', onNativeOpen)
     solution.addEventListener('click', onPlainSolutionClick)
     host.append(chrome)
@@ -888,6 +896,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       label.remove()
       retryAnswer.remove()
       chrome.remove()
+      solution.removeEventListener('toggle', onDetailsToggle, true)
       solution.removeEventListener('shown.bs.collapse', onNativeOpen)
       solution.removeEventListener('click', onPlainSolutionClick)
       headerToggle?.()

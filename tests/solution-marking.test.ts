@@ -1147,3 +1147,29 @@ test('foreground context controls show loading and missing answers explicitly, w
   assert.equal(picks, 1, 'retry must not start another marking recording')
   remove()
 })
+
+for (const wrapped of [false, true]) {
+  test(`native details solution opening activates context controls (${wrapped ? 'wrapped' : 'root'})`, async () => {
+    const details = `<details${wrapped ? '' : ' class="callout-solution"'}><summary>Solution</summary><p>Answer</p><details><summary>Explanation</summary>More</details></details>`
+    const dom = new JSDOM(`<!doctype html><html><head></head><body><div id="exr-details" class="callout-exercise">Question</div>${wrapped ? `<div class="callout-solution">${details}</div>` : details}</body></html>`)
+    windows.push(dom)
+    const doc = dom.window.document
+    const disclosure = doc.querySelector('details')!
+    const seen: string[] = []
+    const { remove } = installSolutionMarking(doc, { answersFor: async () => [], contextControls: true, onContext: id => seen.push(id) })
+    assert.deepEqual(seen, [])
+    disclosure.open = true
+    disclosure.dispatchEvent(new dom.window.Event('toggle')) // Native toggle does not bubble.
+    assert.deepEqual(seen, ['exr-details'])
+    disclosure.open = false
+    disclosure.dispatchEvent(new dom.window.Event('toggle'))
+    const nested = disclosure.querySelector('details')!
+    nested.open = true
+    nested.dispatchEvent(new dom.window.Event('toggle'))
+    assert.deepEqual(seen, ['exr-details'], 'closing and opening nested explanations do not activate marking')
+    remove()
+    disclosure.open = true
+    disclosure.dispatchEvent(new dom.window.Event('toggle'))
+    assert.deepEqual(seen, ['exr-details'], 'teardown removes the toggle listener')
+  })
+}
