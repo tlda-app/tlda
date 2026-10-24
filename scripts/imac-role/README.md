@@ -170,6 +170,51 @@ The pin does not retrofit an existing legacy attempt. Installation of this
 mechanism must refuse an active or unresolved deployment before changing the
 installed coordinator or its private operation configuration.
 
+## Message broker
+
+The testing server notifies agents and hears daemons through a NATS server
+([The fleet message broker](../../docs/messaging-broker.md)). `role-start.sh`
+runs it as one more supervised loop (`broker`) before the testing server, on
+loopback only: 4222 for the server, 4223 for the WebSocket listener that the
+testing server's `/nats` route forwards to. Clients reach it through the
+existing 443 origin, so `role-serve.sh` and the tailnet exposure do not change.
+
+At every boot `role-start.sh` renders the checkout's
+`config/examples/nats-server.conf` with those ports, the store
+`data/broker/jetstream` and the server password into
+`data/broker/nats-server.conf`, mode 600. The password is read from the
+environment, never from a command line. A checkout without that example
+predates the broker, as after a rollback to older code, so it runs no broker;
+`role-deploy.mjs` checks the broker only when the checkout has one. The check
+covers the listener's process and the broker's own greeting on 4222, which
+must report JetStream and authentication.
+
+The operator provides three things at cutover, none of them in this
+repository:
+
+- `nats-server` 2.11 or later on `PATH`, e.g. `/opt/homebrew/bin` from
+  `brew install nats-server`;
+- `TLDA_BROKER_PASSWORD` in `config/imac.env`: a new random value of letters,
+  digits, `-` and `_`;
+- this section in the private `config/deployments/imac-testing/server.yaml`:
+
+  ```yaml
+  broker:
+    url: nats://127.0.0.1:4222
+    user: tlda-server
+    passwordEnv: TLDA_BROKER_PASSWORD
+    clientWebsocketUrl: ws://127.0.0.1:4223
+    maxBytes: 268435456   # 256 MiB per stream
+    maxAge: 7d
+    duplicateWindow: 2m
+    ackWait: 30s
+  ```
+
+`role-start.sh`, `role-stop.sh` and `role-ports.sh` are installed copies, so
+they are reinstalled from this checkout with the code that needs them. Without
+the binary or the password, a broker checkout refuses to start the role, and
+says which of the two is missing. imac-preview runs no broker.
+
 ## Service logs
 
 Service logs are checked before each child starts or restarts, when no service

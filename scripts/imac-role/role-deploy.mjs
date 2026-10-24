@@ -19,6 +19,7 @@ gitEnv.PATH = `${role}/venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$
 const zero = '0'.repeat(40)
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
+const brokerPort = 4222
 let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
 let recentOutput = ''
 
@@ -184,10 +185,10 @@ function loadConfig() {
   return cfg
 }
 function stoppedRole() {
-  const markers = ['unified-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs']
+  const markers = ['unified-server.mjs', 'serve-static-dir.mjs', 'build-executor.mjs', 'preview-integration-watch.mjs', 'deepgram-sdk-bridge.mjs', 'nats-server']
   const commands = execFileSync('ps', ['-axo', 'command='], { encoding: 'utf8' })
   if (markers.some(marker => commands.includes(marker))) throw new Error('held recovery requires all role processes and writer descendants stopped')
-  for (const port of [5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
+  for (const port of [4222, 4223, 5176, 5179, 5180, 5181, 7711, 7712, 8180]) {
     try {
       execFileSync('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
       throw new Error(`held recovery port ${port} is occupied`)
@@ -250,6 +251,7 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
     socket.once('error', reject)
     socket.once('connect', () => { socket.destroy(); accept() })
   })
+  if (brokerExpected()) await verifyBroker(requireNewProcesses)
   const html = await (await response(`${cfg.testingOrigin}/`)).text()
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/g)].map(match => match[1])
   const modules = scripts.filter(path => /\/assets\/.+\.js(?:\?|$)/.test(path))
@@ -262,12 +264,38 @@ async function verifyOnce(sha, cfg, requireNewProcesses = false, expectedDirty =
     if (createHash('sha256').update(bytes).digest('hex') !== digest(local)) throw new Error(`${url} differs from the candidate asset`)
   }
 }
+// The checkout runs the message broker when it ships the broker config
+// (role-start.sh renders it); an older checkout runs none.
+function brokerExpected() { return existsSync(join(checkout, 'config/examples/nats-server.conf')) }
+function brokerPidFile() { return join(role, 'run', 'broker.child.pid') }
+// The broker's own greeting: a NATS server sends `INFO {json}` on connect.
+async function verifyBroker(requireNewProcesses) {
+  const pid = Number(readFileSync(brokerPidFile(), 'utf8'))
+  if (!identity(pid)) throw new Error(`broker listener pid ${pid} is absent`)
+  if (requireNewProcesses && attempt.oldPids.broker === pid) throw new Error(`broker kept its old listener pid ${pid}`)
+  const command = execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).trim()
+  if (!command.includes('nats-server')) throw new Error(`broker pid ${pid} runs ${command}, wanted nats-server`)
+  const info = await new Promise((accept, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port: brokerPort })
+    let text = ''
+    socket.setTimeout(3000, () => { socket.destroy(); reject(new Error(`broker at 127.0.0.1:${brokerPort} sent no INFO within 3s (got ${JSON.stringify(text.slice(0, 200))})`)) })
+    socket.once('error', reject)
+    socket.on('data', chunk => {
+      text += chunk
+      const line = text.match(/^INFO (\{.*\}) *\r?\n/)
+      if (!line) return
+      socket.destroy()
+      try { accept(JSON.parse(line[1])) } catch (error) { reject(new Error(`broker INFO is not JSON: ${line[1].slice(0, 200)}`)) }
+    })
+  })
+  if (info.jetstream !== true || info.auth_required !== true) throw new Error(`broker at 127.0.0.1:${brokerPort} reports jetstream=${info.jetstream}, auth_required=${info.auth_required}, version=${info.version}; wanted both true`)
+}
 async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
   const deadline = Date.now() + cfg.verifySeconds * 1000
   let failure
   do {
     checkAbort()
-    try { await verifyOnce(sha, cfg, requireNewProcesses, expectedDirty); emit(`verified: server, preview, executor, voice listener and served client at ${sha}`); return }
+    try { await verifyOnce(sha, cfg, requireNewProcesses, expectedDirty); emit(`verified: server, preview, executor, voice listener, ${brokerExpected() ? 'broker' : 'no broker (checkout has none)'} and served client at ${sha}`); return }
     catch (error) { failure = error; emit(`verification observation: ${error.message}`) }
     await new Promise(done => setTimeout(done, 1000))
   } while (Date.now() < deadline)
@@ -349,7 +377,8 @@ async function pre() {
     attempt.rollbackStartHold = hold || null
     attempt.oldPids = attempt.recoveryOf
       ? readJson(attempt.recoveryOf.retainAt).oldPids || {}
-      : Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))]))
+      : Object.fromEntries(listeners.map(name => [name, Number(readFileSync(join(role, 'run', `${name}.child.pid`), 'utf8'))])
+        .concat(existsSync(brokerPidFile()) ? [['broker', Number(readFileSync(brokerPidFile(), 'utf8'))]] : []))
     save()
     if (attempt.recoveryOf) stoppedRole()
     else await verifyOnce(attempt.before.sha, cfg, false, attempt.before.dirty)

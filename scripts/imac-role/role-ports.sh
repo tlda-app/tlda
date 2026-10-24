@@ -52,6 +52,25 @@ wait_for_ports_free() {
   return 0
 }
 
+# wait_for_ports_bound SECONDS PORT... -> exit 0 once every port has a
+# listener, else 1 naming the ports still free. Used to start a dependent
+# process onto a listener that is already up.
+wait_for_ports_bound() {
+  rp_deadline_s="$1"
+  shift
+  rp_end=$(( $(date +%s) + rp_deadline_s ))
+  for rp_p in "$@"; do
+    while ! port_is_bound "$rp_p"; do
+      if [ "$(date +%s)" -ge "$rp_end" ]; then
+        echo "role: nothing listens on port $rp_p after ${rp_deadline_s}s" >&2
+        return 1
+      fi
+      sleep 1
+    done
+  done
+  return 0
+}
+
 # kill_port_holders PORT... — SIGKILL whatever listens on each port. Last
 # resort after TERM plus a wait; callers re-wait afterwards and fail loud if
 # the port is still held.

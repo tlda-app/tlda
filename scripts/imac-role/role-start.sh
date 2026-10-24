@@ -1,5 +1,5 @@
 #!/bin/sh
-# role-start.sh — boot the iMac role (testing + preview + static + receiver + executor + preview-integration + voice).
+# role-start.sh — boot the iMac role (broker + testing + preview + static + receiver + executor + preview-integration + voice).
 # checkout is the config authority: committed imac-*.yaml are installed over the
 # migrated data dir at every boot, the way fly-entrypoint-live.sh does it.
 # Supervision is one restart loop per process (nohup + pidfiles); there is no
@@ -30,7 +30,7 @@ export TLDA_COURSE_PUBLICATION_GENERATORS='{"qtm285-book":{"repository":"https:/
 . "$ROLE/bin/role-ports.sh" || { echo "role-start: FATAL: $ROLE/bin/role-ports.sh is missing" >&2; exit 1; }
 
 for d in tlda-config preview-store/config preview-store/projects preview-store/uploads \
-    uploads static-site executor-cache fleet-task-doc; do
+    uploads static-site executor-cache fleet-task-doc broker; do
   mkdir -p "$DATA/$d"
 done
 mkdir -p "$ROLE/run"
@@ -63,7 +63,7 @@ done
 # Pidfiles alone cannot see an orphaned listener, and a second server booted
 # onto an occupied port crash-loops EADDRINUSE: refuse to boot at all unless
 # every role port is free (5181 is the copy receiver inside testing).
-require_ports_free 5176 5179 5180 5181 7711 8180 || exit 1
+require_ports_free 4222 4223 5176 5179 5180 5181 7711 8180 || exit 1
 
 launch() {
   name="$1"; child="$2"; cmd="$3"; port="$4"
@@ -81,6 +81,51 @@ launch() {
   echo $! >"$ROLE/run/$name.pid"
   echo "role-start: $name launched ($child)"
 }
+
+# The message broker the testing server notifies agents and hears daemons
+# through (docs/messaging-broker.md). Both listeners are loopback; clients
+# reach it through testing's /nats route on the existing origin. Its config is
+# the checkout's example with this role's ports, store and server password
+# filled in, rendered at every boot so it always matches the code. It holds
+# the password, so it is written mode 600 under data/.
+#
+# A checkout without the example predates the broker (a rollback to older
+# code), and runs no broker.
+BROKER_TEMPLATE="$CHECKOUT/config/examples/nats-server.conf"
+if [ -f "$BROKER_TEMPLATE" ]; then
+  NATS_SERVER=$(command -v nats-server) || { echo "role-start: FATAL: this checkout needs the message broker and nats-server is not on PATH ($PATH)" >&2; exit 1; }
+  case "${TLDA_BROKER_PASSWORD:-}" in
+    "") echo "role-start: FATAL: TLDA_BROKER_PASSWORD is not set in $ROLE/config/imac.env" >&2; exit 1 ;;
+    *[!A-Za-z0-9_-]*) echo "role-start: FATAL: TLDA_BROKER_PASSWORD in $ROLE/config/imac.env has characters other than letters, digits, - and _" >&2; exit 1 ;;
+  esac
+  BROKER_CONF="$DATA/broker/nats-server.conf"
+  # awk reads the password from the environment, so it is on no command line.
+  (
+    umask 077
+    BROKER_STORE="$DATA/broker/jetstream" awk '{
+      gsub(/@PORT@/, "4222"); gsub(/@WEBSOCKET_PORT@/, "4223")
+      gsub(/@STORE_DIR@/, ENVIRON["BROKER_STORE"]); gsub(/@SERVER_PASSWORD@/, ENVIRON["TLDA_BROKER_PASSWORD"])
+      print
+    }' "$BROKER_TEMPLATE" >"$BROKER_CONF.tmp"
+  ) || { echo "role-start: FATAL: could not render $BROKER_CONF from $BROKER_TEMPLATE" >&2; exit 1; }
+  chmod 600 "$BROKER_CONF.tmp" && mv "$BROKER_CONF.tmp" "$BROKER_CONF" || exit 1
+  if grep -q '@[A-Z_]*@' "$BROKER_CONF"; then
+    echo "role-start: FATAL: $BROKER_CONF still has placeholders: $(grep -o '@[A-Z_]*@' "$BROKER_CONF" | sort -u | tr '\n' ' ')" >&2
+    exit 1
+  fi
+  launch broker "nats-server (loopback :4222, websocket :4223)" \
+    "exec '$NATS_SERVER' -c '$BROKER_CONF'" \
+    4222
+  # The testing server waits for the broker on its own, but starting it onto a
+  # listening broker keeps its log free of a first-connect failure.
+  if ! wait_for_ports_bound 10 4222 4223; then
+    echo "role-start: broker is not listening on 4222/4223 after 10s; the last lines of $ROLE/log/broker.log:" >&2
+    tail -5 "$ROLE/log/broker.log" >&2 2>/dev/null || echo "  (no broker log yet)" >&2
+  fi
+  BROKER_STATE="broker running"
+else
+  BROKER_STATE="no broker (this checkout has no $BROKER_TEMPLATE)"
+fi
 
 launch testing "unified-server.mjs --i-am-tlda-cli (testing)" \
   "cd '$CHECKOUT/server' && PORT=5176 TLDA_CONFIG_DIR='$DATA/tlda-config' TLDA_FLEET_DB='$DATA/tlda-config/fleet.db' PROJECTS_DIR='$DATA/projects' TLDA_PREVIEW_COPY_RECEIVE=1 TLDA_PREVIEW_COPY_PORT=5181 TLDA_PREVIEW_COPY_HOST=127.0.0.1 TLDA_STATIC_DIR='$DATA/static-site' TLDA_PREVIEW_PROJECT=qtm285-book TLDA_PREVIEW_DESTINATION='$ROLE/config/deployments/imac-preview' TLDA_PREVIEW_HOST=http://127.0.0.1:5181 exec node --import tsx unified-server.mjs --i-am-tlda-cli" \
@@ -115,8 +160,8 @@ if [ -s "$ROLE/config/deepgram.key" ]; then
   launch voice "deepgram-sdk-bridge.mjs (loopback :8180)" \
     "cd '$CHECKOUT' && DEEPGRAM_API_KEY=\$(cat '$ROLE/config/deepgram.key') exec node bin/deepgram-runtime/deepgram-sdk-bridge.mjs --port 8180 --host 127.0.0.1" \
     8180
-  echo "role-start: all six loops running; publish with role-serve.sh, check with role-status.sh"
+  echo "role-start: the six app loops are running, $BROKER_STATE; publish with role-serve.sh, check with role-status.sh"
 else
   echo "role-start: VOICE IS OFF — $ROLE/config/deepgram.key is missing or empty, so the Deepgram bridge was not started" >&2
-  echo "role-start: the other five loops are running; publish with role-serve.sh, check with role-status.sh"
+  echo "role-start: the other five app loops are running, $BROKER_STATE; publish with role-serve.sh, check with role-status.sh"
 fi

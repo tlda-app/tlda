@@ -5,7 +5,7 @@
 # by copying. Edit in the repo and reinstall, never fork on the box.
 set -u
 ROLE="$HOME/apps/tlda"
-for name in testing preview static executor voice; do
+for name in broker testing preview static executor voice; do
   if [ -f "$ROLE/run/$name.pid" ] && kill -0 "$(cat "$ROLE/run/$name.pid")" 2>/dev/null; then
     loop="loop live"
   else
@@ -29,6 +29,11 @@ for target in "testing:5176:/api/health" "preview:5179:/api/health" "static:5180
 done
 # The bridge speaks WebSocket only; a listening loopback port is what can be
 # checked without a client. Deepgram reachability is proven by a real session.
+if nc -z -G 3 127.0.0.1 4222 2>/dev/null && nc -z -G 3 127.0.0.1 4223 2>/dev/null; then
+  echo "broker : listening on 127.0.0.1:4222 and :4223"
+else
+  echo "broker : DOWN (not listening on both 127.0.0.1:4222 and :4223)"
+fi
 if nc -z -G 3 127.0.0.1 8180 2>/dev/null; then
   echo "voice : listening on 127.0.0.1:8180"
 else
