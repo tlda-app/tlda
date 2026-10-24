@@ -8,8 +8,7 @@
 #
 # Usage:
 #   scripts/set-livekit-secrets.sh <fly-app>
-#   scripts/set-livekit-secrets.sh tldraw-sync-skip           # live
-#   scripts/set-livekit-secrets.sh tldraw-sync-skip-stable    # stable/test
+#   scripts/set-livekit-secrets.sh tlda-pic
 #
 # Note: setting secrets restarts the app (brief cold-start). Values are read
 # from ~/.livekit and passed straight to `fly secrets set` — never echoed.
@@ -17,7 +16,7 @@ set -euo pipefail
 
 APP="${1:-}"
 if [ -z "$APP" ]; then
-  echo "usage: $0 <fly-app>  (e.g. tldraw-sync-skip or tldraw-sync-skip-stable)" >&2
+  echo "usage: $0 <fly-app>  (e.g. tlda-pic)" >&2
   exit 2
 fi
 
