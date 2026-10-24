@@ -57,4 +57,8 @@ test('a browser registration is stored as a human', async t => {
   const row = lookup.agents?.[0]
   assert.ok(row, `no row for fleet:wire-person: ${JSON.stringify(lookup)}`)
   assert.equal(row.human, true, `stored as ${JSON.stringify({ human: row.human })}`)
+
+  // This server has no broker section.
+  const health = await fetch(`http://127.0.0.1:${port}/api/health`).then(r => r.json())
+  assert.equal(health.broker, 'off', `health: ${JSON.stringify(health)}`)
 })

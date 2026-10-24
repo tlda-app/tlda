@@ -196,7 +196,7 @@ function mintFleetId() {
 
 export { collectFilterNameTokens, filterMentionsDead, filteredFleetRosterPage } from '../lib/fleet-roster-page.mjs'
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null, brokerHealth = () => null }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {
@@ -1397,6 +1397,8 @@ export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, 
       fleet: 'embedded',
       disk: diskHealth(),
       store: fleetStore ? 'up' : 'down',
+      // The message broker: off (not configured), connecting, or up.
+      broker: brokerHealth(),
       // Live spawn targets for `delegate help` and failure messages: the
       // connected daemon keys, e.g. ["air:testing", "mini:testing"].
       machines: [...(daemonConnections?.keys?.() || [])].sort(),

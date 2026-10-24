@@ -180,6 +180,8 @@ os.setPriority = (...args) => {
   const jsm = await jetstreamManager(admin)
   const rpcs = []
   daemon = await openDaemon(rpcs)
+  const health = await fetch(`http://127.0.0.1:${tldaPort}/api/health`, { headers: { authorization: `Bearer ${TOKEN}` } }).then(r => r.json())
+  assert.equal(health.broker, 'up', `health: ${JSON.stringify(health)}`)
   senderWs = new WebSocket(`ws://127.0.0.1:${tldaPort}/ws/fleet?token=${TOKEN}`)
   await new Promise((resolve, reject) => { senderWs.once('open', resolve); senderWs.once('error', reject) })
   const natsUrl = brokerSocketUrl(`ws://127.0.0.1:${tldaPort}`, TOKEN)

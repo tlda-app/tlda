@@ -6581,6 +6581,9 @@ function clearEphemeralState(agentId) {
 }
 const fleetRouter = createFleetRouter({
   diskHealth: dataDiskHealth.snapshot,
+  // `up` once the broker accepted this server and the daemon link started;
+  // the client reconnects on its own after that.
+  brokerHealth: () => !serverRuntimeConfig.broker ? 'off' : (fleetBroker && daemonBrokerLink ? 'up' : 'connecting'),
   fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,
