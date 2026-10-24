@@ -49,7 +49,10 @@ export async function startServer({ port, projectsDir, fleetDb, crashBoundary = 
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
   }
-  return { child, output: () => output }
+  // The server serves HTTPS only where it can read its mkcert pair, and falls
+  // back to HTTP otherwise; callers take the scheme from what it announced.
+  const origin = output.match(/Unified server running on (https?):\/\//)[1] + `://127.0.0.1:${port}`
+  return { child, origin, output: () => output }
 }
 
 export async function stopServer(server) {

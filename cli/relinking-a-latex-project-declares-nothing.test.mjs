@@ -32,8 +32,8 @@
  * reach the refusal, so it is not asserted here).
  */
 import assert from 'node:assert/strict'
-import { execFile as execFileCb, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -47,6 +47,26 @@ const CLI = join(dirname(fileURLToPath(import.meta.url)), 'tlda.mjs')
 const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8' })
 
 /**
+ * The CLI under test must not find the developer's own fleet daemon: a relink
+ * refuses to go through a daemon that serves a different server than the one
+ * named, so a test run from inside a tlda environment (TLDA_ENV, FLEET_*, the
+ * daemon socket under ~/.config/tlda) would be stopped by that guard before it
+ * reaches the stage under test. Run it with a home that has no daemon.
+ */
+function cliEnv() {
+  const env = { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0', GIT_SSL_NO_VERIFY: '1', HOME: join(root, 'home') }
+  for (const key of Object.keys(env)) {
+    if (key === 'TLDA_ENV' || key === 'TLDA_CONFIG_DIR' || key === 'TLDA_MACHINE_ID' || key.startsWith('FLEET_') || key.startsWith('TLDA_AGENT_')) delete env[key]
+  }
+  mkdirSync(env.HOME, { recursive: true })
+  // The CLI reads its environment list from ~/.config/tlda; give it a starter one.
+  if (!existsSync(join(env.HOME, '.config', 'tlda', 'daemon.yaml'))) {
+    execFileSync(process.execPath, [CLI, 'config', 'init'], { env, stdio: 'ignore' })
+  }
+  return env
+}
+
+/**
  * Run the real CLI until it prints a stage, then stop it.
  *
  * The relink continues into a push through the daemon's Git remote and this
@@ -58,7 +78,7 @@ const git = (cwd, args) => execFile('git', args, { cwd, encoding: 'utf8' })
 function cliUntil(cwd, args, base, until, capMs = 45_000) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args, '--server', base], {
-      cwd, env: { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0', GIT_SSL_NO_VERIFY: '1' },
+      cwd, env: cliEnv(),
     })
     let out = ''
     let matched = null
@@ -93,10 +113,10 @@ let previousTls
 before(async () => {
   root = mkdtempSync(join(tmpdir(), 'tlda-latex-relink-'))
   const port = await unusedPort()
-  base = `https://127.0.0.1:${port}`
   previousTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
   server = await startServer({ port, projectsDir: join(root, 'projects'), fleetDb: join(root, 'fleet.db') })
+  base = server.origin
 })
 
 after(async () => {
@@ -153,7 +173,7 @@ test('relinking a LaTeX project that declares no roots still declares none', asy
 
   // THE RELINK: no source, no roots — the repair path.
   const relink = await cliUntil(checkout, ['project', 'link', name], base,
-    /Usage: tlda project link|local fleet daemon is unavailable|exists, pushing files|Submitting |Submitted /)
+    /Usage: tlda project link|project link attempt [0-9]+ did not complete|exists, pushing files|Submitting |Submitted /)
   assert.equal(relink.reason, 'reached-stage',
     `the CLI reached a known stage rather than dying quietly:\n${relink.out}`)
   assert.doesNotMatch(relink.matched, /Usage: tlda project link/,
@@ -178,7 +198,7 @@ test('relinking a LaTeX project that HAS roots keeps exactly those', async () =>
   await git(checkout, ['commit', '-m', 'chapter'])
 
   const relink = await cliUntil(checkout, ['project', 'link', name], base,
-    /Usage: tlda project link|local fleet daemon is unavailable|exists, pushing files|Submitting |Submitted /)
+    /Usage: tlda project link|project link attempt [0-9]+ did not complete|exists, pushing files|Submitting |Submitted /)
   assert.equal(relink.reason, 'reached-stage', `the CLI reached a known stage:\n${relink.out}`)
 
   const after = rootsOf(await (await fetch(`${base}/api/projects/${name}`)).json())
