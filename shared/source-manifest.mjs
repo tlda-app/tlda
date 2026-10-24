@@ -37,8 +37,16 @@ function normalizePath(path) {
   return String(path || '').replace(/\\/g, '/').replace(/^\.\/+/, '')
 }
 
+// macOS writes `._name` (AppleDouble) and `.DS_Store` beside files it copies to a
+// non-HFS volume or archive. They are never authored source, and they can vanish
+// between a directory listing and the read that follows.
+export function isOsMetadataPath(path) {
+  const base = normalizePath(path).split('/').pop() || ''
+  return base === '.DS_Store' || base.startsWith('._')
+}
+
 function isLocalToolMetadata(path) {
-  return normalizePath(path) === '.mcp.json'
+  return normalizePath(path) === '.mcp.json' || isOsMetadataPath(path)
 }
 
 function extname(path) {

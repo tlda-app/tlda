@@ -44,6 +44,7 @@ import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { projectDir, liveProjectDir, sourceDir, outputDir, readProject, sourceLifecycleStore } from './project-store.mjs'
 import { markdownVersionTriggerProjection } from '../../shared/markdown-volatile.mjs'
+import { isOsMetadataPath } from '../../shared/source-manifest.mjs'
 
 const GITIGNORE_CONTENT = `# Build artifacts
 *.aux
@@ -424,6 +425,30 @@ async function stageEverything(repoDir) {
   }
 }
 
+/**
+ * Copy the versioned files into the shadow tree. Operating-system metadata
+ * (`._*`, `.DS_Store`) is never versioned, and a file that vanishes between the
+ * listing and the copy (ENOENT) is skipped and reported, not allowed to fail the
+ * whole build version at its last step.
+ */
+export async function copyVersionedFiles(scope, srcDir, repoDir) {
+  const skipped = []
+  await Promise.all(
+    scope.filter(rel => !isOsMetadataPath(rel)).map(async (rel) => {
+      const from = join(srcDir, rel)
+      const to = join(repoDir, rel)
+      mkdirSync(dirname(to), { recursive: true })
+      try {
+        await cpAsync(from, to, { recursive: true, verbatimSymlinks: true })
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+        skipped.push(rel)
+      }
+    }),
+  )
+  return { skipped: skipped.sort() }
+}
+
 export async function commitSnapshot(name, sourceRevision = null, { forceEmpty = false, snapshotSourceDir = null, expectedHistoryHead } = {}) {
   // The two halves are rooted DIFFERENTLY and that is deliberate, so nobody
   // "corrects" one to match the other:
@@ -488,14 +513,10 @@ export async function commitSnapshot(name, sourceRevision = null, { forceEmpty =
 
     // Copy each versioned file from src into the shadow repo, preserving
     // directory structure. mkdir each dirname first since cp is per-file.
-    await Promise.all(
-      scope.map(async (rel) => {
-        const from = join(srcDir, rel)
-        const to = join(repoDir, rel)
-        mkdirSync(dirname(to), { recursive: true })
-        await cpAsync(from, to, { recursive: true, verbatimSymlinks: true })
-      }),
-    )
+    const { skipped } = await copyVersionedFiles(scope, srcDir, repoDir)
+    if (skipped.length) {
+      console.warn(`[shadow-repo] ${name}: ${skipped.length} file(s) vanished before they could be versioned and were skipped: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? ', …' : ''}`)
+    }
 
     // Step 3: stage all changes (additions, modifications, deletions).
     //
