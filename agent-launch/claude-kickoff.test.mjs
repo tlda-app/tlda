@@ -44,7 +44,7 @@ function machine(t) {
     for (const state of sockets.values()) for (const launch of state.launches) if (launch.readyFile) rmSync(launch.readyFile, { force: true })
   })
   const socket = (name) => {
-    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], live: false, stops: [], stopResult: null, mark: null, onCapture: null, composer: '', captureFailsAfterEnter: false, sendFails: false, entered: false })
+    if (!sockets.has(name)) sockets.set(name, { typed: [], launches: [], live: false, stops: [], stopResult: null, mark: null, markFails: false, onCapture: null, composer: '', captureFailsAfterEnter: false, sendFails: false, entered: false })
     return sockets.get(name)
   }
   return {
@@ -58,8 +58,15 @@ function machine(t) {
         checkFreshNameAvailable: async () => {},
         resolveDnsAlias: async () => null,
         wsReserveShell: async () => {},
-        captureSessionRuntime: async (session) => ({ session, sessionId: `$${state.launches.length}`, paneId: `%${state.launches.length}`, panePid: 900, panePidStart: 'start' }),
-        setKickoffMark: async (_owned, value) => { state.mark = value },
+        captureSessionRuntime: async (session, paneId) => {
+          assert.equal(paneId, `%${state.launches.length}`, 'ownership is the pane the spawn reported')
+          return { session, sessionId: `$${state.launches.length}`, paneId, panePid: 900, panePidStart: 'start' }
+        },
+        describeSessionRuntime: async (session) => ({ session, sessionId: `$${state.launches.length}`, paneId: `%${state.launches.length}`, panePid: 900 }),
+        setKickoffMark: async (_owned, value) => {
+          if (state.markFails) throw new Error('no server running on /tmp/tmux-0/a')
+          state.mark = value
+        },
         readKickoffMark: async () => state.mark,
         stopSessionRuntime: async (owned) => {
           state.stops.push(owned.sessionId)
@@ -70,11 +77,12 @@ function machine(t) {
           }
           return result
         },
-        spawnTmux: async (tmuxSession, cwd, cmd) => {
+        spawnTmux: async (tmuxSession, cwd, cmd, options) => {
           const script = /^source '([^']+)'$/.exec(cmd)?.[1]
           const text = script && existsSync(script) ? readFileSync(script, 'utf8') : cmd
           if (script) rmSync(script, { force: true })
           state.launches.push({ tmuxSession, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
+          options.report.paneId = `%${state.launches.length}`
           state.live = true
           state.mark = null
           state.composer = ''
@@ -161,7 +169,7 @@ test('tools never listed: the runtime is stopped, the wake fails, and the next w
   writeSession(fx.projectsBase, sessionId, fx.root)
   const seat = box.socket('a')
   await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
-    (error) => error.detail?.stage === 'mcp-tools-not-listed' && error.detail.stopped === true && /was stopped \(pids 900, 901 gone\); the next wake starts it again/.test(error.message))
+    (error) => error.detail?.stage === 'mcp-tools-not-listed' && error.detail.stopped === true && /was stopped \(pane %1, pids 900, 901 gone\); the next wake starts it again/.test(error.message))
   assert.deepEqual(seat.stops, ['$1'], 'the runtime this launch started was stopped')
   assert.equal(typedKickoffs(seat), 0)
 
@@ -240,4 +248,32 @@ test('a send-keys failure while typing is an unknown outcome, never typed again'
   assert.deepEqual(seat.stops, [], 'not stopped')
   assert.equal(seat.mark, null, 'not left marked as undelivered')
   assert.equal(attempts, 1)
+})
+
+test('a session that cannot be marked gets no kickoff and is stopped', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '68686868-6868-4868-8868-686868686868'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
+  seat.markFails = true
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.stage === 'kickoff-mark-failed' && error.detail.stopped === true
+      && /could not be marked as awaiting the kickoff \(no server running on \/tmp\/tmux-0\/a\), so the kickoff was not typed/.test(error.message))
+  assert.equal(typedKickoffs(seat), 0, 'nothing typed')
+  assert.deepEqual(seat.stops, ['$1'])
+})
+
+test('an unmarked runtime that also cannot be stopped is reported as such', async (t) => {
+  const fx = fixture(t)
+  const box = machine(t)
+  const sessionId = '69696969-6969-4969-8969-696969696969'
+  writeSession(fx.projectsBase, sessionId, fx.root)
+  const seat = box.socket('a')
+  seat.markFails = true
+  seat.stopResult = { stopped: false, pids: [900], remaining: [900], error: 'tmux kill-pane -t %1 failed: no server' }
+  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
+    (error) => error.detail?.stopped === false && /That runtime is unmarked and was never given the kickoff: a later wake will find it running and cannot tell\./.test(error.message))
+  assert.equal(typedKickoffs(seat), 0)
 })

@@ -275,23 +275,38 @@ async function readRuntime(target, { tmuxSocket, tmuxExec, listProcesses }) {
 }
 
 // What a launch started, named so that nothing else can be mistaken for it:
-// tmux's session and pane ids (a later session of the same name gets new
-// ones) and the pane process with its start time.
-export async function captureSessionRuntime(session, {
+// the pane the spawn ran in (spawnTmux's report.paneId), its session's id (a
+// later session of the same name gets new ones) and the pane process with its
+// start time.
+export async function captureSessionRuntime(session, paneId, {
+  tmuxSocket = process.env.TMUX_SOCKET || null,
+  tmuxExec = tmux,
+  listProcesses = listProcessStarts,
+} = {}) {
+  if (!/^%\d+$/.test(String(paneId || ''))) throw new Error(`the spawn of ${session} did not report its pane`)
+  const { table: _table, ...runtime } = await readRuntime(paneId, { tmuxSocket, tmuxExec, listProcesses })
+  if (runtime.paneId !== paneId) throw new Error(`tmux described pane ${paneId} as ${runtime.paneId}`)
+  if (!runtime.panePidStart) throw new Error(`pane process ${runtime.panePid} of ${session} is not in the process table`)
+  return { session, ...runtime }
+}
+
+// The session's current pane, for reporting what holds a seat; ownership is
+// captureSessionRuntime's.
+export async function describeSessionRuntime(session, {
   tmuxSocket = process.env.TMUX_SOCKET || null,
   tmuxExec = tmux,
   listProcesses = listProcessStarts,
 } = {}) {
   const { table: _table, ...runtime } = await readRuntime(exactTmuxTarget(session), { tmuxSocket, tmuxExec, listProcesses })
-  if (!runtime.panePidStart) throw new Error(`pane process ${runtime.panePid} of ${session} is not in the process table`)
   return { session, ...runtime }
 }
 
 // Stop the runtime a launch started (captureSessionRuntime) and confirm its
 // processes are gone. It acts only on that runtime: the pane must still be
 // the same pane of the same session with the same process, or nothing is
-// touched. Survivors of the session kill get SIGTERM only while their start
-// time still matches.
+// touched. Only that pane is killed; other panes and windows of the session
+// stay (tmux removes the session itself when it was the last pane). Survivors
+// get SIGTERM only while their start time still matches.
 export async function stopSessionRuntime(owned, {
   tmuxSocket = process.env.TMUX_SOCKET || null,
   tmuxExec = tmux,
@@ -330,9 +345,9 @@ export async function stopSessionRuntime(owned, {
   }
   let error = null
   try {
-    await tmuxExec(tmuxSocket, 'kill-session', '-t', owned.sessionId)
+    await tmuxExec(tmuxSocket, 'kill-pane', '-t', owned.paneId)
   } catch (killError) {
-    error = `tmux kill-session -t ${owned.sessionId} failed: ${killError.message}`
+    error = `tmux kill-pane -t ${owned.paneId} failed: ${killError.message}`
   }
   let remaining = await settle(waitMs)
   if (remaining.length) {
@@ -358,13 +373,19 @@ export async function readKickoffMark(session, { tmuxSocket = process.env.TMUX_S
   return stdout.trim() || null
 }
 
-export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null } = {}) {
+// `report.paneId` is the pane the launch ran in: the one respawned, resolved
+// before respawning it, or the one tmux created with the session.
+export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null, report = {} } = {}) {
   const launchViaShell = sendKeys || !!crashLogPath
   const launchCommand = nicedAgentCommand(cmd)
   try {
-    const args = ['respawn-pane', '-t', exactTmuxTarget(session), '-c', cwd]
+    const { stdout } = await tmux(tmuxSocket, 'display-message', '-p', '-t', exactTmuxTarget(session), '#{pane_id}')
+    const paneId = stdout.trim()
+    if (!/^%\d+$/.test(paneId)) throw new Error(`tmux named no pane for ${session}: ${JSON.stringify(paneId)}`)
+    const args = ['respawn-pane', '-t', paneId, '-c', cwd]
     if (!launchViaShell) args.push(launchCommand)
     await tmux(tmuxSocket, ...args)
+    report.paneId = paneId
   } catch {
     if (await sessionHasRuntime(session, { tmuxSocket })) return false
     try {
@@ -376,9 +397,10 @@ export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKey
     } catch {
       // No existing session: safe to create a new one.
     }
-    const args = ['new-session', '-d', '-s', session, '-c', cwd]
+    const args = ['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session, '-c', cwd]
     if (!launchViaShell) args.push(launchCommand)
-    await tmux(tmuxSocket, ...args)
+    const { stdout } = await tmux(tmuxSocket, ...args)
+    if (/^%\d+$/.test(stdout.trim())) report.paneId = stdout.trim()
   }
   await enableCrashCapture(session, crashLogPath, { tmuxSocket })
   await tmux(tmuxSocket, 'set-option', '-t', exactTmuxTarget(session), 'window-size', 'manual')
@@ -386,8 +408,9 @@ export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKey
   if (launchViaShell) {
     const script = path.join(os.tmpdir(), `tlda-launch-${process.pid}-${Date.now()}.sh`)
     fs.writeFileSync(script, `${launchCommand}\n`, { mode: 0o600 })
-    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), '--', `source ${script}`)
-    await tmux(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter')
+    const target = report.paneId || exactTmuxTarget(session)
+    await tmux(tmuxSocket, 'send-keys', '-t', target, '--', `source ${script}`)
+    await tmux(tmuxSocket, 'send-keys', '-t', target, 'Enter')
   }
   if (autoDismiss) dismissDevchannels(session, { tmuxSocket }).catch(() => {})
   return true
