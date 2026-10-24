@@ -769,7 +769,7 @@ async function cmdPublish() {
     throw new Error('Git --full-copy requires --to-preview-config <destination-config-dir> and cannot use --stage-to. Nothing was published.')
   }
   // Where the preview box's file server looks, which is a property of that box
-  // rather than of this run -- `TLDA_STATIC_DIR` in fly.pic-static.toml, and
+  // rather than of this run -- `TLDA_STATIC_DIR` default in the pic-static server, and
   // the same default server/serve-static-dir.mjs falls back to.
   const previewDirectory = getFlag('to-preview-dir') || '/app/server/persist/static-site'
   const config = loadCliConfig()
