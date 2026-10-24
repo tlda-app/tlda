@@ -6138,7 +6138,7 @@ export class FleetStore {
   // override a deliberate removal without anyone asking. Skip, 8/1, relayed by
   // chief-3: "if someone wants to, like, have their agents be completely
   // unaddressable, that's their fucking choice."
-  ensureSubscription({ owner, query, notificationPolicy = 'immediate', createdBy = null, mandatory = false }) {
+  ensureSubscription({ owner, query, notificationPolicy = 'immediate', createdBy = null, mandatory = false, adapter = 'subscription' }) {
     if (!owner || !query) return null;
     const existing = this._getSubscriptionsByOwner.all(owner).find(row => row.query === query);
     if (existing) return existing;
@@ -6147,7 +6147,7 @@ export class FleetStore {
       query,
       notificationPolicy,
       createdBy: createdBy || owner,
-      adapter: 'subscription',
+      adapter,
       adapterId: null,
       mandatory,
     });

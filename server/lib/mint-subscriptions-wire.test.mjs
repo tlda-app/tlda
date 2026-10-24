@@ -32,13 +32,13 @@ test('a mint leaves exactly one row per subscription it asked for', async t => {
   writeFileSync(join(configDir, 'daemon.yaml'), [
     'environments:', '  default: wire-test', '  values:', '    wire-test:',
     '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""',
-    'subscriptions:', '  default: watch', '  values:', '    watch:', '      - "to:reviewers"', '',
+    'subscriptions:', '  default: watch', '  values:', '    watch:', '      - "to:reviewers"', '      - "doc:mint-wire-doc"', '',
   ].join('\n'))
   // Set after the server started: this is the minting machine's config, not
   // the server's.
   process.env.TLDA_CONFIG_DIR = configDir
   const wanted = mintSubscriptionsFor(readDaemonConfig()).map(s => s.query).sort()
-  assert.deepEqual(wanted, ['to:me', 'to:my_labels', 'to:reviewers'])
+  assert.deepEqual(wanted, ['doc:mint-wire-doc', 'to:me', 'to:my_labels', 'to:reviewers'])
 
   const minted = await wsMintShell({ api, name: 'mint-once', kind: 'claude', machineId: 'wire', envName: 'wire-test', timeoutMs: 20_000 })
   const fleetId = minted?.server_agent_id
@@ -71,6 +71,12 @@ test('a mint leaves exactly one row per subscription it asked for', async t => {
     pending, id: 'subscriptions-1', type: 'subscriptions', deadlineMs: 20_000,
     send: () => wire.send({ type: 'subscriptions', id: 'subscriptions-1', caller: fleetId, target: fleetId }),
   })
+  const shown = JSON.stringify(rows.map(r => ({ id: r.subscription_id, query: r.query, adapter: r.adapter })))
   const held = rows.map(row => row.query).sort()
-  assert.deepEqual(held, wanted, `rows held by ${fleetId}: ${JSON.stringify(rows.map(r => ({ id: r.id, query: r.query })))}`)
+  assert.deepEqual(held, wanted, `rows held by ${fleetId}: ${shown}`)
+  // A doc slot is a document monitor, as `subscribe` stores one; the rest are
+  // ordinary subscriptions.
+  for (const row of rows) {
+    assert.equal(row.adapter, row.query.startsWith('doc:') ? 'document_monitor' : 'subscription', `rows held by ${fleetId}: ${shown}`)
+  }
 })

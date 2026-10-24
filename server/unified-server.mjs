@@ -8620,11 +8620,15 @@ async function dispatchFleetWsMessage(ws, msg) {
     // row happened to be created in, and it still only ever fires once.
     if (!existing?.metadata?.mintSubscriptionsWrittenAt) {
       for (const wanted of normalizeMintSubscriptions(msg.subscriptions)) {
+        // A `doc:<name>` slot is a document monitor, as `subscribe` stores it.
+        const docMatch = wanted.query.match(/^doc:([^\s]+)$/i)
         await fleetStore.ensureSubscription?.({
           owner: agentId,
           query: wanted.query,
           notificationPolicy: wanted.notification_policy,
+          adapter: docMatch ? 'document_monitor' : 'subscription',
         })
+        if (docMatch) tldaFeedback.arm(docMatch[1])
       }
       await fleetStore.upsertAgent({
         id: agentId,
