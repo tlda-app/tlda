@@ -196,7 +196,7 @@ function mintFleetId() {
 
 export { collectFilterNameTokens, filterMentionsDead, filteredFleetRosterPage } from '../lib/fleet-roster-page.mjs'
 
-export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, enqueueDaemonMessage, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null }) {
+export function createFleetRouter({ fleetStore, broadcastEvent, broadcastState, clearEphemeralState, suppressEchoFor, sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget, hasOpenFleetSocketForAgent = () => false, reanimateAgent, requireOperationRead, markAgentDeadAndRetire, diskHealth = () => null }) {
   const router = Router()
 
   router.get('/api/fleet/operations/:operationId', requireOperationRead, async (req, res) => {

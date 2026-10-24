@@ -79,7 +79,7 @@ const natsConf = join(root, 'nats-server.conf')
 writeFileSync(natsConf, readFileSync(join(import.meta.dirname, '..', 'config', 'examples', 'nats-server.conf'), 'utf8')
   .replaceAll('@PORT@', String(natsPort))
   .replaceAll('@WEBSOCKET_PORT@', String(wsPort))
-  .replaceAll('@STORE_DIR@', join(root, 'jetstream')))
+  .replaceAll('@STORE_DIR@', join(root, 'jetstream')).replaceAll('@SERVER_PASSWORD@', BROKER_PASSWORD))
 
 const dbPath = join(root, 'fleet.sqlite')
 // The MCP under test is this process: it reads these at import.
@@ -106,6 +106,7 @@ const { connect } = await import('@nats-io/transport-node')
 const { wsconnect } = await import('@nats-io/nats-core')
 const { jetstream, jetstreamManager } = await import('@nats-io/jetstream')
 const { NOTIFY_STREAM, notifyDurable } = await import('../shared/fleet-notify-subjects.mjs')
+const { openBrokerDaemon } = await import('../server/lib/test-support/broker-daemon.mjs')
 
 function sendChat(ws, payload, tempId = randomUUID()) {
   const id = randomUUID()
@@ -125,28 +126,9 @@ function sendChat(ws, payload, tempId = randomUUID()) {
   })
 }
 
-// The daemon side: every RPC the server sends this machine, answered ok.
-async function openDaemon(rpcs) {
-  const ws = new WebSocket(`ws://127.0.0.1:${tldaPort}/ws/fleet-daemon?token=${TOKEN}`)
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-  ws.on('message', raw => {
-    const message = JSON.parse(String(raw))
-    if (message.type !== 'rpc') return
-    rpcs.push({ op: message.op, params: message })
-    ws.send(JSON.stringify({ type: 'rpc-reply', id: message.id, result: { ok: true, acted: false } }))
-  })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('daemon welcome timed out')), 20_000)
-    const onMessage = raw => {
-      if (JSON.parse(String(raw)).type !== 'daemon-welcome') return
-      clearTimeout(timeout); ws.off('message', onMessage); resolve()
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({ type: 'daemon-hello', machine_id: 'mini', env_name: 'testing', boot_id: 1, install_path: import.meta.dirname, hostname: 'mini.local', version: 'test' }))
-  await welcome
-  return ws
-}
+// The daemon side, connected the way a real one is: through the server's /nats
+// with the tlda token. Every RPC the server sends this machine is recorded.
+const openDaemon = rpcs => openBrokerDaemon({ brokerHttpUrl: `http://127.0.0.1:${tldaPort}`, token: TOKEN, dir: root, rpcs, reply: () => ({ ok: true, acted: false }) })
 
 test('agent notifications over the broker, end to end', { skip: !HAVE_NATS && `no nats-server (tried ${NATS_SERVER}; set NATS_SERVER to its path)` }, async t => {
   const output = { tlda: '' }
@@ -177,13 +159,13 @@ os.setPriority = (...args) => {
   tlda.stdout.on('data', chunk => { output.tlda += chunk })
   tlda.stderr.on('data', chunk => { output.tlda += chunk })
   const inboxes = []
-  let senderWs, admin, daemonWs
+  let senderWs, admin, daemon
   t.after(async () => {
     for (const inbox of inboxes) await inbox.stop()
     await __stopBrokerInboxForTest()
     __closeFleetChannelForTest()
     senderWs?.close()
-    daemonWs?.close()
+    await daemon?.close()
     await admin?.close()
     tlda.kill('SIGKILL')
     nats.kill('SIGKILL')
@@ -194,7 +176,7 @@ os.setPriority = (...args) => {
   admin = await connect({ servers: `nats://127.0.0.1:${natsPort}`, user: 'tlda-server', pass: BROKER_PASSWORD })
   const jsm = await jetstreamManager(admin)
   const rpcs = []
-  daemonWs = await openDaemon(rpcs)
+  daemon = await openDaemon(rpcs)
   senderWs = new WebSocket(`ws://127.0.0.1:${tldaPort}/ws/fleet?token=${TOKEN}`)
   await new Promise((resolve, reject) => { senderWs.once('open', resolve); senderWs.once('error', reject) })
   const natsUrl = brokerSocketUrl(`ws://127.0.0.1:${tldaPort}`, TOKEN)

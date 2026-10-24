@@ -9,7 +9,7 @@
 // decides what that means (daemon/notification-symptom-action.mjs).
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
 import { createServer } from 'node:net'
 import https from 'node:https'
@@ -22,6 +22,7 @@ import { jetstream } from '@nats-io/jetstream'
 
 import { FleetStore } from './fleet-store.mjs'
 import { NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
+import { openBrokerDaemon } from './test-support/broker-daemon.mjs'
 
 const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
 const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
@@ -80,32 +81,6 @@ function request(ws, id, type, payload) {
   })
 }
 
-// Every RPC the server sends this daemon, in order, with its op and params.
-async function openDaemon(port, rpcs, daemonReply = () => ({ ok: true })) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet-daemon`, { rejectUnauthorized: false })
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-  ws.on('message', raw => {
-    const message = JSON.parse(String(raw))
-    if (message.type !== 'rpc') return
-    rpcs.push({ op: message.op, params: message })
-    ws.send(JSON.stringify({ type: 'rpc-reply', id: message.id, result: daemonReply(message) || { ok: true } }))
-  })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('daemon welcome timed out')), 20_000)
-    const onMessage = raw => {
-      if (JSON.parse(String(raw)).type !== 'daemon-welcome') return
-      clearTimeout(timeout); ws.off('message', onMessage); resolve()
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({
-    type: 'daemon-hello', machine_id: 'mini', env_name: 'testing',
-    boot_id: 1, install_path: import.meta.dirname, hostname: 'mini.local', version: 'test',
-  }))
-  await welcome
-  return ws
-}
-
 async function waitForSymptom(rpcs) {
   const deadline = Date.now() + ARRIVAL_CEILING_MS
   while (Date.now() < deadline) {
@@ -124,11 +99,16 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   mkdirSync(configDir, { recursive: true })
   const natsPort = await unusedPort()
   const natsUrl = `nats://127.0.0.1:${natsPort}`
+  const wsPort = await unusedPort()
+  const brokerPassword = `test-${Date.now()}`
   writeFileSync(join(configDir, 'daemon.yaml'), [
     'environments:', '  default: notification-symptom-test', '  values:', '    notification-symptom-test:',
     '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""', '',
   ].join('\n'))
-  writeFileSync(join(configDir, 'server.yaml'), ['broker:', `  url: ${natsUrl}`, '  maxBytes: 8388608', '  maxAge: 2h', '  duplicateWindow: 2m', ''].join('\n'))
+  writeFileSync(join(configDir, 'server.yaml'), ['broker:', `  url: ${natsUrl}`, '  user: tlda-server', '  passwordEnv: TLDA_BROKER_PASSWORD', '  maxBytes: 8388608', '  maxAge: 2h', '  duplicateWindow: 2m', ''].join('\n'))
+  writeFileSync(join(dir, 'nats.conf'), readFileSync(join(import.meta.dirname, '..', '..', 'config', 'examples', 'nats-server.conf'), 'utf8')
+    .replaceAll('@PORT@', String(natsPort)).replaceAll('@WEBSOCKET_PORT@', String(wsPort))
+    .replaceAll('@STORE_DIR@', join(dir, 'jetstream')).replaceAll('@SERVER_PASSWORD@', brokerPassword))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
   const now = new Date().toISOString()
@@ -148,7 +128,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   store.setAgentDaemonRoute('fleet:target', 'mini:testing')
   await store.close()
 
-  const nats = spawn(NATS_SERVER, ['-a', '127.0.0.1', '-p', String(natsPort), '-js', '-sd', join(dir, 'jetstream')], { stdio: 'ignore' })
+  const nats = spawn(NATS_SERVER, ['-c', join(dir, 'nats.conf')], { stdio: 'ignore' })
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
@@ -156,6 +136,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
       ...process.env,
       HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: dbPath, TLDA_CONFIG_DIR: configDir, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      TLDA_BROKER_PASSWORD: brokerPassword,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -164,12 +145,14 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   child.stderr.on('data', c => { output += c })
   const rpcs = []
   const notified = []
-  let daemonWs, senderWs, nc, reader
+  let daemon, senderWs, nc, reader
   try {
     await waitForOutput(() => output, 'Unified server running', child, 'server start')
     await waitForOutput(() => output, '[broker] connected', child, 'broker connection')
-    nc = await connect({ servers: natsUrl })
-    daemonWs = await openDaemon(port, rpcs, daemonReply)
+    nc = await connect({ servers: natsUrl, user: 'tlda-server', pass: brokerPassword })
+    // The daemon end goes straight to the broker's WebSocket listener: this
+    // server runs TLS with a test certificate the daemon's client would refuse.
+    daemon = await openBrokerDaemon({ brokerHttpUrl: `http://127.0.0.1:${wsPort}`, dir, rpcs, reply: daemonReply })
     senderWs = await openFleetWs(port)
     // What an agent's own consumer holds for it, read once without acknowledging.
     const held = async (agentId, cls = 'msg') => {
@@ -201,7 +184,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
   } finally {
     reader?.stop()
     await nc?.close().catch(() => {})
-    daemonWs?.close(); senderWs?.close()
+    await daemon?.close(); senderWs?.close()
     if (child.exitCode == null && child.signalCode == null) {
       child.kill('SIGTERM')
       await new Promise(resolve => child.once('exit', resolve))

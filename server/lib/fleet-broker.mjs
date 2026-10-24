@@ -104,6 +104,8 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   }
 
   return {
+    // The same connection, for the daemon link (server/lib/daemon-broker-link.mjs).
+    transport: { nc, js, jsm },
     /**
      * Publish one notification to one agent and wait for the PubAck. `msgId`
      * makes a repeat of the same notification (a retried send) a duplicate.

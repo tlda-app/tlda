@@ -53,8 +53,8 @@
  */
 
 import { WebSocket } from 'ws'
-import { ResilientWS } from '../shared/fleet-transport.mjs'
 import { describeDropped } from '../shared/dropped-documents.mjs'
+import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -68,7 +68,7 @@ import {
   getRwToken, DEFAULT_PORT, hasTls,
   CONFIG_DIR as _SHARED_CONFIG_DIR, TLS_CA_PATH,
   getMachineId, saveMachineId, getStatusScanMs, getJsonlTailIdleMs, getMintRegistrationDeadlineMs, getSourceChangeSettleDeadlineMs,
-  getOutboxInflightDeadlineMs, getOutboxFlushByteBudget, getNotificationWakeMaxAgeMs, getSuggestRestartCooldownMs,
+  getNotificationWakeMaxAgeMs, getSuggestRestartCooldownMs,
   getFleetServerUrl, getServerUrl, getActiveEnvName, getRuntimeRoot,
 } from '../shared/config.mjs'
 import {
@@ -88,13 +88,6 @@ import {
   THINKING_SPINNER_RE, INTERRUPT_HINT_RE, THINKING_SCAN_LINES,
 } from '../agent-runtime/status-classifier.mjs'
 import {
-  DAEMON_OUTBOX_ACK_TYPE,
-  DAEMON_OUTBOX_ERROR_TYPE,
-  SERVER_DAEMON_OUTBOX_ACK_TYPE,
-  SERVER_DAEMON_OUTBOX_ERROR_TYPE,
-  SERVER_DAEMON_OUTBOX_ID_FIELD,
-} from '../shared/daemon-delivery.mjs'
-import {
   decideTerminalWatchExit,
   unlinkPidfileIfOwnPid,
 } from '../agent-runtime/daemon-guards.mjs'
@@ -112,7 +105,6 @@ import {
   projectJsonlAgentsFromProcessBindings,
 } from '../daemon/jsonl-local-bindings.mjs'
 import { createMachineRpc } from '../daemon/machine-rpc.mjs'
-import { createSendStallWatchdog } from '../daemon/send-stall-watchdog.mjs'
 import { createTerminalRpc } from '../daemon/terminal-rpc.mjs'
 import { createMuseServeSend } from '../agent-runtime/muse-serve-send.mjs'
 import { createMuseServeIngest } from '../agent-runtime/muse-serve-ingest.mjs'
@@ -129,8 +121,7 @@ import { createGooseSupervisor } from '../daemon/goose-supervisor.mjs'
 import { ACTIVITY_NOISE } from '../shared/activity-tool-classification.mjs'
 import { createHarnessRuntime } from '../daemon/harness-runtime.mjs'
 import { createShadowMirror, historySeedPushSpecs, seedAndConfirmHistory } from '../daemon/shadow-mirror.mjs'
-import { DaemonDeliveryRuntime } from '../daemon/delivery-runtime.mjs'
-import { DaemonOutbox, OUTBOX_BACKPRESSURE_PAUSE_AT, defaultOutboxPath } from '../daemon/outbox.mjs'
+import { BUFFER_BACKPRESSURE_PAUSE_AT } from '../daemon/broker-transport.mjs'
 import { EditOperationStore } from '../daemon/edit-operation-store.mjs'
 import { reconcileDaemonRoster } from '../daemon/roster-reconcile.mjs'
 import { createAgentLauncher } from '../agent-launch/agent-launch.mjs'
@@ -292,9 +283,9 @@ lagProfiler.start().catch(e => {
 
 const LOG_FILE = path.join(CONFIG_DIR, `fleet-daemon${DAEMON_STATE_SUFFIX}.log`)
 const LOCAL_RPC_SOCKET = daemonLifecycleSocketPath(CONFIG_DIR, ACTIVE_ENV)
-const DAEMON_OUTBOX_FILE = defaultOutboxPath(CONFIG_DIR, DAEMON_STATE_SUFFIX)
+// Records waiting to be published to the broker; see daemon/broker-transport.mjs.
+const BROKER_BUFFER_FILE = path.join(CONFIG_DIR, `daemon-broker-buffer${DAEMON_STATE_SUFFIX}.sqlite`)
 const EDIT_OPERATION_STORE_FILE = path.join(CONFIG_DIR, `edit-operations${DAEMON_STATE_SUFFIX}.sqlite`)
-const LEGACY_DEAD_LETTER_FILE = path.join(CONFIG_DIR, `daemon-dead-letters${DAEMON_STATE_SUFFIX}.jsonl`)
 const PROJECTS_DIR = process.env.PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects')
 
 // ---------- config / machine identity ----------
@@ -418,18 +409,14 @@ let daemonMintCore
 
 // ---------- daemon state ----------
 
-let _rws = null  // ResilientWS instance, created at startup
 let _serverReady = false
-let _lastServerInboundAtMs = null  // last open/message/ping, for the send-stall watchdog
-let agents = []                   // current agent list (from welcome / updates)
-let agentStatusSeq = 0
+let agents = []                   // current agent list
 let serverProjects = []           // unfiltered project list from this world server
 let projects = []                 // projects owned by this daemon config
 let _lastSessionWatcherRosterSig = ''
 let jsonlBindingReconciler
 let terminalRpc
 let activityDeliveryMetricsTimer = null
-let daemonWsConnectedAtMs = null
 const desiredTailReconcileTimer = setInterval(() => {
   jsonlIngestor?.reconcileDesiredTails?.()
     .catch(error => log.error(`desired JSONL tail reconciliation failed: ${error?.stack || error?.message || error}`))
@@ -458,17 +445,16 @@ function scheduleActivityDeliveryMetrics() {
 }
 
 function sendActivityDeliveryMetrics(reason = 'snapshot') {
-  if (!_rws?.connected) return false
-  // Outbox depth rides inside metrics: the server stores metrics opaquely per
-  // daemon and /api/diagnostics/live-perf serves it back, so no server change
-  // is needed for the on-call to see pending + by-type + the warn line.
+  if (!brokerLink.connected) return false
+  // The broker buffer's depth rides inside metrics: the server stores metrics
+  // opaquely per daemon and /api/diagnostics/live-perf serves it back.
   let outbox = null
   try {
-    outbox = { ...daemonOutbox.outboxDepth(), warnAt: OUTBOX_BACKPRESSURE_PAUSE_AT }
+    outbox = { pending: brokerLink.bufferDepth(), warnAt: BUFFER_BACKPRESSURE_PAUSE_AT }
   } catch {
     outbox = null
   }
-  return _rws.send({
+  return brokerLink.send({
     type: 'activity-delivery-metrics',
     reason,
     machine_id: MACHINE_ID,
@@ -578,7 +564,7 @@ jsonlIngestor = createJsonlIngestor({
   log,
   sendMsg,
   sendMsgWithReply,
-  isConnected: () => !!_rws?.connected,
+  isConnected: () => brokerLink.connected,
   isServerReady: () => _serverReady,
   getAgents: currentJsonlBindingAgents,
   listSessions: rpcListSessions,
@@ -589,8 +575,8 @@ jsonlIngestor = createJsonlIngestor({
   getAdmit: () => admitEvidence,
   bufferHistoricalActivity,
   // Evaluated per backfill batch, long after module evaluation -- the closure
-  // over daemonOutbox (declared below) is safe for the same reason sendMsg is.
-  getOutboxDepth: () => daemonOutbox.pendingCount(),
+  // over brokerLink (declared below) is safe for the same reason sendMsg is.
+  getOutboxDepth: () => brokerLink.bufferDepth(),
   extractActivityEvents: harnessRuntime.extractActivityEvents,
   activityDeliveryCounters: daemonActivityDeliveryCounters,
   editOperationStore,
@@ -1257,7 +1243,7 @@ const agentStatus = createAgentStatus({
       metadata: { kind: row.sessionKind, model: row.model },
     })),
   harnessForAgent: harnessRuntime.harnessForAgent,
-  isConnected: () => _serverReady && _rws?.connected,
+  isConnected: () => _serverReady && brokerLink.connected,
   statusScanMs: getStatusScanMs(),
   getAdmit: () => admitEvidence,
 })
@@ -1341,13 +1327,13 @@ terminalRpc = createTerminalRpc({
   guardAutomaticHibernation: async ({ agentId, tmuxSession, thresholdSeconds }) => {
     const hold = (reason, detail = {}) => ({ held: true, reason, observedAtMs: Date.now(), ...detail })
     if (!_serverReady) return hold('transport-reconciling')
-    const transport = sendStallWatchdog.inspect()
+    const transport = brokerLink.inspect()
     if (!transport.usable) return hold(transport.reason, { transport })
     const process = await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })
     if (!process.probed || !process.runtime) return hold('working-process-unconfirmed')
     const activity = await agentStatus.inspectIdle(agentId, thresholdSeconds, tmuxSession)
     if (activity.held) return activity
-    const latestTransport = sendStallWatchdog.inspect()
+    const latestTransport = brokerLink.inspect()
     if (!_serverReady || !latestTransport.usable) return hold(latestTransport.reason, { transport: latestTransport })
     return activity
   },
@@ -2507,40 +2493,21 @@ async function handleRpc(msg) {
 
 // ---------- WS connection ----------
 
-const daemonOutbox = new DaemonOutbox(DAEMON_OUTBOX_FILE)
-migrateLegacyDeadLetters()
-const daemonDelivery = new DaemonDeliveryRuntime({
-  outbox: daemonOutbox,
-  send: (message, observe) => _rws?.send(message, observe) === true,
-  isConnected: () => _rws?.connected === true,
-  isReady: () => _serverReady === true,
+// The server link: every message goes over the broker. See
+// daemon/broker-transport.mjs for what is buffered and what is not.
+const brokerLink = createDaemonBrokerTransport({
+  serverUrl: SERVER,
+  token: TOKEN,
+  daemonKey: `${MACHINE_ID}:${ACTIVE_ENV}`,
+  bufferFile: BROKER_BUFFER_FILE,
+  onFrame: msg => handleServerMessage(msg),
+  onConnected: ({ reconnect }) => onBrokerConnected(reconnect),
+  onDisconnected: reason => onBrokerDisconnected(reason),
   log,
-  inflightDeadlineMs: getOutboxInflightDeadlineMs(),
-  flushByteBudget: getOutboxFlushByteBudget(),
-  activityDeliveryCounters: daemonActivityDeliveryCounters,
 })
 
-function migrateLegacyDeadLetters() {
-  if (!fs.existsSync(LEGACY_DEAD_LETTER_FILE)) return
-  const lines = fs.readFileSync(LEGACY_DEAD_LETTER_FILE, 'utf8').split(/\n/).filter(line => line.trim())
-  let migrated = 0
-  let malformed = 0
-  for (const line of lines) {
-    try {
-      const msg = JSON.parse(line)
-      delete msg.dropped
-      daemonOutbox.enqueue(msg)
-      migrated++
-    } catch {
-      malformed++
-    }
-  }
-  fs.rmSync(LEGACY_DEAD_LETTER_FILE, { force: true })
-  log.warn(`migrated legacy daemon dead letters into outbox: migrated=${migrated} malformed=${malformed}`)
-}
-
 function sendDaemonMessageAttempt(obj) {
-  return daemonDelivery.send(obj)
+  return brokerLink.send(obj)
 }
 
 const daemonServerTransport = createFleetOperationTransport({
@@ -2594,26 +2561,6 @@ async function daemonApi(method, route, body = null, { signal = null } = {}) {
   return payload
 }
 
-function ackServerDaemonOutboxMessage(msg) {
-  const outboxId = msg?.[SERVER_DAEMON_OUTBOX_ID_FIELD]
-  if (!outboxId) return
-  sendMsg({
-    type: SERVER_DAEMON_OUTBOX_ACK_TYPE,
-    outbox_id: outboxId,
-  })
-}
-
-function errorServerDaemonOutboxMessage(msg, error) {
-  const outboxId = msg?.[SERVER_DAEMON_OUTBOX_ID_FIELD]
-  if (!outboxId) return
-  sendMsg({
-    type: SERVER_DAEMON_OUTBOX_ERROR_TYPE,
-    outbox_id: outboxId,
-    error: String(error?.message || error || 'receiver did not accept delivery'),
-    permanent: error?.permanent === true,
-  })
-}
-
 function teardownWatchers({ jsonl = true, reason = 'unspecified' } = {}) {
   // This path emitted nothing, so "did teardown actually run?" was unanswerable
   // from the log -- grepping for it returned zero hits from a path that
@@ -2647,132 +2594,66 @@ function traceGate1(stage, detail) {
   log.info(`[gate1-trace] ${stage} ${JSON.stringify({ ts: new Date().toISOString(), ...detail })}`)
 }
 
-function connect() {
-  _rws = new ResilientWS({
-    url: () => SERVER.replace(/^http/, 'ws') + '/ws/fleet-daemon' +
-      (TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : ''),
-    label: 'daemon',
-    // Log a silent server path after three missed 30s pings. Silence alone is
-    // not a teardown predicate; ResilientWS reconnects on close/error,
-    // connect-timeout, or send failure.
-    heartbeatTimeoutMs: 90_000,
-    onActivity: () => { _lastServerInboundAtMs = Date.now() },
-    onRetryScheduled: (attemptId, delayMs) => {
-      traceGate1('retry-scheduled', {
-        daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
-        boot_id: BOOT_ID,
-        connection_attempt_id: attemptId ? `${BOOT_ID}:${attemptId}` : null,
-        delay_ms: delayMs,
-      })
+let brokerConnectedAtMs = null
+let brokerConnectionSeq = 0
+
+// The hello is the first frame on every connection; the server answers it with
+// daemon-welcome, which is what marks this daemon ready.
+function onBrokerConnected(reconnect) {
+  brokerConnectedAtMs = Date.now()
+  brokerConnectionSeq += 1
+  daemonActivityDeliveryCounters.record(
+    ACTIVITY_DELIVERY_STAGES.DAEMON_WS_CONNECTED,
+    { type: 'fleet-daemon-ws' },
+    1,
+    { error: `connection=${brokerConnectionSeq}${reconnect ? ' reconnect' : ''}` }
+  )
+  const connectionAttemptId = `${BOOT_ID}:${brokerConnectionSeq}`
+  const sent = sendMsg({
+    type: 'daemon-hello',
+    machine_id: MACHINE_ID,
+    env_name: ACTIVE_ENV,
+    user: USER,
+    hostname: HOSTNAME,
+    version: VERSION,
+    boot_id: BOOT_ID,
+    install_path: INSTALL_PATH,
+    capabilities: {
+      terminalInputAllowed: terminalRpc.capabilities.terminalInputAllowed,
     },
-    onAttemptOpen: (attemptId) => {
-      traceGate1('attempt-opened', {
-        daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
-        boot_id: BOOT_ID,
-        connection_attempt_id: `${BOOT_ID}:${attemptId}`,
-      })
-    },
-    onOpen: (ws, attemptId) => {
-      daemonWsConnectedAtMs = Date.now()
-      daemonActivityDeliveryCounters.record(
-        ACTIVITY_DELIVERY_STAGES.DAEMON_WS_CONNECTED,
-        { type: 'fleet-daemon-ws' },
-        1,
-        { error: `attempt=${attemptId}` }
-      )
-      const connectionAttemptId = `${BOOT_ID}:${attemptId}`
-      const sent = sendMsg({
-        type: 'daemon-hello',
-        machine_id: MACHINE_ID,
-        env_name: ACTIVE_ENV,
-        user: USER,
-        hostname: HOSTNAME,
-        version: VERSION,
-        boot_id: BOOT_ID,
-        install_path: INSTALL_PATH,
-        capabilities: {
-          terminalInputAllowed: terminalRpc.capabilities.terminalInputAllowed,
-        },
-        source_bindings: sourceSync.bindingRecords(),
-        connection_attempt_id: connectionAttemptId,
-      })
-      traceGate1('hello-send', {
-        daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
-        boot_id: BOOT_ID,
-        connection_attempt_id: connectionAttemptId,
-        sent,
-      })
-    },
-    onMessage: handleServerMessage,
-    onClose: (reason, attemptId, { established = true } = {}) => {
-      const now = Date.now()
-      const uptimeMs = daemonWsConnectedAtMs == null ? null : now - daemonWsConnectedAtMs
-      daemonWsConnectedAtMs = null
-      // Deliberately ungated: this traces the attempt lifecycle, so a failed
-      // attempt is exactly what it is for. Only claims about a *connection*
-      // move below the gate.
-      traceGate1('client-close-detected', {
-        daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
-        boot_id: BOOT_ID,
-        connection_attempt_id: attemptId ? `${BOOT_ID}:${attemptId}` : null,
-        reason,
-      })
-      // Teardown belongs to losing an ESTABLISHED connection. A connect attempt
-      // that never reached OPEN holds none of this state, so there is nothing to
-      // tear down and doing it anyway is pure damage.
-      //
-      // Measured in fleet-daemon.testing.log on 2026-07-28: 237
-      // `connection attempt timed out after 5000ms`, against 30 heartbeat
-      // drops -- the 5s connect timeout retrying while Fly cold-starts for
-      // 90-120s, reaching attempt 34 inside a single boot. (The teardown itself
-      // is not logged, so that count is the attempts; the teardown per attempt
-      // follows from onClose having been unconditional.)
-      //
-      // Raising the timeout is not the fix: at any value the teardown-per-attempt
-      // is wrong, a longer timeout only makes it rarer.
-      if (!established) return
-      // A disconnect is the loss of a connection. Counting a connect attempt
-      // that never opened as one inflated this by an order of magnitude -- 237
-      // non-connections against 30 real drops on 2026-07-28 -- and an inflated
-      // counter is how someone later builds a theory on a number that was never
-      // real. Nothing reads its value (only the constant and a structural
-      // regression test reference it), so gating changes the count without
-      // changing what it means to any reader.
-      daemonActivityDeliveryCounters.record(
-        ACTIVITY_DELIVERY_STAGES.DAEMON_WS_DISCONNECTED,
-        { type: 'fleet-daemon-ws' },
-        1,
-        { error: `${reason || 'unknown'}${uptimeMs == null ? '' : ` uptimeMs=${uptimeMs}`}` }
-      )
-      _serverReady = false
-      alivenessCache.clear()
-      agentStatus.invalidateIdle()
-      teardownWatchers({ reason: `connection-lost:${reason || 'unknown'}` })
-    },
+    source_bindings: sourceSync.bindingRecords(),
+    connection_attempt_id: connectionAttemptId,
   })
-  _rws.connect()
-  // Send-stall watchdog with recovery: on 2026-10-08 the upload direction
-  // stalled ~14 min on a live socket with ~0 acks while pings still arrived,
-  // and nothing reconnected because no signal watches upload drought. Past
-  // the threshold with outbound work pending, recycle the socket: fresh TCP
-  // state plus durable re-offer clears a wedge at any layer below the app.
-  sendStallWatchdog.start()
+  traceGate1('hello-send', {
+    daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
+    boot_id: BOOT_ID,
+    connection_attempt_id: connectionAttemptId,
+    sent,
+  })
 }
 
-// Created once the transport pieces exist; started with the connection above.
-const sendStallWatchdog = createSendStallWatchdog({
-  getState: () => ({
-    connected: _rws?.connected === true,
-    inflight: daemonDelivery.inflight.size,
-    pendingRpcs: machineRpc.pendingReplyCount(),
-    bufferedAmount: _rws?.bufferedAmount ?? 0,
-    lastAckAt: daemonDelivery.lastAckAt,
-    lastMatchedReplyAt: machineRpc.lastMatchedReplyAt(),
-    lastInboundAt: _lastServerInboundAtMs,
-  }),
-  recycle: () => _rws?.reconnect(),
-  log: (message) => log.warn(message),
-})
+// Losing the broker connection is losing the server: tear down what depends on
+// it. Records keep going into the buffer and are published on reconnect.
+function onBrokerDisconnected(reason) {
+  const uptimeMs = brokerConnectedAtMs == null ? null : Date.now() - brokerConnectedAtMs
+  brokerConnectedAtMs = null
+  daemonActivityDeliveryCounters.record(
+    ACTIVITY_DELIVERY_STAGES.DAEMON_WS_DISCONNECTED,
+    { type: 'fleet-daemon-ws' },
+    1,
+    { error: `${reason || 'unknown'}${uptimeMs == null ? '' : ` uptimeMs=${uptimeMs}`}` }
+  )
+  _serverReady = false
+  alivenessCache.clear()
+  agentStatus.invalidateIdle()
+  teardownWatchers({ reason: `connection-lost:${reason || 'unknown'}` })
+}
+
+function connect() {
+  brokerLink.start().catch(error => {
+    log.error(`broker connection failed to start (${SERVER}/nats): ${error?.stack || error?.message || error}`)
+  })
+}
 
 function reconcileRoster(reason) {
   _lastSessionWatcherRosterSig = reconcileDaemonRoster({
@@ -2804,20 +2685,7 @@ _onPermissionLedgerProcessBindingChange = () => {
   reconcileJsonlProcessBindings('permission-ledger-session-binding')
 }
 
-function applyAgentStatusEvents(events = []) {
-  for (const event of events) {
-    if (event.seq <= agentStatusSeq) continue
-    if (event.type === 'agent-upsert') {
-      const index = agents.findIndex(agent => agent.id === event.agent.id)
-      if (index >= 0) agents[index] = event.agent
-      else agents.push(event.agent)
-    }
-    agentStatusSeq = event.seq
-  }
-}
-
-async function handleServerMessage(msg, wsAttemptId) {
-  if (msg.type === DAEMON_OUTBOX_ACK_TYPE && msg.outbox_id) daemonDelivery.noteAckDecoded(msg.outbox_id)
+async function handleServerMessage(msg) {
   if (machineRpc.handleReply(msg)) return
   if (msg.type === 'head-changed' || msg.type === 'HeadChanged') {
     await sourceSync.headChanged(msg.project, msg.revision || msg.sourceRevision || null)
@@ -2829,28 +2697,15 @@ async function handleServerMessage(msg, wsAttemptId) {
     applyProjectWorldOwnership('project-metadata-changed')
     return
   }
-  if (msg.type === DAEMON_OUTBOX_ACK_TYPE) {
-    if (msg.outbox_id) daemonDelivery.handleAck(msg.outbox_id)
-    return
-  }
-  if (msg.type === DAEMON_OUTBOX_ERROR_TYPE) {
-    if (msg.outbox_id) {
-      surfaceDaemonOutboxError(msg)
-      daemonDelivery.handleError(msg.outbox_id, msg.error || 'delivery failed', { permanent: msg.permanent === true })
-    }
-    return
-  }
   if (msg.type === 'daemon-welcome') {
     traceGate1('welcome-received', {
       daemon_key: `${MACHINE_ID}:${ACTIVE_ENV}`,
       boot_id: BOOT_ID,
-      connection_attempt_id: wsAttemptId ? `${BOOT_ID}:${wsAttemptId}` : null,
+      connection_attempt_id: `${BOOT_ID}:${brokerConnectionSeq}`,
       server_ws_session_id: msg.server_ws_session_id || null,
       echoed_connection_attempt_id: msg.connection_attempt_id || null,
     })
     _serverReady = true
-    // Reset old-connection offers before an await can let this connection send.
-    daemonDelivery.noteReady()
     serverProjects = await loadLocallyBoundProjects()
     applyProjectWorldOwnership('daemon-welcome')
     for (const project of msg.projects || msg.project_heads || []) {
@@ -2873,54 +2728,19 @@ async function handleServerMessage(msg, wsAttemptId) {
     log.info(`daemon-ready pid=${process.pid} server=${SERVER} machine_id=${MACHINE_ID} env_name=${ACTIVE_ENV} projects=${projects.length} watchers=started`)
     return
   }
-  if (msg.type === 'agent-status-events') {
-    applyAgentStatusEvents(msg.agent_status_events || [])
-    agentStatusSeq = Math.max(agentStatusSeq, msg.agent_status_seq || agentStatusSeq)
-    // Cold-start deltas arrive before daemon-welcome. Building watchers for each
-    // partial roster repeatedly starves the WebSocket and leaves the browser with
-    // no usable agent surface. Welcome reconciles the complete roster once.
-    if (!_serverReady) return
-    reconcileRoster('agent-status-events')
-    return
-  }
-  if (msg.type === 'agents-updated') {
-    agents = msg.agents || []
-    agentStatusSeq = msg.agent_status_seq || agentStatusSeq
-    reconcileRoster('agents-updated')
-    ackServerDaemonOutboxMessage(msg)
-    return
-  }
-  if (msg.type === 'agent-status-event') {
-    if (msg.seq > agentStatusSeq) {
-      if (msg.event_type === 'agent-upsert') {
-        const index = agents.findIndex(agent => agent.id === msg.agent.id)
-        if (index >= 0) agents[index] = msg.agent
-        else agents.push(msg.agent)
-      }
-      agentStatusSeq = msg.seq
-      reconcileRoster('agent-status-event')
-    }
-    // Deltas use the same durable server-to-daemon outbox as snapshots. ACK
-    // even an already-applied delta so a reconnect cannot leave it inflight.
-    ackServerDaemonOutboxMessage(msg)
+  // A server that started after this daemon's last hello asks for one; the
+  // broker connection never dropped, so nothing else would send it.
+  if (msg.type === 'daemon-hello-please') {
+    onBrokerConnected(true)
     return
   }
   if (msg.type === 'daemon-evict') {
-    if (msg.replaced_by_boot_id) {
-      // Another live daemon took our slot — exit rather than loop-reconnecting.
+    // Another live daemon took this slot. The frame reaches every daemon on the
+    // subject, so the newer one ignores the notice naming itself.
+    if (msg.replaced_by_boot_id && String(msg.replaced_by_boot_id) !== String(BOOT_ID)) {
       log.warn(`evicted by newer daemon (boot_id=${msg.replaced_by_boot_id}) — exiting`)
       shutdown('evicted-by-newer-daemon')
-      return
     }
-    // No replacement boot_id = server restarted and lost our connection.
-    // Reconnect — the daemon should survive server restarts.
-    log.warn(`evicted (${msg.reason || 'unknown'}) — reconnecting`)
-    teardownWatchers({ reason: 'evicted-reconnecting' })
-    // reconnect() drops the current socket and re-arms backoff WITHOUT marking
-    // the client permanently closed. The old code called a never-defined
-    // scheduleReconnect() (→ uncaught ReferenceError crashing the evicted daemon)
-    // right after _rws.close(), which would have wedged reconnects anyway.
-    _rws?.reconnect()
     return
   }
   if (msg.type === 'rpc') {
@@ -2928,21 +2748,6 @@ async function handleServerMessage(msg, wsAttemptId) {
     return
   }
   // Unknown message — ignore for forward compatibility.
-}
-
-function surfaceDaemonOutboxError(msg) {
-  const row = daemonOutbox.get(msg.outbox_id)
-  const payload = row?.payload || null
-  if (payload?.type !== 'agent-route') return
-  const error = msg.error || 'delivery failed'
-  log.warn(`agent-route delivery failed for ${payload.agent_id || 'unknown'}: ${error}`)
-  sendMsg({
-    type: 'daemon-warning',
-    warning: 'agent-route-delivery-failed',
-    fleet_id: payload.agent_id || null,
-    error,
-    permanent: msg.permanent === true,
-  })
 }
 
 // ---------- lifecycle ----------
@@ -2987,8 +2792,11 @@ function shutdown(signal) {
   editOperationStore.close()
   teardownWatchers({ jsonl: false, reason: 'shutdown' })
   unlinkPidfileIfOwnPid(PID_FILE, process.pid)
-  _rws?.close()
-  process.exit(0)
+  // Say goodbye so the server marks this daemon gone now rather than after
+  // missed heartbeats; bounded, because shutdown must not hang on the network.
+  const exit = () => process.exit(0)
+  setTimeout(exit, 2000).unref?.()
+  brokerLink.close().then(exit, exit)
 }
 process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))

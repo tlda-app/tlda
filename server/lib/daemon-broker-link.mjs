@@ -1,0 +1,204 @@
+// The daemon <-> server link over the broker (docs/messaging-broker-plan.md).
+//
+// Each daemon is a `connection` object shaped like the socket the handlers were
+// written against (`_daemonKey`, `_machineId`, `_envName`, `readyState`,
+// `send`), so the handlers and the routing code that look daemons up are
+// unchanged. What changed is underneath:
+//
+//   daemon -> server, durable  up.<daemon>.<class>       stream UP, one server
+//                                                        consumer per class,
+//                                                        acknowledged after the
+//                                                        handler ran
+//   daemon -> server, state    status.<daemon>.<a>.<type> stream STATUS, newest
+//                                                        per agent and type
+//   daemon -> server, live     daemon-up.<daemon>        plain publish
+//   server -> daemon           daemon-down.<daemon>      plain publish
+//
+// A daemon's identity comes from its subject, so a durable record replayed
+// after a server restart still names the machine that sent it.
+import { AckPolicy, DeliverPolicy } from '@nats-io/jetstream'
+import { parseDurationMs } from '../../shared/inbox-attention.mjs'
+import { DAEMON_UP_CLASSES, DAEMON_STREAMS, daemonKeyFromToken, daemonToken } from '../../shared/fleet-daemon-subjects.mjs'
+
+// A record whose handler keeps throwing is retried with backoff, then dropped
+// from the consumer with a log line naming it; it stays in the stream. Records
+// of one class are handled one at a time, in order, so a failing one holds its
+// class up while it retries: about a minute and a half at most.
+export const UP_RETRY_DELAYS_MS = [1000, 5000, 30000, 60000]
+export const UP_MAX_DELIVER = UP_RETRY_DELAYS_MS.length + 1
+
+export function daemonStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
+  const common = {
+    storage: 'file',
+    retention: 'limits',
+    discard: 'old',
+    max_bytes: maxBytes,
+    max_age: parseDurationMs(maxAge) * 1e6,
+    duplicate_window: parseDurationMs(duplicateWindow) * 1e6,
+  }
+  return [
+    // Full means refuse, never drop: an unhandled record must not be discarded
+    // to make room. The daemon keeps a refused record in its buffer, and the
+    // backfill that could fill this pauses on that buffer's depth.
+    { ...common, name: DAEMON_STREAMS.up, subjects: ['up.*.*'], discard: 'new' },
+    { ...common, name: DAEMON_STREAMS.status, subjects: ['status.*.*.*'], max_msgs_per_subject: 1 },
+  ]
+}
+
+export function serverConsumerConfigs() {
+  const base = {
+    ack_policy: AckPolicy.Explicit,
+    deliver_policy: DeliverPolicy.All,
+    ack_wait: 120e9,
+    max_ack_pending: 1,
+  }
+  return [
+    ...DAEMON_UP_CLASSES.map(cls => ({
+      stream: DAEMON_STREAMS.up,
+      config: { ...base, durable_name: `server_up_${cls}`, filter_subject: `up.*.${cls}`, max_deliver: UP_MAX_DELIVER },
+    })),
+    { stream: DAEMON_STREAMS.status, config: { ...base, durable_name: 'server_status', filter_subject: 'status.>', max_deliver: UP_MAX_DELIVER } },
+  ]
+}
+
+export function createDaemonConnection(daemonKey, publishDown) {
+  const [machineId, ...envParts] = String(daemonKey).split(':')
+  return {
+    _daemonKey: daemonKey,
+    _machineId: machineId || null,
+    _envName: envParts.join(':') || null,
+    _wsSessionId: `broker-${daemonKey}`,
+    _lastSeenMs: 0,
+    readyState: 3,
+    send(data) {
+      if (this.readyState !== 1) return false
+      publishDown(daemonKey, typeof data === 'string' ? data : JSON.stringify(data))
+      return true
+    },
+    // Socket-shaped no-ops, for code that registers listeners on a connection.
+    on() {}, off() {}, once() {},
+  }
+}
+
+/**
+ * Starts the link. `handle(connection, message)` is the daemon message handler;
+ * `onGone(connection, reason)` runs when a daemon stops being heard from.
+ */
+/**
+ * `onHeard(connection)` runs when a daemon is heard after a silence (or for the
+ * first time): a server that restarted while the broker stayed up has no hello
+ * from a daemon whose connection never dropped, and asks for one there.
+ */
+export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHeard = () => {}, config, log = console, heartbeatTimeoutMs = 45_000, now = Date.now }) {
+  for (const stream of daemonStreamConfigs(config)) {
+    try { await jsm.streams.info(stream.name); await jsm.streams.update(stream.name, stream) }
+    catch (error) { if (error?.status !== 404) throw error; await jsm.streams.add(stream) }
+  }
+  for (const { stream, config: consumer } of serverConsumerConfigs()) await jsm.consumers.add(stream, consumer)
+
+  const connections = new Map()
+  const publishDown = (daemonKey, data) => nc.publish(`daemon-down.${daemonToken(daemonKey)}`, data)
+  const connectionFor = token => {
+    const daemonKey = daemonKeyFromToken(token)
+    let connection = connections.get(daemonKey)
+    if (!connection) {
+      connection = createDaemonConnection(daemonKey, publishDown)
+      connections.set(daemonKey, connection)
+    }
+    return connection
+  }
+  const touch = (connection, type) => {
+    connection._lastSeenMs = now()
+    if (connection.readyState === 1) return
+    connection.readyState = 1
+    // A hello is the daemon introducing itself; asking it for one would run the
+    // welcome twice.
+    if (type === 'daemon-hello') return
+    Promise.resolve(onHeard(connection)).catch(error => log.error?.(`[daemon-link] ${connection._daemonKey} heard handler failed: ${error?.message || error}`))
+  }
+  const gone = (connection, reason) => {
+    if (connection.readyState !== 1) return
+    connection.readyState = 3
+    Promise.resolve(onGone(connection, reason)).catch(error => log.error?.(`[daemon-link] ${connection._daemonKey} gone handler failed: ${error?.message || error}`))
+  }
+  let stopped = false
+
+  // Live frames: handled in arrival order per daemon, never behind the
+  // durable consumers.
+  const liveChains = new Map()
+  const live = nc.subscribe('daemon-up.*')
+  void (async () => {
+    for await (const m of live) {
+      const token = m.subject.slice('daemon-up.'.length)
+      const connection = connectionFor(token)
+      let msg
+      try { msg = m.json() } catch { continue }
+      if (msg?.type === 'daemon-bye') { gone(connection, 'daemon-bye'); continue }
+      touch(connection, msg?.type)
+      if (msg?.type === 'daemon-heartbeat') continue
+      const chain = (liveChains.get(connection._daemonKey) || Promise.resolve())
+        .then(() => handle(connection, msg))
+        .catch(error => log.error?.(`[daemon-link] ${connection._daemonKey} ${msg?.type}: ${error?.message || error}`))
+      liveChains.set(connection._daemonKey, chain)
+    }
+  })()
+
+  // Durable and state records: one consumer each, in order, acknowledged once
+  // the handler has run.
+  const consumeLoop = async (stream, durable, prefixLength) => {
+    while (!stopped) {
+      try {
+        const consumer = await js.consumers.get(stream, durable)
+        const messages = await consumer.consume({ max_messages: 1 })
+        for await (const m of messages) {
+          const token = m.subject.slice(prefixLength).split('.')[0]
+          const connection = connectionFor(token)
+          let msg
+          try { msg = m.json() } catch { m.term(); continue }
+          try {
+            await handle(connection, msg)
+            m.ack()
+          } catch (error) {
+            const attempt = m.info?.deliveryCount || 1
+            if (attempt >= UP_MAX_DELIVER) {
+              log.error?.(`[daemon-link] gave up on ${msg?.type} from ${connection._daemonKey} after ${attempt} attempts (stream ${stream} seq ${m.seq}): ${error?.message || error}`)
+              m.term()
+            } else {
+              const delayMs = UP_RETRY_DELAYS_MS[attempt - 1]
+              log.warn?.(`[daemon-link] ${msg?.type} from ${connection._daemonKey} failed (attempt ${attempt}); retrying in ${delayMs}ms: ${error?.message || error}`)
+              m.nak(delayMs)
+            }
+          }
+          if (stopped) break
+        }
+      } catch (error) {
+        if (stopped) return
+        log.error?.(`[daemon-link] ${durable}: ${error?.message || error}`)
+        await new Promise(resolve => setTimeout(resolve, 1000).unref?.())
+      }
+    }
+  }
+  for (const cls of DAEMON_UP_CLASSES) void consumeLoop(DAEMON_STREAMS.up, `server_up_${cls}`, 'up.'.length)
+  void consumeLoop(DAEMON_STREAMS.status, 'server_status', 'status.'.length)
+
+  const sweep = setInterval(() => {
+    const cutoff = now() - heartbeatTimeoutMs
+    for (const connection of connections.values()) {
+      if (connection.readyState === 1 && connection._lastSeenMs < cutoff) gone(connection, 'heartbeat-timeout')
+    }
+  }, Math.max(1000, Math.floor(heartbeatTimeoutMs / 5)))
+  sweep.unref?.()
+
+  return {
+    connections,
+    /** Send to every daemon heard from recently. */
+    broadcast(data) {
+      for (const connection of connections.values()) connection.send(data)
+    },
+    stop() {
+      stopped = true
+      clearInterval(sweep)
+      live.unsubscribe()
+    },
+  }
+}

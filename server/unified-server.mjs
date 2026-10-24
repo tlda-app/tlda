@@ -111,6 +111,7 @@ import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createFleetBroker, proxyBrokerUpgrade } from './lib/fleet-broker.mjs'
+import { startDaemonBrokerLink } from './lib/daemon-broker-link.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
@@ -171,8 +172,7 @@ import { daemonAddress } from '../shared/agent-move-target.mjs'
 import { readBuildInfo } from './lib/build-info.mjs'
 import { resolveTimerParticipants, timerDeliveryFailureResult, timerTerminalInputFailureResult } from './lib/timer-routing.mjs'
 import { ServerTimerScheduler } from './lib/timer-scheduler.mjs'
-import { createDaemonWsControlPlane, daemonOutboxId } from './lib/daemon-ws-control-plane.mjs'
-import { clearTrustedHeartbeatProbes, shouldSkipHeartbeatSweepForLag, shouldTerminateForMissedPong, socketCanAcceptMore } from '../shared/fleet-ws-flow.mjs'
+import { clearTrustedHeartbeatProbes, shouldSkipHeartbeatSweepForLag, shouldTerminateForMissedPong } from '../shared/fleet-ws-flow.mjs'
 import {
   DELIVERY_CHANNELS,
   INBOX_STATUSES,
@@ -208,7 +208,6 @@ import {
 import { buildVoicePipelineSnapshot } from './lib/observability/voice-pipeline.mjs'
 import { daemonEventFailureIncident } from './lib/daemon-event-failures.mjs'
 import { buildDaemonActivityRecord, configuredAgentPreambleRef, shouldStoreDaemonActivity } from './lib/daemon-activity-ingest.mjs'
-import { DAEMON_TRANSPORT_TRACE_FIELD } from '../shared/daemon-delivery.mjs'
 import {
   agentLivenessTraceResponse,
   createAgentLivenessTraceStore,
@@ -423,7 +422,6 @@ if (process.env.TLDA_TEST_THROW_ON_FULL_ROSTER === '1') {
 const fleetSearchStore = new FleetSearchClient(fleetStore.dbPath)
 await fleetSearchStore.ready()
 const fleetOperationContext = new AsyncLocalStorage()
-const serverDaemonOutboxInflight = new Map()
 let serverTimerScheduler = null
 
 const TASK_DOC_STARTUP_FLUSH_DELAY_MS = Number(process.env.TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS ?? -1)
@@ -4042,13 +4040,33 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 // Not awaited: an unreachable broker must not hold up startup. Until it
 // connects, each notification reports `broker-not-connected` in its trace.
 let fleetBroker = null
+// Daemons are reached only through the broker too; see startDaemonBrokerLink.
+let daemonBrokerLink = null
 if (serverRuntimeConfig.broker) {
   createFleetBroker(serverRuntimeConfig.broker).then(
-    broker => { fleetBroker = broker },
+    async broker => {
+      fleetBroker = broker
+      daemonBrokerLink = await startDaemonBrokerLink({
+        ...broker.transport,
+        handle: (connection, msg) => dispatchDaemonMessage(connection, msg),
+        onGone: (connection, reason) => handleDaemonGone(connection, reason),
+        // Heard from, but not registered: this server started after the daemon
+        // last said hello. A daemon that reached the broker through this
+        // server's /nats reconnects and says hello on its own, so wait for that
+        // first, and ask only if it does not come.
+        onHeard: connection => {
+          setTimeout(() => {
+            if (connection.readyState === 1 && daemonConnections.get(connection._daemonKey) !== connection) connection.send({ type: 'daemon-hello-please' })
+          }, 3000).unref?.()
+        },
+        config: serverRuntimeConfig.broker,
+      })
+      console.log('[broker] daemon link started')
+    },
     error => console.error(`[broker] not started (${serverRuntimeConfig.broker.url}): ${error?.message || error}`),
   )
 } else {
-  console.warn('[broker] server.yaml has no broker: key, so no agent will be notified of mail (it stays readable with inbox()).')
+  console.warn('[broker] server.yaml has no broker: key, so no agent will be notified of mail (it stays readable with inbox()) and no daemon can connect.')
 }
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
@@ -6566,7 +6584,6 @@ const fleetRouter = createFleetRouter({
   fleetStore, broadcastEvent, broadcastState, clearEphemeralState, markAgentDeadAndRetire,
   suppressEchoFor: () => {},
   sendDaemonEphemeral, sendDaemonDurable, resolveRpc, daemonConnections, resolveSpawnTarget,
-  enqueueDaemonMessage: (...args) => enqueueDaemonMessage(...args),
   hasOpenFleetSocketForAgent,
   reanimateAgent,
   requireOperationRead: requireOperatorWrite,
@@ -7278,126 +7295,10 @@ server.on('upgrade', async (req, socket, head) => {
   // /ws/fleet-daemon — fleet daemon connection. Owned by bin/fleet-daemon.mjs.
   // The daemon pushes activity-event / terminal-chat
   // messages and (Phase 2) handles RPC requests routed by machine_id.
+  // Daemons connect through /nats (server/lib/daemon-broker-link.mjs). An old
+  // daemon still dialing this path is told so rather than silently dropped.
   if (url.pathname === '/ws/fleet-daemon') {
-    const remoteAddr = req.socket.remoteAddress
-    const remotePort = req.socket.remotePort
-    fleetWss.handleUpgrade(req, socket, head, (ws) => {
-      ws._bootId = null
-      ws._machineId = null
-      ws._remoteAddr = remoteAddr  // captured so reaper can route kill RPC by chromium's source IP
-      trackWs(ws, {
-        kind: 'daemon',
-        sessionId: `daemon-${Date.now().toString(36)}`,
-        remoteAddr,
-        remotePort,
-      })
-      let daemonMessageChain = Promise.resolve()
-      let sourceBindingsChain = Promise.resolve()
-      const enqueueSourceProposal = createSourceProposalAdmissionConnectionDispatcher({
-        ws,
-        handleEnvelope: handleDaemonOutboxEnvelope,
-        handler: sourceProposalAdmissionHandler,
-        onHandlerError: e => console.error('[daemon-ws] handler error:', e?.message),
-        onDispatchError: e => console.error('[daemon-ws] dispatch error:', e?.message || e),
-      })
-      ws.on('message', (raw) => {
-        let msg
-        try { msg = JSON.parse(raw.toString()) } catch { return }
-        // Receipt timestamp for per-envelope dispatch diagnostics: the
-        // dispatcher serializes frames on one chain, so the gap between
-        // here and dispatch start is the queue wait — the head-of-line
-        // signal. performance.now, not Date.now: wall clock can jump.
-        const daemonMessageReceivedAt = performance.now()
-        const frameReceivedAtMs = msg[DAEMON_TRANSPORT_TRACE_FIELD] ? Date.now() : null
-        const dispatch = async () => {
-          await handleDaemonOutboxEnvelope(ws, msg, handleDaemonWsMessage, {
-            onHandlerError: e => console.error('[daemon-ws] handler error:', e?.message),
-            queueWaitMs: performance.now() - daemonMessageReceivedAt,
-            frameReceivedAtMs,
-            frameReceivedMonoMs: frameReceivedAtMs === null ? null : daemonMessageReceivedAt,
-          })
-        }
-        if (msg.type === 'source-bindings-set') {
-          sourceBindingsChain = sourceBindingsChain.then(dispatch)
-            .catch(e => console.error('[daemon-ws] dispatch error:', e?.message || e))
-          return
-        }
-        if (msg.type === 'source-proposal-admit') {
-          enqueueSourceProposal(msg, { receivedAt: daemonMessageReceivedAt })
-          return
-        }
-        daemonMessageChain = daemonMessageChain.then(dispatch)
-          .catch(e => console.error('[daemon-ws] dispatch error:', e?.message || e))
-      })
-      ws.on('close', async (code, reason) => {
-        logWsClose('daemon', ws, code, reason?.toString?.() || '')
-        if (ws._daemonKey && daemonConnections.get(ws._daemonKey) === ws) {
-          traceGate1('registry-removed', {
-            daemon_key: ws._daemonKey,
-            boot_id: ws._bootId,
-            connection_attempt_id: ws._connectionAttemptId,
-            ws_session_id: ws._wsSessionId,
-            via: 'close',
-            code,
-          })
-          daemonConnections.delete(ws._daemonKey)
-          daemonActivityDeliverySnapshots.delete(ws._daemonKey)
-          // A disconnect is transient. Preserve the daemon's last explicit
-          // process observations; silence is not a hibernation report.
-          // Not awaited: this runs in a socket close/error handler, which is
-          // not async and must not become so. Rejections are reported rather
-          // than dropped — a route refresh that fails leaves the roster
-          // showing stale routes for that daemon's agents, which is worth
-          // seeing in the log.
-          refreshRuntimeRoutesForDaemon(ws._daemonKey)
-            .catch(e => console.error(`[runtime-routes] refresh failed for ${ws._daemonKey}: ${e?.message || e}`))
-          // The daemon is gone; process-level visibility is unknown, not false.
-          // Preserve prior liveness so a server/Fly redeploy or daemon restart
-          // cannot make every working agent on that machine vanish.
-          failPendingRpcsForDaemon(ws._machineId, ws._envName, 'daemon disconnected')
-          clearServerDaemonOutboxInflightForDaemon(ws._daemonKey)
-          updateDaemonActivityTransportHealth(ws._daemonKey, {
-            state: ACTIVITY_HEALTH_UNAVAILABLE,
-            boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
-            reason: 'daemon websocket closed',
-            ts: new Date().toISOString(),
-          }).catch(e => console.error(`[activity-health] daemon disconnect update failed: ${e.message}`))
-          broadcastState()
-          console.log(`[fleet-daemon] disconnected: daemon=${ws._daemonKey}`)
-        }
-      })
-      ws.on('error', async () => {
-        if (ws._daemonKey && daemonConnections.get(ws._daemonKey) === ws) {
-          traceGate1('registry-removed', {
-            daemon_key: ws._daemonKey,
-            boot_id: ws._bootId,
-            connection_attempt_id: ws._connectionAttemptId,
-            ws_session_id: ws._wsSessionId,
-            via: 'error',
-          })
-          daemonConnections.delete(ws._daemonKey)
-          daemonActivityDeliverySnapshots.delete(ws._daemonKey)
-          // A disconnect is transient. Preserve the daemon's last explicit
-          // process observations; silence is not a hibernation report.
-          // Not awaited: this runs in a socket close/error handler, which is
-          // not async and must not become so. Rejections are reported rather
-          // than dropped — a route refresh that fails leaves the roster
-          // showing stale routes for that daemon's agents, which is worth
-          // seeing in the log.
-          refreshRuntimeRoutesForDaemon(ws._daemonKey)
-            .catch(e => console.error(`[runtime-routes] refresh failed for ${ws._daemonKey}: ${e?.message || e}`))
-          failPendingRpcsForDaemon(ws._machineId, ws._envName, 'daemon ws error')
-          clearServerDaemonOutboxInflightForDaemon(ws._daemonKey)
-          updateDaemonActivityTransportHealth(ws._daemonKey, {
-            state: ACTIVITY_HEALTH_UNAVAILABLE,
-            boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
-            reason: 'daemon websocket error',
-            ts: new Date().toISOString(),
-          }).catch(e => console.error(`[activity-health] daemon error update failed: ${e.message}`))
-          broadcastState()
-        }
-      })
-    })
+    socket.end('HTTP/1.1 410 Gone\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\ndaemons connect through /nats since the broker replaced this socket; update this daemon\n')
     return
   }
 
@@ -11249,66 +11150,6 @@ fs.watchFile(QUALIFICATIONS_FILE, { interval: 5000 }, () => {
 // Phase 2 will add `rpc` (server → daemon) and `rpc-reply` (daemon →
 // server) for tmux operations.
 
-const {
-  handleDaemonOutboxEnvelope,
-  enqueueDaemonMessage,
-  flushServerDaemonOutbox,
-  clearServerDaemonOutboxInflightForDaemon,
-} = createDaemonWsControlPlane({
-  daemonConnections,
-  serverDaemonOutboxInflight,
-  fleetStore,
-  socketCanAcceptMore,
-  replayProcessedDaemonMessage: async () => {},
-  onDispatchDiag: recordDaemonDispatchDiag,
-  onStalledFrame: recordDaemonStallDiag,
-})
-
-// Per-envelope daemon-frame dispatch diagnostics. The /ws/fleet-daemon
-// dispatcher serializes every frame on one chain and ACKs only after the
-// handler plus the processed-mark, so one slow frame head-of-line blocks
-// every later ACK (2026-09-24 23:12–23:52 EDT unanswered flood). Dispatch
-// stays serialized — this only observes. Fast frames stay silent; a slow
-// frame logs one line and records one perf event (queryable post-hoc via
-// /api/diagnostics/live-perf), so the next recurrence leaves the FIRST
-// slow frame identified instead of a flat unanswered count.
-const SLOW_DAEMON_DISPATCH_HANDLER_MS = 100
-const SLOW_DAEMON_DISPATCH_QUEUE_MS = 1000
-function recordDaemonDispatchDiag(diag) {
-  if (diag.transport) {
-    recordServerPerfEvent('daemon-ws-transport', { type: diag.type, outboxId: diag.outboxId, ...diag.transport })
-    return
-  }
-  const queueWaitMs = diag.queueWaitMs ?? 0
-  const workMs = (diag.handlerMs || 0) + (diag.markProcessedMs || 0)
-  if (diag.kind !== 'error' && workMs < SLOW_DAEMON_DISPATCH_HANDLER_MS && queueWaitMs < SLOW_DAEMON_DISPATCH_QUEUE_MS) return
-  const detail = {
-    type: diag.type,
-    outboxId: diag.outboxId,
-    kind: diag.kind,
-    queueWaitMs: Math.round(queueWaitMs * 10) / 10,
-    handlerMs: Math.round((diag.handlerMs || 0) * 10) / 10,
-    markProcessedMs: Math.round((diag.markProcessedMs || 0) * 10) / 10,
-    ...(diag.error ? { error: diag.error } : {}),
-  }
-  console.error(`[daemon-ws-dispatch] slow frame ${JSON.stringify(detail)}`)
-  recordServerPerfEvent('daemon-ws-dispatch-slow', detail)
-}
-
-// The stall watch fires while a frame is still being processed, so unlike the
-// slow-frame diag above it also covers the frame that never settles — the one
-// the 2026-10-08 wedge never named. First report at 30s, then every minute,
-// each carrying the frame's identity and age.
-function recordDaemonStallDiag(stall) {
-  const detail = {
-    type: stall.type,
-    outboxId: stall.outboxId,
-    elapsedMs: Math.round(stall.elapsedMs * 10) / 10,
-    count: stall.count,
-  }
-  console.error(`[daemon-ws-dispatch] stalled frame ${JSON.stringify(detail)}`)
-  recordServerPerfEvent('daemon-ws-dispatch-stalled', detail)
-}
 
 // Set (or clear, with syncError=null) the mirror/shadow sync-failure state on a
 // doc's version sentinel. Convergent Yjs state, so the SyncErrorPill shows it on
@@ -11334,6 +11175,67 @@ async function setSentinelSyncError(projectName, syncError) {
 // Daemon message types seen with no handler, so the warning fires once each
 // rather than per message.
 const _unknownDaemonMessageTypes = new Set()
+
+// Frames from a daemon over the broker (server/lib/daemon-broker-link.mjs).
+// Binding updates keep their own queue, and source proposals per-project queues:
+// an admission can take two minutes and must not hold up the rest of the
+// daemon's frames. Everything else goes straight to the handler.
+const daemonBindingChains = new Map()
+const daemonProposalDispatchers = new Map()
+function dispatchDaemonMessage(connection, msg) {
+  const daemonKey = connection._daemonKey
+  if (msg.type === 'source-bindings-set') {
+    const chain = (daemonBindingChains.get(daemonKey) || Promise.resolve())
+      .then(() => handleDaemonWsMessage(connection, msg))
+      .catch(e => console.error(`[daemon-link] source-bindings-set from ${daemonKey}: ${e?.message || e}`))
+    daemonBindingChains.set(daemonKey, chain)
+    return chain
+  }
+  if (msg.type === 'source-proposal-admit') {
+    let enqueue = daemonProposalDispatchers.get(daemonKey)
+    if (!enqueue) {
+      enqueue = createSourceProposalAdmissionConnectionDispatcher({
+        ws: connection,
+        handleEnvelope: (handlerWs, handlerMsg, handler) => handler(handlerWs, handlerMsg),
+        handler: sourceProposalAdmissionHandler,
+        onHandlerError: e => console.error(`[daemon-link] source-proposal-admit from ${daemonKey}: ${e?.message || e}`),
+        onDispatchError: e => console.error(`[daemon-link] source-proposal dispatch for ${daemonKey}: ${e?.message || e}`),
+      })
+      daemonProposalDispatchers.set(daemonKey, enqueue)
+    }
+    enqueue(msg, { receivedAt: performance.now() })
+    return
+  }
+  return handleDaemonWsMessage(connection, msg)
+}
+
+// A daemon stopped being heard from (missed heartbeats) or said goodbye.
+function handleDaemonGone(connection, reason) {
+  const daemonKey = connection._daemonKey
+  if (daemonConnections.get(daemonKey) !== connection) return
+  traceGate1('registry-removed', {
+    daemon_key: daemonKey,
+    boot_id: connection._bootId,
+    connection_attempt_id: connection._connectionAttemptId,
+    ws_session_id: connection._wsSessionId,
+    via: reason,
+  })
+  daemonConnections.delete(daemonKey)
+  daemonActivityDeliverySnapshots.delete(daemonKey)
+  // Gone is transient. Preserve the daemon's last explicit process
+  // observations; silence is not a hibernation report.
+  refreshRuntimeRoutesForDaemon(daemonKey)
+    .catch(e => console.error(`[runtime-routes] refresh failed for ${daemonKey}: ${e?.message || e}`))
+  failPendingRpcsForDaemon(connection._machineId, connection._envName, `daemon gone (${reason})`)
+  updateDaemonActivityTransportHealth(daemonKey, {
+    state: ACTIVITY_HEALTH_UNAVAILABLE,
+    boundary: ACTIVITY_HEALTH_BOUNDARIES.TRANSPORT_DISCONNECTED,
+    reason: `daemon gone (${reason})`,
+    ts: new Date().toISOString(),
+  }).catch(e => console.error(`[activity-health] daemon gone update failed: ${e.message}`))
+  broadcastState()
+  console.log(`[fleet-daemon] gone: daemon=${daemonKey} (${reason})`)
+}
 
 async function handleDaemonWsMessage(ws, msg, context = {}) {
   const { type } = msg
@@ -11403,6 +11305,12 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       }
       try { existing.close() } catch {}
       daemonConnections.delete(daemonKey)
+    }
+    // One connection per daemon address, so a restart arrives on the same one.
+    // A newer boot tells any older process still on the address to exit; the
+    // notice names the new boot, which ignores it.
+    if (existing === ws && ws._bootId && boot_id && Number(boot_id) > Number(ws._bootId)) {
+      ws.send(JSON.stringify({ type: 'daemon-evict', reason: 'same install restarted with a newer boot_id', replaced_by_boot_id: boot_id }))
     }
     traceGate1('hello-accepted', { daemon_key: daemonKey, boot_id, connection_attempt_id, ws_session_id: ws._wsSessionId })
     ws._machineId = machine_id
@@ -11490,7 +11398,6 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     await refreshRuntimeRoutesForDaemon(daemonKey)
     traceGate1('hello-runtime-routes-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - runtimeRoutesStartedAt })
     notifyDaemonReady(daemonKey) // wake any control-op RPCs waiting to retry across this reconnect
-    clearServerDaemonOutboxInflightForDaemon(daemonKey)
     daemonWelcomeSeenAt.set(daemonKey, Date.now())
     if (daemonConnections.get(daemonKey) !== ws) {
       console.error(`[fleet-daemon] routability invariant failed after welcome setup: daemon=${daemonKey}`)
@@ -11533,7 +11440,6 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
     }
 
     traceGate1('hello-watch-resume-complete', { ...helloPhaseContext, elapsed_ms: performance.now() - watchResumeStartedAt })
-    void flushServerDaemonOutbox(daemonKey)
 
     return
   }

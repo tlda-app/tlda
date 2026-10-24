@@ -1,0 +1,196 @@
+// The daemon <-> server link over a real nats-server running the shipped
+// config/examples/nats-server.conf: the server side (daemon-broker-link) and
+// the daemon side (daemon/broker-transport) against each other.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'node:net'
+import { randomBytes } from 'node:crypto'
+import { connect } from '@nats-io/transport-node'
+import { jetstream, jetstreamManager } from '@nats-io/jetstream'
+
+import { startDaemonBrokerLink } from './daemon-broker-link.mjs'
+import { createDaemonBrokerTransport } from '../../daemon/broker-transport.mjs'
+import { daemonRoute } from '../../daemon/delivery-policy.mjs'
+
+const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
+const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
+const NEED_NATS = { skip: !HAVE_NATS && `no nats-server (tried ${NATS_SERVER}; set NATS_SERVER to its path)` }
+const CONFIG = { maxBytes: 8 * 1024 * 1024, maxAge: '2h', duplicateWindow: '2m' }
+const quiet = { log() {}, info() {}, warn() {}, error() {} }
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+async function freePort() {
+  const srv = createServer()
+  await new Promise(done => srv.listen(0, '127.0.0.1', done))
+  const { port } = srv.address()
+  await new Promise(done => srv.close(done))
+  return port
+}
+
+async function waitUntil(check, what, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await check()
+    if (value) return value
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${typeof what === 'function' ? what() : what}`)
+    await sleep(25)
+  }
+}
+
+async function startBroker(t) {
+  // A WebSocket client still connecting holds no reference on the event loop,
+  // and nothing else here does; the daemon process has its own timers.
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const dir = mkdtempSync(join(tmpdir(), 'daemon-link-'))
+  const port = await freePort()
+  const wsPort = await freePort()
+  const password = randomBytes(16).toString('hex')
+  const conf = join(dir, 'nats.conf')
+  writeFileSync(conf, readFileSync(join(import.meta.dirname, '..', '..', 'config', 'examples', 'nats-server.conf'), 'utf8')
+    .replaceAll('@PORT@', String(port)).replaceAll('@WEBSOCKET_PORT@', String(wsPort)).replaceAll('@STORE_DIR@', join(dir, 'js')).replaceAll('@SERVER_PASSWORD@', password))
+  const proc = spawn(NATS_SERVER, ['-c', conf], { env: { ...process.env, TLDA_BROKER_PASSWORD: password }, stdio: ['ignore', 'ignore', 'pipe'] })
+  let natsOutput = ''
+  proc.stderr.on('data', chunk => { natsOutput += chunk })
+  const url = `nats://127.0.0.1:${port}`
+  for (let i = 0; ; i++) {
+    try { const nc = await connect({ servers: url, user: 'tlda-server', pass: password }); await nc.close(); break }
+    catch (error) { if (i > 50) throw new Error(`nats-server did not come up on ${url} (exit ${proc.exitCode}): ${natsOutput.slice(-1500)}`); await sleep(100) }
+  }
+  t.after(() => { proc.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }) })
+  return { dir, url, password, serverUrl: `http://127.0.0.1:${wsPort}` }
+}
+
+// The server end, recording what its handler is given.
+async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000 } = {}) {
+  const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
+  const handled = []
+  const gone = []
+  const link = await startDaemonBrokerLink({
+    nc, js: jetstream(nc), jsm: await jetstreamManager(nc),
+    handle: async (connection, msg) => { if (handle) await handle(connection, msg); handled.push({ daemonKey: connection._daemonKey, machineId: connection._machineId, msg }) },
+    onGone: (connection, reason) => gone.push({ daemonKey: connection._daemonKey, reason }),
+    config: CONFIG, log: quiet, heartbeatTimeoutMs,
+  })
+  t.after(async () => { link.stop(); await nc.close() })
+  return { link, handled, gone, nc }
+}
+
+function daemonSide(broker, { file, onFrame = () => {}, heartbeatIntervalMs = 15_000 } = {}) {
+  return createDaemonBrokerTransport({
+    serverUrl: broker.serverUrl, token: null, daemonKey: 'mini:testing',
+    bufferFile: file || join(broker.dir, 'buffer.sqlite'), onFrame, log: quiet, heartbeatIntervalMs,
+  })
+}
+
+test('routes: records durable, verdict states keyed by agent, the rest live', () => {
+  assert.deepEqual(daemonRoute({ type: 'activity-event' }), { kind: 'durable', cls: 'other' })
+  assert.deepEqual(daemonRoute({ type: 'terminal-chat' }), { kind: 'durable', cls: 'chat' })
+  assert.deepEqual(daemonRoute({ type: 'rpc-reply', id: 'x' }), { kind: 'durable', cls: 'control' })
+  assert.deepEqual(daemonRoute({ type: 'never-joined' }), { kind: 'durable', cls: 'other' })
+  assert.deepEqual(daemonRoute({ type: 'process-liveness', agent_id: 'fleet:a' }), { kind: 'state', key: 'fleet:a' })
+  assert.deepEqual(daemonRoute({ type: 'heartbeat', agent: 'fleet:a' }), { kind: 'state', key: 'fleet:a' })
+  assert.deepEqual(daemonRoute({ type: 'daemon-hello' }), { kind: 'live' })
+  assert.deepEqual(daemonRoute({ type: 'source-proposal-admit', id: 'r1' }), { kind: 'live' })
+  assert.deepEqual(daemonRoute({ type: 'terminal-data' }), { kind: 'live' })
+})
+
+test('records sent while the daemon is offline survive its restart and arrive in order, once each', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const server = await startServerSide(t, broker)
+  const file = join(broker.dir, 'buffer.sqlite')
+  // Not started: nothing can be published, so all of it waits on disk.
+  const first = daemonSide(broker, { file })
+  for (let i = 1; i <= 3; i++) assert.equal(first.send({ type: 'activity-event', operation_id: `op-${i}`, n: i }), true)
+  assert.equal(first.send({ type: 'daemon-sync-ok' }), false, 'a live frame is not kept while disconnected')
+  assert.equal(first.bufferDepth(), 3)
+  await first.close()
+  // A new process with the same buffer file.
+  const second = daemonSide(broker, { file })
+  t.after(() => second.close())
+  second.send({ type: 'activity-event', operation_id: 'op-2', n: 2 }) // a resend
+  await second.start()
+  await waitUntil(() => server.handled.filter(h => h.msg.type === 'activity-event').length >= 3, () => `three records (got ${JSON.stringify(server.handled.map(h => h.msg.n))})`)
+  await sleep(500)
+  const records = server.handled.filter(h => h.msg.type === 'activity-event')
+  assert.deepEqual(records.map(h => h.msg.n), [1, 2, 3], 'in order, the resend stored once')
+  assert.deepEqual([...new Set(records.map(h => h.daemonKey))], ['mini:testing'])
+  assert.equal(records[0].machineId, 'mini', 'identity comes from the subject')
+  assert.equal(second.bufferDepth(), 0)
+})
+
+test('state keeps only the newest per agent and type', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  // The streams exist (a server has run), and the server is down while the
+  // daemon reports.
+  const earlier = await startServerSide(t, broker)
+  earlier.link.stop()
+  await earlier.nc.close()
+  const daemon = daemonSide(broker)
+  t.after(() => daemon.close())
+  await daemon.start()
+  for (let i = 1; i <= 5; i++) daemon.send({ type: 'process-liveness', agent_id: 'fleet:a', alive: i % 2 === 1, n: i })
+  daemon.send({ type: 'process-liveness', agent_id: 'fleet:b', alive: true, n: 9 })
+  await daemon.flush()
+  // The server comes up afterwards and reads what is kept.
+  const server = await startServerSide(t, broker)
+  await waitUntil(() => server.handled.length >= 2, 'two states')
+  await sleep(500)
+  assert.deepEqual(server.handled.map(h => [h.msg.agent_id, h.msg.n]).sort(), [['fleet:a', 5], ['fleet:b', 9]])
+})
+
+test('live frames both ways, and a handler that fails is retried', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  let failures = 0
+  const server = await startServerSide(t, broker, {
+    handle: async (connection, msg) => {
+      if (msg.type === 'daemon-hello') connection.send({ type: 'daemon-welcome', to: connection._daemonKey })
+      if (msg.type === 'agent-route' && failures === 0) { failures++; throw new Error('database busy') }
+    },
+  })
+  const frames = []
+  const daemon = daemonSide(broker, { onFrame: msg => frames.push(msg) })
+  t.after(() => daemon.close())
+  await daemon.start()
+  daemon.send({ type: 'daemon-hello', machine_id: 'mini', env_name: 'testing' })
+  await waitUntil(() => frames.some(f => f.type === 'daemon-welcome'), 'the welcome frame')
+  assert.equal(frames.find(f => f.type === 'daemon-welcome').to, 'mini:testing')
+  daemon.send({ type: 'agent-route', operation_id: 'route-1', agent_id: 'fleet:a' })
+  await waitUntil(() => server.handled.some(h => h.msg.type === 'agent-route'), 'the retried record', 10_000)
+  assert.equal(failures, 1)
+  assert.equal(server.handled.filter(h => h.msg.type === 'agent-route').length, 1)
+})
+
+test('a daemon that says goodbye, or stops being heard, is gone', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const server = await startServerSide(t, broker, { heartbeatTimeoutMs: 1500 })
+  const polite = daemonSide(broker, { heartbeatIntervalMs: 200 })
+  await polite.start()
+  polite.send({ type: 'daemon-hello' })
+  await waitUntil(() => server.link.connections.get('mini:testing')?.readyState === 1, 'the daemon to be heard')
+  await polite.close()
+  await waitUntil(() => server.gone.some(g => g.reason === 'daemon-bye'), 'goodbye')
+
+  const silent = daemonSide(broker, { file: join(broker.dir, 'silent.sqlite'), heartbeatIntervalMs: 60_000 })
+  t.after(() => silent.close())
+  await silent.start()
+  silent.send({ type: 'daemon-hello' })
+  await waitUntil(() => server.link.connections.get('mini:testing')?.readyState === 1, 'the second daemon to be heard')
+  await waitUntil(() => server.gone.some(g => g.reason === 'heartbeat-timeout'), 'the heartbeat timeout', 10_000)
+})
+
+test('a client cannot publish onto a daemon\'s down subject', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const { wsconnect } = await import('@nats-io/nats-core')
+  const nc = await wsconnect({ servers: broker.serverUrl.replace(/^http/, 'ws') })
+  t.after(() => nc.close())
+  const errors = []
+  void (async () => { for await (const s of nc.status()) if (s.type === 'error') errors.push(String(s.error?.message || s.error)) })()
+  nc.publish('daemon-down.mini:testing', JSON.stringify({ type: 'rpc', op: 'kill-session' }))
+  await nc.flush()
+  await waitUntil(() => errors.some(e => /permissions violation/i.test(e)), () => `a permissions violation (got ${JSON.stringify(errors)})`)
+})

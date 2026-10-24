@@ -1,12 +1,18 @@
-export const DELIVERY_DURABLE_FIFO = 'durable-fifo'
-export const DELIVERY_EPHEMERAL_FIFO = 'ephemeral-fifo'
-export const DELIVERY_LATEST_WINS = 'latest-wins'
-export const DELIVERY_DIRECT = 'direct'
+// Where on the broker each daemon -> server message goes
+// (docs/messaging-broker-plan.md). Three kinds:
+//
+//   durable  a record: kept until the server has handled it. Buffered on disk
+//            while the broker is unreachable, published with its operation id
+//            as the message id, so a resend is stored once.
+//   state    a claim about now, keyed by agent and type: only the newest per
+//            key matters, and the broker keeps only that. Durable too -- a
+//            liveness verdict sent while the server is down is not lost.
+//   live     correlated requests, the hello, and terminal output: meaningful
+//            only to a server that is there now.
+import { DAEMON_UP_CLASSES } from '../shared/fleet-daemon-subjects.mjs'
 
 const DURABLE_TYPES = new Set([
   'activity-event',
-  // NOT activity-health -- see LATEST_WINS_TYPES. It is a heartbeat, and the
-  // name is the only thing it shares with activity-event.
   'agent-route',
   'agent-context',
   'daemon-warning',
@@ -18,52 +24,28 @@ const DURABLE_TYPES = new Set([
   'terminal-chat',
   'terminal-dead',
   'terminal_attention',
+  // Events, not states: each one is a distinct verdict or report, so none may
+  // replace another. They were sent only while the socket happened to be up.
+  'never-joined',
+  'channel-unreachable',
+  'wake-base-resolved',
 ])
 
-const EPHEMERAL_FIFO_TYPES = new Set([
-  'terminal-data',
-])
-
-const LATEST_WINS_TYPES = new Set([
-  'terminal-size',
-  // A heartbeat, not activity. Skip: "a heartbeat is not activity", and on the
-  // rest: "we dont drop activity dude" -- a lost activity event is data loss,
-  // "mostly ignorable but if its the wrong event not good", and you cannot know
-  // at write time which one you will need. A heartbeat is the opposite: the
-  // server assigns it to a single overwritten field, so every one but the newest
-  // per agent is superseded before anything reads it.
-  //
-  // Measured 2026-08-18: 4,940 queued heartbeats carrying 18 agents' state, and
-  // ~70/min production -- back to 119 within 90 seconds of wiping 5,339 of them.
-  // The backlog was never the problem; the rate is. Retrying a claim about a
-  // moment that has passed cost a durable write, a delivery slot and a retry
-  // budget, ahead of the activity events that are Skip's cards.
-  //
-  // Latest-wins keys on `${type}:${agent_id}`, so the newest heartbeat per agent
-  // supersedes the queued one rather than accumulating behind it, and a drop
-  // goes through warnDropped -- counted in `daemonDropped`, not silent.
+// A heartbeat is not activity (Skip: "a heartbeat is not activity"; "we dont
+// drop activity dude"). The server assigns these to single overwritten fields,
+// so every one but the newest per agent is superseded before anything reads it.
+const STATE_TYPES = new Set([
   'activity-health',
+  'agent-status',
+  'heartbeat',
+  'process-liveness',
+  'activity-delivery-metrics',
 ])
 
-const DIRECT_TYPES = new Set([
-  'daemon-hello',
-])
-
-// Selection classes for the durable outbox, by type. Priority is computed at
-// selection from (type, created_at, now) -- these sets are the type dimension,
-// not stored ranks. Membership is a reviewed parameter (set in the 8827080
-// approval): control is rpc-reply alone because the capture evidence is
-// replies only, and no separate durable build-control type exists daemon->
-// server (build/capture completions arrive as rpc-reply); chat is
-// human-directed communication before status reporting.
-export const DAEMON_CONTROL_TYPES = new Set([
-  'rpc-reply',
-])
-
-export const DAEMON_CHAT_TYPES = new Set([
-  'terminal-chat',
-  'terminal_attention',
-])
+// Delivery class of a durable record, each its own server consumer: replies to
+// the server's own requests first, human-directed chat next, the rest after.
+export const DAEMON_CONTROL_TYPES = new Set(['rpc-reply'])
+export const DAEMON_CHAT_TYPES = new Set(['terminal-chat', 'terminal_attention'])
 
 export function daemonMessageClass(type) {
   if (DAEMON_CONTROL_TYPES.has(type)) return 'control'
@@ -71,25 +53,24 @@ export function daemonMessageClass(type) {
   return 'other'
 }
 
-export function daemonDeliveryPolicy(message) {
-  const type = message?.type
-  if (!type) return DELIVERY_DIRECT
-
-  // Completion is durable even though the request is correlated: the daemon
-  // may finish after the websocket closes.
-  if (type === 'rpc-reply' && message.id) return DELIVERY_DURABLE_FIFO
-
-  // Correlated request/response messages are governed by their caller's timeout.
-  if (message.id) return DELIVERY_DIRECT
-
-  if (DURABLE_TYPES.has(type)) return DELIVERY_DURABLE_FIFO
-  if (EPHEMERAL_FIFO_TYPES.has(type)) return DELIVERY_EPHEMERAL_FIFO
-  if (LATEST_WINS_TYPES.has(type)) return DELIVERY_LATEST_WINS
-  if (DIRECT_TYPES.has(type)) return DELIVERY_DIRECT
-
-  return DELIVERY_DIRECT
+export function daemonStateKey(message) {
+  return message?.agent_id || message?.agent || '-'
 }
 
-export function isDurableDaemonMessage(message) {
-  return daemonDeliveryPolicy(message) === DELIVERY_DURABLE_FIFO
+/** `{ kind: 'durable', cls }`, `{ kind: 'state', key }` or `{ kind: 'live' }`. */
+export function daemonRoute(message) {
+  const type = message?.type
+  if (!type) return { kind: 'live' }
+  // A reply is durable even though it is correlated: the daemon may finish the
+  // work after the server stopped waiting, and the server records the outcome.
+  if (type === 'rpc-reply' && message.id) return { kind: 'durable', cls: 'control' }
+  // Other correlated requests are governed by their caller's timeout.
+  if (message.id) return { kind: 'live' }
+  if (DURABLE_TYPES.has(type)) {
+    const cls = daemonMessageClass(type)
+    if (!DAEMON_UP_CLASSES.includes(cls)) throw new Error(`no broker class ${cls} for ${type}`)
+    return { kind: 'durable', cls }
+  }
+  if (STATE_TYPES.has(type)) return { kind: 'state', key: daemonStateKey(message) }
+  return { kind: 'live' }
 }

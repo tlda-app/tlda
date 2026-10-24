@@ -1,0 +1,200 @@
+// The daemon's link to the server, over the broker (docs/messaging-broker-plan.md).
+//
+// Durable and state records go through a small on-disk buffer: written, then
+// published in order, then deleted once the broker has stored them. That is
+// the whole of the daemon's retry machinery -- the broker keeps a record until
+// the server has handled it, and a resend carries the same message id, so it
+// is stored once. Live frames are published while connected and otherwise not
+// at all; their callers own their own timeouts.
+//
+// Frames from the server arrive on this daemon's own subject.
+import Database from 'better-sqlite3'
+import { daemonRoute } from './delivery-policy.mjs'
+import { downSubject, liveSubject, statusSubject, upSubject } from '../shared/fleet-daemon-subjects.mjs'
+
+export const HEARTBEAT_INTERVAL_MS = 15_000
+// Backfill pauses while this many records wait to be published (the broker is
+// unreachable, or the UP stream is full), and resumes below the second number.
+export const BUFFER_BACKPRESSURE_PAUSE_AT = 5000
+export const BUFFER_BACKPRESSURE_RESUME_AT = 1000
+
+async function loadNatsClient() {
+  const [{ wsconnect }, { jetstream }] = await Promise.all([import('@nats-io/nats-core'), import('@nats-io/jetstream')])
+  return { wsconnect, jetstream }
+}
+
+export function brokerUrlForServer(serverUrl, token) {
+  const url = new URL('/nats', String(serverUrl).replace(/^http/, 'ws'))
+  if (token) url.searchParams.set('token', token)
+  return url.toString()
+}
+
+export class BrokerBuffer {
+  constructor(file) {
+    this.db = new Database(file)
+    this.db.pragma('journal_mode = WAL')
+    this.db.exec(`CREATE TABLE IF NOT EXISTS broker_buffer (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      subject TEXT NOT NULL,
+      msg_id TEXT,
+      payload TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`)
+    this._insert = this.db.prepare('INSERT INTO broker_buffer (subject, msg_id, payload, created_at) VALUES (?, ?, ?, ?)')
+    this._head = this.db.prepare('SELECT id, subject, msg_id, payload FROM broker_buffer ORDER BY id LIMIT ?')
+    this._delete = this.db.prepare('DELETE FROM broker_buffer WHERE id = ?')
+    this._count = this.db.prepare('SELECT COUNT(*) AS c FROM broker_buffer')
+  }
+  add(subject, msgId, payload) { this._insert.run(subject, msgId, payload, Date.now()) }
+  head(limit = 100) { return this._head.all(limit) }
+  remove(id) { this._delete.run(id) }
+  depth() { return this._count.get().c }
+  close() { this.db.close() }
+}
+
+export function createDaemonBrokerTransport({
+  serverUrl,
+  token,
+  daemonKey,
+  bufferFile,
+  onFrame,
+  onConnected = () => {},
+  onDisconnected = () => {},
+  log = console,
+  loadClient = loadNatsClient,
+  heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
+}) {
+  const buffer = new BrokerBuffer(bufferFile)
+  const url = brokerUrlForServer(serverUrl, token)
+  const redacted = url.replace(/token=[^&]+/, 'token=***')
+  let nc = null
+  let js = null
+  let connected = false
+  let flushing = null
+  let heartbeat = null
+  let closed = false
+  // A failed publish (stream not there yet, stream full, broker gone) is
+  // retried on its own, backing off, as well as on the next record or reconnect.
+  let retryTimer = null
+  let retryDelayMs = 1000
+  let lastPublishError = null
+
+  function subjectFor(message) {
+    const route = daemonRoute(message)
+    if (route.kind === 'durable') return { durable: true, subject: upSubject(daemonKey, route.cls) }
+    if (route.kind === 'state') return { durable: true, subject: statusSubject(daemonKey, route.key, message.type) }
+    return { durable: false, subject: liveSubject(daemonKey) }
+  }
+
+  // Publish the buffer in order; stop at the first failure and leave the rest
+  // for the next attempt (reconnect, or the next record).
+  function flush() {
+    if (flushing || !connected) return flushing
+    // Started on the next tick, so `flushing` is set before the body can finish
+    // and clear it: run synchronously, an empty buffer cleared it first and the
+    // assignment then left a settled promise behind that stopped every later
+    // flush.
+    flushing = Promise.resolve().then(async () => {
+      try {
+        for (;;) {
+          const rows = buffer.head(100)
+          if (!rows.length || !connected) return
+          for (const row of rows) {
+            await js.publish(row.subject, row.payload, row.msg_id ? { msgID: row.msg_id } : undefined)
+            buffer.remove(row.id)
+          }
+        }
+        retryDelayMs = 1000
+        lastPublishError = null
+      } catch (error) {
+        const message = error?.message || String(error)
+        // Said once per distinct reason, not once per attempt.
+        if (message !== lastPublishError) log.warn?.(`[broker] publish failed, ${buffer.depth()} record(s) held; retrying from ${retryDelayMs}ms: ${message}`)
+        lastPublishError = message
+        if (!retryTimer && !closed) {
+          retryTimer = setTimeout(() => { retryTimer = null; void flush() }, retryDelayMs)
+          retryTimer.unref?.()
+          retryDelayMs = Math.min(retryDelayMs * 2, 30_000)
+        }
+      } finally {
+        flushing = null
+      }
+    })
+    return flushing
+  }
+
+  return {
+    /** True when the message was buffered (durable) or published (live). */
+    send(message) {
+      const { durable, subject } = subjectFor(message)
+      const payload = JSON.stringify(message)
+      if (durable) {
+        buffer.add(subject, message.operation_id || null, payload)
+        void flush()
+        return true
+      }
+      if (!connected) return false
+      nc.publish(subject, payload)
+      return true
+    },
+    get connected() { return connected },
+    // Whether the link can carry what the daemon sends now. Quiet is healthy;
+    // records held behind a failing publish are not.
+    inspect() {
+      const observedAtMs = Date.now()
+      if (!connected) return { usable: false, reason: 'transport-disconnected', observedAtMs }
+      if (lastPublishError) return { usable: false, reason: 'transport-send-stalled', observedAtMs, pending: buffer.depth(), error: lastPublishError }
+      return { usable: true, reason: 'transport-usable', observedAtMs, pending: buffer.depth() }
+    },
+    bufferDepth() { return buffer.depth() },
+    flush,
+    async start() {
+      const { wsconnect, jetstream } = await loadClient()
+      nc = await wsconnect({ servers: url, name: `tlda-daemon ${daemonKey}`, maxReconnectAttempts: -1, reconnectTimeWait: 2000, waitOnFirstConnect: true })
+      js = jetstream(nc)
+      log.info?.(`[broker] connected to ${redacted} as ${daemonKey}`)
+      const frames = nc.subscribe(downSubject(daemonKey))
+      void (async () => {
+        for await (const m of frames) {
+          let msg
+          try { msg = m.json() } catch { continue }
+          try { await onFrame(msg) } catch (error) { log.error?.(`[broker] handling ${msg?.type} failed: ${error?.message || error}`) }
+        }
+      })()
+      void (async () => {
+        for await (const status of nc.status()) {
+          if (status.type === 'disconnect') {
+            connected = false
+            onDisconnected(status.type)
+          } else if (status.type === 'reconnect') {
+            connected = true
+            onConnected({ reconnect: true })
+            void flush()
+          }
+        }
+      })()
+      connected = true
+      heartbeat = setInterval(() => {
+        if (connected) nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-heartbeat' }))
+      }, heartbeatIntervalMs)
+      heartbeat.unref?.()
+      onConnected({ reconnect: false })
+      void flush()
+    },
+    async close() {
+      if (closed) return
+      closed = true
+      clearInterval(heartbeat)
+      clearTimeout(retryTimer)
+      if (nc && connected) {
+        nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-bye' }))
+        // At most a second: a broker that has gone away never confirms.
+        await Promise.race([nc.flush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))])
+      }
+      // Bounded too: closing a connection that is mid-reconnect to a broker
+      // that is gone does not settle.
+      if (nc) await Promise.race([nc.close().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))])
+      buffer.close()
+    },
+  }
+}
