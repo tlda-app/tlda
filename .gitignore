@@ -95,11 +95,9 @@ fleet.db
 *.tsbuildinfo
 .tmp/
 
-# Build artifacts that block the live-deploy preflight.
-# `runLiveDeployPreflight` treats ANY untracked file in the shared checkout as
-# dirty and refuses to deploy. The packaged extension is rebuilt constantly, so
-# left untracked it blocks every deploy until someone notices. Ignoring is not
-# deleting: existing files stay on disk.
+# Packaged extension build artifact; rebuilt constantly, so left untracked it
+# makes the shared checkout look dirty. Ignoring is not deleting: existing files
+# stay on disk.
 extensions/tlda-classroom-positron/*.vsix
 /bk.html
 

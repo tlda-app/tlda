@@ -24,7 +24,7 @@
 # stateless JWT minter in the app server (server/routes/livekit.mjs).
 app = "your-tlda-voice"
 
-# MUST match the app's primary_region (fly.live.toml is sjc). Every audio frame
+# MUST match the app's primary_region (the other Fly apps are in sjc). Every audio frame
 # crosses this hop, so a region mismatch would add dictation latency.
 primary_region = "sjc"
 
