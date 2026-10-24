@@ -135,55 +135,6 @@ function MarkingAnswer({ pair, editor, onOpen }: {
     {error && <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry answer</button>}</div> : null
 }
 
-/** The same installed pencil, foregrounded even with the context panel closed. */
-function MarkingPencil({ pair, editor }: { pair: ActiveMarkingPair; editor: Editor }) {
-  const host = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!host.current || !pair.navigation) return
-    const target = host.current
-    const { anchor, restore } = pair.navigation.rehostControl(target)
-    const doc = anchor.ownerDocument
-    const frame = doc.defaultView?.frameElement as HTMLIFrameElement | null
-    const container = editor.getContainer()
-    let raf: number | null = null
-    let disposed = false
-    const place = () => {
-      raf = null
-      if (disposed) return
-      const rect = anchor.getBoundingClientRect()
-      target.hidden = !frame?.isConnected || !frame.offsetWidth || !anchor.isConnected || !rect.width || !rect.height
-      if (!frame || target.hidden) return
-      const frameRect = frame.getBoundingClientRect()
-      const parent = container.getBoundingClientRect()
-      const scale = frameRect.width / frame.offsetWidth
-      target.style.left = `${frameRect.left + (frame.clientLeft + rect.left) * scale - parent.left}px`
-      target.style.top = `${frameRect.top + (frame.clientTop + rect.top) * scale - parent.top}px`
-      target.style.transform = `scale(${scale})`
-    }
-    const schedule = () => { if (!disposed && raf === null) raf = requestAnimationFrame(place) }
-    const stop = editor.store.listen(schedule)
-    const observer = new MutationObserver(schedule)
-    observer.observe(doc.documentElement, { attributes: true, childList: true, subtree: true })
-    const resize = new ResizeObserver(schedule)
-    resize.observe(container)
-    if (frame) resize.observe(frame)
-    doc.defaultView?.addEventListener('scroll', schedule, true)
-    window.addEventListener('resize', schedule)
-    place()
-    return () => {
-      disposed = true
-      if (raf !== null) cancelAnimationFrame(raf)
-      stop(); observer.disconnect(); resize.disconnect()
-      doc.defaultView?.removeEventListener('scroll', schedule, true)
-      window.removeEventListener('resize', schedule)
-      restore()
-    }
-  }, [pair, editor])
-  return createPortal(<div ref={host} className="tlda-marking-control-host"
-    onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
-    onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation} />, editor.getContainer())
-}
-
 export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarkingPair[]; editor: Editor;
   context: { exerciseId: string; navigation: MarkingNavigation } | null }) {
   const session = useSyncExternalStore(subscribeStickySession, getStickySession)
@@ -198,13 +149,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
   const actionsHost = useCallback((element: HTMLDivElement | null) => {
     if (exerciseId) setMarkingControlsHost(`ans-${exerciseId}`, element)
   }, [exerciseId])
-  useEffect(() => {
-    let cancelled = false
-    if (nav && listHost.current) void nav.openList(listHost.current).then(() => {
-      if (!cancelled) refreshChoices(value => value + 1)
-    })
-    return () => { cancelled = true }
-  }, [context, nav])
+  useEffect(() => { listHost.current?.replaceChildren() }, [context])
   const openWriting = (pair: ActiveMarkingPair, seed: TLShapePartial[], warning: string | null) => {
     if (getStickySession().status !== 'idle') return
     void startSticky(pair.solutionsDocKey, { record: false, seed, seedFrom: editor, inMine: true, marks: marksOf(pair) }).then(() => {
@@ -246,8 +191,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
       marks: { ...marks, returned: { recordingId: result.returnedSticky.recordingId, at: new Date().toISOString() } },
     } }))
   }
-  const pencils = pairs.map(pair => <MarkingPencil key={`${pair.exerciseId}:${pair.contentRef}`} pair={pair} editor={editor} />)
-  if (!context || !nav) return <>{pencils}</>
+  if (!context || !nav) return null
   const { index, total } = nav.position()
   const saving = session.status === 'wrapping' && !session.saveFailed
   const disabled = busy || saving || session.status === 'starting'
@@ -258,7 +202,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     : session.status === 'recording' ? 'Recording'
     : session.status === 'writing' ? 'Writing · not recorded'
     : !pair ? 'Choose a student' : saved ? 'Saved' : 'Preparing answer…'
-  return <>{pencils}{createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
+  return createPortal(<aside className="tlda-marking-panel" aria-label="Marking controls" data-exercise={context.exerciseId}
     onPointerDown={stopEventPropagation} onPointerUp={stopEventPropagation}
     onTouchStart={stopEventPropagation} onTouchEnd={stopEventPropagation} onDoubleClick={stopEventPropagation}>
     <strong>{pair?.displayName || 'Mark this solution'}</strong>
@@ -266,7 +210,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
       <button type="button" disabled={disabled || index <= 0} onClick={() => void run(() => nav.step(-1))}>Previous</button>
       <span>{index + 1}/{total}</span>
       <button type="button" disabled={saveAction.disabled} onClick={() => void run(saveAndNext)}>{saveAction.label}</button>
-      <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current) }}>Students</button>
+      <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current).then(() => refreshChoices(value => value + 1)) }}>Students</button>
     </div>
     <div ref={listHost} className="tlda-marking-panel-list tlda-scroll" />
     {pair && session.status === 'idle' && !saved
@@ -285,5 +229,5 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     <div ref={actionsHost} className="tlda-marking-saved-actions" />
     <span role="status">{status}</span>
     {(session.error || error) && <div role="alert">{error || session.error}</div>}
-  </aside>, editor.getContainer())}</>
+  </aside>, editor.getContainer())
 }

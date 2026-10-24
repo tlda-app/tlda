@@ -175,5 +175,18 @@ assert.equal(sticky.getStickySession().saveFailed, false)
 assert.equal(sticky.getStickySession().saveAttempt, attempt + 1)
 sticky.endStickySession(null, true)
 assert.equal(await retry, true, 'only confirmed placement releases the waiting switch')
+// Explicit Record upgrades the existing unrecorded session, without replacing
+// its seed or asking for media before the user action.
+const explicitSeed: any[] = []
+await sticky.startSticky('course', { record: false, seed: explicitSeed, inMine: true,
+  marks: { assignmentId: 'hw', studentId: 'student', problemId: 'ans-exr-a', studentName: 'Student' } })
+const beforeExplicit = mediaRecorders.length
+assert.equal(sticky.getStickySession().status, 'writing')
+await sticky.recordSticky()
+assert.equal(mediaRecorders.length, beforeExplicit + 1)
+assert.equal(sticky.getStickySession().status, 'recording')
+assert.equal(sticky.getStickySession().seed, explicitSeed)
+assert.ok(sticky.getStickySession().token)
+sticky.discardSticky()
 console.log('nested sticky recorder: PASS')
 process.exit(0)

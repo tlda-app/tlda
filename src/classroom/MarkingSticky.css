@@ -1,62 +1,57 @@
-.tlda-marking-control-host {
-  position: absolute;
-  z-index: 519;
-  transform-origin: 0 0;
-  color: var(--tl-color-text);
-  pointer-events: auto;
-}
-
-.tlda-marking-control-host > .tlda-marking-pick-button {
-  font: inherit;
-  cursor: pointer;
-  border: 1px solid currentColor;
-  background: transparent;
-  color: inherit;
-  border-radius: 0.25rem;
-  line-height: 1;
-  padding: 0.1rem 0.35rem;
-}
-
+/* Context controls stay at the holding edge. Only the controls themselves take
+   pointer input; transparent gaps remain part of the writing canvas. */
 .tlda-marking-panel {
   position: absolute;
-  top: 64px;
   right: 12px;
+  bottom: 120px;
   z-index: 520;
-  width: 240px;
-  max-width: calc(100% - 24px);
+  width: max-content;
+  max-width: min(190px, calc(100% - 24px));
   max-height: calc(100% - 128px);
-  overflow: auto;
-  padding: 10px;
-  border-radius: 8px;
-  background: var(--tl-color-panel);
   color: var(--tl-color-text);
-  box-shadow: 0 2px 8px #0003;
   font-size: 12px;
-  pointer-events: auto;
-  touch-action: manipulation;
+  pointer-events: none;
 }
 
 .tlda-marking-panel-actions, .tlda-marking-saved-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-block: 8px;
+  gap: 4px;
+  margin-block: 4px;
 }
 
 .tlda-marking-panel button {
   font: inherit;
   color: inherit;
-  background: transparent;
+  background: var(--tl-color-panel);
   border: 1px solid currentColor;
   border-radius: 4px;
   padding: 6px;
+  min-height: 44px;
+  min-width: 44px;
   cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
 }
 
 .tlda-marking-panel button:disabled { opacity: 0.45; cursor: default; }
 .tlda-marking-panel [hidden] { display: none; }
-.tlda-marking-panel-list .tlda-marking-pick-list { max-height: 240px; overflow-y: auto; margin-block: 8px; }
+.tlda-marking-panel > strong, .tlda-marking-panel > [role='status'],
+.tlda-marking-panel > [role='alert'] { background: var(--tl-color-panel); }
+.tlda-marking-panel-list .tlda-marking-pick-list {
+  position: absolute;
+  right: calc(100% + 8px);
+  left: auto;
+  bottom: 0;
+  top: auto;
+  width: 220px;
+  max-width: calc(100vw - 220px);
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--tl-color-panel);
+  pointer-events: auto;
+}
 .tlda-marking-panel-list button { display: block; width: 100%; text-align: left; margin-block: 3px; }
 .tlda-marking-panel-list button[aria-selected='true'] { font-weight: bold; }
 .tlda-marking-panel [role='alert'] { color: var(--tl-color-danger, #bc3333); }

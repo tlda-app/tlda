@@ -210,6 +210,7 @@ export function useSolutionChapterMarking(
           if (!frameDocument.querySelector('.callout-solution')) continue
           const result = installSolutionMarking(frameDocument, {
             answersFor: answersForExercise,
+            contextControls: true,
             canSelectStudent: saveSticky,
             canAdvance: navigation => contextRef.current?.navigation === navigation && getStickySession().status === 'idle',
             onContext: (exerciseId, navigation) => {

@@ -1086,3 +1086,28 @@ test('grade completion cannot advance an old exercise after the same student sta
   assert.equal(context, second)
   remove()
 })
+
+test('context controls follow native solution opening without replacing its toggle or adding a visible pencil', () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>${COLLAPSIBLE_CHAPTER}</body></html>`)
+  windows.push(dom)
+  const doc = dom.window.document
+  const solution = doc.querySelector<HTMLElement>('.callout-solution')!
+  const header = solution.querySelector<HTMLElement>('.callout-header')!
+  const toggle = header.getAttribute('data-bs-toggle')
+  const seen: string[] = []
+  const installed = installSolutionMarking(doc, {
+    answersFor: async () => [], contextControls: true,
+    onContext: id => { seen.push(id) },
+  })
+  assert.equal(header.getAttribute('data-bs-toggle'), toggle, 'Bootstrap keeps ownership of its native toggle')
+  assert.equal(chromeFor(doc).hidden, true, 'no extra callout pencil is displayed')
+  assert.deepEqual(seen, [], 'merely installing controls does not open marking')
+  const collapse = solution.querySelector('.callout-collapse')!
+  collapse.dispatchEvent(new dom.window.Event('shown.bs.collapse', { bubbles: true }))
+  assert.deepEqual(seen, ['exr-a'])
+  assert.equal(installSolutionMarking(doc, { answersFor: async () => [], contextControls: true }).installed, 0)
+  installed.remove()
+  collapse.dispatchEvent(new dom.window.Event('shown.bs.collapse', { bubbles: true }))
+  assert.deepEqual(seen, ['exr-a'], 'teardown removes context handling')
+  assert.equal(header.getAttribute('data-bs-toggle'), toggle)
+})

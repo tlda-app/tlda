@@ -3,9 +3,9 @@
  *
  * The chapter is the surface. It renders exactly as it always does — this file
  * adds nothing to it for a reader, moves nothing, clones nothing, and hides
- * nothing. For an instructor, each solution callout gains a button that opens
- * a list of the class for that exercise: who handed in an answer and who did
- * not. Picking one student fetches their answer and hands its markup to
+ * nothing. The classroom opens foreground controls with the native solution;
+ * its Students control opens this exercise's chooser. Legacy callers may still
+ * use the inline button. Picking a student fetches their answer and hands it to
  * `onShow`; `MarkingSticky.tsx` then copies the solution and that answer, side
  * by side, into a sticky on the marker's own layer. Nothing is rendered here
  * beyond the chooser, compact submitted-answer navigation and load status.
@@ -127,6 +127,8 @@ export interface SolutionMarkingOptions {
   /** A deliberate student choice, so the owner can clear its other frames. */
   onSelectStudent?: (studentId: string) => void
   onContext?: (exerciseId: string, navigation: MarkingNavigation) => void
+  /** Use the ordinary solution opening as entry; controls live above the canvas. */
+  contextControls?: boolean
   /** Refuse a user switch while marked work is still being recorded/saved. */
   canSelectStudent?: () => boolean | Promise<boolean>
   /** Grade completion may advance only the still-active, idle marking context. */
@@ -523,7 +525,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       continue
     }
     const host = chromeHost(solution)
-    const headerToggle = takeHeaderToggle(solution)
+    const headerToggle = options.contextControls ? null : takeHeaderToggle(solution)
 
     // Nobody picked is "no student's answer", which is where every callout
     // starts and what picking the shown student again returns to.
@@ -541,6 +543,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     const chrome = doc.createElement('span')
     chrome.className = PICK_CLASS
     chrome.dataset.tldaExercise = exerciseId
+    if (options.contextControls) { chrome.hidden = true; chrome.style.display = 'none' }
     const button = doc.createElement('button')
     button.type = 'button'
     button.className = `${PICK_CLASS}-button`
@@ -857,6 +860,19 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     list.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.stopPropagation(); closeList() }
     })
+    const onNativeOpen = (event: Event) => {
+      if (disposed || !options.contextControls) return
+      const target = event.target as Element | null
+      if (target?.closest('.callout-solution') !== solution) return
+      options.onContext?.(exerciseId, navigation)
+    }
+    const onPlainSolutionClick = (event: MouseEvent) => {
+      if (solution.querySelector('.callout-collapse, details')) return
+      if (!(event.target as Element | null)?.closest('.callout-header')) return
+      onNativeOpen(event)
+    }
+    solution.addEventListener('shown.bs.collapse', onNativeOpen)
+    solution.addEventListener('click', onPlainSolutionClick)
     host.append(chrome)
     // Nobody picked, and nothing fetched: a chapter he is only reading does not
     // ask for the class. Skip: "it shouldnt autoopen shit".
@@ -872,6 +888,8 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       label.remove()
       retryAnswer.remove()
       chrome.remove()
+      solution.removeEventListener('shown.bs.collapse', onNativeOpen)
+      solution.removeEventListener('click', onPlainSolutionClick)
       headerToggle?.()
     })
   }

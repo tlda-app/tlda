@@ -63,6 +63,7 @@ test('a files preview records under its assignment solutions document; the preim
   const current = startThroughCurrentCallback(source, 'preview-book', 'course-solutions')
   assert.equal(current.doc, 'course-solutions')
   assert.equal(current.options.inMine, true)
+  assert.equal(current.options.record, false, 'opening marking must not request recording')
   assert.deepEqual(current.options.marks, { assignmentId: 'assignment-four', studentId: 'existing-fake', problemId: 'ans-exr-table', studentName: 'Existing fake' })
 })
 
