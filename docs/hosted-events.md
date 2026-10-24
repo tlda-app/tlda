@@ -226,9 +226,27 @@ selector. Keep selectors in private deployment configuration. A truncated trace
 digest cannot supply the full selector. A header-only operator read confirms
 loaded configuration; it does not prove native conversation selection.
 
-The existing Mac role apply path admits one unchanged non-Claude parent enrolled
-with `openaiCloud` together with exactly one new member using the same owner,
-credential variable and read/chat scopes. Existing Claude and other bindings,
+Denied requests retain the same generic HTTP 401 response. Private bounded
+control-plane traces record `hosted.request-denied` with a fixed rejection
+category. Failed owner authentication records that category alone. Only after
+owner authentication succeeds can a denial record the configured OpenAI owner
+and full SHA-256 fingerprint of a valid conversation selector; malformed or
+oversized selectors have no fingerprint. Raw selectors, bearer credentials and
+other request metadata are never retained in these denial observations. Observer
+failure cannot authorize a request or prevent its refusal. The accepted-request
+metadata trace remains separate, with its existing keyed, truncated digest.
+
+These private denial fingerprints support diagnosis and a reviewed explicit
+configuration proposal, not automatic enrollment or proof of provider-signed
+identity. Identify a subsequent genuine request from the affected conversation;
+do not derive its selector from a public ChatGPT URL or replay a guessed selector.
+
+The existing Mac role apply path admits explicitly configured new OpenAI members
+for one existing owner, or one unchanged non-Claude parent enrolled with
+`openaiCloud` together with one or more explicit new members. Every new member
+must preserve that owner's credential variable and read/chat scopes. Existing
+members cannot be rewritten, and duplicate recipients, hosted threads and
+conversation fingerprints remain rejected. Existing Claude and other bindings,
 callback settings and unrelated configuration must remain unchanged. It retains
 exact prior authority. Recovery stops the roles, restores authority, then starts
 and verifies the old configuration. Recovery can itself fail: if its stop fails,
