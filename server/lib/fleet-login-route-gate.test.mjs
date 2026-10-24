@@ -98,11 +98,11 @@ test('agent login requires daemon route proof before clearing a shell', async ()
       filtered.once('open', resolve)
       filtered.once('error', reject)
     })
+    // A socket's agent comes from its login, never from ?agent= on its URL.
+    // Probed with an operation that acts as the connection's own agent.
     await assert.rejects(
-      request(filtered, 'query-filter-is-not-auth', 'channel-notification-ack', {
-        agent: 'fleet:recipient', ack_id: 'untrusted-query-param',
-      }),
-      /agent does not match this connection/
+      request(filtered, 'query-filter-is-not-auth', 'lecture-recording-proposal', { project: 'none', recording_id: 'none' }),
+      /requires an authenticated fleet-agent connection/
     )
     filtered.close()
 
@@ -221,10 +221,8 @@ test('an ACK-loss login replay claims the replacement socket without a second li
       /does not match the completed claim/
     )
     await assert.rejects(
-      request(missingRoute, 'missing-route-ack', 'channel-notification-ack', {
-        agent: 'fleet:recipient', ack_id: 'not-pending',
-      }),
-      /agent does not match this connection/
+      request(missingRoute, 'missing-route-ack', 'lecture-recording-proposal', { project: 'none', recording_id: 'none' }),
+      /requires an authenticated fleet-agent connection/
     )
 
     wrongRoute = await openFleetWs(port)
@@ -233,18 +231,17 @@ test('an ACK-loss login replay claims the replacement socket without a second li
       /does not match the completed claim/
     )
     await assert.rejects(
-      request(wrongRoute, 'wrong-route-ack', 'channel-notification-ack', {
-        agent: 'fleet:recipient', ack_id: 'not-pending',
-      }),
-      /agent does not match this connection/
+      request(wrongRoute, 'wrong-route-ack', 'lecture-recording-proposal', { project: 'none', recording_id: 'none' }),
+      /requires an authenticated fleet-agent connection/
     )
 
     replacement = await openFleetWs(port)
     assert.equal((await request(replacement, 'replayed-login', login.type, login)).ok, true)
-    const ack = await request(replacement, 'replacement-claim-proof', 'channel-notification-ack', {
-      agent: 'fleet:recipient', ack_id: 'not-pending',
-    })
-    assert.deepEqual(ack, { ok: true, acknowledged: false })
+    // Claimed: the same probe now gets past the connection check.
+    await assert.rejects(
+      request(replacement, 'replacement-claim-proof', 'lecture-recording-proposal', { project: 'none', recording_id: 'none' }),
+      /requires an existing project/
+    )
   } finally {
     first?.close()
     missingRoute?.close()
