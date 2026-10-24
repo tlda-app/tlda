@@ -2,6 +2,7 @@
  * Fleet tools module — imported by the unified MCP server (index.mjs).
  * Exports: getFleetTools(), handleFleetTool(), initFleet()
  */
+import { describeFetchError } from '../shared/fetch-error.mjs';
 import { execSync, execFileSync, exec, execFile } from 'child_process';
 import { CHAT_MARK_COLORS, formatChatMarks, formatChatPlan, slideLabel } from '../shared/chat-marks.mjs';
 import crypto from 'node:crypto';
@@ -2097,7 +2098,7 @@ async function capturePaneText(agent, lines = 200) {
     if (res.ok && typeof data.pane === 'string') return { ok: true, text: data.pane };
     return { ok: false, error: `server capture-pane failed: ${data.error || data.message || `HTTP ${res.status}`}` };
   } catch (e) {
-    return { ok: false, error: `server capture-pane failed: ${e.message}` };
+    return { ok: false, error: `server capture-pane failed: ${describeFetchError(e, TLDA_FLEET_SERVER)}` };
   }
 }
 
@@ -6498,7 +6499,7 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
       const evidenceText = unknownDetails.length ? `\n\n${unknownDetails.join('\n')}` : '';
       return { content: [{ type: 'text', text: `${header}${scope}${summaryText}\n\n${colHead}\n${lines.join('\n')}${evidenceText}${rosterTail}` }] };
     } catch (e) {
-      return { content: [{ type: 'text', text: `roster failed before transport ACK: ${e.message}` }], isError: true };
+      return { content: [{ type: 'text', text: `roster failed before transport ACK: ${describeFetchError(e, TLDA_FLEET_SERVER)}` }], isError: true };
     }
   }
 
