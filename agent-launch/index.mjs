@@ -1840,7 +1840,7 @@ async function spawnCodexSession(params, { api, sessionId, codexPath, deps = {} 
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
     config,
-    env: spawnEnv(params, config, requestedKind),
+    env: spawnEnv(params, config, 'codex'),
   })
   const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'codex', model, resumeId: sessionId, alreadyAlive: true }
@@ -1924,7 +1924,7 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     enforceFence: !!params.enforceFence,
     harnessOptions: launchPolicy.harnessOptions,
     config,
-    env: spawnEnv(params, config, requestedKind, { resume: true }),
+    env: spawnEnv(params, config, 'claude', { resume: true }),
   })
   const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
