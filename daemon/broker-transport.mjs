@@ -1,4 +1,4 @@
-// The daemon's link to the server, over the broker (docs/messaging-broker-plan.md).
+// The daemon's link to the server, over the broker (docs/messaging-broker.md).
 //
 // Durable and state records go through a small on-disk buffer: written, then
 // published in order, then deleted once the broker has stored them. That is
@@ -102,10 +102,10 @@ export function createDaemonBrokerTransport({
           for (const row of rows) {
             await js.publish(row.subject, row.payload, row.msg_id ? { msgID: row.msg_id } : undefined)
             buffer.remove(row.id)
+            retryDelayMs = 1000
+            lastPublishError = null
           }
         }
-        retryDelayMs = 1000
-        lastPublishError = null
       } catch (error) {
         const message = error?.message || String(error)
         // Said once per distinct reason, not once per attempt.
@@ -147,6 +147,8 @@ export function createDaemonBrokerTransport({
       return { usable: true, reason: 'transport-usable', observedAtMs, pending: buffer.depth() }
     },
     bufferDepth() { return buffer.depth() },
+    /** The oldest `limit` records waiting to be published. */
+    buffered(limit = 100) { return buffer.head(limit) },
     flush,
     async start() {
       const { wsconnect, jetstream } = await loadClient()
@@ -164,6 +166,9 @@ export function createDaemonBrokerTransport({
       void (async () => {
         for await (const status of nc.status()) {
           if (status.type === 'disconnect') {
+            // Only a connection that was up is lost: a failed reconnect attempt
+            // holds no connection state to tear down.
+            if (!connected) continue
             connected = false
             onDisconnected(status.type)
           } else if (status.type === 'reconnect') {

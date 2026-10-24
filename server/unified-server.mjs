@@ -4036,7 +4036,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
-// The message broker: how agents are notified (docs/messaging-broker-plan.md).
+// The message broker: how agents are notified (docs/messaging-broker.md).
 // Not awaited: an unreachable broker must not hold up startup. Until it
 // connects, each notification reports `broker-not-connected` in its trace.
 let fleetBroker = null
@@ -9092,7 +9092,7 @@ async function dispatchFleetWsMessage(ws, msg) {
   // `unreadCheck: false` for a reader the mail was not addressed to: read state
   // is kept only for the address today, so there is no row to ask. (Inbox and
   // read state as a per-reader subscription view is separate work; see
-  // docs/messaging-broker-plan.md.)
+  // docs/messaging-broker.md.)
   const queueDirectSubscriptionBatchWake = ({ delivery, eventId, text, from, traceId, priority, unreadCheck = true }) => {
     if (delivery?.delivery !== 'batched' || !delivery.batch_key) return
     const state = _subscriptionBatchWakes.get(delivery.batch_key)

@@ -133,43 +133,42 @@ for (const [label, drive, expected] of CASES) {
 
 // The consumer must gate on it. Find the daemon's onClose body and require the
 // established check to precede every teardown call inside it.
+// The daemon no longer uses ResilientWS: its link is daemon/broker-transport.mjs,
+// which reports a lost connection through onDisconnected, and the daemon's
+// teardown lives in the handler it passes there. Both halves are checked.
+const TRANSPORT = path.join(ROOT, 'daemon/broker-transport.mjs')
+const transportSrc = fs.readFileSync(TRANSPORT, 'utf8')
+const disconnectAt = transportSrc.indexOf("status.type === 'disconnect'")
+if (disconnectAt === -1) {
+  failures.push('daemon/broker-transport.mjs: no disconnect branch found — this guard is not looking at anything')
+} else {
+  const branch = transportSrc.slice(disconnectAt, transportSrc.indexOf('onDisconnected(', disconnectAt))
+  if (!/if \(!connected\) continue/.test(branch)) {
+    failures.push('daemon/broker-transport.mjs: onDisconnected is not gated on `connected` — a failed reconnect attempt would tear down again')
+  }
+}
+
 const DAEMON = path.join(ROOT, 'bin/fleet-daemon.mjs')
 const src = fs.readFileSync(DAEMON, 'utf8')
-const start = src.indexOf('onClose: (reason, attemptId')
+const start = src.indexOf('function onBrokerDisconnected(')
 if (start === -1) {
-  failures.push('bin/fleet-daemon.mjs: could not find the onClose handler — this guard is not looking at anything')
+  failures.push('bin/fleet-daemon.mjs: could not find onBrokerDisconnected — this guard is not looking at anything')
+} else if (!/onDisconnected: \w*onBrokerDisconnected|onDisconnected: (\(\w*\)|\w+) => onBrokerDisconnected\(/.test(src)) {
+  failures.push('bin/fleet-daemon.mjs: onBrokerDisconnected is not what the broker transport calls on a lost connection')
 } else {
-  const body = src.slice(start, src.indexOf('\n    },', start))
-  const gateAt = body.search(/if \(!established\)\s*return/)
-  // Anything that asserts something about a CONNECTION. The counter is here
-  // because recording a disconnect for a socket that never opened is the same
-  // false claim as tearing down state it never held.
-  // Match the call, not one spelling of its arguments. `teardownWatchers()`
-  // silently stopped matching the moment the call gained a `reason` argument --
-  // indexOf returned -1, the check skipped, and the guard reported OK. A guard
-  // that goes blind looks exactly like a guard that passes, which is the same
-  // failure this whole file exists to prevent.
+  const body = src.slice(start, src.indexOf('\n}\n', start))
+  // Anything that asserts something about a CONNECTION. Match the call, not one
+  // spelling of its arguments: a guard that goes blind looks exactly like a
+  // guard that passes.
   const TEARDOWN = [
     'teardownWatchers(',
     'alivenessCache.clear()',
     '_serverReady = false',
     'ACTIVITY_DELIVERY_STAGES.DAEMON_WS_DISCONNECTED',
   ]
-  if (gateAt === -1) {
-    failures.push(`bin/fleet-daemon.mjs onClose: no \`if (!established) return\` — every failed connect attempt tears down again`)
-  } else {
-    for (const call of TEARDOWN) {
-      const at = body.indexOf(call)
-      if (at === -1) {
-        // Not "nothing to check" -- either the call was renamed (this guard is
-        // now blind to it) or it was removed (the behaviour changed and nobody
-        // said so). Both need a human, and silence would hide both.
-        failures.push(`bin/fleet-daemon.mjs onClose: \`${call}\` not found — it was renamed (this guard is blind to it) or removed (behaviour changed silently). Update this list deliberately.`)
-        continue
-      }
-      if (at < gateAt) {
-        failures.push(`bin/fleet-daemon.mjs onClose: \`${call}\` runs BEFORE the established check — reachable from a failed connect attempt`)
-      }
+  for (const call of TEARDOWN) {
+    if (!body.includes(call)) {
+      failures.push(`bin/fleet-daemon.mjs onBrokerDisconnected: \`${call}\` not found — it was renamed (this guard is blind to it) or removed (behaviour changed silently). Update this list deliberately.`)
     }
   }
 }

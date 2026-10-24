@@ -36,25 +36,15 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 // matching over-approximates, which is the safe direction for a guard whose
 // failure mode is silence.
 //
-// The exception is earned rather than assumed: bin/fleet-daemon.mjs declares
-// its OWN synchronous ackServerDaemonOutboxMessage and
-// errorServerDaemonOutboxMessage, unrelated to the server's and not imported
-// from it. Six of this guard's first ten findings were those. So a file that
-// DECLARES a function of the watched name is calling its own, and its call
-// sites are skipped — checked per file, not configured, so it stays true when
-// somebody moves a function.
+// The exception: a file that DECLARES a function of the watched name is calling
+// its own, and its call sites are skipped — checked per file, not configured,
+// so it stays true when somebody moves a function.
 export const ASYNC_CASCADE = Object.freeze([
   'deriveCourseBookSpec',
   'assembleCourseAppSite',
   'computeDocClosure',
   'refreshRuntimeRoutesForDaemon',
   'retireStaleAgentSeatBindingObligation',
-  'enqueueDaemonMessage',
-  'flushServerDaemonOutbox',
-  'isProcessedDaemonOutboxMessage',
-  'markDaemonOutboxMessageProcessed',
-  'ackServerDaemonOutboxMessage',
-  'errorServerDaemonOutboxMessage',
   'broadcastDaemonProjectsUpdated',
   // The daemon-event seat authority: one store read, two exported functions,
   // four call sites across the daemon WS message handler.

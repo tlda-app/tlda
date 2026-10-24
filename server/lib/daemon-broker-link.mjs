@@ -1,4 +1,4 @@
-// The daemon <-> server link over the broker (docs/messaging-broker-plan.md).
+// The daemon <-> server link over the broker (docs/messaging-broker.md).
 //
 // Each daemon is a `connection` object shaped like the socket the handlers were
 // written against (`_daemonKey`, `_machineId`, `_envName`, `readyState`,

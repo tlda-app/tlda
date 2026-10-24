@@ -1,4 +1,4 @@
-// This MCP's agent notifications from the broker (docs/messaging-broker-plan.md).
+// This MCP's agent notifications from the broker (docs/messaging-broker.md).
 // It binds the two durable consumers the server created for the agent -- urgent
 // and ordinary, consumed separately so a stop is never queued behind other
 // mail -- and hands each notification to the harness. One is acknowledged only

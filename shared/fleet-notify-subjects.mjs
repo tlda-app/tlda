@@ -1,6 +1,6 @@
 // Names for agent notifications on the broker, shared by the server that
 // publishes them and the MCP that consumes them, so the two cannot drift. See
-// docs/messaging-broker-plan.md.
+// docs/messaging-broker.md.
 //
 // A notification tells an agent it has mail; the mail itself stays in fleet.db
 // and is read with inbox(). Two streams:

@@ -73,6 +73,7 @@ writeFileSync(join(configDir, 'server.yaml'), [
   '  maxBytes: 8388608',
   '  maxAge: 2h',
   '  duplicateWindow: 2m',
+  '  ackWait: 30s',
   '',
 ].join('\n'))
 const natsConf = join(root, 'nats-server.conf')

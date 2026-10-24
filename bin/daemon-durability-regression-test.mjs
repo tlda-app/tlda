@@ -243,23 +243,14 @@ test('JSONL ingestor respawns after parent-side EPIPE on stale child handle', as
 
 test('daemon records drop and websocket lifecycle counters', () => {
   const counterSource = readFileSync(join(here, '..', 'shared', 'activity-delivery-counters.mjs'), 'utf8')
-  const deliverySource = readFileSync(join(here, '..', 'daemon', 'delivery-runtime.mjs'), 'utf8')
   assert.match(counterSource, /DAEMON_DROPPED: 'daemonDropped'/)
   assert.match(counterSource, /DAEMON_WS_CONNECTED: 'daemonWsConnected'/)
   assert.match(counterSource, /DAEMON_WS_DISCONNECTED: 'daemonWsDisconnected'/)
   assert.match(counterSource, /JSONL_INGESTER_DOWN: 'jsonlIngesterDown'/)
-  assert.match(deliverySource, /recordActivityDelivery\('daemonDropped', message\)/)
+  assert.match(daemonSource, /ACTIVITY_DELIVERY_STAGES\.DAEMON_DROPPED/)
   assert.match(daemonSource, /ACTIVITY_DELIVERY_STAGES\.DAEMON_WS_CONNECTED/)
   assert.match(daemonSource, /ACTIVITY_DELIVERY_STAGES\.DAEMON_WS_DISCONNECTED/)
   assert.match(daemonSource, /activityDeliveryCounters: daemonActivityDeliveryCounters/)
-})
-
-test('agent-route daemon outbox errors surface as visible warnings', () => {
-  assert.match(daemonSource, /function surfaceDaemonOutboxError\(msg\)/)
-  assert.match(daemonSource, /payload\?\.type !== 'agent-route'/)
-  assert.match(daemonSource, /warning: 'agent-route-delivery-failed'/)
-  assert.match(daemonSource, /fleet_id: payload\.agent_id \|\| null/)
-  assert.match(daemonSource, /error,\n\s+permanent: msg\.permanent === true/)
 })
 
 // The mint path publishes a route, and does it OUTSIDE bindMintSeat.
@@ -302,7 +293,7 @@ test('CLI mint records the daemon-owned local process', () => {
 })
 
 test('daemon welcome carries no roster/status batch and still starts JSONL lifecycle', () => {
-  const welcomeHandler = daemonSource.match(/if \(msg\.type === 'daemon-welcome'\) \{([\s\S]*?)\n  \}\n  if \(msg\.type === 'agent-status-events'\)/)?.[1] || ''
+  const welcomeHandler = daemonSource.match(/if \(msg\.type === 'daemon-welcome'\) \{([\s\S]*?)\n  \}\n  \/\/ A server that started after/)?.[1] || ''
   const welcomePayload = serverSource.match(/type: 'daemon-welcome',([\s\S]*?)projects: projectsForDaemon\(\)/)?.[1] || ''
   assert.ok(welcomeHandler)
   assert.doesNotMatch(welcomeHandler, /msg\.agents|reconcileRoster|agentStatus|sendDaemonRoster/)

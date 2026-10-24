@@ -103,13 +103,13 @@ test('the walk pauses above the depth threshold and resumes below it', async t =
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(acks(child).length, 0, 'no ack while the outbox is deep: the walk holds')
   assert.equal(logs.warn.length, 1)
-  assert.match(logs.warn[0], /pausing muse-history:v1 backfill: daemon outbox depth 10 >= 3/)
+  assert.match(logs.warn[0], /pausing muse-history:v1 backfill: daemon broker buffer depth 10 >= 3/)
 
   depth.value = 0
   await waitFor(() => acks(child).length === 1, { label: 'delayed ack' })
   assert.deepEqual(acks(child)[0], { type: 'job-ack', jobId: 'muse-history:v1', seq: 1, ok: true })
   assert.equal(logs.info.length, 1)
-  assert.match(logs.info[0], /resuming muse-history:v1 backfill: daemon outbox depth 0 <= 1/)
+  assert.match(logs.info[0], /resuming muse-history:v1 backfill: daemon broker buffer depth 0 <= 1/)
 })
 
 test('batches ack promptly while the outbox is shallow', async t => {

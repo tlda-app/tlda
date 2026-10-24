@@ -1,17 +1,17 @@
 // Hibernation crosses two process boundaries: a caller asks the server over the
-// fleet socket, the server asks the owning daemon over the daemon socket, and
+// fleet socket, the server asks the owning daemon over the broker, and
 // only the daemon can actually kill anything. Calling the handler and the RPC in
 // one process would prove neither — and the failure this covers is exactly a
 // severed one reporting health, because kill-session answers `ok` when the
 // daemon has no terminal binding and did nothing at all.
 //
 // So these run a real server on a real port with its own database, a real
-// daemon socket answering the RPC, and read the durable runtime_status_history
-// rows back off disk afterwards. The server asserts nothing itself: the
+// broker and the real daemon transport answering the RPC, and read the durable
+// runtime_status_history rows back off disk afterwards. The server asserts nothing itself: the
 // negative case (no-ledger agent, process still up) errors with no status
 // written and no success ack, and the ledger-backed positive control acks
 // the kill with no status written either — the durable row appears only
-// when the daemon's verdict arrives on the same socket afterwards.
+// when the daemon's verdict arrives over the same transport afterwards.
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { spawn } from 'node:child_process'
@@ -23,6 +23,8 @@ import test from 'node:test'
 import WebSocket from 'ws'
 
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 const AGENT_ID = 'fleet:hibernate-wire'
 const DAEMON_KEY = 'mini:testing'
@@ -38,7 +40,7 @@ async function unusedPort() {
   return port
 }
 
-function startServer({ dir, dbPath, port }) {
+function startServer({ dir, dbPath, port, broker }) {
   return spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
@@ -49,6 +51,7 @@ function startServer({ dir, dbPath, port }) {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -59,7 +62,7 @@ async function waitForServer(child) {
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
+  while (!output.includes('Unified server running') || !output.includes('[broker] daemon link started')) {
     if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -72,8 +75,8 @@ async function stopServer(child) {
   await new Promise(resolve => child.once('exit', resolve))
 }
 
-async function openDaemon(port, { onRpc }) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet-daemon`, { rejectUnauthorized: false })
+async function openDaemon(broker, dir, { onRpc }) {
+  const ws = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'mini', envName: 'testing' })
   const rpcs = []
   ws.on('message', raw => {
     const message = JSON.parse(String(raw))
@@ -84,30 +87,7 @@ async function openDaemon(port, { onRpc }) {
       error => ws.send(JSON.stringify({ type: 'rpc-reply', id: message.id, error: error?.message || String(error) })),
     )
   })
-  await new Promise((resolve, reject) => {
-    ws.once('open', resolve)
-    ws.once('error', reject)
-  })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('daemon welcome timed out')), 20_000)
-    const onMessage = raw => {
-      if (JSON.parse(String(raw)).type !== 'daemon-welcome') return
-      clearTimeout(timeout)
-      ws.off('message', onMessage)
-      resolve()
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({
-    type: 'daemon-hello',
-    machine_id: 'mini',
-    env_name: 'testing',
-    boot_id: Date.now(),
-    install_path: import.meta.dirname,
-    hostname: 'mini.local',
-    version: 'test',
-  }))
-  await welcome
+  await helloAndWelcome(ws, { machineId: 'mini', envName: 'testing' })
   return { ws, rpcs }
 }
 
@@ -171,13 +151,14 @@ async function runHibernate({ killSessionReply }) {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-hibernate-authority-'))
   const dbPath = join(dir, 'fleet.db')
   await seedAgent(dbPath)
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = startServer({ dir, dbPath, port })
+  const child = startServer({ dir, dbPath, port, broker })
   let daemon = null
   let client = null
   try {
     await waitForServer(child)
-    daemon = await openDaemon(port, { onRpc: () => killSessionReply })
+    daemon = await openDaemon(broker, dir, { onRpc: () => killSessionReply })
     client = await openFleetClient(port)
     const frame = await client.request({ type: 'hibernate-session', agent: AGENT_ID })
     // Read the durable rows while the server is still up but after it replied.
@@ -189,13 +170,14 @@ async function runHibernate({ killSessionReply }) {
     return { frame, rpcs: daemon.rpcs, rows: runtimeStatusRows(dbPath), sendVerdict, readRows: () => runtimeStatusRows(dbPath) }
   } finally {
     client?.ws?.close()
-    daemon?.ws?.close()
+    await daemon?.ws?.close()
     await stopServer(child)
+    broker.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-test('NEGATIVE: hibernate on a no-ledger agent errors, writes no status, and sends no success ack', { timeout: 180_000 }, async () => {
+test('NEGATIVE: hibernate on a no-ledger agent errors, writes no status, and sends no success ack', { timeout: 180_000, ...NEED_NATS }, async () => {
   // What the daemon answers when it has no terminal binding for the agent: it
   // did not look at tmux and did not kill anything, and the process is still up.
   const { frame, rpcs, rows } = await runHibernate({
@@ -221,7 +203,7 @@ test('NEGATIVE: hibernate on a no-ledger agent errors, writes no status, and sen
   )
 })
 
-test('POSITIVE CONTROL: hibernate acks the kill, writes nothing itself, and records the daemon verdict', { timeout: 180_000 }, async () => {
+test('POSITIVE CONTROL: hibernate acks the kill, writes nothing itself, and records the daemon verdict', { timeout: 180_000, ...NEED_NATS }, async () => {
   const { frame, rpcs, rows, sendVerdict, readRows } = await runHibernate({
     killSessionReply: { ok: true },
   })

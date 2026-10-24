@@ -5,8 +5,8 @@
 // channel-closed symptoms for an agent whose process is alive — is broadcast
 // as observed and traced. Unlike `process-liveness` there is no roster
 // verdict to flip (the agent IS awake; that is the point), so what crosses
-// the wire IS the fix: asserted over a real daemon socket against a real
-// server, reading the broadcast frame a subscriber actually receives.
+// the wire IS the fix: asserted over the real daemon transport and a real
+// broker against a real server, reading the broadcast frame a subscriber actually receives.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
@@ -18,6 +18,8 @@ import WebSocket from 'ws'
 
 import { FleetStore } from './fleet-store.mjs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -29,7 +31,7 @@ async function unusedPort() {
   return port
 }
 
-async function startServer({ dir, dbPath, port }) {
+async function startServer({ dir, dbPath, port, broker }) {
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
@@ -40,6 +42,7 @@ async function startServer({ dir, dbPath, port }) {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -47,7 +50,7 @@ async function startServer({ dir, dbPath, port }) {
   child.stdout.on('data', c => { output += c })
   child.stderr.on('data', c => { output += c })
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
+  while (!output.includes('Unified server running') || !output.includes('[broker] daemon link started')) {
     if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await sleep(25)
@@ -55,24 +58,9 @@ async function startServer({ dir, dbPath, port }) {
   return child
 }
 
-async function openDaemon(port) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet-daemon`, { rejectUnauthorized: false })
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('daemon welcome timed out')), 20_000)
-    const onMessage = raw => {
-      if (JSON.parse(String(raw)).type !== 'daemon-welcome') return
-      clearTimeout(timeout)
-      ws.off('message', onMessage)
-      resolve()
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({
-    type: 'daemon-hello', machine_id: 'unreach-wire', env_name: 'test',
-    boot_id: 1, install_path: import.meta.dirname, hostname: 'test', version: 'test',
-  }))
-  await welcome
+async function openDaemon(broker, dir) {
+  const ws = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'unreach-wire', envName: 'test' })
+  await helloAndWelcome(ws, { machineId: 'unreach-wire', envName: 'test' })
   return ws
 }
 
@@ -95,7 +83,7 @@ async function waitForBroadcast(seen) {
   }
 }
 
-test('a daemon channel-unreachable verdict is broadcast as observed', async () => {
+test('a daemon channel-unreachable verdict is broadcast as observed', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-channel-unreachable-'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
@@ -104,10 +92,11 @@ test('a daemon channel-unreachable verdict is broadcast as observed', async () =
   } finally {
     store.close()
   }
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = await startServer({ dir, dbPath, port })
+  const child = await startServer({ dir, dbPath, port, broker })
   try {
-    const daemon = await openDaemon(port)
+    const daemon = await openDaemon(broker, dir)
     try {
       const seen = []
       const subscriber = await openSubscriber(port, seen)
@@ -131,24 +120,26 @@ test('a daemon channel-unreachable verdict is broadcast as observed', async () =
         subscriber.close()
       }
     } finally {
-      daemon.close()
+      await daemon.close()
     }
   } finally {
     if (child.exitCode == null) {
       child.kill('SIGTERM')
       await new Promise(resolve => child.once('exit', resolve))
     }
+    broker.stop()
     removeTempDir(dir)
   }
 })
 
-test('a channel-unreachable verdict without an agent is dropped silently', async () => {
+test('a channel-unreachable verdict without an agent is dropped silently', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-channel-unreachable-'))
   const dbPath = join(dir, 'fleet.db')
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = await startServer({ dir, dbPath, port })
+  const child = await startServer({ dir, dbPath, port, broker })
   try {
-    const daemon = await openDaemon(port)
+    const daemon = await openDaemon(broker, dir)
     try {
       const seen = []
       const subscriber = await openSubscriber(port, seen)
@@ -160,13 +151,14 @@ test('a channel-unreachable verdict without an agent is dropped silently', async
         subscriber.close()
       }
     } finally {
-      daemon.close()
+      await daemon.close()
     }
   } finally {
     if (child.exitCode == null) {
       child.kill('SIGTERM')
       await new Promise(resolve => child.once('exit', resolve))
     }
+    broker.stop()
     removeTempDir(dir)
   }
 })

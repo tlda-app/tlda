@@ -19,7 +19,7 @@ import { daemonRoute } from '../../daemon/delivery-policy.mjs'
 const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
 const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
 const NEED_NATS = { skip: !HAVE_NATS && `no nats-server (tried ${NATS_SERVER}; set NATS_SERVER to its path)` }
-const CONFIG = { maxBytes: 8 * 1024 * 1024, maxAge: '2h', duplicateWindow: '2m' }
+const CONFIG = { maxBytes: 8 * 1024 * 1024, maxAge: '2h', duplicateWindow: '2m', ackWait: '30s' }
 const quiet = { log() {}, info() {}, warn() {}, error() {} }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 

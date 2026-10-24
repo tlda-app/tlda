@@ -2,7 +2,7 @@
 //
 // A `process-liveness` verdict from the daemon flips the roster status with no
 // server-side interpretation: alive means a confirmed process, false means a
-// confirmed absence. Asserted over a real daemon socket against a real server,
+// confirmed absence. Asserted over the real daemon transport and a real broker against a real server,
 // reading the status the roster would show.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -12,10 +12,11 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import WebSocket from 'ws'
 
 import { FleetStore } from './fleet-store.mjs'
 import { removeTempDir } from './test-support/remove-temp-dir.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -42,7 +43,7 @@ async function unusedPort() {
   return port
 }
 
-async function startServer({ dir, dbPath, port }) {
+async function startServer({ dir, dbPath, port, broker }) {
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
@@ -53,6 +54,7 @@ async function startServer({ dir, dbPath, port }) {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -68,24 +70,9 @@ async function startServer({ dir, dbPath, port }) {
   return child
 }
 
-async function openDaemon(port) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet-daemon`, { rejectUnauthorized: false })
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('daemon welcome timed out')), 20_000)
-    const onMessage = raw => {
-      if (JSON.parse(String(raw)).type !== 'daemon-welcome') return
-      clearTimeout(timeout)
-      ws.off('message', onMessage)
-      resolve()
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({
-    type: 'daemon-hello', machine_id: 'liveness-wire', env_name: 'test',
-    boot_id: 1, install_path: import.meta.dirname, hostname: 'test', version: 'test',
-  }))
-  await welcome
+async function openDaemon(broker, dir) {
+  const ws = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'liveness-wire', envName: 'test' })
+  await helloAndWelcome(ws, { machineId: 'liveness-wire', envName: 'test' })
   return ws
 }
 
@@ -104,7 +91,7 @@ async function waitForStatus(port, agentId, want) {
   }
 }
 
-test('daemon process verdicts drive the roster status with no interpretation', async () => {
+test('daemon process verdicts drive the roster status with no interpretation', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-process-liveness-'))
   const dbPath = join(dir, 'fleet.db')
   const store = new FleetStore(dbPath, { taskDoc: false })
@@ -113,10 +100,11 @@ test('daemon process verdicts drive the roster status with no interpretation', a
   } finally {
     store.close()
   }
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = await startServer({ dir, dbPath, port })
+  const child = await startServer({ dir, dbPath, port, broker })
   try {
-    const ws = await openDaemon(port)
+    const ws = await openDaemon(broker, dir)
     try {
       assert.equal(await runtimeStatus(port, 'fleet:live'), 'hibernating')
       ws.send(JSON.stringify({ type: 'process-liveness', agent_id: 'fleet:live', alive: 'yes' }))
@@ -127,13 +115,14 @@ test('daemon process verdicts drive the roster status with no interpretation', a
       ws.send(JSON.stringify({ type: 'process-liveness', agent_id: 'fleet:live', alive: false }))
       assert.equal(await waitForStatus(port, 'fleet:live', 'hibernating'), 'hibernating')
     } finally {
-      ws.close()
+      await ws.close()
     }
   } finally {
     if (child.exitCode == null) {
       child.kill('SIGTERM')
       await new Promise(resolve => child.once('exit', resolve))
     }
+    broker.stop()
     removeTempDir(dir)
   }
 })

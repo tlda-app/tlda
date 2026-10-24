@@ -14,6 +14,8 @@ import { sendActivityEvents } from '../../agent-runtime/activity-send.mjs'
 import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
 import { renderActivityGroup } from '../../src/fleet/activity-render.mjs'
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -31,7 +33,7 @@ async function waitForServer(child) {
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
+  while (!output.includes('Unified server running') || !output.includes('[broker] daemon link started')) {
     if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -79,7 +81,7 @@ function waitForSubscriptionEvent(ws, subId, predicate, timeoutMs = 20_000) {
   })
 }
 
-test('unknown Codex result crosses daemon websocket, persistence, subscription, and renderer DOM', async () => {
+test('unknown Codex result crosses daemon websocket, persistence, subscription, and renderer DOM', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-unknown-tool-wire-'))
   const dbPath = join(dir, 'fleet.db')
   const agentId = 'fleet:unknown-tool-wire'
@@ -95,6 +97,7 @@ test('unknown Codex result crosses daemon websocket, persistence, subscription, 
   })
   store.close()
 
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
@@ -106,6 +109,7 @@ test('unknown Codex result crosses daemon websocket, persistence, subscription, 
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -118,17 +122,16 @@ test('unknown Codex result crosses daemon websocket, persistence, subscription, 
     const base = `wss://127.0.0.1:${port}`
     liveClient = await openSocket(`${base}/ws/fleet`)
     subscribe(liveClient, 'unknown-live', agentId)
-    daemon = await openSocket(`${base}/ws/fleet-daemon`)
-    daemon.send(JSON.stringify({
-      type: 'daemon-hello',
-      machine_id: 'wire-machine',
-      env_name: 'test',
+    daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'wire-machine', envName: 'test' })
+    await helloAndWelcome(daemon, {
+      machineId: 'wire-machine',
+      envName: 'test',
       daemon_key: 'wire-machine:test',
       boot_id: 'unknown-wire-boot',
       user: 'test',
       hostname: 'wire-machine',
       version: 'test',
-    }))
+    })
 
     const ts = '2026-08-14T00:00:01.000Z'
     const call = parseCodexRecord({
@@ -198,10 +201,11 @@ test('unknown Codex result crosses daemon websocket, persistence, subscription, 
     assert.equal(result.querySelector('.fold-body').classList.contains('code-collapsed'), true)
     assert.match(result.querySelector('.code-block-toggle').textContent, /4 lines — show all/)
   } finally {
-    daemon?.close()
+    await daemon?.close()
     liveClient?.close()
     historyClient?.close()
     child.kill('SIGKILL')
+    broker.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })

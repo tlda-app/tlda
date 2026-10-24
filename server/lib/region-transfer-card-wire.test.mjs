@@ -4,8 +4,8 @@
 // the agent's transcript to the browser, and a renderer test that builds the
 // activity event in-process never touches that trip.
 //
-// This crosses it: real MCP dispatch -> harness extraction -> daemon websocket
-// -> server -> fleet store -> subscription -> convertChatEvent -> renderer DOM.
+// This crosses it: real MCP dispatch -> harness extraction -> daemon broker
+// transport -> server -> fleet store -> subscription -> convertChatEvent -> renderer DOM.
 // Same harness as unknown-codex-tool-wire.test.mjs, which is the positive
 // control for the transport itself.
 import assert from 'node:assert/strict'
@@ -23,6 +23,8 @@ import { sendActivityEvents } from '../../agent-runtime/activity-send.mjs'
 import { convertChatEvent } from '../../src/fleet/convert-chat-event.mjs'
 import { renderActivityGroup } from '../../src/fleet/activity-render.mjs'
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 const { handleFleetTool } = await import('../../mcp-server/fleet-tools.mjs')
 
@@ -101,7 +103,7 @@ const RENDER_CTX = {
   preambleMacros: {},
 }
 
-test('a region transfer card crosses the daemon wire with the diff it is made of', async () => {
+test('a region transfer card crosses the daemon wire with the diff it is made of', NEED_NATS, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-region-transfer-wire-'))
   const dbPath = join(dir, 'fleet.db')
   const agentId = 'fleet:region-transfer-wire'
@@ -159,6 +161,7 @@ test('a region transfer card crosses the daemon wire with the diff it is made of
   assert.ok(activity, 'the harness extractor must emit a region_transfer activity event')
   assert.match(activity.prettyResult || '', /```diff/, 'the extracted event must carry the diff')
 
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
@@ -170,6 +173,7 @@ test('a region transfer card crosses the daemon wire with the diff it is made of
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -182,17 +186,15 @@ test('a region transfer card crosses the daemon wire with the diff it is made of
     const base = `wss://127.0.0.1:${port}`
     liveClient = await openSocket(`${base}/ws/fleet`)
     subscribe(liveClient, 'region-transfer-live', agentId)
-    daemon = await openSocket(`${base}/ws/fleet-daemon`)
-    daemon.send(JSON.stringify({
-      type: 'daemon-hello',
-      machine_id: 'wire-machine',
-      env_name: 'test',
+    daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'wire-machine', envName: 'test' })
+    await helloAndWelcome(daemon, {
+      machineId: 'wire-machine',
+      envName: 'test',
       daemon_key: 'wire-machine:test',
       boot_id: 'region-transfer-wire-boot',
       user: 'test',
       hostname: 'wire-machine',
-      version: 'test',
-    }))
+    })
 
     const livePromise = waitForSubscriptionEvent(
       liveClient,
@@ -259,10 +261,11 @@ test('a region transfer card crosses the daemon wire with the diff it is made of
     const threadEvent = await threadPromise
     assert.equal(threadEvent.metadata.prettyResult, undefined)
   } finally {
-    daemon?.close()
+    await daemon?.close()
     liveClient?.close()
     historyClient?.close()
     child.kill('SIGKILL')
+    broker.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })

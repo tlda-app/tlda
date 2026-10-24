@@ -6,9 +6,10 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import WebSocket from 'ws'
 
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -21,7 +22,7 @@ async function unusedPort() {
   return port
 }
 
-function startServer({ dir, dbPath, port }) {
+function startServer({ dir, dbPath, port, broker }) {
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
     env: {
@@ -32,6 +33,7 @@ function startServer({ dir, dbPath, port }) {
       TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1',
       TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -43,7 +45,7 @@ async function waitForServer(child) {
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
+  while (!output.includes('Unified server running') || !output.includes('[broker] daemon link started')) {
     if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -89,8 +91,8 @@ function postJson(port, path, body = {}) {
   })
 }
 
-async function openDaemon(port, { onRpc = null } = {}) {
-  const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/fleet-daemon`, { rejectUnauthorized: false })
+async function openDaemon(broker, dir, { onRpc = null } = {}) {
+  const ws = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'mini', envName: 'testing' })
   const messages = []
   ws.on('message', raw => {
     const message = JSON.parse(String(raw))
@@ -101,31 +103,7 @@ async function openDaemon(port, { onRpc = null } = {}) {
       error => ws.send(JSON.stringify({ type: 'rpc-reply', id: message.id, error: error?.message || String(error) })),
     )
   })
-  await new Promise((resolve, reject) => {
-    ws.once('open', resolve)
-    ws.once('error', reject)
-  })
-  const welcome = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`daemon welcome timed out: ${JSON.stringify(messages)}`)), 20_000)
-    const onMessage = raw => {
-      const message = JSON.parse(String(raw))
-      if (message.type !== 'daemon-welcome') return
-      clearTimeout(timeout)
-      ws.off('message', onMessage)
-      resolve(message)
-    }
-    ws.on('message', onMessage)
-  })
-  ws.send(JSON.stringify({
-    type: 'daemon-hello',
-    machine_id: 'mini',
-    env_name: 'testing',
-    boot_id: Date.now(),
-    install_path: import.meta.dirname,
-    hostname: 'mini.local',
-    version: 'test',
-  }))
-  await welcome
+  await helloAndWelcome(ws, { machineId: 'mini', envName: 'testing' })
   return { ws, messages }
 }
 
@@ -148,17 +126,18 @@ async function seedDeadAgent(dbPath, { route = false } = {}) {
   }
 }
 
-test('reanimate succeeds over the current agent_daemon_routes owner wire', { timeout: 180_000 }, async () => {
+test('reanimate succeeds over the current agent_daemon_routes owner wire', { timeout: 180_000, ...NEED_NATS }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-reanimate-route-success-'))
   const dbPath = join(dir, 'fleet.db')
   await seedDeadAgent(dbPath, { route: true })
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = startServer({ dir, dbPath, port })
+  const child = startServer({ dir, dbPath, port, broker })
   let daemon = null
   const wakeCalls = []
   try {
     await waitForServer(child)
-    daemon = await openDaemon(port, {
+    daemon = await openDaemon(broker, dir, {
       onRpc: message => {
         wakeCalls.push({ op: message.op, fleet_id: message.fleet_id })
         assert.equal(message.op, 'wake')
@@ -173,8 +152,9 @@ test('reanimate succeeds over the current agent_daemon_routes owner wire', { tim
     assert.equal(response.json.ok, true)
     assert.deepEqual(wakeCalls, [{ op: 'wake', fleet_id: 'fleet:reanimate-wire' }])
   } finally {
-    daemon?.ws?.close()
+    await daemon?.ws?.close()
     await stopServer(child)
+    broker.stop()
     const store = new FleetStore(dbPath, { taskDoc: false })
     try {
       const agent = await store.getAgent('fleet:reanimate-wire')
@@ -190,17 +170,18 @@ test('reanimate succeeds over the current agent_daemon_routes owner wire', { tim
   }
 })
 
-test('reanimate refuses a dead agent without a current daemon route even when that daemon is connected', { timeout: 180_000 }, async () => {
+test('reanimate refuses a dead agent without a current daemon route even when that daemon is connected', { timeout: 180_000, ...NEED_NATS }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tlda-reanimate-missing-route-'))
   const dbPath = join(dir, 'fleet.db')
   await seedDeadAgent(dbPath, { route: false })
+  const broker = await startTestBroker(dir)
   const port = await unusedPort()
-  const child = startServer({ dir, dbPath, port })
+  const child = startServer({ dir, dbPath, port, broker })
   let daemon = null
   const wakeCalls = []
   try {
     await waitForServer(child)
-    daemon = await openDaemon(port, {
+    daemon = await openDaemon(broker, dir, {
       onRpc: message => {
         wakeCalls.push(message)
         return { ok: true }
@@ -213,8 +194,9 @@ test('reanimate refuses a dead agent without a current daemon route even when th
     assert.match(response.json.error, /has no daemon route on the server/)
     assert.deepEqual(wakeCalls, [])
   } finally {
-    daemon?.ws?.close()
+    await daemon?.ws?.close()
     await stopServer(child)
+    broker.stop()
     const store = new FleetStore(dbPath, { taskDoc: false })
     try {
       const agent = await store.getAgent('fleet:reanimate-wire')

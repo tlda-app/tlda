@@ -1,5 +1,3 @@
-import { DAEMON_OUTBOX_ID_FIELD } from '../../shared/daemon-delivery.mjs'
-
 function errorSummary(error) {
   if (!error) return null
   return {
@@ -13,7 +11,7 @@ function errorSummary(error) {
 export function daemonEventFailureIncident(msg, operation, error) {
   const type = msg?.type || 'unknown'
   const agentId = msg?.agent_id || msg?.agentId || null
-  const outboxId = msg?.[DAEMON_OUTBOX_ID_FIELD] || null
+  const operationId = msg?.operation_id || null
   return {
     severity: 'warning',
     component: 'daemon-events',
@@ -22,12 +20,12 @@ export function daemonEventFailureIncident(msg, operation, error) {
       agentId,
       machineId: msg?.machine_id || null,
       envName: msg?.env_name || null,
-      daemonOutboxId: outboxId,
+      operationId,
     },
-    impact: `Daemon ${type} delivery failed while storing ${operation}. The daemon durable outbox will retry unless the message is dead-lettered.`,
+    impact: `Daemon ${type} delivery failed while storing ${operation}. The broker redelivers it to the server with backoff, then gives up on it (it stays in the UP stream).`,
     evidence: {
       type,
-      outboxId,
+      operationId,
       agentId,
       timestamp: msg?.ts || null,
       tool: msg?.tool || null,

@@ -1,0 +1,189 @@
+# The fleet message broker
+
+tlda runs one NATS server (JetStream) beside the tlda server. It carries two
+things:
+
+- **agent notifications**: the server telling an agent's MCP that it has mail;
+- **the daemon link**: everything a machine daemon and the server say to each
+  other.
+
+Messages themselves are not on the broker. A chat, delegate or task is stored
+in `fleet.db` as before and read with `inbox()`; `fleet.db` stays the system of
+record for events, recipients, read state, tasks and history. The broker only
+moves notices and the daemon's traffic, and keeps what must not be lost until
+its receiver has handled it.
+
+There is no second path for either. No WebSocket outbox, acknowledgement
+deadline, reconnect buffer or processed-message ledger remains beside the
+broker; `/ws/fleet-daemon` answers `410 Gone`.
+
+## Topology and access
+
+```
+MCP / daemon ──wss──> tlda server /nats ──ws──> nats-server (loopback WebSocket listener)
+tlda server  ──nats─────────────────────────> nats-server (loopback TCP listener)
+```
+
+- Clients reach the broker only through the tlda server's `/nats` route, on the
+  server's existing origin. The route checks the client's tlda token like any
+  other route, strips the token and cookies, and forwards the WebSocket to the
+  broker's loopback listener. No new port is exposed.
+- Every `/nats` connection is the broker's restricted `agents` user. It may read
+  and acknowledge notification consumers, publish daemon records, status and
+  live frames, and subscribe to daemon frames. It cannot create or delete
+  streams or consumers, and cannot publish onto a daemon's down subject or onto
+  the notification streams. Agents may read each other's notices: the security
+  boundary is the network and the tlda token, as for the rest of the fleet.
+- The tlda server logs in as `tlda-server` with a password from the
+  environment variable `server.yaml` names in `broker.passwordEnv`, and manages
+  every stream and consumer.
+- `config/examples/nats-server.conf` is the broker configuration, with
+  placeholders for the two ports, the JetStream store directory and the server
+  password. The wire tests run this file, so what they check is what a
+  deployment runs.
+
+`server.yaml`:
+
+```yaml
+broker:
+  url: nats://127.0.0.1:4222          # the broker's TCP listener
+  user: tlda-server                    # with passwordEnv, or neither
+  passwordEnv: TLDA_BROKER_PASSWORD
+  clientWebsocketUrl: ws://127.0.0.1:4223   # loopback only; what /nats forwards to
+  maxBytes: 268435456                  # per stream
+  maxAge: 7d                           # per stream
+  duplicateWindow: 2m                  # publish de-duplication window
+```
+
+`url`, `maxBytes`, `maxAge` and `duplicateWindow` are required and not
+defaulted: they are a capacity decision. Without a `broker` section the server
+starts, says so in its log, notifies no agent and accepts no daemon. Without
+`clientWebsocketUrl`, `/nats` answers 404.
+
+## Agent notifications
+
+| stream | subjects | kept | consumer |
+|---|---|---|---|
+| `NOTIFY` | `notify.<agent>.msg` | newest per agent | one durable per agent |
+| `NOTIFY_CTL` | `notify.<agent>.ctl` | every message | one durable per agent |
+
+Subject and durable names come from `shared/fleet-notify-subjects.mjs`.
+
+**What is published.** When mail reaches an agent — directly addressed, or
+matched by one of its subscriptions, observers included — the server composes
+the notice text and publishes `{ v, recipient, text, priority, unread,
+event_ids, trace_id }`. `unread` is the agent's undelivered count, and the text
+says "(N unread)" when it is more than one. Urgent mail and delegates go on
+`ctl`; everything else on `msg`.
+
+**Coalescing is the broker's.** `NOTIFY` keeps only the newest notice per
+agent, so an agent that was away receives one notice carrying the current
+count, not a backlog. `NOTIFY_CTL` keeps every notice. The publish carries a
+message id, so a retried publish inside `duplicateWindow` is stored once.
+
+**The MCP consumes, shows and acknowledges.** `mcp-server/lib/broker-inbox.mjs`
+binds the agent's two consumers after the harness's first request (or 60s
+after start, whichever is first), reads `ctl` ahead of `msg`, surfaces each
+notice through the harness channel, and acknowledges it. A notice the harness
+could not surface is negatively acknowledged with a delay and comes back; a
+malformed one is terminated. A notice taken and never answered (the process
+died holding it) is redelivered after the 30s ack wait.
+
+**Sleep is transparent.** After publishing, the server reads the consumer: no
+waiting puller means nobody is reading for this agent (`no-channel`); a notice
+outstanding and already redelivered means a reader that takes notices and
+never acknowledges them (`channel-silent`). Either symptom is reported to the
+agent's daemon, which chooses the remedy — start the agent's process, or
+suggest a restart (see [notifications and liveness](notifications-and-liveness.md)).
+The notice itself waits on the broker, so a woken agent receives it when its
+MCP binds. Nothing is retried by the server, and nothing is delivered by the
+daemon.
+
+## The daemon link
+
+| direction | subject | stream | kept until |
+|---|---|---|---|
+| daemon → server, record | `up.<daemon>.<class>` | `UP` | the server has handled it |
+| daemon → server, state | `status.<daemon>.<agent>.<type>` | `STATUS` | superseded (newest per subject) |
+| daemon → server, live | `daemon-up.<daemon>` | none | — |
+| server → daemon | `daemon-down.<daemon>` | none | — |
+
+`<daemon>` is `<machine>:<env>`, escaped by `shared/fleet-daemon-subjects.mjs`.
+A message's identity comes from its subject, so a record replayed after a
+server restart still names the daemon that sent it.
+
+**Which kind a message is** is decided in one place,
+`daemon/delivery-policy.mjs`:
+
+- **records** are facts that must reach the store: activity, routes, terminal
+  chat, attention, daemon warnings, liveness verdicts that are events
+  (`never-joined`, `channel-unreachable`, `wake-base-resolved`), and every reply
+  to a server request (the daemon may finish after the server stopped
+  waiting, and the outcome is recorded);
+- **states** are claims about now that the server writes to a single field —
+  `process-liveness`, `heartbeat`, `activity-health`, `agent-status`,
+  `activity-delivery-metrics` — so only the newest per agent and type matters,
+  and the broker keeps only that;
+- **live** frames are the hello, correlated requests (whose caller owns the
+  timeout) and terminal output: meaningful only to a server that is there now.
+
+**The daemon side** (`daemon/broker-transport.mjs`). Records and states are
+written to a small on-disk buffer, published in order, and deleted once the
+broker has stored them. A publish that fails (broker unreachable, stream full)
+leaves the record buffered and is retried with backoff from 1s to 30s, and on
+reconnect. A resend carries the record's operation id as its message id, so it
+is stored once. A live frame sent while disconnected is not kept; it is
+counted (`daemonDropped`). The JSONL history backfill pauses while the buffer
+holds 5000 records and resumes below 1000.
+
+**The server side** (`server/lib/daemon-broker-link.mjs`). The server holds one
+durable consumer per record class (`control`, `chat`, `other`) and one for
+states, each handing it one message at a time and acknowledging after the
+handler returns. A handler that throws is redelivered after 1s, 5s, 30s and
+60s, then given up on with a log line naming the stream sequence; the record
+stays in the stream. Replies to the server's own requests have their own
+class, so a backlog of activity never holds up a reply. `UP` refuses new
+records when full rather than discarding unhandled ones; the daemon keeps a
+refused record in its buffer.
+
+**Presence.** A daemon is present while it is heard: it publishes a heartbeat
+every 15s, and the server marks it gone after 45s of silence or on its
+`daemon-bye`. Each daemon is represented on the server by a connection object
+with the shape the message handlers were written against (`_daemonKey`,
+`_machineId`, `_envName`, `readyState`, `send`); `send` publishes on the
+daemon's down subject.
+
+**Hello and restarts.** The daemon says hello whenever its broker connection
+comes up, and the server answers with `daemon-welcome`, which marks the daemon
+ready. A server that restarts while the broker stays up hears a daemon whose
+connection never dropped; 3s after first hearing it without a hello, it asks
+for one (`daemon-hello-please`). A newer boot of the same install that takes
+over a daemon address sends the older one `daemon-evict` naming its own boot.
+
+## Failure behaviour
+
+| what fails | what happens |
+|---|---|
+| the broker | Daemons buffer records and states on disk and drop live frames; the server cannot notify, and its requests to daemons fail at the caller's timeout. Both reconnect on their own; buffers flush and consumers resume where they stopped. |
+| the tlda server | Records and states wait in `UP` and `STATUS`; notifications already published wait in `NOTIFY`. On restart the server's consumers resume and it asks heard daemons for a hello. |
+| a daemon | Its records wait in its buffer; the server marks it gone after 45s. |
+| an MCP | Its notices wait on its consumers; the server reports `no-channel` to its daemon on the next notice. |
+| a handler | The record is redelivered with backoff, then given up on and logged, still in the stream. |
+
+## Testing
+
+The wire tests start a real `nats-server` with the shipped configuration
+(`server/lib/test-support/broker.mjs`) and connect a daemon through the real
+daemon transport (`server/lib/test-support/broker-daemon.mjs`). They skip,
+saying why, when `nats-server` is not on the `PATH`; set `NATS_SERVER` to its
+path otherwise.
+
+- `server/lib/daemon-broker-link.test.mjs` — the two ends of the daemon link
+  against each other: buffered records surviving a restart in order and once,
+  newest-only states, live frames both ways, handler retry, presence, and the
+  restricted user's permissions.
+- `test/notify-wire.test.mjs` — notifications end to end through `/nats`: the
+  token gate, permissions, coalescing, sleeper wake, observers, batches, and an
+  MCP that dies holding a notice.
+- `server/lib/notification-symptom-wire.test.mjs` — the symptoms the server
+  reports to a daemon, and their controls.

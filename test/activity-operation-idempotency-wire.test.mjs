@@ -9,6 +9,8 @@ import WebSocket from 'ws'
 
 import { buildDaemonActivityRecord } from '../server/lib/daemon-activity-ingest.mjs'
 import { FleetStore } from '../server/lib/fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -94,7 +96,7 @@ function waitForHistoryBurst(ws, subId, timeoutMs = 20_000) {
   })
 }
 
-test('a re-sent activity operation stores one row and keeps its identity', async () => {
+test('a re-sent activity operation stores one row and keeps its identity', NEED_NATS, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-activity-opidempotency-'))
   const dbPath = join(root, 'fleet.sqlite')
   const agentId = 'fleet:activity-opidempotency'
@@ -124,6 +126,9 @@ os.setPriority = (...args) => {
 }
 `)
 
+  // A one-second de-duplication window: the copy is sent after it, so it is
+  // the server's duplicate check that is under test, not the broker's.
+  const broker = await startTestBroker(root, { duplicateWindow: '1s' })
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..'),
@@ -132,6 +137,7 @@ os.setPriority = (...args) => {
       PROJECTS_DIR: join(root, 'projects'), TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       NODE_OPTIONS: [`--require=${shimPath}`, process.env.NODE_OPTIONS].filter(Boolean).join(' '),
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -144,12 +150,12 @@ os.setPriority = (...args) => {
     const base = `wss://127.0.0.1:${port}`
     liveClient = await openSocket(`${base}/ws/fleet`)
     subscribe(liveClient, 'opid-live', agentId)
-    daemon = await openSocket(`${base}/ws/fleet-daemon`)
-    daemon.send(JSON.stringify({
-      type: 'daemon-hello', machine_id: 'wire-machine', env_name: 'test',
+    daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: root, machineId: 'wire-machine', envName: 'test' })
+    await helloAndWelcome(daemon, {
+      machineId: 'wire-machine', envName: 'test',
       daemon_key: 'wire-machine:test', boot_id: 'activity-opidempotency-boot',
-      user: 'test', hostname: 'wire-machine', version: 'test',
-    }))
+      user: 'test', hostname: 'wire-machine',
+    })
 
     const liveSend = {
       type: 'activity-event', agent_id: agentId, tool: 'Bash', arg: 'echo opid-wire-A',
@@ -163,6 +169,7 @@ os.setPriority = (...args) => {
       ts: '2026-09-23T19:00:02.000Z',
     }
     daemon.send(JSON.stringify(liveSend))
+    await new Promise(resolve => setTimeout(resolve, 1500))
     daemon.send(JSON.stringify(backfillCopy))
     daemon.send(JSON.stringify(barrierSend))
 
@@ -186,10 +193,11 @@ os.setPriority = (...args) => {
     assert.equal(rowsA[0].text, 'Bash')
     assert.equal(rowsB.length, 1)
   } finally {
-    daemon?.close()
+    await daemon?.close()
     liveClient?.close()
     historyClient?.close()
     child.kill('SIGKILL')
+    broker.stop()
     rmSync(root, { recursive: true, force: true })
   }
 })

@@ -9,6 +9,8 @@ import WebSocket from 'ws'
 
 import { FleetStore } from '../server/lib/fleet-store.mjs'
 import { activityEventMessage } from '../agent-runtime/activity-send.mjs'
+import { NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -115,7 +117,7 @@ function serveViewLine(itemId, callId) {
 // twice (restart replay); the server must store one activity row. The
 // counterfactual (same bytes, no operation identity) stores two — proving
 // the instrument measures the guard rather than the send path.
-test('a replayed serve-mode tool call stores one activity row', async () => {
+test('a replayed serve-mode tool call stores one activity row', NEED_NATS, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-serve-opidempotency-'))
   const dbPath = join(root, 'fleet.sqlite')
   const agentId = 'fleet:serve-opidempotency'
@@ -141,6 +143,9 @@ os.setPriority = (...args) => {
 }
 `)
 
+  // A one-second de-duplication window: the copy is sent after it, so it is
+  // the server's duplicate check that is under test, not the broker's.
+  const broker = await startTestBroker(root, { duplicateWindow: '1s' })
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..'),
@@ -149,6 +154,7 @@ os.setPriority = (...args) => {
       PROJECTS_DIR: join(root, 'projects'), TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       NODE_OPTIONS: [`--require=${shimPath}`, process.env.NODE_OPTIONS].filter(Boolean).join(' '),
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -170,12 +176,12 @@ os.setPriority = (...args) => {
     const base = `${serverTls ? 'wss' : 'ws'}://127.0.0.1:${port}`
     liveClient = await openSocket(`${base}/ws/fleet`)
     subscribe(liveClient, 'serve-live', agentId)
-    daemon = await openSocket(`${base}/ws/fleet-daemon`)
-    daemon.send(JSON.stringify({
-      type: 'daemon-hello', machine_id: 'serve-wire-machine', env_name: 'test',
+    daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: root, machineId: 'serve-wire-machine', envName: 'test' })
+    await helloAndWelcome(daemon, {
+      machineId: 'serve-wire-machine', envName: 'test',
       daemon_key: 'serve-wire-machine:test', boot_id: 'serve-opidempotency-boot',
-      user: 'test', hostname: 'serve-wire-machine', version: 'test',
-    }))
+      user: 'test', hostname: 'serve-wire-machine',
+    })
 
     // Drive the REAL serve ingest over a live view.jsonl: one tool call,
     // then a restart replay (fresh ingest re-reads the same bytes).
@@ -222,6 +228,7 @@ os.setPriority = (...args) => {
       ts: '2026-09-23T19:00:02.000Z', status: 'completed', operation_id: 'serve-wire-op-B',
     }
     daemon.send(JSON.stringify({ ...first[0], type: 'activity-event' }))
+    await new Promise(resolve => setTimeout(resolve, 1500))
     daemon.send(JSON.stringify(replay))
     daemon.send(JSON.stringify(barrier))
 
@@ -270,10 +277,11 @@ os.setPriority = (...args) => {
       historyClient2.close()
     }
   } finally {
-    daemon?.close()
+    await daemon?.close()
     liveClient?.close()
     historyClient?.close()
     child.kill('SIGKILL')
+    broker.stop()
     rmSync(root, { recursive: true, force: true })
   }
 })

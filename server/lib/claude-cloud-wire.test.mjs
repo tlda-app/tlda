@@ -10,10 +10,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { parse as parseYaml } from 'yaml'
 import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { createHostedBridge } from '../../scripts/hosted-mcp-bridge.mjs'
 import { isFullyMarked } from '../../shared/terminal-system-markers.mjs'
 import { reportHook } from '../../scripts/claude-cloud-worker/turn-hook.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -27,7 +30,7 @@ const parseCloudNotice = text => {
 }
 
 // One disposable deployment: config directory, stand-in CLI, fleet database.
-async function deployment({ mockDocumentView = false } = {}) {
+async function deployment({ mockDocumentView = false, withBroker = false } = {}) {
   const state = mkdtempSync(join(tmpdir(), 'tlda-claude-cloud-wire-'))
   const configDir = join(state, 'config'); mkdirSync(configDir)
   const account = join(state, 'account'); mkdirSync(account)
@@ -47,6 +50,9 @@ console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https:
   Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, NODE_ENV: 'test', HOST: '127.0.0.1', PORT: String(port), TLDA_CONFIG_DIR: configDir, TLDA_ENV: 'cloud-wire', PROJECTS_DIR: join(state, 'projects'), TLDA_FLEET_DB: join(state, 'fleet.db'), TLDA_CLASSROOM_DB: join(state, 'classroom.db'), TLDA_TOKEN_RW: randomBytes(32).toString('hex'), TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1', CLOUD_WORKER_TOKEN: randomBytes(32).toString('hex'),
     // A server launched from a Claude session carries that session's identity.
     CLAUDE_CODE_SESSION_ID: 'parent-session-must-not-leak' })
+  const broker = withBroker ? await startTestBroker(join(state, 'broker')) : null
+  if (broker) env.TLDA_BROKER_PASSWORD = broker.password
+  const brokerConfig = broker ? { broker: parseYaml(readFileSync(join(broker.configDir, 'server.yaml'), 'utf8')).broker } : {}
   let nodeArgs = []
   if (mockDocumentView) {
     // The normal internal HTTP client resolves TLDA_TOKEN, whereas server
@@ -69,7 +75,7 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
     nodeArgs = ['--experimental-test-module-mocks', '--import=' + preload]
   }
   writeFileSync(join(configDir, 'daemon.yaml'), `environments:\n  default: cloud-wire\n  values:\n    cloud-wire:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\n      runtimeRoot: ${JSON.stringify(resolve(repo))}\nterminalInputAllowed: false\n`)
-  const configure = (bindings, extra = {}) => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}), ...extra }))
+  const configure = (bindings, extra = {}) => writeFileSync(join(configDir, 'server.yaml'), JSON.stringify({ tokenGating: true, tokensFromEnvironmentOnly: true, uploadDir: join(state, 'uploads'), ...brokerConfig, ...(bindings ? { hostedEvents: { namespace: 'cloud-wire', callbackOrigins: [], bindings } } : {}), ...extra }))
   const binding = (recipientId, session = SESSION) => ({ recipientId, hostedThreadId: session, tokenEnv: 'CLOUD_WORKER_TOKEN', claudeCloud: { mode: 'cli', accountContext: account } })
   const recorded = () => existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
   async function waitForCalls(count) {
@@ -128,8 +134,8 @@ if (process.argv[1] === ${JSON.stringify(join(repo, 'server/unified-server.mjs')
       if (oldConfig === undefined) delete process.env.TLDA_CONFIG_DIR; else process.env.TLDA_CONFIG_DIR = oldConfig
     }
   }
-  const cleanup = async () => { await stop(); rmSync(state, { recursive: true, force: true }) }
-  return { state, env, base, account, configure, binding, recorded, waitForCalls, start, stop, seed, log, cleanup }
+  const cleanup = async () => { await stop(); broker?.stop(); rmSync(state, { recursive: true, force: true }) }
+  return { state, env, base, broker, account, configure, binding, recorded, waitForCalls, start, stop, seed, log, cleanup }
 }
 
 test('a chat to a Claude cloud binding queues one CLI notice into its session', { timeout: 60000 }, async () => {
@@ -177,8 +183,8 @@ test('a chat to a Claude cloud binding queues one CLI notice into its session', 
   } finally { await d.cleanup() }
 })
 
-test('hosted view completions notify by owner policy and return inline images', { timeout: 120000 }, async () => {
-  const d = await deployment({ mockDocumentView: true })
+test('hosted view completions notify by owner policy and return inline images', { timeout: 120000, ...NEED_NATS }, async () => {
+  const d = await deployment({ mockDocumentView: true, withBroker: true })
   const names = ['immediate', 'hold', 'batch', 'unsubscribed']
   const ids = Object.fromEntries(names.map(name => [name, `fleet:view-${name}`]))
   const bindings = names.map((name, i) => {
@@ -277,25 +283,16 @@ test('hosted view completions notify by owner policy and return inline images', 
     }
     assert.equal(d.recorded().length, count)
 
-    let welcomed = false
-    let resolveDaemonOpen, rejectDaemonOpen
-    const daemonOpened = new Promise((done, fail) => { resolveDaemonOpen = done; rejectDaemonOpen = fail })
-    daemon = new ResilientWS({
-      url: () => d.base.replace('http:', 'ws:') + '/ws/fleet-daemon', label: 'view-wire-daemon', connectAttemptTimeoutMs: 5000,
-      onOpen: () => resolveDaemonOpen(),
-      onMessage: frame => {
-        if (frame.type === 'daemon-welcome') welcomed = true
-        if (frame.type === 'rpc') {
-          daemonCalls.push(frame)
-          daemon.send({ type: 'rpc-reply', id: frame.id, error: 'fixture materialization failure' })
-        }
-      },
-      onClose: reason => rejectDaemonOpen(new Error(`Fixture daemon closed: ${reason}`)),
+    daemon = await openDaemonSocket({ brokerHttpUrl: d.broker.wsUrl, dir: d.state, machineId: 'view-wire', envName: 'cloud-wire' })
+    daemon.on('message', raw => {
+      const frame = JSON.parse(String(raw))
+      if (frame.type === 'rpc') {
+        daemonCalls.push(frame)
+        daemon.send({ type: 'rpc-reply', id: frame.id, error: 'fixture materialization failure' })
+      }
     })
-    daemon.connect(); await daemonOpened
-    daemon.send({ type: 'daemon-hello', machine_id: 'view-wire', env_name: 'cloud-wire', boot_id: 1,
-      install_path: d.state, user: 'fixture', hostname: 'fixture', version: 'test' })
-    await waitFor(() => welcomed, 'fixture daemon welcome')
+    await helloAndWelcome(daemon, { machineId: 'view-wire', envName: 'cloud-wire', boot_id: 1,
+      install_path: d.state, user: 'fixture', hostname: 'fixture' })
     const attachment = completed.get('immediate').metadata.inline_attachments[0]
     const localResult = await rpc('chat', { from: 'fleet:test-sender', to: local, message: 'ordinary local attachment', inline_attachments: [attachment] })
     await waitFor(() => daemonCalls.some(call => call.op === 'materialize-attachment'), 'actual daemon materialization RPC')
@@ -313,11 +310,7 @@ test('hosted view completions notify by owner policy and return inline images', 
     error.message += '\nDisposable unified-server log:\n' + d.log()
     throw error
   } finally {
-    if (daemon) {
-      const socket = daemon.ws
-      const closed = socket ? new Promise(done => socket.once('close', done)) : Promise.resolve()
-      daemon.close(); await closed
-    }
+    await daemon?.close()
     await d.cleanup()
   }
 })

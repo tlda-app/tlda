@@ -1,30 +1,42 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { spawn as spawnProcess } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WebSocket } from 'ws'
 import Database from 'better-sqlite3'
 
 import { createMachineRpc, rpcRequestFingerprint } from '../daemon/machine-rpc.mjs'
+import { HAVE_NATS, NATS_SERVER, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
 
 const PORT = Number(process.env.PORT || (5607 + (process.pid % 1000)))
 const DB = `/tmp/spawn-mailbox-outcome-${process.pid}.db`
 const CONFIG_DIR = `/tmp/spawn-mailbox-outcome-config-${process.pid}`
 const ENV_NAME = 'default'
 const MACHINE_ID = 'spawn-outcome-box'
-const useTls = existsSync(`${process.env.HOME}/.config/tlda/localhost+2.pem`)
+const useTls = existsSync(process.env.TLDA_TLS_CERT || `${process.env.HOME}/.config/tlda/localhost+2.pem`)
 if (useTls) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 const proto = useTls ? 'https' : 'http'
 const wsProto = useTls ? 'wss' : 'ws'
 const wsOpts = useTls ? { rejectUnauthorized: false } : {}
 
 let srv
+let broker
+let brokerDir
 let serverLog = ''
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function cleanup(code) {
   try { srv?.kill('SIGKILL') } catch (e) {
     if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup server kill failed: ${e.message}`)
+  }
+  try { broker?.stop() } catch (e) {
+    if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup broker stop failed: ${e.message}`)
+  }
+  try { if (brokerDir) rmSync(brokerDir, { recursive: true, force: true }) } catch (e) {
+    if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup broker dir failed: ${e.message}`)
   }
   for (const path of [DB, `${DB}-wal`, `${DB}-shm`]) {
     try { rmSync(path, { force: true }) } catch (e) {
@@ -128,7 +140,7 @@ async function waitForChat(ws, pattern, timeoutMs = 3000) {
 }
 
 async function startMockDaemon() {
-  const daemon = new WebSocket(`${wsProto}://localhost:${PORT}/ws/fleet-daemon`, wsOpts)
+  const daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: brokerDir, machineId: MACHINE_ID, envName: ENV_NAME })
   const modes = []
   const captured = []
   const executionDbPath = `/tmp/spawn-mailbox-outcome-rpc-${process.pid}.sqlite`
@@ -156,20 +168,11 @@ async function startMockDaemon() {
     spawn: async msg => ({ ok: true, pending: true, agent_id: msg.agent_id, fleetId: msg.agent_id }),
     wake: async msg => ({ ok: true, pending: true, agent_id: msg.agent_id, fleetId: msg.agent_id }),
   })
-  await new Promise((resolve, reject) => {
-    daemon.on('open', () => {
-      daemon.send(JSON.stringify({
-        type: 'daemon-hello',
-        machine_id: MACHINE_ID,
-        env_name: ENV_NAME,
-        boot_id: Date.now(),
-        user: 'test',
-        hostname: MACHINE_ID,
-        version: 'test',
-      }))
-      setTimeout(resolve, 250)
-    })
-    daemon.on('error', reject)
+  await helloAndWelcome(daemon, {
+    machineId: MACHINE_ID,
+    envName: ENV_NAME,
+    user: 'test',
+    hostname: MACHINE_ID,
   })
   daemon.on('message', raw => {
     const msg = JSON.parse(raw.toString())
@@ -195,7 +198,8 @@ async function startMockDaemon() {
     }
     void rpc.handleRpc(msg)
   })
-  daemon.on('close', () => {
+  const closeDaemon = async () => {
+    await daemon.close()
     try { executionDb.close() } catch (e) {
       if (process.env.TLDA_TEST_DEBUG) console.error(`mock daemon rpc db close failed: ${e.message}`)
     }
@@ -204,19 +208,23 @@ async function startMockDaemon() {
         if (process.env.TLDA_TEST_DEBUG) console.error(`mock daemon rpc db cleanup failed for ${path}: ${e.message}`)
       }
     }
-  })
-  return { daemon, modes, captured }
+  }
+  return { closeDaemon, modes, captured }
 }
 
 async function run() {
+  if (!HAVE_NATS) fail(`no nats-server (tried ${NATS_SERVER}); set NATS_SERVER to its path`)
+  brokerDir = mkdtempSync(join(tmpdir(), 'spawn-mailbox-outcome-broker-'))
+  broker = await startTestBroker(brokerDir)
   mkdirSync(CONFIG_DIR, { recursive: true })
   const base = `${proto}://localhost:${PORT}`
-  writeFileSync(`${CONFIG_DIR}/server.yaml`, '')
+  writeFileSync(`${CONFIG_DIR}/server.yaml`, readFileSync(join(broker.configDir, 'server.yaml')))
   writeFileSync(`${CONFIG_DIR}/daemon.yaml`, `machineId: ${MACHINE_ID}\nenvironments:\n  default: test\n  values:\n    test:\n      database: ${base}\n      store: ${base}\n      licenseKey: ""\nregions:\n  machine: ["**"]\nprofiles:\n  ops:\n    read: { allow: [machine], deny: [] }\n    write: { allow: [machine], deny: [] }\ngrants:\n  localhost: ops\nmodels: {}\ndefault: ops\n`)
   srv = spawnProcess('node', ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: process.cwd(),
     env: {
       ...process.env,
+      ...broker.serverEnv,
       PORT: String(PORT),
       TLDA_FLEET_DB: DB,
       TLDA_CONFIG_DIR: CONFIG_DIR,
@@ -231,7 +239,7 @@ async function run() {
   srv.stderr.on('data', d => { serverLog += d })
 
   await waitHealth()
-  const { daemon, modes } = await startMockDaemon()
+  const { closeDaemon, modes } = await startMockDaemon()
   const requesterWs = await openFleet()
   const spawnedWs = await openFleet()
   try {
@@ -279,7 +287,7 @@ async function run() {
   } finally {
     requesterWs.close()
     spawnedWs.close()
-    daemon.close()
+    await closeDaemon()
   }
 }
 

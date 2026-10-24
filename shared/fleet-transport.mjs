@@ -1,8 +1,4 @@
 export {
-  SqliteTransportOutbox,
-  parseTransportOutboxRow,
-} from './sqlite-transport-outbox.mjs'
-export {
   FleetTransportOutbox,
   isRetryableTransportError,
 } from './fleet-transport-outbox.mjs'

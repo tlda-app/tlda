@@ -42,7 +42,6 @@ import {
 } from '../../shared/fleet-runtime-status.mjs';
 import { agentSpanPredicate, messageFilterSqlCompiler } from './message-filter-sql.mjs';
 import { createTaskDocMaterializer } from './task-doc-materializer.mjs';
-import { ServerDaemonOutbox } from './server-daemon-outbox.mjs';
 import { CHAT_HISTORY_EVENT_TYPES, agentSpansCover, earlierBound, laterBound, resolveNameAt } from './fleet-history.mjs';
 
 export { CHAT_HISTORY_EVENT_TYPES } from './fleet-history.mjs';
@@ -325,13 +324,6 @@ export { PSEUDO_LABELS };
 const ACTIVITY_FTS_RETENTION_DAYS = envNumber('TLDA_ACTIVITY_FTS_RETENTION_DAYS', 30)
 const ACTIVITY_FTS_PRUNE_BATCH_MAX = envNumber('TLDA_ACTIVITY_FTS_PRUNE_BATCH_MAX', 2000)
 
-const DAEMON_OUTBOX_LEDGER_RETENTION_MS =
-  Number(process.env.TLDA_DAEMON_OUTBOX_LEDGER_RETENTION_DAYS || 7) * 24 * 60 * 60 * 1000
-// Once an hourly prune is due, processed marks drain bounded batches until one is short.
-const DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS =
-  Number(process.env.TLDA_DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS || 60 * 60 * 1000)
-const DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX = 100
-
 export class FleetStore {
   constructor(dbPath, options = {}) {
     dbPath = dbPath || DB_PATH;
@@ -420,13 +412,6 @@ export class FleetStore {
     this.db.pragma('busy_timeout = 120000');
     if (!readonly) this._createTables();
     this._prepareStatements();
-    // Two delivery ledgers that are nothing but tables in this database. They
-    // were constructed by unified-server from fleetStore.db, which cannot
-    // survive the store moving to a worker — and they should not have to,
-    // because neither reaches main-thread state. ServerDaemonOutbox in
-    // particular wraps its enqueue in a db.transaction(), and a transaction
-    // has to run on the thread that owns the connection.
-    this._serverDaemonOutbox = readonly ? null : new ServerDaemonOutbox(this.db);
     this._closed = false;
     this._runtimeStatusByAgent = new Map();
     if (!readonly) this._initAgentRegistry();
@@ -441,7 +426,6 @@ export class FleetStore {
       this._markMintSlotsMandatory();
       this._backfillNameHistory();
       this._backfillAgentModels();
-      this._indexDaemonOutboxProcessedAt();
       this._indexChatMarkedEvents();
     }
     this._listeners = []; // SSE broadcast callbacks
@@ -795,17 +779,6 @@ export class FleetStore {
       CREATE INDEX IF NOT EXISTS idx_subscriptions_owner ON subscriptions(owner);
       -- Same as the wiretaps one above: the live-only partial index is created
       -- after the ALTER that adds ended_at, not here.
-
-      -- Daemon outbox at-most-once ledger. A daemon redelivers an envelope it
-      -- did not see acked, so the server has to recognise one it already
-      -- handled. Owned here rather than created by unified-server at import,
-      -- which is where it lived until the store moved off the main thread and
-      -- the server stopped holding a database handle to create it with.
-      CREATE TABLE IF NOT EXISTS daemon_outbox_processed (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL,
-        processed_at TEXT NOT NULL
-      );
 
       -- Shared document metadata
       CREATE TABLE IF NOT EXISTS shared_docs (
@@ -1878,14 +1851,6 @@ export class FleetStore {
       SELECT 1 FROM events
       WHERE type = 'activity' AND json_extract(metadata, '$.client_operation_id') = ?
       LIMIT 1
-    `);
-
-    this._daemonOutboxProcessedGet = this.db.prepare(`
-      SELECT 1 FROM daemon_outbox_processed WHERE id = ? LIMIT 1
-    `);
-
-    this._daemonOutboxProcessedInsert = this.db.prepare(`
-      INSERT OR IGNORE INTO daemon_outbox_processed (id, type, processed_at) VALUES (?, ?, ?)
     `);
 
     // Agent queries
@@ -4075,42 +4040,6 @@ export class FleetStore {
   // from one that deliberately unsubscribed, and would silently restore it —
   // which is the floor again, wearing a migration's clothes. Recording that it
   // ran is what keeps this a migration.
-  // The daemon outbox ledger is pruned by `processed_at` and indexed by nothing.
-  //
-  // `_pruneDaemonOutboxLedger` runs `DELETE FROM daemon_outbox_processed WHERE
-  // processed_at < ?`, and the table is `id TEXT PRIMARY KEY, type, processed_at`
-  // — so that predicate has no index to use and SQLite must read every row.
-  // Read off the live database 2026-09-20:
-  //
-  //   EXPLAIN QUERY PLAN  ->  SCAN daemon_outbox_processed
-  //   rows                     2,207,067
-  //   rows older than 7d       0
-  //
-  // So once an hour the store's single worker thread reads 2.2 million rows to
-  // delete NONE, and every fleet operation queues behind it while it does.
-  // `slowestRun` caught it the minute run-time recording went live:
-  // markDaemonOutboxProcessed, 10,395ms in one call. It is not a slow query
-  // that has to happen — it is a full scan that accomplishes nothing on the
-  // current data, and it gets slower as the ledger grows.
-  //
-  // Same defect as the chat-history plans fixed the same night: the cost
-  // follows the size of the table rather than the size of the work.
-  //
-  // The index makes the DELETE seek to the cutoff and touch only what it will
-  // actually remove — near-free when that is nothing, which is the normal case.
-  // It costs one B-tree write per processed envelope, against a scan of the
-  // whole table every hour.
-  _indexDaemonOutboxProcessedAt() {
-    const NAME = 'daemon-outbox-processed-at-index-v1';
-    if (this.db.prepare('SELECT 1 FROM store_migrations WHERE name = ?').get(NAME)) return;
-    const startedAt = Date.now();
-    // CREATE INDEX is itself a full pass over the table, so it is done once,
-    // here, at startup — not lazily on the hot path where it would land inside
-    // somebody's chat insert.
-    this.db.exec('CREATE INDEX IF NOT EXISTS idx_daemon_outbox_processed_at ON daemon_outbox_processed(processed_at)');
-    this.db.prepare('INSERT INTO store_migrations (name, ran_at) VALUES (?, ?)').run(NAME, new Date().toISOString());
-    console.log(`[fleet-store] ${NAME}: built in ${Date.now() - startedAt}ms`);
-  }
 
   // chat-plan must read marked rows without scanning every historical chat on
   // the worker that also processes daemon ACKs. Keep the existing LIKE
@@ -6737,82 +6666,6 @@ export class FleetStore {
   activityOperationDuplicateExists(operationId) {
     if (!operationId) return false;
     return !!this._activityOperationDuplicate.get(operationId);
-  }
-
-  // ---- Server → daemon outbox ----
-  // Flat pass-throughs rather than handing the object out: the client is
-  // generated from a method manifest, and an object cannot cross the boundary.
-  // Only the surface that is actually called is exposed — the ledger's count()
-  // and countForDaemon() had no callers and are deleted rather than proxied.
-
-  serverDaemonOutboxEnqueue(daemonKey, message, options) {
-    return this._serverDaemonOutbox.enqueue(daemonKey, message, options);
-  }
-
-  serverDaemonOutboxPendingForDaemon(daemonKey, limit) {
-    return this._serverDaemonOutbox.pendingForDaemon(daemonKey, limit);
-  }
-
-  serverDaemonOutboxGet(id) {
-    return this._serverDaemonOutbox.get(id);
-  }
-
-  serverDaemonOutboxAck(id) {
-    this._serverDaemonOutbox.ack(id);
-  }
-
-  serverDaemonOutboxMarkAttempt(id) {
-    this._serverDaemonOutbox.markAttempt(id);
-  }
-
-  // The error crosses as its message. An Error instance is not structured-
-  // cloneable in a way that survives usefully, and the ledger only ever stores
-  // String(error) anyway.
-  serverDaemonOutboxMarkError(id, error) {
-    this._serverDaemonOutbox.markError(id, error);
-  }
-
-  serverDaemonOutboxDeleteByDedupeKey(daemonKey, dedupeKey) {
-    return this._serverDaemonOutbox.deleteByDedupeKey(daemonKey, dedupeKey);
-  }
-
-  daemonOutboxWasProcessed(outboxId) {
-    return !!this._daemonOutboxProcessedGet.get(outboxId);
-  }
-
-  markDaemonOutboxProcessed(outboxId, type, processedAt) {
-    this._daemonOutboxProcessedInsert.run(outboxId, type || 'unknown', processedAt);
-    this._pruneDaemonOutboxLedger();
-  }
-
-  // The at-most-once ledger is load-bearing -- a daemon redelivers an envelope
-  // it did not see acked, and this is how the server recognises one it already
-  // handled -- so it is pruned rather than removed. What it is not is permanent:
-  // no daemon redelivers an envelope from last week.
-  //
-  // It had never been pruned. Measured on the live database 2026-08-18:
-  // 6,376,523 rows, 621 MB, spanning 2026-07-10 to that moment. The table had a
-  // CREATE, a SELECT and an INSERT, and no DELETE anywhere in the tree.
-  //
-  // Pruning is time-boxed rather than per-insert: this runs on the store's
-  // worker thread, and a DELETE on every processed envelope would put the sweep
-  // on the hot path it is meant to keep clear.
-  _pruneDaemonOutboxLedger() {
-    const now = Date.now();
-    if (now - (this._lastOutboxLedgerPrune || 0) < DAEMON_OUTBOX_LEDGER_PRUNE_INTERVAL_MS) return;
-    const cutoff = new Date(now - DAEMON_OUTBOX_LEDGER_RETENTION_MS).toISOString();
-    this._daemonOutboxProcessedPrune ||= this.db.prepare(
-      `DELETE FROM daemon_outbox_processed
-       WHERE id IN (
-         SELECT id
-         FROM daemon_outbox_processed
-         WHERE processed_at < ?
-         ORDER BY processed_at ASC
-         LIMIT ?
-       )`);
-    const removed = this._daemonOutboxProcessedPrune.run(cutoff, DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX).changes;
-    if (removed < DAEMON_OUTBOX_LEDGER_PRUNE_BATCH_MAX) this._lastOutboxLedgerPrune = now;
-    if (removed > 0) console.log(`[fleet-store] pruned ${removed} daemon outbox ledger rows older than ${cutoff}`);
   }
 
   updateEventText(eventId, newText) {

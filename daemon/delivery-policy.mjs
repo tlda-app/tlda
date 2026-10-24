@@ -1,5 +1,5 @@
 // Where on the broker each daemon -> server message goes
-// (docs/messaging-broker-plan.md). Three kinds:
+// (docs/messaging-broker.md). Three kinds:
 //
 //   durable  a record: kept until the server has handled it. Buffered on disk
 //            while the broker is unreachable, published with its operation id

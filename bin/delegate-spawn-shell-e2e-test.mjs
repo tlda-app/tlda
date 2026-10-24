@@ -1,25 +1,37 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { spawn as spawnProcess } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WebSocket } from 'ws'
+import { HAVE_NATS, NATS_SERVER, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
 
 const PORT = Number(process.env.PORT || (5207 + (process.pid % 1000)))
 const DB = `/tmp/delegate-spawn-shell-e2e-${process.pid}.db`
 const CONFIG_DIR = `/tmp/delegate-spawn-shell-e2e-config-${process.pid}`
 const ENV_NAME = 'test'
 const MACHINE_ID = 'delegate-e2e-box'
-const useTls = existsSync(`${process.env.HOME}/.config/tlda/localhost+2.pem`)
+const useTls = existsSync(process.env.TLDA_TLS_CERT || `${process.env.HOME}/.config/tlda/localhost+2.pem`)
 if (useTls) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 const proto = useTls ? 'https' : 'http'
 const wsProto = useTls ? 'wss' : 'ws'
 const wsOpts = useTls ? { rejectUnauthorized: false } : {}
 
 let srv
+let broker
+let brokerDir
 let serverLog = ''
 function cleanup(code) {
   try { srv?.kill('SIGKILL') } catch (e) { // best-effort test cleanup
     if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup server kill failed: ${e.message}`)
+  }
+  try { broker?.stop() } catch (e) { // best-effort test cleanup
+    if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup broker stop failed: ${e.message}`)
+  }
+  try { if (brokerDir) rmSync(brokerDir, { recursive: true, force: true }) } catch (e) { // best-effort test cleanup
+    if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup broker dir failed: ${e.message}`)
   }
   try { rmSync(DB, { force: true }) } catch (e) { // best-effort test cleanup
     if (process.env.TLDA_TEST_DEBUG) console.error(`cleanup db failed: ${e.message}`)
@@ -117,23 +129,15 @@ async function reserveShell(agentId, name) {
 }
 
 async function startMockDaemon() {
-  const daemon = new WebSocket(`${wsProto}://localhost:${PORT}/ws/fleet-daemon`, wsOpts)
+  const daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: brokerDir, machineId: MACHINE_ID, envName: ENV_NAME })
   const captured = []
   const bootId = Date.now()
-  await new Promise((resolve, reject) => {
-    daemon.on('open', () => {
-      daemon.send(JSON.stringify({
-        type: 'daemon-hello',
-        machine_id: MACHINE_ID,
-        env_name: ENV_NAME,
-        boot_id: bootId,
-        user: 'test',
-        hostname: MACHINE_ID,
-        version: 'test',
-      }))
-      setTimeout(resolve, 250)
-    })
-    daemon.on('error', reject)
+  await helloAndWelcome(daemon, {
+    machineId: MACHINE_ID,
+    envName: ENV_NAME,
+    boot_id: bootId,
+    user: 'test',
+    hostname: MACHINE_ID,
   })
   daemon.on('message', async raw => {
     const msg = JSON.parse(raw.toString())
@@ -174,14 +178,18 @@ async function startMockDaemon() {
 }
 
 async function run() {
+  if (!HAVE_NATS) fail(`no nats-server (tried ${NATS_SERVER}); set NATS_SERVER to its path`)
+  brokerDir = mkdtempSync(join(tmpdir(), 'delegate-spawn-shell-e2e-broker-'))
+  broker = await startTestBroker(brokerDir)
   mkdirSync(CONFIG_DIR, { recursive: true })
   const base = `${proto}://localhost:${PORT}`
-  writeFileSync(`${CONFIG_DIR}/server.yaml`, '')
+  writeFileSync(`${CONFIG_DIR}/server.yaml`, readFileSync(join(broker.configDir, 'server.yaml')))
   writeFileSync(`${CONFIG_DIR}/daemon.yaml`, `machineId: ${MACHINE_ID}\nenvironments:\n  default: test\n  values:\n    test:\n      database: ${base}\n      store: ${base}\n      licenseKey: \"\"\nregions:\n  machine: [\"**\"]\nprofiles:\n  ops:\n    read: { allow: [machine], deny: [] }\n    write: { allow: [machine], deny: [] }\ngrants:\n  localhost: ops\nmodels: {}\ndefault: ops\n`)
   srv = spawnProcess('node', ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: process.cwd(),
     env: {
       ...process.env,
+      ...broker.serverEnv,
       PORT: String(PORT),
       TLDA_FLEET_DB: DB,
       TLDA_CONFIG_DIR: CONFIG_DIR,
@@ -376,7 +384,7 @@ async function run() {
   } finally {
     requesterWs.close()
     spawnedWs.close()
-    daemon.close()
+    await daemon.close()
   }
 }
 

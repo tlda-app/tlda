@@ -15,6 +15,8 @@ the release archive.
 - [Document formats](document-formats.md) — LaTeX, Markdown, Quarto, and PDF inputs
 - [LiveKit](livekit.md) — voice/video setup
 - [Cloud fleet workers](cloud-fleet-workers.md) — finite cloud inbox, acknowledgment and canonical reply client.
+- [The fleet message broker](messaging-broker.md) — how daemons reach the server and
+  agents are notified: subjects, streams, delivery guarantees, failure behaviour
 - [Hosted session events](hosted-events.md) — scoped MCP notifications, installation
   gates, callback security, acknowledgment, and restart/replay limits
 - [Classroom tooling](classroom-tooling.md) — how a course is operated: publishing

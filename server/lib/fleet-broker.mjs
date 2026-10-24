@@ -1,4 +1,4 @@
-// Agent notifications over the broker (docs/messaging-broker-plan.md). The
+// Agent notifications over the broker (docs/messaging-broker.md). The
 // server publishes one directed notification to each agent its address and
 // subscription rules chose; the agent's MCP shows it to the harness and
 // acknowledges it. Mail itself stays in fleet.db and is read with inbox().
@@ -10,11 +10,6 @@ import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager, JetStreamApiError, AckPolicy, DeliverPolicy } from '@nats-io/jetstream'
 import { parseDurationMs } from '../../shared/inbox-attention.mjs'
 import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyClass, notifyDurable, notifySubject } from '../../shared/fleet-notify-subjects.mjs'
-
-// How long a consumer waits for the MCP to acknowledge a notification before
-// delivering it again. The MCP acknowledges once the harness has the notice,
-// and hands it back itself when it could not show it.
-export const NOTIFY_ACK_WAIT_NS = 30e9
 
 export function notifyStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
   const common = {
@@ -34,13 +29,18 @@ export function notifyStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
 // One durable per agent per class, created before the first notification to
 // that agent so one waits for an agent that is away. The MCP only binds to it.
 // Adding an identical config is a no-op.
-export function notifyConsumerConfig(agentId, cls) {
+//
+// `ackWait` (server.yaml broker.ackWait) is how long the consumer waits for the
+// MCP to acknowledge a notification before delivering it again. The MCP
+// acknowledges once the harness has the notice, and hands it back itself when
+// it could not show it; a notice delivered again is what `channel-silent` is.
+export function notifyConsumerConfig(agentId, cls, ackWait) {
   return {
     durable_name: notifyDurable(agentId, cls),
     filter_subject: notifySubject(agentId, cls),
     ack_policy: AckPolicy.Explicit,
     deliver_policy: DeliverPolicy.All,
-    ack_wait: NOTIFY_ACK_WAIT_NS,
+    ack_wait: parseDurationMs(ackWait) * 1e6,
     max_deliver: -1,
   }
 }
@@ -95,11 +95,11 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
   for (const stream of notifyStreamConfigs(config)) await ensureStream(jsm, stream)
   const js = jetstream(nc)
   const ensured = new Set()
-  log.log?.(`[broker] connected to ${config.url}; ${Object.values(NOTIFY_STREAM).join(', ')} max_bytes=${config.maxBytes} max_age=${config.maxAge} duplicate_window=${config.duplicateWindow}`)
+  log.log?.(`[broker] connected to ${config.url}; ${Object.values(NOTIFY_STREAM).join(', ')} max_bytes=${config.maxBytes} max_age=${config.maxAge} duplicate_window=${config.duplicateWindow} ack_wait=${config.ackWait}`)
 
   async function ensureConsumers(agentId) {
     if (ensured.has(agentId)) return
-    for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls))
+    for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls, config.ackWait))
     ensured.add(agentId)
   }
 

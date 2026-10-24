@@ -105,7 +105,7 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
     'environments:', '  default: notification-symptom-test', '  values:', '    notification-symptom-test:',
     '      database: http://127.0.0.1:1', '      store: http://127.0.0.1:1', '      licenseKey: ""', '',
   ].join('\n'))
-  writeFileSync(join(configDir, 'server.yaml'), ['broker:', `  url: ${natsUrl}`, '  user: tlda-server', '  passwordEnv: TLDA_BROKER_PASSWORD', '  maxBytes: 8388608', '  maxAge: 2h', '  duplicateWindow: 2m', ''].join('\n'))
+  writeFileSync(join(configDir, 'server.yaml'), ['broker:', `  url: ${natsUrl}`, '  user: tlda-server', '  passwordEnv: TLDA_BROKER_PASSWORD', '  maxBytes: 8388608', '  maxAge: 2h', '  duplicateWindow: 2m', '  ackWait: 30s', ''].join('\n'))
   writeFileSync(join(dir, 'nats.conf'), readFileSync(join(import.meta.dirname, '..', '..', 'config', 'examples', 'nats-server.conf'), 'utf8')
     .replaceAll('@PORT@', String(natsPort)).replaceAll('@WEBSOCKET_PORT@', String(wsPort))
     .replaceAll('@STORE_DIR@', join(dir, 'jetstream')).replaceAll('@SERVER_PASSWORD@', brokerPassword))
@@ -137,6 +137,9 @@ async function withFleet({ daemonReply, recipientShell = null, withReader = fals
       HOST: '127.0.0.1', PORT: String(port), PROJECTS_DIR: join(dir, 'projects'),
       TLDA_FLEET_DB: dbPath, TLDA_CONFIG_DIR: configDir, TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
       TLDA_BROKER_PASSWORD: brokerPassword,
+      // The shell tests age a reservation written before the server starts; a
+      // slow start must not carry a fresh one past the deadline.
+      TLDA_SPAWN_LOGIN_DEADLINE_MS: '300000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

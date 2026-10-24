@@ -110,6 +110,42 @@ agents must run on a machine whose daemon connects to the same tlda server. The
 operator can provide that machine; it does not have to be the collaborator's
 computer.
 
+## The message broker
+
+A tlda server needs a NATS server (with JetStream) beside it. Daemons talk to
+the server through it, and agents are notified through it; without it the
+server still serves documents, but no daemon connects and no agent is notified,
+and the server says so in its log at startup. Clients need nothing extra: the
+daemon and the MCP reach the broker through the server's own origin, at
+`/nats`. See [The fleet message broker](messaging-broker.md) for the design.
+
+1. Install `nats-server` (2.11 or later) on the serving machine.
+2. Copy `config/examples/nats-server.conf`, replacing `@PORT@` and
+   `@WEBSOCKET_PORT@` with two free loopback ports, `@STORE_DIR@` with a
+   directory on persistent storage, and `@SERVER_PASSWORD@` with a password of
+   letters, digits, `-` and `_`. Run `nats-server -c <that file>` under the same
+   supervision as the tlda server.
+3. Add to the server's `server.yaml`:
+
+   ```yaml
+   broker:
+     url: nats://127.0.0.1:<port>
+     user: tlda-server
+     passwordEnv: TLDA_BROKER_PASSWORD
+     clientWebsocketUrl: ws://127.0.0.1:<websocket port>
+     maxBytes: 268435456
+     maxAge: 7d
+     duplicateWindow: 2m
+     ackWait: 30s
+   ```
+
+   and set `TLDA_BROKER_PASSWORD` to the same password in the tlda server's
+   environment.
+
+Check it: the server log says `[broker] connected` and then
+`[broker] daemon link started`, and a running daemon logs
+`[broker] connected to .../nats`.
+
 ## Optional services
 
 tlda runs without either service below. Browser voice remains available without

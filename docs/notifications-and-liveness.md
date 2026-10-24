@@ -64,6 +64,11 @@ Skip, 14:01:36 EDT:
 server ──notification──▶ agent's MCP ──channel──▶ agent
 ```
 
+The notification travels over the fleet broker
+([The fleet message broker](messaging-broker.md)): the server publishes it to
+the agent's own notification consumer, where it waits until the agent's MCP
+takes it, surfaces it, and acknowledges it.
+
 **The server notifies the MCP directly. The MCP surfaces it by whatever the
 harness affords, and that surfacing is called the channel** — the Claude harness
 channel mechanism and a tmux `send-keys` into the agent's pane are the same thing
@@ -153,6 +158,18 @@ switches on anything.** The three symptoms he enumerated:
 The daemon receives the symptom and decides what to do about it, from the two
 jobs above. It does not deliver the notification.
 
+Over the broker these are read off the agent's notification consumer right after
+the server publishes to it:
+
+| symptom | what the consumer shows |
+|---|---|
+| `no-channel` | nobody is pulling: no process, no MCP, or an MCP that has not bound (the socket-closed case) |
+| `channel-silent` | a notice was taken and not acknowledged within the ack wait, and has been delivered again (the MCP-acted-and-nothing-came-back case) |
+
+An MCP that could not surface a notice hands it back itself, and it is delivered
+again: that is the ack-failed case, and it surfaces as `channel-silent` if it
+keeps happening.
+
 ### Every daemon action is idempotent, so the server need remember nothing
 
 Skip, 14:09:21 EDT, continuing:
@@ -182,10 +199,10 @@ Skip, 14:26:34 EDT, the constraint he attached to the request for this document:
 > specified somewhere in the fucking configuration files, not in the fucking
 > code,
 
-The rule the server runs is one line: **no ack within *x* seconds → report the
-symptom to that agent's daemon.**
+The rule is one line: **no ack within *x* → the notice is delivered again, and
+the server reports `channel-silent` to that agent's daemon on its next notice.**
 
-*x* is a **server setting**, and server settings live in `server.yaml` —
+*x* is `broker.ackWait`, a **server setting**, and server settings live in `server.yaml` —
 `config/deployments/<env>/server.yaml` in the repository, installed to
 `~/.config/tlda/server.yaml`. It is not a constant in a source file and not an
 environment variable. The precedent for that placement is in the same file's own
@@ -193,14 +210,14 @@ comments: those values *"were fly.\*.toml [env] variables until an unset one
 presented as a missing feature instead of an error."* (The move into files was
 2026-07-31, `5abcc5105`.)
 
-The naming and default for *x* are not settled here; see §"What is not settled".
+It has no default: a deployment states it.
 
 ## Two paths are visible from inside an agent, and that is worth keeping
 
 A notification that came through the channel arrives wrapped:
 
 ```
-<channel source="tlda" event_type="channel-notification" from="">
+<channel source="tlda" event_type="notification" from="">
 📬 Check your inbox()...
 </channel>
 ```
@@ -271,130 +288,42 @@ already read the message, so the duplicate is inevitable rather than mysterious.
 Load makes the ack late more often, which fires the back-off more often. Removing
 the path removes the class.
 
-## Errata: the server does not distinguish an MCP from any other socket
+## What the broker settled
 
-**The design says `server → agent's MCP → channel`. The implementation says
-`server → any open /ws/fleet socket → wait for an ack`.** Nothing on the server
-side establishes that the thing on the far end is an MCP, and one class of
-receiver holds such a socket while having no code that could ever acknowledge a
-notice.
+Three defects of the WebSocket notification path are gone with it, because the
+broker has no state for them to live in:
 
-**Measured 2026-08-22, from `fleet-daemon.testing.log`.** Of 234
-`mcp-ack-timeout` wake fallbacks in six hours, **207 — 88% — were `fleet:dev`**,
-a bot. The top three agents were 97%; `dev` alone ran at **30–40 per hour for
-eight consecutive hours** while every other agent combined ran at 1–8.
+- **Only an MCP is a reader.** The server used to treat any open `/ws/fleet`
+  socket for an agent as its MCP and wait out a deadline for an acknowledgement
+  that a bot holding such a socket had no code to send. A reader is now whatever
+  pulls from the agent's notification consumer, which only the MCP does; a bot's
+  socket is not one.
+- **A reader does not depend on a login.** An MCP whose login frame was lost
+  held an open socket the server could not attribute, and was reported
+  `no-channel` while it sat there. The MCP now binds its consumer by agent id;
+  there is no login on this path to lose.
+- **Liveness is the connection's, both ways.** The MCP's socket heartbeat was
+  one-sided, so a dead connection could look alive forever to an idle agent.
+  The broker client pings and reconnects on its own, and a consumer with no
+  pulling reader is `no-channel` the moment the connection is gone.
 
-`dev-bot.mjs` opens a `/ws/fleet` connection, so `hasOpenFleetSocketForAgent`
-answers true and the wake notice is routed to it. It then contains:
-
-| literal | `dev-bot.mjs` | `mcp-server/fleet-tools.mjs` |
-|---|---|---|
-| `channel-notification` | **0** | 6 |
-| `wake_ack_id` | **0** | 2 |
-| `channel-notification-ack` | **0** | 1 |
-
-The right-hand column is the positive control: the greps find these where they
-exist, so the zeros are the absence of an ack path rather than a bad query. **The
-server therefore waits the full deadline, every ~100 seconds, indefinitely, for
-an answer that has no code path to arrive by.**
-
-**Two consequences worth carrying.**
-
-**A bot holding a `/ws/fleet` socket is not an MCP**, and reading the fallback
-counts as though it were makes the largest single generator of notification
-failure on the box invisible as a category — it presents as the fleet being
-slow to ack.
-
-**And it inverts the ack-timeout tuning argument for the dominant population.**
-Raising the deadline does not convert these into successes; it makes each one
-take longer to reach the identical outcome. Any future measurement of ack-timeout
-incidence must **count `dev` separately**, or it will re-measure this bot and
-call it the fleet.
-
-**Not fixed, deliberately.** Making the server discriminate by receiver kind, and
-teaching the bot to acknowledge, are both behaviour changes rather than repairs,
-and §"What is not settled" item 1 already asks whether the timeout should differ
-by harness kind — which is the same question arriving from the other side.
-
-## Errata: an MCP can hold an open socket it never logged in on
-
-**Fixed 2026-08-27.** The errata above is about the server mistaking a bot's
-socket for an MCP. This is the other direction: a real MCP, in a live session,
-holding a real open `/ws/fleet` socket that the server has never seen a `login`
-on — so `_tldaAgentId` is unset, `openMcpSocketsForAgent` finds nothing, and the
-server correctly reports `no-open-mcp-socket` → `no-channel` about a socket that
-is sitting right there.
-
-The chain, each link measured rather than inferred:
-
-| link | what it does |
-|---|---|
-| `sendDurableFleet` | a login that misses its deadline returns `{queued: true}` |
-| `sendCoalescedDurable` | **retains** a queued entry, pinned to that exact payload |
-| `loginRouteFields()` | is **not constant** — `cwd` and `project` follow the agent's working directory, and `detectedTmux` is an `execSync` with a 3s timeout that answers `null` when it loses |
-| next reconnect | payloads differ → the transport throws **synchronously** |
-| `startChannelWS` `onOpen` | did not catch it, and `ResilientWS` invokes `onOpen` from its `'open'` listener with no catch either |
-| result | socket **open**, zero login frames, no channel, no log line |
-
-The transport's throw is right: a keyed durable operation reuses one
-`operation_id` on retry, and the server dedupes on it, so a second payload under
-the first one's identity would be a lie about what was queued. **The call site
-was wrong.** Changed route facts are a *different* operation and now get their
-own identity, by putting the facts in the coalesce key. Identical facts still
-coalesce, so the "resume the queued login rather than duplicate it" property the
-key was added for (`cfd134da5`) is unchanged.
-
-**Recovery was a coincidence, which is why it looked intermittent.** The retained
-entry matches again if the agent's `cwd` happens to return to what it was, and a
-manual `login()` re-sends over the connected channel. Nothing in the code
-recovered it.
-
-**And the daemon could not have recovered it either**, which is the second half
-and is *not* fixed here. `no-channel` maps to `ensure-process`, and the process
-was never the problem: `wakeMint` finds the session alive and returns
-`{alreadyAlive: true}` **silently**. Measured that day: **42 `no-channel`
-symptoms for one agent, with no wake recorded against any of them** — a log that
-reads like a daemon ignoring the report rather than one whose remedy did not
-apply. The daemon now says which of the two it did. Whether it should do
-something *else* is open point 7.
-
-## Errata: the heartbeat is one-sided, so a dead channel can look alive forever
-
-**Measured 2026-09-29, still the standing condition.** The server pings every
-30s and terminates sockets that miss pong; the MCP answers pongs but probes
-nothing itself — `ResilientWS`'s heartbeat timer is log-only, and no code on
-the MCP sends anything periodically. So when the server-side socket dies
-without a client-visible close (a path blackhole the 60s grace does not
-survive, a `terminate()` whose FIN never arrives), the client's TCP stays
-`ESTABLISHED` indefinitely: no close, no error, no send, no reconnect, and —
-for an idle agent that makes no tool calls — nothing that ever heals it.
-
-Observed live that morning on `fleet:598e251f`: harness alive, MCP alive,
-TCP `ESTABLISHED` to the server, last accepted login 85 minutes earlier,
-server reporting `no-open-mcp-socket`. An active agent self-heals on its
-next send (RST → reconnect → login), which is why lone `no-channel`
-singletons clear on their own; an idle one sits in the gap until its process
-dies and a fresh wake rebuilds everything. Overnight count: 204 `no-channel`
-observations in ten hours across 10+ agents (68 in the 08Z hour alone); in
-the 08–09Z window 34 of 43 remedies no-op'd.
-
-**What changed here is visibility, not remedy.** The daemon counts
-consecutive no-op remedies per agent and, from the second one on, emits
-`channel-unreachable` (consecutive count, run start, echoed trace id) on the
-daemon→server wire; the server relays it as a broadcast plus a
-control-plane trace and keeps no memory of its own. Open point 7 — what the
-daemon should DO about a live process with no channel — is still open.
+What did not change: a live process whose MCP is not reading is still reported
+`no-channel`, and the daemon's remedy for that is still `ensure-process`, which
+no-ops on a live process (open point 7). The daemon still counts consecutive
+no-op remedies per agent and from the second one emits `channel-unreachable`,
+which the server relays as a broadcast and a control-plane trace.
 
 ## What is not settled
 
 These are open, and they are Skip's or an owner's to settle rather than an
 implementer's to infer.
 
-1. **The name and default of the ack timeout** in `server.yaml`, and whether it is
-   one value or differs by harness kind.
+1. **Whether the ack wait should differ by harness kind.** Today it is one value,
+   `broker.ackWait`.
 2. **Whether the server re-reports** the same symptom for the same agent on a
-   later timeout, and if so how often. Idempotence on the daemon side makes
-   repetition safe; it does not say whether repeating is wanted.
+   later notice, and if so how often. Today it reports on every notice that
+   finds the symptom. Idempotence on the daemon side makes repetition safe; it
+   does not say whether repeating is wanted.
 3. **What the loud marker on an out-of-band delivery looks like**, and whether
    anything is still permitted to deliver out of band at all while the path is
    being removed.
@@ -458,7 +387,7 @@ implementer's to infer.
    set it explicitly, there is nothing here to fix.
 
    Related and separately worth fixing: of the two returns in `requestWake` that
-   precede `attemptMcpWakeNotification`, the reserved-shell one appends a
+   precede publishing the notification, the reserved-shell one appends a
    control-plane trace and **the `dead` one appends nothing at all**. The most
    consequential branch is the silent one, so an investigation finds no record of
    the decision that stopped the notification.
@@ -476,10 +405,3 @@ implementer's to infer.
    session, which is what a human does today and what recovered it) and leaving
    it alone. **This is a behaviour question, so it is recorded rather than
    guessed.**
-
-Adjacent to this and already written down: the daemon↔server durable message
-protocol has its own set of unspecified states — silent ack refusal, attempt
-ceilings, cross-type starvation — enumerated in
-[The daemon–server durable message protocol](daemon-server-protocol.md). Those
-are about the transport underneath this design, not about this design, and none
-of them is resolved by it.

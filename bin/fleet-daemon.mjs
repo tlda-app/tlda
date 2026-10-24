@@ -2506,8 +2506,16 @@ const brokerLink = createDaemonBrokerTransport({
   log,
 })
 
+// A live frame sent while the broker is unreachable is not kept; it is counted.
 function sendDaemonMessageAttempt(obj) {
-  return brokerLink.send(obj)
+  const sent = brokerLink.send(obj)
+  if (!sent) {
+    daemonActivityDeliveryCounters.record(ACTIVITY_DELIVERY_STAGES.DAEMON_DROPPED, obj, 1, {
+      agent: obj?.agent_id || obj?.agentId || null,
+      tool: obj?.tool || null,
+    })
+  }
+  return sent
 }
 
 const daemonServerTransport = createFleetOperationTransport({

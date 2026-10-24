@@ -5,16 +5,19 @@
 import { WebSocketServer } from 'ws'
 import WebSocket from 'ws'
 import { spawn } from 'child_process'
-import { existsSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
+import { HAVE_NATS, NATS_SERVER, startTestBroker } from '../server/lib/test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from '../server/lib/test-support/broker-daemon.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
 const PORT = Number(process.env.PORT || (5193 + (process.pid % 1000)))
 const DB = `/tmp/spawn-collision-test-${process.pid}.db`
 const ENV_NAME = 'default'
-const useTls = existsSync(`${process.env.HOME}/.config/tlda/localhost+2.pem`)
+const useTls = existsSync(process.env.TLDA_TLS_CERT || `${process.env.HOME}/.config/tlda/localhost+2.pem`)
 if (useTls) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
 const proto = useTls ? 'https' : 'http'
 const wsProto = useTls ? 'wss' : 'ws'
@@ -22,8 +25,12 @@ const wsOpts = useTls ? { rejectUnauthorized: false } : {}
 
 const fail = (m) => { console.error('FAIL:', m); cleanup(1) }
 let srv
+let broker
+let brokerDir
 function cleanup(code) {
   try { srv?.kill('SIGKILL') } catch {}
+  try { broker?.stop() } catch {}
+  try { if (brokerDir) rmSync(brokerDir, { recursive: true, force: true }) } catch {}
   try { rmSync(DB, { force: true }) } catch {}
   try { rmSync(`${DB}-wal`, { force: true }) } catch {}
   try { rmSync(`${DB}-shm`, { force: true }) } catch {}
@@ -31,10 +38,14 @@ function cleanup(code) {
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms))
 
+if (!HAVE_NATS) fail(`no nats-server (tried ${NATS_SERVER}); set NATS_SERVER to its path`)
+brokerDir = mkdtempSync(join(tmpdir(), 'spawn-collision-broker-'))
+broker = await startTestBroker(brokerDir)
+
 // 1. Boot the worktree server.
 srv = spawn('node', ['server/unified-server.mjs', '--i-am-tlda-cli'], {
   cwd: ROOT,
-  env: { ...process.env, PORT: String(PORT), TLDA_FLEET_DB: DB, TLDA_DEV_SERVER: '1' },
+  env: { ...process.env, PORT: String(PORT), TLDA_FLEET_DB: DB, TLDA_DEV_SERVER: '1', ...broker.serverEnv },
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 let serverLog = ''
@@ -55,25 +66,17 @@ async function waitHealth() {
 
 // Mock daemon: captures spawn RPCs and replies ok.
 const capturedRpcs = []
-function startMockDaemon() {
-  return new Promise((resolve) => {
-    const dws = new WebSocket(`${wsProto}://localhost:${PORT}/ws/fleet-daemon`, wsOpts)
-    dws.on('open', () => {
-      dws.send(JSON.stringify({
-        type: 'daemon-hello', machine_id: 'testbox-caller', env_name: ENV_NAME, boot_id: Date.now(),
-        user: 'test', hostname: 'testbox', version: 'test',
-      }))
-      setTimeout(() => resolve(dws), 300)
-    })
-    dws.on('message', (raw) => {
-      const msg = JSON.parse(raw)
-      if (msg.type === 'rpc') {
-        capturedRpcs.push(msg)
-        dws.send(JSON.stringify({ type: 'rpc-reply', id: msg.id, result: { ok: true, mock: true } }))
-      }
-    })
-    dws.on('error', (e) => fail(`mock daemon WS error: ${e.message}`))
+async function startMockDaemon() {
+  const dws = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: brokerDir, machineId: 'testbox-caller', envName: ENV_NAME })
+  dws.on('message', (raw) => {
+    const msg = JSON.parse(raw)
+    if (msg.type === 'rpc') {
+      capturedRpcs.push(msg)
+      dws.send(JSON.stringify({ type: 'rpc-reply', id: msg.id, result: { ok: true, mock: true } }))
+    }
   })
+  await helloAndWelcome(dws, { machineId: 'testbox-caller', envName: ENV_NAME, user: 'test', hostname: 'testbox' })
+  return dws
 }
 
 // Fleet client: log in an agent shell + send spawn messages.

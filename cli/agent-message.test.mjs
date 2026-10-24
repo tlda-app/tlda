@@ -43,7 +43,6 @@ function makeWorld({ agent, captures }) {
       openLedger: () => ({ resolve: () => agent, close() {} }),
       exitImpl: code => { exits.push(code) },
       log: { log: m => logs.push(`log:${m}`), error: m => logs.push(`error:${m}`) },
-      enqueueHistory: async () => 'qid-1',
       withPaneLock: async (session, fn) => {
         lockEvents.push(`lock:${session}`)
         try {

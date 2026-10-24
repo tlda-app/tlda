@@ -5297,23 +5297,11 @@ async function typeAndSubmitVerified(spawnSync, target, marked, driver) {
   throw submitFailure('submit-unconfirmed', 'message still in the prompt after 3 Enters, or no submit evidence; refusing to claim it sent')
 }
 
-async function enqueueChatHistory({ to, from, message, sentAt }) {
-  const { DaemonOutbox, defaultOutboxPath } = await import('../daemon/outbox.mjs')
-  const { daemonStateSuffix } = await import('../shared/daemon-socket-path.mjs')
-  const outbox = new DaemonOutbox(defaultOutboxPath(CONFIG_DIR, daemonStateSuffix(localDaemonEnvName())))
-  try {
-    return outbox.enqueue({ type: 'chat', message, to, from, sentAt })
-  } finally {
-    outbox.close()
-  }
-}
-
 export async function messageLocalAgent(name, text, {
   spawnSyncImpl = null,
   log = console,
   exitImpl = code => process.exit(code),
   openLedger = () => new MintStore(resolve(CONFIG_DIR, 'daemon-mints.sqlite'), { defaultEnvName: localDaemonEnvName() }),
-  enqueueHistory = enqueueChatHistory,
   withPaneLock = withPaneMessageLock,
 } = {}) {
   if (!name || !text) {
@@ -5379,42 +5367,15 @@ export async function messageLocalAgent(name, text, {
     exitImpl(1)
     return { ok: false, error: error.code || 'submit-unconfirmed', agent, tmuxSession }
   }
-  // Delivery is the transport; the event is the record. It is an ordinary `chat`
-  // row — same type, same shape as `fleet-data.mjs` sends — queued in the daemon's
-  // own outbox so it lands in the store whenever the server is reachable again.
-  // That is the point: the terminal already has the message, and history should
-  // not be missing it just because the server was down when it was sent.
-  //
-  // `sentAt` is carried in the payload rather than left to the server's receive
-  // time. A message sent during an outage that lands in history stamped with the
-  // moment the outage ENDED silently rewrites the record he reads to reconstruct
-  // what happened — worse than a message that is simply absent. Whether the
-  // server honours this field on ingest is NOT established; if it stamps at
-  // receive, this is where the fix belongs.
-  let queued = null
-  try {
-    queued = await enqueueHistory({
-      to: agent.fleetId || agent.mintId,
-      from: process.env.FLEET_ID || null,
-      message: text,
-      sentAt: new Date().toISOString(),
-    })
-  } catch (error) {
-    // The terminal already has it. A failed queue costs the history row, not the
-    // message, so it is reported and does not fail the command — the caller is
-    // usually mid-incident and the submit is the urgent half.
-    log.error(`Submitted to the terminal, but not queued for history: ${error.message}`)
-  }
-  // Says "not in history" every time, not only when the queue write fails. The
-  // event is queued and nothing consumes it, so a bare success word would be a
-  // success line for work that half happened — the shape this whole verb exists
-  // because of. Delete this clause in the commit that gives the event a receiver.
+  // Says "not in history": the message reaches the terminal and nothing records
+  // it, so a bare success word would be a success line for work that half
+  // happened — the shape this whole verb exists because of.
   // "Delivered" is reserved for recipient notification through the real notify
   // path (AGENTS.md §"Fleet communication uses mail words"); typing into a pane
   // is not that, so the line says what happened: typed and submitted.
   log.log(`Message submitted in ${tmuxSession} (${evidence}) — terminal only, not in history.`)
   exitImpl(0)
-  return { ok: true, agent, tmuxSession, queued }
+  return { ok: true, agent, tmuxSession }
 }
 
 async function callLocalDaemonLifecycle(op, params = {}, { socketPath = FLEET_DAEMON_SOCKET, timeoutMs = null, onEvent = null } = {}) {
@@ -6630,8 +6591,8 @@ message is BREAK-GLASS and does two things, one of which does not work yet:
   resolves from the daemon's ledger rather than the server's roster — which is why
   it exists. chat() resolves names through the server, so the fleet goes mute
   exactly when there is an outage to report.
-  It does NOT appear in history. The chat event is queued but nothing on the daemon
-  path consumes it, so thread(), search() and the dashboard will not show it. Use it
+  It does NOT appear in history: nothing records it, so thread(), search() and the
+  dashboard will not show it. Use it
   to reach someone during an outage, then say what you did through chat() once the
   server is back, or the only record is in their scrollback.
   This machine only. One agent, one message. No labels or filters — those need the

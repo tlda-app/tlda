@@ -3,7 +3,13 @@ import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { createAgentStatus as currentAgentStatus } from './agent-status.mjs'
 import { createEvidenceAdmission } from './agent-evidence.mjs'
-import { createSendStallWatchdog } from './send-stall-watchdog.mjs'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { connect } from '@nats-io/transport-node'
+import { jetstreamManager } from '@nats-io/jetstream'
+import { createDaemonBrokerTransport } from './broker-transport.mjs'
+import { NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
 import { createTerminalRpc as currentTerminalRpc } from './terminal-rpc.mjs'
 import { paneReadyForInput } from '../agent-runtime/status-classifier.mjs'
 
@@ -185,21 +191,33 @@ test('a stale work edge invalidates an older idle fact instead of licensing hibe
   assert.equal((await h.inspect()).held, true)
 })
 
-test('transport hold distinguishes pending upload drought from a genuinely quiet fleet', () => {
-  let time = 1_000_000
-  const state = { connected: true, inflight: 100, pendingRpcs: 0, bufferedAmount: 0, lastAckAt: time }
-  const watchdog = createSendStallWatchdog({ now: () => time, getState: () => state, recycle() {} })
-  time += 181_000
-  assert.equal(watchdog.inspect().reason, 'transport-send-stalled')
-  state.inflight = 0
-  time += 25 * 60_000
-  assert.equal(watchdog.inspect().usable, true)
-  state.connected = false
-  assert.equal(watchdog.inspect().usable, false)
-  state.connected = true
-  state.inflight = 100
-  state.lastAckAt = time
-  assert.equal(watchdog.inspect().usable, true)
+// The hold reads the daemon's broker link: unusable while disconnected or while
+// records sit behind a failing publish, usable when quiet.
+test('transport hold distinguishes a stalled publish from a genuinely quiet link', NEED_NATS, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hibernation-transport-'))
+  const broker = await startTestBroker(dir)
+  const quiet = { log() {}, info() {}, warn() {}, error() {} }
+  const link = createDaemonBrokerTransport({
+    serverUrl: broker.wsUrl, token: null, daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'), log: quiet, onFrame() {},
+  })
+  t.after(() => { link.close(); broker.stop(); rmSync(dir, { recursive: true, force: true }) })
+  assert.equal(link.inspect().reason, 'transport-disconnected')
+  await link.start()
+  assert.equal(link.inspect().usable, true, 'a connected, quiet link is usable')
+
+  // No UP stream yet, so a record cannot be stored and stays buffered.
+  link.send({ type: 'daemon-warning', operation_id: 'hold-1', text: 'held' })
+  await link.flush()
+  assert.equal(link.inspect().reason, 'transport-send-stalled')
+  assert.equal(link.inspect().pending, 1)
+
+  const server = await connect({ servers: broker.natsUrl, user: 'tlda-server', pass: broker.password })
+  t.after(() => server.close())
+  await (await jetstreamManager(server)).streams.add({ name: 'UP', subjects: ['up.*.*'] })
+  const deadline = Date.now() + 10_000
+  while (!link.inspect().usable && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
+  assert.deepEqual([link.inspect().usable, link.inspect().pending], [true, 0], 'the retried publish clears the hold')
 })
 
 function killHarness(guardAutomaticHibernation) {

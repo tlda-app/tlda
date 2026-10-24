@@ -228,20 +228,10 @@ const ALLOWED = {
     category: 'tooling',
     reason: 'Proves an RFC 6455 upgrade survives the edge proxy\'s TCP pipe, which is what the canvas and fleet chat ride on across a deploy. The transport library speaks the fleet protocol and would prove the library; this needs a bare upgrade against a local echo server to show the pipe does not parse. Endpoint: the proxy itself, no server.',
   },
-  'server/lib/amend-notify-wire.test.mjs': {
-    count: 1,
-    category: 'tooling',
-    reason: 'An amend used to notify nobody, and the store-side proof that it now lands unread is not delivery. This opens the recipient\'s own /ws/fleet socket — which IS the MCP channel — and asserts the channel-notification frame arrives on it carrying the amended text. Routing it through the transport library would test the library instead of the wire. Endpoint: /ws/fleet. (Count was 2 while this test also drove /ws/fleet-daemon to prove a socketless recipient reached the daemon wake path; that path was deleted with the server wake queue, and the socket went with it.)',
-  },
-  'server/lib/channel-nack-wire.test.mjs': {
-    count: 1,
-    category: 'tooling',
-    reason: 'A refusal has to be distinguishable from silence, and that distinction exists only as a state the server reaches after a frame crosses the socket. Drives /ws/fleet as the recipient MCP and answers the notice three ways — ack, nack, nothing — asserting three distinct server states. Endpoint: /ws/fleet.',
-  },
   'server/lib/channel-unreachable-wire.test.mjs': {
-    count: 2,
+    count: 1,
     category: 'tooling',
-    reason: 'The sustained-gap signal IS a broadcast frame: a daemon verdict admitted over /ws/fleet-daemon must arrive on a /ws/fleet subscriber as {event: channel-unreachable}. Asserting the handler was called would prove the handler; the wire joining the two sockets is the thing under test. Endpoints: /ws/fleet-daemon, /ws/fleet.',
+    reason: 'The sustained-gap signal IS a broadcast frame: a daemon verdict published over the broker must arrive on a /ws/fleet subscriber as {event: channel-unreachable}. Asserting the handler was called would prove the handler; the path joining the daemon to the subscriber is the thing under test. Endpoint: /ws/fleet (the daemon end is the real daemon broker transport).',
   },
   'server/lib/chat-recipient-full-roster-wire.test.mjs': {
     count: 1,
@@ -254,9 +244,14 @@ const ALLOWED = {
     reason: 'The login reply is assembled field by field, so a `return_notice` that is not enumerated there is dropped in silence with both ends still grepping clean. Drives /ws/fleet and reads the actual reply frame. Endpoint: /ws/fleet.',
   },
   'server/lib/notification-symptom-wire.test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Reads the op and params of the symptom report that actually reach a real daemon transport over the broker, with /ws/fleet as the sender. Routing the sender through the transport library would test the library. Endpoint: /ws/fleet.',
+  },
+  'test/notify-wire.test.mjs': {
     count: 2,
     category: 'tooling',
-    reason: 'Adds a new server->daemon message type, which is the most failure-prone thing to add here: an unrecognised type is acknowledged normally, so a severed wire reports health. Stands up a real /ws/fleet-daemon socket and reads the op and params that actually arrive, with a /ws/fleet socket as the recipient MCP to produce the symptom. Endpoints: /ws/fleet-daemon, /ws/fleet.',
+    reason: 'Notifications end to end: a sender on /ws/fleet, and a bare upgrade to /nats with no token to prove the route refuses it. The transport library would add the token and prove nothing about the gate. Endpoints: /ws/fleet, /nats.',
   },
   'bin/search-takes-a-message-id-test.mjs': {
     count: 1,
@@ -268,15 +263,10 @@ const ALLOWED = {
     category: 'tooling',
     reason: 'Wire test for conversation search over /ws/fleet. Endpoint: /ws/fleet.',
   },
-  'server/lib/lifecycle-reanimate-authority-wire.test.mjs': {
+  'server/lib/hibernate-session-authority-wire.test.mjs': {
     count: 1,
     category: 'tooling',
-    reason: 'Reanimate authority over the daemon socket -- the wire is the thing under test. Endpoint: /ws/fleet-daemon.',
-  },
-  'server/lib/hibernate-session-authority-wire.test.mjs': {
-    count: 2,
-    category: 'tooling',
-    reason: 'Hibernation authority wire test joins a real daemon and fleet client to prove the request crosses /ws/fleet, reaches /ws/fleet-daemon, and returns without a server-authored status write. Endpoints: /ws/fleet and /ws/fleet-daemon.',
+    reason: 'Hibernation authority wire test joins a real daemon transport and a fleet client to prove the request crosses /ws/fleet, reaches the daemon over the broker, and returns without a server-authored status write. Endpoint: /ws/fleet.',
   },
   'server/lib/manual-preamble-edit-wire.test.mjs': {
     count: 1,
@@ -287,11 +277,6 @@ const ALLOWED = {
     count: 1,
     category: 'tooling',
     reason: 'Operation coalescing over /ws/fleet: coalescing is a property of the wire, not of a function. Endpoint: /ws/fleet.',
-  },
-  'server/lib/process-liveness-wire.test.mjs': {
-    count: 1,
-    category: 'tooling',
-    reason: 'Proves a daemon process-liveness verdict admitted over the wire flips the roster status with no server-side interpretation. The socket must bypass the client transport library because the admission path is the subject: calling both ends in one process would prove the two ends and not that the wire joins them. Endpoint: /ws/fleet-daemon.',
   },
   'server/lib/read-receipt-wire.test.mjs': {
     count: 1,
@@ -321,7 +306,7 @@ const ALLOWED = {
   'server/lib/region-transfer-card-wire.test.mjs': {
     count: 1,
     category: 'tooling',
-    reason: 'Drives the DAEMON ingress, /ws/fleet-daemon, which is not the fleet message protocol: raw '
+    reason: 'Drives the DAEMON ingress (the real daemon broker transport), which is not the fleet message protocol: raw '
       + '`daemon-hello` and `activity-event` frames that the server normalizes into a stored event. What is '
       + 'under test is whether the ingest carries a tool result across that boundary at all -- a region '
       + 'transfer card parses its diff out of the result, and the ingest dropped it, so the card drew as a '
@@ -329,12 +314,7 @@ const ALLOWED = {
       + 'is why this one exists: both ends were right and the wire between them was not. It then reads the '
       + 'stored event back over /ws/fleet to prove the same socket a browser uses delivers it. The transport '
       + 'library speaks the fleet protocol and would carry neither leg, and routing this through it would '
-      + 'prove the library. Endpoints: /ws/fleet-daemon and /ws/fleet.',
-  },
-  'server/lib/rpc-reply-unknown-caller-wire.test.mjs': {
-    count: 1,
-    category: 'tooling',
-    reason: 'Drives /ws/fleet-daemon raw to prove a daemon rpc-reply for a dead caller is still acked on the wire and named in the server log. The ack frame crossing the socket is the whole claim -- routing through the transport library would test the library instead of the server envelope path. Endpoint: /ws/fleet-daemon.',
+      + 'prove the library. Endpoint: /ws/fleet.',
   },
   // --- exceptions: protocols the fleet transport does not carry ------------
   'src/voice.mjs': {
@@ -397,16 +377,27 @@ const ALLOWED = {
   },
 
   // --- tooling: test and script clients that speak the wire on purpose -----
-  'bin/delegate-spawn-shell-e2e-test.mjs': { count: 2, category: 'tooling', reason: 'E2E client: drives /ws/fleet and /ws/fleet-daemon directly to test the wire.' },
+  'bin/delegate-spawn-shell-e2e-test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'E2E client: drives /ws/fleet directly to test the wire; its daemon end is the real daemon broker transport.',
+  },
   'bin/server-originated-claude-mint-real-daemon-test.mjs': { count: 1, category: 'tooling', reason: 'Real-daemon mint test: one /ws/fleet client in openFleet(), same shape as the spawn tests beside it.' },
   'bin/filter-expr-integration.mjs': { count: 1, category: 'tooling', reason: 'Integration client for filter expressions over the live fleet socket.' },
-  'bin/spawn-collision-test.mjs': { count: 2, category: 'tooling', reason: 'Spawn collision test: needs two independent raw connections to race them.' },
-  'bin/spawn-mailbox-outcome-test.mjs': { count: 2, category: 'tooling', reason: 'Mailbox outcome test: agent and daemon sockets, asserted against directly.' },
+  'bin/spawn-collision-test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Spawn collision test: drives /ws/fleet directly; its mock daemon uses the real daemon broker transport.',
+  },
+  'bin/spawn-mailbox-outcome-test.mjs': {
+    count: 1,
+    category: 'tooling',
+    reason: 'Mailbox outcome test: an agent socket on /ws/fleet, asserted against directly; its daemon end is the real daemon broker transport.',
+  },
   'bin/suggestions-test.mjs': { count: 1, category: 'tooling', reason: 'Suggestions test client.' },
   'bin/test-refevent-amend.mjs': { count: 1, category: 'tooling', reason: 'Ref-event amend test client.' },
   'bin/test-source-roundtrip.mjs': { count: 1, category: 'tooling', reason: 'Source roundtrip test client.' },
   'scripts/smoke-test.mjs': { count: 1, category: 'tooling', reason: 'Smoke test: constructs the socket inside browser-evaluated source, in the page.' },
-  'server/lib/unified-server-test-harness.mjs': { count: 1, category: 'tooling', reason: 'Shared integration-test harness opens the real fleet wire so server tests exercise the deployed WebSocket boundary.' },
   'server/lib/fleet-inbox-delivery.test.mjs': { count: 1, category: 'tooling', reason: 'Delivery test: one openFleetWs() helper, called per client to observe fan-out.' },
   'server/lib/fleet-login-route-gate.test.mjs': { count: 2, category: 'tooling', reason: 'Login route gate test: shared /ws/fleet client plus an explicit query-filter distrust socket, both asserted directly.' },
   'server/lib/fleet-store-reanimate-messaging.test.mjs': { count: 1, category: 'tooling', reason: 'Reanimation regression drives the real /ws/fleet send path to prove revived agents retain mandatory messaging subscriptions.' },

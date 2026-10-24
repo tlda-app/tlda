@@ -321,54 +321,27 @@ What the file still does is raise `invalid-project-source-environment-owner`
 when it names an environment that `daemon.yaml` does not configure. That
 warning is real; the ownership filter behind it is not.
 
-### A daemon message is acknowledged when the dispatcher returns, not when it is handled
+### A daemon record is acknowledged when the dispatcher returns, not when it is handled
 
-`handleDaemonOutboxEnvelope` in `server/lib/daemon-ws-control-plane.mjs:187`
-awaits the message handler, and if that call returns without throwing it marks
-the message processed and sends a positive ACK. **A message whose type nothing
-matches returns normally**, so it is acknowledged exactly like one that was
-acted on. Only a thrown error produces an error ACK.
+The server's consumers on the broker's `UP` and `STATUS` streams
+(`server/lib/daemon-broker-link.mjs`) acknowledge a record once the message
+handler returns without throwing. **A record whose type nothing matches returns
+normally** — the dispatcher logs `no handler for daemon message type` once per
+type and drops it — so the broker counts it handled exactly like one that was
+acted on. Only a thrown error makes the broker redeliver.
 
-This is the vocabulary collapse `AGENTS.md` §"Fleet communication uses mail
-words" warns about, in the daemon transport: the ACK reports that the dispatcher
-did not fail, and it is read as evidence the work happened. **Adding a message
-type without adding its handler is therefore silent in both directions.**
+So an acknowledgement reports that the dispatcher did not fail, not that the
+work happened, and **adding a message type without adding its handler is silent
+apart from that one log line.** Anything that needs to know the work happened
+must carry an answer that only the handler can send. Linking a source does: the
+daemon's `adopt-shadow-history` request is answered by the handler with the
+version count the server read back off its own disk after adopting, and the
+binding is written only after that answer, so a failed link leaves no row rather
+than needing a rollback path that can itself fail.
 
-**The instance that proved it, and the shape of its fix.** From 2026-08-10 the
-daemon sent `adopt-shadow-history` on every source link and no server received
-it: the wire name occurred once in the whole tree, at the send site, and
-`adoptShadowHistory` had no caller. Every moved project lost its history, and
-the transport reported success throughout.
-
-`9983c2cd8` fixed it, and **how** is the part worth keeping. The confirmation
-could not be an ACK — the outbox ACK travels its own path keyed by `outbox_id`
-and would acknowledge a message the handler never saw, which is exactly what
-shipped the defect. So the link's gate is a reply that **only the handler can
-send**, carrying the version count the server read back off its own disk after
-adopting (`server/unified-server.mjs:9146`). The binding is written after the
-history lands, so a failed link leaves no row rather than needing a rollback path
-that can itself fail.
-
-**The general rule above is unchanged and still live:** the transport still
-acknowledges every envelope it accepts, including one whose type no handler
-claims. Anything that needs to know the work happened must carry an answer from
-the handler.
-
-#### The other direction fails differently, and neither direction reports it
-
-`handleServerMessage` in `bin/fleet-daemon.mjs` ends its dispatch chain with
-`// Unknown message — ignore for forward compatibility.` (`:1713`), and the daemon
-acks a server-originated outbox message only from inside a matched handler
-(`:1673`, `:1688`). So the two directions of the same namespace fail in opposite
-ways, and knowing which one you are looking at decides what evidence exists:
-
-- **daemon→server:** an unhandled type is positively acked and marked processed.
-  False success, no trace anywhere.
-- **server→daemon:** an unhandled type is never acked, so its
-  `server_daemon_outbox` row never clears and `pendingForDaemon` keeps returning
-  it — every flush re-sends it. No false success, but an unbounded redelivery
-  with no attempt cap and no dead-letter path in
-  `server/lib/server-daemon-outbox.mjs`.
+The other direction is a plain publish on the daemon's subject:
+`handleServerMessage` in `bin/fleet-daemon.mjs` ignores a type it does not
+recognise, and nothing is redelivered.
 
 **Tolerating an unknown type is correct and must stay.** §"Server and daemons do not land
 atomically" in [Push-to-deploy](live-deploy.md) is why:

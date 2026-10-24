@@ -10,6 +10,8 @@ import WebSocket from 'ws'
 import { activityPreambleDoc } from '../../src/fleet/activity-preamble.mjs'
 import { buildDaemonActivityRecord, configuredAgentPreambleRef } from './daemon-activity-ingest.mjs'
 import { FleetStore } from './fleet-store.mjs'
+import { NEED_NATS, startTestBroker } from './test-support/broker.mjs'
+import { helloAndWelcome, openDaemonSocket } from './test-support/broker-daemon.mjs'
 
 async function unusedPort() {
   const server = createServer()
@@ -27,7 +29,7 @@ async function waitForServer(child) {
   child.stdout.on('data', chunk => { output += chunk })
   child.stderr.on('data', chunk => { output += chunk })
   const deadline = Date.now() + 90_000
-  while (!output.includes('Unified server running')) {
+  while (!output.includes('Unified server running') || !output.includes('[broker] daemon link started')) {
     if (child.exitCode != null) throw new Error(`server exited ${child.exitCode}: ${output}`)
     if (Date.now() >= deadline) throw new Error(`server did not start: ${output}`)
     await new Promise(resolve => setTimeout(resolve, 25))
@@ -72,7 +74,7 @@ function waitForSubscriptionEvent(ws, subId, predicate, timeoutMs = 20_000) {
   })
 }
 
-test('manual preamble crosses the production daemon activity websocket and history reconnect', async () => {
+test('manual preamble crosses the production daemon activity websocket and history reconnect', NEED_NATS, async () => {
   const root = mkdtempSync(join(tmpdir(), 'tlda-manual-preamble-socket-'))
   const dbPath = join(root, 'fleet.sqlite')
   const agentId = 'fleet:manual-preamble-socket'
@@ -85,6 +87,7 @@ test('manual preamble crosses the production daemon activity websocket and histo
   })
   store.close()
 
+  const broker = await startTestBroker(root)
   const port = await unusedPort()
   const child = spawn(process.execPath, ['server/unified-server.mjs', '--i-am-tlda-cli'], {
     cwd: join(import.meta.dirname, '..', '..'),
@@ -92,6 +95,7 @@ test('manual preamble crosses the production daemon activity websocket and histo
       ...process.env, HOST: '127.0.0.1', PORT: String(port),
       PROJECTS_DIR: join(root, 'projects'), TLDA_FLEET_DB: dbPath,
       TLDA_DEV_SERVER: '1', TLDA_TASK_DOC_STARTUP_FLUSH_DELAY_MS: '-1',
+      ...broker.serverEnv,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -104,12 +108,12 @@ test('manual preamble crosses the production daemon activity websocket and histo
     const base = `wss://127.0.0.1:${port}`
     liveClient = await openSocket(`${base}/ws/fleet`)
     subscribe(liveClient, 'manual-live', agentId)
-    daemon = await openSocket(`${base}/ws/fleet-daemon`)
-    daemon.send(JSON.stringify({
-      type: 'daemon-hello', machine_id: 'wire-machine', env_name: 'test',
+    daemon = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir: root, machineId: 'wire-machine', envName: 'test' })
+    await helloAndWelcome(daemon, {
+      machineId: 'wire-machine', envName: 'test',
       daemon_key: 'wire-machine:test', boot_id: 'manual-preamble-wire-boot',
       user: 'test', hostname: 'wire-machine', version: 'test',
-    }))
+    })
 
     const operation = { operation_id: 'manual-preamble-socket-O1', kind: 'Edit', files: [{ path: 'main.tex' }] }
     const livePromise = waitForSubscriptionEvent(
@@ -137,10 +141,11 @@ test('manual preamble crosses the production daemon activity websocket and histo
       : persistedEvent.metadata
     assert.deepEqual(persistedMetadata.preambleRef, { doc: 'manual-macros', version: 'macro-version' })
   } finally {
-    daemon?.close()
+    await daemon?.close()
     liveClient?.close()
     historyClient?.close()
     child.kill('SIGKILL')
+    broker.stop()
     rmSync(root, { recursive: true, force: true })
   }
 })
