@@ -8,6 +8,8 @@ import { ClassroomStore } from '../server/lib/classroom-store.mjs'
 import { closeProjectStore, initProjectStore, projectDir } from '../server/lib/project-store.mjs'
 import { createClassroomRouter } from '../server/routes/classroom.mjs'
 import { studentOverlayRoomId } from '../shared/classroom-rooms.mjs'
+import { strFromU8, unzipSync } from 'fflate'
+import { markingSaveAction, saveMarking } from '../src/classroom/saveMarking.ts'
 
 // Returning a marking sticky copies it, and its recording, to the student whose
 // answer it marks: the shape into their own layer on the chapter, the recording
@@ -39,15 +41,20 @@ function stickyRecord(recordingId, doc = SOLUTIONS) {
   }
 }
 
-async function harness({ landing = true } = {}) {
+async function harness({ landing = true, students = ['ada'] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-return-sticky-'))
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   await initProjectStore(path.join(dir, 'projects'))
   store.upsertCourse({ id: 'qtm285', title: 'QTM 285', preferredName: 'Instructor' })
   store.registerInstructor({ courseId: 'qtm285', displayName: 'Instructor', universityLogin: 'prof', token: 'prof-secret' })
-  store.upsertStudent({ id: 'qtm285:ada', courseId: 'qtm285', displayName: 'Ada', enrollmentToken: 'ada-secret' })
   store.upsertAssignment({ id: 'hw1', courseId: 'qtm285', title: 'Homework 1', dueAt: '2026-09-01T20:00:00Z', solutionsDocKey: SOLUTIONS })
-  store.submit({ assignmentId: 'hw1', studentId: 'qtm285:ada', contentRef: 'submission-hw1-ada' })
+  for (const student of students) {
+    store.upsertStudent({ id: `qtm285:${student}`, courseId: 'qtm285', displayName: student, enrollmentToken: `${student}-secret` })
+    store.submit({ assignmentId: 'hw1', studentId: `qtm285:${student}`, contentRef: `submission-hw1-${student}` })
+    const source = path.join(projectDir(`submission-hw1-${student}`), 'source')
+    fs.mkdirSync(source, { recursive: true })
+    fs.writeFileSync(path.join(source, 'main.md'), `# Synthetic answer\n\n${student}'s answer.\n`)
+  }
 
   const recordings = path.join(projectDir(SOLUTIONS), 'recordings')
   fs.mkdirSync(recordings, { recursive: true })
@@ -64,7 +71,7 @@ async function harness({ landing = true } = {}) {
         const instructor = store.instructorForToken('prof-secret')
         return { role: 'instructor', instructorId: instructor.id, courseId: instructor.courseId }
       }
-      if (req.headers['x-test-role'] === 'ada') return { role: 'student', studentId: 'qtm285:ada', courseId: 'qtm285' }
+      if (students.includes(req.headers['x-test-role'])) return { role: 'student', studentId: `qtm285:${req.headers['x-test-role']}`, courseId: 'qtm285' }
       return null
     },
     putRoomRecords: async (roomId, records) => {
@@ -73,6 +80,8 @@ async function harness({ landing = true } = {}) {
       if (landing) for (const record of records) room.set(record.id, record)
       return records.map(record => record.id).filter(id => room.has(id))
     },
+    readRoomRecords: async roomId => [...(rooms.get(roomId)?.values() || [])],
+    listFeedbackRooms: async () => [...rooms.keys()],
   }))
   const server = await new Promise(resolve => {
     const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
@@ -82,7 +91,12 @@ async function harness({ landing = true } = {}) {
     headers: { 'content-type': 'application/json', 'x-test-role': role },
     body: JSON.stringify(body),
   })
-  const status = () => store.getSubmission('hw1', 'qtm285:ada', { includeDrafts: true }).gradingStatus
+  const status = (student = 'ada') => store.getSubmission('hw1', `qtm285:${student}`, { includeDrafts: true }).gradingStatus
+  const request = (route, role, body) => fetch(`http://127.0.0.1:${server.address().port}/api/classroom${route}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', 'x-test-role': role },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
   const instructorId = store.instructorForToken('prof-secret').id
   const replySticky = body => fetch(`http://127.0.0.1:${server.address().port}/api/classroom/assignments/hw1/submissions/qtm285%3Aada/reply-sticky`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-test-role': 'ada' }, body: JSON.stringify({ ...body, instructorId }),
@@ -93,8 +107,69 @@ async function harness({ landing = true } = {}) {
     store.db.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
-  return { recordings, rooms, returnSticky, replySticky, status, close }
+  return { recordings, rooms, returnSticky, replySticky, status, request, close }
 }
+
+test('save and next through the last student, then return recorded feedback in each own archive', async () => {
+  const students = ['ada', 'biko']
+  const h = await harness({ students })
+  let selected = 0
+  try {
+    for (const student of students) {
+      assert.equal(students[selected], student)
+      assert.equal(h.status(student), 'ungraded')
+      const id = `rec-${student}`
+      const ink = { id: `shape:ink-${student}`, typeName: 'shape', type: 'draw', props: { marker: `${student} feedback` } }
+      // Saved capture boundary: real recording copy and HTTP export below;
+      // microphone capture and canvas wrapping are not simulated as acceptance.
+      const save = async () => {
+        fs.writeFileSync(path.join(h.recordings, `${id}.json`), JSON.stringify({
+          id, doc: SOLUTIONS, room: studentOverlayRoomId(BOOK_ROOM, 'qtm285:prof'), duration_ms: 500,
+          events: [{ t: 0, kind: 'stroke', put: [ink], remove: [] }], transcript: TRANSCRIPT,
+        }))
+        fs.writeFileSync(path.join(h.recordings, `${id}.audio`), `${student} synthetic audio`)
+        return true
+      }
+      const action = markingSaveAction(selected, students.length, true)
+      assert.equal(action.disabled, false, `${student} can save, including the final student`)
+      await saveMarking({ save, hasSavedMarking: () => fs.existsSync(path.join(h.recordings, `${id}.json`)),
+        grade: async () => {
+          const response = await h.request(`/assignments/hw1/submissions/qtm285%3A${student}/grade`, 'instructor', {})
+          assert.equal(response.status, 200)
+          assert.equal(h.status(student), 'graded')
+        },
+        advance: action.hasNext ? async () => { selected++ } : undefined,
+      })
+      assert.equal(h.status(student), 'graded')
+      const before = await h.request('/assignments/hw1/mine/export', student)
+      assert.equal(before.status, 200)
+      const beforeFiles = unzipSync(new Uint8Array(await before.arrayBuffer()))
+      assert.equal(JSON.parse(strFromU8(beforeFiles['export.json'])).submissions[0].recordings.length, 0)
+      const shape = stickyRecord(id)
+      shape.meta.marks.studentId = `qtm285:${student}`
+      const response = await h.request(`/assignments/hw1/submissions/qtm285%3A${student}/return-sticky`, 'instructor', {
+        problemId: 'ans-exr-1', bookRoomId: BOOK_ROOM, sticky: shape,
+      })
+      const returned = await response.json()
+      assert.equal(response.status, 200, JSON.stringify(returned))
+      assert.equal(h.status(student), 'returned')
+      assert.equal(returned.returnedSticky.roomId, studentOverlayRoomId(BOOK_ROOM, `qtm285:${student}`))
+      const download = await h.request('/assignments/hw1/mine/export', student)
+      assert.equal(download.status, 200)
+      const files = unzipSync(new Uint8Array(await download.arrayBuffer()))
+      const manifest = JSON.parse(strFromU8(files['export.json']))
+      assert.deepEqual(manifest.submissions.map(row => row.studentId), [`qtm285:${student}`])
+      const recordingPath = Object.keys(files).find(file => file.endsWith(`/${returned.returnedSticky.recordingId}.json`))
+      assert.ok(recordingPath, 'returned recording is in the downloaded archive')
+      const recording = JSON.parse(strFromU8(files[recordingPath]))
+      assert.deepEqual(recording.events[0].put, [ink])
+      assert.deepEqual(recording.transcript, TRANSCRIPT)
+      assert.equal(strFromU8(files[recordingPath.replace(/\.json$/, '.audio')]), `${student} synthetic audio`)
+      assert.ok(!Object.keys(files).some(file => file.includes(`qtm285:${student === 'ada' ? 'biko' : 'ada'}/`)))
+    }
+    assert.equal(selected, 1, 'final save stays on the last student')
+  } finally { await h.close() }
+})
 
 test('a student reply retains transcript and media through classroom delivery', async () => {
   const h = await harness()

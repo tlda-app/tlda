@@ -23,6 +23,7 @@ import { hasWrappedMarking, setMarkingControlsHost, wrappedMarking } from './mar
 import { buildHtmlSnapshot, type HtmlSnapshot } from '../sticky/htmlSnapshot'
 import { getStickySession, setStickySession, startSticky, subscribeStickySession, recordSticky, saveSticky, discardSticky, type StickyMarks } from '../sticky/stickySession'
 import { getRecorderState, pauseRecording, resumeRecording, subscribeRecorder } from '../recording/recorder'
+import { markingSaveAction, saveMarking } from './saveMarking'
 import { classroomApi } from './api'
 import './MarkingSticky.css'
 
@@ -226,11 +227,14 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
   // a status no action could reach. Save first, then record the status only
   // when a marking was actually placed for this student, then step.
   const saveAndNext = async () => {
-    if (pair) {
-      if (!await saveSticky()) return
-      if (hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)) await classroomApi.grade(pair.assignmentId, pair.studentId)
-    }
-    await nav!.step(1)
+    if (!pair || !nav) return
+    const { index, total } = nav.position()
+    await saveMarking({
+      save: saveSticky,
+      hasSavedMarking: () => hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId),
+      grade: () => classroomApi.grade(pair.assignmentId, pair.studentId),
+      advance: markingSaveAction(index, total, true).hasNext ? () => nav.step(1) : undefined,
+    })
   }
   const returnWork = async () => {
     if (!pair || !await saveSticky()) return
@@ -250,6 +254,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
   const saving = session.status === 'wrapping' && !session.saveFailed
   const disabled = busy || saving || session.status === 'starting'
   const saved = !!pair && hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId)
+  const saveAction = markingSaveAction(index, total, !disabled && !!pair && (saved || session.status !== 'idle'))
   const status = session.status === 'wrapping' ? session.saveFailed ? 'Save failed · ink kept' : 'Saving…'
     : session.status === 'starting' ? 'Starting recording…'
     : session.status === 'recording' ? 'Recording'
@@ -262,7 +267,7 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
     <div className="tlda-marking-panel-actions">
       <button type="button" disabled={disabled || index <= 0} onClick={() => void run(() => nav.step(-1))}>Previous</button>
       <span>{index + 1}/{total}</span>
-      <button type="button" disabled={disabled || index >= total - 1} onClick={() => void run(saveAndNext)}>Save &amp; next</button>
+      <button type="button" disabled={saveAction.disabled} onClick={() => void run(saveAndNext)}>{saveAction.label}</button>
       <button type="button" disabled={disabled} onClick={() => { if (listHost.current) void nav.openList(listHost.current) }}>Students</button>
     </div>
     <div ref={listHost} className="tlda-marking-panel-list tlda-scroll" />
