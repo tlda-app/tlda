@@ -78,13 +78,21 @@ function machine(t) {
           return result
         },
         spawnTmux: async (tmuxSession, cwd, cmd, options) => {
+          assert.equal(options.markPending, true, 'a Claude kickoff launch asks for the mark first')
+          // As spawnTmux: the mark is set before the command starts, or
+          // nothing starts.
+          if (state.markFails) {
+            const error = new Error(`nothing was launched in ${tmuxSession}: @tlda-kickoff=pending could not be set on $9 (no server running on /tmp/tmux-0/a)`)
+            error.kickoffMarkFailed = true
+            throw error
+          }
           const script = /^source '([^']+)'$/.exec(cmd)?.[1]
           const text = script && existsSync(script) ? readFileSync(script, 'utf8') : cmd
           if (script) rmSync(script, { force: true })
           state.launches.push({ tmuxSession, readyFile: /FLEET_MCP_READY_FILE='([^']+)'/.exec(text)?.[1] || null })
           options.report.paneId = `%${state.launches.length}`
           state.live = true
-          state.mark = null
+          state.mark = 'pending'
           state.composer = ''
           state.entered = false
           return true
@@ -250,30 +258,24 @@ test('a send-keys failure while typing is an unknown outcome, never typed again'
   assert.equal(attempts, 1)
 })
 
-test('a session that cannot be marked gets no kickoff and is stopped', async (t) => {
+test('a session that cannot be marked is never launched, and the next wake launches it', async (t) => {
   const fx = fixture(t)
   const box = machine(t)
   const sessionId = '68686868-6868-4868-8868-686868686868'
   writeSession(fx.projectsBase, sessionId, fx.root)
   const seat = box.socket('a')
-  seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
   seat.markFails = true
   await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
-    (error) => error.detail?.stage === 'kickoff-mark-failed' && error.detail.stopped === true
-      && /could not be marked as awaiting the kickoff \(no server running on \/tmp\/tmux-0\/a\), so the kickoff was not typed/.test(error.message))
-  assert.equal(typedKickoffs(seat), 0, 'nothing typed')
-  assert.deepEqual(seat.stops, ['$1'])
-})
-
-test('an unmarked runtime that also cannot be stopped is reported as such', async (t) => {
-  const fx = fixture(t)
-  const box = machine(t)
-  const sessionId = '69696969-6969-4969-8969-696969696969'
-  writeSession(fx.projectsBase, sessionId, fx.root)
-  const seat = box.socket('a')
-  seat.markFails = true
-  seat.stopResult = { stopped: false, pids: [900], remaining: [900], error: 'tmux kill-pane -t %1 failed: no server' }
-  await assert.rejects(enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') }),
-    (error) => error.detail?.stopped === false && /That runtime is unmarked and was never given the kickoff: a later wake will find it running and cannot tell\./.test(error.message))
+    (error) => error.detail?.stage === 'kickoff-mark-failed' && error.detail.launched === false
+      && /^Claude was not launched for enlisted \(fleet:68686868\): nothing was launched in fleet-enlisted: @tlda-kickoff=pending could not be set/.test(error.message))
+  assert.equal(seat.launches.length, 0, 'no runtime')
+  assert.equal(seat.live, false)
   assert.equal(typedKickoffs(seat), 0)
+
+  // No runtime was left to misreport: the next wake launches normally.
+  seat.markFails = false
+  seat.onCapture = () => markMcpToolsListed(seat.launches[0].readyFile)
+  const woken = await enlist(fx, { sessionId, socket: 'a', deps: box.deps('a') })
+  assert.equal(woken.kickoff, 'delivered')
+  assert.equal(typedKickoffs(seat), 1)
 })

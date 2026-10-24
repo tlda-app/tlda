@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import test from 'node:test'
 
 import { tmpdir } from 'node:os'
+import path from 'node:path'
 
 import { captureSessionRuntime, readKickoffMark, setKickoffMark, spawnTmux, stopSessionRuntime } from './tmux.mjs'
 
@@ -149,4 +150,60 @@ test('respawning a seat reports the pane it respawned', { skip }, async (t) => {
   const deadline = Date.now() + 5000
   while (tmux('display-message', '-p', '-t', seat, '#{pane_dead}').trim() !== '1' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
   assert.equal(await launch(socket, 'sleep 310'), seat)
+})
+
+// The launched command reads the session's mark as it starts: it must already
+// be there, so no runtime ever runs unmarked.
+async function launchMarked(t, socket, { tmuxExec } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mark-first-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const seen = path.join(dir, 'seen')
+  const report = {}
+  const launch = () => spawnTmux('agent', dir, `tmux show-options -qv @tlda-kickoff > '${seen}'; exec sleep 312`, { autoDismiss: false, tmuxSocket: socket, report, markPending: true, ...(tmuxExec ? { tmuxExec } : {}) })
+  return { seen, report, launch }
+}
+
+async function untilFile(file) {
+  const deadline = Date.now() + 5000
+  while (!existsSync(file) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : null
+}
+
+test('a new session is marked before its command starts', { skip }, async (t) => {
+  const { socket } = server(t)
+  const { seen, report, launch } = await launchMarked(t, socket)
+  assert.equal(await launch(), true)
+  assert.equal(await untilFile(seen), 'pending', 'the command saw the mark when it started')
+  assert.match(report.paneId, /^%\d+$/)
+  assert.equal(await readKickoffMark('agent', { tmuxSocket: socket }), 'pending')
+})
+
+test('a dead seat is marked before its command is respawned', { skip }, async (t) => {
+  const { socket, tmux } = server(t)
+  tmux('new-session', '-d', '-s', 'agent', 'sleep 0.3')
+  tmux('set-option', '-w', '-t', '=agent:', 'remain-on-exit', 'on')
+  const seat = tmux('display-message', '-p', '-t', '=agent:', '#{pane_id}').trim()
+  const deadline = Date.now() + 5000
+  while (tmux('display-message', '-p', '-t', seat, '#{pane_dead}').trim() !== '1' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+  const { seen, report, launch } = await launchMarked(t, socket)
+  assert.equal(await launch(), true)
+  assert.equal(report.paneId, seat)
+  assert.equal(await untilFile(seen), 'pending')
+})
+
+test('a launch whose mark does not take starts nothing', { skip }, async (t) => {
+  const { socket, tmux } = server(t)
+  const real = async (_socket, ...args) => ({ stdout: execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', env: { ...process.env, TMUX: '' } }) })
+  const tmuxExec = async (sock, ...args) => {
+    if (args[0] === 'set-option' && args.includes('@tlda-kickoff')) throw new Error('server exited unexpectedly')
+    return real(sock, ...args)
+  }
+  // Keep the server up independently of the session under test.
+  tmux('new-session', '-d', '-s', 'keepalive', 'sleep 313')
+  const { seen, launch } = await launchMarked(t, socket, { tmuxExec })
+  await assert.rejects(launch(), (error) => error.kickoffMarkFailed === true
+    && /nothing was launched in agent: @tlda-kickoff=pending could not be set on \$\d+ \(server exited unexpectedly\)/.test(error.message))
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(existsSync(seen), false, 'the command never ran')
+  assert.throws(() => tmux('has-session', '-t', '=agent'), 'the created session is gone')
 })

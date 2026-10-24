@@ -375,32 +375,66 @@ export async function readKickoffMark(session, { tmuxSocket = process.env.TMUX_S
 
 // `report.paneId` is the pane the launch ran in: the one respawned, resolved
 // before respawning it, or the one tmux created with the session.
-export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null, report = {} } = {}) {
+//
+// `markPending` sets the session's @tlda-kickoff=pending, and reads it back,
+// before the command starts: on a dead seat before respawning it, on a new
+// session while its pane runs a placeholder. A mark that does not take means
+// the command is never started.
+export async function spawnTmux(session, cwd, cmd, { autoDismiss = true, sendKeys = false, tmuxSocket = process.env.TMUX_SOCKET || null, crashLogPath = null, report = {}, markPending = false, tmuxExec = tmux } = {}) {
   const launchViaShell = sendKeys || !!crashLogPath
   const launchCommand = nicedAgentCommand(cmd)
-  try {
-    const { stdout } = await tmux(tmuxSocket, 'display-message', '-p', '-t', exactTmuxTarget(session), '#{pane_id}')
-    const paneId = stdout.trim()
-    if (!/^%\d+$/.test(paneId)) throw new Error(`tmux named no pane for ${session}: ${JSON.stringify(paneId)}`)
-    const args = ['respawn-pane', '-t', paneId, '-c', cwd]
-    if (!launchViaShell) args.push(launchCommand)
-    await tmux(tmuxSocket, ...args)
-    report.paneId = paneId
-  } catch {
-    if (await sessionHasRuntime(session, { tmuxSocket })) return false
+  const markOrRefuse = async (sessionId, paneId, { created }) => {
+    let failure = null
     try {
-      await tmux(tmuxSocket, 'has-session', '-t', exactTmuxTarget(session))
-      // A generic launch operation never deletes an existing session, even a
-      // shell-only or otherwise unusable one. Its owner must decide whether an
-      // explicitly destructive lifecycle operation is appropriate.
-      return false
-    } catch {
-      // No existing session: safe to create a new one.
+      await tmuxExec(tmuxSocket, 'set-option', '-t', sessionId, KICKOFF_OPTION, 'pending')
+      const { stdout } = await tmuxExec(tmuxSocket, 'show-options', '-qv', '-t', sessionId, KICKOFF_OPTION)
+      if (stdout.trim() !== 'pending') failure = `it reads back as ${JSON.stringify(stdout.trim())}`
+    } catch (error) {
+      failure = error.message
     }
-    const args = ['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', session, '-c', cwd]
+    if (!failure) return
+    // A pane this launch created holds only the placeholder or a bare shell.
+    if (created) await tmuxExec(tmuxSocket, 'kill-pane', '-t', paneId).catch(() => {})
+    const error = new Error(`nothing was launched in ${session}: ${KICKOFF_OPTION}=pending could not be set on ${sessionId} (${failure})`)
+    error.kickoffMarkFailed = true
+    throw error
+  }
+  let seat = null
+  try {
+    const { stdout } = await tmuxExec(tmuxSocket, 'display-message', '-p', '-t', exactTmuxTarget(session), '#{session_id} #{pane_id} #{pane_dead}')
+    const [sessionId, paneId, dead] = stdout.trim().split(/\s+/)
+    if (/^\$\d+$/.test(sessionId || '') && /^%\d+$/.test(paneId || '')) seat = { sessionId, paneId, dead: dead === '1' }
+  } catch {
+    // No such session.
+  }
+  if (seat) {
+    // A generic launch operation never replaces or deletes a live pane, even a
+    // shell-only or otherwise unusable one. Its owner must decide whether an
+    // explicitly destructive lifecycle operation is appropriate.
+    if (!seat.dead) return false
+    if (markPending) await markOrRefuse(seat.sessionId, seat.paneId, { created: false })
+    const args = ['respawn-pane', '-t', seat.paneId, '-c', cwd]
     if (!launchViaShell) args.push(launchCommand)
-    const { stdout } = await tmux(tmuxSocket, ...args)
-    if (/^%\d+$/.test(stdout.trim())) report.paneId = stdout.trim()
+    try {
+      await tmuxExec(tmuxSocket, ...args)
+    } catch {
+      if (markPending) await tmuxExec(tmuxSocket, 'set-option', '-u', '-t', seat.sessionId, KICKOFF_OPTION).catch(() => {})
+      return false
+    }
+    report.paneId = seat.paneId
+  } else {
+    const args = ['new-session', '-d', '-P', '-F', '#{session_id} #{pane_id}', '-s', session, '-c', cwd]
+    // Marked first: the pane holds a placeholder (or the bare shell the launch
+    // script is typed into) until the mark has taken.
+    if (!launchViaShell) args.push(markPending ? 'exec sleep 2147483647' : launchCommand)
+    const { stdout } = await tmuxExec(tmuxSocket, ...args)
+    const [sessionId, paneId] = stdout.trim().split(/\s+/)
+    if (/^%\d+$/.test(paneId || '')) report.paneId = paneId
+    if (markPending) {
+      if (!report.paneId) throw new Error(`tmux did not name the pane it created for ${session}: ${JSON.stringify(stdout.trim())}`)
+      await markOrRefuse(sessionId, paneId, { created: true })
+      if (!launchViaShell) await tmuxExec(tmuxSocket, 'respawn-pane', '-k', '-t', paneId, '-c', cwd, launchCommand)
+    }
   }
   await enableCrashCapture(session, crashLogPath, { tmuxSocket })
   await tmux(tmuxSocket, 'set-option', '-t', exactTmuxTarget(session), 'window-size', 'manual')
