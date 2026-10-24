@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { JSDOM } from 'jsdom'
 import ts from 'typescript'
+import { unzipSync, strFromU8 } from 'fflate'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 const dom = new JSDOM('<!doctype html><body><div id="editor"></div><div id="react"></div></body>', { pretendToBeVisual: true, url: 'https://example.test' })
@@ -75,83 +76,115 @@ assert.notEqual(recordingOnly, functions, 'countercase must actually remove ink-
 const RecordingOnlyStickyBar = component(recordingOnly)
 const settle = async () => { await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 25)) }) }
 
-test('ordinary ink wraps as zero-duration feedback and replays its final state without Record', async () => {
-  feedback = await harness({ students: ['ana', 'bo'] })
+test('two complete eighteen-problem ink-only assignments return final marked states, one problem across students at a time', async () => {
+  const students = ['ana', 'bo']
+  const problems = Array.from({ length: 18 }, (_, index) => `exr-${index + 1}`)
+  feedback = await harness({ students, problems })
+  const returnedByStudent = new Map(students.map(student => [student, []]))
   const room = studentOverlayRoomId(BOOK_ROOM, feedback.instructorId)
   const editor = newEditor()
   let root = createRoot(document.getElementById('react'))
   try {
-    const seed = ['Solution exr-a', 'Ana'].map((label, index) => ({ id: td.createShapeId(), type: 'html-snapshot', x: index * 300, y: 0,
-      props: { w: 280, h: 200, cssW: 280, cssH: 200, html: `<p>${label}</p>`, label } }))
-    document.body.insertAdjacentHTML('beforeend', '<div id="exr-a" class="callout-exercise">Question</div><div class="callout-solution"><div class="callout-header">Solution</div></div>')
+    for (const problem of problems) document.body.insertAdjacentHTML('beforeend', `<div id="${problem}" class="callout-exercise">${problem}</div><div class="callout-solution"><div class="callout-header">Solution ${problem}</div></div>`)
     let navigation
     const picked = []
-    installSolutionMarking(document, { answersFor: async () => ['ana', 'bo'].map(name => ({ studentId: `qtm285:${name}`, displayName: name, contentRef: name, load: async () => document.createElement('div') })),
-      onContext: (_id, nav) => { navigation = nav }, onPick: (_id, answer) => picked.push(answer.studentId), canSelectStudent: session.saveSticky })
-    document.querySelector('.tlda-marking-pick-button').click()
-    await navigation.step(1)
-    assert.deepEqual(picked, ['qtm285:ana'])
-    await session.startSticky(SOLUTIONS, { record: false, seed, seedFrom: editor, inMine: true,
-      marks: { assignmentId: 'hw1', studentId: 'qtm285:ana', problemId: 'ans-exr-a', studentName: 'Ana' } })
-    await React.act(async () => root.render(React.createElement(RecordingOnlyStickyBar, { roomId: BOOK_ROOM, documentEditor: editor, targetEditor: editor,
-      targetRoomId: room, mineEditor: editor, mineRoomId: room, targetMine: () => editor.updateInstanceState({ isReadonly: false }), readerRole: 'instructor' })))
-    assert.ok(seed.every(shape => !editor.getShape(shape.id)), 'a recording-only layer cannot expose the copies before Record')
-    await React.act(async () => root.unmount())
-    session.endStickySession()
-    await settle()
-    root = createRoot(document.getElementById('react'))
-    await session.startSticky(SOLUTIONS, { record: false, seed, seedFrom: editor, inMine: true,
-      marks: { assignmentId: 'hw1', studentId: 'qtm285:ana', problemId: 'ans-exr-a', studentName: 'Ana' } })
-    await React.act(async () => root.render(React.createElement(StickyBar, { roomId: BOOK_ROOM, documentEditor: editor, targetEditor: editor,
-      targetRoomId: room, mineEditor: editor, mineRoomId: room, targetMine: () => editor.updateInstanceState({ isReadonly: false }), readerRole: 'instructor' })))
-    assert.equal(session.getStickySession().status, 'writing')
-    assert.equal(mediaRequests, 0)
-    assert.ok(seed.every(shape => editor.getShape(shape.id)), 'solution and answer are present before recording')
-    for (const [tool, y] of [['draw', 70], ['highlight', 110]]) {
-      editor.setCurrentTool(tool)
-      for (const [name, x] of [['pointer_down', 340], ['pointer_move', 380], ['pointer_up', 400]]) {
-        editor.dispatch({ type: 'pointer', name, target: 'canvas', point: new td.Vec(x, y, .5), pointerId: 1, button: 0, isPen: true,
-          shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, accelKey: false })
-        editor.dispatch({ type: 'misc', name: 'tick', elapsed: 16 })
+    installSolutionMarking(document, { answersFor: async problem => students.map(name => ({ studentId: `qtm285:${name}`, displayName: name, contentRef: name, load: async () => {
+      const answer = document.createElement('div'); answer.textContent = `${name}'s answer to ${problem}`; return answer
+    } })), onContext: (_id, nav) => { navigation = nav },
+      onPick: (problem, answer) => picked.push(`${problem}/${answer.studentId}`), canSelectStudent: session.saveSticky })
+    for (const [problemIndex, problem] of problems.entries()) {
+      document.querySelectorAll('.tlda-marking-pick-button')[problemIndex].click()
+      await navigation.step(1)
+      for (const student of students) {
+        const seed = [`Solution ${problem}`, `${student} ${problem}`].map((label, index) => ({ id: td.createShapeId(), type: 'html-snapshot', x: index * 300, y: 0,
+          props: { w: 280, h: 200, cssW: 280, cssH: 200, html: `<p>${label}</p>`, label } }))
+        await session.startSticky(SOLUTIONS, { record: false, seed, seedFrom: editor, inMine: true,
+          marks: { assignmentId: 'hw1', studentId: `qtm285:${student}`, problemId: `ans-${problem}`, studentName: student } })
+        await React.act(async () => root.render(React.createElement(RecordingOnlyStickyBar, { roomId: BOOK_ROOM, documentEditor: editor, targetEditor: editor,
+          targetRoomId: room, mineEditor: editor, mineRoomId: room, targetMine: () => editor.updateInstanceState({ isReadonly: false }), readerRole: 'instructor' })))
+        assert.ok(seed.every(shape => !editor.getShape(shape.id)), 'a recording-only layer cannot expose the copies before Record')
+        await React.act(async () => root.unmount())
+        session.endStickySession()
+        await settle()
+        root = createRoot(document.getElementById('react'))
+        await session.startSticky(SOLUTIONS, { record: false, seed, seedFrom: editor, inMine: true,
+          marks: { assignmentId: 'hw1', studentId: `qtm285:${student}`, problemId: `ans-${problem}`, studentName: student } })
+        await React.act(async () => root.render(React.createElement(StickyBar, { roomId: BOOK_ROOM, documentEditor: editor, targetEditor: editor,
+          targetRoomId: room, mineEditor: editor, mineRoomId: room, targetMine: () => editor.updateInstanceState({ isReadonly: false }), readerRole: 'instructor' })))
+        assert.equal(session.getStickySession().status, 'writing')
+        assert.equal(mediaRequests, 0)
+        assert.ok(seed.every(shape => editor.getShape(shape.id)), 'solution and answer are present before recording')
+        for (const [tool, y] of [['draw', 70], ['highlight', 110]]) {
+          editor.setCurrentTool(tool)
+          for (const [name, x] of [['pointer_down', 340], ['pointer_move', 380], ['pointer_up', 400]]) {
+            editor.dispatch({ type: 'pointer', name, target: 'canvas', point: new td.Vec(x, y, .5), pointerId: 1, button: 0, isPen: true,
+              shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, accelKey: false })
+            editor.dispatch({ type: 'misc', name: 'tick', elapsed: 16 })
+          }
+        }
+        await settle()
+        const marks = editor.getCurrentPageShapes().filter(shape => ['draw', 'highlight'].includes(shape.type))
+        assert.deepEqual(marks.map(shape => shape.type).sort(), ['draw', 'highlight'])
+        let saved
+        await React.act(async () => { saved = navigation.saveAndNext(`qtm285:${student}`, () => saveMarking({
+          save: session.saveSticky, hasSavedMarking: () => editor.getCurrentPageShapes().some(shape => shape.type === 'av-sticky'),
+          grade: async () => { const response = await feedback.request(`/assignments/hw1/submissions/qtm285%3A${student}/grade`, 'instructor', {}); assert.equal(response.status, 200) },
+        })) })
+        for (let i = 0; i < 30 && session.getStickySession().status !== 'idle'; i++) await settle()
+        assert.equal(session.getStickySession().status, 'idle', session.getStickySession().error ?? '')
+        await saved
+        assert.deepEqual(navigation.position(), { index: 1, total: 2 }, 'advance once then stay on the final student of this problem')
+        assert.equal(feedback.status(student), 'graded')
+        assert.equal(mediaRequests, 0, 'saving ordinary marks never requests media')
+        const take = delivered.at(-1)
+        assert.equal(take.duration_ms, 0)
+        assert.equal(take.audioMime, '')
+        assert.equal(requests.some(url => url.endsWith('/audio')), false)
+        const wrapped = editor.getCurrentPageShapes().find(shape => shape.type === 'av-sticky' && shape.props.recordingId === take.id)
+        assert.ok(wrapped)
+        assert.equal(wrapped.props.recordingId, take.id)
+        assert.equal(wrapped.meta.marks.studentId, `qtm285:${student}`)
+        const returned = await feedback.request(`/assignments/hw1/submissions/qtm285%3A${student}/return-sticky`, 'instructor', { problemId: `ans-${problem}`, bookRoomId: BOOK_ROOM, sticky: wrapped })
+        const result = await returned.json()
+        assert.equal(returned.status, 200, JSON.stringify(result))
+        const studentTake = JSON.parse(readFileSync(join(feedback.recordings, `${result.returnedSticky.recordingId}.json`), 'utf8'))
+        assert.deepEqual(studentTake.events, take.events)
+        assert.equal(studentTake.duration_ms, 0)
+        returnedByStudent.get(student).push({ id: studentTake.id, events: studentTake.events, problem })
+        assert.ok(marks.every(shape => !editor.getShape(shape.id)), 'acknowledged wrapper replaces loose ink')
+        const player = newEditor()
+        try {
+          const engine = new PlaybackEngine(player, studentTake.events)
+          engine.enter(); engine.seek(studentTake.duration_ms)
+          assert.ok([...seed, ...marks].every(shape => player.getShape(shape.id)), 'resting final state contains both callouts and all marks')
+          engine.exit()
+        } finally { player.dispose() }
+        await React.act(async () => root.unmount())
+        await settle()
+        root = createRoot(document.getElementById('react'))
       }
     }
-    await settle()
-    const marks = editor.getCurrentPageShapes().filter(shape => ['draw', 'highlight'].includes(shape.type))
-    assert.deepEqual(marks.map(shape => shape.type).sort(), ['draw', 'highlight'])
-    let saved
-    await React.act(async () => { saved = navigation.saveAndNext('qtm285:ana', () => saveMarking({
-      save: session.saveSticky, hasSavedMarking: () => editor.getCurrentPageShapes().some(shape => shape.type === 'av-sticky'),
-      grade: async () => { const response = await feedback.request('/assignments/hw1/submissions/qtm285%3Aana/grade', 'instructor', {}); assert.equal(response.status, 200) },
-    })) })
-    for (let i = 0; i < 30 && session.getStickySession().status !== 'idle'; i++) await settle()
-    assert.equal(session.getStickySession().status, 'idle', session.getStickySession().error ?? '')
-    await saved
-    assert.deepEqual(picked, ['qtm285:ana', 'qtm285:bo'], 'next stays on the same problem across students')
-    assert.equal(feedback.status('ana'), 'graded')
-    assert.equal(mediaRequests, 0, 'saving ordinary marks never requests media')
-    assert.equal(delivered.length, 1)
-    const take = delivered[0]
-    assert.equal(take.duration_ms, 0)
-    assert.equal(take.audioMime, '')
-    assert.equal(requests.some(url => url.endsWith('/audio')), false)
-    const wrapped = editor.getCurrentPageShapes().find(shape => shape.type === 'av-sticky')
-    assert.ok(wrapped)
-    assert.equal(wrapped.props.recordingId, take.id)
-    assert.equal(wrapped.meta.marks.studentId, 'qtm285:ana')
-    const returned = await feedback.request('/assignments/hw1/submissions/qtm285%3Aana/return-sticky', 'instructor', { problemId: 'ans-exr-a', bookRoomId: BOOK_ROOM, sticky: wrapped })
-    const result = await returned.json()
-    assert.equal(returned.status, 200, JSON.stringify(result))
-    const studentTake = JSON.parse(readFileSync(join(feedback.recordings, `${result.returnedSticky.recordingId}.json`), 'utf8'))
-    assert.deepEqual(studentTake.events, take.events)
-    assert.equal(studentTake.duration_ms, 0)
-    assert.ok(marks.every(shape => !editor.getShape(shape.id)), 'acknowledged wrapper replaces loose ink')
-    const player = newEditor()
-    try {
-      const engine = new PlaybackEngine(player, studentTake.events)
-      engine.enter(); engine.seek(studentTake.duration_ms)
-      assert.ok([...seed, ...marks].every(shape => player.getShape(shape.id)), 'resting final state contains both callouts and all marks')
-      engine.exit()
-    } finally { player.dispose() }
+    assert.deepEqual(picked, problems.flatMap(problem => students.map(student => `${problem}/qtm285:${student}`)))
+    assert.equal(delivered.length, students.length * problems.length)
+    for (const student of students) {
+      const response = await feedback.request('/assignments/hw1/mine/export', student)
+      assert.equal(response.status, 200)
+      const files = unzipSync(new Uint8Array(await response.arrayBuffer()))
+      const manifest = JSON.parse(strFromU8(files['export.json']))
+      assert.deepEqual(manifest.submissions.map(row => row.studentId), [`qtm285:${student}`])
+      assert.equal(manifest.submissions[0].recordings.length, problems.length, 'the complete assignment contains every returned problem')
+      const sourcePath = Object.keys(files).find(file => file.endsWith('/main.md'))
+      assert.ok(sourcePath)
+      for (const problem of problems) assert.ok(strFromU8(files[sourcePath]).includes(`${student}'s complete synthetic answer to ${problem}`))
+      for (const returned of returnedByStudent.get(student)) {
+        const file = Object.keys(files).find(file => file.endsWith(`/${returned.id}.json`))
+        assert.ok(file, `${student}/${returned.problem} is included in the complete returned assignment`)
+        assert.deepEqual(JSON.parse(strFromU8(files[file])).events, returned.events)
+      }
+      const other = students.find(name => name !== student)
+      for (const returned of returnedByStudent.get(other)) assert.ok(!Object.keys(files).some(file => file.endsWith(`/${returned.id}.json`)))
+      assert.equal(feedback.status(student), 'returned')
+    }
   } finally {
     await React.act(async () => root.unmount())
     session.endStickySession()

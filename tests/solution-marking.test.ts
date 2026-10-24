@@ -1111,3 +1111,39 @@ test('context controls follow native solution opening without replacing its togg
   assert.deepEqual(seen, ['exr-a'], 'teardown removes context handling')
   assert.equal(header.getAttribute('data-bs-toggle'), toggle)
 })
+
+test('foreground context controls show loading and missing answers explicitly, with retry', async () => {
+  const doc = chapter()
+  let resolve!: (answer: HTMLElement | null) => void
+  let attempts = 0
+  let picks = 0
+  const shown: Array<string | null> = []
+  const { navigation, panel, remove } = panelMarking(doc, {
+    contextControls: true,
+    answersFor: async () => [{ studentId: 'ana', displayName: 'Ana', contentRef: 'submission-ana',
+      load: async () => {
+        if (++attempts === 1) return new Promise(done => { resolve = done })
+        const answer = doc.createElement('div')
+        answer.textContent = 'Ana complete answer'
+        return answer
+      },
+    }],
+    onPick: () => { picks++ },
+    onShow: (_exercise, _answer, _wrapper, markup) => { shown.push(markup) },
+  })
+  const chrome = panel
+  await navigation.openList(panel)
+  await pickRow(chrome, 'ana')
+  assert.match(chrome.querySelector('.tlda-marking-pick-label')!.textContent!, /Ana — Loading answer/)
+  resolve(null)
+  await settle()
+  assert.match(chrome.querySelector('.tlda-marking-pick-label')!.textContent!, /Ana — No rendered answer for exr-a/)
+  const retry = [...chrome.querySelectorAll('button')].find(button => button.textContent === 'Retry answer')!
+  assert.equal(retry.hidden, false)
+  retry.click()
+  await settle()
+  assert.equal(chrome.querySelector<HTMLElement>('.tlda-marking-pick-label')!.hidden, true)
+  assert.match(shown.at(-1)!, /Ana complete answer/)
+  assert.equal(picks, 1, 'retry must not start another marking recording')
+  remove()
+})

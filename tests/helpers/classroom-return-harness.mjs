@@ -9,7 +9,7 @@ export const SOLUTIONS = 'hw1-solutions'
 export const BOOK_ROOM = 'doc-hw1-solutions'
 const TRANSCRIPT = { source: 'deepgram', status: 'captured', segments: [{ startMs: 100, endMs: 800, text: 'Synthetic feedback.' }] }
 
-export async function harness({ landing = true, students = ['ada'] } = {}) {
+export async function harness({ landing = true, students = ['ada'], problems = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlda-return-sticky-'))
   const store = new ClassroomStore(path.join(dir, 'classroom.db'))
   await initProjectStore(path.join(dir, 'projects'))
@@ -21,7 +21,7 @@ export async function harness({ landing = true, students = ['ada'] } = {}) {
     store.submit({ assignmentId: 'hw1', studentId: `qtm285:${student}`, contentRef: `submission-hw1-${student}` })
     const source = path.join(projectDir(`submission-hw1-${student}`), 'source')
     fs.mkdirSync(source, { recursive: true })
-    fs.writeFileSync(path.join(source, 'main.md'), `# Synthetic answer\n\n${student}'s answer.\n`)
+    fs.writeFileSync(path.join(source, 'main.md'), `# Synthetic answer\n\n${student}'s answer.\n${problems.map(problem => `\n## ${problem}\n${student}'s complete synthetic answer to ${problem}.\n`).join('')}`)
   }
 
   const recordings = path.join(projectDir(SOLUTIONS), 'recordings')
