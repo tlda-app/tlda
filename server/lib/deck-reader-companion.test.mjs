@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import test from 'node:test'
@@ -18,7 +18,8 @@ const fs = require('node:fs'), path = require('node:path');
 const args = process.argv.slice(2), root = args[1], reader = args.includes('reader');
 const source = fs.readFileSync(root, 'utf8');
 const version = source.match(/VERSION_[A-Z]+/)[0];
-fs.appendFileSync(process.env.TLDA_READER_TEST_LOG, JSON.stringify({args, version, root, cwd:process.cwd()})+'\\n');
+fs.appendFileSync(process.env.TLDA_READER_TEST_LOG, JSON.stringify({args, version, root, cwd:process.cwd(), primaryOutputSeen:fs.existsSync('primary-only.html')})+'\\n');
+if (!reader) fs.writeFileSync('primary-only.html', 'primary transient output');
 if (reader && source.includes('FAIL_READER')) { console.error('reader fixture failed'); process.exit(3); }
 const base = reader ? '_reader' : '.', file = path.join(base, root.replace(/\\.qmd$/, '.html'));
 const support = path.join(path.dirname(file), 'deck_files');
@@ -109,6 +110,7 @@ test('one immutable source produces a native deck and an isolated, identified li
   assert.deepEqual(f.commands().map(c => c.version), ['VERSION_ONE', 'VERSION_ONE'])
   assert.deepEqual(f.commands()[1].args, ['render', f.root, '--profile', 'reader', '--to', 'live-html'])
   assert.notEqual(f.commands()[0].cwd, f.commands()[1].cwd)
+  assert.equal(f.commands()[1].primaryOutputSeen, false, 'reader snapshot precedes primary-render side effects')
   assert.match(readFileSync(join(f.repo, f.root), 'utf8'), /VERSION_TWO/)
   for (const page of [result.manifest.pages[0].file, before.file]) checkDependencies(f.outputDir, page)
   // Both formats deliberately emit the same asset names with different bytes.
@@ -168,6 +170,21 @@ test('opt-in refuses multiple declared roots before rendering', fixtureOptions, 
   const revision = f.commit('VERSION_ONE')
   await assert.rejects(f.build(revision, { ordinaryRoots: [f.root, f.root] }), /exactly one declared deck root/)
   assert.equal(existsSync(join(f.base, 'commands.jsonl')), false)
+})
+
+test('escaping source link fails before rendering and preserves the previous pair', fixtureOptions, async t => {
+  const f = fixture(t)
+  const good = f.commit('VERSION_GOOD')
+  await f.build(good)
+  const previous = readReaderCompanion(f.outputDir)
+  const calls = f.commands().length
+  writeFileSync(join(f.base, 'private-sentinel'), 'disposable fixture only')
+  symlinkSync(join(f.base, 'private-sentinel'), join(f.repo, 'external-link'))
+  const bad = f.commit('VERSION_BAD')
+  await assert.rejects(f.build(bad), /reader input link escapes build source/)
+  assert.equal(f.commands().length, calls, 'neither renderer ran after containment refusal')
+  assert.deepEqual(readReaderCompanion(f.outputDir), previous)
+  assert.equal(retainedArtifact(f.name, f.root, 'main', { storeRoot: f.storeRoot }).provenance.sourceRevision, good)
 })
 
 test('missing profile, missing reader figure, wrong reader format and non-deck primary all refuse', fixtureOptions, async t => {

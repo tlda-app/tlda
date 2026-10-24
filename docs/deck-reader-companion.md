@@ -15,7 +15,11 @@ source edit and submission path versions this opt-in with the deck.
 The source tree must already contain `_quarto-reader.yml` (or `.yaml`) and
 the extensions/configuration needed by its `live-html` format. The companion
 runs `quarto render <same-root> --profile reader --to live-html` in a disposable
-copy of the build's source tree. The profile must produce a reading page,
+snapshot of the build's source tree, taken before primary rendering. The
+snapshot materializes contained internal links, refuses escaping links and
+cycles, and excludes repository/private metadata, compiler caches, and render
+output directories (including those named by Quarto profiles). Shared generated
+inputs are prepared before the snapshot. The profile must produce a reading page,
 not another Reveal deck. No second authored document is maintained.
 
 The primary manifest remains a single native deck page. Its assets list

@@ -9,6 +9,7 @@ import { describeArtifactMiss, newBuildId, retainArtifact, retainedArtifact } fr
 import { scanMarkdownDependencyClosure } from '../../shared/markdown-deps.mjs'
 import { createDocumentManifest } from './document-manifest.mjs'
 import { readReaderCompanion, READER_COMPANION_FILE } from './reader-companion.mjs'
+import { copyReaderInputs } from './reader-inputs.mjs'
 import { injectQuartoSourceLines, stampQuartoSourceLines } from './quarto-source-lines.mjs'
 import { linkBook } from './book-link.mjs'
 import { bookRootsFrom } from '../../shared/quarto-project-config.mjs'
@@ -423,100 +424,112 @@ export async function buildQuartoProject(name, log = console.log, {
   // why it is scoped to submissions.
   const errorTolerant = isSubmissionProjectName(name)
   for (const root of toCompile) {
-    // Source-line markers for the editor coupling: render a marked copy of
-    // the root in the disposable build tree, stamp the rendered HTML, and
-    // restore the original bytes before staging, so nothing downstream ever
-    // sees the sentinels. Roots with no markable blocks (or non-markdown
-    // roots like notebooks) render exactly as before.
-    // The tolerant metadata and the marked root are separate files, so their
-    // order does not matter; both restores run even if the first throws.
-    const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
-    const marked = prepareMarkedQuartoRoot(projectDir, root, log)
-    let results
-    try {
-      const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
-        && !/\.(?:handout|solutions)\.qmd$/i.test(root)
-      const stem = root.replace(/\.qmd$/i, '')
-      const masterResult = await compileQuartoRoot({
-        projectDir, root, name, log,
-        ...(isHomeworkMaster ? {
-          outputFile: `${basename(stem)}-solutions.html`,
-          withholdSolutions: false,
-        } : {}),
-      })
-      if (!isHomeworkMaster) {
-        results = [masterResult]
-      } else {
-        const handoutRoot = `${stem}.handout.qmd`
-        if (!existsSync(join(projectDir, handoutRoot))) {
-          throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
-        }
-        const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
-          compileQuartoRoot({ projectDir, root: handoutRoot, name, log }))
-        results = [masterResult, templateResult]
-      }
-    } finally {
-      try {
-        restoreMarkedQuartoRoot(projectDir, root, marked, log)
-      } finally {
-        restoreErrorTolerantQuartoRoot(tolerant)
-      }
-    }
-    for (const output of results) {
-      if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files, marked.ranges)
-    }
-    // Retained immediately, per root, before the next one compiles. A later
-    // root failing must not cost an earlier one its artifact -- the model's
-    // whole premise is that a retained result survives things that happen
-    // afterwards.
-    // The build id is minted BEFORE staging, because the page's asset
-    // references are rewritten to carry it: the artifact's identity is part of
-    // its content, so it cannot be assigned afterwards.
-    const buildId = newBuildId()
-    const retainStartedAt = Date.now()
-    // THE STAGING TREE IS OURS TO REMOVE. `retainArtifact` COPIES out of it
-    // (`build-artifacts.mjs:120`), so once retention returns nothing needs it
-    // and nothing else owns it. Passed inline, as it was, no caller held the
-    // path and so nobody could delete it: one dead tree per retained root,
-    // kept forever. Measured on the render box 2026-10-07 -- 190 of them in
-    // fourteen hours, 4G, on a disk at 100% where every render then fails on
-    // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
-    // closes the other two, success and a throwing retention.
-    const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
-    let retained
+    let readerSource = null
     try {
       if (readerRoots.includes(root)) {
-        // Validate the primary with the existing deck boundary, not a format
-        // flag. The companion stays inside _assets, outside its page list.
-        const primary = linkedDeck({ outputDir: staged, pages: [{ file: primaryPageIn(staged) }], declaredRoots: [root] })
-        if (!primary) throw new Error(`[qmd] ${root}: reader companion requires a rendered native deck`)
-        await stageReaderCompanion({ projectDir, root, name, staged, buildId, sourceRevision, log })
+        readerSource = mkdtempSync(join(tmpdir(), 'tlda-reader-'))
+        // Snapshot the approved build inputs before the primary render can
+        // create or move any format-specific outputs. Shared generated inputs
+        // have already been produced above; caches and output trees are omitted.
+        copyReaderInputs(projectDir, readerSource)
       }
-      retained = retainArtifact({
-        project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
-        // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
-        // Retaining `_book` wholesale gave every root an artifact containing
-        // every other root's pages, so the linker would assemble each chapter
-        // from a tree that also held stale copies of its siblings -- and the last
-        // root retained would decide what the others looked like. Found by
-        // sane-book-consultant as F19.
-        fromDir: staged,
-      })
+      // Source-line markers for the editor coupling: render a marked copy of
+      // the root in the disposable build tree, stamp the rendered HTML, and
+      // restore the original bytes before staging, so nothing downstream ever
+      // sees the sentinels. Roots with no markable blocks (or non-markdown
+      // roots like notebooks) render exactly as before.
+      // The tolerant metadata and the marked root are separate files, so their
+      // order does not matter; both restores run even if the first throws.
+      const tolerant = errorTolerant ? prepareErrorTolerantQuartoRoot(projectDir, root, log) : null
+      const marked = prepareMarkedQuartoRoot(projectDir, root, log)
+      let results
+      try {
+        const isHomeworkMaster = /^homework\/[^/]+\.qmd$/i.test(root)
+          && !/\.(?:handout|solutions)\.qmd$/i.test(root)
+        const stem = root.replace(/\.qmd$/i, '')
+        const masterResult = await compileQuartoRoot({
+          projectDir, root, name, log,
+          ...(isHomeworkMaster ? {
+            outputFile: `${basename(stem)}-solutions.html`,
+            withholdSolutions: false,
+          } : {}),
+        })
+        if (!isHomeworkMaster) {
+          results = [masterResult]
+        } else {
+          const handoutRoot = `${stem}.handout.qmd`
+          if (!existsSync(join(projectDir, handoutRoot))) {
+            throw new Error(`[qmd] ${root}: pre-render did not generate ${handoutRoot}`)
+          }
+          const templateResult = await withProjectPreRenderDisabled(projectDir, () =>
+            compileQuartoRoot({ projectDir, root: handoutRoot, name, log }))
+          results = [masterResult, templateResult]
+        }
+      } finally {
+        try {
+          restoreMarkedQuartoRoot(projectDir, root, marked, log)
+        } finally {
+          restoreErrorTolerantQuartoRoot(tolerant)
+        }
+      }
+      for (const output of results) {
+        if (marked) stampRenderedQuartoRoot(output.outputPath, root, marked.count, log, marked.files, marked.ranges)
+      }
+      // Retained immediately, per root, before the next one compiles. A later
+      // root failing must not cost an earlier one its artifact -- the model's
+      // whole premise is that a retained result survives things that happen
+      // afterwards.
+      // The build id is minted BEFORE staging, because the page's asset
+      // references are rewritten to carry it: the artifact's identity is part of
+      // its content, so it cannot be assigned afterwards.
+      const buildId = newBuildId()
+      const retainStartedAt = Date.now()
+      // THE STAGING TREE IS OURS TO REMOVE. `retainArtifact` COPIES out of it
+      // (`build-artifacts.mjs:120`), so once retention returns nothing needs it
+      // and nothing else owns it. Passed inline, as it was, no caller held the
+      // path and so nobody could delete it: one dead tree per retained root,
+      // kept forever. Measured on the render box 2026-10-07 -- 190 of them in
+      // fourteen hours, 4G, on a disk at 100% where every render then fails on
+      // ENOSPC. `stageRootOutput` already cleans its own refusal path; `finally`
+      // closes the other two, success and a throwing retention.
+      const staged = stageRootOutputs(projectDir, root, results.map(result => result.outputPath), log, buildId)
+      let retained
+      try {
+        if (readerRoots.includes(root)) {
+          // Validate the primary with the existing deck boundary, not a format
+          // flag. The companion stays inside _assets, outside its page list.
+          const primary = linkedDeck({ outputDir: staged, pages: [{ file: primaryPageIn(staged) }], declaredRoots: [root] })
+          if (!primary) throw new Error(`[qmd] ${root}: reader companion requires a rendered native deck`)
+          await stageReaderCompanion({ readerSource, root, name, staged, buildId, sourceRevision, log })
+        }
+        retained = retainArtifact({
+          project: name, root, branch, storeRoot, sourceRevision, libraryRevision, buildId,
+          // THIS ROOT'S OWN OUTPUT, not the project's whole render directory.
+          // Retaining `_book` wholesale gave every root an artifact containing
+          // every other root's pages, so the linker would assemble each chapter
+          // from a tree that also held stale copies of its siblings -- and the last
+          // root retained would decide what the others looked like. Found by
+          // sane-book-consultant as F19.
+          fromDir: staged,
+        })
+      } finally {
+        rmSync(staged, { recursive: true, force: true })
+      }
+      // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
+      // two want different fixes and `result.ms` is the render alone. Staging
+      // copies this root's page and its `_files` directory and rewrites the
+      // page's asset references; retention copies that into the store. On a
+      // chapter whose assets are large, those copies are not free, and nothing
+      // recorded them -- so a build's total could exceed its render with no way
+      // to say where the difference went. Skip's bar is `edit -> screen in 10
+      // seconds or less`, and a total with no decomposition cannot be worked on.
+      const retainMs = Date.now() - retainStartedAt
+      const renderMsForRoot = results.reduce((total, result) => total + (result.ms || 0), 0)
+      compiled.push({ root, ms: renderMsForRoot, buildId: retained.buildId, retainMs })
+      log(`[qmd] retained ${root} as ${retained.buildId}: render ${renderMsForRoot}ms over ${results.length} output(s), stage+retain ${retainMs}ms`)
     } finally {
-      rmSync(staged, { recursive: true, force: true })
+      if (readerSource) rmSync(readerSource, { recursive: true, force: true })
     }
-    // STAGING AND RETENTION ARE TIMED SEPARATELY FROM THE RENDER, because the
-    // two want different fixes and `result.ms` is the render alone. Staging
-    // copies this root's page and its `_files` directory and rewrites the
-    // page's asset references; retention copies that into the store. On a
-    // chapter whose assets are large, those copies are not free, and nothing
-    // recorded them -- so a build's total could exceed its render with no way
-    // to say where the difference went. Skip's bar is `edit -> screen in 10
-    // seconds or less`, and a total with no decomposition cannot be worked on.
-    const retainMs = Date.now() - retainStartedAt
-    const renderMsForRoot = results.reduce((total, result) => total + (result.ms || 0), 0)
-    compiled.push({ root, ms: renderMsForRoot, buildId: retained.buildId, retainMs })
-    log(`[qmd] retained ${root} as ${retained.buildId}: render ${renderMsForRoot}ms over ${results.length} output(s), stage+retain ${retainMs}ms`)
   }
 
   // Always relink, even when nothing compiled: the assembled tree is what the
@@ -660,20 +673,17 @@ function primaryPageIn(staged) {
   return pages[0]
 }
 
-async function stageReaderCompanion({ projectDir, root, name, staged, buildId, sourceRevision, log }) {
+async function stageReaderCompanion({ readerSource, root, name, staged, buildId, sourceRevision, log }) {
   // Reader and slides may use the same <stem>_files names; Quarto can move
   // those trees between formats. Render in a disposable copy of this build's
   // inputs and stage both outputs before selecting either as a new artifact.
-  const scratch = mkdtempSync(join(tmpdir(), 'tlda-reader-'))
   let readerStage
   try {
-    const source = join(scratch, 'source')
-    cpSync(projectDir, source, { recursive: true, dereference: true })
-    const result = await compileQuartoRoot({ projectDir: source, root, name, log, reader: true })
+    const result = await compileQuartoRoot({ projectDir: readerSource, root, name, log, reader: true })
     if (hasSlidesContainer(readFileSync(result.outputPath, 'utf8'))) {
       throw new Error(`[qmd] ${root}: reader profile returned slides instead of a reading page`)
     }
-    readerStage = stageRootOutput(source, root, result.outputPath, log, buildId)
+    readerStage = stageRootOutput(readerSource, root, result.outputPath, log, buildId)
     const page = primaryPageIn(readerStage)
     const prefix = `_assets/${buildId}/reader`
     const file = `${prefix}/${page}`
@@ -689,7 +699,6 @@ async function stageReaderCompanion({ projectDir, root, name, staged, buildId, s
     throw failure
   } finally {
     if (readerStage) rmSync(readerStage, { recursive: true, force: true })
-    rmSync(scratch, { recursive: true, force: true })
   }
 }
 
