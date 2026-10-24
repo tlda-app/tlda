@@ -268,3 +268,27 @@ test('fixture generation is deterministic for the same source tree', () => {
     fs.rmSync(second, { recursive: true, force: true })
   }
 })
+
+test('eighteen synthetic solutions render once with the solution filter also declared in course metadata', async () => {
+  const dir = tempDir('tlda-classroom-eighteen-')
+  try {
+    const sourceRoot = path.join(dir, 'source')
+    // Only this tiny synthetic fixture is copied, never a user's course tree.
+    fs.cpSync(COURSE, sourceRoot, { recursive: true })
+    fs.appendFileSync(path.join(sourceRoot, '_quarto.yml'), '\nformat:\n  html:\n    filters:\n      - homework/solution-callout.lua\n')
+    fs.writeFileSync(path.join(sourceRoot, 'homework/hw1.qmd'), [
+      '---\ntitle: Synthetic eighteen problems\n---\n',
+      ...Array.from({ length: 18 }, (_, i) => `::: {#exr-synthetic-${i + 1} .callout-exercise}\nProblem ${i + 1}\n:::\n\n::: {.callout-solution}\nSynthetic solution ${i + 1}\n:::\n`),
+    ].join('\n'))
+    const rendered = await renderHomeworkVariants({ sourceRoot, outDir: path.join(dir, 'output'), outputStem: 'eighteen', ...TOOLING })
+    const solution = fs.readFileSync(rendered.solutionHtml, 'utf8')
+    const handout = fs.readFileSync(rendered.handoutHtml, 'utf8')
+    assert.equal((solution.match(/class="[^"]*\bcallout-exercise\b/g) ?? []).length, 18)
+    assert.equal((solution.match(/class="[^"]*\bcallout-solution\b/g) ?? []).length, 18)
+    assert.equal((solution.match(/<strong>Solution<\/strong>/g) ?? []).length, 18, 'each filter label appears exactly once')
+    assert.equal((handout.match(/class="[^"]*\bcallout-answer\b/g) ?? []).length, 18)
+    assert.doesNotMatch(handout, /Synthetic solution/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
