@@ -64,6 +64,7 @@ import type { Editor, TLShapeId, TLDrawShapeSegment } from 'tldraw'
 import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
 import {
+  dotOwner,
   FIGURE_DESCRIPTORS,
   type FigureDescriptor,
   GROUP_COLORS,
@@ -103,14 +104,25 @@ export type StoredDot = DotDatum & { id: string }
  * rather than swallowed — a half-written datum must never silently
  * become a wrong row.
  */
-export function readDots(editor: Editor, shapeId: TLShapeId): StoredDot[] {
+export function readDots(
+  editor: Editor,
+  shapeId: TLShapeId,
+  figKey: string = 'berkeley',
+): StoredDot[] {
   const shape = editor.store.get(shapeId) as { meta?: Record<string, unknown> } | undefined
   const out: StoredDot[] = []
   for (const [key, raw] of Object.entries(shape?.meta ?? {})) {
     if (!key.startsWith('canvasDot_')) continue
     const id = key.slice('canvasDot_'.length)
     try {
-      const v = JSON.parse(String(raw)) as Partial<DotDatum>
+      const v = JSON.parse(String(raw)) as Partial<DotDatum> & { f?: unknown }
+      // WHOSE DATUM THIS IS. Every figure on a page shares one document
+      // shape and therefore one meta namespace, so without this each
+      // resolver would publish the other's dots, then blank them as
+      // off-figure strays. A row written before figures were named has no
+      // `f` and is Berkeley's, which is what keeps already-stored dots
+      // resolving rather than silently emptying on first read.
+      if (dotOwner(v) !== figKey) continue
       const coords = [v.x, v.y, v.w]
       const allNull = coords.every(c => c === null)
       const allNum = coords.every(c => typeof c === 'number' && Number.isFinite(c))
@@ -274,6 +286,13 @@ function attachFigure(
   // half-rename itself and leave a table bound to another figure's rows.
   const marksName = `${fig.ojsName}_marks`
   const tableName = `${fig.ojsName}_live_table`
+  // Labels live on the same document shape as everyone else's, so they are
+  // stamped with the figure too. A bare shapeId is a label written before
+  // figures were named and belongs to Berkeley; without that, syncLabels
+  // would treat the other figure's labels as strays and delete them.
+  const labelOwner = `${shapeId}::${fig.key}`
+  const ownsLabel = (v: unknown) =>
+    v === labelOwner || (fig.key === 'berkeley' && v === shapeId)
 
   const doc = iframe.contentDocument
   if (!doc?.body) return noop
@@ -388,7 +407,7 @@ function attachFigure(
       if (disposed) return
       // A minute of QUIET: only compact when no mark write landed since.
       if (Date.now() - markWriteTs < 60_000) return
-      const dots = readDots(editor, shapeId)
+      const dots = readDots(editor, shapeId, fig.key)
       // Emptied rows still empty after quiet close: drop their keys,
       // then renumber the bound dots 1..n.
       const emptyIds = dots.filter(d => d.x === null).map(d => d.id)
@@ -474,7 +493,7 @@ function attachFigure(
         `[canvas-marks] resolve: ${strokes.length} color-claiming strokes, 0 gated as dots`,
       )
     }
-    const stored = readDots(editor, shapeId)
+    const stored = readDots(editor, shapeId, fig.key)
     const byId = new Map(stored.map(d => [d.id, d]))
     // Emptied slots read as gaps, so a new dab refills the lowest empty
     // j instead of appending past it (observed live: j=3 appended with
@@ -494,10 +513,10 @@ function attachFigure(
     const writes: { key: string; value: string | null }[] = []
     for (const d of dots) {
       const key = dotMetaKey(d.id)
-      const value = JSON.stringify({ x: d.x, y: d.y, xr: d.xr, yr: d.yr, w: d.w, j: js.get(d.id) })
+      const value = JSON.stringify({ x: d.x, y: d.y, xr: d.xr, yr: d.yr, w: d.w, j: js.get(d.id), f: fig.key })
       const prev = byId.get(d.id)
       const prevJson =
-        prev && JSON.stringify({ x: prev.x, y: prev.y, xr: prev.xr, yr: prev.yr, w: prev.w, j: prev.j })
+        prev && JSON.stringify({ x: prev.x, y: prev.y, xr: prev.xr, yr: prev.yr, w: prev.w, j: prev.j, f: fig.key })
       if (prevJson !== value) {
         writes.push({ key, value })
       }
@@ -526,7 +545,7 @@ function attachFigure(
         continue
       }
       confirmedRemovals.delete(s.id)
-      const blank: Record<string, unknown> = { x: null, y: null, w: null, j: s.j }
+      const blank: Record<string, unknown> = { x: null, y: null, w: null, j: s.j, f: fig.key }
       if (Number.isFinite(s.xr)) blank.xr = s.xr
       if (Number.isFinite(s.yr)) blank.yr = s.yr
       writes.push({ key: dotMetaKey(s.id), value: JSON.stringify(blank) })
@@ -647,7 +666,7 @@ function attachFigure(
     for (const shape of editor.getCurrentPageShapes()) {
       if (shape.type !== 'text') continue
       const meta = (shape as { meta?: Record<string, unknown> }).meta
-      if (meta?.['canvasDotLabel'] !== shapeId) continue
+      if (!ownsLabel(meta?.['canvasDotLabel'])) continue
       const id = shape.id as TLShapeId
       const target = want.get(id)
       if (!target) {
@@ -691,7 +710,7 @@ function attachFigure(
           x: target.x,
           y: target.y,
           opacity: 0.5,
-          meta: { canvasDotLabel: shapeId },
+          meta: { canvasDotLabel: labelOwner },
           props: {
             richText: richTextOf(target.j),
             color: 'grey',
@@ -763,7 +782,9 @@ function attachFigure(
     ensureOverlay()
     if (!overlaySvg || !overlayDiv) return
     repositionOverlay()
-    const { pointranges, hlines } = computeAnnotations(dots)
+    const { pointranges, hlines } = fig.annotate
+      ? computeAnnotations(dots)
+      : { pointranges: [], hlines: [] }
     while (overlaySvg.firstChild) overlaySvg.firstChild.remove()
     // Mean points take the guides' own radius: same visual weight as
     // the dots they summarize, measured not assumed.
@@ -893,7 +914,7 @@ function attachFigure(
     anchor.after(panel)
     livePanel = panel as HTMLDivElement
 
-    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId))
+    const currentValue = (): DotRow[] => dotRows(readDots(editor, shapeId, fig.key))
     let lastPushedJson = ''
     const defineFresh = (value: DotRow[]) => {
       try {

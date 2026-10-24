@@ -26,6 +26,7 @@ const {
   CANDY_FIGURE,
   FIGURE_DESCRIPTORS,
   GUIDE_DATA_ROWS,
+  dotOwner,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -298,6 +299,47 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   const names = FIGURE_DESCRIPTORS.map((f: { ojsName: string }) => f.ojsName)
   equal(new Set(sels).size, sels.length, 'selectors are distinct')
   equal(new Set(names).size, names.length, 'ojs names are distinct')
+}
+
+
+// --- same page, both figures: the block cloud-worker found ------------
+// Every figure on a page shares one document shape and therefore one meta
+// namespace. Before per-figure ownership, each resolver read the other's
+// dots, published them under its own OJS name, and then blanked them as
+// off-figure strays. This is that page, as the rows readDots walks.
+{
+  const rows = [
+    // Berkeley's dot, written before figures were named: no `f` at all.
+    { key: 'canvasDot_shape:legacy', v: { x: 1, y: 0, w: 0, j: 1 } },
+    { key: 'canvasDot_shape:b1', v: { x: 0, y: 1, w: 1, j: 2, f: 'berkeley' } },
+    { key: 'canvasDot_shape:c1', v: { x: 7, y: 1, w: 0, j: 1, f: 'candy' } },
+    { key: 'canvasDot_shape:c2', v: { x: 3, y: 0, w: 1, j: 2, f: 'candy' } },
+  ]
+  const forFigure = (k: string) => rows.filter(r => dotOwner(r.v) === k)
+
+  equal(forFigure('berkeley').length, 2, 'berkeley sees its own dot and the legacy one')
+  equal(forFigure('candy').length, 2, 'candy sees only its own two')
+  // The decisive assertions: neither figure sees the other's data.
+  equal(forFigure('berkeley').some(r => r.v.x === 7), false, 'berkeley cannot see candy person 7')
+  equal(forFigure('candy').some(r => r.v.x === 0), false, 'candy cannot see berkeley x=0')
+  // Legacy rows must stay with Berkeley, or already-stored student dots
+  // would vanish from the table on first read after this change.
+  equal(dotOwner({ x: 1, y: 0, w: 0, j: 1 }), 'berkeley', 'untagged row is berkeley')
+  equal(dotOwner({ f: 'candy' }), 'candy', 'tagged row is its figure')
+  equal(dotOwner({ f: 42 }), 'berkeley', 'non-string tag is not an owner')
+}
+
+// Annotations are per figure: Berkeley draws them, Candy does not, because
+// computeAnnotations buckets x at 0.5 and Candy's x is the person 1..10.
+{
+  equal(BERKELEY_FIGURE.annotate, true, 'berkeley annotates')
+  equal(CANDY_FIGURE.annotate, false, 'candy does not')
+  // Show why: every Candy x collapses into one bucket.
+  const asCandy = computeAnnotations([
+    { x: 1, y: 0, w: 0 },
+    { x: 10, y: 1, w: 0 },
+  ])
+  equal(asCandy.pointranges.length, 1, 'candy xs would collapse to a single column')
 }
 
 console.log('canvasMarksInput.test.mts: ok')

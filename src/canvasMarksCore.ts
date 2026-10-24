@@ -296,6 +296,19 @@ export function isDot(
 export const dotMetaKey = (shapeId: string) => `canvasDot_${shapeId}` as const
 
 /**
+ * WHOSE DATUM A STORED ROW IS.
+ *
+ * Every figure on a page shares one document shape and therefore one meta
+ * namespace. Without an owner each resolver would read the other's dots,
+ * publish them under its own OJS name, and then blank them as off-figure
+ * strays. A row written before figures were named carries no `f` and is
+ * Berkeley's — that default is what keeps already-stored student dots
+ * resolving instead of silently emptying on first read.
+ */
+export const dotOwner = (v: { f?: unknown }): string =>
+  typeof v.f === 'string' ? v.f : 'berkeley'
+
+/**
  * One datum: x/y are the LATTICE values (what the table shows, what the
  * means consume); xr/yr keep the raw position (aim evidence — whether
  * people miss or the guides do). Optional for migration: keys written
@@ -469,6 +482,18 @@ export type FigureDescriptor = {
    * marker is simply quiet when it does not match.
    */
   pageMarker?: string
+  /**
+   * Whether the resolver draws its own mean annotations on the figure.
+   *
+   * `computeAnnotations` buckets x into two columns at 0.5 — Berkeley's
+   * departments. Candy's x is the person, 1 to 10, so every dot would fall
+   * in one bucket and the means would be drawn across a layout that does
+   * not exist. Candy's statistics belong in OJS beside the grid, computed
+   * from its rows, which is where the sampling and the estimate already
+   * live. A figure that wants different annotations declares its own; it
+   * does not inherit Berkeley's geometry by default.
+   */
+  annotate: boolean
 }
 
 export const BERKELEY_FIGURE: FigureDescriptor = {
@@ -478,6 +503,7 @@ export const BERKELEY_FIGURE: FigureDescriptor = {
   guideRows: GUIDE_DATA_ROWS,
   lattice: BERKELEY_WARMUP_LATTICE,
   pageMarker: "Berkeley Admissions and Simpson's Paradox",
+  annotate: true,
 }
 
 /**
@@ -510,6 +536,7 @@ export const CANDY_FIGURE: FigureDescriptor = {
     { x: 4, y: 1 },
   ],
   lattice: { x: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], y: [0, 1] },
+  annotate: false,
 }
 
 /** Every figure the resolver will attach to. Order is not significant. */
