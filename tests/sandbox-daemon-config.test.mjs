@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import YAML from 'yaml'
-import { readSandboxDaemonConfig, sandboxDaemonConfigFor } from '../cli/lib/dev-worktree.mjs'
+import { SANDBOX_OPERATOR, readSandboxDaemonConfig, sandboxDaemonConfigFor } from '../cli/lib/dev-worktree.mjs'
+import { applyDaemonGrants, createPermissionLedger } from '../agent-launch/permission-ledger.mjs'
 import { validateDaemonConfigTopLevel } from '../shared/daemon-config-schema.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'sandbox-daemon-config-'))
@@ -39,4 +40,18 @@ test('anything that could point the sandbox daemon elsewhere is refused', () => 
   assert.throws(() => readSandboxDaemonConfig(file('env.yaml', 'environments: { default: live }\n')), /only models, jsonlTranscriptRoots may be set; got environments/)
   assert.throws(() => readSandboxDaemonConfig(file('roots.yaml', 'jsonlTranscriptRoots: [relative/path]\n')), /absolute directory paths/)
   assert.throws(() => readSandboxDaemonConfig(file('list.yaml', '- models\n')), /must be a YAML mapping/)
+})
+
+test('the sandbox operator can spawn in a fresh sandbox; nobody else can', async () => {
+  // What the sandbox daemon does at start and on every welcome: write its
+  // daemon.yaml grants into its own (empty) permission ledger.
+  const ledger = createPermissionLedger(join(dir, 'fleet-daemon.db'))
+  try {
+    applyDaemonGrants(ledger, sandboxDaemonConfigFor('feature/x', 'https://host:5190'))
+    const grant = ledger.grantFor({ id: `fleet:${SANDBOX_OPERATOR}`, human: true })
+    assert.ok(grant.permissionGrant, 'the operator holds a grant')
+    assert.throws(() => ledger.grantFor({ id: 'fleet:bert-p52o', human: true }), /has no daemon permission ledger entry/)
+  } finally {
+    await ledger.close()
+  }
 })

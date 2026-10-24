@@ -109,6 +109,14 @@ const TLS_CERT = join(CONFIG_DIR, 'localhost+2.pem')
 const PREVIEW_PORT_MIN = 5190
 const PREVIEW_PORT_MAX = 5299
 
+// The sandbox's operator: the identity its test browser takes (the viewer URL
+// carries name=, which is for an isolated test browser and nothing else) and
+// the one identity its daemon lets spawn, at the sandbox's own `ops` profile.
+// A fresh sandbox daemon's permission ledger is empty, so without this nobody
+// can start an agent in it; the grant is written by the daemon itself from its
+// generated daemon.yaml and goes with the sandbox.
+export const SANDBOX_OPERATOR = 'sandbox-operator'
+
 // What --sandbox-daemon-config may set. Everything else in the sandbox daemon's
 // config is what keeps it locked to the sandbox server, so it is not overridable.
 const SANDBOX_DAEMON_CONFIG_KEYS = Object.freeze(['models', 'jsonlTranscriptRoots'])
@@ -125,7 +133,7 @@ export function sandboxDaemonConfigFor(branch, base, overrides = {}) {
     },
     regions: { machine: ['**'] },
     profiles: { ops: { read: { allow: ['machine'], deny: [] }, write: { allow: ['machine'], deny: [] } } },
-    grants: { localhost: 'ops' },
+    grants: { localhost: 'ops', [`fleet:${SANDBOX_OPERATOR}`]: 'ops' },
     models: {},
     default: 'ops',
     ...overrides,
@@ -166,7 +174,8 @@ Notes:
   NATS_SERVER or the PATH, on loopback, stopped with the preview. --sandbox
   refuses to start without one, since its daemon reaches the server through it.
   --sandbox-daemon-config FILE adds sandbox-only daemon settings before its daemon
-  starts: a YAML mapping of ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')}. The generated
+  starts: a YAML mapping of ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')}. A sandbox's viewer URL
+  opens as ${SANDBOX_OPERATOR}, the one identity its daemon lets start agents. The generated
   sandbox config mints nothing (models: {}) and reads every transcript root this
   machine has; this is how a sandbox gets models to mint and its own roots.
 `
@@ -1028,8 +1037,12 @@ export async function cmdServeWorktree(args) {
   // A gated preview's URL carries the read token, or it opens to a 401 and the
   // next half hour goes on working out why. Token and project params are the
   // safe ones to hand someone; a `name=` would not be.
-  const url = tokens
-    ? `${viewerUrl(base, previewProject)}${previewProject ? '&' : '?'}token=${tokens.read}`
+  const params = [
+    ...(tokens ? [`token=${tokens.read}`] : []),
+    ...(flags.has('sandbox') ? [`name=${SANDBOX_OPERATOR}`] : []),
+  ]
+  const url = params.length
+    ? `${viewerUrl(base, previewProject)}${previewProject ? '&' : '?'}${params.join('&')}`
     : viewerUrl(base, previewProject)
   const manifest = {
     branch, worktreeDir, base, project: previewProject, port, host: reach.host, kind: reach.kind,
