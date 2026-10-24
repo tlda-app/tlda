@@ -307,7 +307,7 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       if (fingerprint) value.conversation_fingerprint = fingerprint
       if (binding.openaiCloud) value.configured_conversation_fingerprint = binding.openaiCloud.sessionHash
     }
-    if (['ref', 'view'].includes(name)) return value
+    if (['ref', 'view'].includes(name) || (name === 'document_search' && value.isError === true)) return value
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }

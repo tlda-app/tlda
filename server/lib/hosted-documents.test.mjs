@@ -199,3 +199,36 @@ test('view returns a prompt receipt and addresses a failed completion only to it
   assert.match(f.events[0].message, /select what to view/)
   await assert.rejects(f.service.tool(binding, 'view', { project, recipient_id: 'fleet:other' }), /Invalid document arguments/)
 })
+
+
+test('document search preserves reader failures through toolResult and authenticated HTTP', async t => {
+  for (const fixture of [
+    { name: 'missing history', selector: { version: 'b'.repeat(40) }, status: 404, message: 'Historical source not found' },
+    { name: 'missing source revision', selector: { sourceRevision: 'a'.repeat(40) }, status: 404, message: 'Source revision not found' },
+    { name: 'source forbidden after readable metadata', status: 403, message: 'Source read forbidden' },
+    { name: 'oversized single line', source: 'x'.repeat(60001), message: 'exceeds the 60000-character response budget' },
+  ]) {
+    const f = setup(t, { documentRead: true }, { serverFetch: async url => {
+      if (url.includes('/source/') || url.includes('/history/shadow/source?')) {
+        if (fixture.status) throw Object.assign(new Error(fixture.message), { status: fixture.status })
+        return new Response(fixture.source, { headers: { 'X-TLDA-Source-Revision': 'a'.repeat(40) } })
+      }
+      return { mainFile: 'chapter.qmd' }
+    } })
+    const args = { project, query: 'source', ...fixture.selector }
+    const direct = await f.service.toolResult(await f.binding(), 'document_search', args)
+    assert.equal(direct.isError, true, fixture.name)
+    assert.ok(direct.content[0].text.includes(fixture.message), fixture.name)
+    assert.equal(direct.structuredContent, undefined)
+    const app = express(); app.use(createHostedEventsRouter(f.service))
+    const server = app.listen(0, '127.0.0.1')
+    await new Promise(resolve => server.once('listening', resolve)); t.after(() => server.close())
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/mcp/hosted`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': 'document_search' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'document_search', arguments: args, _meta: {
+        'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientInfo': { name: 'source-check', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual((await response.json()).result, { resultType: 'complete', ...direct }, fixture.name)
+  }
+})
