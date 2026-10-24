@@ -117,6 +117,7 @@ import { createHostedEvents } from './lib/hosted-events.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
+import { createCloudLaunch } from './lib/cloud-launch.mjs'
 import { createHostedDocuments } from './lib/hosted-documents.mjs'
 import { hostedCompletionOwner, needsLocalAttachmentCopy } from './lib/hosted-completion-delivery.mjs'
 import { createHostedEventsRouter, requestMetaTracer } from './routes/hosted-events.mjs'
@@ -4115,6 +4116,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
+const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, queueCli: cloudCliQueue, cloudJoin, formatCollisions: formatNameCollisions })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
 app.use(createGitHttpHandler({
@@ -8489,6 +8491,15 @@ async function dispatchFleetWsMessage(ws, msg) {
     // `joined`: the row is already this session's under this machine, so the
     // session logs in without a reservation (which re-sends subscriptions).
     reply({ ok: true, ...identity })
+    return
+  }
+
+  // A new cloud session started under a configured cloud machine's account,
+  // and the agent it joins as; see createCloudLaunch.
+  if (type === 'cloud-launch') {
+    let launched
+    try { launched = await cloudLaunch({ machine: msg.machine, name: msg.name, prompt: msg.prompt }) } catch (e) { error(e.message); return }
+    reply({ ok: true, ...launched })
     return
   }
 

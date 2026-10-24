@@ -3,7 +3,7 @@
 // was given; no cloud session is reached and no model turn runs.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,6 +17,7 @@ import { reportHook } from '../../scripts/claude-cloud-worker/turn-hook.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
+const spawnSyncText = (command, args, options) => spawnSync(command, args, { encoding: 'utf8', timeout: 120000, ...options })
 const WORKER = 'fleet:cloud-worker'
 const SESSION = 'session_wiretest'
 
@@ -37,7 +38,11 @@ async function deployment({ mockDocumentView = false } = {}) {
 const fs = require('node:fs')
 const stdin = fs.readFileSync(0, 'utf8')
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.slice(2), stdin, env: process.env }) + '\\n')
-console.log(JSON.stringify({ ok: true, session_id: process.argv[4], url: 'https://claude.ai/code/' + process.argv[4] }))
+// An existing session is attached to; anything else is a description, and a
+// new session is created. A first prompt containing FAIL is refused.
+if (stdin.includes('FAIL')) { console.log(JSON.stringify({ ok: false, error: 'stand-in refused' })); process.exit(1) }
+const session = /^(?:session|cse)_/.test(process.argv[4]) ? process.argv[4] : 'session_launched' + fs.readFileSync(${JSON.stringify(calls)}, 'utf8').split('\\n').filter(Boolean).length
+console.log(JSON.stringify({ ok: true, session_id: session, url: 'https://claude.ai/code/' + session }))
 `)
   chmodSync(join(bin, 'claude'), 0o755)
   const probe = createServer(); await new Promise(done => probe.listen(0, '127.0.0.1', done))
@@ -322,42 +327,77 @@ test('hosted view completions notify by owner policy and return inline images', 
   }
 })
 
-test('a worker minted with `tlda agent mint-cloud` is woken through its binding and claimed by its first contact', { timeout: 90000 }, async () => {
+test('`tlda agent mint-cloud` starts a session under the machine account, names its agent, and the session joins as it', { timeout: 120000 }, async () => {
   const d = await deployment()
+  const { spawn } = await import('node:child_process')
+  const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
+  const MACHINE = 'claude-cloud-wire'
+  const children = []
+  const cli = (...args) => spawnSyncText(process.execPath, [join(repo, 'cli/tlda.mjs'), 'agent', 'mint-cloud', ...args], { cwd: repo, env: d.env })
   try {
-    d.configure(null)
-    await d.seed(store => store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true }))
-    await d.start()
-    const minted = execFileSync(process.execPath, [join(repo, 'cli/tlda.mjs'), 'agent', 'mint-cloud', 'cloud-worker', '--session', 'cse_wiretest'], { cwd: repo, env: d.env, encoding: 'utf8', timeout: 30000 })
-    const fleetId = minted.match(/as (fleet:[\w-]+)\./)?.[1]
-    assert.ok(fleetId, minted)
-    assert.match(minted, new RegExp(`recipientId: ${fleetId}\\n\\s+hostedThreadId: ${SESSION}`), 'the printed binding names the minted id and the session')
-    await d.stop()
+    d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
     await d.seed(async store => {
-      const row = await store.getAgent(fleetId)
-      assert.equal(row.human, false); assert.equal(row.metadata?.shell, true)
-      assert.equal(await store.getAgentDaemonRoute?.(fleetId) ?? null, null, 'a cloud worker has no daemon route')
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+      await store.upsertAgent({ id: 'fleet:holder', friendly_name: 'taken-name', human: false, dead: false })
+    })
+    const rpc = await d.start()
+
+    const launched = cli('launched-worker', '--machine', MACHINE, '--prompt', 'Your first task.')
+    assert.equal(launched.status, 0, launched.stderr + launched.stdout)
+    const [call] = d.recorded()
+    assert.deepEqual(call.argv, ['-p', '--cloud', 'tlda launched-worker', '--output-format', 'json'])
+    assert.equal(call.stdin, 'Your first task.')
+    assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
+    const session = 'session_launched1', id = cloudSessionFleetId(session)
+    assert.match(launched.stdout, new RegExp(`Launched launched-worker as ${id} in https://claude.ai/code/${session}`))
+    await d.seed(async store => {
+      const row = await store.getAgent(id)
+      assert.equal(row.friendly_name, 'launched-worker')
+      assert.equal(row.metadata.cloud_session_id, session)
+      assert.equal(row.metadata.cloud_machine, MACHINE)
     })
 
-    // The operator adds the printed binding and restarts.
-    d.configure([d.binding(fleetId)])
-    const rpc = await d.start()
-    const sent = await rpc('chat', { from: 'fleet:test-sender', to: fleetId, message: 'First task.', _tempId: 'minted-first' })
-    const [call] = await d.waitForCalls(1)
-    assert.ok(call, 'a minted, bound worker was never woken:\n' + d.log())
-    assert.equal(parseCloudNotice(call.stdin).eventId, sent.event_ids[0])
+    // The session's own join finds the launched row and keeps its name.
+    const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: join(d.state, 'home'), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: session, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
+    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
+    children.push(child)
+    let joined = null
+    for (let i = 0; i < 200 && !joined; i++) {
+      joined = await d.seed(async store => { const route = await store.getAgentDaemonRoute(id); const agent = await store.getAgent(id); return route && !agent.metadata.shell ? { route, agent } : null })
+      if (!joined) await sleep(100)
+    }
+    assert.ok(joined, 'the launched session never joined')
+    assert.match(child.stderrText, new RegExp(`joined as ${id}`))
+    assert.equal(joined.agent.friendly_name, 'launched-worker')
+    assert.equal(joined.route.daemon_key, `${MACHINE}:cloud`)
+    const chat = await rpc('chat', { from: 'fleet:test-sender', to: 'launched-worker', message: 'Second task.', _tempId: 'launched-chat' })
+    const calls = await d.waitForCalls(2)
+    assert.deepEqual(calls[1].argv, ['-p', '--cloud', session, '--output-format', 'json'])
+    assert.equal(parseCloudNotice(calls[1].stdin).eventId, chat.event_ids[0])
 
-    // The worker's first authenticated contact is its login: the shell is claimed.
-    const bridge = createHostedBridge({ server: d.base, recipient: fleetId, thread: SESSION, token: d.env.CLOUD_WORKER_TOKEN })
-    await bridge.handle({ method: 'initialize', params: { protocolVersion: '2025-06-18' } })
-    const inbox = (await bridge.handle({ method: 'tools/call', params: { name: 'inbox', arguments: {} } })).structuredContent
-    assert.ok(inbox.messages.some(row => row.id === sent.event_ids[0]))
-    await d.stop()
-    await d.seed(async store => assert.equal((await store.getAgent(fleetId)).metadata?.shell ?? null, null, 'first contact must clear the reserved shell'))
+    // Refusals start no session.
+    for (const [args, pattern] of [
+      [['other-worker', '--machine', 'claude-cloud-typo', '--prompt', 'x'], /"claude-cloud-typo" is not a configured cloud machine \(server.yaml cloudMachines: claude-cloud-wire\)/],
+      [['taken-name', '--machine', MACHINE, '--prompt', 'x'], /name "taken-name" is unavailable/],
+      [['other-worker', '--machine', MACHINE], /Usage: tlda agent mint-cloud/],
+    ]) {
+      const refused = cli(...args)
+      assert.notEqual(refused.status, 0)
+      assert.match(refused.stderr + refused.stdout, pattern)
+    }
+    assert.equal(d.recorded().length, 2, 'a refused launch never reaches the CLI')
+    const failed = cli('failed-worker', '--machine', MACHINE, '--prompt', 'FAIL please')
+    assert.notEqual(failed.status, 0)
+    assert.match(failed.stderr + failed.stdout, /did not report a new session \(exit 1; stdout "\{\\"ok\\":false,\\"error\\":\\"stand-in refused\\"\}\\n"; stderr ""\)/)
+    await d.seed(async store => assert.deepEqual(await store.getLiveAgentsByFriendlyName('failed-worker'), [], 'a failed launch claims no row'))
   } catch (error) {
-    error.message += '\nDisposable unified-server log:\n' + d.log()
+    error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error
-  } finally { await d.cleanup() }
+  } finally {
+    for (const child of children) child.kill('SIGTERM')
+    await d.cleanup()
+  }
 })
 
 test('one owner token routes two sessions, preserves the old seat and refuses unknown or absent sessions', { timeout: 60000 }, async () => {

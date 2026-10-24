@@ -84,7 +84,7 @@ import { createLocalAgentLedger } from '../agent-launch/local-agent-ledger.mjs'
 import { MintStore } from '../daemon/mint-store.mjs'
 import { sessionRuntimeState, terminateTmuxSession } from '../agent-launch/tmux.mjs'
 import { NO_CAP, agentCapCommandPlan, awakeLocalAgentBindings } from '../daemon/agent-cap.mjs'
-import { wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
+import { wsCloudLaunch, wsMintShell, wsReserveShell } from '../agent-launch/register.mjs'
 import { resolveRuntimeRootForEnv } from '../shared/runtime-root.mjs'
 import { projectWorldsPath, readProjectWorlds, writeProjectWorld } from '../shared/project-worlds.mjs'
 import { exactTmuxTarget, exactTmuxWindowTarget } from '../shared/tmux-target.mjs'
@@ -284,7 +284,7 @@ COMMAND_HELP.config += '\n\n  On the installed iMac role, --only imac-role --fro
 // Flags that take a value (--flag value). All others are boolean.
 const VALUE_FLAGS = new Set([
   'server', 'dir', 'title', 'main', 'debounce', 'token', 'format',
-  'session', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
+  'session', 'prompt', 'target', 'timeout', 'id', 'worktree', 'port', 'browser',
   'model', 'cwd', 'effort', 'mode', 'name', 'kind',
   'agent-id', 'policy', 'permissions', 'machine', 'limit', 'poll', 'config',
   'label', 'plist', 'only', 'version', 'project', 'repo', 'into', 'from', 'source-owner',
@@ -6592,7 +6592,7 @@ Usage:
   tlda agent cap [N|none]              ceiling on agents awake on this box; no argument reads it
   tlda agent mint <name> [--model model] [--cwd path] [--permissions <profile>]
   tlda agent enlist --kind <codex|claude> <session-id> [name] [--permissions <profile>]
-  tlda agent mint-cloud <name> [--session <session-id>]
+  tlda agent mint-cloud <name> --machine <cloud-machine> --prompt <text>
   tlda agent message <agent> <text>    break-glass; this machine only, see below
   tlda agent wake <agent> [--model model] [--permissions <profile>]
   tlda agent reanimate <agent>
@@ -6610,9 +6610,9 @@ mint starts a FRESH agent; enlist adopts an already-running external session (ki
 required); wake brings back an existing hibernating agent. All are local-operator gated
 by machine access, and write the child grant to the daemon ledger.
 
-mint-cloud mints only the identity of a Claude cloud worker: no process, no daemon
-route. It is woken through the hostedEvents binding it prints, and its first
-authenticated contact with /mcp/hosted completes it. See docs/claude-cloud-workers.md.
+mint-cloud starts a new Claude cloud session under a server.yaml cloudMachines
+account, with --prompt as its first turn, and names the agent it joins as. The
+session joins the fleet by itself when it starts. See docs/claude-cloud-workers.md.
 
 message is BREAK-GLASS and does two things, one of which does not work yet:
   It DOES reach an agent on this machine when the server is unreachable, because it
@@ -7166,28 +7166,14 @@ async function cmdAgentModels() {
 
 // A cloud worker's identity: minted like any agent, with its subscriptions, but
 // no daemon route and no process. Its route is the hostedEvents binding.
-async function mintCloudAgent(name, session) {
-  if (!name) {
-    console.error(red('Usage: tlda agent mint-cloud <name> [--session <session-id>]'))
+async function mintCloudAgent(name, machine, prompt) {
+  if (!name || !machine || !prompt) {
+    console.error(red('Usage: tlda agent mint-cloud <name> --machine <cloud-machine> --prompt <text>'))
     process.exit(1)
   }
-  if (session && !/^(?:session|cse)_[A-Za-z0-9]+$/.test(session)) {
-    console.error(red(`--session must be a cloud session id (session_…); got ${JSON.stringify(session)}`))
-    process.exit(1)
-  }
-  const reserved = await wsMintShell({ name, kind: 'claude', failIfNotFresh: true })
-  const fleetId = reserved?.server_agent_id || reserved?.agent?.id
-  if (!fleetId) throw new Error(`mint-shell for ${name} returned no fleet id: ${JSON.stringify(reserved)}`)
-  const thread = session ? session.replace(/^cse_/, 'session_') : '<cloud session id, session_…>'
-  console.log(`Minted ${reserved.assigned_name || name} as ${fleetId}. Until a binding names it, nothing can wake it.
-Add to server.yaml under hostedEvents.bindings, then restart the server:
-
-    - recipientId: ${fleetId}
-      hostedThreadId: ${thread}
-      tokenEnv: <variable holding its token>
-      claudeCloud:
-        mode: cli
-        accountContext: <Claude config directory logged in as the session owner>`)
+  const launched = await wsCloudLaunch({ machine, name, prompt })
+  console.log(`Launched ${launched.name} as ${launched.agent_id} in ${launched.session_url}
+It joins the fleet when the session starts.`)
 }
 
 async function cmdAgent() {
@@ -7201,7 +7187,7 @@ async function cmdAgent() {
     case 'ls':        await listFleetAgents(); break
     case 'mint':      await runFleetSpawn(agentMintArgs(process.argv.slice(4))); break
     case 'enlist':    await runFleetSpawn(agentEnlistArgs(process.argv.slice(4))); break
-    case 'mint-cloud': await finishCliOperation('agent mint-cloud', () => mintCloudAgent(getPositional(1), getFlag('session'))); break
+    case 'mint-cloud': await finishCliOperation('agent mint-cloud', () => mintCloudAgent(getPositional(1), getFlag('machine'), getFlag('prompt'))); break
     case 'wake':      await runFleetSpawn(process.argv.slice(4)); break
     case 'reanimate': await finishCliOperation('agent reanimate', () => reanimateAgentCommand(getPositional(1))); break
     case 'move':      await finishCliOperation('agent move', cmdAgentMove); break

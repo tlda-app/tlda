@@ -16,11 +16,11 @@ export function cliEnvironment(accountContext, environment = process.env) {
 // binary as an array, the notice on stdin; nothing passes through a shell.
 export function createCliQueue({ command = 'claude', run = execFile, environment = process.env, timeoutMs = 60000 } = {}) {
   return ({ accountContext, argv, stdin }) => new Promise((resolve, reject) => {
-    const child = run(command, argv, { env: cliEnvironment(accountContext, environment), timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+    const child = run(command, argv, { env: cliEnvironment(accountContext, environment), timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       // A nonzero exit is the CLI's answer and the dispatcher judges it. Only a
       // process that never produced one (not found, killed) is an error.
       if (error && typeof error.code !== 'number') return reject(error)
-      resolve({ stdout: String(stdout), exitCode: error ? error.code : 0 })
+      resolve({ stdout: String(stdout), stderr: String(stderr ?? ''), exitCode: error ? error.code : 0 })
     })
     child.stdin.end(stdin)
   })

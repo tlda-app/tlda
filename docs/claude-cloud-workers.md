@@ -70,6 +70,21 @@ session sits between turns. A cloud route whose row carries no session, or whose
 route names a machine other than the one it joined under, fails with that
 reason.
 
+To start a new worker from tlda instead of from claude.ai:
+
+```sh
+tlda agent mint-cloud <name> --machine claude-cloud-example --prompt "<first task>"
+```
+
+The server runs `claude -p --cloud "tlda <name>" --output-format json` under the
+machine's account context, with the prompt on stdin, and claims the agent the
+new session will join as, under `<name>`. It prints the agent id and the session
+URL. The session joins as above when it starts, which needs an account default
+environment that sets `TLDA_CLOUD_MACHINE` and runs `setup.sh`. A refusal
+(unconfigured machine, a name already held) starts no session, and a CLI that
+reports no new session claims no row; the error carries its exit status and
+output.
+
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:
 
@@ -91,19 +106,8 @@ are not on the tailnet, such as ChatGPT conversations.
 
 ## Configuration
 
-Create the worker's identity first, from a machine with the operator's tlda
-configuration:
-
-```sh
-tlda agent mint-cloud <name> --session <cloud session id>
-```
-
-It mints an ordinary `claude`-kind agent with the mint subscriptions, as a
-reserved shell with no daemon route and no process, and prints the binding
-below with the new fleet id filled in. Until that binding is in place nothing
-can wake it. The worker's first authenticated request to `/mcp/hosted`, which
-its bridge makes at startup, claims the shell the way `login` claims a daemon
-agent's.
+This section describes the binding route that existing hosted workers still
+use until they migrate. A new worker joins as above and needs none of it.
 
 A Claude cloud worker is an ordinary `hostedEvents` binding in deployment-owned
 `server.yaml` with a `claudeCloud` route. Its `hostedThreadId` is the cloud
@@ -270,8 +274,8 @@ token and the tailnet enrollment before starting.
    ```
 
    The probe appears in the worker session as a message.
-2. **Identity.** `tlda agent mint-cloud <name> --session <session id>`; keep the
-   printed binding.
+2. **Identity.** The worker's existing agent row; a binding is not used for a
+   new worker, which joins under its session (see above).
 3. **Token.** Generate at least 32 random bytes (`openssl rand -hex 32`) and give
    the server process the value under the binding's `tokenEnv`, through the
    deployment's secret mechanism.
