@@ -15,6 +15,7 @@ import {
 } from './build-queue-label.mjs'
 import { useFleetEvents } from '../fleet-data-adapter'
 import { getAgents } from '../fleet/fleet-data.mjs'
+import { latestProjectBuildCard, projectBuildLogUrl } from './build-panel-diagnostics.mjs'
 import './BuildProgressPill.css'
 
 function timeLabel(timestamp: number) {
@@ -59,6 +60,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   // file, and then a bespoke signal:source-activity broadcast that was a second
   // push mechanism beside the one already here. Both are deleted.
   const events = useFleetEvents()
+  const buildCard = useMemo(() => latestProjectBuildCard(events, document.name), [events, document.name])
   const sourceActivity = useMemo(() => {
     if (!sourceFile) return null
     const agents = getAgents() || []
@@ -75,7 +77,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
         case 'compiling':  label = 'compiling';  break
         case 'converting': break
         case 'hot':        break
-        case 'done':       label = 'compiling'; detail = `done ${signal.detail || ''}`.trim(); break
+        case 'done':       label = 'done'; break
         case 'failed':     label = 'failed';     break
       }
       if (signal.phase === 'compiling' && signal.detail) setRawLine(signal.detail)
@@ -162,20 +164,18 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   // presence; live legacy state (churn, editing) wins over a stale result;
   // the stale result still shows rather than nothing, keeping the Last
   // section and its panel one glance away.
-  const label = queueSummary || legacy || lastCompact
+  const label = queueSummary || legacy || lastCompact || buildCard?.label
   if (!label) return null
 
-  const sections = hasQueue
-    ? queueDetailSections({ current: queue.current, last: queue.last })
-    : null
+  const sections = queueDetailSections({ current: queue.current, last: queue.last })
 
   return (
     <>
       <span
-        className={'build-progress-text' + (hasQueue ? ' clickable' : '')}
+        className="build-progress-text clickable"
         onPointerDown={e => e.stopPropagation()}
-        onClick={hasQueue ? () => setShowQueue(shown => !shown) : undefined}
-        title={hasQueue ? 'Build queue — click for Now / Next / Last result' : undefined}
+        onClick={() => setShowQueue(shown => !shown)}
+        title="Build queue — click for status, diagnostics and log"
       >
         {label}
       </span>
@@ -185,6 +185,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
           ref={queuePanelRef}
           onPointerDown={e => e.stopPropagation()}
         >
+          {hasQueue && <>
           <div className="build-queue-section">Now</div>
           {sections.now.lines.map((line, i) => (
             <div key={`now-${i}`} className="build-queue-item">{line}</div>
@@ -197,12 +198,22 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
           {sections.last.lines.map((line, i) => (
             <div key={`last-${i}`} className="build-queue-item">{line}</div>
           ))}
+          </>}
           {rawLine && (
             <>
-              <div className="build-queue-section">Diagnostics</div>
+              <div className="build-queue-section">Latest compiler output</div>
               <div className="build-queue-item diagnostic">{rawLine}</div>
             </>
           )}
+          {buildCard && (
+            <>
+              <div className="build-queue-section">Latest recorded build card · {new Date(buildCard.timestamp).toLocaleString()}</div>
+              <div className="build-queue-item">{buildCard.markdown}</div>
+            </>
+          )}
+          <div className="build-queue-item">
+            <a href={projectBuildLogUrl(document.name)} target="_blank" rel="noopener noreferrer">Current project build log and status (JSON)</a>
+          </div>
         </div>
       )}
     </>
