@@ -57,11 +57,11 @@ test('TOC requests and identity settings retain their panel lifetimes', () => {
   assert.match(prefs, /<IdentitySectionBody[^>]+identityContent=\{identityContent\}[^>]+accountAdditions=\{accountAdditions\}/)
   const toc = read('src/classroom/ClassroomTocTab.tsx')
   assert.match(toc, /const tocProjectName = doc\?\.projectName/)
-  assert.match(toc, /if \(!courseId\) return/)
+  assert.match(toc, /if \(!courseId \|\| studentWorkAssignment\) return/)
   assert.match(toc, /if \(cancelled\) return/)
   assert.match(toc, /setHomeworkPages\(EMPTY_HOMEWORK\)/)
   assert.match(toc, /window.removeEventListener\(CLASSROOM_SESSION_READY, refresh\)/)
-  assert.match(toc, /\[tocProjectName, publicationEnabled, publication\.pages\]/)
+  assert.match(toc, /\[tocProjectName, publicationEnabled, publication\.pages, studentWorkAssignment\]/)
 })
 
 test('editor slots preserve document remounts and marking states', () => {

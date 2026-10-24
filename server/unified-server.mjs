@@ -6690,6 +6690,9 @@ app.get('/{*path}', async (req, res) => {
     // so this can't throw here; if server.yaml were edited to something invalid
     // while running, the page erroring loud is the correct, predictable behavior.
     const cfg = configForRequest(req)
+    // StudentWork loads the submitted and solution documents from the store.
+    // This chooses their metadata source, not permission to read either one.
+    if (req.query?.workspace === 'classroom-work') cfg.pages = 'store'
     // A course entry names a stored handout project after the normal transfer
     // redemption. Its pages come from that store, not the published file index.
     // Bare publication entries retain the deployment's existing document mode.

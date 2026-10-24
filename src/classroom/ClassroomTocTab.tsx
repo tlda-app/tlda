@@ -1,9 +1,9 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { ProjectContext } from '../PanelContext'
 import { TocTab } from '../panels/TocTab'
-import { PAGES_FROM } from '../activeConfig'
+import { PAGES_FROM, STORE_HTTP } from '../activeConfig'
 import { FILES_BASE } from '../pageSource'
-import { classroomApi } from './api'
+import { classroomApi, type Assignment } from './api'
 import { isClassroomSurface } from './classroomSurface'
 import { returnedHomeworkHref } from './returnedHomeworkLink'
 import { publishedSolutionForAssignment } from './assignmentMatch'
@@ -13,7 +13,7 @@ import { CLASSROOM_SESSION_READY } from './privateTransport'
 type HomeworkEntry = { assignmentId: string; returned: boolean; returnedHref: string | null }
 const EMPTY_HOMEWORK: ReadonlyMap<string, HomeworkEntry> = new Map<string, HomeworkEntry>()
 
-export function ClassroomTocTab({ query = '' }: { query?: string }) {
+export function ClassroomTocTab({ query = '', studentWorkAssignment }: { query?: string; studentWorkAssignment?: Assignment }) {
   const doc = useContext(ProjectContext)
   // Which book pages are homework. Setup records the rendered page path on its
   // assignment, so a flat Quarto book can join a TOC chapter to the student's
@@ -21,7 +21,7 @@ export function ClassroomTocTab({ query = '' }: { query?: string }) {
   const [homeworkPages, setHomeworkPages] = useState<ReadonlyMap<string, HomeworkEntry>>(EMPTY_HOMEWORK)
   const [homeworkHandout, setHomeworkHandout] = useState<{ project: string; entry: HomeworkEntry } | null>(null)
   const tocProjectName = doc?.projectName
-  const publicationEnabled = PAGES_FROM === 'files' && isClassroomSurface()
+  const publicationEnabled = !studentWorkAssignment && PAGES_FROM === 'files' && isClassroomSurface()
   const publication = usePublicationPageInfo(publicationEnabled)
   const publicationFiles = useMemo(() => publication.pages?.map(page => page.file ?? '') ?? [], [publication.pages])
   const unavailableReturnedLink = publication.loading ? 'Loading returned homework link…'
@@ -33,7 +33,7 @@ export function ClassroomTocTab({ query = '' }: { query?: string }) {
     // rows a reader actually sees were never even looked up. The real gate is
     // the classroom credential below: no `?course=`, no fetch, unchanged.
     const courseId = new URLSearchParams(window.location.search).get('course')
-    if (!courseId) return
+    if (!courseId || studentWorkAssignment) return
     let cancelled = false
     const refresh = () => { void classroomApi.assignments(courseId)
       .then(({ assignments }) => {
@@ -73,12 +73,23 @@ export function ClassroomTocTab({ query = '' }: { query?: string }) {
     refresh()
     window.addEventListener(CLASSROOM_SESSION_READY, refresh)
     return () => { cancelled = true; window.removeEventListener(CLASSROOM_SESSION_READY, refresh) }
-  }, [tocProjectName, publicationEnabled, publication.pages])
+  }, [tocProjectName, publicationEnabled, publication.pages, studentWorkAssignment])
+
+  // StudentWork explicitly loads store documents, even in a files-mode shell.
+  // Its returned marks belong to the assignment's solution page in that store,
+  // not to a publication manifest guessed from the shell's root.
+  const returnedPath = studentWorkAssignment?.submission?.gradingStatus === 'returned'
+    ? returnedHomeworkHref(window.location.href, studentWorkAssignment, studentWorkAssignment.courseId)
+    : null
+  const returnedLink = returnedPath ? new URL(returnedPath, STORE_HTTP || window.location.origin).href : null
 
   return <>
+    {studentWorkAssignment?.submission?.gradingStatus === 'returned' && (returnedLink
+      ? <a href={returnedLink} aria-label="Open your returned homework">Open your returned homework</a>
+      : <div role="status">No solution page is recorded for your returned homework.</div>)}
     {publication.loading && <div role="status">Loading returned homework links…</div>}
     {publication.error && <div role="alert">{publication.error} <button type="button" onClick={publication.retry}>Retry loading homework links</button></div>}
-    <TocTab query={query} singlePageOutline={isClassroomSurface()} pageFilesOverride={publicationEnabled ? publicationFiles : undefined} rowAddition={(key, row) => {
+    <TocTab query={query} singlePageOutline={!!studentWorkAssignment || isClassroomSurface()} pageFilesOverride={publicationEnabled ? publicationFiles : undefined} rowAddition={(key, row) => {
       // Only this explicitly bound handout's chapter rows use the project join.
       // A delayed result cannot decorate a different mounted document.
       const handoutHomework = row && !row.targetFile && row.level === 'chapter'

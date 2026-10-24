@@ -187,6 +187,7 @@ export function StudentWork() {
       <ApplicationDocumentEditor
         key={submission.contentRef}
         document={document}
+        studentWorkAssignment={assignment ? { ...assignment, submission } : undefined}
         roomId={`doc-${submission.contentRef}`}
         onEditorMount={setWorkEditor}
         onEditorRelease={released => setWorkEditor(current => (current === released ? null : current))}

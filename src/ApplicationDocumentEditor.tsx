@@ -10,6 +10,7 @@ import { isClassroomSurface } from './classroom/classroomSurface'
 import { WorkspaceDocumentControls, WorkspaceDocumentPills, WorkspaceDocumentOverlays } from './workspace/WorkspaceDocumentControls'
 import { WorkspaceIdentitySettings } from './workspace/WorkspaceIdentitySettings'
 import { ClassroomDocumentControls, ClassroomDocumentPills, ClassroomDocumentOverlays, ClassroomIdentitySettings } from './classroom/ClassroomDocumentControls'
+import type { Assignment } from './classroom/api'
 import { ClassroomTocTab } from './classroom/ClassroomTocTab'
 import { ClassroomDeviceTransferSettings } from './classroom/ClassroomDeviceTransfer'
 import { useMarkedExerciseHtmlAlignment } from './classroom/useMarkedExerciseHtmlAlignment'
@@ -17,10 +18,12 @@ import { useSolutionChapterMarking } from './classroom/useSolutionChapterMarking
 import { MarkingSticky } from './classroom/MarkingSticky'
 import type { DocumentControls } from './documentControls'
 
-export interface ApplicationDocumentEditorProps extends Omit<SvgDocumentEditorProps, 'controls' | 'appDocumentRoute'> {}
+export interface ApplicationDocumentEditorProps extends Omit<SvgDocumentEditorProps, 'controls' | 'appDocumentRoute'> {
+  studentWorkAssignment?: Assignment
+}
 
 /** Route policy is resolved above the shared editor; credential and layer mechanics are unchanged. */
-export function ApplicationDocumentEditor({ onEditorMount, ...props }: ApplicationDocumentEditorProps) {
+export function ApplicationDocumentEditor({ onEditorMount, studentWorkAssignment, ...props }: ApplicationDocumentEditorProps) {
   const { document } = props
   const editorRef = useRef<Editor | null>(null)
   const [editorMounted, setEditorMounted] = useState(0)
@@ -39,7 +42,7 @@ export function ApplicationDocumentEditor({ onEditorMount, ...props }: Applicati
     useSolutionChapterMarking(document, editorMounted)
 
   const panel = <DocumentPanel
-    documentTab={query => <ClassroomTocTab query={query} />}
+    documentTab={query => <ClassroomTocTab query={query} studentWorkAssignment={studentWorkAssignment} />}
     projectTab={query => isClassroomSurface() ? null : <ProjectTab query={query} />}
     prefsTab={query => <PrefsTab query={query}
       identityContent={() => isClassroomSurface() ? <ClassroomIdentitySettings /> : <WorkspaceIdentitySettings />}
