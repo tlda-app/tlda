@@ -139,6 +139,13 @@ const FENCE_SECRET_PATTERNS = [
   '**/.env.test',
   '**/*.key', '**/*.pem', '**/*.p12', '**/*.pfx',
 ]
+// Name-only secret patterns do not apply under the temp roots: agents create,
+// read and delete `.env`, `*.pem` and `*.key` there freely (pip extracts its
+// CA bundle to TMPDIR; tests write disposable `.env` files). Located secrets
+// and the credentials tree are outside temp and stay denied everywhere.
+function isNameOnlyPattern(pattern) {
+  return String(pattern).startsWith('**/')
+}
 const FENCE_DENY_READ = [...FENCE_SECRET_PATTERNS]
 const FENCE_DENY_WRITE = [
   ...FENCE_SECRET_PATTERNS,
@@ -274,6 +281,10 @@ export function fenceSettings(policy, { api, dnsAlias, env = process.env } = {})
       allowWrite,
       denyWrite,
       readExceptions,
+      nameExempt: {
+        roots: FENCE_TEMP_ROOTS,
+        patterns: uniqueSorted([...FENCE_SECRET_PATTERNS, ...(policy.deny_read_roots || [])].filter(isNameOnlyPattern)),
+      },
     },
     command: {
       deny: String(policy.git) === 'write' ? [] : FENCE_COMMAND_DENY,

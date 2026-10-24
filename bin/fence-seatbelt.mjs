@@ -137,12 +137,37 @@ function isFleetDbPattern(pattern) {
   return stripGlobSuffix(pattern).includes('/.config/tlda/fleet.db')
 }
 
-function denyBlock(operation, roots) {
+// A root as a location filter: the root itself and everything below it.
+// Literal roots become subpaths; globbed ones (/var/folders/*/*/T) a regex.
+function rootMatcher(root) {
+  const base = stripGlobSuffix(root)
+  if (!/[*?[\]]/.test(base)) return `(subpath ${sbplString(path.resolve(base))})`
+  return `(regex #${sbplRegexString(`${globToRegex(base).slice(0, -1)}(/.*)?$`)})`
+}
+
+// Name-only secret patterns (`**/*.pem`, `**/.env`) say nothing about where a
+// secret lives, so under the temp roots they refused pip's own CA bundle and
+// every disposable test `.env`. A pattern listed in nameExempt.patterns is
+// rendered as "matches, and is not under any nameExempt.roots"; located
+// denies (~/.ssh/id_*, the credentials tree) are untouched and hold
+// everywhere.
+function denyMatcher(pattern, exempt) {
+  const matcher = pathPatternMatcher(pattern)
+  if (!exempt.patterns.has(pattern) || !exempt.roots.length) return matcher
+  return `(require-all ${matcher} ${exempt.roots.map((root) => `(require-not ${root})`).join(' ')})`
+}
+
+function nameExemption(filesystem) {
+  const spec = filesystem.nameExempt || {}
+  return { roots: unique((spec.roots || []).map(rootMatcher)), patterns: new Set(spec.patterns || []) }
+}
+
+function denyBlock(operation, roots, exempt = nameExemption({})) {
   const patterns = unique(roots || []).filter((pattern) => !isFleetDbPattern(pattern))
   if (!patterns.length) return ''
   return [
     `(deny ${operation}`,
-    ...patterns.map((pattern) => `  ${pathPatternMatcher(pattern)}`),
+    ...patterns.map((pattern) => `  ${denyMatcher(pattern, exempt)}`),
     ')',
   ].join('\n')
 }
@@ -181,9 +206,10 @@ export function buildSeatbeltProfile(settings) {
     lines.push(`(allow file-write* ${allowWrite.map(writeRootMatcher).join(' ')} (literal ${sbplString(DEV_NULL)}))`)
   }
 
-  const denyRead = denyBlock('file-read* file-write*', filesystem.denyRead || [])
+  const exempt = nameExemption(filesystem)
+  const denyRead = denyBlock('file-read* file-write*', filesystem.denyRead || [], exempt)
   if (denyRead) lines.push(denyRead)
-  const denyWrite = denyBlock('file-write*', filesystem.denyWrite || [])
+  const denyWrite = denyBlock('file-write*', filesystem.denyWrite || [], exempt)
   if (denyWrite) lines.push(denyWrite)
   lines.push(`(deny file-write* ${pathPatternMatcher(FLEET_DB_DENY)})`)
   // Last match wins in SBPL, so the CA re-allow goes last: reads of the
