@@ -113,17 +113,6 @@ test('the one-time migration records each Claude binding on its own row, and cha
   const again = []
   await migrateHostedBindings({ serverConfig, fleetStore: store, apply: true, log: line => again.push(line) })
   assert.match(again[0], /fleet:pm session_pmsession: already recorded/)
-  // Rollback clears exactly what was recorded and leaves other records alone.
-  const { revertHostedBindings } = await import('../../scripts/claude-cloud-worker/migrate-hosted-bindings.mjs')
-  const plan = await revertHostedBindings({ serverConfig, fleetStore: store, log: () => {} })
-  assert.equal((await store.getAgent('fleet:pm')).metadata.cloud_session_id, 'session_pmsession', 'the revert plan changes nothing')
-  assert.deepEqual(plan.map(row => [row.recipientId, row.problem]), [['fleet:pm', null], ['fleet:other', '0 cloudMachines entries use account context /accounts/unconfigured'],
-    ['fleet:elsewhere', "row records cloud_session_id=session_previous cloud_machine=claude-cloud-a, not this binding's"]])
-  await revertHostedBindings({ serverConfig, fleetStore: store, apply: true, log: () => {} })
-  assert.equal((await store.getAgent('fleet:pm')).metadata.cloud_session_id ?? null, null)
-  assert.equal((await store.getAgent('fleet:pm')).metadata.cloud_machine ?? null, null)
-  assert.equal((await store.getAgent('fleet:elsewhere')).metadata.cloud_session_id, 'session_previous')
-  assert.deepEqual(await cloud.identity('session_pmsession', 'claude-cloud-a'), { agent_id: cloudSessionFleetId('session_pmsession'), joined: false })
 })
 
 test('the migration command needs an explicit existing database and its dry run writes nothing', async () => {

@@ -583,3 +583,34 @@ test('a first join interrupted after its claim is completed by the next start, n
     await d.cleanup()
   }
 })
+
+test('rollback: a migrated row whose binding is restored wakes through the binding, not the cloud route', { timeout: 60000 }, async () => {
+  const d = await deployment()
+  const MACHINE = 'claude-cloud-wire', ROW = 'fleet:rolled-back', SESSION_R = 'session_rolledback'
+  try {
+    d.configure([d.binding(ROW, SESSION_R)], { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
+    await d.seed(async store => {
+      // As migration and a join leave it: session and machine recorded, route set.
+      await store.upsertAgent({ id: ROW, friendly_name: 'rolled-back', human: false, dead: false, metadata: { kind: 'claude', cloud_session_id: SESSION_R, cloud_machine: MACHINE, mintSubscriptionsWrittenAt: '2026-10-23T00:00:00.000Z' } })
+      await store.setAgentDaemonRoute(ROW, `${MACHINE}:cloud`)
+      await store.ensureSubscription({ owner: ROW, query: 'to:me', notificationPolicy: 'immediate' })
+      await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
+    })
+    const rpc = await d.start()
+    const chat = await rpc('chat', { from: 'fleet:test-sender', to: ROW, message: 'Rolled back.', _tempId: 'cloud-rollback-chat' })
+    const [call] = await d.waitForCalls(1)
+    assert.deepEqual(call.argv, ['-p', '--cloud', SESSION_R, '--output-format', 'json'])
+    let traced = []
+    for (let i = 0; i < 100 && !traced.some(entry => /notify$/.test(entry.operation)); i++) {
+      traced = (await (await fetch(d.base + '/api/diagnostics/control-plane-traces?trace_id=' + encodeURIComponent(chat.trace_id), { headers: { authorization: 'Bearer ' + d.env.TLDA_TOKEN_RW } })).json()).trace.events
+      await sleep(50)
+    }
+    assert.ok(traced.some(entry => entry.operation === 'hosted-event.notify'), JSON.stringify(traced.map(entry => entry.operation)))
+    assert.ok(!traced.some(entry => entry.operation === 'cloud-machine.notify'))
+    await sleep(300)
+    assert.equal(d.recorded().length, 1, 'one wake, not one per route')
+  } catch (error) {
+    error.message += '\nDisposable unified-server log:\n' + d.log()
+    throw error
+  } finally { await d.cleanup() }
+})
