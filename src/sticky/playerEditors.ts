@@ -1,4 +1,12 @@
-import type { Editor } from 'tldraw'
+import type { Editor, TLUiOverrides } from 'tldraw'
+
+// A saved player is display-only. hideUi still mounts tldraw's body-level
+// shortcut listeners, and readonly allows camera actions. Do not register
+// actions/tools for this nested editor; the outer canvas owns keyboard input.
+export const STICKY_PLAYER_OVERRIDES: TLUiOverrides = {
+  actions: () => ({}),
+  tools: () => ({}),
+}
 
 // A whole submitted page or recording is embedded in one strict export pass;
 // tldraw's 5 s default deadline fails it for a full homework page.

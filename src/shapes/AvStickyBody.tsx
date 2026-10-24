@@ -23,7 +23,7 @@ import { shapesAt } from '../recording/prelude'
 import type { LoadedRecording } from '../recording/useDocViewPlayback'
 import { solutionOffsetForSavedMarking } from '../classroom/markingSnapshot'
 import type { StickyAnchor } from '../classroom/stickyAnchor'
-import { PDF_EXPORT_OPTIONS, registerStickyPlayer, stickyPlayerBackground } from '../sticky/playerEditors'
+import { PDF_EXPORT_OPTIONS, STICKY_PLAYER_OVERRIDES, registerStickyPlayer, stickyPlayerBackground } from '../sticky/playerEditors'
 import { ExportPlayback } from '../recording/exportPlayback'
 
 /**
@@ -362,6 +362,7 @@ export function AvStickyBody({ shape }: { shape: AvStickyShape }) {
               shapeUtils={shapeUtils}
               licenseKey={LICENSE_KEY}
               hideUi
+              overrides={STICKY_PLAYER_OVERRIDES}
               options={PDF_EXPORT_OPTIONS}
               components={PLAYER_COMPONENTS}
               onMount={player => { playback.onEditorMount(player); setPlayerEditor(player) }}
