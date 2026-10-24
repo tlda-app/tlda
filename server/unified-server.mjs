@@ -111,6 +111,7 @@ import { classroomPrincipal, createClassroomRouter, logClassroomRefusal, require
 import { ClassroomStore } from './lib/classroom-store.mjs'
 import { initAuth, isTokenGatingEnabled, resolveIdentity, extractToken, requireRead, requireOperatorWrite, loginRoute } from './lib/auth.mjs'
 import { createHostedEvents } from './lib/hosted-events.mjs'
+import { createFleetBroker } from './lib/fleet-broker.mjs'
 import { createCliQueue } from './lib/claude-cloud-executors.mjs'
 import { createCloudMachineWake } from './lib/cloud-machine-wake.mjs'
 import { createCloudJoin } from './lib/cloud-join.mjs'
@@ -4080,6 +4081,46 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
+// JetStream delivery of accepted chat, beside the existing path (stage 1 of
+// docs/messaging-broker-plan.md). Absent `broker:` = off. Not awaited: an
+// unreachable broker must not hold up startup or the old delivery path, so
+// until it connects every send reports the broker as unavailable.
+let fleetBroker = null
+if (serverRuntimeConfig.broker) {
+  createFleetBroker(serverRuntimeConfig.broker).then(
+    broker => { fleetBroker = broker },
+    error => console.error(`[broker] not started (${serverRuntimeConfig.broker.url}): ${error?.message || error}`),
+  )
+}
+
+// Publish a stored chat event to each deliverable recipient's inbox subject and
+// wait for the PubAcks. Built from the fleet.db row, so the first send and a
+// retry of it publish the same thing under the same msg ids. The old path
+// still delivers, so a failure is reported, not raised. Off = undefined, and
+// the reply carries no `broker` field.
+async function publishChatToBroker(eventId, traceId) {
+  if (!serverRuntimeConfig.broker) return undefined
+  if (!fleetBroker) {
+    const outcome = { published: 0, duplicate: 0, failed: [{ recipient: null, error: `broker not connected (${serverRuntimeConfig.broker.url})` }] }
+    controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'chat.broker-publish', status: 'unavailable', detail: { event_id: eventId, ...outcome } })
+    return outcome
+  }
+  const event = await fleetStore.getEventById(eventId)
+  const recipients = []
+  for (const to of event?.recipients || []) {
+    const agent = await fleetStore.getAgent?.(to)
+    if (agent && !agent.human && !agent.dead && to !== SERVER_OWNER_ID) recipients.push(to)
+  }
+  const result = await fleetBroker.publishEvent(event, recipients)
+  const outcome = { published: result.published.length, duplicate: result.duplicate.length, failed: result.failed }
+  controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'chat.broker-publish', status: result.failed.length ? 'failed' : 'published', detail: { event_id: eventId, recipients, ...outcome } })
+  return outcome
+}
+// The reply field for one send (one send is one event).
+async function chatBrokerField(eventIds, traceId) {
+  if (!serverRuntimeConfig.broker) return {}
+  return { broker: await publishChatToBroker(eventIds[0], traceId) }
+}
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
@@ -9660,7 +9701,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           status: 'memory-hit',
           detail: { temp_id: msg._tempId, event_ids: prev.eventIds },
         })
-        return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId }
+        return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId, ...(await chatBrokerField(prev.eventIds, traceId)) }
       }
       if (msg._tempId) {
         const prev = await fleetStore.getChatTempIdResult?.(msg._tempId)
@@ -9675,7 +9716,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             status: 'db-hit',
             detail: { temp_id: msg._tempId, event_ids: prev.eventIds },
           })
-          return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId }
+          return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId, ...(await chatBrokerField(prev.eventIds, traceId)) }
         }
       }
       return insertChatEvent()
@@ -10046,7 +10087,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Cache _tempId for idempotent retries
     if (msg._tempId) _chatTempIds.set(msg._tempId, { eventIds, recipients, receipts, ts: Date.now() })
     // Reply FIRST so the client can reconcile optimistic events before broadcasts arrive.
-    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId }
+    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId, ...(await chatBrokerField(eventIds, traceId)) }
     reply(result)
     for (const ev of insertedEvents) {
       const { materializableAttachments: _materializableAttachments, materializationRecipients, ...broadcastEv } = ev

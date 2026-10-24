@@ -268,6 +268,38 @@ peers. These are bounded stages, not a standing compatibility layer.
 3. **Old path removed** from the server, daemon and MCP. This is the deletion
    diff, with line counts.
 
+**Stage 1, server publish: implemented, off by default.**
+
+- `server.yaml` key `broker: { url, inboxMaxBytes, inboxMaxAge, duplicateWindow }`.
+  Every field is required, because the limits are the capacity decision below.
+  Absent means off, and the chat reply then carries no `broker` field.
+- `server/lib/fleet-broker.mjs` creates or updates the `INBOX` stream.
+- After the `fleet.db` insert and before the reply, the chat handler
+  publishes one message per live, non-human recipient:
+  - subject `inbox.<agent>.ctl` for urgent, `inbox.<agent>.msg` otherwise;
+  - `Nats-Msg-Id` `<event>:<recipient>`;
+  - the payload is built from the stored row.
+- Both idempotent-retry paths publish again, from the memory cache and from
+  `fleet.db`. So a send that the broker missed is delivered by the sender's
+  retry, and one it already holds comes back as a duplicate.
+- The old path is untouched. A failed publish is reported in the reply
+  (`broker.failed`) and the trace, never raised.
+- The server connects in the background, so an unreachable broker cannot
+  hold up startup.
+- The payload carries text, sender, priority and trace id. Attachments stay
+  readable through `inbox()`.
+- Tests:
+  - `server/lib/fleet-broker.test.mjs` runs against a real nats-server.
+  - `test/chat-broker-wire.test.mjs` runs through the real server. It covers
+    the broker down then up, retry republish, the retry after a restart,
+    dead and human recipients, urgent mail on `ctl`, and the key absent.
+  - Each has a counterfactual that fails it.
+- Not yet built:
+  - the MCP durable consumer;
+  - the `/nats` WebSocket route and auth callout;
+  - the hosted-binding bridge consumer;
+  - the daemon streams (`STATUS`, `UP`, `DOWN`, `DLQ`).
+
 **Retirement gates.** The dual path exists only between stage 1 and stage 3.
 Stage 3 starts as soon as all of these hold, and is not deferred:
 
