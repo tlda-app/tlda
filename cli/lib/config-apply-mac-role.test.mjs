@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validateHostedRoleAddition, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -70,6 +70,48 @@ test('additional OpenAI members cannot change owner scopes, selectors, credentia
 test('role apply admits an addition for the existing Claude owner without changing the old seat', () => {
   assert.deepEqual(validateHostedRoleAddition(before, desired()).map(b => b.recipientId), ['fleet:new'])
   assert.deepEqual(validateHostedRoleAddition(before, structuredClone(before)), [])
+})
+
+const cloudDesired = () => ({ ...openaiDesired(), exposeHostedEndpoint: true,
+  cloudMachines: { 'claude-cloud-owner': { provider: 'claude', accountContext: '/srv/claude/owner' } } })
+
+test('cloud role migration adds the existing account machine without changing bindings or exposure', () => {
+  const old = { ...openaiDesired(), exposeHostedEndpoint: true }, next = cloudDesired()
+  assert.throws(() => validateHostedRoleAddition(old, next), /only hosted binding additions/)
+  assert.deepEqual(validateCloudRoleMigration(old, next), { added: [], removed: [], addedMachines: ['claude-cloud-owner'] })
+  assert.deepEqual(next.hostedEvents, old.hostedEvents)
+})
+
+test('cloud role migration removes only one Claude binding and preserves both OpenAI bindings', () => {
+  const old = cloudDesired(), next = structuredClone(old)
+  const removed = next.hostedEvents.bindings.shift()
+  assert.deepEqual(validateCloudRoleMigration(old, next), { added: [], removed: [removed], addedMachines: [] })
+  assert.deepEqual(next.hostedEvents.bindings, old.hostedEvents.bindings.slice(1))
+})
+
+test('cloud migration rejects unrelated settings, changed accounts, OpenAI removals and combined stages', () => {
+  const cases = [
+    value => { value.exposeHostedEndpoint = false },
+    value => { value.cloudMachines['claude-cloud-owner'].accountContext = '/srv/claude/other' },
+    value => { value.cloudMachines['claude-cloud-owner'].accountContext = 'relative' },
+    value => { value.cloudMachines.duplicate = structuredClone(value.cloudMachines['claude-cloud-owner']) },
+    value => { value.hostedEvents.bindings.shift() },
+    value => { value.hostedEvents.bindings[1].fleetRead = false },
+  ]
+  for (const mutate of cases) {
+    const old = { ...openaiDesired(), exposeHostedEndpoint: true }, next = cloudDesired()
+    mutate(next)
+    assert.throws(() => validateCloudRoleMigration(old, next))
+  }
+  for (const mutate of [
+    value => { value.hostedEvents.bindings.splice(1, 1) },
+    value => { delete value.cloudMachines },
+    value => { value.cloudMachines['claude-cloud-owner'].accountContext = '/srv/claude/other' },
+  ]) {
+    const old = cloudDesired(), next = structuredClone(old)
+    mutate(next)
+    assert.throws(() => validateCloudRoleMigration(old, next))
+  }
 })
 
 test('role apply refuses changes outside the approved owner binding addition', () => {

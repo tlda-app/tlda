@@ -43,6 +43,35 @@ export function validateHostedRoleAddition(before, after) {
   return added
 }
 
+// Ordinary Claude joins migrate in two separate applies: add one known account's
+// machine, then remove one unchanged hosted binding after its native join works.
+// All other settings and every remaining binding stay exactly as declared.
+export function validateCloudRoleMigration(before, after) {
+  validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+  const { hostedEvents: oldHosted, cloudMachines: oldMachines = {}, ...oldRest } = before
+  const { hostedEvents: newHosted, cloudMachines: newMachines = {}, ...newRest } = after
+  if (!isDeepStrictEqual(oldRest, newRest) || !oldHosted || !newHosted) throw new Error('Cloud migration must preserve unrelated role settings')
+  const { bindings: oldBindings, ...oldSettings } = oldHosted
+  const { bindings: newBindings, ...newSettings } = newHosted
+  if (!isDeepStrictEqual(oldSettings, newSettings)) throw new Error('Cloud migration must preserve hosted namespace and callback settings')
+  for (const [name, machine] of Object.entries(oldMachines)) {
+    if (!isDeepStrictEqual(newMachines[name], machine)) throw new Error(`Cloud migration must preserve existing machine ${name}`)
+  }
+  const addedMachines = Object.keys(newMachines).filter(name => !Object.hasOwn(oldMachines, name))
+  const removed = oldBindings.filter(binding => !newBindings.some(row => row.recipientId === binding.recipientId))
+  if (!isDeepStrictEqual(newBindings, oldBindings.filter(binding => !removed.includes(binding)))) throw new Error('Cloud migration must preserve remaining bindings exactly and cannot add bindings')
+  if (!((addedMachines.length === 1 && removed.length === 0) || (addedMachines.length === 0 && removed.length === 1))) throw new Error('Cloud migration adds one machine or removes one Claude binding in separate stages')
+  for (const name of addedMachines) {
+    const account = newMachines[name].accountContext
+    if (!oldBindings.some(binding => binding.claudeCloud?.accountContext === account)) throw new Error('Cloud machine must use an existing hosted Claude account')
+    if (Object.values(newMachines).filter(machine => machine.accountContext === account).length !== 1) throw new Error('Claude account must name exactly one cloud machine')
+  }
+  for (const binding of removed) {
+    if (!binding.claudeCloud || Object.values(newMachines).filter(machine => machine.accountContext === binding.claudeCloud.accountContext).length !== 1) throw new Error('Only a Claude binding with one configured account machine can be removed')
+  }
+  return { added: [], removed, addedMachines }
+}
+
 export async function transitionMacRoleConfig({ install, stop, start, verify, restore }) {
   await install()
   try {
@@ -134,7 +163,10 @@ async function verifyRole(role, sha, configs, environment, priorPids = null) {
     socket.once('error', reject)
     socket.once('connect', () => { socket.destroy(); accept() })
   })
-  for (const [origin, config] of configs) await verifyBindings(origin, config, environment)
+  for (const [origin, config] of configs) {
+    if (origin === 'http://127.0.0.1:5176' && !isDeepStrictEqual(YAML.parse(readFileSync(join(role, 'data/tlda-config/server.yaml'), 'utf8')), config)) throw new Error('Installed testing role configuration differs from the requested configuration')
+    await verifyBindings(origin, config, environment)
+  }
   console.log(`Verified all six role loops, stores, executor, static reader, voice listener and configured hosted bindings at ${sha}`)
   return current
 }
@@ -154,21 +186,28 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const installed = join(role, 'data/tlda-config/server.yaml')
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const added = validateHostedRoleAddition(oldConfig, newConfig)
+  const cloudMigration = !isDeepStrictEqual(oldConfig.cloudMachines, newConfig.cloudMachines)
+    || oldConfig.hostedEvents?.bindings.some(binding => !newConfig.hostedEvents?.bindings.some(row => row.recipientId === binding.recipientId))
+  const { added, removed = [], addedMachines = [] } = cloudMigration
+    ? validateCloudRoleMigration(oldConfig, newConfig)
+    : { added: validateHostedRoleAddition(oldConfig, newConfig) }
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
+  if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
   const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
   for (const binding of newConfig.hostedEvents.bindings) {
     if (typeof environment[binding.tokenEnv] !== 'string' || environment[binding.tokenEnv].length < 32) throw new Error(`Required role credential is absent: ${binding.tokenEnv}`)
   }
-  const rows = added.length ? [{ source, installed, before, after }] : []
+  const rows = !isDeepStrictEqual(oldConfig, newConfig) ? [{ source, installed, before, after }] : []
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
   for (const binding of newConfig.hostedEvents.bindings) {
     if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)
   }
   for (const binding of added) console.log(`  Add hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; credential variable ${binding.tokenEnv}`)
+  for (const name of addedMachines) console.log(`  Add cloud machine ${name} for an existing Claude account`)
+  for (const binding of removed) console.log(`  Remove hosted binding ${binding.recipientId} / ${binding.hostedThreadId}; its native cloud join must already be verified`)
   console.log('Restart scope: testing, preview, static, executor, preview-integration, voice. No launchd or network changes.')
   if (dryRun) { console.log('Dry run: no configuration files or processes changed.'); return }
   const lock = join(role, 'run/config-apply.lock')
