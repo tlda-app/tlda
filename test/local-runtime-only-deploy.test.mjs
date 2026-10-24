@@ -1,12 +1,12 @@
 /**
- * Guarded `local-runtime-only` deploy path, tested against the real hook
- * scripts with real `git push` calls into throwaway bare repositories.
+ * Guarded `local-runtime-only` push contract: the testing pre-receive hook
+ * (pre-receive-imac.sh) accepts or rejects refs and options, tested with real
+ * `git push` calls into throwaway bare repositories.
  *
  * The hooks live outside git (~/work/deploy/hooks); these tests drive them
- * through temp wrappers so the live daemon, live deploy repos, and Fly are
- * never touched: kickstart runs against a PATH shim, HOME/DEPLOY_ROOT point at
- * temp dirs, and no `main` push ever reaches the accept path (which would
- * build and fly-deploy).
+ * through temp wrappers so no live deploy repo is touched. The post-receive
+ * runtime move (release directory, `current` symlink, SIGTERM of the supervised
+ * daemon) needs a real launchd job and is not exercised here.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,7 +16,7 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 
 const HOOKS_DIR = '/Users/skip/work/deploy/hooks'
-const PRE_RECEIVE = path.join(HOOKS_DIR, 'pre-receive-common.sh')
+const PRE_RECEIVE = path.join(HOOKS_DIR, 'pre-receive-imac.sh')
 const POST_RECEIVE_DEPLOY = path.join(HOOKS_DIR, 'post-receive-deploy.sh')
 
 const OPTION = 'local-runtime-only'
@@ -97,6 +97,10 @@ function makeWorld({ repoName = 'testing' } = {}) {
     'export DEPLOY_FLY_APP=test-app',
     'export DEPLOY_EDGE_UPSTREAM=test.internal:5176',
     'export DEPLOY_HEALTH_URL=http://127.0.0.1:9',
+    'export DEPLOY_IMAC_SSH_DEST=nobody@127.0.0.1',
+    'export DEPLOY_IMAC_DEPLOY_REPO=unused.git',
+    'export DEPLOY_IMAC_SSH_KEY=/dev/null',
+    'export DEPLOY_IMAC_HEALTH_URL=http://127.0.0.1:9',
     `export DEPLOY_ROOT=${deployRoot}`,
     ...Object.entries(envBase).filter(([k]) => !['DEPLOY_REPO_NAME', 'DEPLOY_ROOT', 'DEPLOY_FLY_CONFIG'].includes(k))
       .map(([k, v]) => `export ${k}=${v}`),
@@ -161,68 +165,6 @@ test('pre-receive rejects the daemon ref outside testing', () => {
   const r = w.push(`${sha}:${DAEMON_REF}`, [OPTION])
   assert.notEqual(r.status, 0)
   assert.match(r.stderr, /testing/)
-})
-
-test('explicit override: daemon ref with the option is accepted and moves only the runtime checkout', (t) => {
-  const w = makeWorld()
-  sh(`git -C ${w.src} commit -q --allow-empty -m candidate`)
-  const sha = sh(`git -C ${w.src} rev-parse HEAD`).trim()
-  const stamp = `tlda-runtime sha=${sha} root=${w.checkout} env=testing`
-  const r = w.push(`${sha}:${DAEMON_REF}`, [OPTION], { FAKE_STAMP_LINE: stamp })
-  assert.equal(r.status, 0, `push failed: ${r.stderr}`)
-  assert.equal(git(w.bare, 'rev-parse', DAEMON_REF), sha)
-  // Fly/server ref untouched.
-  assert.notEqual(w.shaOfMain(), sha)
-  // Runtime checkout reset to the override SHA.
-  assert.equal(sh(`git -C ${w.checkout} rev-parse HEAD`).trim(), sha)
-  // Override marker records the selected SHA.
-  assert.equal(fs.readFileSync(path.join(w.deployRoot, 'testing', 'deploy-state', 'runtime-sha'), 'utf8').trim(), sha)
-  // Loaded-SHA verification saw the boot stamp: restart reported, not old code.
-  assert.match(r.stderr + r.stdout, /now on .* restarted/)
-  assert.doesNotMatch(r.stderr + r.stdout, /OLD code/)
-  // Server-deployment record untouched by the override: no main push happened
-  // here, so the file must not exist — the override never writes it.
-  assert.equal(fs.existsSync(path.join(w.deployRoot, 'testing', 'deploy-state', 'last-successful-sha')), false)
-})
-
-test('failed restart is reported, never silent', () => {
-  const w = makeWorld()
-  sh(`git -C ${w.src} commit -q --allow-empty -m candidate`)
-  const sha = sh(`git -C ${w.src} rev-parse HEAD`).trim()
-  const r = w.push(`${sha}:${DAEMON_REF}`, [OPTION], { FAKE_KICKSTART_EXIT: '1', FAKE_STAMP_LINE: '' })
-  assert.equal(r.status, 0, `push failed: ${r.stderr}`)
-  assert.match(r.stderr + r.stdout, /OLD code/)
-})
-
-test('ordinary main behavior is preserved: post-receive syncs the checkout to main', () => {
-  const w = makeWorld()
-  // Drive post-receive directly: a main push would fly-deploy, so the accept
-  // path for main is covered here at the receive layer.
-  const out = sh(`printf '%s %s %s\\n' 0000000000000000000000000000000000000000 ${w.shaOfMain()} refs/heads/main | bash ${path.join(w.bare, 'hooks', 'post-receive')}`, {
-    env: { ...process.env, ...w.envBase, FAKE_STAMP_LINE: `tlda-runtime sha=${w.shaOfMain()} root=${w.checkout} env=testing` },
-  })
-  assert.match(out, /now on .* restarted/)
-  assert.equal(sh(`git -C ${w.checkout} rev-parse HEAD`).trim(), w.shaOfMain())
-  assert.equal(fs.readFileSync(path.join(w.deployRoot, 'testing', 'deploy-state', 'last-successful-sha'), 'utf8').trim(), w.shaOfMain())
-})
-
-test('full-deploy reunification clears the override', () => {
-  const w = makeWorld()
-  sh(`git -C ${w.src} commit -q --allow-empty -m candidate`)
-  const overrideSha = sh(`git -C ${w.src} rev-parse HEAD`).trim()
-  const r1 = w.push(`${overrideSha}:${DAEMON_REF}`, [OPTION], {
-    FAKE_STAMP_LINE: `tlda-runtime sha=${overrideSha} root=${w.checkout} env=testing`,
-  })
-  assert.equal(r1.status, 0, `override push failed: ${r1.stderr}`)
-  assert.equal(git(w.bare, 'rev-parse', DAEMON_REF), overrideSha)
-
-  const out = sh(`printf '%s %s %s\\n' x ${w.shaOfMain()} refs/heads/main | bash ${path.join(w.bare, 'hooks', 'post-receive')}`, {
-    env: { ...process.env, ...w.envBase, FAKE_STAMP_LINE: `tlda-runtime sha=${w.shaOfMain()} root=${w.checkout} env=testing` },
-  })
-  assert.match(out, /reunif/i)
-  assert.throws(() => git(w.bare, 'rev-parse', '--verify', DAEMON_REF))
-  assert.equal(fs.existsSync(path.join(w.deployRoot, 'testing', 'deploy-state', 'runtime-sha')), false)
-  assert.equal(sh(`git -C ${w.checkout} rev-parse HEAD`).trim(), w.shaOfMain())
 })
 
 test('docs and hooks name the real option/ref contract', () => {
