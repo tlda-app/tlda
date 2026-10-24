@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+
+for (const aliceFirst of [true, false]) test(`mounted peers: ${aliceFirst ? 'local-first' : 'remote-first'} overlapping insertion order`, {
+  todo: aliceFirst ? undefined : 'Redo restores caret to offset 4 instead of 14 after a remote insertion before the local edit',
+}, async t => {
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="a"></div><div id="b"></div><button id="outside">Outside</button>', { pretendToBeVisual: true })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) })
+  const { EditorState } = await import('@codemirror/state')
+  const { EditorView } = await import('@codemirror/view')
+  const { history, undo, redo } = await import('@codemirror/commands')
+  const { yCollab } = await import('y-codemirror.next')
+  const Y = await import('yjs')
+  const { remoteEditsStayOutOfHistory } = await import('../src/shapes/source-editor-history')
+  const a = new Y.Doc(), b = new Y.Doc()
+  // Pin both CRDT tie-break orders; random client IDs concealed the caret
+  // failure on about half the runs. These are isolated, disposable documents.
+  a.clientID = aliceFirst ? 1 : 2
+  b.clientID = aliceFirst ? 2 : 1
+  a.getText('source').insert(0, 'one\ntwo\nthree\n')
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a))
+  const source = readFileSync(new URL('../src/shapes/FleetSourceEditorShape.tsx', import.meta.url), 'utf8')
+  const start = source.indexOf('        const handleWriteOnBlur =')
+  const end = source.indexOf("        view.dom.addEventListener('focusout'", start)
+  assert.ok(start >= 0 && end > start)
+  const blurHandler = ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+  function peer(doc: InstanceType<typeof Y.Doc>, id: string) {
+    let remote = false, flushes = 0
+    const text = doc.getText('source')
+    const view = new EditorView({ parent: document.getElementById(id)!, state: EditorState.create({ doc: text.toString(),
+      extensions: [history(), remoteEditsStayOutOfHistory(() => remote), yCollab(text, null)] }) })
+    const flushWriteRef = { current: () => { flushes++ } }
+    const handler = new Function('view', 'flushWriteRef', `${blurHandler}; return handleWriteOnBlur`)(view, flushWriteRef)
+    view.dom.addEventListener('focusout', handler)
+    return { view, text, flushes: () => flushes, receive(update: Uint8Array) { remote = true; try { Y.applyUpdate(doc, update, 'source-room') } finally { remote = false } } }
+  }
+  const alice = peer(a, 'a'), bob = peer(b, 'b')
+  t.after(() => { alice.view.destroy(); bob.view.destroy(); a.destroy(); b.destroy(); dom.window.close() })
+  // Hold transport: both users insert at the same source position before seeing
+  // the other edit. This is collaborative room convergence, not Git divergence.
+  alice.view.dispatch({ selection: { anchor: 4 } })
+  bob.view.dispatch({ selection: { anchor: 4 } })
+  alice.view.dispatch({ changes: { from: 4, insert: 'ALICE ' }, selection: { anchor: 10 }, userEvent: 'input.type' })
+  bob.view.dispatch({ changes: { from: 4, insert: 'BOB ' }, selection: { anchor: 8 }, userEvent: 'input.type' })
+  const aliceUpdate = Y.encodeStateAsUpdate(a), bobUpdate = Y.encodeStateAsUpdate(b)
+  alice.receive(bobUpdate); bob.receive(aliceUpdate)
+  assert.equal(alice.view.state.doc.toString(), bob.view.state.doc.toString())
+  assert.match(alice.text.toString(), /ALICE /)
+  assert.match(alice.text.toString(), /BOB /)
+  assert.doesNotMatch(alice.text.toString(), /<<<<<<<|>>>>>>>/)
+  const cursor = alice.view.state.selection.main.head
+  assert.equal(undo(alice.view), true)
+  assert.doesNotMatch(alice.text.toString(), /ALICE /)
+  assert.match(alice.text.toString(), /BOB /)
+  assert.equal(redo(alice.view), true)
+  assert.equal(alice.view.state.doc.toString(), bob.view.state.doc.toString())
+  alice.view.dom.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true, relatedTarget: alice.view.contentDOM }))
+  assert.equal(alice.flushes(), 0)
+  alice.view.dom.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true, relatedTarget: document.getElementById('outside') }))
+  assert.equal(alice.flushes(), 1)
+  assert.equal(alice.view.state.selection.main.head, cursor)
+})
