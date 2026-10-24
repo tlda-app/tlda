@@ -114,6 +114,42 @@ test('unknown, foreign-owner, missing and conflicting selectors cannot fall back
   assert.equal(configured.body.result.structuredContent.conversation_fingerprint, undefined, 'header readback is not native selection proof')
 })
 
+test('private denial categories distinguish owner and selectors without exposing credentials or raw metadata', async t => {
+  const f = await setup(t)
+  const cases = [
+    [{ credential: 'invalid-private-bearer', conversation: 'raw-secret-session' }, 'owner-authentication-failed', null],
+    [{ conversation: 'raw-secret-session' }, 'unbound-session', hash('raw-secret-session')],
+    [{ conversation: { secret: 'raw-secret-session' } }, 'malformed-session', null],
+    [{ conversation: 'x'.repeat(4097) }, 'malformed-session', null],
+    [{ conversation: session.pm, thread: 'unknown-private-thread' }, 'unknown-thread', hash(session.pm)],
+    [{ conversation: session.pm, thread: 'task-parent' }, 'selector-conflict', hash(session.pm)],
+    [{}, 'missing-selector', null],
+  ]
+  for (const [options, rejection, fingerprint] of cases) {
+    const result = await f.call('hosted_binding', {}, options)
+    assert.equal(result.status, 401)
+    assert.deepEqual(result.body, { error: 'Unauthorized hosted recipient' })
+    assert.deepEqual(f.observations.at(-1), { rejection,
+      ...(rejection === 'owner-authentication-failed' ? {} : { owner: 'test-owner' }),
+      ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) })
+  }
+  assert.equal((await f.rpc('events/subscribe', eventParams('foreign'))).status, 401)
+  assert.equal(f.observations.at(-1).rejection, 'unknown-recipient')
+  await f.store.upsertAgent({ id: 'fleet:pm', dead: true })
+  assert.equal((await f.call('hosted_binding', {}, { conversation: session.pm })).status, 401)
+  assert.equal(f.observations.at(-1).rejection, 'recipient-unavailable')
+  const recorded = JSON.stringify(f.observations)
+  for (const raw of [f.environment.OWNER_TOKEN, f.environment.OTHER_TOKEN, 'invalid-private-bearer', 'raw-secret-session', 'unknown-private-thread', ...Object.values(session)]) assert.equal(recorded.includes(raw), false)
+  assert.deepEqual(f.claims, [], 'diagnosing a refusal never claims a shell')
+})
+
+test('a failing denial observer cannot change the refusal or claim a member', async t => {
+  const f = await setup(t)
+  const holders = await f.service.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN)
+  assert.equal(await f.service.resolveRequest(holders, null, 'tools/call', { _meta: { 'openai/session': 'unknown' } }, () => { throw new Error('diagnostics unavailable') }), null)
+  assert.deepEqual(f.claims, [])
+})
+
 test('HTTP inbox receipts, chat sender and read scopes follow the selected member', async t => {
   const f = await setup(t, c => { c.bindings[1].documentRead = false; c.bindings[1].fleetRead = false })
   const insert = async name => Number((await f.store.insertEventRecord({ type: 'chat', from: 'fleet:peer', to: `fleet:${name}`, text: name }, { notify: false })).id)

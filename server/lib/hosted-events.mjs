@@ -88,30 +88,38 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       await onClaim(binding.recipientId)
     }
   }
-  async function resolveRequest(holders, thread, method, params) {
+  async function resolveRequest(holders, thread, method, params, onDenied = () => {}) {
     if (!holders?.length) return null
-    const explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
-    if (thread && !explicit) return null
     const fingerprint = openaiConversationFingerprint(params._meta?.['openai/session'])
+    const deny = rejection => {
+      // Called only after authenticating the owner. Never include raw selectors
+      // or credentials; diagnostics must not change the authorization decision.
+      try { onDenied({ rejection, ...(holders[0].openaiCloud ? { owner: holders[0].openaiCloud.owner } : {}),
+        ...(fingerprint ? { conversation_fingerprint: fingerprint } : {}) }) } catch { /* observation only */ }
+      return null
+    }
+    const explicit = thread ? holders.find(value => value.hostedThreadId === thread) : null
+    if (thread && !explicit) return deny('unknown-thread')
     let binding, discoveryBindings = null
     if (holders[0].openaiCloud) {
       // The bearer owns this entire group. Metadata and headers select within
       // it; neither proves that the caller is OpenAI or owns a particular task.
       const hasSession = Object.hasOwn(params._meta || {}, 'openai/session')
       const conversation = hasSession && fingerprint ? holders.find(value => value.openaiCloud.sessionHash === fingerprint) : null
-      if (hasSession && !conversation) return null
+      if (hasSession && !conversation) return deny(fingerprint ? 'unbound-session' : 'malformed-session')
       const event = ['events/subscribe', 'events/unsubscribe'].includes(method)
       const recipient = event ? holders.find(value => value.recipientId === params.arguments?.recipient_id) : null
-      if (event && !recipient) return null
+      if (event && !recipient) return deny('unknown-recipient')
       binding = conversation || explicit || recipient
-      if ([conversation, explicit, recipient].some(value => value && value !== binding)) return null
+      if ([conversation, explicit, recipient].some(value => value && value !== binding)) return deny('selector-conflict')
       if (!binding && ['server/discover', 'tools/list', 'events/list'].includes(method)) {
         discoveryBindings = []
         for (const value of holders) if (await allowed(value)) discoveryBindings.push(value)
         binding = discoveryBindings[0]
       }
     } else binding = explicit || (holders.length === 1 ? holders[0] : null)
-    if (!binding || !await allowed(binding)) return null
+    if (!binding) return deny('missing-selector')
+    if (!await allowed(binding)) return deny('recipient-unavailable')
     // Generic owner discovery must not claim an arbitrary reserved member.
     if (!discoveryBindings) await claim(binding)
     return { binding, discoveryBindings: discoveryBindings || [binding], fingerprint }

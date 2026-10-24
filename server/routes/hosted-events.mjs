@@ -27,13 +27,14 @@ export function requestMetaObservation(binding, method, name, meta) {
 // so the store's existing trace/event bounds evict them. A fixed trace id
 // would keep every event of that trace for as long as the trace survives.
 export function requestMetaTracer(traces, newTraceId) {
-  return observation => traces.append({ trace_id: newTraceId(), component: 'server', operation: 'hosted.request-meta', status: observation.session ? 'session-present' : 'session-absent', detail: observation })
+  return observation => traces.append({ trace_id: newTraceId(), component: 'server', operation: observation.rejection ? 'hosted.request-denied' : 'hosted.request-meta', status: observation.rejection ? 'rejected' : observation.session ? 'session-present' : 'session-absent', detail: observation })
 }
 
 // The installed SDK serves the legacy stdio surface. This deliberately small
 // MCP 2026-07-28 HTTP endpoint has no initialize handshake or protocol session.
 export function createHostedEventsRouter(service, { observe } = {}) {
   const router = express.Router()
+  const noteDenial = observation => { try { observe?.(observation) } catch { /* observation never fails a request */ } }
   const parse = express.json({ limit: '256kb', strict: false, inflate: false })
   router.all('/mcp/hosted', async (req, res) => {
     res.set('Cache-Control', 'no-store')
@@ -43,7 +44,10 @@ export function createHostedEventsRouter(service, { observe } = {}) {
     let id = null
     try {
       const owner = service ? await service.authenticateOwner(req.headers.authorization) : null
-      if (service && !owner) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
+      if (service && !owner) {
+        noteDenial({ rejection: 'owner-authentication-failed' })
+        return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
+      }
       if (!req.is('application/json')) throw rpcError(-32600, 'Content-Type must be application/json', undefined, 415)
       await new Promise((resolve, reject) => parse(req, res, error => {
         if (!error) return resolve()
@@ -65,7 +69,7 @@ export function createHostedEventsRouter(service, { observe } = {}) {
       if (meta[META + 'protocolVersion'] !== MCP_VERSION) throw rpcError(-32022, 'Unsupported protocol version', { supported: [MCP_VERSION], requested: meta[META + 'protocolVersion'] })
       const info = meta[META + 'clientInfo']
       if (!object(info) || typeof info.name !== 'string' || !info.name || typeof info.version !== 'string' || !info.version || !object(meta[META + 'clientCapabilities'])) throw rpcError(-32602, 'Required MCP client metadata is missing')
-      const selected = await service.resolveRequest(owner, headerValue(req.headers['x-tlda-hosted-thread']), body.method, params)
+      const selected = await service.resolveRequest(owner, headerValue(req.headers['x-tlda-hosted-thread']), body.method, params, noteDenial)
       if (!selected) return res.status(401).set('WWW-Authenticate', 'Bearer').json({ error: 'Unauthorized hosted recipient' })
       const { binding, discoveryBindings, fingerprint } = selected
       if (observe && binding) {

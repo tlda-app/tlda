@@ -654,7 +654,8 @@ test('request metadata is observed by key name and keyed session digest, never b
   assert.equal(await rpc('server/discover', {}, {}), 200)
   assert.equal(await rpc('server/discover', {}, { 'openai/session': first }, 'not-the-token'.padEnd(64, 'x')), 401)
 
-  assert.equal(seen.length, 4, 'refused requests are not observed')
+  assert.equal(seen.length, 5)
+  assert.deepEqual(seen[4], { rejection: 'owner-authentication-failed' }, 'invalid bearer records only a fixed category')
   assert.deepEqual(seen[0], { recipient, method: 'tools/call', tool: 'hosted_binding', meta_keys: ['io.modelcontextprotocol/clientCapabilities', 'io.modelcontextprotocol/clientInfo', 'io.modelcontextprotocol/protocolVersion', 'openai/session', 'openai/subject'], session: seen[0].session })
   assert.match(seen[0].session, /^[0-9a-f]{16}$/)
   assert.equal(seen[1].session, seen[0].session, 'one conversation gives one digest across methods')
@@ -668,14 +669,20 @@ test('request-metadata observations stay inside the trace store bounds', () => {
   const observation = session => ({ recipient, method: 'server/discover', meta_keys: ['openai/session'], session })
   const traces = createControlPlaneTraceStore({ maxEvents: 5, maxTraces: 3 })
   const trace = requestMetaTracer(traces, () => createTraceId('hosted-request-meta'))
-  for (let i = 0; i < 20; i++) trace(observation(i % 2 ? 'aaaaaaaaaaaaaaaa' : null))
+  for (let i = 0; i < 20; i++) trace(i % 2 ? observation('aaaaaaaaaaaaaaaa') : { rejection: 'owner-authentication-failed' })
   const snapshot = traces.snapshot({ limit: 250 })
   assert.ok(snapshot.retained_traces <= 3 && snapshot.retained_events <= 5, JSON.stringify(snapshot))
   // Retained observations stay readable through the recent-traces listing.
   assert.ok(snapshot.traces.length > 0)
   for (const row of snapshot.traces) {
-    assert.equal(row.last.operation, 'hosted.request-meta')
-    assert.equal(row.last.detail.recipient, recipient)
+    if (row.last.detail.rejection) {
+      assert.equal(row.last.operation, 'hosted.request-denied')
+      assert.equal(row.last.status, 'rejected')
+      assert.deepEqual(row.last.detail, { rejection: 'owner-authentication-failed' })
+    } else {
+      assert.equal(row.last.operation, 'hosted.request-meta')
+      assert.equal(row.last.detail.recipient, recipient)
+    }
   }
   // Counterfactual: one fixed trace id keeps every event while the trace lives.
   const fixed = createControlPlaneTraceStore({ maxEvents: 5, maxTraces: 3 })

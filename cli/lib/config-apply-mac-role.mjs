@@ -30,12 +30,11 @@ export function validateHostedRoleAddition(before, after) {
   const added = newBindings.filter(binding => !oldBindings.some(row => row.recipientId === binding.recipientId))
   const openai = added.filter(binding => binding.openaiCloud)
   if (enrolled.length || openai.length) {
-    if (enrolled.length !== 1 || added.length !== 1 || openai.length !== 1) throw new Error('Role apply permits only one OpenAI parent enrollment and one new member together')
-    const parent = enrolled[0], member = openai[0]
-    const parentScope = { ...parent }, memberScope = { ...member }
-    for (const scope of [parentScope, memberScope]) for (const key of ['recipientId', 'hostedThreadId', 'openaiCloud']) delete scope[key]
-    if (member.openaiCloud.owner !== parent.openaiCloud.owner || !isDeepStrictEqual(parentScope, memberScope)
-      || newBindings.filter(row => row.openaiCloud?.owner === parent.openaiCloud.owner).length !== 2) throw new Error('Role apply OpenAI member must preserve the enrolled parent credential and scopes')
+    if (enrolled.length > 1 || !openai.length || openai.length !== added.length) throw new Error('Role apply accepts explicit OpenAI members for one existing owner, with at most one parent enrollment')
+    const parent = enrolled[0] || oldBindings.find(binding => binding.openaiCloud?.owner === openai[0].openaiCloud.owner)
+    if (!parent) throw new Error('Role apply OpenAI members require an existing owner or explicit parent enrollment')
+    const scope = binding => Object.fromEntries(Object.entries(binding).filter(([key]) => !['recipientId', 'hostedThreadId', 'openaiCloud'].includes(key)))
+    if (openai.some(member => member.openaiCloud.owner !== parent.openaiCloud.owner || !isDeepStrictEqual(scope(parent), scope(member)))) throw new Error('Role apply OpenAI members must preserve the existing owner credential and scopes')
     return added
   }
   for (const binding of added) {
