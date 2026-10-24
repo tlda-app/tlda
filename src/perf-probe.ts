@@ -12,9 +12,9 @@
  *   - Chat render cycle timing (Virtuoso re-renders)
  *   - Reconnect catch-up timing (WS reconnect → events ingested)
  *
- * Data stays in-browser: a rolling buffer of the last ~200 measurements,
+ * A rolling buffer of the last 200 measurements stays available in-browser,
  * readable via `__perfProbe.dump()` in the console or `__perfProbe.report()`
- * for a formatted summary. No server POST, no behavior changes.
+ * for a formatted summary. Reports also go to the existing same-origin /api/log.
  *
  * iPhone 13 profiling path:
  *   1. Open tlda on iPhone Safari with ?perf=1, or run
@@ -41,9 +41,11 @@ class PerfProbe {
   readonly active: boolean
   readonly enabledProbes: Set<ProbeName>
   private buffer: Measurement[] = []
-  private frameTimers: { label: string; start: number }[] = []
+  private frameTimers = new Map<number, { label: string; start: number }>()
+  private nextTimerId = 0
   private uploadTimer: number | null = null
-  private lastUploadSampleCount = 0
+  private sampleRevision = 0
+  private lastUploadRevision = 0
   private enabledBy: 'url' | 'localStorage' | null = null
 
   constructor() {
@@ -81,15 +83,17 @@ class PerfProbe {
   /** Start a named timer. Returns an ID to pass to stop(). */
   start(probe: ProbeName, label: string): number | null {
     if (!this.isEnabled(probe)) return null
-    const id = this.frameTimers.length
-    this.frameTimers.push({ label, start: performance.now() })
+    const id = this.nextTimerId++
+    this.frameTimers.set(id, { label, start: performance.now() })
     return id
   }
 
   /** Stop a timer and record the measurement. */
   stop(id: number | null, detail?: Record<string, any>): void {
-    if (id === null || id >= this.frameTimers.length) return
-    const timer = this.frameTimers[id]
+    if (id === null) return
+    const timer = this.frameTimers.get(id)
+    if (!timer) return
+    this.frameTimers.delete(id)
     const durationMs = performance.now() - timer.start
     this.record(this.probeFromLabel(timer.label), timer.label, durationMs, detail)
   }
@@ -98,6 +102,7 @@ class PerfProbe {
   record(probe: ProbeName, label: string, durationMs: number, detail?: Record<string, any>): void {
     if (!this.isEnabled(probe)) return
     this.buffer.push({ probe, label, durationMs, ts: Date.now(), detail })
+    this.sampleRevision += 1
     if (this.buffer.length > MAX_BUFFER) {
       this.buffer.splice(0, this.buffer.length - MAX_BUFFER)
     }
@@ -193,7 +198,7 @@ class PerfProbe {
 
   sendReport(reason = 'manual'): void {
     if (!this.active || this.buffer.length === 0) return
-    this.lastUploadSampleCount = this.buffer.length
+    this.lastUploadRevision = this.sampleRevision
     const payload = {
       ts: new Date().toISOString(),
       level: 'info',
@@ -231,7 +236,7 @@ class PerfProbe {
     if (this.uploadTimer !== null) return
     this.uploadTimer = window.setTimeout(() => {
       this.uploadTimer = null
-      if (this.buffer.length !== this.lastUploadSampleCount) {
+      if (this.sampleRevision !== this.lastUploadRevision) {
         this.sendReport('periodic')
       }
     }, 5000)

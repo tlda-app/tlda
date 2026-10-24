@@ -11,7 +11,7 @@ import { longTaskFrameRole } from './longTaskFrameRole'
 
 type LivePerfProbeHandle = {
   recordEvent: (type: string, detail?: Record<string, unknown>) => void
-  sample: (reason?: string) => void
+  sample: (reason?: string) => Record<string, unknown> | undefined
   stop: () => void
   // The event ring is already bounded at MAX_EVENT_BUFFER; this only makes it
   // readable. Without it an intermittent fault leaves nothing behind: the
@@ -60,7 +60,6 @@ declare global {
 const SAMPLE_INTERVAL_MS = 10_000
 const LIVE_PERF_VERSION = 1
 const MAX_EVENT_BUFFER = 80
-const MAX_LONGTASK_EVENTS = 60
 
 function livePerfEnabled() {
   if (typeof window === 'undefined') return false
@@ -289,7 +288,8 @@ export function installLivePerfProbe(
   const sessionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   const startedAt = Date.now()
   let stopped = false
-  let longTaskEventCount = 0
+  let longTaskWindowStart = performance.now()
+  let longTasks = { count: 0, totalDurationMs: 0, maxDurationMs: 0 }
   let lastSyncStatusJson = ''
   const events: LivePerfEvent[] = []
 
@@ -384,6 +384,7 @@ export function installLivePerfProbe(
       sync: options.getSyncStatus ? safeCollect(options.getSyncStatus) : undefined,
       fleet: safeCollect(() => getFleetRuntimeSummary(now)),
       voice: safeCollect(() => getVoiceRuntimeSummary(now)),
+      longTasks: { ...longTasks, supported: longTaskObserver !== null, windowStart: longTaskWindowStart, windowEnd: performance.now() },
       memory: memory ? {
         usedJSHeapSize: memory.usedJSHeapSize,
         totalJSHeapSize: memory.totalJSHeapSize,
@@ -391,6 +392,9 @@ export function installLivePerfProbe(
       } : undefined,
     }
     postLivePerf(payload)
+    longTasks = { count: 0, totalDurationMs: 0, maxDurationMs: 0 }
+    longTaskWindowStart = performance.now()
+    return payload
   }
 
   const interval = window.setInterval(() => sample(), SAMPLE_INTERVAL_MS)
@@ -434,15 +438,20 @@ export function installLivePerfProbe(
   let longTaskObserver: PerformanceObserver | null = null
   try {
     longTaskObserver = new PerformanceObserver(list => {
+      if (stopped) return
       for (const entry of list.getEntries()) {
-        if (longTaskEventCount >= MAX_LONGTASK_EVENTS) return
-        longTaskEventCount += 1
-        recordEvent('main-thread-longtask', {
+        longTasks.count += 1
+        longTasks.totalDurationMs += entry.duration
+        longTasks.maxDurationMs = Math.max(longTasks.maxDurationMs, entry.duration)
+        // Keep the recent ring available locally and send it with the existing
+        // periodic sample. A POST per task amplifies a busy page; a lifetime
+        // quota makes later slowdowns invisible.
+        pushEvent({ ts: new Date().toISOString(), t: performance.now(), type: 'main-thread-longtask', detail: {
           name: entry.name,
           startTime: entry.startTime,
           duration: entry.duration,
           frameRole: longTaskFrameRole(entry),
-        })
+        } })
       }
     })
     longTaskObserver.observe({ entryTypes: ['longtask'] })
