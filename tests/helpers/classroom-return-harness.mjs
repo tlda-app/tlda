@@ -77,4 +77,3 @@ export async function harness({ landing = true, students = ['ada'], problems = [
   }
   return { instructorId, recordings, rooms, returnSticky, replySticky, status, request, close }
 }
-
