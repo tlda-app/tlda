@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useEditor } from 'tldraw'
 import { onBuildProgressSignal, onBuildQueueSignal } from '../useYjsSync'
@@ -26,6 +27,7 @@ function timeLabel(timestamp: number) {
 const TERMINAL_FADE_MS = 4000
 
 export function BuildProgressPill({ document }: { document: SvgDocument }) {
+  const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const [phase, setPhase] = useState<string | null>(null)
   const [detail, setDetail] = useState<string | null>(null)
@@ -98,6 +100,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
   }, [])
 
   useEffect(() => {
+    if (!workshopEffects) return
     // Mount seed: the replay arrives ~500ms after join and loses the race
     // whenever the pill mounts later, so a reloaded viewer would sit empty
     // mid-drain. The cached last value closes the race; the timestamp guard
@@ -133,7 +136,7 @@ export function BuildProgressPill({ document }: { document: SvgDocument }) {
         }
       }
     })
-  }, [])
+  }, [workshopEffects, document.name])
 
   useEffect(() => {
     if (!showQueue) return

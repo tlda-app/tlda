@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 /**
  * useSyncedPlayback — listens for fleet playback broadcasts and replays
  * annotation shapes at historical timestamps.
@@ -65,6 +66,7 @@ export function useSyncedPlayback(
   editorRef: React.RefObject<Editor | null>,
   projectName: string,
 ) {
+  const workshopEffects = useWorkshopEffects()
   const [playbackState, setPlaybackState] = useState<PlaybackState>({
     active: false,
     ts: null,
@@ -189,6 +191,7 @@ export function useSyncedPlayback(
 
   // Primary: SSE from fleet server (cross-origin)
   useEffect(() => {
+    if (!workshopEffects) return
     const FLEET_URL = `${window.location.origin}/api/playback/stream`
     let es: EventSource | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -217,10 +220,11 @@ export function useSyncedPlayback(
       es?.close()
       if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [handlePlaybackMessage])
+  }, [handlePlaybackMessage, workshopEffects])
 
   // Fallback: BroadcastChannel (same-origin only)
   useEffect(() => {
+    if (!workshopEffects) return
     let channel: BroadcastChannel
     try {
       channel = new BroadcastChannel('fleet-playback')
@@ -236,7 +240,7 @@ export function useSyncedPlayback(
       channel.close()
       restoreLive()
     }
-  }, [handlePlaybackMessage, restoreLive])
+  }, [handlePlaybackMessage, restoreLive, workshopEffects])
 
   return playbackState
 }

@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 import { type ReactNode, useState, useEffect, useRef, useCallback, useMemo, useContext, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { useBook } from '../BookContext'
 import { useEditor } from 'tldraw'
@@ -78,6 +79,7 @@ const EMPTY_MARKS: TocMarks = { byPage: new Map<number, TocMarkRow>(), bySource:
 const EMPTY_PAGE_FILES: readonly string[] = []
 
 export function TocTab({ query = '', rowAddition, singlePageOutline = false, pageFilesOverride }: { query?: string; rowAddition?: (key: string | undefined, row?: { targetFile?: string; level: string }) => ReactNode; singlePageOutline?: boolean; pageFilesOverride?: readonly string[] }) {
+  const workshopEffects = useWorkshopEffects()
   const editor = useEditor()
   const doc = useContext(ProjectContext)
   const tocProjectName = doc?.projectName
@@ -246,7 +248,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
   useEffect(() => {
     // Drop marks from a previously mounted document while this one loads.
     setMarksByProject(prev => (prev.key === markProjectsKey ? prev : { key: markProjectsKey, byProject: {} }))
-    const wanted = tocProjectName ? [tocProjectName] : []
+    const wanted = workshopEffects && tocProjectName ? [tocProjectName] : []
     let cancelled = false
     for (const project of wanted) {
       fetch(`/api/projects/${encodeURIComponent(project)}/toc-marks`)
@@ -278,7 +280,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
         .catch(() => { if (!cancelled) setMarksByProject(prev => prev.key !== markProjectsKey ? prev : { key: prev.key, byProject: { ...prev.byProject, [project]: { marks: EMPTY_MARKS, build: NO_BUILD } } }) })
     }
     return () => { cancelled = true }
-  }, [markProjectsKey, reloadCount, buildTick, tocProjectName])
+  }, [markProjectsKey, reloadCount, buildTick, tocProjectName, workshopEffects])
   const entryForRow = (_h: { targetFile?: string }) => tocProjectName ? marksByProject.byProject[tocProjectName] : undefined
 
   useEffect(() => {
@@ -662,7 +664,7 @@ export function TocTab({ query = '', rowAddition, singlePageOutline = false, pag
       <div className={`toc-bottom-controls${compactControls ? ' toc-bottom-controls--compact' : ''}`}>
         <PlaceStackNav />
         <CameraLinkToggle />
-        <JoinVoiceVideoToggle />
+        {workshopEffects && <JoinVoiceVideoToggle />}
         {/* Which interval is on screen, and whether its far end will move.
             An unpinned bridge grows as builds arrive, which is wanted while
             somebody is working and misleading if it is not said out loud. */}

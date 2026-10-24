@@ -1,3 +1,4 @@
+import { useWorkshopEffects } from '../workshopEffects'
 /**
  * useDocAutoOpen — listens for doc-arrived events from the server's global
  * event stream and auto-opens new documents on the canvas.
@@ -43,6 +44,7 @@ export function useDocAutoOpen(
   projectName: string,
   onReloadRequest?: () => void,
 ) {
+  const workshopEffects = useWorkshopEffects()
   const foreignDocsRef = useRef<Map<string, ForeignDoc>>(new Map())
   const [foreignDocNames, setForeignDocNames] = useState<string[]>([])
 
@@ -178,6 +180,7 @@ export function useDocAutoOpen(
 
   // SSE connection
   useEffect(() => {
+    if (!workshopEffects) return
     const url = appendToken('/api/projects/events/stream')
     let es: EventSource | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -207,7 +210,7 @@ export function useDocAutoOpen(
       es?.close()
       if (retryTimer) clearTimeout(retryTimer)
     }
-  }, [handleDocArrived])
+  }, [handleDocArrived, workshopEffects])
 
   return { foreignDocNames }
 }
