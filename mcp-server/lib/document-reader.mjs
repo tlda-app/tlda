@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseRevealSlides } from '../../server/lib/slides-parser.mjs';
+import { readerCompanionPage, READER_COMPANION_FILE } from '../../server/lib/reader-companion.mjs';
 import {
   artifactIdFor,
   assembleDeckReadBlocks,
@@ -548,6 +549,23 @@ function viewUploadCache(recordPath, artifactId) {
     const normalized = normalizeViewSelection(args);
     if (normalized.error) return { content: [{ type: 'text', text: `view: ${normalized.error}` }], isError: true };
     const selection = normalized.selection;
+    if (pageInfo.length === 1 && deckEntries.length === 1
+        && (args.file === undefined || String(args.file).startsWith('_assets/'))) {
+      let companion;
+      try {
+        companion = await serverFetch(deckDocPath(encodeURIComponent(project), READER_COMPANION_FILE));
+      } catch (e) {
+        if (e.status !== 404) {
+          return { content: [{ type: 'text', text: `view: cannot resolve reader companion (${e.message}).` }], isError: true };
+        }
+      }
+      if (companion !== undefined) {
+        try { htmlEntries.push(readerCompanionPage(companion, deckEntries[0])); }
+        catch (e) {
+          return { content: [{ type: 'text', text: `view: ${e.message}.` }], isError: true };
+        }
+      }
+    }
     let page;
     if (args?.file !== undefined) {
       page = htmlEntries.find(p => p.file === args.file);
@@ -598,7 +616,7 @@ function viewUploadCache(recordPath, artifactId) {
       project,
       pageFile: page.file,
       sourceFile: page?.source?.file || null,
-      sourceRevision: (pinRenderedRevision ? page?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
+      sourceRevision: ((pinRenderedRevision || page.readerCompanion) ? page?.build?.sourceRevision : info?.sourceRevision) || 'unknown',
       buildId: page?.build?.buildId || 'unknown',
       pageSha,
       bridgeSha,

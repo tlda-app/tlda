@@ -25,6 +25,20 @@ function parseReaderCompanion(text) {
   return value
 }
 
+// A reader selection is not another primary page. Resolve only the exact
+// companion paired with the retained deck, never an arbitrary asset URL or
+// the project's newer accepted (but possibly unrendered) source revision.
+export function readerCompanionPage(value, primary) {
+  const companion = parseReaderCompanion(typeof value === 'string' ? value : JSON.stringify(value))
+  if (!companion.file.endsWith('.html') || companion.root !== primary?.source?.file
+      || companion.sourceRevision !== primary?.build?.sourceRevision
+      || companion.buildId !== primary?.build?.buildId) {
+    throw new Error('Reader companion does not match the retained primary deck')
+  }
+  return { file: companion.file, source: { file: companion.root },
+    build: { ...primary.build }, readerCompanion: true }
+}
+
 export async function companionViewFormat(outputDir, file, primaryFormat) {
   if (primaryFormat !== 'slides' || !file.startsWith('_assets/')) return primaryFormat
   let text

@@ -31,6 +31,12 @@ travel inside the same retained artifact, under an isolated build-specific
 `_assets/<buildId>/reader/` namespace. Only that exact companion HTML path
 receives the HTML bridge; the primary continues to receive the slides bridge.
 
+The native `view` tool accepts the companion's exact `file` with a chapter
+`heading` selection. A chapter selection without `file` also selects this sole
+companion. Its sidecar must match the retained primary's source root, revision,
+and build ID; a mismatched sidecar refuses. Deck selectors continue to select
+the primary, and the companion does not become a second primary page.
+
 A changed deck root rebuilds both outputs. Unchanged retained outputs relink
 together. Turning the opt-in off and submitting removes the companion from
 the next successful output. Unrelated decks keep their existing single render.
