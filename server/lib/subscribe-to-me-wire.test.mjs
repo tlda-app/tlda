@@ -7,25 +7,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import WebSocket from 'ws'
 
+import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { FleetStore } from './fleet-store.mjs'
 import { startServer, stopServer, unusedPort } from './unified-server-test-harness.mjs'
-
-function request(ws, id, body) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`no reply to ${id} within 20s`)), 20_000)
-    const onMessage = raw => {
-      const message = JSON.parse(String(raw))
-      if (message.id !== id) return
-      clearTimeout(timer)
-      ws.off('message', onMessage)
-      resolve(message)
-    }
-    ws.on('message', onMessage)
-    ws.send(JSON.stringify({ ...body, id }))
-  })
-}
 
 test('subscribe accepts to:me and stores it for the owner', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'subscribe-to-me-'))
@@ -39,18 +24,48 @@ test('subscribe accepts to:me and stores it for the owner', async t => {
   store.close()
   const port = await unusedPort()
   const server = await startServer({ port, projectsDir: join(dir, 'projects'), fleetDb })
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/fleet`)
+
+  const pending = new Map()
+  let resolveOpen, rejectOpen
+  const opened = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject })
+  const wire = new ResilientWS({
+    url: () => `ws://127.0.0.1:${port}/ws/fleet`,
+    label: 'subscribe-to-me-wire-test',
+    connectAttemptTimeoutMs: 5000,
+    onOpen: () => resolveOpen(),
+    onMessage: message => {
+      const request = pending.get(message.id)
+      if (!request) return
+      if (message.error) request.reject(new Error(typeof message.error === 'string' ? message.error : JSON.stringify(message.error)))
+      else request.resolve(message.result)
+    },
+    onClose: reason => {
+      rejectOpen(new Error(`fleet wire closed: ${reason}`))
+      rejectWsRequests(pending, request => new Error(`fleet wire closed during ${request.type}: ${reason}`))
+    },
+  })
   t.after(async () => {
-    ws.close()
+    wire.close()
     await stopServer(server)
     rmSync(dir, { recursive: true, force: true })
   })
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+  wire.connect()
+  await opened
+  let serial = 0
+  const rpc = (type, payload) => {
+    const id = `subscribe-to-me-${++serial}`
+    return startWsRequest({ pending, id, type, deadlineMs: 20_000, send: () => wire.send({ id, type, ...payload }) })
+  }
 
-  const subscribed = await request(ws, 'sub-1', { type: 'subscribe', caller: 'fleet:fresh-mint', query: 'to:me', notification_policy: 'immediate' })
-  assert.equal(subscribed.error, undefined, `refused: ${JSON.stringify(subscribed.error)}`)
+  let subscribed
+  try {
+    subscribed = await rpc('subscribe', { caller: 'fleet:fresh-mint', query: 'to:me', notification_policy: 'immediate' })
+  } catch (error) {
+    assert.fail(`refused: ${error.message}`)
+  }
+  assert.equal(subscribed?.query, 'to:me')
 
-  const listed = await request(ws, 'list-1', { type: 'subscriptions', caller: 'fleet:fresh-mint' })
-  const queries = (listed.result || []).map(row => row.query)
+  const listed = await rpc('subscriptions', { caller: 'fleet:fresh-mint' })
+  const queries = (listed || []).map(row => row.query)
   assert.ok(queries.includes('to:me'), `held subscriptions: ${JSON.stringify(queries)}`)
 })
