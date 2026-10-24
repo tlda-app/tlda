@@ -20,6 +20,7 @@ const zero = '0'.repeat(40)
 const receiverPaths = ['server/routes/preview-copy.mjs', 'server/routes/preview-copy.test.mjs']
 const listeners = ['testing', 'preview', 'static', 'executor', 'voice']
 const brokerPort = 4222
+const testingHealthUrl = 'http://127.0.0.1:5176/api/health'
 let logFd, attempt, abortReason, rollingBack = false, stage = 'receive', childGroups = new Set()
 let recentOutput = ''
 
@@ -289,6 +290,10 @@ async function verifyBroker(requireNewProcesses) {
     })
   })
   if (info.jetstream !== true || info.auth_required !== true) throw new Error(`broker at 127.0.0.1:${brokerPort} reports jetstream=${info.jetstream}, auth_required=${info.auth_required}, version=${info.version}; wanted both true`)
+  // A listening broker is not the server having it: `up` means the testing
+  // server logged in with its configured password and started the daemon link.
+  const health = await json(testingHealthUrl)
+  if (health.broker !== 'up') throw new Error(`testing server reports broker=${JSON.stringify(health.broker ?? null)} at ${testingHealthUrl}; wanted "up" (its server.yaml broker section and TLDA_BROKER_PASSWORD must match this broker)`)
 }
 async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = true) {
   const deadline = Date.now() + cfg.verifySeconds * 1000

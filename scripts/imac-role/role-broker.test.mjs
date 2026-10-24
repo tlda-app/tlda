@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawn } from 'node:child_process'
 import { createConnection, createServer } from 'node:net'
+import http from 'node:http'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { NATS_SERVER, NEED_NATS } from '../../server/lib/test-support/broker.mjs'
@@ -62,10 +63,18 @@ async function waitListening(port, broker) {
   }
 }
 
-function verifier(role, port) {
+// The testing server's health, as role-deploy reads it after the broker.
+async function testingHealth(t, state) {
+  const server = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, store: 'up', ...state.health })) })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  return `http://127.0.0.1:${server.address().port}/api/health`
+}
+
+function verifier(role, port, healthUrl) {
   const context = vm.createContext({
-    readFileSync: fs.readFileSync, existsSync: fs.existsSync, execFileSync, createConnection, join,
-    role, checkout: repoRoot, brokerPort: port, attempt: { oldPids: {} }, console,
+    readFileSync: fs.readFileSync, existsSync: fs.existsSync, execFileSync, createConnection, join, fetch, AbortSignal,
+    role, checkout: repoRoot, brokerPort: port, testingHealthUrl: healthUrl, attempt: { oldPids: {} }, abortReason: undefined, console,
   })
   vm.runInContext(functions, context)
   context.identity = pid => { try { process.kill(pid, 0); return 'live' } catch { return '' } }
@@ -96,9 +105,19 @@ test('role-start renders the broker config the role runs', { ...NEED_NATS }, asy
   const role = join(dir, 'role')
   fs.mkdirSync(join(role, 'run'), { recursive: true })
   fs.writeFileSync(join(role, 'run', 'broker.child.pid'), String(broker.proc.pid))
-  const context = verifier(role, port)
+  const state = { health: { broker: 'up' } }
+  const healthUrl = await testingHealth(t, state)
+  const context = verifier(role, port, healthUrl)
   assert.equal(context.brokerExpected(), true)
   await context.verifyBroker(false)
+
+  // A healthy broker the testing server has not reached is not a broker
+  // cutover: a missing section or a wrong password leaves it connecting.
+  for (const health of [{ broker: 'connecting' }, { broker: 'off' }, {}]) {
+    state.health = health
+    await assert.rejects(context.verifyBroker(false), /testing server reports broker=/)
+  }
+  state.health = { broker: 'up' }
 
   // Controls: the check fails for a listener that is not nats-server, and for
   // a nats-server without JetStream.
@@ -111,5 +130,5 @@ test('role-start renders the broker config the role runs', { ...NEED_NATS }, asy
   const plain = await startBroker(t, plainConf)
   await waitListening(plainPort, plain)
   fs.writeFileSync(join(role, 'run', 'broker.child.pid'), String(plain.proc.pid))
-  await assert.rejects(verifier(role, plainPort).verifyBroker(false), /jetstream=undefined/)
+  await assert.rejects(verifier(role, plainPort, healthUrl).verifyBroker(false), /jetstream=undefined/)
 })

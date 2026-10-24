@@ -110,6 +110,14 @@ export function validateMacRoleConfigChange(before, after) {
 
 // Why the declared and installed broker sections differ, by field name only:
 // a value may be anything, including a misplaced secret. Null when equal.
+// What is wrong with the testing server's broker after an apply, or null. A
+// configured broker must be `up` in its health: the server logged in and
+// started the daemon link. Without a broker section the server reports `off`.
+export function brokerHealthProblem(config, health) {
+  const wanted = config?.broker ? 'up' : 'off'
+  return health?.broker === wanted ? null : `testing server reports broker=${JSON.stringify(health?.broker ?? null)}; wanted "${wanted}"`
+}
+
 export function brokerSettingsDrift(declared, installed) {
   if (isDeepStrictEqual(declared, installed)) return null
   if (!declared || !installed) return `Declared and installed broker settings differ before apply: section ${declared ? 'not installed' : 'not declared'}`
@@ -200,6 +208,11 @@ async function verifyRole(role, sha, configs, environment, priorPids = null) {
     if (info.gitSha !== sha || info.branch !== 'main') throw new Error(`${origin} serves ${info.gitSha} on ${info.branch}; expected main ${sha}`)
     const health = await fetchJSON(origin + '/api/health')
     if (health.ok !== true || health.store !== 'up') throw new Error(`${origin} store is not healthy`)
+    const testing = configs.find(([configured]) => configured === 'http://127.0.0.1:5176')?.[1]
+    if (testing && (origin === 'http://127.0.0.1:5176' || origin === cfg.testingOrigin)) {
+      const problem = brokerHealthProblem(testing, health)
+      if (problem) throw new Error(`${origin}: ${problem}`)
+    }
   }
   const executor = await fetchJSON('http://127.0.0.1:7711/health')
   if (executor.ok !== true || executor.revision !== sha) throw new Error(`Executor is not healthy at ${sha}`)

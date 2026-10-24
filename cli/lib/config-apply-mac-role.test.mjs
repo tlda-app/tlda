@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import YAML from 'yaml'
-import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig, brokerSettingsDrift } from './config-apply-mac-role.mjs'
+import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig, brokerSettingsDrift, brokerHealthProblem } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
 const before = { tokenGating: true, hostedEvents: { namespace: 'role', callbackOrigins: [], bindings: [binding('fleet:old', 'session_old')] } }
@@ -330,4 +330,12 @@ test('broker refusals and drift reports never repeat a value', () => {
   }
   assert.equal(brokerSettingsDrift(broker, structuredClone(broker)), null)
   assert.match(brokerSettingsDrift(broker, { ...broker, maxBytes: 1 }), /maxBytes/)
+})
+
+test('after an apply the testing server must have the broker its config names', () => {
+  const broker = documentedBroker()
+  assert.equal(brokerHealthProblem({ broker }, { broker: 'up' }), null)
+  assert.equal(brokerHealthProblem({}, { broker: 'off' }), null)
+  for (const health of [{ broker: 'connecting' }, { broker: 'off' }, {}, null]) assert.match(brokerHealthProblem({ broker }, health), /wanted "up"/)
+  assert.match(brokerHealthProblem({}, { broker: 'up' }), /wanted "off"/)
 })
