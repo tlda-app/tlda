@@ -1,16 +1,13 @@
-// This MCP's agent inbox over JetStream (docs/messaging-broker-plan.md). It
-// binds the two durable consumers the server created for the agent -- control
-// and ordinary mail, consumed separately so a stop is never queued behind a
-// backlog -- and hands each message to the harness. A message is acknowledged
-// only once the harness has it; that acknowledgment is "delivered". One it
-// could not surface is handed back for a later redelivery. Whether a message
-// was already surfaced (by the old notification path, or as an earlier copy)
-// is the `surface` callback's question: it answers true for one it has
-// already shown, and the message is acknowledged.
+// This MCP's agent notifications from the broker (docs/messaging-broker-plan.md).
+// It binds the two durable consumers the server created for the agent -- urgent
+// and ordinary, consumed separately so a stop is never queued behind other
+// mail -- and hands each notification to the harness. One is acknowledged only
+// once the harness has it; that acknowledgment is "delivered". One it could not
+// show is handed back for a later redelivery. The mail itself is in fleet.db and
+// is read with inbox(); the server writes the notice text.
 //
-// The NATS client is loaded only when a server offers /nats, so an install
-// without it, or a server without a broker, runs the old path alone.
-import { INBOX_CLASSES, INBOX_STREAM, inboxDurable } from '../../shared/fleet-inbox-subjects.mjs'
+// The NATS client is loaded only when a server offers /nats.
+import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyDurable } from '../../shared/fleet-notify-subjects.mjs'
 
 export const REDELIVER_AFTER_FAILURE_MS = 30_000
 export const BIND_RETRY_MS = 30_000
@@ -26,10 +23,10 @@ export function brokerSocketUrl(fleetWsServer, token) {
   return url.toString()
 }
 
-// A message this consumer should never have been given, or cannot read, is
+// A notification this consumer should never have been given, or cannot read, is
 // terminated rather than redelivered forever.
-export function isInboxPayloadFor(payload, agentId) {
-  return !!payload && typeof payload === 'object' && Number.isFinite(payload.event_id) && payload.recipient === agentId
+export function isNotificationFor(payload, agentId) {
+  return !!payload && typeof payload === 'object' && payload.recipient === agentId && typeof payload.text === 'string' && payload.text.length > 0
 }
 
 export function createBrokerInbox({
@@ -49,8 +46,8 @@ export function createBrokerInbox({
   async function handle(m) {
     let payload = null
     try { payload = m.json() } catch { payload = null }
-    if (!isInboxPayloadFor(payload, agentId)) {
-      log(`[broker-inbox] dropped a message not addressed to ${agentId} or not an inbox payload (subject ${m.subject}, seq ${m.seq})`)
+    if (!isNotificationFor(payload, agentId)) {
+      log(`[broker-inbox] dropped a notification not addressed to ${agentId} or unreadable (subject ${m.subject}, seq ${m.seq})`)
       m.term()
       return
     }
@@ -58,7 +55,7 @@ export function createBrokerInbox({
     try {
       surfaced = await surface(payload)
     } catch (error) {
-      log(`[broker-inbox] could not surface event ${payload.event_id}: ${error.message}; redelivery in ${redeliverAfterFailureMs}ms`)
+      log(`[broker-inbox] could not show a notification (subject ${m.subject}): ${error.message}; redelivery in ${redeliverAfterFailureMs}ms`)
     }
     // After stop() the connection is closed and the broker will redeliver
     // whatever was not acknowledged; there is nothing to report.
@@ -66,16 +63,16 @@ export function createBrokerInbox({
       if (surfaced) m.ack()
       else m.nak(redeliverAfterFailureMs)
     } catch (error) {
-      if (!stopped) log(`[broker-inbox] could not ${surfaced ? 'acknowledge' : 'hand back'} event ${payload.event_id}: ${error.message}`)
+      if (!stopped) log(`[broker-inbox] could not ${surfaced ? 'acknowledge' : 'hand back'} a notification (subject ${m.subject}): ${error.message}`)
     }
   }
 
   async function consumeLoop(js, cls) {
-    const durable = inboxDurable(agentId, cls)
+    const durable = notifyDurable(agentId, cls)
     let lastError = null
     while (!stopped) {
       try {
-        const consumer = await js.consumers.get(INBOX_STREAM, durable)
+        const consumer = await js.consumers.get(NOTIFY_STREAM[cls], durable)
         const messages = await consumer.consume({ max_messages: 16 })
         iterators.add(messages)
         lastError = null
@@ -86,7 +83,7 @@ export function createBrokerInbox({
         }
       } catch (error) {
         if (stopped) return
-        // The server creates the consumer before the first message to this
+        // The server creates the consumer before the first notification to this
         // agent, so "not found" is ordinary until then. Say each new reason once.
         if (error.message !== lastError) log(`[broker-inbox] ${durable}: ${error.message}; retrying every ${bindRetryMs}ms`)
         lastError = error.message
@@ -103,7 +100,7 @@ export function createBrokerInbox({
       if (stopped) { await nc.close(); return }
       log(`[broker-inbox] consuming ${agentId} from ${redacted}`)
       const js = jetstream(nc)
-      for (const cls of INBOX_CLASSES) void consumeLoop(js, cls)
+      for (const cls of NOTIFY_CLASSES) void consumeLoop(js, cls)
     },
     // Does not wait for a message the harness is still holding: a stuck
     // surface must not hold up shutdown, and that message, unacknowledged, is

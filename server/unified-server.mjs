@@ -9807,14 +9807,24 @@ async function dispatchFleetWsMessage(ws, msg) {
       }
       applyEmailPolicyDelivery({ service: emailNotifications, decision: r.deliveryDecision, eventId, recipientId: r.to, senderId: from })
     }
-    // Observer subscriptions deliberately schedule NO wake. They keep messages
-    // discoverable in inbox and history; only a message addressed to an agent
-    // may create a turn for it. That rule used to live inside
-    // scheduleSubscriptionWakes(), whose body had been emptied when the rule
-    // landed -- so every chat send awaited an empty async function with eleven
-    // arguments, and its two tests asserted that nothing happened. The rule is
-    // enforced by there being no code here; it is written down here so that
-    // whoever considers adding some reads it first.
+    // Observers: an agent whose subscription matched mail not addressed to it.
+    // Same rule as the addressed (Skip, 2026-10-24: "notify on subscription ...
+    // sleep is transparent"): notified as its subscription's policy says, and a
+    // sleeping observer is woken by that notification like anyone else. One
+    // notification per observer, whichever of its subscriptions matched first.
+    const observersNotified = new Set()
+    for (const observed of subscriptionDeliveriesAll) {
+      if (observed.recipient === from || recipients.includes(observed.recipient) || observersNotified.has(observed.recipient)) continue
+      if (observed.delivery !== 'notified' && observed.delivery !== 'batched') continue
+      const observer = await fleetStore.getAgent?.(observed.recipient)
+      if (!observer || observer.dead || observer.human) continue
+      observersNotified.add(observed.recipient)
+      if (observed.delivery === 'notified') {
+        wakeRequests.push({ to: observed.recipient, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
+      } else {
+        queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority })
+      }
+    }
     // Cache _tempId for idempotent retries
     if (msg._tempId) _chatTempIds.set(msg._tempId, { eventIds, recipients, receipts, ts: Date.now() })
     // Reply FIRST so the client can reconcile optimistic events before broadcasts arrive.
