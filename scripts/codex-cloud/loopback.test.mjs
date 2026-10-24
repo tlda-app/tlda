@@ -1,12 +1,13 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 
 test('launcher keeps config, home, data, leases and scratch API local without spawning or listening', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'codex-loopback-test-'))
+  // Real path: git and the launcher report /private/tmp where TMPDIR says /tmp.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-loopback-test-')))
   const previous = process.cwd()
   t.after(() => { process.chdir(previous); mock.restoreAll(); rmSync(root, { recursive: true, force: true }) })
   execFileSync('git', ['init', '-b', 'fixture'], { cwd: root, stdio: 'ignore' })
