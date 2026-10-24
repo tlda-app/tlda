@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createRequire } from 'node:module'
 import YAML from 'yaml'
 import { metadataChainFor } from '../../shared/quarto-project-config.mjs'
 
@@ -221,6 +222,39 @@ function bindRoutingKeys(text, { server, assignmentId }) {
   return bound === front ? text : bound + text.slice(front.length)
 }
 
+const LOCAL_KATEX_DIR = 'katex-assets/dist'
+
+// Quarto's `katex` method with no local `url:` links the KaTeX stylesheet and
+// script from a CDN at `katex@latest`. A page that names an outside origin
+// cannot be carried into a private PDF, and `@latest` is not a version. A
+// katex method without a local directory is pointed at the app's installed
+// KaTeX instead, staged into the fixture the way a declared directory is.
+// A directory the course declares is left alone.
+function withLocalKatex(outDir, header, copiedFiles) {
+  const method = header?.['html-math-method']
+  const name = typeof method === 'string' ? method : method?.method
+  if (name !== 'katex') return header
+  const url = typeof method === 'object' ? method.url : null
+  if (typeof url === 'string' && url && !/^[a-z][a-z0-9+.-]*:/i.test(url) && !url.startsWith('/')) return header
+  const dist = path.dirname(createRequire(import.meta.url).resolve('katex/package.json')) + '/dist'
+  const target = path.join(outDir, LOCAL_KATEX_DIR)
+  for (const entry of ['katex.min.css', 'katex.min.js', 'fonts']) {
+    fs.cpSync(path.join(dist, entry), path.join(target, entry), { recursive: true })
+  }
+  for (const file of fs.readdirSync(target, { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) copiedFiles.add(path.join(LOCAL_KATEX_DIR, path.relative(target, path.join(file.parentPath, file.name))))
+  }
+  return { ...header, 'html-math-method': { method: 'katex', url: `${LOCAL_KATEX_DIR}/` } }
+}
+
+// A rendered page that still links an outside KaTeX has no complete PDF.
+function assertNoOutsideKatex(renderedPath) {
+  const outside = readText(renderedPath).match(/(?:src|href)=["'](https?:\/\/[^"']*katex[^"']*)["']/i)?.[1]
+  if (outside) {
+    throw new Error(`${path.basename(renderedPath)} links ${outside}, which is outside the page output and cannot be carried into a PDF. Declare html-math-method: {method: katex, url: <local directory>} in the book.`)
+  }
+}
+
 function writeRenderConfig(outDir, fixture, { filter = null, chapterPath = fixture.homeworkPath } = {}) {
   const filters = [...fixture.extensions, ...(fixture.carriedFilters || [])]
   // Keep the course metadata's position when the same filter is supplied by CLI.
@@ -365,7 +399,7 @@ export function generateClassroomFixture({
   // The declared local math asset directory (the carried method's URL) is
   // staged with the fixture's copy tracking, so the setup pipeline retains it
   // both in the source project and, through the book output, in each variant.
-  const carriedMathHeader = declaredMathHeader(sourceRoot, sourceQuarto, selectedHomework)
+  const carriedMathHeader = withLocalKatex(outDir, declaredMathHeader(sourceRoot, sourceQuarto, selectedHomework), copiedFiles)
   const mathUrl = carriedMathHeader?.['html-math-method']?.url
   if (typeof mathUrl === 'string' && mathUrl && !/^[a-z][a-z0-9+.-]*:/i.test(mathUrl) && !mathUrl.startsWith('/')) {
     const assetPath = mathUrl.replace(/\/+$/, '')
@@ -501,6 +535,7 @@ async function renderVariant({ fixtureDir, inputFile, fixture, filter = null, me
     fixtureDir, inputFile, renderedPath, outputFile,
     mathAssetDir: fixture.carriedMathHeader?.['html-math-method']?.url ?? null,
   })
+  assertNoOutsideKatex(renderedPath)
   return renderedPath
 }
 
