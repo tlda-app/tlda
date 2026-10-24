@@ -22,6 +22,10 @@ const {
   snapToLattice,
   wOfClaim,
   DOT_MAX_EXTENT_VB,
+  BERKELEY_FIGURE,
+  CANDY_FIGURE,
+  FIGURE_DESCRIPTORS,
+  GUIDE_DATA_ROWS,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -229,6 +233,71 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   const none = computeAnnotations([{ x: null, y: null, w: null }])
   equal(none.pointranges.length, 0, 'all empty, no pointranges')
   equal(none.hlines.length, 0, 'all empty, no hlines')
+}
+
+
+// --- per-figure descriptors -------------------------------------------
+// Berkeley must behave EXACTLY as before. The pairing test above calls
+// pairGuideDots with no second argument, so it already proves the default
+// is unchanged; this proves the descriptor carries that same default.
+{
+  equal(BERKELEY_FIGURE.selector, 'exercise-grid-no-solution-1', 'berkeley selector')
+  equal(BERKELEY_FIGURE.ojsName, 'berkeley', 'berkeley ojs name')
+  equal(BERKELEY_FIGURE.guideRows, GUIDE_DATA_ROWS, 'berkeley reuses the original rows')
+  equal(BERKELEY_FIGURE.lattice.x!.join(','), '0,1', 'berkeley x lattice')
+  equal(BERKELEY_FIGURE.lattice.y!.join(','), '0,1', 'berkeley y lattice')
+
+  // Explicit rows must give the same pairing as the default for Berkeley.
+  const circles = [
+    { cx: 10, cy: 100, r: 3 }, { cx: 20, cy: 100, r: 3 }, { cx: 30, cy: 100, r: 3 },
+    { cx: 10, cy: 10, r: 3 }, { cx: 20, cy: 10, r: 3 }, { cx: 30, cy: 10, r: 3 },
+  ]
+  const viaDefault = pairGuideDots(circles).map(p => `${p.x},${p.y}`).join(' ')
+  const viaDescriptor = pairGuideDots(circles, BERKELEY_FIGURE.guideRows)
+    .map(p => `${p.x},${p.y}`).join(' ')
+  equal(viaDescriptor, viaDefault, 'berkeley descriptor pairing is the default')
+}
+
+// Candy's descriptor must resolve: its guide rows pair to the declared
+// people, and a dot between guides snaps to a real person rather than a
+// fraction of one.
+{
+  equal(CANDY_FIGURE.selector, 'candy-lab-grid-1', 'candy selector')
+  equal(CANDY_FIGURE.ojsName, 'candy', 'candy ojs name')
+
+  // y=1 plots higher, so it is the SMALLER cy and pairs as the top row.
+  const circles = [
+    { cx: 10, cy: 100, r: 8 }, { cx: 20, cy: 100, r: 8 }, { cx: 30, cy: 100, r: 8 },
+    { cx: 40, cy: 10, r: 8 }, { cx: 50, cy: 10, r: 8 }, { cx: 60, cy: 10, r: 8 },
+  ]
+  const pairs = pairGuideDots(circles, CANDY_FIGURE.guideRows)
+  equal(
+    pairs.map(p => `${p.x},${p.y}`).join(' '),
+    '4,1 5,1 6,1 1,0 2,0 3,0',
+    'candy pairing: top row people 4-6 at y=1, bottom 1-3 at y=0',
+  )
+
+  // The fit those pairs produce must read a guide back as its own person.
+  const fit = fitAffine(pairs)
+  const p5 = viewBoxToData(fit, 50, 10)
+  close(p5.x, 5, 1e-9, 'candy fit reads person 5')
+  close(p5.y, 1, 1e-9, 'candy fit reads preference 1')
+
+  // Integer lattice: a dot landing at 7.4 is person 7, not 7.4 of a person.
+  equal(snapToLattice(7.4, CANDY_FIGURE.lattice.x), 7, 'candy x snaps to a person')
+  equal(snapToLattice(0.6, CANDY_FIGURE.lattice.y), 1, 'candy y snaps to a preference')
+  // People beyond the six guides are in the lattice: the guides calibrate,
+  // they do not limit which dots count.
+  equal(snapToLattice(9.6, CANDY_FIGURE.lattice.x), 10, 'person 10 is reachable')
+}
+
+// The registry holds both, and nothing collides.
+{
+  equal(FIGURE_DESCRIPTORS.length, 2, 'two figures registered')
+  const sels = FIGURE_DESCRIPTORS.map((f: { selector: string }) => f.selector)
+  const names = FIGURE_DESCRIPTORS.map((f: { ojsName: string }) => f.ojsName)
+  equal(new Set(sels).size, sels.length, 'selectors are distinct')
+  equal(new Set(names).size, names.length, 'ojs names are distinct')
 }
 
 console.log('canvasMarksInput.test.mts: ok')

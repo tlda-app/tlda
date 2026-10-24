@@ -96,6 +96,7 @@ export type SvgCircle = { cx: number; cy: number; r: number }
  */
 export function pairGuideDots(
   circles: SvgCircle[],
+  guideRows: VPoint[] = GUIDE_DATA_ROWS,
 ): { cx: number; cy: number; x: number; y: number }[] {
   if (circles.length !== 6) {
     throw new Error(`canvas-marks: expected 6 guide circles, found ${circles.length}`)
@@ -115,7 +116,7 @@ export function pairGuideDots(
       `canvas-marks: guide dots do not split 3+3 (top=${top.length}, bottom=${bottom.length})`,
     )
   }
-  const rows = GUIDE_DATA_ROWS
+  const rows = guideRows
   // Top row, left to right: frame rows 6, 5, 4. Bottom: rows 3, 2, 1.
   const order = [rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]
   return [...top, ...bottom].map((c, i) => ({ cx: c.cx, cy: c.cy, x: order[i].x, y: order[i].y }))
@@ -431,3 +432,85 @@ export function computeAnnotations(dots: { x: number | null; y: number | null; w
   const hlines = [...overall.entries()].map(([w, ys]) => ({ y: mean(ys), w, n: ys.length }))
   return { pointranges, hlines }
 }
+
+/**
+ * WHAT MAKES ONE FIGURE DIFFERENT FROM ANOTHER.
+ *
+ * v1 resolved exactly one figure and said so in four places: the img
+ * selector, two OJS names, the guide rows and the lattice. The mechanism
+ * around them was already general — `fitAffine` takes its pairs,
+ * `snapToLattice` takes its ticks and a null axis passes through — so the
+ * only thing standing between this resolver and a second exercise was that
+ * those four facts were constants rather than arguments.
+ *
+ * This is that descriptor. A new exercise declares one; it does not get a
+ * copy of the resolver. Two attach functions would be two answers to the
+ * same question, and the second one is always the one nobody updates.
+ *
+ * `guideRows` is calibration ONLY — six circles at known data positions,
+ * fit to an affine map. It is not a claim about units, and the guides may
+ * jitter around the lattice while the ticks stay exact.
+ */
+export type FigureDescriptor = {
+  /** Stable id, for logs and for keying one attach per figure per frame. */
+  key: string
+  /** Substring of the figure's filename. The chunk label survives nowhere else. */
+  selector: string
+  /** OJS base name: `<ojsName>_marks` and `<ojsName>_live_table`. */
+  ojsName: string
+  /** The six guide circles' data positions, in the figure's own row order. */
+  guideRows: VPoint[]
+  /** Ticks per axis; null is a continuous axis and passes values through. */
+  lattice: { x: number[] | null; y: number[] | null }
+  /**
+   * Text that identifies the page this figure belongs to. Present and the
+   * figure missing is a selector bug and says so loudly; absent, the page
+   * never held the exercise and says nothing. Optional: a figure with no
+   * marker is simply quiet when it does not match.
+   */
+  pageMarker?: string
+}
+
+export const BERKELEY_FIGURE: FigureDescriptor = {
+  key: 'berkeley',
+  selector: 'exercise-grid-no-solution-1',
+  ojsName: 'berkeley',
+  guideRows: GUIDE_DATA_ROWS,
+  lattice: BERKELEY_WARMUP_LATTICE,
+  pageMarker: "Berkeley Admissions and Simpson's Paradox",
+}
+
+/**
+ * The Candy-day population grid, declared by candy-writer (chat#9787729).
+ * x is the person j, y is the preference (0 prefers A, 1 prefers B), and
+ * the ink colour is the prime that person chose — red 0, green 1. The
+ * group is NOT on the x axis deliberately: if the column were the prime,
+ * the colour would only repeat it and colouring a circle would stop being
+ * the student's elective choice.
+ *
+ * ORDER MATTERS AND IS NOT THE ORDER YOU WOULD WRITE.
+ * `pairGuideDots` sorts the circles by cy then cx and reads them back as
+ * `[rows[5], rows[4], rows[3], rows[2], rows[1], rows[0]]` — top row left
+ * to right, then bottom row left to right. So indices 3-5 are the TOP row
+ * (here y = 1, which plots higher and therefore has the smaller cy) in
+ * DESCENDING x, and 0-2 are the bottom row the same way. Writing these
+ * ascending would calibrate the fit mirrored and every dot would land on
+ * the wrong person.
+ */
+export const CANDY_FIGURE: FigureDescriptor = {
+  key: 'candy',
+  selector: 'candy-lab-grid-1',
+  ojsName: 'candy',
+  guideRows: [
+    { x: 3, y: 0 },
+    { x: 2, y: 0 },
+    { x: 1, y: 0 },
+    { x: 6, y: 1 },
+    { x: 5, y: 1 },
+    { x: 4, y: 1 },
+  ],
+  lattice: { x: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], y: [0, 1] },
+}
+
+/** Every figure the resolver will attach to. Order is not significant. */
+export const FIGURE_DESCRIPTORS: FigureDescriptor[] = [BERKELEY_FIGURE, CANDY_FIGURE]

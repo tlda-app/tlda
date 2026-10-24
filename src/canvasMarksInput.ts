@@ -64,7 +64,8 @@ import type { Editor, TLShapeId, TLDrawShapeSegment } from 'tldraw'
 import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
 import {
-  BERKELEY_WARMUP_LATTICE,
+  FIGURE_DESCRIPTORS,
+  type FigureDescriptor,
   GROUP_COLORS,
   assignJ,
   centroid,
@@ -234,6 +235,14 @@ const attached = new WeakMap<HTMLIFrameElement, () => void>()
  * Bind the warm-up resolver to a chapter iframe. Scopes itself: pages
  * without the exercise figure get a shared no-op teardown. Returns teardown.
  */
+/**
+ * Attach every declared figure that this page actually holds.
+ *
+ * The call site (HtmlPageShape) keeps ONE detach ref per iframe, so this
+ * returns one function that tears down whatever attached. A page normally
+ * matches a single descriptor; matching none is the common case and is
+ * silent by design.
+ */
 export function attachCanvasMarksInput(
   editor: Editor,
   shapeId: TLShapeId,
@@ -241,29 +250,52 @@ export function attachCanvasMarksInput(
 ) {
   const existing = attached.get(iframe)
   if (existing) return existing
-  const noop = () => {
+  const detaches = FIGURE_DESCRIPTORS.map(fig =>
+    attachFigure(editor, shapeId, iframe, fig),
+  )
+  const teardownAll = () => {
+    for (const d of detaches) d()
     attached.delete(iframe)
   }
+  attached.set(iframe, teardownAll)
+  return teardownAll
+}
+
+function attachFigure(
+  editor: Editor,
+  shapeId: TLShapeId,
+  iframe: HTMLIFrameElement,
+  fig: FigureDescriptor,
+) {
+  // The outer attachCanvasMarksInput owns the per-iframe map entry; this
+  // returns only its own teardown.
+  const noop = () => {}
+  // Both OJS names derive from the one declared base, so a figure cannot
+  // half-rename itself and leave a table bound to another figure's rows.
+  const marksName = `${fig.ojsName}_marks`
+  const tableName = `${fig.ojsName}_live_table`
 
   const doc = iframe.contentDocument
   if (!doc?.body) return noop
-  // The No Solution tab's left figure. The chunk label survives only in the
-  // figure filename (the output cell carries no id); layout-ncol:2 puts
-  // exercise.grid(data[1:6,]) left (-1) and a blank plot right (-2).
+  // The figure's chunk label survives only in its filename (the output cell
+  // carries no id), which is why the descriptor selects on a src substring.
   // tagName, NOT instanceof: this element lives in the iframe's window, whose
   // prototypes are not the host's, so cross-window instanceof is always false.
-  const img = doc.querySelector('img[src*="exercise-grid-no-solution-1"]')
+  const img = doc.querySelector(`img[src*="${fig.selector}"]`)
   if (!img || img.tagName !== 'IMG' || !(img as HTMLImageElement).src) {
     // Two-tier silence: pages that never held the exercise say nothing, but
-    // a Berkeley page WITHOUT the figure is a selector bug and says so loudly.
-    if (doc.body.textContent?.includes("Berkeley Admissions and Simpson's Paradox")) {
-      log.metric('canvas-marks', 'exercise figure missing on Berkeley page', { shapeId })
+    // the exercise's own page WITHOUT its figure is a selector bug and says
+    // so loudly. A descriptor with no pageMarker is always quiet.
+    if (fig.pageMarker && doc.body.textContent?.includes(fig.pageMarker)) {
+      log.metric('canvas-marks', 'exercise figure missing on its page', {
+        shapeId,
+        figure: fig.key,
+      })
       console.error(
-        '[canvas-marks] Berkeley page has no exercise-grid-no-solution-1 figure; resolver not attached',
+        `[canvas-marks] ${fig.key} page has no ${fig.selector} figure; resolver not attached`,
         { shapeId },
       )
     }
-    attached.set(iframe, noop)
     return noop
   }
   const figureImg = img as HTMLImageElement
@@ -302,7 +334,7 @@ export function attachCanvasMarksInput(
       const res = await fetch(figureImg.src)
       if (!res.ok) throw new Error(`figure SVG fetch failed: HTTP ${res.status}`)
       const parsed = parseFigureSvg(await res.text())
-      fit = fitAffine(pairGuideDots(parsed.circles))
+      fit = fitAffine(pairGuideDots(parsed.circles, fig.guideRows))
       figure = parsed
       console.info(
         `[canvas-marks] attached: ${parsed.circles.length} guide circles, ` +
@@ -420,8 +452,8 @@ export function attachCanvasMarksInput(
       const pc = centroid(s.points)
       dots.push({
         id: s.id,
-        x: snapToLattice(xr, BERKELEY_WARMUP_LATTICE.x),
-        y: snapToLattice(yr, BERKELEY_WARMUP_LATTICE.y),
+        x: snapToLattice(xr, fig.lattice.x),
+        y: snapToLattice(yr, fig.lattice.y),
         xr,
         yr,
         w: wOfClaim(s.color),
@@ -865,18 +897,18 @@ export function attachCanvasMarksInput(
     let lastPushedJson = ''
     const defineFresh = (value: DotRow[]) => {
       try {
-        mainModule.define('berkeley_marks', [], () => value)
+        mainModule.define(marksName, [], () => value)
       } catch {
         // A previous attach in this same runtime already defined it.
-        mainModule.redefine('berkeley_marks', value)
+        mainModule.redefine(marksName, value)
       }
       lastPushedJson = JSON.stringify(value)
     }
     try {
       defineFresh(currentValue())
     } catch (error: unknown) {
-      log.metric('canvas-marks', 'berkeley_marks define failed', { shapeId })
-      console.error('[canvas-marks] could not define berkeley_marks; live table disabled', {
+      log.metric('canvas-marks', 'marks define failed', { shapeId, figure: fig.key })
+      console.error(`[canvas-marks] could not define ${marksName}; live table disabled`, {
         shapeId,
         error: error instanceof Error ? error.message : String(error),
       })
@@ -905,12 +937,12 @@ export function attachCanvasMarksInput(
               })
             },
           })
-          .define('berkeley_live_table', ['berkeley_marks'], (marks: DotRow[]) =>
+          .define(tableName, [marksName], (marks: DotRow[]) =>
             buildLiveTable(marks),
           )
       } catch (error: unknown) {
         log.metric('canvas-marks', 'live table define failed', { shapeId })
-        console.error('[canvas-marks] could not define berkeley_live_table; live table disabled', {
+        console.error(`[canvas-marks] could not define ${tableName}; live table disabled`, {
           shapeId,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -927,12 +959,12 @@ export function attachCanvasMarksInput(
         if (json === lastPushedJson) return
         lastPushedJson = json
         try {
-          mainModule.redefine('berkeley_marks', value)
+          mainModule.redefine(marksName, value)
         } catch {
           try {
             defineFresh(value)
           } catch (error: unknown) {
-            console.error('[canvas-marks] berkeley_marks push failed', {
+            console.error(`[canvas-marks] ${marksName} push failed`, {
               shapeId,
               error: error instanceof Error ? error.message : String(error),
             })
@@ -975,8 +1007,6 @@ export function attachCanvasMarksInput(
     overlayDiv?.remove()
     overlayDiv = null
     overlaySvg = null
-    attached.delete(iframe)
   }
-  attached.set(iframe, teardown)
   return teardown
 }
