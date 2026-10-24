@@ -47,6 +47,8 @@ import { STARTUP_TRACE_FLAG } from '../../shared/startup-trace.mjs'
 import { findTailscaleIPv4 } from './share-url.mjs'
 import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
 import { natsServerBinary, startPreviewBroker, stopPreviewBroker } from './preview-broker.mjs'
+import YAML from 'yaml'
+import { validateDaemonConfigTopLevel } from '../../shared/daemon-config-schema.mjs'
 
 const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
 let BASE_DIR = DEFAULT_BASE_DIR
@@ -107,10 +109,45 @@ const TLS_CERT = join(CONFIG_DIR, 'localhost+2.pem')
 const PREVIEW_PORT_MIN = 5190
 const PREVIEW_PORT_MAX = 5299
 
+// What --sandbox-daemon-config may set. Everything else in the sandbox daemon's
+// config is what keeps it locked to the sandbox server, so it is not overridable.
+const SANDBOX_DAEMON_CONFIG_KEYS = Object.freeze(['models', 'jsonlTranscriptRoots'])
+
+// The sandbox daemon's whole config: locked to the sandbox server `base`, plus
+// whatever --sandbox-daemon-config added.
+export function sandboxDaemonConfigFor(branch, base, overrides = {}) {
+  return {
+    machineId: `dev-${sanitize(branch)}`,
+    statusScanSeconds: 3,
+    environments: {
+      default: configName(branch),
+      values: { [configName(branch)]: { database: base, store: base, licenseKey: '' } },
+    },
+    regions: { machine: ['**'] },
+    profiles: { ops: { read: { allow: ['machine'], deny: [] }, write: { allow: ['machine'], deny: [] } } },
+    grants: { localhost: 'ops' },
+    models: {},
+    default: 'ops',
+    ...overrides,
+  }
+}
+
+export function readSandboxDaemonConfig(file) {
+  let parsed
+  try { parsed = YAML.parse(readFileSync(file, 'utf8')) } catch (error) {
+    throw new Error(`--sandbox-daemon-config ${file}: ${error.message}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`--sandbox-daemon-config ${file}: must be a YAML mapping of ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')}`)
+  const extra = Object.keys(parsed).filter(key => !SANDBOX_DAEMON_CONFIG_KEYS.includes(key))
+  if (extra.length) throw new Error(`--sandbox-daemon-config ${file}: only ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')} may be set; got ${extra.join(', ')}`)
+  validateDaemonConfigTopLevel(parsed, `--sandbox-daemon-config ${file}`)
+  return parsed
+}
+
 const SERVE_HELP = `tlda-dev serve — run THIS worktree as an isolated preview
 
 Usage:
-  tlda-dev serve [start] [--sandbox] [--real-fleet] [--gated] [--project NAME] [--port N] [--no-build]
+  tlda-dev serve [start] [--sandbox [--sandbox-daemon-config FILE]] [--real-fleet] [--gated] [--project NAME] [--port N] [--no-build]
   tlda-dev serve stop [--json]
   tlda-dev serve status [--all] [--json]
   tlda-dev serve url [--project NAME]
@@ -128,6 +165,10 @@ Notes:
   A preview with its own fleet runs its own message broker: nats-server from
   NATS_SERVER or the PATH, on loopback, stopped with the preview. --sandbox
   refuses to start without one, since its daemon reaches the server through it.
+  --sandbox-daemon-config FILE adds sandbox-only daemon settings before its daemon
+  starts: a YAML mapping of ${SANDBOX_DAEMON_CONFIG_KEYS.join(', ')}. The generated
+  sandbox config mints nothing (models: {}) and reads every transcript root this
+  machine has; this is how a sandbox gets models to mint and its own roots.
 `
 
 // ---- worktree identity (everything is relative to cwd, not a positional) ----
@@ -812,6 +853,12 @@ export async function cmdServeWorktree(args) {
     console.error('--no-build but no dist/index.html — build first'); process.exit(1)
   }
 
+  let sandboxDaemonConfig = {}
+  if (values.has('sandbox-daemon-config')) {
+    if (!flags.has('sandbox')) { console.error('--sandbox-daemon-config needs --sandbox'); process.exit(2) }
+    try { sandboxDaemonConfig = readSandboxDaemonConfig(resolve(values.get('sandbox-daemon-config'))) }
+    catch (error) { console.error(error.message); process.exit(2) }
+  }
   const realFleet = flags.has('real-fleet')
   if (realFleet && flags.has('sandbox')) {
     console.error('--real-fleet cannot be combined with --sandbox')
@@ -944,28 +991,7 @@ export async function cmdServeWorktree(args) {
     const dcfg = daemonConfigDir(branch)
     mkdirSync(dcfg, { recursive: true })
     writeFileSync(join(dcfg, 'server.yaml'), '')
-    writeFileSync(join(dcfg, 'daemon.yaml'), [
-      `machineId: ${JSON.stringify(`dev-${sanitize(branch)}`)}`,
-      'statusScanSeconds: 3',
-      'environments:',
-      `  default: ${JSON.stringify(configName(branch))}`,
-      '  values:',
-      `    ${JSON.stringify(configName(branch))}:`,
-      `      database: ${JSON.stringify(base)}`,
-      `      store: ${JSON.stringify(base)}`,
-      '      licenseKey: ""',
-      'regions:',
-      '  machine: ["**"]',
-      'profiles:',
-      '  ops:',
-      '    read: { allow: [machine], deny: [] }',
-      '    write: { allow: [machine], deny: [] }',
-      'grants:',
-      '  localhost: ops',
-      'models: {}',
-      'default: ops',
-      '',
-    ].join('\n'))
+    writeFileSync(join(dcfg, 'daemon.yaml'), YAML.stringify(sandboxDaemonConfigFor(branch, base, sandboxDaemonConfig)))
     const dlogFd = openSync(daemonLogFile(branch), 'a')
     const daemonSocket = daemonLifecycleSocketPath(dcfg, configName(branch))
     const dchild = spawn(process.execPath, [join(worktreeDir, 'bin', 'fleet-daemon.mjs')], {
