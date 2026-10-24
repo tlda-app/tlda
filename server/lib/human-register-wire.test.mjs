@@ -7,8 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import WebSocket from 'ws'
-
+import { ResilientWS, rejectWsRequests, startWsRequest } from '../../shared/fleet-transport.mjs'
 import { startServer, stopServer, unusedPort } from './unified-server-test-harness.mjs'
 
 test('a browser registration is stored as a human', async t => {
@@ -18,25 +17,41 @@ test('a browser registration is stored as a human', async t => {
   process.env.TLDA_TLS_KEY = join(dir, 'no-key.pem')
   const port = await unusedPort()
   const server = await startServer({ port, projectsDir: join(dir, 'projects'), fleetDb: join(dir, 'fleet.db') })
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/fleet`)
+  const pending = new Map()
+  let resolveOpen, rejectOpen
+  const opened = new Promise((resolve, reject) => { resolveOpen = resolve; rejectOpen = reject })
+  const wire = new ResilientWS({
+    url: () => `ws://127.0.0.1:${port}/ws/fleet`,
+    label: 'human-register-wire-test',
+    connectAttemptTimeoutMs: 5000,
+    onOpen: () => resolveOpen(),
+    onMessage: message => {
+      const request = pending.get(message.id)
+      if (!request) return
+      if (message.error) request.reject(new Error(typeof message.error === 'string' ? message.error : JSON.stringify(message.error)))
+      else request.resolve(message.result)
+    },
+    onClose: reason => {
+      rejectOpen(new Error(`fleet wire closed: ${reason}`))
+      rejectWsRequests(pending, request => new Error(`fleet wire closed during ${request.type}: ${reason}`))
+    },
+  })
   t.after(async () => {
-    ws.close()
+    wire.close()
     await stopServer(server)
     rmSync(dir, { recursive: true, force: true })
   })
-  await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject) })
+  wire.connect()
+  await opened
 
-  const reply = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no register reply within 20s')), 20_000)
-    ws.on('message', raw => {
-      const message = JSON.parse(String(raw))
-      if (message.id !== 'register-1') return
-      clearTimeout(timer)
-      resolve(message)
+  try {
+    await startWsRequest({
+      pending, id: 'register-1', type: 'register', deadlineMs: 20_000,
+      send: () => wire.send({ type: 'register', id: 'register-1', agent_id: 'fleet:wire-person', name: 'wire-person', human: true }),
     })
-    ws.send(JSON.stringify({ type: 'register', id: 'register-1', agent_id: 'fleet:wire-person', name: 'wire-person', human: true }))
-  })
-  assert.equal(reply.error, undefined, `register refused: ${JSON.stringify(reply.error)}`)
+  } catch (error) {
+    assert.fail(`register refused: ${error.message}`)
+  }
 
   const lookup = await fetch(`http://127.0.0.1:${port}/api/agents/lookup?ids=fleet:wire-person`).then(r => r.json())
   const row = lookup.agents?.[0]
