@@ -84,7 +84,9 @@ It records each Claude binding's session and matching machine on the binding's
 existing agent row, so the session rejoins under the identity it has, and
 refuses a row that already records a different session or machine. Then
 remove those bindings from `server.yaml` and set `TLDA_CLOUD_MACHINE` in their
-environment. `/mcp/hosted` remains the transport for hosted connections that
+environment. To roll back, restore the bindings and run the same command with
+`--revert` (plan) and `--revert --apply`: it clears the recorded session and
+machine only where a row records exactly that binding's. `/mcp/hosted` remains the transport for hosted connections that
 are not on the tailnet, such as ChatGPT conversations.
 
 ## Configuration
