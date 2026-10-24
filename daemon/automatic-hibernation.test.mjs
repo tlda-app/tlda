@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { connect } from '@nats-io/transport-node'
 import { jetstreamManager } from '@nats-io/jetstream'
 import { createDaemonBrokerTransport } from './broker-transport.mjs'
+import { createMachineRpc } from './machine-rpc.mjs'
+import { createTransportProgress } from './transport-progress.mjs'
+import { downSubject } from '../shared/fleet-daemon-subjects.mjs'
 import { NEED_NATS, startTestBroker } from '../server/lib/test-support/broker.mjs'
 import { createTerminalRpc as currentTerminalRpc } from './terminal-rpc.mjs'
 import { paneReadyForInput } from '../agent-runtime/status-classifier.mjs'
@@ -218,6 +221,51 @@ test('transport hold distinguishes a stalled publish from a genuinely quiet link
   const deadline = Date.now() + 10_000
   while (!link.inspect().usable && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100))
   assert.deepEqual([link.inspect().usable, link.inspect().pending], [true, 0], 'the retried publish clears the hold')
+})
+
+// The hold the daemon applies (bin/fleet-daemon.mjs): its broker link and its
+// requests to the server. Every PubAck succeeds here; what stalls is the
+// server, which never answers.
+test('transport hold: an unanswered request past the drought holds, an answer releases it', NEED_NATS, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hibernation-progress-'))
+  const broker = await startTestBroker(dir)
+  let time = Date.now()
+  const quiet = { log() {}, info() {}, warn() {}, error() {} }
+  let machineRpc
+  const link = createDaemonBrokerTransport({
+    serverUrl: broker.wsUrl, token: null, daemonKey: 'mini:testing',
+    bufferFile: join(dir, 'buffer.sqlite'), log: quiet, onFrame: msg => machineRpc.handleReply(msg),
+  })
+  machineRpc = createMachineRpc({ sendMsg: msg => link.send(msg), now: () => time })
+  const progress = createTransportProgress({
+    link, now: () => time, setIntervalFn: () => null,
+    pendingRequests: () => machineRpc.pendingReplyCount(), lastMatchedReplyAt: () => machineRpc.lastMatchedReplyAt(),
+  })
+  const server = await connect({ servers: broker.natsUrl, user: 'tlda-server', pass: broker.password })
+  t.after(async () => { machineRpc.clearPending('test over'); link.close(); await server.close(); broker.stop(); rmSync(dir, { recursive: true, force: true }) })
+  await link.start()
+  assert.equal(progress.inspect().usable, true, 'quiet, nothing waiting')
+
+  // The daemon asks; the server hears it and does not answer.
+  const heard = []
+  const asks = server.subscribe('daemon-up.>', { callback: (_err, m) => heard.push(m.json()) })
+  t.after(() => asks.unsubscribe())
+  await server.flush()
+  const answer = machineRpc.requestWithReply({ type: 'source-proposal-admit' }, { timeoutMs: 600_000 }).catch(error => error)
+  const deadline = Date.now() + 5000
+  while (!heard.some(m => m.type === 'source-proposal-admit') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20))
+  const asked = heard.find(m => m.type === 'source-proposal-admit')
+  assert.ok(asked, 'the request reached the broker')
+  assert.equal(link.inspect().usable, true, 'the link itself is healthy')
+  time += 170_000
+  assert.equal(progress.inspect().usable, true, 'inside the drought')
+  time += 20_000
+  assert.equal(progress.inspect().reason, 'transport-send-stalled')
+
+  // The server answers: the hold lifts.
+  server.publish(downSubject('mini:testing'), JSON.stringify({ id: asked.id, result: { ok: true } }))
+  assert.deepEqual(await answer, { ok: true })
+  assert.equal(progress.inspect().usable, true)
 })
 
 function killHarness(guardAutomaticHibernation) {

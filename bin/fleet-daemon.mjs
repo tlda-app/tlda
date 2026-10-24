@@ -55,6 +55,7 @@
 import { WebSocket } from 'ws'
 import { describeDropped } from '../shared/dropped-documents.mjs'
 import { createDaemonBrokerTransport } from '../daemon/broker-transport.mjs'
+import { createTransportProgress } from '../daemon/transport-progress.mjs'
 import { createFleetOperationTransport } from '../shared/fleet-operation-transport.mjs'
 import fs from 'fs'
 import path from 'path'
@@ -1327,13 +1328,13 @@ terminalRpc = createTerminalRpc({
   guardAutomaticHibernation: async ({ agentId, tmuxSession, thresholdSeconds }) => {
     const hold = (reason, detail = {}) => ({ held: true, reason, observedAtMs: Date.now(), ...detail })
     if (!_serverReady) return hold('transport-reconciling')
-    const transport = brokerLink.inspect()
+    const transport = transportProgress.inspect()
     if (!transport.usable) return hold(transport.reason, { transport })
     const process = await sessionRuntimeState(tmuxSession, { tmuxSocket: TMUX_SOCKET })
     if (!process.probed || !process.runtime) return hold('working-process-unconfirmed')
     const activity = await agentStatus.inspectIdle(agentId, thresholdSeconds, tmuxSession)
     if (activity.held) return activity
-    const latestTransport = brokerLink.inspect()
+    const latestTransport = transportProgress.inspect()
     if (!_serverReady || !latestTransport.usable) return hold(latestTransport.reason, { transport: latestTransport })
     return activity
   },
@@ -2506,6 +2507,14 @@ const brokerLink = createDaemonBrokerTransport({
   log,
 })
 
+// Whether the server is answering this daemon, for the automatic-hibernation
+// hold (daemon/transport-progress.mjs).
+const transportProgress = createTransportProgress({
+  link: brokerLink,
+  pendingRequests: () => machineRpc.pendingReplyCount(),
+  lastMatchedReplyAt: () => machineRpc.lastMatchedReplyAt(),
+})
+
 // A live frame sent while the broker is unreachable is not kept; it is counted.
 function sendDaemonMessageAttempt(obj) {
   const sent = brokerLink.send(obj)
@@ -2658,6 +2667,7 @@ function onBrokerDisconnected(reason) {
 }
 
 function connect() {
+  transportProgress.start()
   brokerLink.start().catch(error => {
     log.error(`broker connection failed to start (${SERVER}/nats): ${error?.stack || error?.message || error}`)
   })
