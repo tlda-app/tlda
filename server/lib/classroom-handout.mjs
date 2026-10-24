@@ -121,6 +121,7 @@ const FRONT_MATTER_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---/
 const HEADER_BLOCK = /^[ \t]*include-in-header\s*:\s*\r?\n((?:[ \t]+-[^\n]*\r?\n?)+)/m
 const HEADER_ITEM = /^[ \t]+-\s*(['"]?)([^'"\n]+)\1\s*$/
 const R_SOURCE_CALL = /(?:^|[^\w.])source\s*\(\s*(['"])([^'"]+)\1/g
+const R_READ_CSV_CALL = /(?:^|[^\w.])read\.csv\s*\(\s*(?:file\s*=\s*)?(['"])([^'"]+)\1/g
 const R_CHUNK_OPEN = /^```\{r[^}]*\}\s*$/
 const R_CHUNK_CLOSE = /^```\s*$/
 const EVAL_FALSE = /^#\|\s*eval\s*:\s*false/i
@@ -198,7 +199,7 @@ function listFilesSelection(args) {
   return { pattern, recursive, allFiles }
 }
 
-// Literal paths R chunks load: sourced files, and list.files directories
+// Literal paths R chunks load: sourced files, CSV inputs, and list.files directories
 // whose listing actually flows into source() — assigned (optionally through
 // sort()) and later sourced directly or element-wise in a for loop, or
 // listed inline in such a loop. An unsourced listing carries nothing, and a
@@ -223,6 +224,9 @@ function rLiteralReferences(text) {
     if (suppressed) continue
     if (line.trimStart().startsWith('#')) continue
     for (const [, , ref] of line.matchAll(R_SOURCE_CALL)) files.push(ref)
+    for (const [, , ref] of line.matchAll(R_READ_CSV_CALL)) {
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(ref)) files.push(ref)
+    }
     const loop = line.match(/\bfor\s*\(\s*([A-Za-z_.][\w.]*)\s+in\s+([A-Za-z_.][\w.]*)\s*\)/)
     for (const match of line.matchAll(/\bsource\s*\(\s*([A-Za-z_.][\w.]*)\s*\)/g)) {
       sourced.push({ variable: loop && match[1] === loop[1] ? loop[2] : match[1], at })

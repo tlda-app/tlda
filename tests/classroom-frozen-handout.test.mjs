@@ -179,3 +179,32 @@ test('archive carries a root-relative include (/dir/file.qmd) from the project r
   const archive = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
   assert.equal(strFromU8(archive['master/shared/style.qmd']), 'shared style\n')
 })
+
+test('archive carries frozen literal CSV inputs for the student to render', async t => {
+  const { commit, loadLifecycle } = await sourceStore(t)
+  const master = '---\ntitle: Survey\n---\n```{r}\nEMdata = read.csv("data/EMdata.csv")\nnamed = utils::read.csv(file = "data/named.csv")\nremote = read.csv("https://example.test/survey.csv")\n# read.csv("comment.csv")\n```\n```{r}\n#| eval: false\nread.csv("not-evaluated.csv")\n```\n'
+  const files = { [MASTER]: master, [GENERATOR]: generator,
+    'homework/data/EMdata.csv': 'justice,CLlib\nexample,50\n', 'homework/data/named.csv': 'x\n1\n' }
+  const tree = await commit(files)
+  const revision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${tree}`)
+  const input = { sourceDocKey: 'assignment-source', sourceVersion: revision, handoutFilter: GENERATOR, templateSourceFile: MASTER }
+  const archive = unzipSync(await deriveClassroomHandout(input, { loadLifecycle }))
+  assert.equal(strFromU8(archive['master/data/EMdata.csv']), files['homework/data/EMdata.csv'])
+  assert.equal(strFromU8(archive['master/data/named.csv']), files['homework/data/named.csv'])
+  assert.equal(archive['master/comment.csv'], undefined)
+  assert.equal(archive['master/not-evaluated.csv'], undefined)
+  const laterTree = await commit({ ...files, 'homework/data/EMdata.csv': 'changed after issue' })
+  await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${laterTree}`, revision)
+  assert.deepEqual(unzipSync(await deriveClassroomHandout(input, { loadLifecycle })), archive)
+})
+
+for (const [path, reason] of [['data/missing.csv', /absent from the assignment source/], ['../../../outside.csv', /escapes the assignment source/]]) {
+  test(`CSV dependency refuses ${path} rather than issuing an incomplete or escaping archive`, async t => {
+    const { commit, loadLifecycle } = await sourceStore(t)
+    const master = `---\ntitle: Survey\n---\n\`\`\`{r}\nread.csv("${path}")\n\`\`\`\n`
+    const tree = await commit({ [MASTER]: master, [GENERATOR]: generator })
+    const revision = await commit({ [MASTER]: master }, `source\n\nTlda-Build-Tree: ${tree}`)
+    await assert.rejects(deriveClassroomHandout({ sourceDocKey: 'assignment-source', sourceVersion: revision,
+      handoutFilter: GENERATOR, templateSourceFile: MASTER }, { loadLifecycle }), reason)
+  })
+}
