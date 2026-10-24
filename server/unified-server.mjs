@@ -11313,6 +11313,25 @@ async function handleDaemonWsMessage(ws, msg, context = {}) {
       try { existing.close() } catch {}
       daemonConnections.delete(daemonKey)
     }
+    // On the broker every daemon on an address shares one connection, so a
+    // hello from another boot on it is the same contest as a second socket
+    // above: the registered daemon holds the address while it is still heard.
+    if (existing === ws && ws._bootId != null && String(ws._bootId) !== String(boot_id ?? '')) {
+      const decision = daemonHelloDecision({
+        existing: { open: typeof ws.heardBoot === 'function' ? ws.heardBoot(ws._bootId) : ws.readyState === 1, bootId: ws._bootId || 0, installPath: ws._installPath },
+        incoming: { bootId: boot_id || 0, installPath: install_path },
+      })
+      if (decision === 'refuse') {
+        const sameInstall = ws._installPath && install_path && ws._installPath === install_path
+        const reason = sameInstall
+          ? `a newer daemon (boot ${ws._bootId}) already holds ${daemonKey}`
+          : `daemon address ${daemonKey} is already held live by a different daemon install (${ws._installPath || 'unknown'}); refusing this one (${install_path || 'unknown'})`
+        console.warn(`[fleet-daemon] REFUSED daemon-hello: ${reason}`)
+        traceGate1('hello-refused', { daemon_key: daemonKey, boot_id, connection_attempt_id, ws_session_id: ws._wsSessionId })
+        ws.send(JSON.stringify({ type: 'daemon-evict', reason, held_by_boot_id: ws._bootId || 0, refused_boot_id: boot_id || 0 }))
+        return
+      }
+    }
     // One connection per daemon address, so a restart arrives on the same one.
     // A newer boot tells any older process still on the address to exit; the
     // notice names the new boot, which ignores it.

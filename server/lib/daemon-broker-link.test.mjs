@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 
-import { startDaemonBrokerLink } from './daemon-broker-link.mjs'
+import { createDaemonConnection, startDaemonBrokerLink } from './daemon-broker-link.mjs'
 import { createDaemonBrokerTransport } from '../../daemon/broker-transport.mjs'
 import { daemonRoute } from '../../daemon/delivery-policy.mjs'
 import { downSubject } from '../../shared/fleet-daemon-subjects.mjs'
@@ -128,6 +128,23 @@ test('a frame handler waiting on a later frame does not hold that frame back', N
   nc.publish(downSubject('mini:testing'), JSON.stringify({ type: 'rpc-reply', id: 'admit-1' }))
   await waitUntil(() => seen.includes('head-settled') || seen.includes('head-gave-up'), () => `the head handler to finish (seen ${JSON.stringify(seen)})`, 8000)
   assert.ok(seen.includes('head-settled'), `the reply was held behind the handler waiting for it: ${JSON.stringify(seen)}`)
+})
+
+// Every daemon on an address shares the connection; the boot each hello and
+// heartbeat names says which of them is alive. An owner silent past the
+// heartbeat timeout no longer holds the address.
+test('a connection knows which boots it has heard, and for how long', () => {
+  let time = 1_000_000
+  const connection = createDaemonConnection('mini:testing', () => {}, { now: () => time, heartbeatTimeoutMs: 45_000 })
+  assert.equal(connection.heardBoot(1000), false)
+  connection._heardFrom(1000)
+  connection._heardFrom(undefined)
+  time += 45_000
+  assert.equal(connection.heardBoot(1000), true)
+  assert.equal(connection.heardBoot('1000'), true, 'boots compare as text, as they arrive in JSON')
+  assert.equal(connection.heardBoot(2000), false)
+  time += 1
+  assert.equal(connection.heardBoot(1000), false)
 })
 
 test('records sent while the daemon is offline survive its restart and arrive in order, once each', NEED_NATS, async t => {

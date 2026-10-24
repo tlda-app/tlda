@@ -2504,6 +2504,7 @@ const brokerLink = createDaemonBrokerTransport({
   onFrame: msg => handleServerMessage(msg),
   onConnected: ({ reconnect }) => onBrokerConnected(reconnect),
   onDisconnected: reason => onBrokerDisconnected(reason),
+  bootId: BOOT_ID,
   log,
 })
 
@@ -2753,6 +2754,13 @@ async function handleServerMessage(msg) {
     return
   }
   if (msg.type === 'daemon-evict') {
+    // The server refused this daemon's hello: another live daemon holds the
+    // address. The notice names the boot it refuses.
+    if (msg.refused_boot_id != null && String(msg.refused_boot_id) === String(BOOT_ID)) {
+      log.error(`daemon address refused by the server: ${msg.reason || 'held by another daemon'} (held by boot_id=${msg.held_by_boot_id ?? '?'}) — exiting`)
+      shutdown('refused-by-server')
+      return
+    }
     // Another live daemon took this slot. The frame reaches every daemon on the
     // subject, so the newer one ignores the notice naming itself.
     if (msg.replaced_by_boot_id && String(msg.replaced_by_boot_id) !== String(BOOT_ID)) {

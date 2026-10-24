@@ -61,8 +61,11 @@ export function serverConsumerConfigs() {
   ]
 }
 
-export function createDaemonConnection(daemonKey, publishDown) {
+export function createDaemonConnection(daemonKey, publishDown, { now = Date.now, heartbeatTimeoutMs = 45_000 } = {}) {
   const [machineId, ...envParts] = String(daemonKey).split(':')
+  // Every daemon on an address publishes on the same subjects. Which of them is
+  // alive is told by the boot each hello and heartbeat names.
+  const bootsHeard = new Map()
   return {
     _daemonKey: daemonKey,
     _machineId: machineId || null,
@@ -70,6 +73,12 @@ export function createDaemonConnection(daemonKey, publishDown) {
     _wsSessionId: `broker-${daemonKey}`,
     _lastSeenMs: 0,
     readyState: 3,
+    _heardFrom(bootId) { if (bootId != null) bootsHeard.set(String(bootId), now()) },
+    /** Whether the daemon with this boot was heard within the heartbeat timeout. */
+    heardBoot(bootId) {
+      const at = bootsHeard.get(String(bootId))
+      return at != null && now() - at <= heartbeatTimeoutMs
+    },
     send(data) {
       if (this.readyState !== 1) return false
       publishDown(daemonKey, typeof data === 'string' ? data : JSON.stringify(data))
@@ -102,7 +111,7 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
     const daemonKey = daemonKeyFromToken(token)
     let connection = connections.get(daemonKey)
     if (!connection) {
-      connection = createDaemonConnection(daemonKey, publishDown)
+      connection = createDaemonConnection(daemonKey, publishDown, { now, heartbeatTimeoutMs })
       connections.set(daemonKey, connection)
     }
     return connection
@@ -134,6 +143,7 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
       let msg
       try { msg = m.json() } catch { continue }
       if (msg?.type === 'daemon-bye') { gone(connection, 'daemon-bye'); continue }
+      connection._heardFrom(msg?.boot_id)
       touch(connection, msg?.type)
       if (msg?.type === 'daemon-heartbeat') continue
       const chain = (liveChains.get(connection._daemonKey) || Promise.resolve())

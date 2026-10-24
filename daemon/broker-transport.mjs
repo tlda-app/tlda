@@ -64,6 +64,9 @@ export function createDaemonBrokerTransport({
   log = console,
   loadClient = loadNatsClient,
   heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
+  // Named in every heartbeat: every daemon on an address shares its subjects,
+  // so the server tells them apart by boot.
+  bootId = null,
 }) {
   const buffer = new BrokerBuffer(bufferFile)
   const url = brokerUrlForServer(serverUrl, token)
@@ -201,7 +204,7 @@ export function createDaemonBrokerTransport({
       })()
       connected = true
       heartbeat = setInterval(() => {
-        if (connected) nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-heartbeat' }))
+        if (connected) nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-heartbeat', ...(bootId != null ? { boot_id: bootId } : {}) }))
       }, heartbeatIntervalMs)
       heartbeat.unref?.()
       onConnected({ reconnect: false })
