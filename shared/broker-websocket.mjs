@@ -7,10 +7,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import WebSocket from 'ws'
-
-export function isLocalWss(url) {
-  return url.startsWith('wss://127.0.0.1') || url.startsWith('wss://localhost')
-}
+import { isLocalWss } from './resilient-ws.mjs'
 
 /** nats.js `wsFactory`. */
 export async function brokerWebSocketFactory(url) {
