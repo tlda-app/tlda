@@ -316,7 +316,7 @@ export class RibbonEraserTool extends StateNode {
     this.returnToTool = info?.returnToTool
     this.pointerId = info?.pointerId
     this.editor.setCursor({ type: 'cross', rotation: 0 })
-    window.addEventListener('blur', this.cancelTemporary)
+    window.addEventListener('blur', this.onBlur)
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pointercancel', this.onPointerLost, true)
     window.addEventListener('lostpointercapture', this.onPointerLost, true)
@@ -354,6 +354,8 @@ export class RibbonEraserTool extends StateNode {
   private cancelTemporary = () => {
     if (this.returnToTool) this.editor.cancel()
   }
+  // Match Browse: iframe focus is internal; only leaving the app cancels.
+  private onBlur = () => { if (!document.hasFocus()) this.cancelTemporary() }
   private onVisibility = () => { if (document.hidden) this.cancelTemporary() }
   private onPointerLost = (event: PointerEvent) => {
     if (this.returnToTool && this.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.cancelTemporary()
@@ -365,7 +367,7 @@ export class RibbonEraserTool extends StateNode {
     this.pointerId = undefined
     this._ribbonShapesToReset.clear()
     this.editor.setErasingShapes([])
-    window.removeEventListener('blur', this.cancelTemporary)
+    window.removeEventListener('blur', this.onBlur)
     document.removeEventListener('visibilitychange', this.onVisibility)
     window.removeEventListener('pointercancel', this.onPointerLost, true)
     window.removeEventListener('lostpointercapture', this.onPointerLost, true)

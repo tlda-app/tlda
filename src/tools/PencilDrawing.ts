@@ -63,14 +63,16 @@ export class PencilDrawing extends Drawing {
     this.initialShape = undefined
   }
 
-  private onBlur = () => {
+  private cancelPencil = () => {
     if (!this.down) return
     if (!this.moved && this.editor.inputs.getIsPointing()) this.removeProvisionalInk()
     this.editor.cancel()
   }
-  private onVisibility = () => { if (document.hidden) this.onBlur() }
+  // Moving focus into an app iframe blurs the window without leaving the app.
+  private onBlur = () => { if (!document.hasFocus()) this.cancelPencil() }
+  private onVisibility = () => { if (document.hidden) this.cancelPencil() }
   private onPointerLost = (event: PointerEvent) => {
-    if (this.down?.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.onBlur()
+    if (this.down?.pointerId === event.pointerId && this.editor.inputs.getIsPointing()) this.cancelPencil()
   }
 
   override onExit() {

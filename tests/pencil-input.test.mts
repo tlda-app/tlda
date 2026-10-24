@@ -397,6 +397,32 @@ test('a single Pencil dot completes, distant taps remain dots, and mouse input n
   } finally { editor.dispose() }
 })
 
+test('drawing hold and temporary eraser survive internal iframe focus but cancel when the app loses focus', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  let appFocused = true
+  t.mock.method(document, 'hasFocus', () => appFocused)
+  for (const tool of ['draw', 'highlight']) {
+    const { editor, pointer } = setup()
+    try {
+      appFocused = true
+      editor.setCurrentTool(tool)
+      editor.setStyleForNextShapes(DefaultColorStyle, 'violet')
+      pointer('pointer_down', 100, 100)
+      window.dispatchEvent(new dom.window.Event('blur'))
+      t.mock.timers.tick(1000)
+      assert.equal(editor.getCurrentToolId(), 'eraser', `${tool}: internal focus must preserve the hold`)
+      window.dispatchEvent(new dom.window.Event('blur'))
+      assert.equal(editor.getCurrentToolId(), 'eraser', `${tool}: internal focus must preserve erasing`)
+      appFocused = false
+      window.dispatchEvent(new dom.window.Event('blur'))
+      assert.equal(editor.getCurrentToolId(), tool, 'external blur restores the original drawing tool')
+      assert.equal(editor.getInstanceState().stylesForNextShape['tldraw:color'], 'violet')
+      assert.equal(editor.getCurrentPageShapes().length, 0, 'cancellation leaves no provisional ink')
+      pointer('pointer_up', 100, 100)
+    } finally { editor.dispose() }
+  }
+})
+
 test('highlighter hold restores on blur and pointer cancellation without retaining a dab', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
   const { editor, pointer } = setup()
@@ -527,6 +553,8 @@ test('entering the Browse iframe preserves the first hold, while leaving the app
     window.dispatchEvent(new dom.window.Event('blur'))
     t.mock.timers.tick(1000)
     assert.equal(editor.getCurrentToolId(), 'eraser', 'iframe focus does not cancel the pending hold')
+    window.dispatchEvent(new dom.window.Event('blur'))
+    assert.equal(editor.getCurrentToolId(), 'eraser', 'iframe focus must also preserve the active temporary eraser')
     appFocused = false
     window.dispatchEvent(new dom.window.Event('blur'))
     assert.equal(editor.getCurrentToolId(), 'select', 'leaving the app cancels the temporary eraser')
