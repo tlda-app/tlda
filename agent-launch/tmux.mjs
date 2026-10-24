@@ -8,6 +8,7 @@ import { exactTmuxTarget, exactTmuxTargets, exactTmuxWindowTarget } from '../sha
 import { AGY_APPROVAL_RE, AGY_TRUST_DIALOG_RE, composerState as paneComposerState, dialogAwaitingKeypress, kickoffMarker } from '../agent-runtime/status-classifier.mjs'
 import { AGY_STANDBY_MARKER, AGY_WAKE_LOGIN_TEXT } from './harness/agy.mjs'
 import { parseProcessTree, walkSubtree } from './process-tree.mjs'
+import { mcpToolsListed } from '../shared/mcp-ready.mjs'
 
 const execFileP = promisify(execFile)
 const AGENT_NICE_INCREMENT = 5
@@ -602,10 +603,15 @@ export async function injectClaudePrompt(session, prompt, {
   tmuxExec = tmux,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   dialogGraceMs = null,
+  // Typed before Claude has listed the tlda tools, the kickoff runs without
+  // them (shared/mcp-ready.mjs); the prompt is drawn seconds earlier.
+  mcpReadyFile = null,
+  report = {},
 } = {}) {
   const deadline = Date.now() + timeoutMs
   const promptMarker = kickoffMarker(prompt)
   const composerState = (pane = '') => paneComposerState('claude', pane, promptMarker)
+  report.stage = 'prompt-not-seen'
   await dismissDevchannels(session, {
     timeoutMs: Math.min(15_000, timeoutMs),
     tmuxSocket,
@@ -630,7 +636,13 @@ export async function injectClaudePrompt(session, prompt, {
       }
       const promptReady = stdout.split('\n').slice(-5).some((line) => line.includes('❯'))
       const busy = ['Thinking', 'Working', 'ESC to interrupt'].some((marker) => stdout.includes(marker))
+      if (promptReady && !busy && mcpReadyFile && !mcpToolsListed(mcpReadyFile)) {
+        report.stage = 'mcp-tools-not-listed'
+        await sleep(250)
+        continue
+      }
       if (promptReady && !busy) {
+        report.stage = 'submit-unconfirmed'
         await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'C-u')
         await sleep(200)
         await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), prompt)
@@ -649,8 +661,10 @@ export async function injectClaudePrompt(session, prompt, {
             continue
           }
           const state = composerState(submitted.stdout)
-          if (state.busyAfter) return true
-          if (state.promptIndex >= 0 && !state.containsMarker) return true
+          if (state.busyAfter || (state.promptIndex >= 0 && !state.containsMarker)) {
+            report.stage = 'submitted'
+            return true
+          }
           // A submitted prompt has already left the composer, so Enter on an
           // empty one does nothing, which makes the retry safe to repeat.
           await tmuxExec(tmuxSocket, 'send-keys', '-t', exactTmuxTarget(session), 'Enter').catch(() => {})

@@ -47,6 +47,7 @@ export function identityIsDiscoveredAfterLaunch({ requestedKind, freshSessionId,
 }
 
 import { assertAgyKickoffDelivered, assertCodexKickoffDelivered, recordKickoffFailure } from './launch-result.mjs'
+import { clearMcpReady, mcpReadyPath } from '../shared/mcp-ready.mjs'
 
 export class SpawnError extends Error {
   constructor(reason, message, detail = {}) {
@@ -1310,6 +1311,7 @@ async function spawnRespawn(params) {
     // — so nothing had to be threaded through to get here.
     ...(botLaunch || {}),
   })
+  if (requestedKind === 'claude') clearMcpReady(mcpReadyPath(tmuxSession))
   const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: requestedKind === 'claude', sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) {
     const occupiedRuntimeState = await readRuntimeState()
@@ -1336,7 +1338,7 @@ async function spawnRespawn(params) {
       throw new SpawnError('launch-failed', `agy kickoff rendezvous did not complete in ${tmuxSession}${detail.stage ? ` (stage: ${detail.stage})` : ''}`, { fleetId, tmuxSession, stage: detail.stage, paneTail: detail.paneTail })
     }
   } else if (requestedKind === 'claude' && resumeId) {
-    await injectClaudePrompt(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket })
+    await deliverClaudeKickoff(deps.injectClaudePrompt || injectClaudePrompt, { tmuxSession, friendlyName, fleetId, params, path: 'respawn' })
   }
   let reconciliation = null
   if (requestedKind === 'codex' && resumeId) {
@@ -1926,10 +1928,29 @@ async function spawnClaudeSession(params, { api, sessionId, identity, deps = {} 
     config,
     env: spawnEnv(params, config, 'claude', { resume: true }),
   })
+  clearMcpReady(mcpReadyPath(tmuxSession))
   const launched = await spawnPreparedCommand(deps.spawnTmux || spawnTmux, cleanupCommand, tmuxSession, cwd, cmd, { autoDismiss: true, sendKeys, tmuxSocket: params.tmuxSocket, crashLogPath: params.crashLogPath })
   if (!launched) return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, alreadyAlive: true }
-  await (deps.injectClaudePrompt || injectClaudePrompt)(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket })
+  await deliverClaudeKickoff(deps.injectClaudePrompt || injectClaudePrompt, { tmuxSession, friendlyName, fleetId, params, path: 'session' })
   return { ok: true, fleetId, tmuxSession, harness: 'claude', model, resumeId: sessionId, enrolled: !!params.enroll }
+}
+
+// A resumed Claude session gets its kickoff typed at the prompt, once its tlda
+// MCP has had its tools listed (shared/mcp-ready.mjs). Not delivered is a
+// failed launch, reported with where it stopped.
+async function deliverClaudeKickoff(inject, { tmuxSession, friendlyName, fleetId, params, path: launchPath }) {
+  const mcpReadyFile = mcpReadyPath(tmuxSession)
+  const report = {}
+  const timeoutMs = 60_000
+  if (await inject(tmuxSession, claude.kickoffPrompt(friendlyName), { tmuxSocket: params.tmuxSocket, mcpReadyFile, report, timeoutMs })) return
+  const stage = report.stage || null
+  recordKickoffFailure(tmuxSession, params.crashLogPath, { name: friendlyName, fleet_id: fleetId, path: launchPath, stage, mcpReadyFile }, 'claude-kickoff-not-delivered')
+  const why = stage === 'mcp-tools-not-listed'
+    ? `Claude's prompt was up but its tlda MCP had not been asked for its tools (${mcpReadyFile} absent) after ${timeoutMs / 1000}s`
+    : stage === 'submit-unconfirmed'
+      ? `the kickoff was typed but did not leave the composer within ${timeoutMs / 1000}s`
+      : `no idle Claude prompt appeared within ${timeoutMs / 1000}s`
+  throw new SpawnError('launch-failed', `Claude kickoff not delivered to ${friendlyName} (${fleetId}) in ${tmuxSession}: ${why}.`, { fleetId, tmuxSession, stage })
 }
 
 export async function spawn(params = {}) {

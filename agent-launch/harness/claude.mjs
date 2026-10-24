@@ -15,6 +15,7 @@ import { claudeJsonlPathAcrossCenters } from '../resume.mjs'
 import { exactTmuxWindowTarget } from '../../shared/tmux-target.mjs'
 import { SYSTEM_MARKER } from '../../shared/terminal-system-markers.mjs'
 import { soleOwnedRuntime } from '../process-tree.mjs'
+import { mcpReadyPath } from '../../shared/mcp-ready.mjs'
 
 // Marked as a system message: the daemon types this into the terminal at spawn,
 // and an unmarked line there reads back as something Skip typed — 328 rows of
@@ -134,6 +135,9 @@ export function buildCmd({
     `FLEET_TMUX_SESSION=${sq(tmuxSession)}`,
     'FLEET_HARNESS=claude',
   ]
+  // The tlda MCP inherits this and records Claude's tool listing there; a
+  // typed kickoff waits for it (shared/mcp-ready.mjs).
+  if (tmuxSession) parts.push(`FLEET_MCP_READY_FILE=${sq(mcpReadyPath(tmuxSession))}`)
   // Fresh spawn names can still be tentative before server confirm/rename;
   // GIT_AUTHOR_EMAIL carries the stable fleet id for authoritative attribution.
   parts.push(...gitAuthorEnv(fleetId || localAgentId, name).map(v => sqEnv(v)))

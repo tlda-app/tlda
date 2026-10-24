@@ -4,6 +4,7 @@
  */
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { markMcpToolsListed } from '../shared/mcp-ready.mjs';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
@@ -1987,7 +1988,14 @@ const server = new Server(
 );
 
 // List available tools
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
+// Claude asking for the tools is the moment its session can call them; the
+// launcher waits for this before typing the kickoff (shared/mcp-ready.mjs).
+let _toolsListedMarked = false;
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  if (!_toolsListedMarked) _toolsListedMarked = markMcpToolsListed(process.env.FLEET_MCP_READY_FILE);
+  return listTools();
+});
+const listTools = () => ({
   tools: [
     {
       name: 'screenshot',
@@ -2326,7 +2334,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     'lookup_theorem',
     'set_preamble',
   ].includes(tool.name)),
-}));
+});
 
 // Track last ping timestamp (consumed by get_feedback)
 let lastPingTimestamp = 0;
