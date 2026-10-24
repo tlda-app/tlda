@@ -10,5 +10,3 @@ deepgramBridgeUrl: ws://tlda-voice.internal:8180
 deepgramDirectUrl: wss://tlda-voice.cormorant-matrix.ts.net
 tokensFromEnvironmentOnly: true
 uploadDir: /app/server/persist/uploads
-notifications:
-  ackTimeout: 5s

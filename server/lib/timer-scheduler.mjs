@@ -127,7 +127,8 @@ export class ServerTimerScheduler {
       event: { ...event, metadata: { ...(event.metadata || {}), ...metadataPatch } },
       message,
     })
-    const notified = wakeResult?.delivered === true
+    // Accepted by the broker; the agent's MCP acknowledges it afterwards.
+    const notified = wakeResult?.ok === true
     const repeatSeconds = Number(event.metadata?.repeat_seconds)
     if (Number.isFinite(repeatSeconds) && repeatSeconds > 0) {
       const nextFireAt = new Date(nowMs + repeatSeconds * 1000).toISOString()

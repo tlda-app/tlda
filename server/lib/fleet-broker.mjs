@@ -1,75 +1,58 @@
-// JetStream delivery for accepted fleet chat (stage 1 of
-// docs/messaging-broker-plan.md). The server publishes one INBOX message per
-// recipient after the event is stored in fleet.db and before the sender is
-// answered; fleet.db stays the system of record and the existing notification
-// path keeps running beside this one until stage 3 removes it.
+// Agent notifications over the broker (docs/messaging-broker-plan.md). The
+// server publishes one directed notification to each agent its address and
+// subscription rules chose; the agent's MCP shows it to the harness and
+// acknowledges it. Mail itself stays in fleet.db and is read with inbox().
 //
-// Absent `broker:` in server.yaml, nothing here is constructed.
+// Absent `broker:` in server.yaml, nothing here is constructed and no agent is
+// notified; the server says so at startup.
 import net from 'node:net'
 import { connect } from '@nats-io/transport-node'
 import { jetstream, jetstreamManager, JetStreamApiError, AckPolicy, DeliverPolicy } from '@nats-io/jetstream'
 import { parseDurationMs } from '../../shared/inbox-attention.mjs'
-import { INBOX_CLASSES, INBOX_STREAM, inboxDurable, inboxFilter, inboxMsgId, inboxSubject } from '../../shared/fleet-inbox-subjects.mjs'
+import { NOTIFY_CLASSES, NOTIFY_STREAM, notifyClass, notifyDurable, notifySubject } from '../../shared/fleet-notify-subjects.mjs'
 
-export { INBOX_STREAM }
-
-// How long a consumer waits for the MCP to acknowledge a message before
+// How long a consumer waits for the MCP to acknowledge a notification before
 // delivering it again. The MCP acknowledges once the harness has the notice,
-// and asks for a later redelivery itself when it could not surface it.
-export const INBOX_ACK_WAIT_NS = 30e9
+// and hands it back itself when it could not show it.
+export const NOTIFY_ACK_WAIT_NS = 30e9
 
-// Built from the stored row, never from the request, so a retry republishes
-// exactly what fleet.db holds.
-export function inboxPayload(event, recipient) {
-  return {
-    v: 1,
-    event_id: Number(event.id),
-    type: event.type,
-    timestamp: event.timestamp,
-    from: event.from ?? null,
-    recipient,
-    text: event.text ?? '',
-    priority: event.metadata?.priority || 'normal',
-    trace_id: event.metadata?.trace_id || null,
-  }
-}
-
-export function inboxStreamConfig({ inboxMaxBytes, inboxMaxAge, duplicateWindow }) {
-  return {
-    name: INBOX_STREAM,
-    subjects: ['inbox.>'],
+export function notifyStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
+  const common = {
     storage: 'file',
     retention: 'limits',
     discard: 'old',
-    max_bytes: inboxMaxBytes,
-    max_age: parseDurationMs(inboxMaxAge) * 1e6,
+    max_bytes: maxBytes,
+    max_age: parseDurationMs(maxAge) * 1e6,
     duplicate_window: parseDurationMs(duplicateWindow) * 1e6,
   }
+  return [
+    { ...common, name: NOTIFY_STREAM.msg, subjects: ['notify.*.msg'], max_msgs_per_subject: 1 },
+    { ...common, name: NOTIFY_STREAM.ctl, subjects: ['notify.*.ctl'] },
+  ]
 }
 
-// One durable per agent per class. Created by the server before the first
-// publish to that agent, so mail queues for an agent that has never connected;
-// the MCP only binds to it. Adding an identical config is a no-op.
-export function inboxConsumerConfig(agentId, cls) {
+// One durable per agent per class, created before the first notification to
+// that agent so one waits for an agent that is away. The MCP only binds to it.
+// Adding an identical config is a no-op.
+export function notifyConsumerConfig(agentId, cls) {
   return {
-    durable_name: inboxDurable(agentId, cls),
-    filter_subject: inboxFilter(agentId, cls),
+    durable_name: notifyDurable(agentId, cls),
+    filter_subject: notifySubject(agentId, cls),
     ack_policy: AckPolicy.Explicit,
     deliver_policy: DeliverPolicy.All,
-    ack_wait: INBOX_ACK_WAIT_NS,
+    ack_wait: NOTIFY_ACK_WAIT_NS,
     max_deliver: -1,
   }
 }
 
-export async function ensureInboxStream(jsm, config) {
-  const wanted = inboxStreamConfig(config)
+export async function ensureStream(jsm, wanted) {
   try {
-    await jsm.streams.info(INBOX_STREAM)
+    await jsm.streams.info(wanted.name)
   } catch (error) {
     if (!(error instanceof JetStreamApiError) || error.status !== 404) throw error
     return (await jsm.streams.add(wanted)).config
   }
-  return (await jsm.streams.update(INBOX_STREAM, wanted)).config
+  return (await jsm.streams.update(wanted.name, wanted)).config
 }
 
 export function brokerCredentials(config, environment = process.env) {
@@ -79,10 +62,26 @@ export function brokerCredentials(config, environment = process.env) {
   return { user: config.user, pass }
 }
 
+// The text the harness shows. Ordinary mail keeps only the newest notification,
+// so it says how much is waiting.
+export function notificationText(text, unread) {
+  return Number.isInteger(unread) && unread > 1 ? `${text} (${unread} unread)` : text
+}
+
+// What the server has seen of the agent's reader, as a symptom for its daemon:
+// nobody is pulling notifications (no process, or no MCP), or the reader is
+// pulling and not acknowledging (it is stuck). Null when neither.
+export function readerSymptom(info) {
+  if (!info) return 'no-channel'
+  if ((info.num_waiting || 0) === 0) return 'no-channel'
+  if ((info.num_ack_pending || 0) > 0 && (info.num_redelivered || 0) > 0) return 'channel-silent'
+  return null
+}
+
 /**
  * Connects once at startup and keeps reconnecting. A publish made while the
  * broker is unreachable fails after the client's own timeout and is reported
- * per recipient; it never blocks the old delivery path.
+ * to the caller; nothing is retried here.
  */
 export async function createFleetBroker(config, { connectImpl = connect, log = console, environment = process.env } = {}) {
   const nc = await connectImpl({
@@ -93,35 +92,41 @@ export async function createFleetBroker(config, { connectImpl = connect, log = c
     ...brokerCredentials(config, environment),
   })
   const jsm = await jetstreamManager(nc)
-  const stream = await ensureInboxStream(jsm, config)
+  for (const stream of notifyStreamConfigs(config)) await ensureStream(jsm, stream)
   const js = jetstream(nc)
   const ensured = new Set()
-  log.log?.(`[broker] connected to ${config.url}; ${INBOX_STREAM} max_bytes=${stream.max_bytes} max_age=${config.inboxMaxAge} duplicate_window=${config.duplicateWindow}`)
+  log.log?.(`[broker] connected to ${config.url}; ${Object.values(NOTIFY_STREAM).join(', ')} max_bytes=${config.maxBytes} max_age=${config.maxAge} duplicate_window=${config.duplicateWindow}`)
 
-  async function ensureConsumers(recipient) {
-    if (ensured.has(recipient)) return
-    for (const cls of INBOX_CLASSES) await jsm.consumers.add(INBOX_STREAM, inboxConsumerConfig(recipient, cls))
-    ensured.add(recipient)
+  async function ensureConsumers(agentId) {
+    if (ensured.has(agentId)) return
+    for (const cls of NOTIFY_CLASSES) await jsm.consumers.add(NOTIFY_STREAM[cls], notifyConsumerConfig(agentId, cls))
+    ensured.add(agentId)
   }
 
   return {
     /**
-     * Publish one stored event to each recipient's inbox subject and wait for
-     * every PubAck. Returns what happened per recipient; a duplicate means the
-     * broker already held this event for that recipient (a retried send).
+     * Publish one notification to one agent and wait for the PubAck. `msgId`
+     * makes a repeat of the same notification (a retried send) a duplicate.
      */
-    async publishEvent(event, recipients) {
-      const published = [], duplicate = [], failed = []
-      await Promise.all(recipients.map(async recipient => {
-        try {
-          await ensureConsumers(recipient)
-          const ack = await js.publish(inboxSubject(recipient, event.metadata?.priority), JSON.stringify(inboxPayload(event, recipient)), { msgID: inboxMsgId(event.id, recipient) })
-          ;(ack.duplicate ? duplicate : published).push({ recipient, seq: ack.seq })
-        } catch (error) {
-          failed.push({ recipient, error: error?.message || String(error) })
-        }
-      }))
-      return { published, duplicate, failed }
+    async publishNotification({ agentId, text, priority, unread, eventIds = [], traceId = null, msgId = null }) {
+      await ensureConsumers(agentId)
+      const cls = notifyClass(priority)
+      const payload = {
+        v: 2,
+        recipient: agentId,
+        text: notificationText(text, unread),
+        priority: priority || 'normal',
+        unread: Number.isInteger(unread) ? unread : null,
+        event_ids: eventIds,
+        trace_id: traceId,
+      }
+      const ack = await js.publish(notifySubject(agentId, cls), JSON.stringify(payload), msgId ? { msgID: msgId } : undefined)
+      return { stream: ack.stream, seq: ack.seq, duplicate: ack.duplicate, class: cls }
+    },
+    /** The agent's reader, as its daemon should hear it: see `readerSymptom`. */
+    async readerSymptom(agentId) {
+      await ensureConsumers(agentId)
+      return readerSymptom(await jsm.consumers.info(NOTIFY_STREAM.msg, notifyDurable(agentId, 'msg')))
     },
     async close() {
       await nc.close()

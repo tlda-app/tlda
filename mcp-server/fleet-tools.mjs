@@ -838,7 +838,6 @@ const _refTokens = new Map();
 // used by chat() to stamp outgoing messages with { doc, version } so the
 // recipient knows which document state the sender was reasoning about.
 let _currentDoc = null;
-let _inboxStatus = 'available';
 // Task id -> the brief text this process has already rendered for it, so a
 // second inbox() read shows what changed rather than the whole brief again.
 // See inboxTaskBlocks. Per process, so a fresh wake reads its brief in full.
@@ -1600,8 +1599,8 @@ export function museComposerText(region) {
   return [plain[0].replace('❯', ''), ...plain.slice(1)].join('\n').trim();
 }
 
-// Our notices are always 📬-led (handleChannelMessage and the unread flush
-// build them so). An agent composing its own 📬-led turn is absurd, so a
+// Our notices are always 📬-led (the server writes every notification text
+// with NOTIFICATION_MARKER). An agent composing its own 📬-led turn is absurd, so a
 // 📬-led squatter is our own stale pointer -- and it still stays parked:
 // replacing it erases the whole line, and the human may have typed after
 // the park. inbox() holds the mail it pointed at. Anything else in the
@@ -3561,7 +3560,6 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       sendChannelLogin();
       // The open ran anonymous, so nothing above armed the backlog flush for
       // this identity. Arm it now or the wake-triggering mail sits silent.
-      armOrFlushUnread();
     }
     await flushFleetTransport({ limit: 100 }).catch(e => {
       process.stderr.write(`[fleet-transport] login flush failed: ${e.message}\n`);
@@ -5112,7 +5110,6 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
         const status = validateInboxStatus(args.status);
         if (!status) return { content: [{ type: 'text', text: `Bad inbox status: ${args.status || '(missing)'}. Use one of: ${INBOX_STATUSES.join(', ')}.` }], isError: true };
         const tag = typeof args.tag === 'string' && args.tag.trim() ? args.tag.trim().slice(0, 80) : null;
-        _inboxStatus = status;
         await mcpFleetTransport.durable('inbox-status', { agent: activeAgentId(), status, tag });
         changes.push(`status=${status}${tag ? ` (${tag})` : ''}`);
       }
@@ -7210,109 +7207,38 @@ let _channelHasOpened = false;
 // login tool repairs this below once the identity lands.
 let _channelLoginId = null;
 // Whether the harness has ever sent this MCP a request, and whether a channel
-// open is still waiting on that to announce its backlog. See `noteClientRequest`.
+// open is still waiting on that to start consuming notifications. The consumer
+// must not start before the harness listens: a notice shown into a client that
+// has not registered its channel handler is acknowledged and gone. See
+// `noteClientRequest`.
 let _clientHasRequested = false;
-let _flushPendingOnClient = false;
+let _brokerPendingOnClient = false;
 // Backstop for a client that never calls in: a harness whose MCP handshake is
 // still settling (or detached) sends no requests, so pending would wait
-// forever and the wake-triggering message would sit silently -- the
-// message-twice shape (measured 2026-09-25: first message after a restart
-// never surfaced, second arrived live once everything was up). Firing anyway
-// is safe: muse delivery types into the pane, which is durable; claude
-// delivery notifies over MCP, which into an unlistening client is a no-op,
-// no worse than the silence it replaces.
-let _flushFallbackTimer = null;
-const FLUSH_FALLBACK_MS = 60000;
-function armOrFlushUnread() {
+// forever and its notifications with it. Starting anyway is safe: muse
+// delivery types into the pane, which is durable; claude delivery notifies over
+// MCP, which into an unlistening client is a no-op, no worse than the silence
+// it replaces.
+let _brokerFallbackTimer = null;
+const BROKER_START_FALLBACK_MS = 60000;
+function armBrokerInbox() {
   if (!activeAgentId() || !_channelRWS?.connected) return;
   if (_clientHasRequested) {
-    void _flushUnread();
+    void ensureBrokerInbox();
     return;
   }
-  _flushPendingOnClient = true;
-  if (_flushFallbackTimer) return;
-  _flushFallbackTimer = setTimeout(() => {
-    _flushFallbackTimer = null;
-    if (!_flushPendingOnClient) return;
-    _flushPendingOnClient = false;
-    void _flushUnread();
-  }, FLUSH_FALLBACK_MS);
-  _flushFallbackTimer.unref?.();
+  _brokerPendingOnClient = true;
+  if (_brokerFallbackTimer) return;
+  _brokerFallbackTimer = setTimeout(() => {
+    _brokerFallbackTimer = null;
+    if (!_brokerPendingOnClient) return;
+    _brokerPendingOnClient = false;
+    void ensureBrokerInbox();
+  }, BROKER_START_FALLBACK_MS);
+  _brokerFallbackTimer.unref?.();
 }
 
-const _deliveredChannelIds = new Set();
-const CHANNEL_DEDUP_TTL_MS = 60_000;
-// Event ids surfaced by either path, kept for this process rather than the
-// minute above: a retried send can be republished by the broker after its own
-// duplicate window, and it must not reach the harness twice. Bounded; the
-// oldest go first.
-const _surfacedEventIds = new Set();
-const SURFACED_EVENT_IDS_MAX = 10_000;
-
-export function classifyChannelNoticeDedupe({ eventId, deliveredIds, wakeAckId, isDirectTarget } = {}) {
-  const duplicate = !!(eventId && deliveredIds?.has?.(eventId));
-  return {
-    duplicate,
-    ackDuplicateWake: duplicate && !!wakeAckId && !!isDirectTarget,
-  };
-}
-
-const SYSTEM_NOTIFICATION_CHAT_TYPES = new Set([
-  'build_result',
-  'scratch_build_failed',
-  'sync_error',
-  'fleet_runtime_error',
-  'fleet_incident',
-  'fleet_incident_clear',
-  'wake_failed',
-])
-
-// An observer counts. `wiretap_cc` names the agents whose subscription matched
-// without them being addressed, and the whole path below this was built for
-// them -- the notice goes out as event_type `wiretap`, and the wake-ack block
-// is already guarded on `isDirectTarget` so an observer never answers someone
-// else's ack. Only this gate refused them, and it refused every one: the caller
-// computed `isWiretapTarget`, admitted the message past its own check, and then
-// called this without passing it, so `isDirectTarget` alone decided and an
-// observer subscription could never produce a notification.
-//
-// That is why it looked subscriber-specific and why it hit advocates and nobody
-// else. A subscription only delivered when its owner happened to be a party to
-// the traffic it watched; an advocate is by definition never a party to the
-// traffic it watches, so every subscription an advocate holds is one of these.
-export function shouldDeliverChannelTurn({ eventType, data = {}, fromId = '', isDirectTarget = false, isWiretapTarget = false } = {}) {
-  if (!isDirectTarget && !isWiretapTarget) return false;
-  if (eventType === 'delegate') return true;
-  if (eventType === 'chat') {
-    if (fromId === 'fleet:tlda') return false;
-    if (SYSTEM_NOTIFICATION_CHAT_TYPES.has(data.metadata?.type)) return false;
-    return true;
-  }
-  return eventType === 'channel-notification' && !!data.metadata?.wake_ack_id;
-}
-
-function inboxCallText(action = 'see it') {
-  return `call inbox() to ${action}.`;
-}
-
-function previewForChannel(raw, max = 120) {
-  const s = String(raw || '').replace(/\s+/g, ' ').trim();
-  return s.length > max ? `${s.slice(0, max)}…` : s;
-}
-
-function directRecipients(data = {}) {
-  return [
-    ...(Array.isArray(data.recipients) ? data.recipients : []),
-    data.recipient,
-    data.to,
-    data.to_id,
-  ].filter(Boolean);
-}
-
-function channelEventId(msg, data) {
-  return data?.id || data?.event_id || data?.metadata?.sourceEventId || data?.metadata?.sourceTaskId || null;
-}
-
+// Put one notice in front of the harness, by whatever means its kind has.
 export async function deliverChannelNotice(content, meta = {}) {
   if (!content) return false;
   const kind = harnessKindFromEnv();
@@ -7335,242 +7261,12 @@ export async function deliverChannelNotice(content, meta = {}) {
   }
 }
 
-async function acknowledgeWakeChannelNotice(agentId, wakeAckId) {
-  if (!agentId || !wakeAckId) return false;
-  try {
-    const result = await mcpFleetTransport.ephemeral('channel-notification-ack', {
-      agent: agentId,
-      ack_id: wakeAckId,
-    }, { deadlineMs: 1000 });
-    return result?.acknowledged === true;
-  } catch (e) {
-    process.stderr.write(`[fleet-channel] channel notification ack failed: ${e.message}\n`);
-    return false;
-  }
-}
-
-// Step 2: say no out loud.
-//
-// Every path below that declines a notice used to just return. The server could
-// not tell that from a process that had stopped answering, so it started a
-// remedy — waking, or typing into the pane — for an agent that was fine and had
-// simply decided this particular notice was not for it. Answering costs one
-// message and removes an entire class of false liveness fault.
-async function refuseWakeChannelNotice(agentId, wakeAckId, reason) {
-  if (!agentId || !wakeAckId) return false;
-  try {
-    await mcpFleetTransport.ephemeral('channel-notification-ack', {
-      agent: agentId,
-      ack_id: wakeAckId,
-      acknowledged: false,
-      reason,
-    }, { deadlineMs: 1000 });
-    return true;
-  } catch (e) {
-    // A nack that does not arrive leaves the server where it already was — the
-    // ack deadline. No worse than before, so this never escalates.
-    process.stderr.write(`[fleet-channel] channel notification nack failed: ${e.message}\n`);
-    return false;
-  }
-}
-
-// Announce queued mail when the channel comes back, because nothing else does.
-//
-// A message that arrives while the socket is up is delivered live by
-// `handleChannelMessage`. One that arrived while it was DOWN has no such
-// trigger — it is sitting in the inbox with nothing to surface it — so this
-// runs on every reconnect (`startChannelWS` onOpen) and says how much is
-// waiting.
-//
-// It was a `return;` stub from `79d0aa438` "Restrict fleet wakes to direct
-// messages", whose commit body is empty, reverted by `101e9aeb3` and reapplied
-// by `21b1512ea`. The CALL SITE was left in place throughout, so a reconnect
-// has been calling a function that does nothing, with no log line and no way to
-// see it. The cost, reported by Skip: he has to type `inbox` in an agent's
-// terminal to get its queued fleet messages delivered.
-//
-// This does not reintroduce what that commit removed. A wake starts a process
-// for an agent that has none; this only ever runs on a socket THIS agent's MCP
-// just opened, so the process is already there and the notice is a notify. See
-// docs/notifications-and-liveness.md §"The two words".
-//
-// `my-task` is a read here: its handler answers from `getInboxDeliveriesLimited`,
-// a `SELECT ... WHERE read = 0` that marks nothing, so counting the backlog does
-// not consume it. `notification_flush` is not read anywhere on the server; it is
-// kept because it names the intent at the call site.
-async function _flushUnread() {
-  const agentId = activeAgentId();
-  if (!agentId || !_channelRWS?.connected) return;
-  try {
-    const data = await mcpFleetTransport.ephemeral('my-task', {
-      agent: agentId,
-      peek: true,
-      notification_flush: true,
-    }, { deadlineMs: FLEET_TOOL_READ_WAIT_MS });
-    const msgs = (data?.messages || []).filter(m => !m.read);
-    if (msgs.length === 0) return;
-    const label = _inboxStatus[0].toUpperCase() + _inboxStatus.slice(1);
-    // The retry clause is for the boot this flush usually lands on: the MCP
-    // handshake can still be settling when the agent reads this, and a bare
-    // "call inbox()" tried once against missing tools ends the turn with the
-    // mail still unread (measured 2026-09-25 on fleet:b69428ee: detached at
-    // kickoff, healed ~2min later, first message never surfaced).
-    await deliverChannelNotice(`📬 ${label}: ${msgs.length} unread item(s). ${inboxCallText('triage')}; if the tlda tools are missing, wait a minute and retry a few times.`, { event_type: 'flush' });
-  } catch (e) {
-    process.stderr.write(`[fleet-channel] unread flush notification failed: ${e.message}\n`);
-  }
-}
-
-export function normalizeChannelMessageEnvelope(msg = {}) {
-  return msg.event === 'filter-event'
-    ? { event: 'fleet-event', data: msg.data?.event }
-    : msg;
-}
-
-async function handleChannelMessage(msg) {
-  const agentId = activeAgentId();
-  if (!agentId) return;
-
-  // Persisted subscriptions arrive on the filter socket wrapped as
-  // { event: 'filter-event', data: { subId, event } }. Feed that live event
-  // through the same notification path as an ordinary fleet broadcast.
-  msg = normalizeChannelMessageEnvelope(msg);
-
-  const eventType = msg.event === 'fleet-event' || msg.event === 'event-update'
-    ? (msg.data?.type || '')
-    : msg.event === 'channel-notification'
-      ? 'channel-notification'
-      : '';
-  if (!eventType) return;
-  if (!['channel-notification', 'chat', 'delegate'].includes(eventType)) return;
-
-  const data = msg.data || {};
-  if (msg.event === 'event-update') return;
-
-  const wiretapCc = data.metadata?.wiretap_cc || [];
-  const isDirectTarget = directRecipients(data).includes(agentId);
-  const isWiretapTarget = wiretapCc.includes(agentId);
-  if (!isDirectTarget && !isWiretapTarget) return;
-
-  const fromId = data.from || data.from_id || '';
-  const pendingAckId = data.metadata?.wake_ack_id || null;
-  // The refusals. Each one answers rather than going quiet; see
-  // `refuseWakeChannelNotice`. `shouldDeliverChannelTurn` is not among them —
-  // for a channel-notification it returns false only when there is no ack id,
-  // so there is nothing waiting on an answer.
-  if (!shouldDeliverChannelTurn({ eventType, data, fromId, isDirectTarget, isWiretapTarget })) return;
-  if (fromId === agentId) {
-    await refuseWakeChannelNotice(agentId, pendingAckId, 'sender-is-recipient');
-    return;
-  }
-  if (data.metadata?.via === 'terminal') {
-    await refuseWakeChannelNotice(agentId, pendingAckId, 'already-delivered-by-terminal');
-    return;
-  }
-
-  const eventId = channelEventId(msg, data);
-  const wakeAckId = pendingAckId;
-  const dedupe = classifyChannelNoticeDedupe({
-    eventId,
-    deliveredIds: _deliveredChannelIds,
-    wakeAckId,
-    isDirectTarget,
-  });
-  if (dedupe.duplicate) {
-    if (dedupe.ackDuplicateWake) await acknowledgeWakeChannelNotice(agentId, wakeAckId);
-    return;
-  }
-
-  let content = '';
-  if (eventType === 'channel-notification') {
-    content = data.text || data.content || '';
-  } else if (eventType === 'chat') {
-    const fromLabel = data.metadata?.fromLabel || fromId?.replace(/^fleet:/, '') || 'unknown';
-    const rawText = data.text || data.message || '';
-    const docHint = formatViewingHint(data.metadata?.context, { terse: true });
-    content = `📬 ${_inboxStatus[0].toUpperCase() + _inboxStatus.slice(1)} message from ${fromLabel}${docHint}: ${previewForChannel(rawText)} — ${inboxCallText('read and respond')}`;
-  } else if (eventType === 'delegate') {
-    const fromLabel = data.metadata?.fromLabel || fromId?.replace(/^fleet:/, '') || 'unknown';
-    content = `📬 ${_inboxStatus[0].toUpperCase() + _inboxStatus.slice(1)} task from ${fromLabel}: ${previewForChannel(data.description || data.text || '')} — ${inboxCallText('see it')}`;
-  }
-  if (!content) {
-    await refuseWakeChannelNotice(agentId, wakeAckId, 'no-content');
-    return;
-  }
-
-  // `deliverChannelNotice` throws on an unhandled harness kind, which used to
-  // take the whole handler down before anything could answer — the server then
-  // waited out its deadline and concluded the process was wedged, when in fact
-  // the process was running and structurally unable to surface this. That is a
-  // configuration fault and it now says which.
-  let delivered = false;
-  let deliveryError = null;
-  try {
-    ({ delivered } = await surfaceChannelEventOnce(eventId, () => deliverChannelNotice(content, {
-      event_type: isWiretapTarget && !isDirectTarget ? 'wiretap' : eventType,
-      from: fromId,
-    })));
-  } catch (e) {
-    deliveryError = e;
-  }
-  if (delivered && wakeAckId && isDirectTarget) {
-    await acknowledgeWakeChannelNotice(agentId, wakeAckId);
-  } else if (!delivered && wakeAckId && isDirectTarget) {
-    await refuseWakeChannelNotice(
-      agentId,
-      wakeAckId,
-      deliveryError ? `channel-error: ${deliveryError.message}` : 'channel-declined',
-    );
-  }
-  if (deliveryError) throw deliveryError;
-  if (delivered && eventId) {
-    _deliveredChannelIds.add(eventId);
-    setTimeout(() => _deliveredChannelIds.delete(eventId), CHANNEL_DEDUP_TTL_MS).unref?.();
-  }
-}
-
-// The agent's inbox over the broker, beside the old notification path. Started
-// when the channel logs in; a server without /nats refuses the connection and
-// this MCP stays on the old path until its next channel open tries again.
+// This agent's notifications, from the broker. Started once the channel has
+// logged in and the harness is listening (`armBrokerInbox`); a server without
+// /nats refuses the connection and this MCP is not notified until its next
+// channel open tries again. The server writes the notice text.
 let _brokerInbox = null;
 let _brokerInboxAgentId = null;
-
-// One event, one notice, whichever path brings it first. The old path and the
-// broker inbox both carry a live message within moments of each other, and each
-// used to record an id only after delivering it, so two in flight together
-// both got through. A delivery in flight is now claimed; the other path waits
-// for it, and delivers itself only if that one failed. Throws what `deliver`
-// throws.
-const _surfacingChannelIds = new Map();
-export async function surfaceChannelEventOnce(eventId, deliver) {
-  if (eventId == null) return { delivered: await deliver(), duplicate: false };
-  if (_deliveredChannelIds.has(eventId) || _surfacedEventIds.has(eventId)) return { delivered: true, duplicate: true };
-  const inFlight = _surfacingChannelIds.get(eventId);
-  if (inFlight) {
-    if (await inFlight.catch(() => false)) return { delivered: true, duplicate: true };
-    return surfaceChannelEventOnce(eventId, deliver);
-  }
-  const attempt = Promise.resolve().then(deliver);
-  _surfacingChannelIds.set(eventId, attempt);
-  try {
-    const delivered = await attempt;
-    if (delivered) {
-      _deliveredChannelIds.add(eventId);
-      setTimeout(() => _deliveredChannelIds.delete(eventId), CHANNEL_DEDUP_TTL_MS).unref?.();
-      _surfacedEventIds.add(eventId);
-      if (_surfacedEventIds.size > SURFACED_EVENT_IDS_MAX) _surfacedEventIds.delete(_surfacedEventIds.values().next().value);
-    }
-    return { delivered, duplicate: false };
-  } finally {
-    _surfacingChannelIds.delete(eventId);
-  }
-}
-
-export function brokerInboxNotice(payload, inboxStatus = _inboxStatus) {
-  const fromLabel = String(payload.from || 'unknown').replace(/^fleet:/, '');
-  const label = inboxStatus[0].toUpperCase() + inboxStatus.slice(1);
-  return `📬 ${label} message from ${fromLabel}: ${previewForChannel(payload.text)} — ${inboxCallText('read and respond')}`;
-}
 
 async function ensureBrokerInbox() {
   const agentId = activeAgentId();
@@ -7583,8 +7279,7 @@ async function ensureBrokerInbox() {
   const inbox = createBrokerInbox({
     url: brokerSocketUrl(TLDA_FLEET_WS_SERVER, _tldaToken),
     agentId,
-    surface: async payload => (await surfaceChannelEventOnce(payload.event_id,
-      () => deliverChannelNotice(brokerInboxNotice(payload), { event_type: 'chat', from: payload.from }))).delivered,
+    surface: payload => deliverChannelNotice(payload.text, { event_type: 'notification', priority: payload.priority }),
     log: line => process.stderr.write(line + '\n'),
   });
   _brokerInbox = inbox;
@@ -7594,7 +7289,7 @@ async function ensureBrokerInbox() {
   } catch (e) {
     if (_brokerInbox === inbox) _brokerInbox = null;
     await inbox.stop();
-    process.stderr.write(`[broker-inbox] not consuming over the broker (old path only): ${e.message}\n`);
+    process.stderr.write(`[broker-inbox] not consuming notifications: ${e.message}\n`);
   }
 }
 
@@ -7602,7 +7297,6 @@ export async function __stopBrokerInboxForTest() {
   const inbox = _brokerInbox;
   _brokerInbox = null;
   _brokerInboxAgentId = null;
-  _surfacedEventIds.clear();
   await inbox?.stop();
 }
 
@@ -7661,21 +7355,20 @@ function startChannelWS({ bootstrap = false } = {}) {
       _reconnectBuffer.resolveConnected();
       const reconnect = _channelHasOpened;
       _channelHasOpened = true;
-      // Announce the backlog when the HARNESS can hear it, not 500ms after this
-      // socket opened. Those are unrelated clocks: measured on one reconnect, the
-      // flush emitted at 20:22:45.277 and the client registered its channel
+      // Consume notifications when the HARNESS can hear them, not when this
+      // socket opened. Those are unrelated clocks: measured on one reconnect, a
+      // notice emitted at 20:22:45.277 and the client registered its channel
       // listener at 20:22:46.015 — 738ms later — so `server.notification()`
       // resolved into a client that was not subscribed yet. No error, no log, and
       // the notice was gone. The stdio connect alone took 6151ms, so no constant
       // is right here; the client's own first request is the fact we need.
       // (Plus a 60s backstop inside for the client that never calls in.)
-      armOrFlushUnread();
+      armBrokerInbox();
       if (!activeAgentId()) return;
       const loginPromise = sendChannelLogin();
       loginPromise
         ?.then(() => flushFleetTransport({ limit: 100 }))
         ?.catch(e => process.stderr.write(`[fleet-channel] re-login/flush failed: ${e.message}\n`));
-      void ensureBrokerInbox();
       process.stderr.write(`[fleet-channel] ${reconnect ? 're-' : ''}logged-in ${activeAgentId()}\n`);
     },
     onActivity: () => {
@@ -7699,9 +7392,6 @@ function startChannelWS({ bootstrap = false } = {}) {
         }
         return;
       }
-      handleChannelMessage(msg).catch(e => {
-        process.stderr.write(`[fleet-channel] message handling failed: ${e.message}\n`);
-      });
     },
     onClose: () => {
       rejectWsRequests(_wsPending, ({ type }) => new Error(`WS connection closed (type=${type})`));
@@ -7740,11 +7430,11 @@ export function initFleet(serverInstance) {
  */
 export function noteClientRequest() {
   _clientHasRequested = true;
-  if (!_flushPendingOnClient) return;
-  _flushPendingOnClient = false;
-  if (_flushFallbackTimer) {
-    clearTimeout(_flushFallbackTimer);
-    _flushFallbackTimer = null;
+  if (!_brokerPendingOnClient) return;
+  _brokerPendingOnClient = false;
+  if (_brokerFallbackTimer) {
+    clearTimeout(_brokerFallbackTimer);
+    _brokerFallbackTimer = null;
   }
-  void _flushUnread();
+  void ensureBrokerInbox();
 }

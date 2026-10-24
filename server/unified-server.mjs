@@ -33,7 +33,6 @@ if (!process.argv.includes('--i-am-tlda-cli')) {
 import { createFilterSubscriptions } from './lib/filter-subscriptions.mjs'
 import { adoptClickedSourceDocument } from './lib/clicked-source-owner.mjs'
 import { companionViewFormat } from './lib/reader-companion.mjs'
-import { HARNESS } from '../shared/harness.ts'
 import { coalesceInflight } from '../shared/inflight-coalesce.mjs'
 import { addChatMark, removeChatMark, restatusChatMark } from '../shared/chat-marks.mjs'
 import { observedTerminalReport } from '../shared/observed-terminal.mjs'
@@ -1950,48 +1949,6 @@ function openFleetSocketsForAgent(agentId) {
   return [...wsFleetClients].filter(client => client._tldaAgentId === agentId && client.readyState === 1)
 }
 
-// The harness kinds that have an MCP able to surface a notice.
-//
-// DERIVED, NOT LISTED, and that is load-bearing. This gate's failure direction
-// is silence: a kind that is not in this set gets no notification and no error,
-// so a hardcoded list that fell behind `shared/harness.ts` would stop
-// notifications for a whole harness with nothing to see. Reading the table means
-// a fourth harness is eligible the moment it is declared, in the one place
-// harnesses are declared.
-//
-// The table is authoritative rather than advisory: `harnessKindFromEnv` throws
-// on a kind that is not in it, and throws when FLEET_HARNESS is unset — "no
-// harness default is allowed" — so an MCP cannot log in with anything else.
-const MCP_CHANNEL_KINDS = new Set(Object.keys(HARNESS))
-
-/**
- * Whether this socket is an agent's MCP, and therefore a notification target.
- *
- * §"Notification: one path" is `server → agent's MCP → channel`. A bot holds a
- * `/ws/fleet` socket and logs in on it exactly as an MCP does, so before this
- * check the server sent notices to bots and then waited for an acknowledgement
- * that had no code path to arrive by: `dev-bot.mjs` contains zero occurrences of
- * `channel-notification`, `wake_ack_id` or `channel-notification-ack`. Measured
- * 2026-08-22, that single bot produced 207 of 234 ack timeouts in six hours.
- *
- * THIS MATTERS MUCH MORE NOW THAN IT DID, and that is why the errata's "leave it
- * alone" no longer holds. When an unanswerable notice cost a spurious sideband
- * delivery it was untidy. Now the symptom reaches the daemon and `channel-silent`
- * means restart, so it would have restarted `dev` every ~100 seconds forever —
- * and `dev` is the bot that reclaims disk on this box, which never finishes a
- * sweep if it is restarted 35 times an hour.
- *
- * An ALLOW-LIST, not a bot exclusion. A client kind nobody has thought of yet is
- * not a notification target until it says it has an MCP, which is the safe
- * direction for this to be wrong in.
- */
-function isMcpChannelSocket(client) {
-  return MCP_CHANNEL_KINDS.has(client?._tldaClientKind)
-}
-
-function openMcpSocketsForAgent(agentId) {
-  return openFleetSocketsForAgent(agentId).filter(isMcpChannelSocket)
-}
 
 
 const spawnLibrarian = new SpawnLibrarian({
@@ -4081,45 +4038,17 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
     environment: getActiveEnvName(), uploadsDir: RESOLVED_UPLOAD_DIR,
     sendChat: payload => dispatchInternalChat(payload, { hostedDocumentCompletionOwner: payload.from }) }),
 }) : null
-// JetStream delivery of accepted chat, beside the existing path (stage 1 of
-// docs/messaging-broker-plan.md). Absent `broker:` = off. Not awaited: an
-// unreachable broker must not hold up startup or the old delivery path, so
-// until it connects every send reports the broker as unavailable.
+// The message broker: how agents are notified (docs/messaging-broker-plan.md).
+// Not awaited: an unreachable broker must not hold up startup. Until it
+// connects, each notification reports `broker-not-connected` in its trace.
 let fleetBroker = null
 if (serverRuntimeConfig.broker) {
   createFleetBroker(serverRuntimeConfig.broker).then(
     broker => { fleetBroker = broker },
     error => console.error(`[broker] not started (${serverRuntimeConfig.broker.url}): ${error?.message || error}`),
   )
-}
-
-// Publish a stored chat event to each deliverable recipient's inbox subject and
-// wait for the PubAcks. Built from the fleet.db row, so the first send and a
-// retry of it publish the same thing under the same msg ids. The old path
-// still delivers, so a failure is reported, not raised. Off = undefined, and
-// the reply carries no `broker` field.
-async function publishChatToBroker(eventId, traceId) {
-  if (!serverRuntimeConfig.broker) return undefined
-  if (!fleetBroker) {
-    const outcome = { published: 0, duplicate: 0, failed: [{ recipient: null, error: `broker not connected (${serverRuntimeConfig.broker.url})` }] }
-    controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'chat.broker-publish', status: 'unavailable', detail: { event_id: eventId, ...outcome } })
-    return outcome
-  }
-  const event = await fleetStore.getEventById(eventId)
-  const recipients = []
-  for (const to of event?.recipients || []) {
-    const agent = await fleetStore.getAgent?.(to)
-    if (agent && !agent.human && !agent.dead && to !== SERVER_OWNER_ID) recipients.push(to)
-  }
-  const result = await fleetBroker.publishEvent(event, recipients)
-  const outcome = { published: result.published.length, duplicate: result.duplicate.length, failed: result.failed }
-  controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'chat.broker-publish', status: result.failed.length ? 'failed' : 'published', detail: { event_id: eventId, recipients, ...outcome } })
-  return outcome
-}
-// The reply field for one send (one send is one event).
-async function chatBrokerField(eventIds, traceId) {
-  if (!serverRuntimeConfig.broker) return {}
-  return { broker: await publishChatToBroker(eventIds[0], traceId) }
+} else {
+  console.warn('[broker] server.yaml has no broker: key, so no agent will be notified of mail (it stays readable with inbox()).')
 }
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
@@ -7651,216 +7580,45 @@ function sendFleetResponseFrame(ws, frame) {
   return true
 }
 
-// Interacting with a hibernating (non-dead, no live process) agent wakes.
-// Live non-Claude TUI agents also need a terminal nudge: their MCP channel can
-// record the event without submitting a new turn.
-// Step 4: *x* — how long the server waits for an agent's MCP to acknowledge a
-// notification before reporting the symptom to that agent's daemon. This is the
-// one rule the server runs, and it is a server setting, so it lives in
-// `server.yaml` rather than in this file.
-//
-// **The ordering constraint, which is what a future editor needs and cannot
-// derive from the number: `ackTimeout` must exceed the MCP's own serial budget
-// for handling a notice** — `deliverChannelNotice` (≤1000ms) followed by
-// `acknowledgeWakeChannelNotice` (≤1000ms), one after the other in
-// `fleet-tools.mjs`.
-//
-// **WHY 5s AND NOT THE 2s THIS RAN AT FOR MONTHS.** 2s is exactly those two
-// client budgets summed, and the server's clock starts before the notice leaves
-// it, so the deadline must also cover server→MCP and MCP→server transit. At 2s a
-// delivery that fully succeeded could not acknowledge in time — the overrun
-// recorded as `mcp-ack-timeout`, which is the same string a wedged process
-// produces, so a healthy agent was indistinguishable from a dead one. 5s clears
-// the serial budget with room for both network legs.
-//
-// **Raising it is not a free win and nobody should read it as one.** The largest
-// single source of these timeouts measured on this fleet was one bot holding a
-// `/ws/fleet` socket with no acknowledge path in its code at all — 88% of them.
-// A longer deadline does not convert those into successes; it makes each one take
-// longer to reach the same outcome. The fix for that population is the bot, not
-// this number. See `docs/notifications-and-liveness.md` §"Errata".
-//
-// Unit-bearing, per the `batch(15s)` precedent and via the same parser — a bare
-// `2` is an error, not a default in some unit the reader has to guess.
-const WAKE_MCP_ACK_DEADLINE_DEFAULT = '5s'
-const WAKE_MCP_ACK_DEADLINE_MS = (() => {
-  const configured = serverRuntimeConfig?.notifications?.ackTimeout
-  if (configured != null) {
-    const ms = parseDurationMs(configured)
-    // Loud rather than defaulted. An unset value presenting as a missing feature
-    // instead of an error is the exact history `server.yaml`'s own header
-    // records, and a misspelled duration silently becoming 5s is that again.
-    if (!ms) throw new Error(`server.yaml notifications.ackTimeout must be a duration with a unit (e.g. 5s, 250ms); got ${JSON.stringify(configured)}`)
-    return ms
-  }
-  // No environment override. `TLDA_WAKE_MCP_ACK_DEADLINE_MS` existed only so
-  // tests could shorten a deliberate timeout, and the design rules out an
-  // environment variable by name alongside a source constant — the same
-  // sentence, for the same reason: a timeout nobody can find in the config is a
-  // timeout in code. The tests wait the real deadline now.
-  return parseDurationMs(WAKE_MCP_ACK_DEADLINE_DEFAULT)
-})()
-const _pendingMcpWakeAcks = new Map()
-
-function acknowledgeMcpWakeNotification(ackId, agentId) {
-  const pending = _pendingMcpWakeAcks.get(ackId)
-  if (!pending || pending.agentId !== agentId) return false
-  pending.resolve({ ok: true })
-  return true
+// A notification to an agent goes over the broker: one directed message on the
+// agent's own subject, which its MCP shows to the harness and acknowledges.
+// Ordinary mail keeps only the newest notification and carries the unread
+// count; urgent mail keeps every one. Repeats of one notification (a retried
+// send, the same batch) carry the same msg id and are stored once.
+function notificationMsgId(agentId, source = {}) {
+  if (source.sourceEventId) return `${source.sourceEventId}:${agentId}`
+  if (source.sourceEventIds?.length) return `batch:${Math.max(...source.sourceEventIds.map(Number))}:${source.sourceEventIds.length}:${agentId}`
+  if (source.sourceTaskId) return `task:${source.sourceTaskId}:${agentId}`
+  return null
 }
 
-// Step 2 of the notification proposal: a refusal is not silence.
-//
-// The MCP has several ways to receive a notice and decline to surface it — the
-// sender is the recipient, the notice already arrived by terminal, the harness
-// kind is unhandled, the channel simply returned false. Every one of them used
-// to reach the server as `mcp-ack-timeout`, indistinguishable from a wedged
-// process, because the only thing that could resolve the wait was success and
-// the only other outcome was the clock.
-//
-// So `mcp-ack-timeout` was a bucket of five states wearing the name of one, and
-// step 3's symptom vocabulary would have inherited that — reporting "this agent
-// is not responding" to a daemon about an agent that answered immediately and
-// said no. A refusal is not a liveness fault and must not provoke a remedy.
-function refuseMcpWakeNotification(ackId, agentId, reason) {
-  const pending = _pendingMcpWakeAcks.get(ackId)
-  if (!pending || pending.agentId !== agentId) return false
-  pending.resolve({ ok: false, refused: true, reason: reason || 'unspecified' })
-  return true
-}
-
-async function attemptMcpWakeNotification(agent, nudgeText, traceId, source = {}) {
-  if (!nudgeText) return { ok: false, reason: 'no-notification-text' }
-  // MCP sockets only. A bot holds a /ws/fleet socket and logs in on it exactly
-  // as an MCP does, but has no code that could acknowledge — so sending here
-  // produced a guaranteed timeout, and a timeout now means the daemon restarts
-  // the agent. `no-open-mcp-socket` is the honest answer for an agent whose only
-  // connection is not an MCP, and it is also the accurate one: there is no open
-  // MCP socket. See `isMcpChannelSocket`.
-  const sockets = openMcpSocketsForAgent(agent.id)
-  if (!sockets.length) return { ok: false, reason: 'no-open-mcp-socket' }
-  const ackId = `${traceId || createTraceId('wake')}:mcp:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`
-  // No return notice here. This path runs only while the agent's own MCP socket
-  // is open, so the agent was never away; the daemon path says it, and only when
-  // it actually started a process that was not running.
-  const payload = JSON.stringify({
-    event: 'channel-notification',
-    data: {
-      recipient: agent.id,
-      text: nudgeText,
-      metadata: {
-        type: 'wake_nudge',
-        delivery: 'mcp',
-        wake_ack_id: ackId,
-        trace_id: traceId || null,
-        sourceEventId: source.sourceEventId || null,
-      },
-    },
-  })
-  const sentSockets = []
-  let done = false
-  let timer = null
-  const cleanup = () => {
-    if (timer) clearTimeout(timer)
-    for (const ws of sentSockets) {
-      ws.off?.('close', onClose)
-      ws.off?.('error', onClose)
-    }
-    _pendingMcpWakeAcks.delete(ackId)
-  }
-  const finish = (result) => {
-    if (done) return
-    done = true
-    cleanup()
-    resolver(result)
-  }
-  let resolver
-  const promise = new Promise(resolve => { resolver = resolve })
-  const onClose = () => {
-    if (sentSockets.every(ws => ws.readyState !== 1)) finish({ ok: false, reason: 'mcp-socket-closed' })
-  }
-  _pendingMcpWakeAcks.set(ackId, { agentId: agent.id, resolve: finish })
-  for (const ws of sockets) {
-    try {
-      ws.send(payload)
-      sentSockets.push(ws)
-      ws.on?.('close', onClose)
-      ws.on?.('error', onClose)
-    } catch {
-      // Other open sockets may still ACK; if none do, the timer takes the daemon path.
-    }
-  }
-  if (!sentSockets.length) {
-    _pendingMcpWakeAcks.delete(ackId)
-    return { ok: false, reason: 'mcp-send-failed' }
-  }
-  timer = setTimeout(() => finish({ ok: false, reason: 'mcp-ack-timeout' }), Math.max(0, WAKE_MCP_ACK_DEADLINE_MS))
-  timer.unref?.()
-  if (traceId) {
-    controlPlaneTraces.append({
-      trace_id: traceId,
-      component: 'server',
-      operation: 'wake.mcp-notify',
-      status: 'sent',
-      detail: { agent: agent.id, ack_id: ackId, sockets: sentSockets.length, deadline_ms: WAKE_MCP_ACK_DEADLINE_MS },
+async function publishAgentNotification(agent, text, traceId, source = {}) {
+  if (!fleetBroker) return { ok: false, reason: serverRuntimeConfig.broker ? 'broker-not-connected' : 'broker-not-configured' }
+  const eventIds = source.sourceEventIds || (source.sourceEventId ? [source.sourceEventId] : [])
+  try {
+    const published = await fleetBroker.publishNotification({
+      agentId: agent.id,
+      text,
+      priority: source.priority || 'normal',
+      unread: await fleetStore.getInboxDeliveryCount?.(agent.id),
+      eventIds,
+      traceId,
+      msgId: notificationMsgId(agent.id, source),
     })
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'notify.publish', status: published.duplicate ? 'duplicate' : 'published', detail: { agent: agent.id, ...published } })
+    return { ok: true, ...published }
+  } catch (error) {
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'notify.publish', status: 'failed', detail: { agent: agent.id, error: error?.message || String(error) } })
+    return { ok: false, reason: 'publish-failed', error: error?.message || String(error) }
   }
-  const result = await promise
-  if (traceId) {
-    controlPlaneTraces.append({
-      trace_id: traceId,
-      component: 'server',
-      operation: 'wake.mcp-notify',
-      // A refusal gets its own status. It is not `acknowledged` — the notice was
-      // not surfaced — and it is not `fallback`, because there is nothing wrong
-      // with this agent to fall back about.
-      status: result.ok ? 'acknowledged' : result.refused ? 'refused' : 'fallback',
-      detail: { agent: agent.id, ack_id: ackId, reason: result.reason || null },
-    })
-  }
-  return result
-}
-// The symptom vocabulary, taken from the states `attemptMcpWakeNotification`
-// already distinguishes rather than invented. Each is a fact about the server's
-// own socket and nothing else — no claim about processes, which are the
-// daemon's business and not the server's to model.
-//
-// FOUR NAMES FOR THE THREE SYMPTOMS IN THE SPEC, and the difference is
-// deliberate. `docs/notifications-and-liveness.md` §"The back-off" enumerates:
-// the socket is closed; the MCP ack failed; the MCP acked and then nothing ever
-// came back.
-//
-//   `no-channel`      no socket at all       ⎫ his "the socket is closed",
-//   `channel-closed`  a socket that closed   ⎭ kept apart
-//   `channel-silent`  the deadline expired
-//   `channel-refused` the MCP said no
-//
-// **The split is real because these are different facts about the server's own
-// socket, which is the only thing it is allowed to report.** Never having had a
-// channel and having had one that closed are distinguishable without knowing
-// anything about the far end — and the daemon's two jobs differ between them.
-// Collapsing them would mean reporting a state the server did not observe.
-//
-// `channel-refused` exists because of the nack: without it, a healthy MCP that
-// declines a notice is reported as a failure that did not happen.
-const NOTIFICATION_SYMPTOM_BY_REASON = {
-  'no-open-mcp-socket': 'no-channel',
-  'mcp-socket-closed': 'channel-closed',
-  // Every send threw: there were sockets and none of them took the bytes. That
-  // is the socket being gone, observed one layer down.
-  'mcp-send-failed': 'channel-closed',
-  'mcp-ack-timeout': 'channel-silent',
 }
 
-// `no-notification-text` is deliberately absent: nothing was sent, so nothing
-// was observed, and there is no symptom to report.
-function notificationSymptomFor(mcpDelivery) {
-  if (mcpDelivery?.refused) return 'channel-refused'
-  return NOTIFICATION_SYMPTOM_BY_REASON[mcpDelivery?.reason] || null
-}
-
-async function reportNotificationSymptom(agent, mcpDelivery, traceId = null) {
-  const symptom = notificationSymptomFor(mcpDelivery)
+// The symptoms a daemon acts on, observed on the broker rather than guessed
+// from a socket timeout: `no-channel` (nobody is pulling this agent's
+// notifications: no process, or no MCP) and `channel-silent` (its MCP pulls
+// and does not acknowledge). See `readerSymptom` in server/lib/fleet-broker.mjs
+// and the daemon's action map in daemon/notification-symptom-action.mjs.
+async function reportNotificationSymptom(agent, symptom, traceId = null) {
   if (!symptom) return
   const observedAt = new Date().toISOString()
   const route = await fleetStore.getAgentDaemonRoute?.(agent.id)
@@ -7899,7 +7657,7 @@ async function reportNotificationSymptom(agent, mcpDelivery, traceId = null) {
       // sustained-gap signal lands on the trace of the wake that produced it.
       // Reporting-only: the daemon decides nothing from it.
       trace_id: traceId || null,
-      detail: { channel: 'mcp', reason: mcpDelivery?.reason || null, deadline_ms: WAKE_MCP_ACK_DEADLINE_MS },
+      detail: { channel: 'broker' },
     }, wakeRpcOptions())
     // What the daemon DID, recorded where the investigation happens.
     //
@@ -8021,54 +7779,28 @@ async function requestWake(agentId, nudgeText = null, asker = null, traceId = nu
       return { ok: true, delivered: false, status: 'pending-shell', reason: 'reserved-shell' }
     }
   }
-  const mcpDelivery = await attemptMcpWakeNotification(agent, nudgeText, traceId, source)
-  if (mcpDelivery.ok) {
-    if (traceId) {
-      controlPlaneTraces.append({
-        trace_id: traceId,
-        component: 'server',
-        operation: 'wake.request',
-        status: 'agent-channel-acked',
-        detail: { agent: agentId },
-      })
-    }
-    return { ok: true, delivered: true, status: 'agent-channel-acked', channel: 'mcp' }
+  if (!nudgeText) return { ok: false, delivered: false, skipped: true, reason: 'no-notification-text' }
+  const notification = await publishAgentNotification(agent, nudgeText, traceId, source)
+  if (!notification.ok) {
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status: 'notification-not-published', detail: { agent: agentId, reason: notification.reason, error: notification.error || null } })
+    return { ok: false, delivered: false, status: 'notification-not-published', reason: notification.reason }
   }
-  const notificationFailure = {
-    channel: 'mcp',
-    reason: mcpDelivery.reason || 'not-acknowledged',
-    deadline_ms: WAKE_MCP_ACK_DEADLINE_MS,
+  // Delivered means the agent's MCP acknowledged it, which happens on the
+  // broker and is not waited for here. What the server reports is whether
+  // anyone is reading this agent's notifications; the daemon owns the remedy
+  // (start a process for `no-channel`, suggest a restart for `channel-silent`).
+  // An agent with no daemon route is not woken: `reportNotificationSymptom`
+  // records the symptom and stops, as a missing route always has.
+  let symptom = null
+  try {
+    symptom = await fleetBroker.readerSymptom(agentId)
+  } catch (error) {
+    if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'notify.reader', status: 'unknown', detail: { agent: agentId, error: error?.message || String(error) } })
   }
-  // Step 3: report the symptom to the agent's daemon. What the server observed
-  // on its own socket, with no remedy attached and no text to deliver — "this is
-  // your machine, look into it" is the whole message.
-  //
-  // Fire-and-forget on purpose: nothing downstream waits on it and nothing
-  // decides anything from its result. It is a report, and a report that fails to
-  // arrive must not change what the notification path does.
-  void reportNotificationSymptom(agent, mcpDelivery, traceId)
-  // AND THAT IS THE WHOLE OF IT. The server reported what its socket did; the
-  // daemon owns the remedy. §"What this design rules out" — "No remedy selection
-  // by the server."
-  //
-  // What used to be here was a per-agent wake queue, a drain that called
-  // `runWakeRouteLifecycle` to respawn, and a circuit breaker pacing the drain.
-  // All three are gone together, deliberately: the breaker existed only to
-  // throttle the drain, so removing it alone would have left an unthrottled
-  // server still choosing wakes, and removing both while keeping the queue would
-  // have left a queue nothing drains.
-  //
-  // A hibernating agent is still woken — by the daemon, which is job one of the
-  // two in §"Liveness": the notification finds no MCP socket, the server reports
-  // `no-channel`, and the daemon makes a process. That is one remedy chosen by
-  // the machine that owns the processes, instead of two chosen by the machine
-  // that does not.
-  //
-  // AN AGENT WITH NO DAEMON ROUTE IS NOT WOKEN, and that is a real change worth
-  // stating rather than discovering. `reportNotificationSymptom` records the
-  // symptom and stops when there is no route — no local fallback, per the
-  // standing rule that a missing route fails explicitly.
-  return { ok: true, delivered: false, status: 'symptom-reported', reason: mcpDelivery?.reason || null, notificationFailure }
+  if (symptom) void reportNotificationSymptom(agent, symptom, traceId)
+  const status = symptom ? 'symptom-reported' : 'notification-published'
+  if (traceId) controlPlaneTraces.append({ trace_id: traceId, component: 'server', operation: 'wake.request', status, detail: { agent: agentId, symptom, class: notification.class } })
+  return { ok: true, delivered: false, status, ...(symptom ? { symptom } : {}) }
 }
 
 // Coalesce a retried fleet operation onto the attempt already running.
@@ -8220,18 +7952,6 @@ async function dispatchFleetWsMessage(ws, msg) {
           }
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
-          // BOTH fields, because notification eligibility needs both. This path
-          // (b940c4c9e) claimed the new socket with the agent id alone, which was
-          // the whole identity a socket had. `6a430a9b5` added `_tldaClientKind`
-          // the next day and set it only on the fresh-login path, so a replayed
-          // login produced a socket that `openFleetSocketsForAgent` finds and
-          // `isMcpChannelSocket` then rejects -- `no-open-mcp-socket` for a live
-          // MCP sitting right there, which the daemon answers with `ensure-process`
-          // and a no-op because the process was never the problem.
-          //
-          // Read from `msg` rather than the destructured `kind`/`metadata`: those
-          // are bound in the login branch below, which a replay never reaches.
-          ws._tldaClientKind = msg.kind || msg.metadata?.kind || null
         }
         sendFleetResponseFrame(ws, { id, result: previous.payload })
         msg._fleetReplied = true
@@ -8802,10 +8522,6 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
-      // What kind of client this connection is, taken from its own login rather
-      // than from the agent row, because the row can be stale and this is a fact
-      // about THIS socket. See `isMcpChannelSocket`.
-      ws._tldaClientKind = kind || metadata?.kind || null
       const stored = await fleetStore.getAgent?.(loginAgentId) || agent
       const storedAgent = await fleetStore.projectAgentDaemonRoute?.(stored) || stored
       reply({ ok: true, agent: storedAgent, assigned_name: storedAgent.friendly_name || null, ...(returnNotice ? { return_notice: returnNotice } : {}) })
@@ -8927,7 +8643,9 @@ async function dispatchFleetWsMessage(ws, msg) {
         onNudge: async (agentId, text) => {
           try {
             const wake = await requestWake(agentId, text, caller.id)
-            if (wake?.delivered) return { nudged: true }
+            // Nudged = the notification was accepted by the broker; the MCP's
+            // acknowledgement comes later and is not waited for.
+            if (wake?.ok) return { nudged: true }
             return { nudged: false, reason: wake?.reason || 'nudge-skipped' }
           } catch (e) {
             // The append already landed: failing the reply would report failure
@@ -9714,7 +9432,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           status: 'memory-hit',
           detail: { temp_id: msg._tempId, event_ids: prev.eventIds },
         })
-        return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId, ...(await chatBrokerField(prev.eventIds, traceId)) }
+        return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId }
       }
       if (msg._tempId) {
         const prev = await fleetStore.getChatTempIdResult?.(msg._tempId)
@@ -9729,7 +9447,7 @@ async function dispatchFleetWsMessage(ws, msg) {
             status: 'db-hit',
             detail: { temp_id: msg._tempId, event_ids: prev.eventIds },
           })
-          return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId, ...(await chatBrokerField(prev.eventIds, traceId)) }
+          return { ok: true, event_ids: prev.eventIds, recipients: prev.recipients, receipts: prev.receipts || [], _tempId: msg._tempId, trace_id: traceId }
         }
       }
       return insertChatEvent()
@@ -10100,7 +9818,7 @@ async function dispatchFleetWsMessage(ws, msg) {
     // Cache _tempId for idempotent retries
     if (msg._tempId) _chatTempIds.set(msg._tempId, { eventIds, recipients, receipts, ts: Date.now() })
     // Reply FIRST so the client can reconcile optimistic events before broadcasts arrive.
-    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId, ...(await chatBrokerField(eventIds, traceId)) }
+    const result = { ok: true, event_ids: eventIds, recipients, receipts, _tempId: msg._tempId || null, trace_id: traceId }
     reply(result)
     for (const ev of insertedEvents) {
       const { materializableAttachments: _materializableAttachments, materializationRecipients, ...broadcastEv } = ev
@@ -10423,26 +10141,6 @@ async function dispatchFleetWsMessage(ws, msg) {
     const since = new Date(Date.now() - hours * 3600_000).toISOString()
     const rows = await fleetStore.getUnreadRaisedFleetWide?.(since, msg.limit) || []
     reply({ messages: rows, window_hours: hours, since })
-    return
-  }
-
-  if (type === 'channel-notification-ack') {
-    const agentId = msg.agent
-    const ackId = msg.ack_id
-    if (!agentId || !ackId) { error('channel-notification-ack requires agent and ack_id'); return }
-    if (ws._tldaAgentId !== agentId) { error('channel-notification-ack agent does not match this connection'); return }
-    // `acknowledged: false` is a nack — the MCP received the notice and declined
-    // to surface it, and said so. Distinguished from an absent ack, which is the
-    // clock running out on a process that may be wedged. Same call, same id, one
-    // field: an MCP that does not know about nacks still sends the old shape and
-    // is read as an ack, exactly as before.
-    if (msg.acknowledged === false) {
-      const refused = refuseMcpWakeNotification(ackId, agentId, msg.reason)
-      reply({ ok: true, acknowledged: false, refused })
-      return
-    }
-    const acknowledged = acknowledgeMcpWakeNotification(ackId, agentId)
-    reply({ ok: true, acknowledged })
     return
   }
 

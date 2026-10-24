@@ -27,6 +27,3 @@ tokensFromEnvironmentOnly: true
 searchWorkers: 1
 
 uploadDir: /app/server/persist/preview-store/uploads
-
-notifications:
-  ackTimeout: 5s
