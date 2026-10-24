@@ -67,19 +67,20 @@ function fakeImg({ src = null, dataSrc = null, complete = false, naturalWidth = 
   }
 }
 
-function runWait(imgs, maxMs) {
+function runWait(imgs, maxMs, { target = null, currentImgs = null } = {}) {
   const bridge = extractBridge()
   const fn = extractFunction(bridge, 'whenCurrentSlideImagesLoaded')
   const calls = []
   const timers = []
   const context = {
-    Reveal: { getCurrentSlide: () => ({ querySelectorAll: () => imgs }) },
+    Reveal: { getCurrentSlide: () => ({ querySelectorAll: () => currentImgs || imgs }) },
     Array,
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return timers.length },
     clearTimeout: id => { if (timers[id - 1]) timers[id - 1].cb = null },
     done: () => calls.push('done'),
   }
-  vm.runInNewContext(`${fn}\nwhenCurrentSlideImagesLoaded(${maxMs}, done);`, context)
+  context.target = target ? { querySelectorAll: () => imgs } : null
+  vm.runInNewContext(`${fn}\nwhenCurrentSlideImagesLoaded(${maxMs}, done, target);`, context)
   return { calls, timers, fireTimer: () => { for (const t of timers) if (t.cb) t.cb() } }
 }
 
@@ -138,4 +139,28 @@ test('the capture goto (scrollIntoView, walk-only) reports through the wait; the
     'and then restores stretch sizing and answers the same request id')
   assert.ok(segment.includes('setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);'),
     'the live navigator path is unchanged')
+})
+
+test('a single-slide goto waits on the addressed slide, not on Reveal\'s stale current slide', () => {
+  // Scroll-view strip: Reveal still reports slide 1 (all loaded) while the goto
+  // addressed slide 3, whose figure is still lazy. Waiting on Reveal's current
+  // slide answered at once and the walk screenshotted slide 3 without it.
+  const slideOne = [fakeImg({ src: 'logo.svg', complete: true, naturalWidth: 100 })]
+  const figure = fakeImg({ dataSrc: 'plot.svg' })
+  const stale = runWait([figure], 10000, { currentImgs: slideOne })
+  assert.deepEqual(stale.calls, ['done'], 'without the target the wait answered for the wrong slide (the defect)')
+  const lazy = fakeImg({ dataSrc: 'plot.svg' })
+  const { calls } = runWait([lazy], 10000, { target: true, currentImgs: slideOne })
+  assert.equal(lazy.attrs.get('src'), 'plot.svg', 'the addressed slide\'s lazy image was promoted')
+  assert.deepEqual(calls, [], 'and the report waits for it')
+  lazy.fire('load')
+  assert.deepEqual(calls, ['done'])
+})
+
+test('the scroll-view goto passes the section it addressed to the wait', () => {
+  const bridge = extractBridge()
+  const goto = bridge.indexOf("e.data.type === 'tlda-slide-goto'")
+  const segment = bridge.slice(goto, bridge.indexOf("e.data.type === 'tlda-deck-layout'", goto))
+  assert.ok(segment.includes('gotoTargetSection = gotoSection;') && segment.includes('}, gotoTargetSection);'),
+    'the wait is handed the addressed section')
 })

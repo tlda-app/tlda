@@ -2780,8 +2780,15 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
     // rather than inventing a number. Unloading is deliberately left to reveal.
     // Run done once every img in the current slide has finished loading
     // (or failed), promoting a still-lazy data-src first, within maxMs.
-    function whenCurrentSlideImagesLoaded(maxMs, done) {
-      var section = Reveal.getCurrentSlide && Reveal.getCurrentSlide();
+    //
+    // The target argument is the section the goto addressed. In the scroll-view strip
+    // Reveal's own current slide can still be the one before it (setCurrentScrollPage
+    // sets the address, not Reveal's pointer), so asking Reveal answers for the
+    // wrong slide: a single-slide capture then waited on slide 1's pictures and
+    // screenshotted slide 3 before its figure had loaded. A range from slide 1
+    // hid it, because visiting slide 2 had already preloaded slide 3.
+    function whenCurrentSlideImagesLoaded(maxMs, done, target) {
+      var section = target || (Reveal.getCurrentSlide && Reveal.getCurrentSlide());
       var imgs = section ? Array.prototype.slice.call(section.querySelectorAll('img')) : [];
       var pending = 0;
       var finished = false;
@@ -2904,6 +2911,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
         // once it is right, availableFragments() and next() drive fragments
         // normally, so nothing else here has to change.
         var movedByScrollPage = false;
+        var gotoTargetSection = null;
         if (Reveal.isScrollView && Reveal.isScrollView() && Reveal.setCurrentScrollPage) {
           var gotoPages = document.querySelectorAll('.scroll-page');
           for (var gi = 0; gi < gotoPages.length; gi++) {
@@ -2919,6 +2927,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
               // load follows when the page's images are already loaded.
               restoreStretchFigures();
               movedByScrollPage = true;
+              gotoTargetSection = gotoSection;
               break;
             }
           }
@@ -2956,7 +2965,7 @@ ${RENDERED_LINE_MEASUREMENT_BRIDGE}
             restoreStretchFigures();
             reportFragmentState(gotoRequestId);
             reportSlideHeight();
-          });
+          }, gotoTargetSection);
         } else {
           setTimeout(function() { reportFragmentState(e.data.requestId); }, 50);
           setTimeout(reportSlideHeight, 50);
