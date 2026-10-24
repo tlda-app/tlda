@@ -191,3 +191,50 @@ test('a body with no trace is refused rather than written', async () => {
     rmSync(baseDir, { recursive: true, force: true })
   }
 })
+
+test('allowlisted provenance survives on disk with separate tabs and no arbitrary metadata', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'clientprof-meta-'))
+  try {
+    const handler = createClientProfileWindowHandler({ baseDir, log: silent })
+    const metadata = {
+      version: 1, tabId: 'tabalpha', loadedSha: 'a'.repeat(40), buildDirty: false,
+      timeOriginMs: 1000, startedAtMs: 10, endedAtMs: 10010,
+      sampleIntervalMs: 12.5, sampleCount: 999, maxBufferSize: 3000,
+      worstTaskMs: 388, longTaskObserver: true,
+      startVisibility: 'visible', endVisibility: 'visible', visibilityChanges: 2,
+      startFocused: true, endFocused: true, focusChanges: 2,
+      href: 'https://example.test/PRIVATE?token=PRIVATE', viewer: 'PRIVATE',
+      device: 'PRIVATE', text: 'PRIVATE', nested: { token: 'PRIVATE' },
+    }
+    const tabs = ['12345678-1234-1234-1234-1234567890ab', '12345678-1234-1234-1234-1234567890ac']
+    for (const tab of tabs) {
+      await handler({ body: { ...windowCarrying('frame'), tab, metadata: { ...metadata, tabId: tab } } }, fakeRes())
+    }
+    const profiles = files(clientProfileDirFor(baseDir)).map(file => JSON.parse(readFileSync(join(clientProfileDirFor(baseDir), file), 'utf8')))
+    assert.deepEqual(profiles.map(p => p.tlda.tabId), tabs, 'full tab IDs survive, even with identical 24-character prefixes')
+    for (const p of profiles) {
+      const { href: _href, viewer: _viewer, device: _device, text: _text, nested: _nested, ...expected } = metadata
+      assert.deepEqual(p.tlda, { ...expected, tabId: p.tlda.tabId, sampleCount: 2 })
+      assert.doesNotMatch(JSON.stringify(p.tlda), /PRIVATE|href|viewer|device|nested|https:/)
+      assert.equal(p.tlda.visibilityChanges, 2, 'visible endpoints must not erase intervening backgrounding')
+      assert.equal(p.samples.length, p.timeDeltas.length)
+    }
+  } finally { rmSync(baseDir, { recursive: true, force: true }) }
+})
+
+test('invalid or mismatched provenance is not promoted to a verified tab join', async () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'clientprof-invalid-'))
+  try {
+    const handler = createClientProfileWindowHandler({ baseDir, log: silent })
+    for (const metadata of [
+      { version: 1, tabId: 'https://PRIVATE', startedAtMs: 0, endedAtMs: 1 },
+      { version: 1, tabId: 'tabalpha', startedAtMs: 2, endedAtMs: 1 },
+      { version: 1, tabId: 'tabbravo', startedAtMs: 0, endedAtMs: 1 },
+      { version: 2, tabId: 'tabalpha', startedAtMs: 0, endedAtMs: 1 },
+    ]) {
+      await handler({ body: { ...windowCarrying('frame'), metadata } }, fakeRes())
+      const file = files(clientProfileDirFor(baseDir))[0]
+      assert.equal(JSON.parse(readFileSync(join(clientProfileDirFor(baseDir), file), 'utf8')).tlda, undefined)
+    }
+  } finally { rmSync(baseDir, { recursive: true, force: true }) }
+})

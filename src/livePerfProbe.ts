@@ -8,6 +8,7 @@ import { getAppShellFreshnessSummary } from './appShellFreshness'
 import { postLivePerf } from './livePerfUpload'
 import { readLivePerfViewer } from './livePerfViewer'
 import { longTaskFrameRole } from './longTaskFrameRole'
+import { perfTabId } from './perfTabId'
 
 type LivePerfProbeHandle = {
   recordEvent: (type: string, detail?: Record<string, unknown>) => void
@@ -294,6 +295,7 @@ export function installLivePerfProbe(
   const events: LivePerfEvent[] = []
 
   const baseContext = () => ({
+    tabId: perfTabId,
     sessionId,
     viewer: readLivePerfViewer(),
     uptimeMs: Date.now() - startedAt,

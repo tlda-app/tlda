@@ -29,6 +29,7 @@
 import { mkdir, writeFile, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { toCpuprofile } from '../../shared/self-profile-to-cpuprofile.mjs'
+import { clientProfileMetadata } from '../../shared/client-profile-metadata.mjs'
 
 const FILE_PREFIX = 'profile-'
 const FILE_SUFFIX = '.cpuprofile'
@@ -123,7 +124,15 @@ export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES
     // would otherwise spend on the instrument instead of on the user.
     // Serialized once, since its length is both what gets written and what the
     // size check is made against.
-    const serialized = JSON.stringify(toCpuprofile(trace))
+    const profile = toCpuprofile(trace)
+    const metadata = clientProfileMetadata(body.metadata)
+    // Old clients remain readable, but receive no invented provenance. New
+    // metadata is co-retained with the trace under the SAME byte budget.
+    if (metadata && metadata.tabId === body.tab) {
+      metadata.sampleCount = profile.samples.length
+      profile.tlda = metadata
+    }
+    const serialized = JSON.stringify(profile)
     if (serialized.length > MAX_WINDOW_BYTES) {
       refused += 1
       log.log?.(`[client-profile-window] refused ${serialized.length} bytes, over the ${MAX_WINDOW_BYTES} byte window limit`)
@@ -135,7 +144,7 @@ export function createClientProfileWindowHandler({ baseDir, maxBytes = MAX_BYTES
     const stamp = (Number.isNaN(at.getTime()) ? new Date() : at).toISOString().replace(/[:.]/g, '-')
     // Two tabs rolling in the same millisecond would otherwise overwrite each
     // other, and the one that survived would look like the only one profiling.
-    const tab = safeToken(body.tab, 'tab')
+    const tab = metadata && metadata.tabId === body.tab ? metadata.tabId : safeToken(body.tab, 'tab')
     const file = join(dir, `${FILE_PREFIX}${stamp}-${tab}${FILE_SUFFIX}`)
 
     try {

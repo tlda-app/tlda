@@ -1,5 +1,9 @@
 # Profiling the running user's session
 
+For the review-branch same-tab join and exact-build symbol-retention proposal,
+see [Profile provenance](performance-profile-provenance.md). The historical
+collection limitations below describe recordings without that metadata.
+
 Start with the user's already-running browser and its existing recordings.
 An agent-operated synthetic session cannot establish what made that session
 slow. Do not navigate, reload, activate a tab, resize, scroll, type, change

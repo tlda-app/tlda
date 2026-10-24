@@ -19,6 +19,9 @@
 import { postLivePerf } from './livePerfUpload'
 import { readLivePerfViewer } from './livePerfViewer'
 import { isAutomatedBrowser } from './cameraLink'
+import { perfTabId } from './perfTabId'
+import { getAppShellFreshnessSummary } from './appShellFreshness'
+import { clientProfileMetadata } from '../shared/client-profile-metadata.mjs'
 // One conversion, shared with the server, which is where uploaded windows are
 // converted. Re-exported because callers of this module use it.
 import { toCpuprofile } from '../shared/self-profile-to-cpuprofile.mjs'
@@ -32,8 +35,8 @@ export { toCpuprofile }
 
 type ProfilerFrame = { name: string; resourceId?: number; line?: number; column?: number }
 type ProfilerStack = { frameId: number; parentId?: number }
-// `stackId` is ABSENT when the sample caught the thread doing nothing. Idle is
-// an answer, so it maps to the root node rather than being dropped.
+// An absent stackId maps to root, preserving its weight. It is UNKNOWN stack
+// coverage, not evidence that the thread or device was idle.
 type ProfilerSample = { timestamp: number; stackId?: number }
 export type ProfilerTrace = {
   resources: string[]
@@ -65,6 +68,7 @@ const MAX_RETAINED_WINDOWS = 60
 const LONG_TASK_MS = 50
 
 export type RetainedWindow = {
+  metadata: ReturnType<typeof clientProfileMetadata>
   at: string
   startedAt: number
   endedAt: number
@@ -80,11 +84,6 @@ export type ProfilerState =
   | { status: 'running'; sampleIntervalMs: number; windows: number; retained: number; longTaskObserver: boolean }
   | { status: 'unavailable'; reason: string }
   | { status: 'stopped' }
-
-// Names this tab in the window filenames on disk, so two tabs rolling in the
-// same millisecond do not overwrite each other and leave the survivor looking
-// like the only one that profiled.
-const TAB_ID = Math.random().toString(36).slice(2, 10)
 
 /**
  * Send one rolled window to the disk sink.
@@ -113,8 +112,8 @@ function uploadWindow(rolled: RetainedWindow): void {
       // rather than every large one.
       body: JSON.stringify({
         at: rolled.at,
-        tab: TAB_ID,
-        href: location.href,
+        tab: perfTabId,
+        metadata: rolled.metadata,
         worstTaskMs: rolled.worstTaskMs,
         sampleCount: rolled.sampleCount,
         windowMs: +(rolled.endedAt - rolled.startedAt).toFixed(1),
@@ -178,6 +177,17 @@ export function installSelfProfiler(): SelfProfilerHandle {
   let timer: number | null = null
   let running = false
   let unavailableReason: string | null = null
+  let startVisibility = document.visibilityState
+  let startFocused = document.hasFocus()
+  let visibilityChanges = 0
+  let focusChanges = 0
+  const onVisibility = () => { visibilityChanges += 1 }
+  const onFocus = () => { focusChanges += 1 }
+  const removeContextListeners = () => {
+    document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('focus', onFocus)
+    window.removeEventListener('blur', onFocus)
+  }
 
   // Marks windows that contained a long task, so an agent can go straight to
   // them. It does NOT decide what is kept.
@@ -216,7 +226,9 @@ export function installSelfProfiler(): SelfProfilerHandle {
       const cutoff = sinceMs != null ? performance.now() - sinceMs : -Infinity
       return retained
         .filter(w => w.endedAt >= cutoff)
-        .map(w => ({ at: w.at, worstTaskMs: w.worstTaskMs, profile: toCpuprofile(w.trace) }))
+        .map(w => ({ at: w.at, worstTaskMs: w.worstTaskMs, profile: {
+          ...toCpuprofile(w.trace), tlda: w.metadata,
+        } }))
     },
     overhead: () => ({
       cycles: overhead.cycles,
@@ -229,6 +241,7 @@ export function installSelfProfiler(): SelfProfilerHandle {
       minMs: overhead.cycles ? +overhead.minMs.toFixed(2) : 0,
     }),
     stop: () => {
+      removeContextListeners()
       running = false
       if (timer !== null) window.clearTimeout(timer)
       timer = null
@@ -244,7 +257,7 @@ export function installSelfProfiler(): SelfProfilerHandle {
     // both — a reader told only "unavailable" goes looking in the wrong half.
     unavailableReason = 'window.Profiler is absent — browser lacks the JS Self-Profiling API, or the document was served without the Document-Policy: js-profiling header'
     console.warn(`[self-profiler] NOT RUNNING: ${unavailableReason}`)
-    postLivePerf({ kind: 'self-profiler-unavailable', reason: unavailableReason, viewer: readLivePerfViewer() })
+    postLivePerf({ kind: 'self-profiler-unavailable', tabId: perfTabId, reason: unavailableReason, viewer: readLivePerfViewer() })
     window.__tldaProfiler = handle
     return handle
   }
@@ -255,13 +268,18 @@ export function installSelfProfiler(): SelfProfilerHandle {
       actualSampleIntervalMs = current.sampleInterval
       windowStartedAt = performance.now()
       worstTaskMs = 0
+      startVisibility = document.visibilityState
+      startFocused = document.hasFocus()
+      visibilityChanges = 0
+      focusChanges = 0
       windows += 1
       return true
     } catch (err) {
       unavailableReason = `Profiler constructor threw: ${(err as Error)?.message || String(err)}`
       running = false
+      removeContextListeners()
       console.warn(`[self-profiler] NOT RUNNING: ${unavailableReason}`)
-      postLivePerf({ kind: 'self-profiler-unavailable', reason: unavailableReason, viewer: readLivePerfViewer() })
+      postLivePerf({ kind: 'self-profiler-unavailable', tabId: perfTabId, reason: unavailableReason, viewer: readLivePerfViewer() })
       return false
     }
   }
@@ -276,13 +294,27 @@ export function installSelfProfiler(): SelfProfilerHandle {
     // retained window with its successor's start — an interval ending before it
     // begins.
     const startedAt = windowStartedAt
+    const contextStartedAt = performance.now()
+    const build = getAppShellFreshnessSummary()
+    // Capture this window's context BEFORE await/starting its successor resets it.
+    const metadata = clientProfileMetadata({
+      version: 1, tabId: perfTabId, loadedSha: build.loadedSha, buildDirty: build.loaded?.dirty,
+      timeOriginMs: performance.timeOrigin, startedAtMs: startedAt, endedAtMs: endedAt,
+      sampleIntervalMs: profiler.sampleInterval, maxBufferSize: MAX_BUFFER_SIZE,
+      worstTaskMs: +taskMs.toFixed(1), longTaskObserver: taskObserver !== null,
+      startVisibility, endVisibility: document.visibilityState, visibilityChanges,
+      startFocused, endFocused: document.hasFocus(), focusChanges,
+    })
+    const contextCostMs = performance.now() - contextStartedAt
 
     // Open the next window before any accounting, so coverage stays continuous.
     const trace = await profiler.stop()
+    if (metadata) metadata.sampleCount = trace.samples.length
     if (running && !startWindow()) return
 
     const t0 = performance.now()
     retained.push({
+      metadata,
       at: new Date().toISOString(),
       startedAt,
       endedAt,
@@ -306,6 +338,7 @@ export function installSelfProfiler(): SelfProfilerHandle {
     if (taskMs >= LONG_TASK_MS) {
       postLivePerf({
         kind: 'self-profile-long-task',
+        tabId: perfTabId,
         at: retained[retained.length - 1].at,
         viewer: readLivePerfViewer(),
         worstTaskMs: +taskMs.toFixed(1),
@@ -313,7 +346,7 @@ export function installSelfProfiler(): SelfProfilerHandle {
         windowMs: +(endedAt - startedAt).toFixed(1),
       })
     }
-    const cost = performance.now() - t0
+    const cost = performance.now() - t0 + contextCostMs
     overhead.cycles += 1
     overhead.totalMs += cost
     if (cost > overhead.maxMs) overhead.maxMs = cost
@@ -331,6 +364,9 @@ export function installSelfProfiler(): SelfProfilerHandle {
 
   running = true
   if (startWindow()) {
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onFocus)
     scheduleRoll()
     console.info(`[self-profiler] running, sampling every ${actualSampleIntervalMs}ms, retaining the last ${MAX_RETAINED_WINDOWS} windows`)
   }

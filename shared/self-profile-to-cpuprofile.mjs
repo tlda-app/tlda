@@ -22,7 +22,7 @@
 export function toCpuprofile(trace) {
   // `.cpuprofile` node ids are 1-based and every node needs a callFrame. The
   // stack table maps across one-for-one, with an added root carrying the samples
-  // that have no stack.
+  // that have no stack. Root weight is unknown coverage, never proof of idle.
   const ROOT_ID = 1
   const nodes = [{
     id: ROOT_ID,
