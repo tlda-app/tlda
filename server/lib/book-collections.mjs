@@ -4,10 +4,10 @@
  * A collection is a project whose ACCEPTED revision carries a Quarto config
  * declaring book items, paired with those items in manifest order. Normal
  * book linking creates item projects, so their accepted manifests also
- * establish the collection. Repeated carriers coalesce below. Nothing is stored:
- * every read resolves the owner's accepted revision, reads its manifest
- * bytes, and computes the member list. A manifest edit takes effect on the
- * next read.
+ * establish the collection. Repeated carriers coalesce below. Each read checks
+ * current derivation inputs before reusing a short-lived result; changed inputs
+ * re-read accepted manifests and compute the member list. A manifest edit takes
+ * effect on the next read.
  *
  * Establishment is the live manifest yielding items — not a project shape, a
  * stored member list, or the creation-era `sourceOwner` field (withdrawn as
@@ -21,9 +21,10 @@
  * records and bindings remain visible as unlinked items in manifest order.
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore } from './project-store.mjs'
+import { listProjects, outputDir, readProject, readQuartoConfigAtRevision, sourceLifecycleStore, indexedProjectLifecycleStatuses, getProjectsDir } from './project-store.mjs'
+import { coalesceInflight } from '../../shared/inflight-coalesce.mjs'
 import { projectRevisionStatus } from './source-lifecycle.mjs'
 import { CONFIG_DIR } from '../../shared/config.mjs'
 import { bookItemProjectName, bookItemTitle, bookRootsFrom, bookRootLevelsFrom } from '../../shared/quarto-project-config.mjs'
@@ -287,9 +288,51 @@ export function bookNeighboursForMember(name, collections) {
  * neither array. Each collection carries `primary`, true for the
  * `PRIMARY_BOOK_OWNER` collection — the index pins it first and opens it.
  */
-export async function deriveBookCollections() {
+// Reuse only while the derivation's inputs match. Accepted revisions are
+// immutable; the existing lifecycle index avoids reopening every source store
+// merely to discover that none changed. Titles are publication files, so their
+// replacement/edit metadata participates too. The short maximum age also bounds
+// recovery from transient read failures or out-of-process repairs.
+const COLLECTION_MAX_AGE_MS = 30_000
+const collectionInflight = new Map()
+let collectionCache = null
+
+async function collectionInputs() {
   const records = new Map((await listProjects()).map(project => [project.name, project]))
   const boundProjects = boundProjectSet()
+  const statuses = indexedProjectLifecycleStatuses()
+  const ordered = [...records].sort(([a], [b]) => a.localeCompare(b))
+  const key = JSON.stringify([
+    getProjectsDir(), scheduleToday(), ordered,
+    ordered.map(([name]) => [name, statuses.get(name)?.sourceRevision || null]),
+    boundProjects ? [...boundProjects].sort() : null,
+    ordered.map(([name]) => {
+      try {
+        const s = statSync(join(outputDir(name), 'toc.json'))
+        return [name, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs]
+      } catch { return [name, null] }
+    }),
+  ])
+  return { key, records, boundProjects }
+}
+
+export async function deriveBookCollections() {
+  const inputs = await collectionInputs()
+  if (collectionCache?.key === inputs.key && Date.now() - collectionCache.at < COLLECTION_MAX_AGE_MS) {
+    return structuredClone(collectionCache.value)
+  }
+  const value = await coalesceInflight(collectionInflight, inputs.key, async () => {
+    const result = await scanBookCollections(inputs.records, inputs.boundProjects)
+    // A change during the scan must not leave a reusable mixed-generation result.
+    if ((await collectionInputs()).key === inputs.key) {
+      collectionCache = { key: inputs.key, at: Date.now(), value: result }
+    }
+    return result
+  })
+  return structuredClone(value)
+}
+
+async function scanBookCollections(records, boundProjects) {
   const names = [...records.keys()].filter(name => !records.get(name)?.archived)
   const survivors = []
   const errors = []
