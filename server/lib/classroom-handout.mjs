@@ -199,6 +199,30 @@ function listFilesSelection(args) {
   return { pattern, recursive, allFiles }
 }
 
+// Preserve offsets while excluding quoted text and comments from call sites.
+// Quote state spans lines in the same R chunk.
+function rCodeMask(line, state) {
+  let mask = ''
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (state.quote) {
+      mask += ' '
+      if (state.escaped) state.escaped = false
+      else if (ch === '\\') state.escaped = true
+      else if (ch === state.quote) state.quote = null
+    } else if (ch === '#') {
+      mask += ' '.repeat(line.length - i)
+      break
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      state.quote = ch
+      mask += ' '
+    } else mask += ch
+  }
+  // A trailing escape consumed the line break, not the next line's first char.
+  state.escaped = false
+  return mask
+}
+
 // Literal paths R chunks load: sourced files, CSV inputs, and list.files directories
 // whose listing actually flows into source() — assigned (optionally through
 // sort()) and later sourced directly or element-wise in a for loop, or
@@ -212,21 +236,31 @@ function rLiteralReferences(text) {
   const sourced = []
   let inChunk = false
   let suppressed = false
+  const csvLexical = { quote: null, escaped: false }
   let at = 0
   for (const line of text.split('\n')) {
     at += 1
     if (!inChunk) {
-      if (R_CHUNK_OPEN.test(line)) { inChunk = true; suppressed = false }
+      if (R_CHUNK_OPEN.test(line)) {
+        inChunk = true
+        suppressed = false
+        csvLexical.quote = null
+        csvLexical.escaped = false
+      }
       continue
     }
     if (R_CHUNK_CLOSE.test(line)) { inChunk = false; continue }
     if (EVAL_FALSE.test(line)) { suppressed = true; continue }
     if (suppressed) continue
-    if (line.trimStart().startsWith('#')) continue
-    for (const [, , ref] of line.matchAll(R_SOURCE_CALL)) files.push(ref)
-    for (const [, , ref] of line.matchAll(R_READ_CSV_CALL)) {
+    const csvCode = rCodeMask(line, csvLexical)
+    for (const match of line.matchAll(R_READ_CSV_CALL)) {
+      const callAt = match.index + match[0].indexOf('read.csv')
+      if (csvCode.slice(callAt, callAt + 8) !== 'read.csv') continue
+      const ref = match[2]
       if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(ref)) files.push(ref)
     }
+    if (line.trimStart().startsWith('#')) continue
+    for (const [, , ref] of line.matchAll(R_SOURCE_CALL)) files.push(ref)
     const loop = line.match(/\bfor\s*\(\s*([A-Za-z_.][\w.]*)\s+in\s+([A-Za-z_.][\w.]*)\s*\)/)
     for (const match of line.matchAll(/\bsource\s*\(\s*([A-Za-z_.][\w.]*)\s*\)/g)) {
       sourced.push({ variable: loop && match[1] === loop[1] ? loop[2] : match[1], at })
