@@ -77,6 +77,22 @@ test('role apply reports failed recovery and does not claim restored service', a
   await assert.rejects(transitionMacRoleConfig({ install: async () => {}, stop: async () => {}, start: async () => { throw new Error('start failed') }, restore: async () => {}, verify: async () => {} }), /start failed; role configuration rollback failed: start failed/)
 })
 
+test('a failed recovery stop reports rollback failure without claiming authority restoration', async () => {
+  const calls = []
+  await assert.rejects(transitionMacRoleConfig({
+    install: async () => { calls.push('install') },
+    stop: async () => { calls.push('stop'); if (calls.filter(name => name === 'stop').length === 2) throw new Error('recovery stop failed') },
+    start: async () => { calls.push('start') },
+    verify: async () => { calls.push('verify'); throw new Error('new route not verified') },
+    restore: async () => { calls.push('restore') },
+  }), error => {
+    assert.match(error.message, /new route not verified; role configuration rollback failed: recovery stop failed/)
+    assert.doesNotMatch(error.message, /previous role configuration restored and verified/)
+    return true
+  })
+  assert.deepEqual(calls, ['install', 'stop', 'start', 'verify', 'stop'])
+})
+
 test('a failed install precondition neither stops services nor overwrites a changed authority', async () => {
   const unexpected = async () => { assert.fail('no role operation may run') }
   await assert.rejects(transitionMacRoleConfig({ install: async () => { throw new Error('authority changed') }, stop: unexpected, start: unexpected, restore: unexpected, verify: unexpected }), /authority changed/)

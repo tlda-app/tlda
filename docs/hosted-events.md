@@ -230,7 +230,10 @@ The existing Mac role apply path admits one unchanged non-Claude parent enrolled
 with `openaiCloud` together with exactly one new member using the same owner,
 credential variable and read/chat scopes. Existing Claude and other bindings,
 callback settings and unrelated configuration must remain unchanged. It retains
-exact prior authority and restores it before recovery startup on failure. Code
+exact prior authority. Recovery stops the roles, restores authority, then starts
+and verifies the old configuration. Recovery can itself fail: if its stop fails,
+restoration is not reached and the command reports rollback failure. Prior files
+being retained does not guarantee restored authority or service. Code
 deployment with the old configuration followed by binding activation requires
 two separate interruptions of testing, preview, static, executor,
 preview-integration and voice. Neither stage runs as part of source preparation.
