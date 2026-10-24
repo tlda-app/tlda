@@ -11,7 +11,7 @@ import { createDaemonBrokerTransport } from '../../../daemon/broker-transport.mj
 
 const quiet = { log() {}, info() {}, warn() {}, error() {} }
 
-export async function openDaemonSocket({ brokerHttpUrl, token = null, dir, machineId = 'mini', envName = 'testing' }) {
+export async function openDaemonSocket({ brokerHttpUrl, token = null, dir, machineId = 'mini', envName = 'testing', bootId = null }) {
   const socket = new EventEmitter()
   socket._testMessages = []
   socket.on('message', raw => socket._testMessages.push(JSON.parse(String(raw))))
@@ -21,6 +21,7 @@ export async function openDaemonSocket({ brokerHttpUrl, token = null, dir, machi
     daemonKey: `${machineId}:${envName}`,
     bufferFile: join(dir, `broker-daemon-${machineId}-${envName}-${Date.now()}-${Math.random().toString(36).slice(2)}.sqlite`),
     log: quiet,
+    bootId,
     onFrame: msg => socket.emit('message', JSON.stringify(msg)),
   })
   socket.transport = transport

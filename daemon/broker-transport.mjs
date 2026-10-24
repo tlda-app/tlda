@@ -216,7 +216,7 @@ export function createDaemonBrokerTransport({
       clearInterval(heartbeat)
       clearTimeout(retryTimer)
       if (nc && connected) {
-        nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-bye' }))
+        nc.publish(liveSubject(daemonKey), JSON.stringify({ type: 'daemon-bye', ...(bootId != null ? { boot_id: bootId } : {}) }))
         // At most a second: a broker that has gone away never confirms.
         await Promise.race([nc.flush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1000))])
       }

@@ -67,7 +67,7 @@ async function startBroker(t) {
 }
 
 // The server end, recording what its handler is given.
-async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000, config = CONFIG } = {}) {
+async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000, config = CONFIG, retryDelaysMs } = {}) {
   const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
   const handled = []
   const gone = []
@@ -75,7 +75,7 @@ async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000,
     nc, js: jetstream(nc), jsm: await jetstreamManager(nc),
     handle: async (connection, msg) => { if (handle) await handle(connection, msg); handled.push({ daemonKey: connection._daemonKey, machineId: connection._machineId, msg }) },
     onGone: (connection, reason) => gone.push({ daemonKey: connection._daemonKey, reason }),
-    config, log: quiet, heartbeatTimeoutMs,
+    config, log: quiet, heartbeatTimeoutMs, ...(retryDelaysMs ? { retryDelaysMs } : {}),
   })
   t.after(async () => { link.stop(); await nc.close() })
   return { link, handled, gone, nc }
@@ -173,6 +173,29 @@ test('handled records leave UP, so a full stream takes new records once the serv
   await waitUntil(async () => (await jsm.streams.info('UP')).state.messages === 0, 'handled records to leave UP')
   await record(1001)
   await waitUntil(() => server.handled.some(h => h.msg.n === 1001), 'the record after the server caught up')
+})
+
+// A record the server cannot handle is not lost when it gives up: UP is a work
+// queue, so the record is kept in UP_FAILED, with its error, before it leaves.
+test('a record the server gives up on is kept, with its error, and the class moves on', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  const server = await startServerSide(t, broker, {
+    retryDelaysMs: [50, 50],
+    handle: async (_connection, msg) => { if (msg.poison) throw new Error('handler refuses this record') },
+  })
+  const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
+  t.after(() => nc.close())
+  const js = jetstream(nc)
+  const jsm = await jetstreamManager(nc)
+  await js.publish(upSubject('mini:testing', 'other'), JSON.stringify({ type: 'activity-event', operation_id: 'poison-1', poison: true }), { msgID: 'poison-1' })
+  await js.publish(upSubject('mini:testing', 'other'), JSON.stringify({ type: 'activity-event', operation_id: 'after-1', n: 1 }), { msgID: 'after-1' })
+  await waitUntil(() => server.handled.some(h => h.msg.operation_id === 'after-1'), 'the record after the failing one')
+  await waitUntil(async () => (await jsm.streams.info('UP_FAILED').catch(() => null))?.state.messages === 1, 'the failed record kept in UP_FAILED')
+  const kept = JSON.parse(new TextDecoder().decode((await jsm.streams.getMessage('UP_FAILED', { seq: 1 })).data))
+  assert.equal(kept.record.operation_id, 'poison-1')
+  assert.equal(kept.attempts, 3)
+  assert.match(kept.error, /handler refuses this record/)
+  await waitUntil(async () => (await jsm.streams.info('UP')).state.messages === 0, 'UP to hold nothing once the copy is kept')
 })
 
 test('records sent while the daemon is offline survive its restart and arrive in order, once each', NEED_NATS, async t => {

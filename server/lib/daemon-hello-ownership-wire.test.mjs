@@ -48,24 +48,29 @@ test('a live daemon keeps its address against another install and an older boot;
     removeTempDir(dir)
   })
   // Each daemon's own transport on the shared address; each sees every frame.
-  const daemon = async () => {
-    const socket = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'own', envName: 'test' })
+  const daemon = async bootId => {
+    const socket = await openDaemonSocket({ brokerHttpUrl: broker.wsUrl, dir, machineId: 'own', envName: 'test', bootId })
     sockets.push(socket)
     return socket
   }
   const welcomed = attempt => m => m.type === 'daemon-welcome' && m.connection_attempt_id === attempt
 
-  const owner = await daemon()
+  // The daemon link is up once health says so; a hello before that is not heard.
+  for (const deadline = Date.now() + 30_000; (await fetch(`${server.origin}/api/health`).then(r => r.json())).broker !== 'up';) {
+    if (Date.now() > deadline) throw new Error('the server did not report its broker up within 30s')
+    await sleep(100)
+  }
+  const owner = await daemon(1000)
   owner.send(hello(1000, '/srv/tlda/daemon'))
   await waitFor(owner, welcomed('attempt-1000'), 'welcome for the owner')
 
-  const rogue = await daemon()
+  const rogue = await daemon(2000)
   rogue.send(hello(2000, '/tmp/worktree/daemon'))
   const refusedRogue = await waitFor(rogue, m => m.type === 'daemon-evict' && String(m.refused_boot_id) === '2000', 'refusal of the other install')
   assert.equal(String(refusedRogue.held_by_boot_id), '1000')
   assert.match(refusedRogue.reason, /different daemon install/)
 
-  const stale = await daemon()
+  const stale = await daemon(500)
   stale.send(hello(500, '/srv/tlda/daemon'))
   await waitFor(stale, m => m.type === 'daemon-evict' && String(m.refused_boot_id) === '500', 'refusal of the older boot')
 
@@ -73,9 +78,18 @@ test('a live daemon keeps its address against another install and an older boot;
   assert.equal(owner._testMessages.some(m => welcomed('attempt-2000')(m) || welcomed('attempt-500')(m)), false, 'a refused hello is not welcomed')
   assert.equal(owner._testMessages.some(m => m.type === 'daemon-evict' && m.replaced_by_boot_id != null), false, 'the owner is not told to exit')
 
+  // A refused daemon exits, and says goodbye on the shared address as it goes:
+  // that is not the owner leaving.
+  const listed = async () => (await fetch(`${server.origin}/api/health`).then(r => r.json())).machines
+  assert.ok((await listed()).includes('own:test'), 'the owner is listed')
+  await rogue.close()
+  await stale.close()
+  await sleep(1000)
+  assert.ok((await listed()).includes('own:test'), `the owner stays listed after the refused daemons exit: ${JSON.stringify(await listed())}`)
+
   // The owner still holds the address with its own identity: its newer boot
   // is the same install restarting, and replaces it.
-  const restarted = await daemon()
+  const restarted = await daemon(3000)
   restarted.send(hello(3000, '/srv/tlda/daemon'))
   await waitFor(restarted, welcomed('attempt-3000'), 'welcome for the newer boot')
   await waitFor(owner, m => m.type === 'daemon-evict' && String(m.replaced_by_boot_id) === '3000', 'the older boot told to exit')

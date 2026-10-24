@@ -3,7 +3,7 @@
 // daemon/broker-transport.mjs.
 import { subjectToken } from './fleet-notify-subjects.mjs'
 
-export const DAEMON_STREAMS = Object.freeze({ up: 'UP', status: 'STATUS' })
+export const DAEMON_STREAMS = Object.freeze({ up: 'UP', status: 'STATUS', failed: 'UP_FAILED' })
 
 // Durable daemon -> server records by class, each its own server consumer so
 // chat is never queued behind a bulk activity backlog, and replies to the

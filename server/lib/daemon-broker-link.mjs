@@ -43,13 +43,17 @@ export function daemonStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
     // never drop: an unhandled record must not be discarded to make room. The
     // daemon keeps a refused record in its buffer, and the backfill that could
     // fill this pauses on that buffer's depth. A record given up on after its
-    // retries is not acknowledged, so it stays, counted, until maxAge.
+    // retries moves to UP_FAILED.
     { ...common, name: DAEMON_STREAMS.up, subjects: ['up.*.*'], retention: 'workqueue', discard: 'new' },
     { ...common, name: DAEMON_STREAMS.status, subjects: ['status.*.*.*'], max_msgs_per_subject: 1 },
+    // Records the server gave up on, each with its error and its UP sequence:
+    // the evidence a work queue would otherwise delete on termination. Never
+    // dropped to make room; a copy that cannot be stored leaves the record in UP.
+    { ...common, name: DAEMON_STREAMS.failed, subjects: ['failed.*.*'], discard: 'new' },
   ]
 }
 
-export function serverConsumerConfigs() {
+export function serverConsumerConfigs({ maxDeliver = UP_MAX_DELIVER } = {}) {
   const base = {
     ack_policy: AckPolicy.Explicit,
     deliver_policy: DeliverPolicy.All,
@@ -59,9 +63,9 @@ export function serverConsumerConfigs() {
   return [
     ...DAEMON_UP_CLASSES.map(cls => ({
       stream: DAEMON_STREAMS.up,
-      config: { ...base, durable_name: `server_up_${cls}`, filter_subject: `up.*.${cls}`, max_deliver: UP_MAX_DELIVER },
+      config: { ...base, durable_name: `server_up_${cls}`, filter_subject: `up.*.${cls}`, max_deliver: maxDeliver },
     })),
-    { stream: DAEMON_STREAMS.status, config: { ...base, durable_name: 'server_status', filter_subject: 'status.>', max_deliver: UP_MAX_DELIVER } },
+    { stream: DAEMON_STREAMS.status, config: { ...base, durable_name: 'server_status', filter_subject: 'status.>', max_deliver: maxDeliver } },
   ]
 }
 
@@ -102,12 +106,12 @@ export function createDaemonConnection(daemonKey, publishDown, { now = Date.now,
  * first time): a server that restarted while the broker stayed up has no hello
  * from a daemon whose connection never dropped, and asks for one there.
  */
-export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHeard = () => {}, config, log = console, heartbeatTimeoutMs = 45_000, now = Date.now }) {
+export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHeard = () => {}, config, log = console, heartbeatTimeoutMs = 45_000, now = Date.now, retryDelaysMs = UP_RETRY_DELAYS_MS }) {
   for (const stream of daemonStreamConfigs(config)) {
     try { await jsm.streams.info(stream.name); await jsm.streams.update(stream.name, stream) }
     catch (error) { if (error?.status !== 404) throw error; await jsm.streams.add(stream) }
   }
-  for (const { stream, config: consumer } of serverConsumerConfigs()) await jsm.consumers.add(stream, consumer)
+  for (const { stream, config: consumer } of serverConsumerConfigs({ maxDeliver: retryDelaysMs.length + 1 })) await jsm.consumers.add(stream, consumer)
 
   const connections = new Map()
   const publishDown = (daemonKey, data) => nc.publish(`daemon-down.${daemonToken(daemonKey)}`, data)
@@ -146,7 +150,12 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
       const connection = connectionFor(token)
       let msg
       try { msg = m.json() } catch { continue }
-      if (msg?.type === 'daemon-bye') { gone(connection, 'daemon-bye'); continue }
+      // A goodbye takes the address offline only from the daemon that holds it:
+      // a refused daemon on the same address says goodbye as it exits too.
+      if (msg?.type === 'daemon-bye') {
+        if (connection._bootId == null || String(msg.boot_id) === String(connection._bootId)) gone(connection, 'daemon-bye')
+        continue
+      }
       connection._heardFrom(msg?.boot_id)
       touch(connection, msg?.type)
       if (msg?.type === 'daemon-heartbeat') continue
@@ -156,6 +165,28 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
       liveChains.set(connection._daemonKey, chain)
     }
   })()
+
+  // A record whose handler failed every attempt. A state is superseded by the
+  // next one, so it is dropped. A record is copied to UP_FAILED first and
+  // removed from UP only once the copy is stored; if it cannot be stored, it is
+  // left unacknowledged in UP and stays there.
+  const giveUp = async (stream, m, msg, connection, attempt, error) => {
+    const what = `${msg?.type} from ${connection._daemonKey} after ${attempt} attempts (stream ${stream} seq ${m.seq})`
+    if (stream !== DAEMON_STREAMS.up) {
+      log.error?.(`[daemon-link] gave up on ${what}: ${error?.message || error}`)
+      m.term()
+      return
+    }
+    try {
+      const failed = await js.publish(`failed.${m.subject.slice('up.'.length)}`, JSON.stringify({
+        up_seq: m.seq, subject: m.subject, attempts: attempt, error: String(error?.message || error), failed_at: new Date(now()).toISOString(), record: msg,
+      }), { msgID: `up-failed:${m.seq}` })
+      log.error?.(`[daemon-link] gave up on ${what}; kept as ${DAEMON_STREAMS.failed} seq ${failed.seq}: ${error?.message || error}`)
+      m.term()
+    } catch (copyError) {
+      log.error?.(`[daemon-link] gave up on ${what}; it stays in ${stream} (could not keep it in ${DAEMON_STREAMS.failed}: ${copyError?.message || copyError}): ${error?.message || error}`)
+    }
+  }
 
   // Durable and state records: one consumer each, in order, acknowledged once
   // the handler has run.
@@ -174,11 +205,10 @@ export async function startDaemonBrokerLink({ nc, js, jsm, handle, onGone, onHea
             m.ack()
           } catch (error) {
             const attempt = m.info?.deliveryCount || 1
-            if (attempt >= UP_MAX_DELIVER) {
-              log.error?.(`[daemon-link] gave up on ${msg?.type} from ${connection._daemonKey} after ${attempt} attempts (stream ${stream} seq ${m.seq}): ${error?.message || error}`)
-              m.term()
+            if (attempt >= retryDelaysMs.length + 1) {
+              await giveUp(stream, m, msg, connection, attempt, error)
             } else {
-              const delayMs = UP_RETRY_DELAYS_MS[attempt - 1]
+              const delayMs = retryDelaysMs[attempt - 1]
               log.warn?.(`[daemon-link] ${msg?.type} from ${connection._daemonKey} failed (attempt ${attempt}); retrying in ${delayMs}ms: ${error?.message || error}`)
               m.nak(delayMs)
             }
