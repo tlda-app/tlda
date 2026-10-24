@@ -1,5 +1,15 @@
 import { EditorState, Prec, Transaction, type Extension } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
+import { undo, undoDepth } from '@codemirror/commands'
+
+/** Record the actual caret before undo, rather than letting history infer the
+ * redo selection from the original insertion boundary. A remote insertion at
+ * that same boundary makes the inferred position ambiguous after mapping. */
+export function undoPreservingRedoSelection(target: Pick<EditorView, 'state' | 'dispatch'>): boolean {
+  if (!undoDepth(target.state)) return false
+  target.dispatch(target.state.update({ selection: target.state.selection, userEvent: 'select' }))
+  return undo(target)
+}
 
 /**
  * A collaborator's edit arrives in the editor as an ordinary transaction, so

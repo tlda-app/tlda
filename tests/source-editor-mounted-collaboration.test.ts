@@ -3,9 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
-for (const aliceFirst of [true, false]) test(`mounted peers: ${aliceFirst ? 'local-first' : 'remote-first'} overlapping insertion order`, {
-  todo: aliceFirst ? undefined : 'Redo restores caret to offset 4 instead of 14 after a remote insertion before the local edit',
-}, async t => {
+for (const [aliceFirst, preserveSelection] of [[true, true], [false, true], [false, false]]) test(`mounted peers: ${aliceFirst ? 'local-first' : 'remote-first'} overlap, ${preserveSelection ? 'preserved redo caret' : 'old-command counterfactual'}`, async t => {
   const { JSDOM } = await import('jsdom')
   const dom = new JSDOM('<!doctype html><div id="a"></div><div id="b"></div><button id="outside">Outside</button>', { pretendToBeVisual: true })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, MutationObserver: dom.window.MutationObserver,
@@ -16,7 +14,7 @@ for (const aliceFirst of [true, false]) test(`mounted peers: ${aliceFirst ? 'loc
   const { history, undo, redo } = await import('@codemirror/commands')
   const { yCollab } = await import('y-codemirror.next')
   const Y = await import('yjs')
-  const { remoteEditsStayOutOfHistory } = await import('../src/shapes/source-editor-history')
+  const { remoteEditsStayOutOfHistory, undoPreservingRedoSelection } = await import('../src/shapes/source-editor-history')
   const a = new Y.Doc(), b = new Y.Doc()
   // Pin both CRDT tie-break orders; random client IDs concealed the caret
   // failure on about half the runs. These are isolated, disposable documents.
@@ -54,7 +52,7 @@ for (const aliceFirst of [true, false]) test(`mounted peers: ${aliceFirst ? 'loc
   assert.match(alice.text.toString(), /BOB /)
   assert.doesNotMatch(alice.text.toString(), /<<<<<<<|>>>>>>>/)
   const cursor = alice.view.state.selection.main.head
-  assert.equal(undo(alice.view), true)
+  assert.equal((preserveSelection ? undoPreservingRedoSelection : undo)(alice.view), true)
   assert.doesNotMatch(alice.text.toString(), /ALICE /)
   assert.match(alice.text.toString(), /BOB /)
   assert.equal(redo(alice.view), true)
@@ -63,5 +61,15 @@ for (const aliceFirst of [true, false]) test(`mounted peers: ${aliceFirst ? 'loc
   assert.equal(alice.flushes(), 0)
   alice.view.dom.dispatchEvent(new dom.window.FocusEvent('focusout', { bubbles: true, relatedTarget: document.getElementById('outside') }))
   assert.equal(alice.flushes(), 1)
-  assert.equal(alice.view.state.selection.main.head, cursor)
+  if (preserveSelection) {
+    assert.equal(alice.view.state.selection.main.head, cursor)
+    assert.equal(alice.view.state.doc.lineAt(cursor).number, 2)
+    assert.equal(alice.view.state.doc.line(1).text, 'one')
+    assert.equal(alice.view.state.doc.line(3).text, 'three')
+    assert.match(source, /undoPreservingRedoSelection as undo/, 'the production editor uses the corrected command')
+  }
+  else {
+    assert.equal(cursor, 14)
+    assert.equal(alice.view.state.selection.main.head, 4, 'old command loses the mapped redo caret')
+  }
 })
