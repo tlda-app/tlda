@@ -148,6 +148,12 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // Ships BEFORE any server.yaml names it: this list is closed, so a config
   // carrying the key is a hard startup failure on a tree that predates it.
   'cloudMachines',
+  // The message broker (tlda#17): `{ url, maxBytes, maxAge, duplicateWindow,
+  // ackWait }` required, `user` + `passwordEnv` and `clientWebsocketUrl`
+  // optional. Nothing in this release reads it. It ships before the server
+  // that does, like `cloudMachines`, so the broker section can be installed
+  // first and both that server and the one before it start on the same file.
+  'broker',
   // IANA zone name (e.g. "America/New_York") that human-readable times render
   // in. DISPLAY ONLY — stored timestamps stay UTC. Read by getDisplayTimeZone()
   // in shared/display-time.mjs. Absent = render in the host machine's own zone.
@@ -371,6 +377,7 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
       throw new Error(`${label}: notifications.ackTimeout must be a duration WITH A UNIT (e.g. 2s, 250ms); got ${JSON.stringify(ackTimeout)}`)
     }
   }
+  if (config.broker !== undefined) validateBrokerConfig(config.broker, label)
   if (config.email !== undefined) {
     if (!isRecord(config.email)) throw new Error(`${label}: "email" must be an object`)
     const allowed = ['account', 'replyDomain', 'replySecretEnv', 'transport', 'inbound', 'identities']
@@ -427,6 +434,43 @@ export function validateServerConfigTopLevel(root, label = 'server config') {
     }
   }
   return config
+}
+
+function validateBrokerConfig(broker, label) {
+  const required = ['url', 'maxBytes', 'maxAge', 'duplicateWindow', 'ackWait']
+  const optional = ['user', 'passwordEnv', 'clientWebsocketUrl']
+  const keys = [...required, ...optional]
+  if (!isRecord(broker)) throw new Error(`${label}: "broker" must be an object with ${required.join(', ')}`)
+  const extra = Object.keys(broker).filter(key => !keys.includes(key))
+  if (extra.length) throw new Error(`${label}: broker supports only ${keys.join(', ')}; unknown key(s): ${extra.join(', ')}`)
+  const plainUrl = (value, protocols) => {
+    let url
+    try { url = new URL(value) } catch { return false }
+    return typeof value === 'string' && protocols.includes(url.protocol) && !url.username && !url.password
+  }
+  if (!plainUrl(broker.url, ['nats:', 'tls:'])) {
+    throw new Error(`${label}: broker.url must be a nats:// or tls:// URL without credentials; got ${JSON.stringify(broker.url ?? null)}`)
+  }
+  validatePositiveInteger(broker.maxBytes, 'broker.maxBytes', label)
+  for (const key of ['maxAge', 'duplicateWindow', 'ackWait']) {
+    if (!parseDurationMs(broker[key])) throw new Error(`${label}: broker.${key} must be a duration in ms, s, m or h (e.g. 2m, 336h); got ${JSON.stringify(broker[key] ?? null)}`)
+  }
+  // The server's own NATS login: both or neither. The password itself lives in
+  // the named environment variable, never in this file.
+  if ((broker.user === undefined) !== (broker.passwordEnv === undefined)) {
+    throw new Error(`${label}: broker.user and broker.passwordEnv go together; got ${broker.user === undefined ? 'passwordEnv' : 'user'} alone`)
+  }
+  if (broker.user !== undefined && (typeof broker.user !== 'string' || !broker.user.trim())) throw new Error(`${label}: broker.user must be a nonempty string`)
+  if (broker.passwordEnv !== undefined && (typeof broker.passwordEnv !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(broker.passwordEnv))) {
+    throw new Error(`${label}: broker.passwordEnv must name an environment variable`)
+  }
+  // Where /nats is forwarded: the broker's WebSocket listener, on this machine.
+  // Absent, /nats does not exist and only the server publishes.
+  if (broker.clientWebsocketUrl !== undefined) {
+    if (!plainUrl(broker.clientWebsocketUrl, ['ws:']) || !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(broker.clientWebsocketUrl).hostname)) {
+      throw new Error(`${label}: broker.clientWebsocketUrl must be a ws:// URL on the loopback interface (the tlda server is the only way in); got ${JSON.stringify(broker.clientWebsocketUrl)}`)
+    }
+  }
 }
 
 function validatePositiveInteger(value, key, label = 'config') {

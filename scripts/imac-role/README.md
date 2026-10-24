@@ -55,6 +55,26 @@ authority before recovery startup and verifies recovery. It does not change
 code, secrets, network exposure or supervision. A dry run changes no role file
 or process. Code deployment remains the existing guarded Git deployment.
 
+A `broker`-only change is also accepted, alone, with the same readback and
+rollback. The schema checks its shape; nothing in this release reads it. It is
+installed before the broker cutover (tlda#17, `docs/messaging-broker.md` on the
+broker branch), so the server before the cutover and the one after it start on
+the same file. Applying it changes no secret and starts no broker: the
+password variable and `nats-server` are the operator's, at the cutover. The
+section the cutover expects:
+
+```yaml
+broker:
+  url: nats://127.0.0.1:4222
+  user: tlda-server
+  passwordEnv: TLDA_BROKER_PASSWORD
+  clientWebsocketUrl: ws://127.0.0.1:4223
+  maxBytes: 268435456
+  maxAge: 168h
+  duplicateWindow: 2m
+  ackWait: 30s
+```
+
 Write `~/apps/tlda/config/deploy.json` with the actual tailnet HTTPS origins
 and verification window. These domains are placeholders:
 

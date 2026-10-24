@@ -85,6 +85,15 @@ export function validateMacRoleConfigChange(before, after) {
     }
     return { added: [], ownerLabelEnrollmentChanged: true }
   }
+  // The broker section alone: its shape is checked by the schema; its secret
+  // and the broker itself are the operator's, at the cutover that uses them.
+  if (!isDeepStrictEqual(before.broker, after.broker)) {
+    validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
+    const { broker: _oldBroker, ...oldRest } = before
+    const { broker: _newBroker, ...newRest } = after
+    if (!isDeepStrictEqual(oldRest, newRest)) throw new Error('Broker apply must preserve every unrelated role setting')
+    return { added: [], brokerChanged: true }
+  }
   if (!isDeepStrictEqual(before.diskHealth, after.diskHealth)) {
     validateServerConfigTopLevel(before); validateServerConfigTopLevel(after)
     const { diskHealth: _oldDisk, ...oldRest } = before
@@ -213,11 +222,12 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   const installed = join(role, 'data/tlda-config/server.yaml')
   const before = readFileSync(source, 'utf8'), after = file ? readFileSync(file, 'utf8') : before
   const oldConfig = YAML.parse(before), newConfig = YAML.parse(after)
-  const { added, removed = [], addedMachines = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
+  const { added, removed = [], addedMachines = [], diskHealthChanged = false, ownerLabelEnrollmentChanged = false, brokerChanged = false } = validateMacRoleConfigChange(oldConfig, newConfig)
   const liveConfig = YAML.parse(readFileSync(installed, 'utf8'))
   if (!isDeepStrictEqual(liveConfig.hostedEvents, oldConfig.hostedEvents)) throw new Error('Declared and installed hosted bindings differ before apply')
   if (!isDeepStrictEqual(liveConfig.cloudMachines, oldConfig.cloudMachines)) throw new Error('Declared and installed cloud machines differ before apply')
   if (!isDeepStrictEqual(liveConfig.diskHealth, oldConfig.diskHealth)) throw new Error('Declared and installed disk health settings differ before apply')
+  if (!isDeepStrictEqual(liveConfig.broker, oldConfig.broker)) throw new Error(`Declared and installed broker settings differ before apply: declared ${JSON.stringify(oldConfig.broker ?? null)}, installed ${JSON.stringify(liveConfig.broker ?? null)}`)
   const beforeConfigs = [['http://127.0.0.1:5176', oldConfig]]
   const afterConfigs = [['http://127.0.0.1:5176', newConfig]]
   for (const binding of newConfig.hostedEvents.bindings) {
@@ -227,6 +237,7 @@ export async function applyMacRoleConfig({ role, file, dryRun, applyLog, environ
   console.log(`Role: ${role}; revision: ${sha}; changed configuration files: ${rows.length}`)
   for (const row of rows) console.log(`  ${row.source} -> ${row.installed}`)
   if (diskHealthChanged) console.log('  Change disk health settings only; thresholds and recipients remain fixed by the installed schema.')
+  if (brokerChanged) console.log(`  Change broker settings only (${newConfig.broker ? 'set' : 'removed'}). A server that reads them needs the broker running and ${newConfig.broker?.passwordEnv || 'its password variable'} set; neither is changed here.`)
   if (ownerLabelEnrollmentChanged) console.log('  Change owner-controlled label policy only. Labels are unverified: the same bearer can select other labels or use a fresh label after revocation while capacity remains.')
   for (const binding of newConfig.hostedEvents.bindings) {
     if (binding.openaiCloud && !oldConfig.hostedEvents.bindings.find(row => row.recipientId === binding.recipientId)?.openaiCloud) console.log(`  Configure OpenAI conversation for ${binding.recipientId}`)

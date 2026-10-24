@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import YAML from 'yaml'
 import { validateHostedRoleAddition, validateCloudRoleMigration, validateMacRoleConfigChange, transitionMacRoleConfig } from './config-apply-mac-role.mjs'
 
 const binding = (id, session) => ({ recipientId: id, hostedThreadId: session, tokenEnv: 'OWNER_TOKEN', claudeCloud: { mode: 'cli', accountContext: '/srv/claude/owner' }, fleetChat: { mode: 'local' }, documentRead: true, fleetRead: true })
@@ -250,4 +252,46 @@ test('a failed recovery stop reports rollback failure without claiming authority
 test('a failed install precondition neither stops services nor overwrites a changed authority', async () => {
   const unexpected = async () => { assert.fail('no role operation may run') }
   await assert.rejects(transitionMacRoleConfig({ install: async () => { throw new Error('authority changed') }, stop: unexpected, start: unexpected, restore: unexpected, verify: unexpected }), /authority changed/)
+})
+
+// The broker section exactly as the role README documents it.
+const documentedBroker = () => {
+  const readme = readFileSync(new URL('../../scripts/imac-role/README.md', import.meta.url), 'utf8')
+  const block = readme.match(/```yaml\n(broker:\n[\s\S]*?)```/)
+  assert.ok(block, 'scripts/imac-role/README.md documents no broker section')
+  return YAML.parse(block[1]).broker
+}
+
+test('broker-only apply admits the documented section, its removal and a limit change', () => {
+  const broker = documentedBroker()
+  const withBroker = { ...structuredClone(before), broker }
+  for (const [old, next] of [
+    [before, withBroker],
+    [withBroker, { ...withBroker, broker: { ...broker, maxBytes: 536870912 } }],
+    [withBroker, before],
+  ]) assert.deepEqual(validateMacRoleConfigChange(old, next), { added: [], brokerChanged: true })
+  assert.deepEqual(validateMacRoleConfigChange(withBroker, structuredClone(withBroker)), { added: [] })
+})
+
+test('broker-only apply rejects sections the schema rejects', () => {
+  const broker = documentedBroker()
+  for (const invalid of [null, [], { ...broker, maxAge: '7d' }, { ...broker, ackWait: undefined },
+    { ...broker, url: 'nats://user:pw@127.0.0.1:4222' }, { ...broker, passwordEnv: undefined },
+    { ...broker, clientWebsocketUrl: 'ws://broker.example:4223' }, { ...broker, password: 'inline' }]) {
+    assert.throws(() => validateMacRoleConfigChange(before, { ...before, broker: invalid }), /broker/)
+  }
+})
+
+test('broker changes cannot accompany any unrelated field, hosted change or migration stage', () => {
+  const old = cloudDesired()
+  for (const mutate of [
+    c => { c.tokenGating = false },
+    c => { c.diskHealth = { alertsEnabled: true } },
+    c => { c.hostedEvents.bindings.push(binding('fleet:extra', 'session_extra')) },
+    c => { delete c.cloudMachines },
+  ]) {
+    const next = { ...structuredClone(old), broker: documentedBroker() }
+    mutate(next)
+    assert.throws(() => validateMacRoleConfigChange(old, next), /preserve every unrelated/)
+  }
 })
