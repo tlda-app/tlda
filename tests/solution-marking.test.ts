@@ -980,3 +980,68 @@ test('a pending step cannot select an answer after marking is removed', async ()
   await settle()
   assert.equal(picks, 0)
 })
+
+for (const status of [200, 500]) {
+  test(`native student rows cannot change selection during a delayed grade HTTP ${status}`, async () => {
+    const { createServer } = await import('node:http')
+    const { saveMarking } = await import('../src/classroom/saveMarking')
+    let respond!: () => void
+    let received!: () => void
+    const pendingRequest = new Promise<void>(resolve => { received = resolve })
+    const server = createServer((request, response) => {
+      assert.equal(request.url, '/grade/ana')
+      respond = () => { response.writeHead(status); response.end('grade result') }
+      received()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address() as { port: number }
+      const doc = chapter()
+      const picked: string[] = []
+      const { navigation, panel, remove } = panelMarking(doc, {
+        answersFor: answersFor(doc, ['ana', 'bo', 'cy']),
+        // Wrapping already succeeded: this guard alone no longer protects grading.
+        canSelectStudent: () => true,
+        onPick: (_id, answer) => { picked.push(answer.studentId) },
+      })
+      await navigation.step(1)
+      await settle()
+      const saving = navigation.saveAndNext('ana', () => saveMarking({
+        save: async () => true,
+        hasSavedMarking: () => true,
+        grade: async () => {
+          const response = await fetch(`http://127.0.0.1:${address.port}/grade/ana`)
+          if (!response.ok) throw new Error('Grade failed')
+        },
+      }))
+      const result = saving.then(() => null, error => error)
+      await pendingRequest
+      await navigation.openList(panel)
+      await pickRow(panel, 'bo') // Actual native list event handler, not a navigation stub.
+      await navigation.step(1)
+      assert.deepEqual(picked, ['ana'])
+      assert.deepEqual(navigation.position(), { index: 0, total: 3 })
+      respond()
+      const error = await result
+      await settle()
+      if (status === 500) {
+        assert.match(error.message, /Grade failed/)
+        assert.deepEqual(picked, ['ana'])
+      } else {
+        assert.equal(error, null)
+        assert.deepEqual(picked, ['ana', 'bo'], 'advance exactly once from the graded student')
+      }
+      await navigation.openList(panel)
+      await pickRow(panel, 'cy')
+      assert.equal(picked.at(-1), 'cy', 'selection unlocks after either result')
+      let saved = false
+      await navigation.saveAndNext('cy', async () => { saved = true; return true })
+      assert.equal(saved, true, 'last student is still saved')
+      assert.deepEqual(navigation.position(), { index: 2, total: 3 })
+      remove()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    }
+  })
+}

@@ -65,7 +65,7 @@ test('the actual panel wires an enabled final Save to grading, with the old disa
   const source = readFileSync(new URL('../src/classroom/MarkingSticky.tsx', import.meta.url), 'utf8')
   type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] }
   const calls: string[] = []
-  const nav = { position: () => ({ index: 0, total: 1 }), step: async () => { calls.push('next') } }
+  const nav = { position: () => ({ index: 0, total: 1 }), step: async () => { calls.push('next') }, saveAndNext: async (_id: string, save: () => Promise<boolean>) => { await save() } }
   const environment = {
     element: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Node => ({ type, props: props || {}, children }),
     Fragment: Symbol('fragment'),

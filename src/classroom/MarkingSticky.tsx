@@ -228,13 +228,11 @@ export function MarkingSticky({ pairs, editor, context }: { pairs: ActiveMarking
   // when a marking was actually placed for this student, then step.
   const saveAndNext = async () => {
     if (!pair || !nav) return
-    const { index, total } = nav.position()
-    await saveMarking({
+    await nav.saveAndNext(pair.studentId, () => saveMarking({
       save: saveSticky,
       hasSavedMarking: () => hasWrappedMarking(`ans-${pair.exerciseId}`, pair.studentId),
       grade: () => classroomApi.grade(pair.assignmentId, pair.studentId),
-      advance: markingSaveAction(index, total, true).hasNext ? () => nav.step(1) : undefined,
-    })
+    }))
   }
   const returnWork = async () => {
     if (!pair || !await saveSticky()) return

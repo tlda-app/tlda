@@ -96,6 +96,8 @@ export interface MarkingNavigation {
   openList: (host: HTMLElement) => Promise<void>
   select: (studentId: string | null) => Promise<void>
   step: (delta: -1 | 1) => Promise<void>
+  /** Keep native list selection locked through save and grade acknowledgement. */
+  saveAndNext: (studentId: string, save: () => Promise<boolean>) => Promise<void>
   /** Move the existing pencil above the recorded plane, keeping its closure. */
   rehostControl: (host: HTMLElement) => { anchor: HTMLElement; restore: () => void }
 }
@@ -633,23 +635,27 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       button.setAttribute('aria-expanded', 'false')
     }
 
+    const applySelection = (next: string | null) => {
+      selectedId = next
+      const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
+      if (picked) options.onPick?.(exerciseId, picked)
+      else options.onHide?.(exerciseId)
+      options.onShow?.(exerciseId, null, null, null)
+      if (selectedId) {
+        clearOtherStudentAnswers(doc, selectedId)
+        options.onSelectStudent?.(selectedId)
+      }
+      closeList()
+      void renderSelection()
+    }
+
     const selectStudent = async (next: string | null) => {
       if (disposed || selecting) return
       selecting = true
       try {
         const allowed = options.canSelectStudent?.()
         if ((allowed instanceof Promise ? await allowed : allowed) === false || disposed) return
-        selectedId = next
-        const picked = selectedId ? answers?.find(answer => answer.studentId === selectedId) ?? null : null
-        if (picked) options.onPick?.(exerciseId, picked)
-        else options.onHide?.(exerciseId)
-        options.onShow?.(exerciseId, null, null, null)
-        if (selectedId) {
-          clearOtherStudentAnswers(doc, selectedId)
-          options.onSelectStudent?.(selectedId)
-        }
-        closeList()
-        void renderSelection()
+        applySelection(next)
       } finally { selecting = false }
     }
 
@@ -662,6 +668,7 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
     }
 
     const step = async (delta: -1 | 1) => {
+      if (disposed || selecting) return
       try {
         await loadChoices()
         if (disposed) return
@@ -708,6 +715,17 @@ export function installSolutionMarking(doc: Document, options: SolutionMarkingOp
       },
       select: selectStudent,
       step,
+      saveAndNext: async (studentId, save) => {
+        if (disposed || selecting || selectedId !== studentId) return
+        selecting = true
+        try {
+          if (!await save() || disposed || selectedId !== studentId) return
+          const submitted = choiceRows().filter(row => row.has)
+          const index = submitted.findIndex(row => row.studentId === studentId)
+          const next = index >= 0 ? submitted[index + 1] : undefined
+          if (next) applySelection(next.studentId)
+        } finally { selecting = false }
+      },
     }
 
     const renderList = () => {
