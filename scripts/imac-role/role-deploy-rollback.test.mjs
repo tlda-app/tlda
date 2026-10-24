@@ -376,6 +376,53 @@ test('a broker that still holds something refuses the rollback before the swap, 
   })
 })
 
+// A cutover onto a broker release that fails after the swap: the release may
+// have served, so the automatic rollback drains its broker the same way.
+test('a failed cutover onto a broker release rolls back through the drain gate', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C } = h.shas
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const c = controls(h, B, C, { failCandidate: true })
+    try { await assert.rejects(c.context.pre(), /candidate control failed/) } finally { c.close() }
+    assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\ndrain\nstop\nstart\n')
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assertState(h, B)
+  })
+})
+
+test('a failed cutover whose broker still holds work is held, not restored, until recover finds it drained', async t => {
+  const h = fixture(t, { brokerAtC: true })
+  const { B, C } = h.shas
+  fs.writeFileSync(`${h.actions}.held`, '')
+  await contained(h, async () => {
+    const before = actionsOf(h)
+    const c = controls(h, B, C, { failCandidate: true })
+    try {
+      await assert.rejects(c.context.pre(), /ROLLBACK DRAIN HELD/)
+      assert.equal(c.events.includes('rollback stop'), false, 'the broker is not stopped')
+      assert.equal(c.events.includes('rollback start'), false, 'the release without a broker is not started')
+    } finally { c.close() }
+    assert.equal(actionsOf(h).slice(before.length), 'stop\nstop --keep-broker\ndrain\n')
+    const held = JSON.parse(fs.readFileSync(lockPath(h)))
+    assert.equal(held.phase, 'rollback-drain-held')
+    assert.equal(head(h), C, 'the broker release stays in place')
+    assert.equal(leftovers(h).length, 1, 'the original checkout is kept')
+
+    // Still holding: recover refuses again and keeps everything.
+    const again = controls(h, B, C)
+    try { await assert.rejects(again.context.recover(), /ROLLBACK DRAIN HELD/) } finally { again.close() }
+    assert.equal(head(h), C)
+
+    // Drained: recover restores the original release.
+    fs.rmSync(`${h.actions}.held`)
+    const done = controls(h, B, C)
+    try { await done.context.recover() } finally { done.close() }
+    assert.equal(fs.existsSync(lockPath(h)), false)
+    assertState(h, B)
+  })
+})
+
 // Layer B: real git transport and hooks. The scratch pre-receive hook is an inert
 // pass-through standing for a verification the vm harness already ran (the real
 // pre would fetch the live role's loopback ports, which this test must not touch);

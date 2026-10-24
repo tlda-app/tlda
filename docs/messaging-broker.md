@@ -240,7 +240,12 @@ and the old daemon on each machine, in this order:
    broker release, it stops the app with the broker kept running
    (`role-stop.sh --keep-broker`), runs the check (`role-broker-drain.sh`), and
    stops the broker only if it passes. A refusal fails the cutover before the
-   swap, and the broker release is started again.
+   swap, and the broker release is started again. The same gate guards an
+   automatic rollback: a cutover onto the broker release that fails after the
+   swap may already have served, so its broker is drained the same way, and if
+   it still holds work the rollback is held (`rollback-drain-held`), with the
+   broker running and both checkouts kept, until `role-deploy.mjs recover`
+   finds it drained.
 4. Start the old daemon on each machine.
 
 Neither the daemon buffer, the old outbox nor the broker's store is deleted by

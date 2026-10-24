@@ -310,6 +310,20 @@ async function verify(sha, cfg, requireNewProcesses = false, expectedDirty = tru
 async function rollback(cfg) {
   rollingBack = true
   emit(`rollback: restoring ${attempt.before.sha}`)
+  // Restoring a release without a broker over one that ran with it: the broker
+  // may hold work the release took in while it served. Stop every writer with
+  // the broker kept, and restore only if it holds nothing undelivered;
+  // otherwise hold, with the broker running and both checkouts kept.
+  if (existsSync(attempt.previous) && existsSync(checkout) && brokerAt(checkout) && !brokerAt(attempt.previous)) {
+    await run('rollback: stop the app, keeping the broker', 'sh', [join(role, 'bin/role-stop.sh'), '--keep-broker'])
+    try {
+      await run('rollback: broker drain check', 'sh', [join(role, 'bin/role-broker-drain.sh')])
+    } catch (error) {
+      attempt.phase = 'rollback-drain-held'
+      save()
+      throw new Error(`ROLLBACK DRAIN HELD: the broker release at ${checkout} ran, and its broker still holds undelivered work (${error.message}). The app is stopped with the broker running; the original checkout ${attempt.before.sha} is kept at ${attempt.previous}; ${lock} is retained. When bin/broker-drain-check.mjs passes, run role-deploy.mjs recover.`)
+    }
+  }
   await run('rollback stop', 'sh', [join(role, 'bin/role-stop.sh')])
   if (existsSync(attempt.previous)) {
     if (existsSync(checkout)) renameSync(checkout, attempt.candidate)
@@ -463,10 +477,11 @@ terminal.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode !== 0 || !
     if (attempt.phase === 'cutover') {
       try { await rollback(cfg) }
       catch (rollbackError) {
-        if (attempt.phase !== 'rollback-start-held') attempt.phase = 'rollback-failed'
+        const held = ['rollback-start-held', 'rollback-drain-held'].includes(attempt.phase)
+        if (!held) attempt.phase = 'rollback-failed'
         save()
-        emit(`${attempt.phase === 'rollback-start-held' ? 'ROLLBACK START HELD' : 'ROLLBACK FAILED'}: ${rollbackError.message}; original failure: ${error.message}; retained ${lock}`)
-        throw attempt.phase === 'rollback-start-held' ? rollbackError : error
+        emit(`${held ? attempt.phase.toUpperCase() : 'ROLLBACK FAILED'}: ${rollbackError.message}; original failure: ${error.message}; retained ${lock}`)
+        throw held ? rollbackError : error
       }
     }
     rmSync(attempt.candidate, { recursive: true, force: true })
@@ -528,7 +543,7 @@ async function recover() {
     await verify(attempt.sha, cfg)
     rmSync(attempt.previous, { recursive: true, force: true })
     emit(`recovered acceptance: ${attempt.sha}`)
-  } else if (['cutover', 'verified', 'rollback-failed'].includes(attempt.phase)) {
+  } else if (['cutover', 'verified', 'rollback-failed', 'rollback-drain-held'].includes(attempt.phase)) {
     await rollback(cfg)
   } else emit('recovery: preparation never reached cutover')
   rmSync(attempt.candidate, { recursive: true, force: true })
