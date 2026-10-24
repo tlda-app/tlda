@@ -8501,7 +8501,8 @@ async function dispatchFleetWsMessage(ws, msg) {
   // The caller is the identity this connection logged in as, never one the
   // message names: a launch spends an account's sessions and records who asked.
   if (type === 'cloud-launch') {
-    const launchedBy = (ws._tldaLoggedInAgentId && ws._tldaLoggedInAgentId === ws._tldaAgentId ? ws._tldaLoggedInAgentId : null) || ws._tldaHumanId || null
+    const loggedIn = (id, bound) => (id && id === bound ? id : null)
+    const launchedBy = loggedIn(ws._tldaLoggedInAgentId, ws._tldaAgentId) || loggedIn(ws._tldaLoggedInHumanId, ws._tldaHumanId)
     if (!launchedBy) { error('refused: cloud-launch requires a connection logged in as a fleet agent or person; this one is not'); return }
     let launched
     try {
@@ -8832,6 +8833,9 @@ async function dispatchFleetWsMessage(ws, msg) {
     await fleetStore.upsertAgent({ ...agent, last_seen: new Date().toISOString() })
     ws._tldaAgentId = null
     humanPresence.attach(ws, agent.id)
+    // A name login, as distinct from register(human), which attaches presence
+    // without one. It names a fleet person; it authenticates no account.
+    ws._tldaLoggedInHumanId = agent.id
     broadcastState(agent.id)
     reply({ id: agent.id, name: agent.friendly_name, human: !!agent.human })
     return

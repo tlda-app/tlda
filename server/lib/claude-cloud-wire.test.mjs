@@ -362,6 +362,7 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     await d.seed(async store => {
       await store.upsertAgent({ id: 'fleet:test-sender', friendly_name: 'test-sender', human: true })
       await store.upsertAgent({ id: 'fleet:holder', friendly_name: 'taken-name', human: false, dead: false })
+      await store.upsertAgent({ id: 'fleet:person', friendly_name: 'person', human: true, dead: false })
     })
     const rpc = await d.start()
 
@@ -370,6 +371,10 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     const launchArgs = { machine: MACHINE, name: 'launched-worker', prompt: 'Your first task.' }
     await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in as a fleet agent or person/)
     await rpc('mint-shell', { agent_id: 'fleet:shell-only', kind: 'claude', shell: true })
+    await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in/)
+    assert.equal(d.recorded().length, 0)
+    // Nor does attaching human presence by register(human) without a login.
+    await rpc('register', { agent_id: 'fleet:test-sender', name: 'test-sender', human: true })
     await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in/)
     assert.equal(d.recorded().length, 0)
 
@@ -416,6 +421,11 @@ test('a logged-in agent launches a cloud session through cloud_launch; the sessi
     const failed = await launcher.tool('cloud_launch', { ...launchArgs, name: 'failed-worker', prompt: 'FAIL please' })
     assert.match(failed.text, /no-session: claude -p --cloud tlda failed-worker --output-format json under claude-cloud-wire exited 1 answering ok=false and named no session$/)
     await d.seed(async store => assert.deepEqual(await store.getLiveAgentsByFriendlyName('failed-worker'), [], 'a failed launch claims no row'))
+
+    // A person who logged in by name may launch, and is recorded as the launcher.
+    await rpc('login', { name: 'person' })
+    const byPerson = await rpc('cloud-launch', { ...launchArgs, name: 'person-worker' })
+    assert.equal(byPerson.launched_by, 'fleet:person')
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()
     throw error

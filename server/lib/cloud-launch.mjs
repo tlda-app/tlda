@@ -1,11 +1,14 @@
 import { canonicalCloudSession, cloudSessionFleetId, isCloudSessionId } from '../../shared/cloud-session-identity.mjs'
 
-// The shape of what a CLI printed, for the server log: lengths, and the
-// top-level keys of a JSON answer. Never its values, which may hold the
-// prompt or other submitted text.
+// The shape of what a CLI printed, for the server log: lengths, which of the
+// fields this code reads were present, and how many others there were. Never
+// a value, nor an unrecognized key, either of which may hold submitted text.
+const KNOWN_KEYS = ['ok', 'session_id', 'url', 'error']
 function outputShape(response, body) {
-  const keys = body && typeof body === 'object' ? Object.keys(body).slice(0, 20).map(key => JSON.stringify(key.slice(0, 40))).join(',') : null
-  return `stdout ${String(response.stdout ?? '').length} chars${keys === null ? ', not JSON' : `, JSON keys ${keys}`}; stderr ${String(response.stderr ?? '').length} chars`
+  const json = body && typeof body === 'object' && !Array.isArray(body)
+  const keys = json ? Object.keys(body) : []
+  const fields = json ? `, JSON fields ${KNOWN_KEYS.filter(key => keys.includes(key)).join(',') || 'none'} known, ${keys.filter(key => !KNOWN_KEYS.includes(key)).length} other` : ', not JSON'
+  return `stdout ${String(response.stdout ?? '').length} chars${fields}; stderr ${String(response.stderr ?? '').length} chars`
 }
 
 // Every launch failure is one of these categories, followed by what is known:

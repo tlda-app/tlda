@@ -74,7 +74,9 @@ To start a new worker from tlda instead of from claude.ai, a logged-in agent
 calls the `cloud_launch` MCP tool with `machine`, `name` and `prompt`. The
 request travels on that agent's own logged-in fleet socket; the server refuses a
 connection that has not logged in as a fleet agent or person (a shell
-reservation is not a login) and records the caller as `metadata.launched_by`.
+reservation, or a `register` that attaches a person's presence, is not a login)
+and records the caller as `metadata.launched_by`. A person's login is by name:
+it identifies a fleet person, and authenticates no account beyond the tailnet.
 
 The server runs `claude -p --cloud "tlda <name>" --output-format json` under the
 machine's account context, with the prompt on stdin, and claims the agent the
@@ -94,8 +96,9 @@ none carries the CLI's output, which may echo the prompt:
 - `registration-incomplete`: a session was created, with its URL and agent id,
   but its claim or name failed.
 
-The server log records the exit code and the shape of the output (lengths and
-JSON keys), not its contents.
+The server log records the exit code and the shape of the output (lengths,
+which of the fields launch reads were present, and a count of any others), not
+its contents or its other key names.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:

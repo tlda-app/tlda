@@ -47,7 +47,7 @@ test('a CLI that gives no answer is an unknown outcome, not retried', async t =>
 })
 
 test('an answer naming a session is kept as a possible creation even when the CLI failed', async t => {
-  const { store, logged, launch } = fixture(t, async (request, n) => ({ stdout: JSON.stringify({ ok: n === 1, error: SECRET, session_id: 'session_maybe' + n }), stderr: SECRET, exitCode: n === 1 ? 3 : 0 }))
+  const { store, logged, launch } = fixture(t, async (request, n) => ({ stdout: JSON.stringify({ ok: n === 1, error: SECRET, session_id: 'session_maybe' + n, [SECRET]: 1 }), stderr: SECRET, exitCode: n === 1 ? 3 : 0 }))
   for (const expected of [/exited 3 but named session session_maybe1/, /exited 0 answering ok=false but named session session_maybe2/]) {
     const text = await message(launch({ launchedBy: 'fleet:launcher', machine: 'claude-cloud-a', name: 'maybe', prompt: SECRET }))
     assert.match(text, /^unknown-outcome: /); assert.match(text, expected)
@@ -56,7 +56,7 @@ test('an answer naming a session is kept as a possible creation even when the CL
   }
   assert.equal(await store.getAgent(cloudSessionFleetId('session_maybe1')), null, 'an uncertain session is not claimed')
   assert.ok(logged.length === 2 && logged.every(line => !line.includes(SECRET)), logged.join('\n'))
-  assert.match(logged[0], /exit 3; stdout \d+ chars, JSON keys "ok","error","session_id"; stderr \d+ chars$/)
+  assert.match(logged[0], /exit 3; stdout \d+ chars, JSON fields ok,session_id,error known, 1 other; stderr \d+ chars$/)
 })
 
 test('malformed output is an unknown outcome; a JSON answer without a session is no-session', async t => {
