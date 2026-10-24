@@ -1,8 +1,9 @@
 #!/bin/sh
-# class-publish <project> <remote> [--dry-run]
+# class-publish <remote> [--dry-run]           # all ready in this course
+# class-publish <project> <remote> [--dry-run] # one item
 #
-# Post one book item, named by its tlda project, to the site a configured Git
-# remote points at. From any directory; no paths.
+# One remote posts the bound index course's ready materials and full schedule.
+# Project plus remote posts one book item. From any directory; no paths.
 #
 #   class-publish chapter-bootstrap-slides live
 #   class-publish chapter-bootstrap test
@@ -14,15 +15,14 @@
 # hardcoded meanings".
 #
 # So <project> is a tlda book project name (what `tlda book path --list` and
-# bookcd know), and <remote> is a Git remote NAME configured in the course
-# repository, whatever it is called. Its push URL names the site repository;
-# the local checkout of that repository is where the course's own publisher
+# bookcd know), and <remote> is a Git remote NAME configured in the website
+# checkout, whatever it is called. The course repository's remotes are not used.
+# The website checkout is where the course's own publisher
 # (bin/publish-item.sh, with its render gates and its push) does its work.
 #
-# Nothing here adds a remote or a credential. To name a site once:
-#
-#   git -C <course> remote add live https://github.com/<org>/<org>.github.io.git
-#   git -C <course> remote add test https://github.com/<org>/pages-topology-test.git
+# Nothing here adds a remote, changes configuration, or supplies a credential.
+# The publisher requires one matching site checkout and its configured tracking
+# branch; it never assumes an origin remote or a main branch.
 set -u
 
 usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -38,7 +38,9 @@ for arg in "$@"; do
     *) if [ -z "$PROJECT" ]; then PROJECT=$arg; elif [ -z "$REMOTE" ]; then REMOTE=$arg; else die "usage: class-publish <project> <remote> [--dry-run]"; fi ;;
   esac
 done
-[ -n "$PROJECT" ] && [ -n "$REMOTE" ] || { usage >&2; exit 1; }
+[ -n "$PROJECT" ] || die 'no default website remote is configured for class-publish; use class-publish <website-remote> for all ready materials'
+READY=
+if [ -z "$REMOTE" ]; then REMOTE=$PROJECT; PROJECT=index; READY=1; fi
 
 # 1. The project's worktree, from tlda's own binding. Exact name only; a miss
 #    lists the names that contain what was typed, never a guess.
@@ -71,6 +73,12 @@ while [ "$WT" != / ] && [ "$(basename "$(dirname "$WT")")" != _projects ]; do WT
 SLUG=$(basename "$WT")
 COURSE=$(cd "$WT/../.." && pwd -P)
 [ -f "$COURSE/bin/publish-item.sh" ] || die "$COURSE has no bin/publish-item.sh; $WT is not an item worktree of a course with the publisher"
+if [ -n "$READY" ]; then
+  if [ -n "$DRY" ]; then
+    exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --dry-run --all-ready
+  fi
+  exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --all-ready
+fi
 
 # 2. The item that worktree holds, by the file actually in it.
 ITEM=
@@ -81,34 +89,12 @@ for SEC in chapters decks homework exams; do
 done
 [ -n "$ITEM" ] || die "worktree $WT holds no chapters/$SLUG.qmd, decks/$SLUG.qmd, homework/$SLUG.qmd, exams/$SLUG.qmd or index.qmd; nothing to post"
 
-# 3. The remote, by name, from the course repository's git config.
-URL=$(git -C "$COURSE" remote get-url --push "$REMOTE" 2>/dev/null) || {
-  die "no remote named '$REMOTE' in $COURSE. Configured remotes:
-$(git -C "$COURSE" remote -v | sed -E 's#(://[^:/]+:)[^@]+@#\1<token>@#; s/^/    /')
-  Name one once:  git -C $COURSE remote add $REMOTE <site repository url>"
-}
-
-# 4. The local checkout of that site repository: the one whose origin is the same repository.
-norm() { printf '%s' "$1" | sed -E 's#^git@github\.com:#https://github.com/#; s#\.git$##; s#/+$##' | tr 'A-Z' 'a-z'; }
-WANT=$(norm "$URL")
-FOUND=
-for d in "$HOME"/work/* "$HOME"/work/teaching/*; do
-  [ -d "$d/.git" ] || continue
-  u=$(git -C "$d" remote get-url --push origin 2>/dev/null) || continue
-  [ "$(norm "$u")" = "$WANT" ] && FOUND="$FOUND$d
-"
-done
-COUNT=$(printf '%s' "$FOUND" | grep -c .)
-[ "$COUNT" -ge 1 ] || die "remote '$REMOTE' is $URL, but no checkout under ~/work or ~/work/teaching has that as its origin. Clone it once:
-  git clone $URL ~/work/$(basename "$URL" .git)"
-[ "$COUNT" -eq 1 ] || die "remote '$REMOTE' ($URL) is checked out more than once; keep one:
-$(printf '%s' "$FOUND" | sed 's/^/    /')"
-SITE=$(printf '%s' "$FOUND" | head -1)
-
 printf 'project   %s\n' "$PROJECT"
 printf 'item      %s\n' "$ITEM"
 printf 'from      %s\n' "$WT"
-printf 'remote    %s -> %s\n' "$REMOTE" "$URL"
-printf 'checkout  %s\n' "$SITE"
-[ -z "$DRY" ] || { echo "dry run: nothing rendered, nothing posted"; exit 0; }
-exec "$COURSE/bin/publish-item.sh" "$ITEM" "$SITE"
+# The publisher resolves and validates the destination on both paths. Fail
+# closed with an older publisher: it rejects the unknown flag before rendering.
+if [ -n "$DRY" ]; then
+  exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" --dry-run "$ITEM"
+fi
+exec "$COURSE/bin/publish-item.sh" --site-remote "$REMOTE" "$ITEM"
