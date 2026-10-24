@@ -369,6 +369,17 @@ Not in this stage:
 - Removing the old path, which is stage 3. Until then an agent that reconnects
   also gets the old "N unread" summary.
 
+**Known gap, separate work: inbox and read state as a subscription view.**
+The model (Skip, 2026-10-24): there is no "mail to me" mechanism. An address is
+data on the message, `to:me` is one subscription like any other, and a reader's
+inbox is what its subscriptions match, evaluated per reader at read time
+(`docs/current-main-architecture.md` says the same). Notifications already
+follow it: whoever a subscription matches is notified and, if asleep, woken.
+The read side does not. `inbox()`, unread counts and read state are rows for
+the address only, so a reader notified through a non-address subscription
+finds nothing in `inbox()`, and its batch fires without an unread check. A
+sender's "did the addressee read it" stays keyed to the address.
+
 **Retirement gates.** The dual path exists only between stage 1 and stage 3.
 Stage 3 starts as soon as all of these hold, and is not deferred:
 

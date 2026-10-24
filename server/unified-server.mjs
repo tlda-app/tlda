@@ -9188,10 +9188,15 @@ async function dispatchFleetWsMessage(ws, msg) {
     }
     return { ...delivery, notifyBy: state.notifyBy, batch_key: key }
   }
-  const queueDirectSubscriptionBatchWake = ({ delivery, eventId, text, from, traceId, priority }) => {
+  // `unreadCheck: false` for a reader the mail was not addressed to: read state
+  // is kept only for the address today, so there is no row to ask. (Inbox and
+  // read state as a per-reader subscription view is separate work; see
+  // docs/messaging-broker-plan.md.)
+  const queueDirectSubscriptionBatchWake = ({ delivery, eventId, text, from, traceId, priority, unreadCheck = true }) => {
     if (delivery?.delivery !== 'batched' || !delivery.batch_key) return
     const state = _subscriptionBatchWakes.get(delivery.batch_key)
     if (!state) return
+    state.unreadCheck = unreadCheck
     state.eventIds.add(eventId)
     state.preview ||= text
     state.from ||= from
@@ -9201,9 +9206,10 @@ async function dispatchFleetWsMessage(ws, msg) {
     const delay = Math.max(0, Date.parse(state.notifyBy) - Date.now())
     state.timer = setTimeout(() => { void (async () => {
       _subscriptionBatchWakes.delete(state.key)
-      let pending = false
+      let pending = !state.unreadCheck
       for (const id of state.eventIds) {
-        if (await unreadPendingFor(id, state.recipient)) { pending = true; break }
+        if (pending) break
+        if (await unreadPendingFor(id, state.recipient)) pending = true
       }
       if (!pending) return
       await requestWake(state.recipient, wakeText({
@@ -9822,7 +9828,7 @@ async function dispatchFleetWsMessage(ws, msg) {
       if (observed.delivery === 'notified') {
         wakeRequests.push({ to: observed.recipient, text: await chatWakeText(text, observed.recipient, from), asker: from, traceId, source: { sourceEventId: eventId, priority: basePriority } })
       } else {
-        queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority })
+        queueDirectSubscriptionBatchWake({ delivery: reserveSubscriptionBatch(observed), eventId, text, from, traceId, priority: basePriority, unreadCheck: false })
       }
     }
     // Cache _tempId for idempotent retries
