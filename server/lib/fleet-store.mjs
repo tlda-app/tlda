@@ -20,6 +20,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { isDeepStrictEqual } from 'node:util';
 
 import { createLiveStore } from '../../shared/live-store.ts';
 import { PSEUDO_LABELS, addressTerms, astReadsScopeIdentity, canonicalAstKey, dependencyTerms, parseFilter, evalExpr, evalExprDirectional, astReadsSubscriberLabels, labelsForAgent, walkAgentSetExpr } from '../../shared/fleet-labels.mjs';
@@ -679,6 +680,12 @@ export class FleetStore {
         recipient_id TEXT NOT NULL,
         binding_key TEXT NOT NULL,
         record_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS hosted_owner_labels (
+        namespace TEXT NOT NULL, owner TEXT NOT NULL, selector_hash TEXT NOT NULL,
+        recipient_id TEXT NOT NULL UNIQUE, template_json TEXT NOT NULL,
+        created_at TEXT NOT NULL, revoked_at TEXT,
+        PRIMARY KEY(namespace, owner, selector_hash)
       );
       CREATE INDEX IF NOT EXISTS idx_hosted_event_subscriptions_recipient
         ON hosted_event_subscriptions(recipient_id, binding_key);
@@ -3319,6 +3326,32 @@ export class FleetStore {
     return this.getAgentDaemonRoute(agentId);
   }
 
+  resolveHostedOwnerLabel({ namespace, owner, selectorHash, recipientId, template, maxMembers }) {
+    return this.db.transaction(() => {
+      const prior = this.db.prepare('SELECT * FROM hosted_owner_labels WHERE namespace = ? AND owner = ? AND selector_hash = ?').get(namespace, owner, selectorHash);
+      const templateJson = JSON.stringify(template);
+      if (prior) {
+        const agent = this.getAgent(prior.recipient_id);
+        if (prior.revoked_at || !agent || agent.dead || !isDeepStrictEqual(JSON.parse(prior.template_json), template)) return null;
+        return prior.recipient_id;
+      }
+      const count = this.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels WHERE namespace = ? AND owner = ?').get(namespace, owner).n;
+      if (count >= maxMembers || this.getAgent(recipientId)
+        || this.db.prepare('SELECT id FROM agents WHERE friendly_name = ?').get(recipientId.slice(6))) return null;
+      const createdAt = new Date().toISOString();
+      this.db.prepare('INSERT INTO hosted_owner_labels (namespace, owner, selector_hash, recipient_id, template_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(namespace, owner, selectorHash, recipientId, templateJson, createdAt);
+      this.upsertAgent({ id: recipientId, friendly_name: recipientId.slice(6), human: false, dead: false,
+        registered_at: createdAt, metadata: { owner_controlled_label: { namespace, owner, selectorHash, templateRecipientId: template.recipientId, attested: false } } });
+      if (!this.getAgent(recipientId)) throw new Error('Owner label registration failed');
+      return recipientId;
+    }).immediate();
+  }
+
+  hostedOwnerLabelActive(recipientId) {
+    const row = this.db.prepare('SELECT revoked_at FROM hosted_owner_labels WHERE recipient_id = ?').get(recipientId);
+    return !!row && !row.revoked_at;
+  }
+
   upsertAgent(agent, { allowProtectedAgentFields = false } = {}) {
     try {
       if (!allowProtectedAgentFields) {
@@ -3386,6 +3419,7 @@ export class FleetStore {
       }
       let insertedEvent = null;
       this.db.transaction(() => {
+        if (agent.dead) this.db.prepare('UPDATE hosted_owner_labels SET revoked_at = COALESCE(revoked_at, ?) WHERE recipient_id = ?').run(new Date().toISOString(), agent.id);
         this._upsertAgent.run(
           agent.id,
           agent.parent_agent_id || null,
@@ -5143,6 +5177,7 @@ export class FleetStore {
   // the cleanup, not just this one. Doing it here as well would be a second
   // mechanism for one fact, and the two would drift.
   markDead(id, _at = new Date().toISOString()) {
+    this.db.prepare('UPDATE hosted_owner_labels SET revoked_at = COALESCE(revoked_at, ?) WHERE recipient_id = ?').run(_at, id);
     this._markAgentDead.run(id);
     this.retireTasksForGoneAgent(id, 'agent marked dead');
     this._bustAgentsCache();

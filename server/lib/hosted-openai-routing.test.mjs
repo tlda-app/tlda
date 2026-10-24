@@ -20,6 +20,7 @@ const binding = name => ({ recipientId: `fleet:${name}`, hostedThreadId: `task-$
   openaiCloud: { owner: name === 'foreign' ? 'other-owner' : 'test-owner', sessionHash: hash(session[name]) },
   fleetChat: { mode: 'scoped', to: 'fleet:peer' }, fleetRead: true, documentRead: true })
 const config = () => ({ namespace: 'openai-test', callbackOrigins: ['https://callback.example'], bindings: [binding('parent'), binding('pm'), binding('foreign')] })
+const enableLabels = c => { c.ownerLabelEnrollment = { enabled: true, templateRecipientId: 'fleet:pm', maxMembers: 3 } }
 const eventParams = (recipient, path = recipient) => ({ name: HOSTED_EVENT_NAME, arguments: { recipient_id: `fleet:${recipient}` },
   delivery: { mode: 'webhook', url: `https://callback.example/${path}`, secret: 'whsec_' + Buffer.alloc(32, 3).toString('base64') }, ttlMs: 60000 })
 
@@ -63,6 +64,101 @@ async function setup(t, customize = () => {}) {
   const call = (name, args = {}, options = {}) => rpc('tools/call', { name, arguments: args }, options)
   return { store, environment, config: selected, claims, sends, posts, observations, post, service, rpc, call }
 }
+
+test('owner-controlled labels enroll once over concurrent HTTP and inherit exact scopes', async t => {
+  const f = await setup(t, enableLabels)
+  const original = structuredClone(f.config.bindings)
+  const replies = await Promise.all(Array.from({ length: 12 }, () => f.call('hosted_binding', {}, { conversation: 'new-unverified-label' })))
+  assert.ok(replies.every(r => r.status === 200))
+  const values = replies.map(r => r.body.result.structuredContent)
+  assert.equal(new Set(values.map(v => v.recipient_id)).size, 1)
+  assert.match(values[0].recipient_id, /^fleet:chatgpt-[a-f0-9]{24}$/)
+  assert.equal(values[0].identity_trust, 'unverified-owner-controlled-label')
+  assert.match(values[0].hosted_thread_id, /^owner-label-[a-f0-9]{64}$/)
+  const rows = f.store.db.prepare('SELECT * FROM hosted_owner_labels').all()
+  assert.equal(rows.length, 1)
+  assert.deepEqual(JSON.parse(rows[0].template_json), original[1])
+  assert.equal((await f.store.getAgent(values[0].recipient_id)).metadata.owner_controlled_label.attested, false)
+  assert.ok((await f.store.getAliveAgents()).some(agent => agent.id === values[0].recipient_id))
+  assert.deepEqual(f.config.bindings, original)
+  assert.doesNotMatch(JSON.stringify(rows), /new-unverified-label/)
+  assert.ok(!JSON.stringify(rows).includes(f.environment.OWNER_TOKEN))
+})
+
+test('enrollment refuses foreign owners, invalid credentials, malformed selectors and default-off', async t => {
+  const f = await setup(t, enableLabels)
+  for (const options of [
+    { conversation: 'new', credential: f.environment.OTHER_TOKEN },
+    { conversation: 'new', credential: 'invalid' },
+    { conversation: '' }, { conversation: 12 }, { conversation: 'x'.repeat(4097) },
+    { conversation: 'new', thread: 'task-pm' },
+  ]) assert.equal((await f.call('hosted_binding', {}, options)).status, 401)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 0)
+  const disabled = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.enabled = false })
+  assert.equal((await disabled.call('hosted_binding', {}, { conversation: 'new' })).status, 401)
+})
+
+test('cap is durable and concurrent different selectors cannot over-enroll', async t => {
+  const f = await setup(t, enableLabels)
+  const replies = await Promise.all(Array.from({ length: 10 }, (_, i) => f.call('hosted_binding', {}, { conversation: `label-${i}` })))
+  assert.equal(replies.filter(r => r.status === 200).length, 3)
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM hosted_owner_labels').get().n, 3)
+})
+
+test('restart reuses persisted labels; death tombstone survives revival and consumes cap', async t => {
+  const f = await setup(t, c => { enableLabels(c); c.ownerLabelEnrollment.maxMembers = 1 })
+  const first = (await f.call('hosted_binding', {}, { conversation: 'restart-label' })).body.result.structuredContent
+  // A separate store connection and service reconstruct exclusively from disk.
+  const reopened = new FleetStore(f.store.dbPath, { taskDoc: false })
+  t.after(() => reopened.close())
+  const service = createHostedEvents(f.config, { fleetStore: reopened, environment: f.environment })
+  const resolve = async () => service.resolveRequest(await service.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), undefined,
+    'tools/call', { _meta: { 'openai/session': 'restart-label' } })
+  const selected = await resolve()
+  assert.equal(selected.binding.recipientId, first.recipient_id)
+  assert.equal(selected.binding.hostedThreadId, first.hosted_thread_id)
+  await reopened.markDead(first.recipient_id)
+  await reopened.markAlive(first.recipient_id)
+  assert.equal(await resolve(), null)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-label' })).status, 401)
+  assert.ok(reopened.db.prepare('SELECT revoked_at FROM hosted_owner_labels').get().revoked_at)
+})
+
+test('owner enrollment policy rejects missing templates, invalid caps and unsupported fields', () => {
+  for (const mutate of [
+    p => { p.enabled = 'true' }, p => { p.templateRecipientId = 'fleet:absent' },
+    p => { p.maxMembers = 0 }, p => { p.maxMembers = 51 }, p => { p.maxMembers = 1.5 },
+    p => { p.token = 'not-allowed' },
+  ]) { const c = config(); enableLabels(c); mutate(c.ownerLabelEnrollment); assert.throws(() => validateHostedEventsConfig(c)) }
+})
+
+test('persisted labels refuse template scope changes, disabled policy and inactive template', async t => {
+  const f = await setup(t, enableLabels)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'scope-label' })).status, 200)
+  for (const mutate of [
+    c => { c.bindings[1].fleetChat = { mode: 'local' } },
+    c => { c.ownerLabelEnrollment.enabled = false },
+  ]) {
+    const c = structuredClone(f.config); mutate(c)
+    const service = createHostedEvents(c, { fleetStore: f.store, environment: f.environment })
+    const selected = await service.resolveRequest(await service.authenticateOwner('Bearer ' + f.environment.OWNER_TOKEN), undefined,
+      'tools/call', { _meta: { 'openai/session': 'scope-label' } })
+    assert.equal(selected, null)
+  }
+  await f.store.markDead('fleet:pm')
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'scope-label' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'another-label' })).status, 401)
+})
+
+test('dead-agent upsert also tombstones the exact selector without blocking a fresh label', async t => {
+  const f = await setup(t, enableLabels)
+  const first = (await f.call('hosted_binding', {}, { conversation: 'removed-label' })).body.result.structuredContent
+  const agent = await f.store.getAgent(first.recipient_id)
+  await f.store.upsertAgent({ ...agent, dead: true })
+  await f.store.upsertAgent({ ...agent, dead: false })
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'removed-label' })).status, 401)
+  assert.equal((await f.call('hosted_binding', {}, { conversation: 'fresh-after-removal' })).status, 200)
+})
 
 test('OpenAI schema confines token sharing and full conversation selectors to one explicit owner', async t => {
   assert.doesNotThrow(() => validateHostedEventsConfig(config()))

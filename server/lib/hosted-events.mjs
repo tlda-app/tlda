@@ -34,6 +34,8 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   validateHostedEventsConfig(config)
   const fleetReader = createHostedFleetReader({ fleetStore, now })
   const bindings = new Map(), tokens = new Map(), inflight = new Map(), mutations = new Map()
+  const enrollment = config.ownerLabelEnrollment
+  const labelTemplate = enrollment?.enabled ? config.bindings.find(row => row.recipientId === enrollment.templateRecipientId) : null
   // A bearer holder must not be able to mint proof of fetching an item. This
   // server-only key intentionally expires all outstanding receipts on restart.
   const receiptKey = randomBytes(32)
@@ -61,6 +63,8 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   const publicBinding = binding => ({ recipient_id: binding.recipientId, hosted_thread_id: binding.hostedThreadId })
   async function allowed(binding) {
     if (!binding || !equal(environment[binding.tokenEnv], binding.token)) return false
+    if (binding.ownerControlledLabel && (!labelTemplate || !await fleetStore.hostedOwnerLabelActive(binding.recipientId)
+      || !await allowed(bindings.get(labelTemplate.recipientId)))) return false
     const agent = await fleetStore.getAgent(binding.recipientId)
     return !!agent && !agent.dead && !agent.human
   }
@@ -100,7 +104,30 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
       // The bearer owns this entire group. Metadata and headers select within
       // it; neither proves that the caller is OpenAI or owns a particular task.
       const hasSession = Object.hasOwn(params._meta || {}, 'openai/session')
-      const conversation = hasSession && fingerprint ? holders.find(value => value.openaiCloud.sessionHash === fingerprint) : null
+      let conversation = hasSession && fingerprint ? holders.find(value => value.openaiCloud.sessionHash === fingerprint) : null
+      // The bearer authorizes the owner, NOT the asserted selector. Enrollment
+      // creates an explicitly unverified owner-controlled label with no extra scope.
+      if (hasSession && fingerprint && !conversation && labelTemplate
+        && holders.some(value => value.recipientId === labelTemplate.recipientId)
+        && !thread && !['events/subscribe', 'events/unsubscribe'].includes(method)
+        && await allowed(bindings.get(labelTemplate.recipientId))) {
+        const labelDigest = digest(JSON.stringify([config.namespace, labelTemplate.openaiCloud.owner, fingerprint]))
+        const recipientId = `fleet:chatgpt-${labelDigest.slice(0, 24)}`
+        const enrolled = await fleetStore.resolveHostedOwnerLabel({ namespace: config.namespace,
+          owner: labelTemplate.openaiCloud.owner, selectorHash: fingerprint, recipientId,
+          template: labelTemplate, maxMembers: enrollment.maxMembers ?? 50 })
+        if (enrolled) {
+          const token = environment[labelTemplate.tokenEnv]
+          const hostedThreadId = `owner-label-${labelDigest}`
+          conversation = bindings.get(enrolled)
+          if (!conversation) {
+            conversation = { ...labelTemplate, recipientId: enrolled, hostedThreadId, token,
+              ownerControlledLabel: true, openaiCloud: { ...labelTemplate.openaiCloud, sessionHash: fingerprint },
+              key: digest(JSON.stringify([config.namespace, enrolled, hostedThreadId, token])) }
+            bindings.set(enrolled, conversation)
+          }
+        }
+      }
       if (hasSession && !conversation) return deny(fingerprint ? 'unbound-session' : 'malformed-session')
       const event = ['events/subscribe', 'events/unsubscribe'].includes(method)
       const recipient = event ? holders.find(value => value.recipientId === params.arguments?.recipient_id) : null
@@ -304,8 +331,13 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   async function toolResult(binding, name, args, { fingerprint } = {}) {
     const value = await tool(binding, name, args)
     if (name === 'hosted_binding') {
-      if (fingerprint) value.conversation_fingerprint = fingerprint
-      if (binding.openaiCloud) value.configured_conversation_fingerprint = binding.openaiCloud.sessionHash
+      if (binding.ownerControlledLabel) {
+        value.identity_trust = 'unverified-owner-controlled-label'
+        value.selector_fingerprint = binding.openaiCloud.sessionHash
+      } else {
+        if (fingerprint) value.conversation_fingerprint = fingerprint
+        if (binding.openaiCloud) value.configured_conversation_fingerprint = binding.openaiCloud.sessionHash
+      }
     }
     if (['ref', 'view'].includes(name) || (name === 'document_search' && value.isError === true)) return value
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []

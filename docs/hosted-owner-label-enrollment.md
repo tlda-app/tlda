@@ -1,0 +1,71 @@
+# Opt-in owner-controlled labels
+
+**These are unverified labels, not authenticated OpenAI conversation identities.**
+The existing owner bearer authorizes the request. `openai/session` is supplied by
+the caller and has no provider attestation. Anyone holding that bearer can select
+another same-owner member's label or invent new labels. There is no same-owner
+conversation isolation. Revocation blocks the exact selector only; a bearer
+holder can use a fresh label while capacity remains. Activation requires explicit
+acknowledgment of these limitations and separate action-time approval.
+
+The feature is absent/off by default. A reviewed `hostedEvents` configuration may
+add the following alongside its unchanged namespace, callback origins and bindings:
+
+```yaml
+ownerLabelEnrollment:
+  enabled: true
+  templateRecipientId: fleet:existing-codex-worker
+  maxMembers: 50
+```
+
+The template must already be an explicit OpenAI binding for the approved owner.
+No token value is accepted here: each label inherits that binding's owner,
+`tokenEnv` reference, document/fleet read permissions and chat destination scope
+exactly. `maxMembers` defaults to 50 and accepts integers from 1 through 50.
+The owner is not chosen by request content. Other owners cannot enroll through
+this policy. Missing/invalid bearer, malformed selector, conflicting explicit
+thread, inactive template or exhausted cap fails closed.
+
+On an otherwise valid authenticated MCP request carrying a new selector, the
+existing fleet SQLite worker atomically creates one `chatgpt-<24 hex digest>`
+agent. The digest includes namespace, owner and the full selector digest. Its
+stable opaque route key is `owner-label-<full digest>`; it is not a provider
+conversation or session ID. Registry creation makes the member visible in the
+ordinary roster. `hosted_binding` reports
+`identity_trust: unverified-owner-controlled-label` and `selector_fingerprint`.
+Existing explicit bindings and their result fields are unchanged.
+
+The `hosted_owner_labels` table in the existing database is both the durable
+mapping and enrollment audit: it records namespace, owner, selector digest,
+recipient, template snapshot, creation time and revocation time. Registration
+also uses the existing registry/event path. No raw selector, bearer secret,
+provider call or credential generation is added. An immediate SQLite transaction
+enforces uniqueness and the cap across concurrent requests/connections. Identifier
+or name collisions refuse enrollment rather than taking over an existing agent.
+
+The cap counts all enrolled selectors, including revoked entries, per owner and
+namespace. There is no automatic deletion or recycling. Restart reuses the stored
+mapping; the first request after restart must carry its selector to reconstruct
+the in-memory route (no provider wake or callback-restoration guarantee is added).
+Changing the stored template's settings refuses reuse instead of silently widening
+an existing label's scope. Disabling the policy or removing/deactivating its
+template prevents dynamic label access. Existing explicit bindings remain usable.
+
+Use the existing agent removal/death path to revoke a member. Both `markDead`
+and dead-agent upserts permanently tombstone its exact selector. This includes
+automated death marking, not just manual removal. Ordinary revival does not
+clear that tombstone; this feature provides no automatic reauthorization path.
+Do not delete audit rows to reclaim slots: that would remove revocation evidence.
+
+Before activation, independently review the selected template's existing owner,
+credential reference and every scope; obtain acknowledgment of the trust text
+above; select the cap; and use an approved configuration transition. The current
+guarded imac-role apply intentionally does not admit this new policy delta; any
+activation-path extension requires separate review, not a direct-file bypass.
+This source change edits no deployment configuration and enrolls no real label.
+
+Run `node --test server/lib/hosted-openai-routing.test.mjs` for isolated HTTP,
+database, authentication, concurrency, cap, persistence and revocation checks.
+These tests use synthetic selector strings and temporary databases, never a real
+owner connection. Operator acceptance must distinguish stored enrollment from
+actual provider transport delivery and must not claim conversation attestation.
