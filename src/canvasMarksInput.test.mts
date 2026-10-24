@@ -324,7 +324,12 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
   equal(forFigure('candy').some(r => r.v.x === 0), false, 'candy cannot see berkeley x=0')
   // Legacy rows must stay with Berkeley, or already-stored student dots
   // would vanish from the table on first read after this change.
-  equal(dotOwner({ x: 1, y: 0, w: 0, j: 1 }), 'berkeley', 'untagged row is berkeley')
+  // rows[0].v, not a fresh literal: dotOwner takes { f?: unknown }, so an
+  // inline object with x/y/w/j trips excess-property checking. Asserting on
+  // the fixture's own legacy row is also the truer test -- it is a row
+  // carrying real data and no owner, which is exactly the stored shape this
+  // default exists for.
+  equal(dotOwner(rows[0].v), 'berkeley', 'untagged legacy row is berkeley')
   equal(dotOwner({ f: 'candy' }), 'candy', 'tagged row is its figure')
   equal(dotOwner({ f: 42 }), 'berkeley', 'non-string tag is not an owner')
 }
