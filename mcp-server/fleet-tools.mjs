@@ -4248,9 +4248,9 @@ async function handleFleetToolWithIdentity(name, args, context = {}) {
       }
     }
 
-    const brokenFiles = inlineAttachments.filter(a => a.broken).map(a => a.path);
+    const brokenFiles = inlineAttachments.filter(a => a.broken);
     if (brokenFiles.length) {
-      warning += `\n\n⚠ **File(s) not uploaded** (not found or upload failed — removed from message):\n${brokenFiles.map(p => `- ${p}`).join('\n')}`;
+      warning += `\n\n⚠ **File(s) not uploaded** (removed from message):\n${brokenFiles.map(a => `- ${a.path} — ${a.error || 'not found or upload failed'}`).join('\n')}`;
     }
     // Path-looking tokens that didn't resolve to a real file: the message was
     // delivered with them left as plain text (warn, don't bounce). If one was
