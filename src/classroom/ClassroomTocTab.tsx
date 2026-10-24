@@ -78,13 +78,18 @@ export function ClassroomTocTab({ query = '', studentWorkAssignment }: { query?:
   // StudentWork explicitly loads store documents, even in a files-mode shell.
   // Its returned marks belong to the assignment's solution page in that store,
   // not to a publication manifest guessed from the shell's root.
-  const returnedPath = studentWorkAssignment?.submission?.gradingStatus === 'returned'
+  // A public student selection is somebody else's submission. The solution
+  // route resolves the viewer's own layer, so it is not a return destination
+  // for that selection (and must not imply access to their private marks).
+  const publicStudentId = new URLSearchParams(window.location.search).get('student') || ''
+  const ownReturnedWork = !publicStudentId && studentWorkAssignment?.submission?.gradingStatus === 'returned'
+  const returnedPath = ownReturnedWork && studentWorkAssignment
     ? returnedHomeworkHref(window.location.href, studentWorkAssignment, studentWorkAssignment.courseId)
     : null
   const returnedLink = returnedPath ? new URL(returnedPath, STORE_HTTP || window.location.origin).href : null
 
   return <>
-    {studentWorkAssignment?.submission?.gradingStatus === 'returned' && (returnedLink
+    {ownReturnedWork && (returnedLink
       ? <a href={returnedLink} aria-label="Open your returned homework">Open your returned homework</a>
       : <div role="status">No solution page is recorded for your returned homework.</div>)}
     {publication.loading && <div role="status">Loading returned homework links…</div>}
