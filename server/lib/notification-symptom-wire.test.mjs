@@ -388,3 +388,28 @@ test('CONTROL: a shell INSIDE its login deadline still reports nothing', NEED_NA
     assert.equal(rpcs.find(r => r.op === 'notification-symptom'), undefined, `a mint still starting must not be reported. Ops seen: ${JSON.stringify(rpcs.map(r => r.op))}`)
   })
 })
+
+// An amend notifies the recipient of the original like a new message does, and
+// a sleeping recipient is woken by it.
+test('an amend notifies the recipient', NEED_NATS, async () => {
+  await withFleet({ withReader: true }, async (senderWs, rpcs, { notified }) => {
+    const sent = await sendChat(senderWs, 2, 'amend-original')
+    await request(senderWs, 3, 'amend', { from: 'fleet:sender', event_id: sent.event_ids[0], message: 'the amended text' })
+    const deadline = Date.now() + 10_000
+    while (!notified.some(n => n.body.text.includes('the amended text')) && Date.now() < deadline) await sleep(25)
+    assert.ok(notified.some(n => n.body.text.includes('the amended text')), `the amend reached the reader: ${JSON.stringify(notified.map(n => n.body.text))}`)
+  })
+})
+
+test('an amend to a sleeping recipient wakes it', NEED_NATS, async () => {
+  await withFleet({}, async (senderWs, rpcs) => {
+    const sent = await sendChat(senderWs, 2, 'amend-sleeper-original')
+    await waitForSymptom(rpcs)
+    rpcs.length = 0
+    await request(senderWs, 3, 'amend', { from: 'fleet:sender', event_id: sent.event_ids[0], message: 'amended while asleep' })
+    const hit = await waitForSymptom(rpcs)
+    assert.ok(hit, `the amend must reach the daemon. Ops seen: ${JSON.stringify(rpcs.map(r => r.op))}`)
+    assert.equal(hit.params.symptom, 'no-channel')
+    assert.equal(hit.params.agent_id, 'fleet:recipient')
+  })
+})
