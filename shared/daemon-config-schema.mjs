@@ -1,6 +1,7 @@
 import { parseDurationMs } from './inbox-attention.mjs'
 import { isAbsoluteRoot } from './runtime-root.mjs'
 import { validateHostedEventsConfig } from './hosted-events-config.mjs'
+import { validateCloudMachinesConfig } from './cloud-session-identity.mjs'
 
 function isRecord(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -138,6 +139,14 @@ export const SERVER_CONFIG_TOP_LEVEL_KEYS = Object.freeze([
   // Expose the POST-only endpoint before a real hosted binding is configured.
   // This grants no worker access and is off unless explicitly true.
   'exposeHostedEndpoint',
+  // Claude cloud accounts that join as ordinary agents over the tailnet:
+  // `{ <machine>: { provider: claude, accountContext } }`. The machine name is
+  // the daemon machine their routes carry; the account context is the Claude
+  // config directory the server queues their turns under. Absent = none.
+  //
+  // Ships BEFORE any server.yaml names it: this list is closed, so a config
+  // carrying the key is a hard startup failure on a tree that predates it.
+  'cloudMachines',
   // IANA zone name (e.g. "America/New_York") that human-readable times render
   // in. DISPLAY ONLY — stored timestamps stay UTC. Read by getDisplayTimeZone()
   // in shared/display-time.mjs. Absent = render in the host machine's own zone.
@@ -299,6 +308,7 @@ export function validateProjectDaemonOverrideTopLevel(root, label = 'project dae
 export function validateServerConfigTopLevel(root, label = 'server config') {
   const config = validateTopLevelKeys(root, SERVER_CONFIG_TOP_LEVEL_KEYS, label)
   validateHostedEventsConfig(config.hostedEvents)
+  validateCloudMachinesConfig(config.cloudMachines, label)
   if (config.classroomReaderUrls !== undefined) {
     if (!Array.isArray(config.classroomReaderUrls)) throw new Error(`${label}: classroomReaderUrls must be an array`)
     for (const raw of config.classroomReaderUrls) {

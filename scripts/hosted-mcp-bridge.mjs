@@ -144,7 +144,9 @@ export function serveStdio(bridge, { input = process.stdin, output = process.std
   return new Promise(resolve => lines.on('close', () => Promise.allSettled([...pending]).then(resolve)))
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Also run by scripts/claude-cloud-worker/join.mjs for a session that has not
+// been given an account cloud machine, so existing workers keep this path.
+export async function runBridge() {
   try {
     checkRuntime(process.env)
     const ownSession = cloudSessionThread()
@@ -155,3 +157,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exitCode = 1
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runBridge()

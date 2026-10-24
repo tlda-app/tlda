@@ -24,6 +24,50 @@ or routine/token reference. The notification caller supplies the recipient and
 canonical event ID after ordinary notification-policy selection. Message text
 cannot select a provider, account, endpoint or session.
 
+## Joining as an ordinary agent over the tailnet
+
+A Claude cloud session on the tailnet can join the fleet the way a local agent
+does, with no per-session binding, token or server restart. The tailnet is the
+boundary, as it is for local agents.
+
+The deployment names each Claude account once, in `server.yaml`:
+
+```yaml
+cloudMachines:
+  claude-cloud-example:
+    provider: claude
+    accountContext: /path/to/claude-config-for-that-account
+```
+
+The cloud environment sets `TLDA_FLEET_SERVER` (the server's tailnet origin) and
+`TLDA_CLOUD_MACHINE: claude-cloud-example`, and runs
+`scripts/claude-cloud-worker/setup.sh` as before. Optional `TLDA_CLOUD_ENV`
+names the route's environment (default `cloud`).
+
+On startup `scripts/claude-cloud-worker/join.mjs`:
+
+1. asks the server for this session's identity (`cloud-identity`): the legacy
+   `hostedEvents` binding that already names the session, else an id derived
+   from the session id, so every join of one session lands on one row;
+2. on the session's first join, reserves that row with the ordinary
+   `mint-shell` (kind `claude`, `metadata.cloud_session_id`); later joins skip
+   this, so subscriptions stay as the agent left them;
+3. sets `FLEET_ID` and `FLEET_DAEMON_KEY=claude-cloud-example:cloud` and loads
+   the ordinary `mcp-server`, whose login sets the agent's daemon route.
+
+The server refuses a reservation that would put a derived id on a row that
+did not join from that session, and does not revive a retired one.
+
+A chat to the agent queues one notice into its session under the account's
+context, as for a hosted Claude binding, and the receipt reports `queued`. The
+in-session MCP channel is not tried first: a socket can be open while the
+session sits between turns. A cloud route whose row carries no session fails
+with that reason.
+
+Without `TLDA_CLOUD_MACHINE`, `join.mjs` runs `scripts/hosted-mcp-bridge.mjs`
+unchanged, so existing bindings keep working until their environment is given
+an account machine.
+
 ## Configuration
 
 Create the worker's identity first, from a machine with the operator's tlda

@@ -33,8 +33,9 @@ for (const event of ['UserPromptSubmit', 'Stop']) {
 writeFileSync(file, JSON.stringify(settings, null, 2) + '\n')
 EOF
 
-# The bridge inherits TLDA_FLEET_SERVER and TLDA_HOSTED_TOKEN from the
-# environment's secrets and resolves its binding through the session's own id.
+# join.mjs reads TLDA_FLEET_SERVER and TLDA_CLOUD_MACHINE from the environment
+# and joins the fleet as an ordinary agent under the session's own id; without
+# TLDA_CLOUD_MACHINE it runs the hosted bridge, which uses TLDA_HOSTED_TOKEN.
 # Only its proxy is fixed here: it talks to the tailnet
 # server alone, through tailscaled, not through the sandbox's egress proxy.
 claude mcp remove tlda --scope user >/dev/null 2>&1 || true
@@ -43,6 +44,6 @@ claude mcp add tlda --scope user \
   -e HTTPS_PROXY="$PROXY" -e https_proxy="$PROXY" \
   -e HTTP_PROXY="$PROXY" -e http_proxy="$PROXY" \
   -e NO_PROXY=localhost,127.0.0.1 -e no_proxy=localhost,127.0.0.1 \
-  -- "$(command -v node)" "$REPO/scripts/hosted-mcp-bridge.mjs"
+  -- "$(command -v node)" "$REPO/scripts/claude-cloud-worker/join.mjs"
 
-echo "tlda cloud worker: SessionStart hook at $HOOK; MCP server 'tlda' runs $REPO/scripts/hosted-mcp-bridge.mjs"
+echo "tlda cloud worker: SessionStart hook at $HOOK; MCP server 'tlda' runs $REPO/scripts/claude-cloud-worker/join.mjs"

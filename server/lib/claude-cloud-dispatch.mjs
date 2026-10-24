@@ -17,6 +17,16 @@ export function cloudNotice({ recipientId, recipientName, senderId, senderName, 
   return `${NOTIFICATION_MARKER} ${noticeName(recipientName, recipientId)} ← ${noticeName(senderName, senderId)} · #${eventId}. Check inbox().`
 }
 
+// One notice per wake: the session fetches its whole inbox, so a batch needs
+// one turn, keyed to its newest still-unread event. Null when none is unread.
+export async function newestUnreadEvent(fleetStore, recipientId, source = {}) {
+  const unread = []
+  for (const id of [...new Set(source.sourceEventIds || [source.sourceEventId])].filter(Number.isSafeInteger)) {
+    if (await fleetStore.isUnreadPending(id, recipientId)) unread.push(id)
+  }
+  return unread.length ? Math.max(...unread) : null
+}
+
 export function createClaudeCloudDispatcher({ bindings, fleetStore, queueCli, fireRoutine }) {
   const routes = new Map()
   const sessions = new Set(), routines = new Set(), tokenRefs = new Set()

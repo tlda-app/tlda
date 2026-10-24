@@ -3,8 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { hostedBindingOwner, validateHostedEventsConfig } from '../../shared/hosted-events-config.mjs'
 import { callbackUrl, postWebhook, signingKey, webhookHeaders } from './hosted-event-webhook.mjs'
 import { createHostedFleetReader } from './hosted-fleet-reader.mjs'
+import { canonicalCloudSession } from '../../shared/cloud-session-identity.mjs'
 import { createHostedMessaging } from './hosted-messaging.mjs'
-import { createClaudeCloudDispatcher } from './claude-cloud-dispatch.mjs'
+import { createClaudeCloudDispatcher, newestUnreadEvent } from './claude-cloud-dispatch.mjs'
 
 export const HOSTED_EVENT_NAME = 'tlda.inbox.notification'
 export const MCP_VERSION = '2026-07-28'
@@ -51,15 +52,10 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
   const cloud = cloudBindings.length ? createClaudeCloudDispatcher({ fleetStore, queueCli,
     bindings: cloudBindings.map(entry => ({ recipientId: entry.recipientId, mode: 'cli', sessionId: entry.hostedThreadId, accountContext: entry.claudeCloud.accountContext })) }) : null
   async function notifyCloud(binding, source) {
-    const unread = []
-    for (const id of [...new Set(source.sourceEventIds || [source.sourceEventId])].filter(Number.isSafeInteger)) {
-      if (await fleetStore.isUnreadPending(id, binding.recipientId)) unread.push(id)
-    }
-    if (!unread.length) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: 'no-unread-event' }
-    // One notice per wake: the session fetches its whole inbox, so a batch
-    // needs one turn, keyed to its newest event.
+    const eventId = await newestUnreadEvent(fleetStore, binding.recipientId, source)
+    if (!eventId) return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: 'no-unread-event' }
     let dispatch
-    try { dispatch = await cloud.notify(binding.recipientId, Math.max(...unread)) }
+    try { dispatch = await cloud.notify(binding.recipientId, eventId) }
     catch (error) { return { ok: false, delivered: false, channel: 'claude-cloud-cli', reason: error.message } }
     return { ok: dispatch.state === 'queued', delivered: false, channel: 'claude-cloud-cli', status: dispatch.state, reason: dispatch.reason || null, dispatch }
   }
@@ -316,6 +312,9 @@ export function createHostedEvents(config, { fleetStore, environment = process.e
     const images = name === 'inbox' && documents ? await documents.inboxImages(binding, value.messages, { active: () => allowed(binding) }) : []
     return { content: [{ type: 'text', text: JSON.stringify(value) }, ...images], structuredContent: value, isError: false }
   }
-  return { authenticate, authenticateOwner, resolveRequest, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
+  // The legacy binding that already names a cloud session, so a session that
+  // later joins as an ordinary agent keeps the identity it was configured under.
+  const recipientForThread = thread => [...bindings.values()].find(binding => binding.claudeCloud && canonicalCloudSession(binding.hostedThreadId) === canonicalCloudSession(thread))?.recipientId || null
+  return { authenticate, authenticateOwner, resolveRequest, recipientForThread, configured: id => bindings.has(id), hasRoute: async id => bindings.has(id) && (bindings.get(id).claudeCloud ? await allowed(bindings.get(id)) : (await active(bindings.get(id))).length > 0), subscribe, unsubscribe, tool, toolResult,
     tools: binding => [...HOSTED_TOOLS.filter(tool => tool.name !== 'reply' || !binding.fleetChat), ...(binding.claudeCloud ? [TURN_TOOL] : []), ...messaging.tools(binding), ...fleetReader.tools(binding), ...(documents?.tools(binding) || [])], notify, publicBinding }
 }

@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { randomUUID } from 'node:crypto'
 import http from 'http'
 import https from 'https'
 import os from 'os'
@@ -225,7 +226,10 @@ function traceIdentityAttempt(detail) {
 // the operation id and which stage failed, so a WS hiccup is diagnosable
 // instead of surfacing only as an opaque "timed out" spawn failure.
 async function wsIdentityAttempt(type, requestId, wsPeer, wsUrl, msg, { api, timeoutMs, attempt }) {
-  const ws = new WebSocket(wsUrl, tlsOptionsForApi(api))
+  // ws dials its own socket unless given an agent, which skips the proxy Node
+  // applies to its global agents under NODE_USE_ENV_PROXY (as in resilient-ws).
+  const agent = wsUrl.startsWith('wss:') ? https.globalAgent : http.globalAgent
+  const ws = new WebSocket(wsUrl, { agent, ...tlsOptionsForApi(api) })
   try {
     const opened = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`registration timed out connecting to ${wsUrl}`)), timeoutMs)
@@ -387,6 +391,16 @@ async function assignMintedSubscriptions(reserved, subscriptions, { api, timeout
     }
   }
   return reserved
+}
+
+// The fleet identity a Claude cloud session joins under (server: cloud-identity).
+export async function wsCloudIdentity(sessionId, { api = resolveApi(), timeoutMs = 5000 } = {}) {
+  const requestId = `cloud-identity:${randomUUID()}`
+  const peer = 'unbound-cloud-session'
+  const wsUrl = `${wsForm(api)}/ws/fleet?agent=${peer}`
+  const result = await wsIdentityAttempt('cloud-identity', requestId, peer, wsUrl, { type: 'cloud-identity', id: requestId, session_id: sessionId }, { api, timeoutMs, attempt: 1 })
+  if (!/^fleet:[\w-]+$/.test(result?.agent_id || '')) throw new Error(`cloud-identity returned no fleet id: ${JSON.stringify(result)}`)
+  return { fleetId: result.agent_id, joined: result.joined === true }
 }
 
 export async function wsReserveShell(options = {}) {
