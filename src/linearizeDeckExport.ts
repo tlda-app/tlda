@@ -279,10 +279,21 @@ function readSlideBox(data: { slideBox?: unknown }): LinearFrame['slideBox'] {
   return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] }
 }
 
-async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra = {}): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
+// A capture slide-goto is answered only after the addressed slide's images have
+// loaded, bounded by the bridge's own 10 s image wait (server/lib/html-injector.mjs,
+// whenCurrentSlideImagesLoaded(10000, …)). The walk must outwait that bound: with
+// both at 10 s a figure that is merely slow answers at the same instant the walk
+// gives up, and the walk reports "timed out waiting for tlda-fragment-state"
+// instead of capturing what is there. Measured 2026-10-24 on nsw-precision-nov05,
+// slides 11-12: 10,136 ms.
+export const CLONE_IMAGE_WAIT_BOUND_MS = 10_000
+export const CLONE_NAVIGATION_TIMEOUT_MS = 10_000
+export const CLONE_CAPTURE_GOTO_TIMEOUT_MS = CLONE_IMAGE_WAIT_BOUND_MS + 10_000
+
+async function navigateClone(driver: CloneDriver, slide: ExtentSlide, type: string, extra: Record<string, unknown> = {}, timeoutMs = CLONE_NAVIGATION_TIMEOUT_MS): Promise<{ current: number; total: number; slideBox: LinearFrame['slideBox'] }> {
   const requestId = `linearize-nav-${++driver.requestId}`
   const answer = driver.nextMessage<{ requestId?: string; indexh?: number; indexv?: number; current?: number; total?: number; slideBox?: unknown }>(
-    'tlda-fragment-state', 10_000, data => data.requestId === requestId,
+    'tlda-fragment-state', timeoutMs, data => data.requestId === requestId,
   )
   postClone(driver, { type, indexh: slide.indexh, indexv: slide.indexv, ...extra, requestId })
   const data = await answer
@@ -412,7 +423,9 @@ export async function collectDeckLinear(
       // scrolling when the flag is absent.
       // Settle: the goto handler reports fragment state; that arrival proves
       // the address landed before anything is measured.
-      await stage('slide-goto', () => navigateClone(driver, slide, 'tlda-slide-goto', hold ? { scrollIntoView: true } : {}))
+      await stage('slide-goto', () => hold
+        ? navigateClone(driver, slide, 'tlda-slide-goto', { scrollIntoView: true }, CLONE_CAPTURE_GOTO_TIMEOUT_MS)
+        : navigateClone(driver, slide, 'tlda-slide-goto'))
       const reset = await stage('fragment-reset', () => navigateClone(driver, slide, 'tlda-fragment-goto', { current: 0 }))
       let slideBox = reset.slideBox
       const totalFrames = reset.total + 1
