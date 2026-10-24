@@ -27,6 +27,7 @@ const {
   FIGURE_DESCRIPTORS,
   GUIDE_DATA_ROWS,
   dotOwner,
+  waitForValue,
 } = await import('./canvasMarksCore')
 
 function equal(actual: unknown, expected: unknown, label: string) {
@@ -345,6 +346,82 @@ throws(() => pairGuideDots([{ cx: 1, cy: 1, r: 1 }]), 'expected 6', 'wrong count
     { x: 10, y: 1, w: 0 },
   ])
   equal(asCandy.pointranges.length, 1, 'candy xs would collapse to a single column')
+}
+
+
+// --- waiting for a runtime that is not there yet ----------------------
+// The cold-load regression: Quarto boots OJS asynchronously, the resolver
+// attached first, read the runtime once, and degraded to resolver-only for
+// the life of the frame -- no live table, no <figure>_marks, silently.
+{
+  // A fake clock, so this stays a pure test with no DOM and no real time.
+  const makeClock = () => {
+    const queue: { id: number; fn: () => void }[] = []
+    let next = 1
+    return {
+      setTimer: (fn: () => void) => { const id = next++; queue.push({ id, fn }); return id },
+      clearTimer: (h: unknown) => { const i = queue.findIndex(q => q.id === h); if (i >= 0) queue.splice(i, 1) },
+      tick: (n: number) => { for (let k = 0; k < n; k++) { const j = queue.shift(); if (!j) return k; j.fn() } return n },
+      pending: () => queue.length,
+    }
+  }
+  function opts(c: { setTimer: (fn: () => void) => number; clearTimer: (h: unknown) => void }) {
+    return { attempts: 40, intervalMs: 250, setTimer: c.setTimer, clearTimer: c.clearTimer }
+  }
+
+  // THE REGRESSION TEST. The runtime appears only on the 6th probe, which is
+  // exactly what a one-shot read cannot survive: reading once returns null
+  // and the live figure is lost. The bounded wait must still install it.
+  {
+    const clock = makeClock()
+    let probes = 0
+    const runtime = { define: () => {} }
+    let got: unknown = null
+    let gaveUp = false
+    waitForValue(() => (++probes >= 6 ? runtime : null), v => { got = v }, () => { gaveUp = true }, opts(clock))
+    equal(got, null, 'not ready on the first probe -- a one-shot read would stop here')
+    clock.tick(10)
+    equal(got, runtime, 'bounded wait installs the runtime once it appears')
+    equal(gaveUp, false, 'did not give up')
+    equal(probes, 6, 'stopped probing as soon as it had it')
+  }
+
+  // Already there: no waiting at all.
+  {
+    const clock = makeClock()
+    const runtime = { define: () => {} }
+    let got: unknown = null
+    waitForValue(() => runtime, v => { got = v }, () => {}, opts(clock))
+    equal(got, runtime, 'ready immediately')
+    equal(clock.pending(), 0, 'no timer scheduled when it is already there')
+  }
+
+  // Never appears: give up, bounded, and say so exactly once.
+  {
+    const clock = makeClock()
+    let gaveUp = 0
+    let probes = 0
+    waitForValue(() => { probes++; return null }, () => {}, () => { gaveUp++ }, opts(clock))
+    clock.tick(100)
+    equal(gaveUp, 1, 'gave up exactly once')
+    equal(probes, 40, 'bounded by the attempt count')
+    equal(clock.pending(), 0, 'nothing left scheduled')
+  }
+
+  // Cancel is the teardown path: a pending wait must not install a panel
+  // into a frame the resolver has already finished with.
+  {
+    const clock = makeClock()
+    let got: unknown = null
+    let gaveUp = false
+    const cancel = waitForValue(() => null, v => { got = v }, () => { gaveUp = true }, opts(clock))
+    cancel()
+    clock.tick(100)
+    equal(got, null, 'cancelled wait never installs')
+    equal(gaveUp, false, 'cancelled wait does not report giving up either')
+    equal(clock.pending(), 0, 'cancel cleared the timer')
+    cancel() // second cancel must be harmless
+  }
 }
 
 console.log('canvasMarksInput.test.mts: ok')

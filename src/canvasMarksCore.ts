@@ -309,6 +309,63 @@ export const dotOwner = (v: { f?: unknown }): string =>
   typeof v.f === 'string' ? v.f : 'berkeley'
 
 /**
+ * Wait, briefly, for something that is not there yet.
+ *
+ * Quarto boots its OJS runtime asynchronously, so the resolver can attach
+ * before the runtime exists. Reading it once and giving up is what left a
+ * cold load with no live table and no `<figure>_marks`, silently, until
+ * something reloaded the frame -- observed on the Candy lab, 1 load in 5.
+ *
+ * `probe` returns the thing or null. `onReady` runs on the first non-null
+ * probe; `onGiveUp` runs if the attempts are exhausted. Both are called at
+ * most once, and neither runs after the returned cancel. The timer is
+ * injected so this is testable without a DOM or a real clock.
+ */
+export function waitForValue<T>(
+  probe: () => T | null | undefined,
+  onReady: (value: T) => void,
+  onGiveUp: () => void,
+  opts: {
+    attempts: number
+    intervalMs: number
+    setTimer: (fn: () => void, ms: number) => unknown
+    clearTimer: (handle: unknown) => void
+  },
+): () => void {
+  let cancelled = false
+  let handle: unknown = null
+  let left = opts.attempts
+
+  const settleReady = (value: T) => {
+    cancelled = true
+    onReady(value)
+  }
+
+  const attempt = () => {
+    if (cancelled) return
+    const value = probe()
+    if (value != null) {
+      settleReady(value)
+      return
+    }
+    if (--left <= 0) {
+      cancelled = true
+      onGiveUp()
+      return
+    }
+    handle = opts.setTimer(attempt, opts.intervalMs)
+  }
+
+  attempt()
+
+  return () => {
+    if (cancelled) return
+    cancelled = true
+    if (handle !== null) opts.clearTimer(handle)
+  }
+}
+
+/**
  * One datum: x/y are the LATTICE values (what the table shows, what the
  * means consume); xr/yr keep the raw position (aim evidence — whether
  * people miss or the guides do). Optional for migration: keys written

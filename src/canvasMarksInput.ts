@@ -65,6 +65,7 @@ import { getPointsFromDrawSegment } from 'tldraw'
 import { log } from './logger'
 import {
   dotOwner,
+  waitForValue,
   FIGURE_DESCRIPTORS,
   type FigureDescriptor,
   GROUP_COLORS,
@@ -241,6 +242,12 @@ export function buildLiveTable(rows: DotRow[]): HTMLTableElement {
   return table
 }
 
+// How long to wait for Quarto's OJS runtime before giving up on the live
+// figure. Generous enough for a cold load on a slow deck, short enough that
+// a page genuinely without OJS still reports it while the reader is looking.
+const OJS_WAIT_ATTEMPTS = 40
+const OJS_WAIT_INTERVAL_MS = 250
+
 const attached = new WeakMap<HTMLIFrameElement, () => void>()
 
 /**
@@ -320,6 +327,7 @@ function attachFigure(
   const figureImg = img as HTMLImageElement
 
   let disposed = false
+  let cancelOjsWait: (() => void) | null = null
   let removeStoreListener: (() => void) | null = null
   let removeTabListener: (() => void) | null = null
   let pendingFrame: number | null = null
@@ -888,20 +896,35 @@ function attachFigure(
   // ---- Stage 2: OJS bridge. Degrades to resolver-only when the page has no
   // usable OJS runtime, loudly: a missing live figure must never read as
   // "no marks" the way a silent no-op would.
+  //
+  // WAIT FOR IT, rather than read it once. Quarto boots OJS asynchronously,
+  // so on a cold load the resolver can arrive first. Reading once and
+  // degrading left the live table and `<figure>_marks` permanently absent
+  // until something reloaded the frame -- measured on the Candy lab at one
+  // load in five, always the coldest. The figure's own size is NOT involved:
+  // pageToViewBox re-reads the rect per call and recovers on its own.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const mainModule = (iframe.contentWindow as any)?._ojs?.ojsConnector?.mainModule as any
-  if (
-    !mainModule ||
-    typeof mainModule.define !== 'function' ||
-    typeof mainModule.redefine !== 'function' ||
-    typeof mainModule.variable !== 'function'
-  ) {
+  const probeOjsModule = (): any => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // One cast, not two: property access on an any is already any.
+    const m = (iframe.contentWindow as any)?._ojs?.ojsConnector?.mainModule
+    const usable =
+      m &&
+      typeof m.define === 'function' &&
+      typeof m.redefine === 'function' &&
+      typeof m.variable === 'function'
+    return usable ? m : null
+  }
+  const giveUpOnOjs = () => {
     log.metric('canvas-marks', 'OJS runtime missing; live figure disabled', { shapeId })
     console.error(
-      '[canvas-marks] exercise page has no usable OJS runtime; resolver runs without the live figure',
-      { shapeId },
+      '[canvas-marks] exercise page has no usable OJS runtime after waiting; resolver runs without the live figure',
+      { shapeId, waitedMs: OJS_WAIT_ATTEMPTS * OJS_WAIT_INTERVAL_MS },
     )
-  } else {
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const installOjsBridge = (mainModule: any) => {
+    if (disposed) return
     const panel = doc.createElement('div')
     panel.id = 'canvas-marks-live'
     const caption = doc.createElement('div')
@@ -995,6 +1018,13 @@ function attachFigure(
     }
   }
 
+  cancelOjsWait = waitForValue(probeOjsModule, installOjsBridge, giveUpOnOjs, {
+    attempts: OJS_WAIT_ATTEMPTS,
+    intervalMs: OJS_WAIT_INTERVAL_MS,
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: h => clearTimeout(h as ReturnType<typeof setTimeout>),
+  })
+
   void ensureFigure().then(() => {
     if (!disposed && figure) resolve()
   })
@@ -1007,6 +1037,10 @@ function attachFigure(
   }, 3000)
 
   const teardown = () => {
+    // A wait still pending would otherwise install a panel into a frame
+    // this teardown has already finished with.
+    cancelOjsWait?.()
+    cancelOjsWait = null
     disposed = true
     clearTimeout(convergeTimer)
     if (compactTimer) clearTimeout(compactTimer)
