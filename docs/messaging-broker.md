@@ -174,6 +174,59 @@ over a daemon address sends the older one `daemon-evict` naming its own boot.
 | an MCP | Its notices wait on its consumers; the server reports `no-channel` to its daemon on the next notice. |
 | a handler | The record is redelivered with backoff, then given up on and logged, still in the stream. |
 
+## Cutover
+
+There is one path, so the release that carries the broker is the cutover:
+`/ws/fleet-daemon` answers 410 and a daemon or MCP that has not moved hears
+nothing. It is staged so that every step can be undone by a redeploy.
+
+**Stage 0, ahead of time** (a routine deploy). The release before the broker
+accepts a `broker:` section in `server.yaml` and reads nothing from it;
+`tlda config apply --only imac-role` applies that section alone. With stage 0
+serving, apply the section given in `scripts/imac-role/README.md`. The broker
+release in turn accepts the retired `notifications:` section, unread, so both
+releases start on the same file.
+
+**Before the window**, on the serving machine:
+
+1. `nats-server` 2.11 or later on the role's `PATH`;
+2. `TLDA_BROKER_PASSWORD` in the role's `config/imac.env`;
+3. the role scripts (`role-start.sh`, `role-stop.sh`, `role-ports.sh`,
+   `role-status.sh`) and `role-deploy.mjs` installed from the broker release.
+   Against the stage-0 checkout they start no broker, because that checkout has
+   no `config/examples/nats-server.conf`.
+
+**In the window**, outside class hours, for each daemon machine and then the
+server:
+
+1. Stop the daemon. It is the only writer of its outbox, so a stopped daemon is
+   quiesced. Move the machine's checkout to the broker release; the daemon stays
+   stopped.
+2. `node bin/daemon-cutover-check.mjs old` in that checkout. It proves the
+   daemon is stopped (its environment lock is free) and counts the records still
+   waiting in the pre-broker outbox, read-only. On `REFUSED` with records
+   waiting, move the checkout back, start the old daemon, let it deliver, stop
+   it, and repeat from step 1. Do not delete the outbox; it is kept as it is.
+3. Push the broker release to the role. The deploy verifies the broker's
+   process and greeting and that the testing server's `/api/health` reports
+   `broker: up`, which it does only after logging in and starting the daemon
+   link.
+4. Start each daemon on the broker release. `/api/health` lists it under
+   `machines` once it has said hello.
+5. Restart each agent's MCP on the broker release; until then it is not
+   notified. Mail is still stored and readable with `inbox()`.
+
+**Rollback** is a redeploy of the stage-0 release, whose file is still valid,
+and the old daemon on each machine. Before rolling a daemon back, stop it and
+run `node bin/daemon-cutover-check.mjs new`: the old daemon cannot read the
+broker buffer, so records waiting there must reach the server first. If the
+broker is down and the buffer cannot drain, the check refuses; leave that
+daemon on the broker release until the broker is back. Neither the buffer nor
+the old outbox is ever deleted by this procedure.
+
+**After**, once nothing will roll back: remove `notifications:` from
+`server.yaml` with config apply, then drop its tolerance from the schema.
+
 ## Testing
 
 The wire tests start a real `nats-server` with the shipped configuration
