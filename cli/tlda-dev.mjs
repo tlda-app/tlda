@@ -6,7 +6,7 @@
  * Thin front-end over the main `tlda` CLI: it forwards the command to tlda.mjs
  * (same logic, no duplication) and owns only its own --help.
  *
- * `tlda-dev pw …`, `tlda-dev serve`, `tlda-dev dev-url`, `tlda-dev deploy`.
+ * `tlda-dev pw …`, `tlda-dev serve`, `tlda-dev dev-url`.
  */
 
 import { spawnSync } from 'child_process'
@@ -65,7 +65,7 @@ if (cmd === 'share') {
   process.exit(0)
 }
 
-// Other dev commands (worktree/dev-url/deploy/restart-mcp) still live in tlda.mjs
+// Other dev commands (worktree/dev-url/restart-mcp) still live in tlda.mjs
 // — forward them, with TLDA_DEV_CLI=1 so tlda.mjs lets them past its
 // developer-command gate (plain `tlda <devcmd>` is refused; this path is allowed).
 const tlda = join(cliDir, 'tlda.mjs')

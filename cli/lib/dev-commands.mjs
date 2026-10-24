@@ -9,7 +9,7 @@
  * Re-sorting a command between user-facing and developer is a one-line edit here.
  */
 
-export const DEV_COMMANDS = ['pw', 'serve', 'dev-url', 'deploy', 'restart-mcp']
+export const DEV_COMMANDS = ['pw', 'serve', 'dev-url', 'restart-mcp']
 
 export const DEV_HELP = `tlda-dev — developer commands for hacking on tlda itself
 
@@ -41,7 +41,6 @@ Other commands:
   dev-url            Print the shareable worktree dev server URL (reads .dev-url,
                      or derives a Tailscale URL for --port). Never prints
                      localhost as a share URL.
-  deploy             Build, restart the server, verify the SPA renders
   restart-mcp <name…>  Reload an agent's fleet MCP by hibernating and waking it
                      through the daemon. Names = those agents; --all [--except …].
                      Run it on yourself — the daemon outlives your shell and

@@ -4967,104 +4967,6 @@ function getPort() {
   try { return new URL(getServer()).port || String(DEFAULT_PORT) } catch { return String(DEFAULT_PORT) }
 }
 
-async function cmdDeploy() {
-  const { execSync } = await import('child_process')
-  const tldaRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
-  const distIndex = join(tldaRoot, 'dist', 'index.html')
-  const token = getToken()
-
-  const step = (label) => process.stdout.write(dim(`  ${label}... `))
-  const pass = (msg) => console.log(green('✓') + (msg ? ' ' + msg : ''))
-  const die = (msg) => { console.log(red('✗') + ' ' + msg); process.exit(1) }
-  const fetchForDeploy = (label, url, options = {}) => finishCliOperation(label, async () => {
-    try {
-      const response = await fetch(url, { ...options, signal: AbortSignal.timeout(5000) })
-      if (response.status === 408 || response.status === 409 || response.status === 425 || response.status === 429 || response.status >= 500) {
-        const error = new Error(`${url} returned ${response.status}`)
-        error.status = response.status
-        throw error
-      }
-      return response
-    } catch (error) {
-      if (!error.status && /fetch failed|timed out|ECONNRESET|EPIPE|socket hang up/i.test(error?.message || String(error))) {
-        error.status = 503
-      }
-      throw error
-    }
-  })
-
-  console.log(bold('tlda deploy'))
-  console.log()
-
-  // 1. Build
-  step('Building SPA (npm run build)')
-  try {
-    execSync('npm run build', { cwd: tldaRoot, stdio: 'pipe' })
-  } catch (e) {
-    die('Build failed: ' + (e.stderr?.toString().trim().split('\n').pop() || e.message))
-  }
-  pass()
-
-  // 2. Verify bundle
-  step('Verifying dist/index.html')
-  if (!existsSync(distIndex)) die('dist/index.html not found after build')
-  const distSize = statSync(distIndex).size
-  if (distSize < 100) die(`dist/index.html is suspiciously small (${distSize} bytes)`)
-  pass(`${Math.round(distSize / 1024)}KB`)
-
-  // 3. Restart without unloading the KeepAlive job.
-  step('Restarting server')
-  try {
-    execFileSync(process.execPath, [join(tldaRoot, 'cli', 'tlda.mjs'), 'server', 'restart'], { stdio: 'inherit' })
-  } catch (e) {
-    die('Server failed to restart: ' + e.message)
-  }
-  pass()
-
-  // 4. The attached start command returned only after /health was ready.
-  const serverUrl = getServer()
-
-  // 5. Verify SPA renders
-  step('Verifying SPA serves pages')
-  const tokenParam = token ? `?token=${token}` : ''
-  try {
-    const res = await fetchForDeploy('deploy SPA verification', `${serverUrl}/${tokenParam}`)
-    const body = await res.text()
-    if (!res.ok) die(`SPA returned ${res.status}`)
-    if (!body.includes('<div id="root">')) die('SPA response missing app root')
-    pass()
-  } catch (e) {
-    die(`SPA check failed: ${e.message}`)
-  }
-
-  // 6. Verify a doc page loads (find first available project)
-  step('Verifying doc page loads')
-  try {
-    const projRes = await fetchForDeploy('deploy projects verification', `${serverUrl}/api/projects${tokenParam}`)
-    if (projRes.ok) {
-      const data = await projRes.json()
-      const projects = data.projects || data || []
-      const first = projects[0]
-      if (first?.name) {
-        const docRes = await fetchForDeploy('deploy document verification', `${serverUrl}/?project=${first.name}${token ? '&token=' + token : ''}`)
-        const docBody = await docRes.text()
-        if (docRes.ok && docBody.includes('<div id="root">')) {
-          pass(first.name)
-        } else {
-          die(`Doc page for "${first.name}" returned ${docRes.status}`)
-        }
-      } else {
-        pass('(no projects to test)')
-      }
-    } else die(`Projects API returned ${projRes.status}`)
-  } catch (e) {
-    die(`Doc page check failed: ${e.message}`)
-  }
-
-  console.log()
-  console.log(green(bold('Deploy complete.')))
-}
-
 // ---- setup: one-time setup tasks ----
 async function cmdSetup() {
   const sub = process.argv[3]
@@ -8721,7 +8623,6 @@ async function main() {
       case 'agent': await cmdAgent(); break
       case 'restart-mcp': await restartMcpAgents(process.argv.slice(3)); break // dev-only; surfaced via `tlda-dev restart-mcp`
       case 'dev-url': await cmdDevUrl(); break
-      case 'deploy': await cmdDeploy(); break
       case 'doctor':
       case 'dr': await cmdDoctor(); break
       case 'completions': cmdCompletions(); break
