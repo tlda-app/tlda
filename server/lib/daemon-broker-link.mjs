@@ -37,10 +37,14 @@ export function daemonStreamConfigs({ maxBytes, maxAge, duplicateWindow }) {
     duplicate_window: parseDurationMs(duplicateWindow) * 1e6,
   }
   return [
-    // Full means refuse, never drop: an unhandled record must not be discarded
-    // to make room. The daemon keeps a refused record in its buffer, and the
-    // backfill that could fill this pauses on that buffer's depth.
-    { ...common, name: DAEMON_STREAMS.up, subjects: ['up.*.*'], discard: 'new' },
+    // A record stays until the server has handled it, and no longer: the
+    // server's acknowledgement removes it (work-queue retention; each class has
+    // its own consumer, and their subjects do not overlap). Full means refuse,
+    // never drop: an unhandled record must not be discarded to make room. The
+    // daemon keeps a refused record in its buffer, and the backfill that could
+    // fill this pauses on that buffer's depth. A record given up on after its
+    // retries is not acknowledged, so it stays, counted, until maxAge.
+    { ...common, name: DAEMON_STREAMS.up, subjects: ['up.*.*'], retention: 'workqueue', discard: 'new' },
     { ...common, name: DAEMON_STREAMS.status, subjects: ['status.*.*.*'], max_msgs_per_subject: 1 },
   ]
 }

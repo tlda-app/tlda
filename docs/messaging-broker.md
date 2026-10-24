@@ -144,9 +144,11 @@ states, each handing it one message at a time and acknowledging after the
 handler returns. A handler that throws is redelivered after 1s, 5s, 30s and
 60s, then given up on with a log line naming the stream sequence; the record
 stays in the stream. Replies to the server's own requests have their own
-class, so a backlog of activity never holds up a reply. `UP` refuses new
-records when full rather than discarding unhandled ones; the daemon keeps a
-refused record in its buffer.
+class, so a backlog of activity never holds up a reply. `UP` is a work queue:
+the server's acknowledgement removes a record, so its capacity is what is
+waiting, not what has passed through. It refuses new records when full rather
+than discarding unhandled ones; the daemon keeps a refused record in its
+buffer. A record given up on is never acknowledged and stays until `maxAge`.
 
 **Presence.** A daemon is present while it is heard: it publishes a heartbeat
 every 15s, and the server marks it gone after 45s of silence or on its

@@ -15,7 +15,7 @@ import { jetstream, jetstreamManager } from '@nats-io/jetstream'
 import { createDaemonConnection, startDaemonBrokerLink } from './daemon-broker-link.mjs'
 import { createDaemonBrokerTransport } from '../../daemon/broker-transport.mjs'
 import { daemonRoute } from '../../daemon/delivery-policy.mjs'
-import { downSubject } from '../../shared/fleet-daemon-subjects.mjs'
+import { downSubject, upSubject } from '../../shared/fleet-daemon-subjects.mjs'
 
 const NATS_SERVER = process.env.NATS_SERVER || 'nats-server'
 const HAVE_NATS = spawnSync(NATS_SERVER, ['--version']).status === 0
@@ -67,7 +67,7 @@ async function startBroker(t) {
 }
 
 // The server end, recording what its handler is given.
-async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000 } = {}) {
+async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000, config = CONFIG } = {}) {
   const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
   const handled = []
   const gone = []
@@ -75,7 +75,7 @@ async function startServerSide(t, broker, { handle, heartbeatTimeoutMs = 45_000 
     nc, js: jetstream(nc), jsm: await jetstreamManager(nc),
     handle: async (connection, msg) => { if (handle) await handle(connection, msg); handled.push({ daemonKey: connection._daemonKey, machineId: connection._machineId, msg }) },
     onGone: (connection, reason) => gone.push({ daemonKey: connection._daemonKey, reason }),
-    config: CONFIG, log: quiet, heartbeatTimeoutMs,
+    config, log: quiet, heartbeatTimeoutMs,
   })
   t.after(async () => { link.stop(); await nc.close() })
   return { link, handled, gone, nc }
@@ -145,6 +145,34 @@ test('a connection knows which boots it has heard, and for how long', () => {
   assert.equal(connection.heardBoot(2000), false)
   time += 1
   assert.equal(connection.heardBoot(1000), false)
+})
+
+// UP keeps a record until the server has handled it, and no longer: capacity
+// is what is waiting, not what has passed through.
+test('handled records leave UP, so a full stream takes new records once the server catches up', NEED_NATS, async t => {
+  const broker = await startBroker(t)
+  let open = false
+  const server = await startServerSide(t, broker, {
+    config: { ...CONFIG, maxBytes: 4096 },
+    handle: async () => { while (!open) await sleep(20) },
+  })
+  const nc = await connect({ servers: broker.url, user: 'tlda-server', pass: broker.password })
+  t.after(() => nc.close())
+  const js = jetstream(nc)
+  const record = n => js.publish(upSubject('mini:testing', 'other'), JSON.stringify({ type: 'activity-event', operation_id: `fill-${n}`, n, pad: 'x'.repeat(400) }), { msgID: `fill-${n}` })
+  let stored = 0
+  for (; stored < 100; stored++) {
+    try { await record(stored) } catch { break }
+  }
+  assert.ok(stored > 0 && stored < 100, `the 4 KiB stream filled (stored ${stored})`)
+  await assert.rejects(record(1000), 'full: refused, not dropped')
+
+  open = true
+  await waitUntil(() => server.handled.filter(h => h.msg.type === 'activity-event').length >= stored, () => `the server to handle ${stored} records (handled ${server.handled.length})`)
+  const jsm = await jetstreamManager(nc)
+  await waitUntil(async () => (await jsm.streams.info('UP')).state.messages === 0, 'handled records to leave UP')
+  await record(1001)
+  await waitUntil(() => server.handled.some(h => h.msg.n === 1001), 'the record after the server caught up')
 })
 
 test('records sent while the daemon is offline survive its restart and arrive in order, once each', NEED_NATS, async t => {
