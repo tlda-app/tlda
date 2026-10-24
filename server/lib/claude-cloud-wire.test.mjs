@@ -3,7 +3,7 @@
 // was given; no cloud session is reached and no model turn runs.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,6 @@ import { reportHook } from '../../scripts/claude-cloud-worker/turn-hook.mjs'
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
 const sleep = ms => new Promise(done => setTimeout(done, ms))
-const spawnSyncText = (command, args, options) => spawnSync(command, args, { encoding: 'utf8', timeout: 120000, ...options })
 const WORKER = 'fleet:cloud-worker'
 const SESSION = 'session_wiretest'
 
@@ -327,13 +326,37 @@ test('hosted view completions notify by owner policy and return inline images', 
   }
 })
 
-test('`tlda agent mint-cloud` starts a session under the machine account, names its agent, and the session joins as it', { timeout: 120000 }, async () => {
+test('a logged-in agent launches a cloud session through cloud_launch; the session joins as the named agent it was given', { timeout: 120000 }, async () => {
   const d = await deployment()
   const { spawn } = await import('node:child_process')
   const { cloudSessionFleetId } = await import('../../shared/cloud-session-identity.mjs')
-  const MACHINE = 'claude-cloud-wire'
+  const MACHINE = 'claude-cloud-wire', LAUNCHER = 'session_launcher', launcherId = cloudSessionFleetId(LAUNCHER)
   const children = []
-  const cli = (...args) => spawnSyncText(process.execPath, [join(repo, 'cli/tlda.mjs'), 'agent', 'mint-cloud', ...args], { cwd: repo, env: d.env })
+  // The real launcher and MCP server as a cloud session runs them.
+  const join_ = session => {
+    const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH, HOME: join(d.state, 'home-' + session), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: session, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
+    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
+    let buffer = '', serial = 0
+    const waiting = new Map()
+    child.stdout.on('data', chunk => {
+      buffer += chunk
+      for (let i; (i = buffer.indexOf('\n')) >= 0;) {
+        const line = buffer.slice(0, i); buffer = buffer.slice(i + 1)
+        let message; try { message = JSON.parse(line) } catch { continue }
+        waiting.get(message.id)?.(message); waiting.delete(message.id)
+      }
+    })
+    child.request = (method, params) => new Promise(done => { const id = ++serial; waiting.set(id, done); child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
+    child.tool = async (name, args) => { const reply = await child.request('tools/call', { name, arguments: args }); return { text: reply.result.content.map(c => c.text).join('\n'), isError: !!reply.result.isError } }
+    children.push(child)
+    return child
+  }
+  const until = async (what, check) => {
+    for (let i = 0; i < 200; i++) { const value = await check(); if (value) return value; await sleep(100) }
+    assert.fail(`${what} never happened`)
+  }
+  const joinedRow = id => d.seed(async store => { const route = await store.getAgentDaemonRoute(id); const agent = await store.getAgent(id); return route && agent && !agent.metadata.shell ? { route, agent } : null })
   try {
     d.configure(undefined, { tokenGating: false, cloudMachines: { [MACHINE]: { provider: 'claude', accountContext: d.account } } })
     await d.seed(async store => {
@@ -342,33 +365,38 @@ test('`tlda agent mint-cloud` starts a session under the machine account, names 
     })
     const rpc = await d.start()
 
-    const launched = cli('launched-worker', '--machine', MACHINE, '--prompt', 'Your first task.')
-    assert.equal(launched.status, 0, launched.stderr + launched.stdout)
+    // Reaching the server is not enough: a socket that has not logged in, or
+    // has only reserved a shell, is refused before any session starts.
+    const launchArgs = { machine: MACHINE, name: 'launched-worker', prompt: 'Your first task.' }
+    await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in as a fleet agent or person/)
+    await rpc('mint-shell', { agent_id: 'fleet:shell-only', kind: 'claude', shell: true })
+    await assert.rejects(rpc('cloud-launch', launchArgs), /refused: cloud-launch requires a connection logged in/)
+    assert.equal(d.recorded().length, 0)
+
+    const launcher = join_(LAUNCHER)
+    await launcher.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'wire', version: '0' } })
+    await until('the launcher joining', () => joinedRow(launcherId))
+    const launched = await launcher.tool('cloud_launch', launchArgs)
+    assert.equal(launched.isError, false, launched.text)
     const [call] = d.recorded()
     assert.deepEqual(call.argv, ['-p', '--cloud', 'tlda launched-worker', '--output-format', 'json'])
     assert.equal(call.stdin, 'Your first task.')
     assert.equal(call.env.CLAUDE_CONFIG_DIR, d.account)
     const session = 'session_launched1', id = cloudSessionFleetId(session)
-    assert.match(launched.stdout, new RegExp(`Launched launched-worker as ${id} in https://claude.ai/code/${session}`))
+    assert.match(launched.text, new RegExp(`^Launched launched-worker as ${id} in https://claude.ai/code/${session}\\.`))
     await d.seed(async store => {
       const row = await store.getAgent(id)
       assert.equal(row.friendly_name, 'launched-worker')
       assert.equal(row.metadata.cloud_session_id, session)
       assert.equal(row.metadata.cloud_machine, MACHINE)
+      assert.equal(row.metadata.launched_by, launcherId, 'the launcher is the logged-in caller')
     })
 
-    // The session's own join finds the launched row and keeps its name.
-    const child = spawn(process.execPath, [join(repo, 'scripts/claude-cloud-worker/join.mjs')], { cwd: repo, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH, HOME: join(d.state, 'home'), CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_REMOTE_SESSION_ID: session, TLDA_FLEET_SERVER: d.base, TLDA_CLOUD_MACHINE: MACHINE } })
-    child.stderrText = ''; child.stderr.on('data', chunk => { child.stderrText += chunk })
-    children.push(child)
-    let joined = null
-    for (let i = 0; i < 200 && !joined; i++) {
-      joined = await d.seed(async store => { const route = await store.getAgentDaemonRoute(id); const agent = await store.getAgent(id); return route && !agent.metadata.shell ? { route, agent } : null })
-      if (!joined) await sleep(100)
-    }
-    assert.ok(joined, 'the launched session never joined')
-    assert.match(child.stderrText, new RegExp(`joined as ${id}`))
+    // The new session's own join finds the launched row and keeps its name.
+    const worker = join_(session)
+    worker.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'wire', version: '0' } })
+    const joined = await until('the launched session joining', () => joinedRow(id))
+    assert.match(worker.stderrText, new RegExp(`joined as ${id}`))
     assert.equal(joined.agent.friendly_name, 'launched-worker')
     assert.equal(joined.route.daemon_key, `${MACHINE}:cloud`)
     const chat = await rpc('chat', { from: 'fleet:test-sender', to: 'launched-worker', message: 'Second task.', _tempId: 'launched-chat' })
@@ -376,20 +404,17 @@ test('`tlda agent mint-cloud` starts a session under the machine account, names 
     assert.deepEqual(calls[1].argv, ['-p', '--cloud', session, '--output-format', 'json'])
     assert.equal(parseCloudNotice(calls[1].stdin).eventId, chat.event_ids[0])
 
-    // Refusals start no session.
+    // Refusals start no session; a CLI answer without one claims no row.
     for (const [args, pattern] of [
-      [['other-worker', '--machine', 'claude-cloud-typo', '--prompt', 'x'], /"claude-cloud-typo" is not a configured cloud machine \(server.yaml cloudMachines: claude-cloud-wire\)/],
-      [['taken-name', '--machine', MACHINE, '--prompt', 'x'], /name "taken-name" is unavailable/],
-      [['other-worker', '--machine', MACHINE], /Usage: tlda agent mint-cloud/],
+      [{ ...launchArgs, name: 'other-worker', machine: 'claude-cloud-typo' }, /refused: "claude-cloud-typo" is not a configured cloud machine \(server.yaml cloudMachines: claude-cloud-wire\)/],
+      [{ ...launchArgs, name: 'taken-name' }, /refused: name "taken-name" is unavailable/],
     ]) {
-      const refused = cli(...args)
-      assert.notEqual(refused.status, 0)
-      assert.match(refused.stderr + refused.stdout, pattern)
+      const refused = await launcher.tool('cloud_launch', args)
+      assert.equal(refused.isError, true); assert.match(refused.text, pattern)
     }
     assert.equal(d.recorded().length, 2, 'a refused launch never reaches the CLI')
-    const failed = cli('failed-worker', '--machine', MACHINE, '--prompt', 'FAIL please')
-    assert.notEqual(failed.status, 0)
-    assert.match(failed.stderr + failed.stdout, /did not report a new session \(exit 1; ok=false error="stand-in refused"\)/)
+    const failed = await launcher.tool('cloud_launch', { ...launchArgs, name: 'failed-worker', prompt: 'FAIL please' })
+    assert.match(failed.text, /no-session: claude -p --cloud tlda failed-worker --output-format json under claude-cloud-wire exited 1 answering ok=false and named no session$/)
     await d.seed(async store => assert.deepEqual(await store.getLiveAgentsByFriendlyName('failed-worker'), [], 'a failed launch claims no row'))
   } catch (error) {
     error.message += '\nLauncher stderr:\n' + children.map(child => child.stderrText).join('\n---\n') + '\nDisposable unified-server log:\n' + d.log()

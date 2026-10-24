@@ -4116,6 +4116,7 @@ const hostedEvents = serverRuntimeConfig.hostedEvents ? createHostedEvents(serve
 }) : null
 // Authenticate and apply the bounded MCP parser before general JSON/CORS.
 const cloudJoin = createCloudJoin({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore })
+const _cloudLaunchInflight = new Map()
 const cloudLaunch = createCloudLaunch({ machines: serverRuntimeConfig.cloudMachines || {}, fleetStore, queueCli: cloudCliQueue, cloudJoin, formatCollisions: formatNameCollisions })
 if (hostedEvents || serverRuntimeConfig.exposeHostedEndpoint === true) app.use(createHostedEventsRouter(hostedEvents, { observe: requestMetaTracer(controlPlaneTraces, () => createTraceId('hosted-request-meta')) }))
 
@@ -8205,6 +8206,7 @@ async function dispatchFleetWsMessage(ws, msg) {
           }
           agentFleetConnections.set(msg.agent_id, ws)
           ws._tldaAgentId = msg.agent_id
+          ws._tldaLoggedInAgentId = msg.agent_id
           // BOTH fields, because notification eligibility needs both. This path
           // (b940c4c9e) claimed the new socket with the agent id alone, which was
           // the whole identity a socket had. `6a430a9b5` added `_tldaClientKind`
@@ -8496,9 +8498,15 @@ async function dispatchFleetWsMessage(ws, msg) {
 
   // A new cloud session started under a configured cloud machine's account,
   // and the agent it joins as; see createCloudLaunch.
+  // The caller is the identity this connection logged in as, never one the
+  // message names: a launch spends an account's sessions and records who asked.
   if (type === 'cloud-launch') {
+    const launchedBy = (ws._tldaLoggedInAgentId && ws._tldaLoggedInAgentId === ws._tldaAgentId ? ws._tldaLoggedInAgentId : null) || ws._tldaHumanId || null
+    if (!launchedBy) { error('refused: cloud-launch requires a connection logged in as a fleet agent or person; this one is not'); return }
     let launched
-    try { launched = await cloudLaunch({ machine: msg.machine, name: msg.name, prompt: msg.prompt }) } catch (e) { error(e.message); return }
+    try {
+      launched = await coalesceInflight(_cloudLaunchInflight, clientOperationId, () => cloudLaunch({ machine: msg.machine, name: msg.name, prompt: msg.prompt, launchedBy }))
+    } catch (e) { error(e.message); return }
     reply({ ok: true, ...launched })
     return
   }
@@ -8796,6 +8804,9 @@ async function dispatchFleetWsMessage(ws, msg) {
       await fleetStore.upsertAgent(agent)
       agentFleetConnections.set(loginAgentId, ws)
       ws._tldaAgentId = loginAgentId
+      // A login, as distinct from a shell reservation, which also binds
+      // _tldaAgentId to this socket without anyone having logged in.
+      ws._tldaLoggedInAgentId = loginAgentId
       // What kind of client this connection is, taken from its own login rather
       // than from the agent row, because the row can be stale and this is a fact
       // about THIS socket. See `isMcpChannelSocket`.

@@ -70,23 +70,32 @@ session sits between turns. A cloud route whose row carries no session, or whose
 route names a machine other than the one it joined under, fails with that
 reason.
 
-To start a new worker from tlda instead of from claude.ai:
-
-```sh
-tlda agent mint-cloud <name> --machine claude-cloud-example --prompt "<first task>"
-```
+To start a new worker from tlda instead of from claude.ai, a logged-in agent
+calls the `cloud_launch` MCP tool with `machine`, `name` and `prompt`. The
+request travels on that agent's own logged-in fleet socket; the server refuses a
+connection that has not logged in as a fleet agent or person (a shell
+reservation is not a login) and records the caller as `metadata.launched_by`.
 
 The server runs `claude -p --cloud "tlda <name>" --output-format json` under the
 machine's account context, with the prompt on stdin, and claims the agent the
-new session will join as, under `<name>`. It prints the agent id and the session
-URL. The session joins as above when it starts, which needs an account default
-environment that sets `TLDA_CLOUD_MACHINE` and runs `setup.sh`. A refusal
-(unconfigured machine, a name already held or being launched) starts no
-session, and a CLI that reports no new session claims no row; the error carries
-its exit status and its error field, or a bounded excerpt of its output. A CLI
-that gives no answer is reported as an unknown outcome, and a created session
-whose claim fails is reported with its session URL and agent id. Nothing is
-retried.
+new session will join as, under `<name>`. The tool returns the agent id and the
+session URL. The session joins as above when it starts, which needs an account
+default environment that sets `TLDA_CLOUD_MACHINE` and runs `setup.sh`.
+
+A launch is one attempt and is never retried. Its failures are categorized, and
+none carries the CLI's output, which may echo the prompt:
+
+- `refused`: nothing was started (unconfigured machine, a name held or being
+  launched, no logged-in caller);
+- `no-session`: the CLI answered in JSON and named no session;
+- `unknown-outcome`: the CLI or the connection gave no usable answer, or the
+  answer named a session alongside a failure; any named session and the agent
+  it would join as are included, and nothing is claimed;
+- `registration-incomplete`: a session was created, with its URL and agent id,
+  but its claim or name failed.
+
+The server log records the exit code and the shape of the output (lengths and
+JSON keys), not its contents.
 
 Workers that were configured as `hostedEvents` bindings move once, when
 `cloudMachines` is added:

@@ -381,17 +381,6 @@ export async function wsCloudIdentity(sessionId, machine, { api = resolveApi(), 
   return { fleetId: result.agent_id, joined: result.joined === true }
 }
 
-// One attempt only: a retry after an uncertain reply could start a second
-// session. The server waits on the CLI (up to its 60s executor timeout).
-export async function wsCloudLaunch({ machine, name, prompt }, { api = resolveApi(), timeoutMs = 90000 } = {}) {
-  const requestId = `cloud-launch:${randomUUID()}`
-  const peer = 'cloud-launcher'
-  const wsUrl = `${wsForm(api)}/ws/fleet?agent=${peer}`
-  const result = await wsIdentityAttempt('cloud-launch', requestId, peer, wsUrl, { type: 'cloud-launch', id: requestId, machine, name, prompt }, { api, timeoutMs, attempt: 1 })
-  if (!/^fleet:[\w-]+$/.test(result?.agent_id || '')) throw new Error(`cloud-launch returned no fleet id: ${JSON.stringify(result)}`)
-  return result
-}
-
 export async function wsReserveShell(options = {}) {
   const subscriptions = mintSubscriptions()
   return wsIdentityMessage('reserve-shell', { ...options, shell: true, subscriptions })

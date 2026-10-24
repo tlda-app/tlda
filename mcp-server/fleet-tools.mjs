@@ -2476,6 +2476,19 @@ export function getFleetTools() {
         },
       },
     },
+    {
+      name: 'cloud_launch',
+      description: 'Start a new Claude cloud session under a server cloud machine (server.yaml cloudMachines), with prompt as its first turn. Returns the agent id it joins as, named name, and its session URL. One attempt, never retried; an unknown outcome says so.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          machine: { type: 'string', description: 'Cloud machine name, e.g. claude-cloud-example.' },
+          name: { type: 'string', description: 'Friendly name for the new agent.' },
+          prompt: { type: 'string', description: "The session's first turn." },
+        },
+        required: ['machine', 'name', 'prompt'],
+      },
+    },
     // ---- Playback ----
     {
       name: 'playback_record',
@@ -6601,6 +6614,26 @@ If it should remain open: call \`report(summary="...")\` with the current eviden
   }
 
   // ---- timer (non-blocking) ----
+  // Over this agent's own logged-in socket, which is the identity the server
+  // records as the launcher. Ephemeral, not durable: a launch is one attempt.
+  if (name === 'cloud_launch') {
+    const deadlineMs = 90_000;
+    try {
+      const launched = await mcpFleetTransport.ephemeral('cloud-launch', { machine: args.machine, name: args.name, prompt: args.prompt }, {
+        deadlineMs,
+        makeDeadlineError: () => new Error(`unknown-outcome: no answer within ${deadlineMs / 1000}s after the launch request; a session may have been created; not retried`),
+      });
+      return { content: [{ type: 'text', text: `Launched ${launched.name} as ${launched.agent_id} in ${launched.session_url}. It joins the fleet when the session starts.` }] };
+    } catch (e) {
+      // The server's answers carry their category. Anything else is the
+      // transport: certain only when the request was never sent.
+      const text = /^(refused|no-session|unknown-outcome|registration-incomplete): /.test(e.message) || /the request was never sent/.test(e.message)
+        ? e.message
+        : `unknown-outcome: the connection failed after the launch request was sent (${e.message}); a session may have been created; not retried`;
+      return { content: [{ type: 'text', text: `cloud_launch failed: ${text}` }], isError: true };
+    }
+  }
+
   if (name === 'timer') {
     if (args.cancel != null) {
       try {
