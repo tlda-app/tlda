@@ -51,6 +51,21 @@ config, databases, temporary build instances and leases stay under that director
 Git discovery stops at the disposable state root, so an empty source room cannot
 mistake the surrounding app checkout for its own repository. Dashboard webhook
 delivery is explicitly disabled; an unset webhook URL retains existing behavior.
+For an explicit heap budget, invoke the launcher directly (choose a size that
+fits the environment's memory budget):
+
+```sh
+node cli/tlda-dev.mjs serve start --loopback --state-dir "$PWD/.tlda-codex/previews" --heap-mib 6144
+```
+
+`--heap-mib` accepts only a positive integer in MiB and generates only
+`NODE_OPTIONS=--max-old-space-size=N` for the build and server children.
+Inherited `NODE_OPTIONS`, including preload/loader flags, stay excluded.
+Omitting this option retains Node's default; Node 24 alone does not guarantee
+a 6144 MiB heap. This is an old-space limit, not a total-process memory cap.
+The reusable `start.mjs` wrapper retains its existing default; use its normal
+status/stop commands for this same state directory.
+
 No source course tree is copied. Stop deletes the preview's disposable documents. Builds still write
 the checkout's usual ignored build output. Preview state is disposable, not a
 place to retain real work. The mode is process configuration isolation, not an

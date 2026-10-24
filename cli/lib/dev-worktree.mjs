@@ -50,11 +50,21 @@ import { acquireLease, releaseLease, listLeases } from './resource-leases.mjs'
 const DEFAULT_BASE_DIR = join(homedir(), '.config', 'tlda', 'dev-worktree')
 let BASE_DIR = DEFAULT_BASE_DIR
 let loopback = false
+let loopbackHeapMiB
 const leaseOptions = () => loopback ? { file: join(BASE_DIR, 'leases.json') } : {}
 function configurePreviewMode(flags, values) {
   loopback = flags.has('loopback')
   BASE_DIR = DEFAULT_BASE_DIR
+  loopbackHeapMiB = undefined
   if (values.has('loopback')) throw new Error('--loopback is a flag; put the subcommand first')
+  if (values.has('heap-mib') || flags.has('heap-mib')) {
+    if (!loopback) throw new Error('--heap-mib requires --loopback')
+    const heap = values.get('heap-mib')
+    if (!/^[1-9][0-9]*$/.test(heap ?? '') || !Number.isSafeInteger(Number(heap))) {
+      throw new Error('--heap-mib requires a positive integer in MiB')
+    }
+    loopbackHeapMiB = heap
+  }
   if (!loopback) {
     if (values.has('state-dir') || flags.has('state-dir')) throw new Error('--state-dir requires --loopback')
     return
@@ -70,7 +80,10 @@ function configurePreviewMode(flags, values) {
 }
 
 function loopbackProcessEnv() {
-  return Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
+  const env = Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR'].filter(key => process.env[key]).map(key => [key, process.env[key]]))
+  // Never inherit NODE_OPTIONS: preload/loader flags can cross the isolation boundary.
+  if (loopbackHeapMiB) env.NODE_OPTIONS = `--max-old-space-size=${loopbackHeapMiB}`
+  return env
 }
 
 function loopbackRuntimeEnv(branch, base) {
@@ -104,6 +117,8 @@ Usage:
 
   Add --loopback --state-dir ABSOLUTE_DIRECTORY to start, stop, status or url
   for an HTTP-only disposable preview on 127.0.0.1, without a daemon or credentials.
+  Optional --heap-mib N sets the Node old-space limit for build and server children;
+  inherited NODE_OPTIONS remain excluded. Omission retains the Node default.
   This mode refuses --real-fleet, --sandbox, --gated, --project and reap-orphans.
 
 Notes:

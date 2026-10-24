@@ -1,6 +1,6 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -39,6 +39,15 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
   }
   await assert.rejects(cmdServeWorktree(['reap-orphans', '--loopback', '--state-dir', state]), /refuses/)
   assert.equal(existsSync(state), false)
+  for (const heap of ['', '0', '-1', '1.5', '6144 --require=/tmp/preload.cjs', '9007199254740992']) {
+    await assert.rejects(cmdServeWorktree(['start', '--loopback', '--state-dir', state, `--heap-mib=${heap}`]), /positive integer/)
+  }
+  await assert.rejects(cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--heap-mib']), /positive integer/)
+  await assert.rejects(cmdServeWorktree(['start', '--heap-mib=6144']), /requires --loopback/)
+  assert.equal(existsSync(state), false)
+  const oldOptions = process.env.NODE_OPTIONS
+  process.env.NODE_OPTIONS = '--require=/nonexistent-preload.cjs'
+  t.after(() => { if (oldOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = oldOptions })
   writeFileSync(join(root, '.env'), 'TEST_ONLY=1')
   await assert.rejects(cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--no-build']), /refuses checkout .env/)
   rmSync(join(root, '.env'))
@@ -69,6 +78,25 @@ test('launcher keeps config, home, data, leases and scratch API local without sp
   await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
   assert.equal(existsSync(join(state, branch)), false)
   assert.equal(JSON.parse(readFileSync(join(state, 'leases.json'))).leases.length, 0)
+  // Exercise the actual build spawn with a tiny Node executable, not a Vite build.
+  const vite = join(root, 'node_modules/.bin/vite')
+  mkdirSync(join(root, 'node_modules/.bin'), { recursive: true })
+  const measurement = join(root, 'heap.json')
+  writeFileSync(vite, `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(measurement)}, JSON.stringify({ options: process.env.NODE_OPTIONS, heap: require('node:v8').getHeapStatistics().heap_size_limit / 1048576, token: process.env.TLDA_TOKEN }))
+`)
+  chmodSync(vite, 0o755)
+  await cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--heap-mib=6144', '--json'])
+  const built = JSON.parse(readFileSync(measurement, 'utf8'))
+  assert.equal(built.options, '--max-old-space-size=6144')
+  assert.ok(built.heap >= 6144 && built.heap < 6400, JSON.stringify(built))
+  assert.equal(built.token, undefined)
+  assert.equal(spawned.baseEnv.NODE_OPTIONS, '--max-old-space-size=6144')
+  assert.deepEqual(Object.keys(spawned.baseEnv).filter(k => !['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'NODE_OPTIONS'].includes(k)), [])
+  await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
+  await cmdServeWorktree(['start', '--loopback', '--state-dir', state, '--no-build', '--json'])
+  assert.equal(spawned.baseEnv.NODE_OPTIONS, undefined, 'a later invocation does not retain the override')
+  await cmdServeWorktree(['stop', '--loopback', '--state-dir', state, '--json'])
   const rejected = []
   mock.method(globalThis, 'fetch', async url => {
     rejected.push(url)
